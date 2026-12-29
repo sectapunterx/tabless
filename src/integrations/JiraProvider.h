@@ -189,6 +189,23 @@ class JiraProvider : public IntegrationProvider {
   void setOAuthConfig(const QString& cloudId, const QString& siteUrl, const QString& token, const QString& jql);
   bool isConfigured() const;
 
+  QString ticketSite() const override {
+    return m_baseUrl;
+  }
+
+  void ticketForm(const QJsonObject& input, const FormResult& done) override;
+  void createTicket(const QJsonObject& input, const TicketCurrent& current, const TicketResult& done) override;
+  void lookupTicket(const QJsonObject& input, const TicketResult& done) override;
+  void transitionForm(const QString& externalId, const QString& column, const FormResult& done);
+  void submitTransition(const QJsonObject& request, const TicketCurrent& current, const FormResult& done);
+
+  void setWorklogEnabled(bool enabled) {
+    m_worklogEnabled = enabled;
+  }
+
+  void worklogForm(const QJsonObject& request, const TicketCurrent& current, const FormResult& done);
+  void submitWorklog(const QJsonObject& request, const QJsonObject& preview, const TicketCurrent& current, const FormResult& done);
+
   // Override the auto-detection. Only the tests use this; the app lets
   // detectDeployment() decide on the first request.
   void setDeployment(JiraDeployment deployment) {
@@ -215,8 +232,12 @@ class JiraProvider : public IntegrationProvider {
   void testConnection() override;
   void pullTasks() override;
   void pushStatusChange(const QString& externalId, const QString& newStatus, const QString& project) override;
-  void fetchComments(const QString& externalId, const QString& project) override;
-  void postComment(const QString& externalId, const QString& project, const QString& body, const CommentResult& done) override;
+  void fetchComments(const QString& externalId, const QString& project, int cursor, const CommentsResult& done) override;
+  void postComment(const QString& externalId,
+                   const QString& project,
+                   const QString& body,
+                   const TicketCurrent& current,
+                   const CommentResult& done) override;
   // Settings shows the mapping: GET /project/{key}/statuses again for each
   // synced project last read over 5 minutes ago (a pull asks the ones over
   // a day old by itself). Every ask goes through the site's FetchBackoff, so
@@ -274,12 +295,21 @@ class JiraProvider : public IntegrationProvider {
   // PUT /issue/{key} {fields: {…}} — or, for a checklist kept in the issue
   // property, PUT /issue/{key}/properties/{key}. Cloud's description goes
   // as ADF, Server/DC's as wiki markup (JiraContentWrite.h).
-  void editContent(const ContentEdit& edit) override;
+  void editContent(const ContentEdit& edit, const TicketCurrent& current) override;
   // GET /user/assignable/search?issueKey=…&query=… (Cloud) or &username=…
   // (Server/DC), at most 20.
   void searchAssignableUsers(const QString& externalId, const QString& query) override;
+  using PeopleResult = std::function<void(const QVariantList&, const QString&)>;
+  void searchTicketUsers(const QString& project, const QString& issue, bool assignable, const QString& query, const PeopleResult& done);
 
  private:
+  bool m_worklogEnabled = false;
+  void worklogPage(const QJsonObject& form,
+                   const TicketCurrent& current,
+                   const FormResult& done,
+                   int offset = 0,
+                   int previousTotal = -1,
+                   const QJsonArray& previous = {});
   void editLoaded(const ContentEdit& edit, const QByteArray& issueJson);
   void putEdit(const ContentEdit& edit, const QString& path, const QByteArray& body, const QString& stored, const QJsonArray& items);
   QHash<QString, QString> m_statusOverrides;
@@ -288,13 +318,14 @@ class JiraProvider : public IntegrationProvider {
   // time a callback runs, because a retry may outlive it.
   struct ApiResult {
     bool ok = false;
-    int status = 0;   // 0 = the request never reached the server
-    QByteArray body;  // response body (valid on success and on failure)
-    QString error;    // human-readable, empty when ok
+    int status = 0;         // 0 = no HTTP status received. A write may still have reached Jira.
+    QByteArray body;        // response body (valid on success and on failure)
+    QString error;          // human-readable, empty when ok
     QByteArray retryAfter;  // the Retry-After header, raw; empty when none
   };
 
   using ApiCallback = std::function<void(const ApiResult&)>;
+  void createMetadata(const QString& path, const QString& field, const ApiCallback& done, const QJsonArray& previous = {});
 
   // Replace an unauthorized result's message with one naming what to change.
   // Qt renders every 401 as "Host requires authentication" and Jira's own body

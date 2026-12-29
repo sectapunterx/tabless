@@ -10,6 +10,7 @@
 // same filename, and which files in a vault are not notes at all.
 
 #include "notes/MdVault.h"
+#include "notes/VaultImportSelection.h"
 
 #include <gtest/gtest.h>
 
@@ -393,6 +394,59 @@ TEST(MdVaultPlan, TwoFilesWithOneFrontmatterTitleStayTwoNotes) {
   EXPECT_EQ(again.at(1).action, VaultAction::Unchanged);
   EXPECT_EQ(again.at(0).note.id, existing.at(0).id);
   EXPECT_EQ(again.at(1).note.id, existing.at(1).id);
+}
+
+TEST(MdVaultPlan, AnEarlierCopyCannotClaimTheOriginalPathByFrontmatterId) {
+  const VaultSource original{"z/Plan.md", "---\nid: doc-7\n---\noriginal"};
+  const VaultSource copy{"a/Plan.md", "---\nid: doc-7\n---\ncopy"};
+  const auto first = planImport({}, {original}, counterIds(), {}, "work");
+  ASSERT_EQ(first.size(), 1);
+  const auto next = planImport({first.first().note}, {copy, original}, counterIds(), {}, "work");
+  ASSERT_EQ(next.size(), 2);
+  EXPECT_EQ(next.first().action, VaultAction::Create);
+  EXPECT_NE(next.first().note.id, first.first().note.id);
+  EXPECT_EQ(next.last().action, VaultAction::Unchanged);
+  EXPECT_EQ(next.last().note.id, first.first().note.id);
+  const auto renamed = planImport({first.first().note}, {copy}, counterIds(), {}, "work");
+  ASSERT_EQ(renamed.size(), 1);
+  EXPECT_EQ(renamed.first().action, VaultAction::Update);
+  EXPECT_EQ(renamed.first().note.id, first.first().note.id);
+}
+
+TEST(VaultSelection, FiltersTwentyThousandPathsWithoutLosingHiddenChecksOrCountingSharedFilesTwice) {
+  heap::notes::VaultImportSelection choices;
+  for(int n = 0; n < 20000; ++n) {
+    const auto path = QStringLiteral("Project %1/Runbook %2.md").arg(n % 2).arg(n);
+    choices.append(path, VaultAction::Create, n % 2, {"shared.log"});
+  }
+  EXPECT_EQ(choices.summary().value("selected").toInt(), 20000);
+  EXPECT_EQ(choices.summary().value("attachments").toInt(), 1);
+  EXPECT_EQ(choices.row(19999).value("path").toString(), "Project 1/Runbook 19999.md");
+  EXPECT_TRUE(choices.row(20000).isEmpty());
+  choices.edit("project 1\\run", {}, {});
+  EXPECT_EQ(choices.summary().value("matches").toInt(), 10000);
+  EXPECT_EQ(choices.summary().value("selected").toInt(), 20000);
+  choices.edit("project 1\\run", "only", {});
+  EXPECT_EQ(choices.summary().value("selected").toInt(), 10000);
+  EXPECT_EQ(choices.summary().value("checklistItems").toInt(), 10000);
+  choices.edit("Project 0/", "check", "Project 0/Runbook 0.md");
+  choices.edit("Project 0/", "uncheck", "Project 1/Runbook 1.md");
+  EXPECT_TRUE(choices.includes("Project 1/Runbook 1.md"));
+  EXPECT_EQ(choices.summary().value("checkedMatches").toInt(), 1);
+  EXPECT_EQ(choices.summary().value("selected").toInt(), 10001);
+  choices.edit("Project 1/", "remove", {});
+  EXPECT_EQ(choices.summary().value("selected").toInt(), 1);
+  EXPECT_EQ(choices.summary().value("checklistItems").toInt(), 0);
+  choices.edit("19999.md", "add", {});
+  EXPECT_EQ(choices.summary().value("selected").toInt(), 2);
+  EXPECT_EQ(choices.summary().value("attachments").toInt(), 1);
+  choices.edit("missing", "only", {});
+  EXPECT_EQ(choices.summary().value("selected").toInt(), 2);
+  choices.edit("missing", "none", {});
+  EXPECT_TRUE(choices.empty());
+  EXPECT_EQ(choices.summary().value("attachments").toInt(), 0);
+  choices.edit({}, "all", {});
+  EXPECT_EQ(choices.summary().value("checkedMatches").toInt(), 20000);
 }
 
 TEST(MdVaultPlan, AFileChangedOnDiskOnlyUpdatesTheNote) {

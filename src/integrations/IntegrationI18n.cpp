@@ -18,14 +18,13 @@ const QHash<QString, Entry>& table() {
   static const QHash<QString, Entry> t = {
       {QStringLiteral("sync.headline"), {"%1: %2", "%1: %2"}},
       {QStringLiteral("sync.outOfScope"),
-       {"%1 outside the current filter (kept — archive them from Settings → Integrations)",
-        "%1 вне текущего фильтра (оставлены — архивировать можно в Настройки → Интеграции)"}},
+       {"%1 outside the current filter. Archive these cards in Settings → Trackers.",
+        "%1 вне текущего фильтра. Карточки можно архивировать в разделе Настройки → Трекеры."}},
       {QStringLiteral("sync.queued"),
-       {"%1: the tracker is out of reach — the move goes out after the next sync",
-        "%1: трекер недоступен — перемещение уйдёт после следующей синхронизации"}},
+       {"%1 · Move saved locally. Confirm it when the tracker is available.",
+        "%1 · Перемещение сохранено локально. Подтвердите его, когда трекер станет доступен."}},
       {QStringLiteral("sync.queuedDisconnected"),
-       {"%1: %2 is not connected — the move goes out once you reconnect and sync",
-        "%1: %2 не подключён — перемещение уйдёт после переподключения и синхронизации"}},
+       {"%1 · Reconnect %2 and confirm the saved move.", "%1 · Подключите %2 и подтвердите сохранённое перемещение."}},
       {QStringLiteral("int.offline"),
        {"%1 is out of reach — still signed in, retrying", "%1 недоступен — вход сохранён, повторяю попытку"}},
       {QStringLiteral("int.backOnline"), {"%1 is reachable again", "%1 снова доступен"}},
@@ -37,13 +36,13 @@ const QHash<QString, Entry>& table() {
       {QStringLiteral("int.outOfScopeArchived"), {"Archived %1 card(s) outside the filter", "В архив: %1 карточек вне фильтра"}},
       // APP-243: writing to a tracker is opt-in, per tracker.
       {QStringLiteral("int.writeOffNotice"),
-       {"The status in %1 no longer changes by itself. To turn it on: Settings → Integrations → %1",
-        "Статус в %1 больше не меняется сам. Включить: Настройки → Интеграции → %1"}},
+       {"Enable status changes in Settings → Trackers → %1 and confirm each move.",
+        "Включите смену статуса в разделе Настройки → Трекеры → %1 и подтверждайте каждое перемещение."}},
       // APP-204: a card outside the filter is read-only for the tracker.
       // APP-242: a merge / pull request card stays in the column of its stage.
       {QStringLiteral("int.reviewFixed"),
-       {"%1 is a %2 merge request: its column follows its stage there. To move such cards yourself: Settings → Integrations → %2",
-        "%1 — merge request в %2: колонка повторяет его стадию. Двигать такие карточки самому: Настройки → Интеграции → %2"}},
+       {"The column for %1 follows its review stage in %2. Enable manual moves in Settings → Trackers → %2.",
+        "Колонка %1 зависит от этапа ревью в %2. Разрешить перемещения вручную можно в разделе Настройки → Трекеры → %2."}},
       {QStringLiteral("int.readOnlyOutOfScope"),
        {"%1 is no longer in your %2 filter — not changing its status in the tracker",
         "%1 больше не в вашем фильтре %2 — статус в трекере не меняю"}},
@@ -55,8 +54,7 @@ const QHash<QString, Entry>& table() {
         "%1: в %2 сейчас %3, у вас: %4 — ничего не отправлено, откройте карточку и выберите"}},
       // Owner item 16: editing a ticket's content from Tabless.
       {QStringLiteral("int.edit.off"),
-       {"Edits to %1 are off. To turn them on: Settings → Integrations → %1",
-        "Правки в %1 выключены. Включить: Настройки → Интеграции → %1"}},
+       {"Enable field edits in Settings → Trackers → %1.", "Разрешите правки полей в разделе Настройки → Трекеры → %1."}},
       {QStringLiteral("int.edit.disabled"),
        {"%1 is switched off — nothing is sent until you switch it on", "%1 отключён — ничего не отправляется, пока вы его не включите"}},
       // Owner item 7: a tracker switched off and on again.
@@ -97,9 +95,6 @@ const QHash<QString, Entry>& table() {
       {QStringLiteral("update.rateLimited"),
        {"GitHub's rate limit was hit, try again later", "исчерпан лимит запросов GitHub, попробуйте позже"}},
       {QStringLiteral("update.offline"), {"no connection", "нет соединения"}},
-      {QStringLiteral("issue.logCopied"),
-       {"Full diagnostics copied — paste them into the issue if they help",
-        "Полная диагностика скопирована — вставьте её в issue, если пригодится"}},
   };
   return t;
 }
@@ -107,6 +102,11 @@ const QHash<QString, Entry>& table() {
 // Whole sentences heap's providers write, English → Russian.
 const QList<QPair<QString, QString>>& phrases() {
   static const QList<QPair<QString, QString>> p = {
+      {QStringLiteral("unexpected list response"), QStringLiteral("сервер не вернул ожидаемый список задач")},
+      {QStringLiteral("lookup batch limit reached"), QStringLiteral("оставшиеся задачи будут проверены при следующей синхронизации")},
+      {QStringLiteral("board lists unavailable"), QStringLiteral("списки досок недоступны")},
+      {QStringLiteral("incomplete review search"), QStringLiteral("ответ с запросами на проверку неполный")},
+      {QStringLiteral("review page limit reached"), QStringLiteral("достигнут предел страниц запросов на проверку")},
       // What ReplyError adds when the tracker's answer says nothing useful
       // (design audit DES-14: a Russian UI showed "HTTP 401 — unauthorized —
       // check the token").
@@ -117,6 +117,7 @@ const QList<QPair<QString, QString>>& phrases() {
       // The check before a status write (APP-204).
       {QStringLiteral("the tracker cannot be checked before a write"), QStringLiteral("трекер нельзя проверить перед записью")},
       {QStringLiteral("the tracker's answer did not describe the issue"), QStringLiteral("ответ трекера не описывает задачу")},
+      {QStringLiteral("the tracker did not confirm the requested status"), QStringLiteral("трекер не подтвердил запрошенный статус")},
       {QStringLiteral("could not tell who is signed in"), QStringLiteral("не удалось понять, кто вошёл")},
       {QStringLiteral("the token lacks access to this, or a required scope"),
        QStringLiteral("у токена нет доступа к этому или нужного разрешения")},
@@ -179,7 +180,7 @@ QString translateProviderReason(const QString& reason, bool ru) {
   static const QRegularExpression noTransition(
       QStringLiteral(R"(^this issue has no transition to a status mapped to '([^']*)' — map one in Settings → Integrations$)"));
   if(const auto m = noTransition.match(reason); m.hasMatch()) {
-    return QStringLiteral("у задачи нет перехода в статус, сопоставленный с «%1», — сопоставьте его в Настройки → Интеграции")
+    return QStringLiteral("у задачи нет перехода в статус, сопоставленный с «%1». Проверьте соответствие в разделе Настройки → Трекеры")
         .arg(m.captured(1));
   }
   static const QRegularExpression pagesOnly(QStringLiteral(R"(^(\w+): only (\d+) page\(s\) — (.*)$)"),

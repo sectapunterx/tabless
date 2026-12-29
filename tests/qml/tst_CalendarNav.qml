@@ -57,6 +57,18 @@ TestCase {
                          - Date.UTC(a.getFullYear(), a.getMonth(), a.getDate())) / 86400000);
     }
 
+    function test_local_week_ranges() {
+        const nav = createTemporaryQmlObject('import TodoCpp; CalendarNav {}', host);
+        const first = new Date(2026, 11, 28);
+        const last = new Date(2027, 0, 3);
+        compare(nav.weekTitle(first, last, 2026, "ru"), "28 дек. 2026 – 3 янв. 2027");
+        compare(nav.weekTitle(first, last, 2027, "en"), "Dec 28, 2026 – Jan 3, 2027");
+        const oct = new Date(2026, 9, 26), nov = new Date(2026, 10, 1);
+        compare(nav.weekTitle(oct, nov, 2026, "ru"), "26 окт. – 1 нояб.");
+        compare(nav.weekTitle(oct, nov, 2027, "en"), "Oct 26 – Nov 1, 2026");
+        compare(nav.weekTitle(new Date(2026, 9, 19), new Date(2026, 9, 25), 2026, "ru"), "19–25 октября");
+    }
+
     // ── Stepping ──
 
     // step() is the name MonthView already used, so the keyboard can move the
@@ -91,6 +103,7 @@ TestCase {
         wv.step(-1);
 
         compare(daysBetween(before, wv.weekStart), 0);
+        compare(daysBetween(day, AppController.selectedDate), 0);
     }
 
     function test_the_month_steps_a_month_at_a_time() {

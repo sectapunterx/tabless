@@ -176,6 +176,8 @@ TestCase {
         const ed = editor();
         ed.showForId(d.id);
         ed.setZone(far);
+        tryVerify(() => ed.scopePrompt.opened);
+        ed.scopePrompt.answer("all");
         const until = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 15);
         const occ = AppController.eventOccurrences(new Date(day.getFullYear(), day.getMonth(), day.getDate() - 1), until)
             .filter(o => o.title === "zone probe series");

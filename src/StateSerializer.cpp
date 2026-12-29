@@ -9,6 +9,7 @@
 #include <QJsonValue>
 #include <QSet>
 #include <QTime>
+#include <QUuid>
 
 #include <algorithm>
 #include <functional>
@@ -29,7 +30,7 @@ static_assert(heap::meta::fieldCount<Attachment>() == 4,
               "Attachment gained or lost a field. Update attachmentsToJson/attachmentsFromJson here AND in "
               "src/sync/SyncSerializer.cpp, extend makeFullTask() in tests/test_roundtrip.cpp, "
               "then bump this count.");
-static_assert(heap::meta::fieldCount<Task>() == 28,
+static_assert(heap::meta::fieldCount<Task>() == 30,
               "Task gained or lost a field. Update taskToJson/taskFromJson here AND in "
               "src/sync/SyncSerializer.cpp, extend makeFullTask() in tests/test_roundtrip.cpp, "
               "then bump this count.");
@@ -37,7 +38,7 @@ static_assert(heap::meta::fieldCount<ExternalMeta>() == 22,
               "ExternalMeta gained or lost a field. Update externalMetaToJson/FromJson here AND "
               "in src/sync/SyncSerializer.cpp, extend makeFullTask() in tests/test_roundtrip.cpp, "
               "then bump this count.");
-static_assert(heap::meta::fieldCount<CalEvent>() == 23,
+static_assert(heap::meta::fieldCount<CalEvent>() == 26,
               "CalEvent gained or lost a field. Update eventToJson/eventFromJson here AND in "
               "src/sync/SyncSerializer.cpp, extend makeFullEvent() in tests/test_roundtrip.cpp, "
               "then bump this count.");
@@ -259,6 +260,9 @@ QJsonObject taskToJson(const Task& t) {
   // Unknown keys first, so every key this build owns overwrites a stale copy.
   QJsonObject o = t.extra;
   o["id"] = t.id;
+  if(!t.formerIds.isEmpty()) {
+    o["formerIds"] = QJsonArray::fromStringList(t.formerIds);
+  }
   o["title"] = t.title;
   o["desc"] = t.desc;
   o["priority"] = t.priority;
@@ -302,6 +306,9 @@ QJsonObject taskToJson(const Task& t) {
   // Planning fields (HEAP-124).
   if(!t.labels.isEmpty()) {
     o["labels"] = labelsToJson(t.labels);
+  }
+  if(t.scheduledMinutes > 0) {
+    o[QStringLiteral("scheduledMinutes")] = t.scheduledMinutes;
   }
   if(t.estimateMinutes > 0) {
     o["estimateMinutes"] = t.estimateMinutes;
@@ -353,6 +360,12 @@ Task taskFromJson(const QJsonObject& o) {
     return {};
   };
   t.id = strOf(QLatin1StringView("id"));
+  for(const auto& item : o.value(QStringLiteral("formerIds")).toArray()) {
+    const auto previous = item.toString();
+    if(!previous.isEmpty() && previous != t.id && !t.formerIds.contains(previous)) {
+      t.formerIds.append(previous);
+    }
+  }
   t.title = strOf(QLatin1StringView("title"));
   t.desc = strOf(QLatin1StringView("desc"));
   t.priority = strOf(QLatin1StringView("priority"));
@@ -398,6 +411,7 @@ Task taskFromJson(const QJsonObject& o) {
     t.labels = labelsFromJson(v.toArray());
   }
   t.estimateMinutes = o.value(QLatin1StringView("estimateMinutes")).toInt(0);
+  t.scheduledMinutes = qBound(0, o.value(QStringLiteral("scheduledMinutes")).toInt(), 1440);
   t.someday = o.value(QLatin1StringView("someday")).toBool(false);
   t.assignee = strOf(QLatin1StringView("assignee"));
   if(const QJsonValue v = o.value(QLatin1StringView("externalMeta")); v.isObject()) {
@@ -433,6 +447,7 @@ Task taskFromJson(const QJsonObject& o) {
                                        QStringLiteral("externalProvider"),
                                        QStringLiteral("labels"),
                                        QStringLiteral("estimateMinutes"),
+                                       QStringLiteral("scheduledMinutes"),
                                        QStringLiteral("someday"),
                                        QStringLiteral("assignee"),
                                        QStringLiteral("externalMeta"),
@@ -440,6 +455,7 @@ Task taskFromJson(const QJsonObject& o) {
                                        QStringLiteral("links"),
                                        QStringLiteral("attachments"),
                                        QStringLiteral("local"),
+                                       QStringLiteral("formerIds"),
                                        // Read, never written: schema ≤ 3 and ≤ 9.
                                        QStringLiteral("deadline"),
                                        QStringLiteral("hasTime")};
@@ -520,6 +536,9 @@ QJsonObject eventToJson(const CalEvent& e) {
   o["reminderMinutes"] = e.reminderMinutes;
   // Invitation response: an older build keeps it as an unknown key.
   o["response"] = e.response;
+  o["invitation"] = e.invitation;
+  o["transparency"] = e.transparency;
+  o["conferenceUrl"] = e.conferenceUrl;
   return o;
 }
 
@@ -547,14 +566,18 @@ CalEvent eventFromJson(const QJsonObject& o, const QString& fallbackProfileId) {
   e.url = o["url"].toString();
   e.reminderMinutes = o["reminderMinutes"].toInt(CalEvent::kReminderDefault);
   e.response = o["response"].toString();
-  static const QSet<QString> kKnown = {QStringLiteral("id"),           QStringLiteral("title"),   QStringLiteral("type"),
-                                       QStringLiteral("start"),        QStringLiteral("end"),     QStringLiteral("attendees"),
-                                       QStringLiteral("date"),         QStringLiteral("taskId"),  QStringLiteral("profileId"),
-                                       QStringLiteral("context"),      QStringLiteral("allDay"),  QStringLiteral("endDate"),
-                                       QStringLiteral("rrule"),        QStringLiteral("exdates"), QStringLiteral("masterId"),
-                                       QStringLiteral("originalDate"), QStringLiteral("tz"),      QStringLiteral("location"),
-                                       QStringLiteral("notes"),        QStringLiteral("url"),     QStringLiteral("reminderMinutes"),
-                                       QStringLiteral("response")};
+  e.invitation = o["invitation"].toObject();
+  e.transparency = o["transparency"].toString();
+  e.conferenceUrl = o["conferenceUrl"].toString();
+  static const QSet<QString> kKnown = {QStringLiteral("id"),           QStringLiteral("title"),      QStringLiteral("type"),
+                                       QStringLiteral("start"),        QStringLiteral("end"),        QStringLiteral("attendees"),
+                                       QStringLiteral("date"),         QStringLiteral("taskId"),     QStringLiteral("profileId"),
+                                       QStringLiteral("context"),      QStringLiteral("allDay"),     QStringLiteral("endDate"),
+                                       QStringLiteral("rrule"),        QStringLiteral("exdates"),    QStringLiteral("masterId"),
+                                       QStringLiteral("originalDate"), QStringLiteral("tz"),         QStringLiteral("location"),
+                                       QStringLiteral("notes"),        QStringLiteral("url"),        QStringLiteral("reminderMinutes"),
+                                       QStringLiteral("response"),     QStringLiteral("invitation"), QStringLiteral("transparency"),
+                                       QStringLiteral("conferenceUrl")};
   e.extra = unknownKeys(o, kKnown);
   return e;
 }
@@ -578,6 +601,16 @@ QVector<CalEvent> eventsFromJson(const QJsonArray& a, const QString& fallbackPro
 
 // ───────────────── Note ─────────────────
 
+static QString vaultSourceId(const QString& source) {
+  // Only an opaque ID may leave the machine. Also reject malformed values
+  // on import, before they can be used as keys in the local root registry.
+  if(source.size() != 36) {
+    return {};
+  }
+  const QUuid id = QUuid::fromString(source);
+  return id.isNull() ? QString() : id.toString(QUuid::WithoutBraces);
+}
+
 QJsonObject noteToJson(const Note& n) {
   QJsonObject o;
   o["id"] = n.id;
@@ -594,6 +627,9 @@ QJsonObject noteToJson(const Note& n) {
   }
   if(!n.vaultHash.isEmpty()) {
     o["vaultHash"] = n.vaultHash;
+  }
+  if(const QString source = vaultSourceId(n.vaultSource); !source.isEmpty()) {
+    o["vaultSource"] = source;
   }
   if(!n.frontmatter.isEmpty()) {
     o["frontmatter"] = n.frontmatter;
@@ -612,6 +648,7 @@ Note noteFromJson(const QJsonObject& o) {
   n.updated = dtFromStr(o["updated"].toString());
   n.vaultPath = o["vaultPath"].toString();
   n.vaultHash = o["vaultHash"].toString();
+  n.vaultSource = vaultSourceId(o["vaultSource"].toString());
   n.frontmatter = o["frontmatter"].toString();
   return n;
 }

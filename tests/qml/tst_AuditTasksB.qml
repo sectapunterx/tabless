@@ -71,6 +71,29 @@ TestCase {
         return made;
     }
 
+    function test_capture_uses_default_open_column_and_honours_explicit_done() {
+        const before = AppController.appSettingsJson;
+        const settings = JSON.parse(before || "{}");
+        settings.tasks = Object.assign({}, settings.tasks || {}, {defaultStatus: "prog"});
+        try {
+            AppController.appSettingsJson = JSON.stringify(settings);
+            compare(capture(tc.probe + " preferred").status, "prog");
+            const qc = make('import TodoCpp; QuickCapturePopup { }');
+            qc.openIn("done");
+            tryVerify(() => qc.opened);
+            compare(qc._status, "done");
+            qc.close();
+            tryVerify(() => !qc.opened);
+            settings.tasks.defaultStatus = "done";
+            AppController.appSettingsJson = JSON.stringify(settings);
+            const t = capture(tc.probe + " changed workflow");
+            verify(AppController.statusCategory(t.status) !== "done");
+            compare(t.status, AppController.newTaskDraft("").status);
+        } finally {
+            AppController.appSettingsJson = before;
+        }
+    }
+
     // ── TASKS-7: a link in quick capture stays whole ──
     function test_quick_capture_keeps_a_link_whole() {
         const t = capture(tc.probe + " review https://github.com/sectapunterx/larra/pull/12");

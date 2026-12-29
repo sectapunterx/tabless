@@ -106,8 +106,9 @@ TEST(I18n, Dict_NoKeyIsWrittenTwice) {
   }
 }
 
-// The C++ side has its own EN/RU table (AppController::tr_). A key missing
-// there reaches the toast as the raw key, in both languages.
+// trIn_ checks the C++ tables first, then the application's dictionaries.
+// A shared key must resolve in both languages. Include the controller's
+// other translation units so moving a method cannot hide a missing string.
 TEST(I18n, Tr_EveryKeyUsedInAppController_IsInTheTable) {
   const QString src = readFile(QStringLiteral(HEAP_SRC_DIR "/AppController.cpp"));
   ASSERT_FALSE(src.isEmpty());
@@ -126,13 +127,25 @@ TEST(I18n, Tr_EveryKeyUsedInAppController_IsInTheTable) {
   while(own.hasNext()) {
     table.insert(own.next().captured(1));
   }
+  const auto dict = loadDictionaries();
+  ASSERT_FALSE(dict.en.isEmpty());
+  ASSERT_FALSE(dict.ru.isEmpty());
+  QSet<QString> shared = dict.en;
+  table.unite(shared.intersect(dict.ru));
   static const QRegularExpression use(QStringLiteral(R"re(tr_\("([^"]+)"\))re"));
   QStringList missing;
-  auto it = use.globalMatch(src);
-  while(it.hasNext()) {
-    const QString key = it.next().captured(1);
-    if(!table.contains(key)) {
-      missing << key;
+  const QDir dir(QStringLiteral(HEAP_SRC_DIR));
+  const auto controllers = dir.entryList({QStringLiteral("AppController*.cpp")}, QDir::Files);
+  ASSERT_TRUE(controllers.contains(QStringLiteral("AppController.cpp")));
+  for(const auto& file : controllers) {
+    const auto code = readFile(dir.filePath(file));
+    ASSERT_FALSE(code.isEmpty()) << file.toStdString();
+    auto it = use.globalMatch(code);
+    while(it.hasNext()) {
+      const QString key = it.next().captured(1);
+      if(!table.contains(key)) {
+        missing << file + QStringLiteral(" / ") + key;
+      }
     }
   }
   missing.removeDuplicates();

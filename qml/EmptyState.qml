@@ -69,7 +69,8 @@ Column {
         horizontalAlignment: Text.AlignHCenter
         textFormat: Text.PlainText
         text: root.line
-        color: root.lineLink && lineCA.hovered ? Theme.text : Theme.textDim
+        color: root.lineLink ? (lineCA.hovered ? Theme.text : Theme.link) : Theme.textDim
+        font.underline: root.lineLink && lineCA.hovered
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         font.pixelSize: root.compact ? Theme.fsXs : Theme.fsMd
         wrapMode: Text.WordWrap
@@ -79,6 +80,7 @@ Column {
             visible: root.lineLink
             label: root.line
             role: Accessible.Link
+            showTip: false
             onActivated: root.lineActivated()
         }
     }

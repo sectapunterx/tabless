@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 # C is enabled for the vendored md4c parser (third_party/md4c), the only C in
 # the tree.
-project(heap VERSION 0.13.10 LANGUAGES C CXX)
+project(heap VERSION 0.14.1 LANGUAGES C CXX)
 
 # Windows resource compiler (windres on mingw / rc.exe on MSVC). Required so
 # design/brand-export/tabless/tabless-icon.rc is actually compiled into tabless.exe —
@@ -31,7 +31,7 @@ option(HEAP_USE_CCACHE "Use ccache compiler launcher when available" ON)
 if(HEAP_USE_CCACHE)
     find_program(HEAP_CCACHE_PROGRAM ccache)
     if(HEAP_CCACHE_PROGRAM)
-        message(STATUS "heap: ccache enabled (${HEAP_CCACHE_PROGRAM})")
+        message(STATUS "Tabless: ccache enabled (${HEAP_CCACHE_PROGRAM})")
         set(CMAKE_C_COMPILER_LAUNCHER "${HEAP_CCACHE_PROGRAM}")
         set(CMAKE_CXX_COMPILER_LAUNCHER "${HEAP_CCACHE_PROGRAM}")
     endif()
@@ -40,7 +40,7 @@ endif()
 # ── Fast QML mode — skip AOT compilation during local iterations ──
 option(HEAP_FAST_QML "Skip QML AOT cachegen for instant local QML rebuilds" OFF)
 if(HEAP_FAST_QML)
-    message(STATUS "heap: fast QML mode ON (skipping qmlcachegen AOT compilation)")
+    message(STATUS "Tabless: fast QML mode ON (skipping qmlcachegen AOT compilation)")
     set(QT_QML_NO_CACHEGEN ON)
 endif()
 
@@ -49,13 +49,13 @@ option(HEAP_ENABLE_COVERAGE   "Instrument heap for gcov coverage"          OFF)
 option(HEAP_ENABLE_SANITIZERS "Build heap with AddressSanitizer + UBSan"   OFF)
 
 if(HEAP_ENABLE_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    message(STATUS "heap: coverage instrumentation ON")
+    message(STATUS "Tabless: coverage instrumentation ON")
     add_compile_options(-O0 -g --coverage -fprofile-update=atomic)
     add_link_options(--coverage)
 endif()
 
 if(HEAP_ENABLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    message(STATUS "heap: ASan + UBSan ON")
+    message(STATUS "Tabless: ASan + UBSan ON")
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
     add_link_options(-fsanitize=address,undefined)
     # No QML-to-C++ compilation here: the sanitizers are for heap's own C++,
@@ -88,7 +88,7 @@ find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Widge
 # 6.4: its compiled Main.qml bindings hang at startup and the TodoCpp singletons
 # fail to resolve. Say so, rather than let a build that cannot start look fine.
 if(Qt6_VERSION VERSION_LESS 6.9)
-    message(WARNING "heap: Qt ${Qt6_VERSION} is older than 6.9, which CI and the releases use. "
+    message(WARNING "Tabless: Qt ${Qt6_VERSION} is older than 6.9, which CI and the releases use. "
                     "The app is known not to start on Qt 6.4; use Qt 6.9 or newer.")
 endif()
 # Test is used by the unit suites (QAbstractItemModelTester, QSignalSpy).
@@ -106,9 +106,10 @@ find_package(Qt6 6.2 QUIET OPTIONAL_COMPONENTS Svg)
 
 # QtKeychain stores integration access tokens in the OS keychain (Windows
 # Credential Manager / macOS Keychain / libsecret) instead of plaintext state.
-# Optional: when absent, SecretStore falls back to a private secrets.json.
+# Developer builds without QtKeychain keep new credentials in memory only.
 #   pacman -S mingw-w64-ucrt-x86_64-qtkeychain   (MSYS2 UCRT64)
 #   apt install qtkeychain-qt6-dev               (Debian / Ubuntu)
+option(HEAP_REQUIRE_KEYCHAIN "Require OS-backed credential storage in distributable builds" OFF)
 find_package(Qt6Keychain QUIET)
 
 # ── Baked-in OAuth app credentials ────────────────────────────────
@@ -130,7 +131,6 @@ set(HEAP_OAUTH_KEYS
         TODOIST_CLIENT_ID TODOIST_CLIENT_SECRET
         ASANA_CLIENT_ID ASANA_CLIENT_SECRET
         CLICKUP_CLIENT_ID CLICKUP_CLIENT_SECRET
-        BITBUCKET_CLIENT_ID BITBUCKET_CLIENT_SECRET
 )
 # A maintainer can keep credentials in an untracked file instead of the
 # environment; see docs/INTEGRATIONS.md.
@@ -162,16 +162,16 @@ list(REMOVE_DUPLICATES HEAP_OAUTH_BAKED)
 file(WRITE "${CMAKE_BINARY_DIR}/generated/OAuthClients.gen.h" "${HEAP_OAUTH_GENERATED}")
 if (HEAP_OAUTH_BAKED)
     list(JOIN HEAP_OAUTH_BAKED " " heap_oauth_baked_names)
-    message(STATUS "heap: OAuth app credentials baked in for: ${heap_oauth_baked_names}")
+    message(STATUS "Tabless: OAuth app credentials baked in for: ${heap_oauth_baked_names}")
 else ()
-    message(STATUS "heap: no OAuth app credentials supplied — browser sign-in stays on the providers whose client IDs are public")
+    message(STATUS "Tabless: no OAuth app credentials supplied — browser sign-in stays on the providers whose client IDs are public")
 endif ()
 
 qt_standard_project_setup(REQUIRES 6.4)
 
 # ── Vendored third-party code ─────────────────────────────────────
 # md4c: the CommonMark parser the notes editor is built on. Static, so nothing
-# new enters the Windows portable bundle. See third_party/md4c/README.heap.md.
+# new enters the Windows portable bundle. See third_party/md4c/README.md.
 add_subdirectory(third_party/md4c)
 
 # ── Markdown engine ───────────────────────────────────────────────
@@ -262,6 +262,7 @@ qt_add_library(heap_core STATIC
     src/cal/CalDavClient.cpp
     src/cal/CalDavClient.h
     src/AppControllerPause.cpp
+    src/AppControllerConnections.cpp
     src/AppControllerTrackerEdit.cpp
     src/git/GitRunner.cpp
     src/git/GitWatcher.cpp
@@ -275,7 +276,6 @@ qt_add_library(heap_core STATIC
     src/cli/CliQuery.cpp
     src/text/TaskTextUtils.cpp
     src/text/PersonMatch.cpp
-    src/query/QueryParser.cpp
     src/query/TaskQuery.cpp
     src/notify/NotificationCenter.cpp
     src/notify/NotificationCenter_tray.cpp
@@ -314,6 +314,7 @@ qt_add_library(heap_core STATIC
     src/AppControllerProfiles.cpp
     src/AppControllerSavedViews.cpp
     src/AppControllerSafety.cpp
+    src/AppControllerMattermost.cpp
     src/AppControllerDevTools.cpp
     src/AppControllerSearch.cpp
     src/i18n/I18nCatalog.cpp
@@ -322,7 +323,12 @@ qt_add_library(heap_core STATIC
     src/recap/PeriodRetro.cpp
     src/git/BranchTodoScanner.cpp
     src/AppControllerCodeOwners.cpp
+    src/AppControllerGitWork.cpp
     src/AppControllerMr.cpp
+    src/AppControllerReview.cpp
+    src/AppControllerInbox.cpp
+    src/AppControllerTickets.cpp
+    src/AppControllerWorklog.cpp
     src/AppControllerThreads.cpp
     src/AppControllerCoachMarks.cpp
     src/safety/SafetyText.cpp
@@ -337,15 +343,20 @@ qt_add_library(heap_core STATIC
     # ── audit-know: begin ──
     src/storage/Attachments.cpp
     src/AppControllerAttachments.cpp
+    src/AppControllerAttachmentCleanup.cpp
+    src/AppControllerVault.cpp
+    src/AppControllerVaultLive.cpp
     src/AppControllerPresence.cpp
     src/AppControllerNetwork.cpp
     src/AppControllerCalendar.cpp
     src/AppControllerCompanion.cpp
+    src/AppControllerWorkspace.cpp
     src/AppControllerMeetingNotes.cpp
     src/AppControllerSync.cpp
     src/platform/DeepLink.cpp
     src/notes/MeetingNotes.cpp
-    src/git/TicketWaits.cpp
+    src/DocsCatalog.cpp
+    src/WindowPlacement.cpp
     src/git/RepoDiscovery.cpp
     src/sync/GitSyncEngine.cpp
     # ── audit-know: end ──
@@ -358,6 +369,8 @@ qt_add_library(heap_core STATIC
     src/history/TaskHistory.cpp
     # Moving tasks between profiles (A5-14).
     src/profile/ProfileMove.cpp
+    src/profile/ProfileArchive.cpp
+    src/ProfileTransfer.cpp
     src/integrations/AutoSync.h
     src/integrations/LiveSync.h
     src/integrations/IntegrationI18n.cpp
@@ -367,6 +380,7 @@ qt_add_library(heap_core STATIC
     # ── audit-int: end ──
     # ── audit-perf: begin ──
     # ── audit-perf: end ──
+    src/markdown/NoteWebLinks.cpp
     src/markdown/MdDocument.cpp
     src/markdown/InlineCodeFrames.cpp
     src/markdown/MarkdownEditorController.cpp
@@ -377,11 +391,16 @@ qt_add_library(heap_core STATIC
     src/integrations/TrackerImages.cpp
     src/integrations/GithubProvider.cpp
     src/integrations/JiraProvider.cpp
+    src/integrations/JiraTicket.cpp
+    src/integrations/JiraWorklog.cpp
     src/integrations/SmartChecklist.cpp
     src/integrations/SmartChecklistEdit.cpp
     src/integrations/JiraContentWrite.cpp
     src/integrations/GitlabProvider.cpp
     src/integrations/RestIssueProvider.cpp
+    src/integrations/ForgeReview.cpp
+    src/integrations/ForgeTicket.cpp
+    src/integrations/OwnerReview.cpp
     src/integrations/TrelloProvider.cpp
     src/integrations/SecretStore.cpp
     src/integrations/OAuthManager.cpp
@@ -426,8 +445,25 @@ set_source_files_properties(qml/I18n.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 set_source_files_properties(qml/IntegrationActivity.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 set_source_files_properties(qml/Workspace.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
+# These scripts use the context of their explicit importers (for example
+# I18n, Theme and AppController). Exporting them in qmldir would evaluate
+# all seven for every component importing TodoCpp, including every delegate.
+set_source_files_properties(
+    qml/TaskDates.js qml/Effort.js qml/NotesWidth.js qml/SidebarWidth.js
+    qml/QueryWords.js qml/Search.js qml/SettingsIndex.js
+    PROPERTIES QT_QML_SKIP_QMLDIR_ENTRY TRUE
+)
+
+# Qt 6.9.3 can loop while tracing nested QVariantMaps held by generated
+# C++ bindings. Changing profiles in Today triggered this in the GC.
+# Retain cached bytecode on these SDKs. Qt 6.10.2 has the corrected
+# AOT traversal, so newer kits still get the native bindings.
+if(Qt6_VERSION VERSION_LESS "6.10.2" AND NOT HEAP_FAST_QML)
+    set_property(TARGET heap_core APPEND PROPERTY QT_QMLCACHEGEN_ARGUMENTS "--only-bytecode")
+endif()
+
 # URI stays "TodoCpp" so existing `import TodoCpp` statements throughout qml/
-# don't have to be touched. The user-facing app name is heap.
+# don't have to be touched. The user-facing app name is Tabless.
 qt_add_qml_module(heap_core
     URI TodoCpp
     VERSION 1.0
@@ -453,6 +489,8 @@ qt_add_qml_module(heap_core
         qml/Workspace.qml
         qml/CustomDashboardView.qml
         qml/StudioWidgetBody.qml
+        qml/DayPlanRows.js
+        qml/WorkItemPicker.qml
         qml/StudioTopBar.qml
         qml/StudioElementsPopover.qml
         qml/StudioElementPreview.qml
@@ -464,6 +502,9 @@ qt_add_qml_module(heap_core
         qml/CursorBar.qml
         qml/TextCaret.qml
         qml/TaskCiPanel.qml
+        qml/ReviewDialog.qml
+        qml/TicketDialog.qml
+        qml/TrackerFormFields.qml
         qml/CiPopover.qml
         qml/TaskOwnersPanel.qml
         qml/TaskThreadsPanel.qml
@@ -480,7 +521,6 @@ qt_add_qml_module(heap_core
         qml/IssueType.js
         qml/AutoScrollMarker.qml
         qml/LensTabs.qml
-        qml/QueryBar.qml
         qml/Pseudo.js
         # ── audit-plat: begin ──
         qml/StorageBanner.qml
@@ -497,6 +537,8 @@ qt_add_qml_module(heap_core
         qml/SeriesScopeDialog.qml
         qml/SyncConflictDialog.qml
         qml/TrackerPushConfirmDialog.qml
+        qml/TrackerStatusQueue.qml
+        qml/JiraTransitionDialog.qml
         # errors & sync (0.8.1, R2-035…054)
         qml/TrackerStrip.qml
         qml/DamagedFileDialog.qml
@@ -512,14 +554,20 @@ qt_add_qml_module(heap_core
         qml/DevToolsWindow.qml
         qml/ContextBreadcrumbPopup.qml
         qml/EventLogDialog.qml
+        qml/InboxPanel.qml
         qml/TimeMachineDialog.qml
         qml/EndOfDayDialog.qml
         # ── audit-time: end ──
         # ── audit-know: begin ──
         qml/VaultImportDialog.qml
+        qml/VaultFileDialog.qml
+        qml/GitRepoPicker.qml
+        qml/GitWorkDialog.qml
+        qml/GitContextDialog.qml
         qml/TableImportDialog.qml
         qml/LinkConfirmDialog.qml
         qml/AttachmentChips.qml
+        qml/AttachmentImport.qml
         # ── audit-know: end ──
         # ── audit-ux: begin ──
         qml/PaletteMatch.js
@@ -562,7 +610,11 @@ qt_add_qml_module(heap_core
         qml/AppSwitch.qml
         qml/SwitchTrack.qml
         qml/TaskMenuHost.qml
+        qml/RepeatTaskDialog.qml
+        qml/ExitGuard.qml
+        qml/GitSyncReview.qml
         qml/TaskDocument.qml
+        qml/WaitingQuestion.qml
         # The local layer in the document and on the card (APP-236…241, 251).
         qml/TaskLocalChecklist.qml
         qml/TaskSmartChecklist.qml
@@ -574,7 +626,9 @@ qt_add_qml_module(heap_core
         qml/TaskRelations.qml
         qml/TaskCommentDraft.qml
         qml/TaskTrackerComments.qml
+        qml/SentryEventPanel.qml
         qml/TaskSessions.qml
+        qml/WorklogDialog.qml
         qml/TaskCardLocal.qml
         qml/MdBlockEditor.qml
         qml/MdLiveDecorations.qml
@@ -591,15 +645,21 @@ qt_add_qml_module(heap_core
         qml/SelectionBar.qml
         qml/WeekView.qml
         qml/CalendarView.qml
+        qml/CalendarEmptyState.qml
+        qml/CalendarCoverage.qml
+        qml/CalendarMeetings.qml
+        qml/CalendarExportOptions.qml
         qml/CalendarNav.qml
         qml/UndatedTray.qml
         qml/MonthView.qml
         qml/DatePickerPopup.qml
+        qml/TaskColumns.qml
         qml/TaskEditor.qml
         qml/EventEditor.qml
         qml/PersonEditor.qml
         qml/PersonPicker.qml
         qml/PeopleDialog.qml
+        qml/MattermostConversation.qml
         qml/PersonMenu.qml
         qml/ProfileDeleteDialog.qml
         qml/ProfileMoveDialog.qml
@@ -621,13 +681,13 @@ qt_add_qml_module(heap_core
         qml/DiscardPrompt.qml
         qml/DesktopKeys.js
         qml/AttachmentMenu.qml
+        qml/AttachmentOpenDialog.qml
         qml/TextEditMenu.qml
         qml/ThemeSettings.qml
         qml/ColorPickerPopup.qml
         qml/PillButton.qml
         qml/ProfileEditor.qml
         qml/CommandPalette.qml
-        qml/HotkeysPanel.qml
         qml/KeyCheatSheet.qml
         qml/KeyPendingBar.qml
         qml/NotesView.qml
@@ -635,6 +695,7 @@ qt_add_qml_module(heap_core
         qml/DocsPageDraft.qml
         qml/NoteSwitcher.qml
         qml/NoteFindBar.qml
+        qml/KnowledgeLinks.qml
         qml/MdView.qml
         qml/SettingsView.qml
         qml/SettingsGroup.qml
@@ -663,12 +724,14 @@ qt_add_qml_module(heap_core
         qml/SplashScreen.qml
         qml/QuickCapturePopup.qml
         qml/ReminderCapture.qml
+        qml/ToolWindow.qml
         qml/CaptureWindow.qml
         qml/CompanionWindow.qml
+        qml/ScratchpadBinding.qml
+        qml/FocusState.qml
         qml/FocusPillWindow.qml
         qml/QuickCaptureNotesPopup.qml
         qml/MentionAutocomplete.qml
-        qml/DocsStarter.js
         qml/Mention.js
         qml/Attendees.js
         qml/EventRule.js
@@ -694,6 +757,7 @@ qt_add_qml_module(heap_core
         qml/KeyRules.js
     SOURCES
         src/AppController.h
+        src/ProfileTransfer.h
         src/Models.h
         src/TaskFilterProxy.h
         src/SampleData.h
@@ -716,9 +780,9 @@ qt_add_qml_module(heap_core
         src/git/PrFacts.h
         src/text/TaskTextUtils.h
         src/text/PersonMatch.h
-        src/query/QueryParser.h
         src/query/TaskQuery.h
         src/notes/NoteLinks.h
+        src/markdown/NoteWebLinks.h
         src/markdown/MdDocument.h
         src/markdown/InlineCodeFrames.h
         src/markdown/MarkdownEditorController.h
@@ -726,6 +790,7 @@ qt_add_qml_module(heap_core
         src/markdown/MdTableEditor.h
         src/notify/NotificationCenter.h
         src/notify/EventLog.h
+        src/notify/ActionInbox.h
         src/platform/GlobalHotkey.h
         src/platform/X11Keys.h
         src/platform/AltGrGuard.h
@@ -765,7 +830,8 @@ qt_add_qml_module(heap_core
         src/sync/GitSyncEngine.h
         src/platform/DeepLink.h
         src/notes/MeetingNotes.h
-        src/git/TicketWaits.h
+        src/DocsCatalog.h
+        src/WindowPlacement.h
         src/git/RepoDiscovery.h
         src/update/Updater.h
         src/update/FeatureBuild.h
@@ -876,13 +942,15 @@ if (TARGET Qt6::Svg)
 endif()
 
 # QtKeychain (imported target `qt6keychain`) backs SecretStore's OS-keychain
-# path; when it isn't found, SecretStore compiles the secrets.json fallback.
+# path. Packages must never silently lose credential persistence.
 if (TARGET qt6keychain)
     target_link_libraries(heap_core PUBLIC qt6keychain)
     target_compile_definitions(heap_core PRIVATE HEAP_USE_KEYCHAIN=1)
-    message(STATUS "heap: integration tokens stored in the OS keychain (QtKeychain)")
+    message(STATUS "Tabless: integration tokens stored in the OS keychain (QtKeychain)")
+elseif(HEAP_REQUIRE_KEYCHAIN)
+    message(FATAL_ERROR "Qt6Keychain is required for release builds")
 else()
-    message(STATUS "heap: QtKeychain not found — integration tokens use the secrets.json fallback")
+    message(STATUS "Tabless: QtKeychain unavailable, sign-ins last only for this session")
 endif()
 
 # ── Provider registry, with the baked OAuth credentials ──────────
@@ -913,9 +981,8 @@ qt_add_executable(heap WIN32 MACOSX_BUNDLE
 # Main.qml) fail to load at runtime. Linking the plugin force-references them.
 target_link_libraries(heap PRIVATE heap_core heap_coreplugin heap_provider_registry)
 target_compile_options(heap PRIVATE "${HEAP_WARNING_OPTIONS}")
-# The product is Tabless (APP-283; lowkey 0.8, heap before); the CMake targets
-# keep their names, the files they make carry the new one: tabless(.exe), and
-# Tabless.app on macOS, where the bundle's name is what Finder and the Dock show.
+# The desktop executable is tabless(.exe) or Tabless.app on macOS, where the
+# bundle's name is what Finder and the Dock show.
 if(APPLE)
     set_target_properties(heap PROPERTIES OUTPUT_NAME Tabless)
 else()
@@ -942,32 +1009,20 @@ if(WIN32)
     set_target_properties(heap-updater PROPERTIES OUTPUT_NAME tabless-updater)
     add_dependencies(heap heap-updater)
 
-    # ── lowkey.exe, kept as a launcher (APP-283) ──
-    # What lowkey 0.8 left pointing at lowkey.exe — its updater's restart,
-    # shortcuts, a login entry — starts tabless.exe through this. No Qt,
-    # static runtime.
-    add_executable(heap-legacy-launcher WIN32 src/updater/legacy_launcher_win.cpp)
-    set_target_properties(heap-legacy-launcher PROPERTIES OUTPUT_NAME lowkey)
-    target_compile_definitions(heap-legacy-launcher PRIVATE UNICODE _UNICODE)
-    target_link_libraries(heap-legacy-launcher PRIVATE user32)
-    target_compile_options(heap-legacy-launcher PRIVATE "${HEAP_WARNING_OPTIONS}")
-    if(MINGW)
-        target_link_options(heap-legacy-launcher PRIVATE -municode -static)
-    endif()
-    add_dependencies(heap heap-legacy-launcher)
-
-    # ── heap-cli (APP-173) — the console front door to heap.exe ──
-    # heap.exe is a GUI-subsystem binary, so cmd and PowerShell neither wait
+    # ── tabless-cli.exe (APP-173) ──
+    # tabless.exe is a GUI-subsystem binary, so cmd and PowerShell neither wait
     # for it nor see its exit code. This console binary runs it with the
     # shell waits for it. It answers the questions (now, list, today) itself
     # with only QtCore/Gui/Network loaded — `now` runs in a shell prompt, and
-    # heap.exe with all of Qt Quick takes ~200 ms just to start — and runs
-    # heap.exe with its own console handles for add/done/open, passing the exit
+    # tabless.exe with all of Qt Quick takes ~200 ms just to start — and runs
+    # tabless.exe with its own console handles for add/done/open, passing the exit
     # code through. Same sources as heap_core, compiled lean (no AppController).
     add_executable(heap-cli
         src/cli/heapcli_win.cpp
         src/cli/CliConsole.cpp
         src/cli/CliCore.cpp
+        src/safety/Standup.cpp
+        src/safety/SafetyText.cpp
         src/cli/CliQuery.cpp
         src/git/BranchTaskMatcher.cpp
         src/git/BranchTaskResolve.cpp
@@ -1127,7 +1182,7 @@ if(APPLE)
                 set(_heap_icns "${CMAKE_BINARY_DIR}/heap.icns")
             endif()
         else()
-            message(STATUS "heap: no heap.icns and rsvg-convert/iconutil unavailable — bundle will use Qt's default icon")
+            message(STATUS "Tabless: no heap.icns and rsvg-convert/iconutil unavailable — bundle will use Qt's default icon")
         endif()
     endif()
     if(EXISTS "${_heap_icns}")
@@ -1167,7 +1222,7 @@ if(WIN32)
         set(MSYS_QT_LIBEXEC "${MSYS_ROOT}/ucrt64/share/qt6/libexec")
         set(MSYS_QT_SHARE_BIN "${MSYS_ROOT}/ucrt64/share/qt6/bin")
 
-        set(PORTABLE_DIR "${CMAKE_BINARY_DIR}/heap-portable")
+        set(PORTABLE_DIR "${CMAKE_BINARY_DIR}/tabless-portable")
 
         # PATH override for the windeployqt invocation only: prepend the Qt
         # tool dirs so its `QProcess::start("qmlimportscanner.exe")` finds
@@ -1180,7 +1235,7 @@ if(WIN32)
             "${MSYS_BIN_DIR};${MSYS_QT_LIBEXEC};${MSYS_QT_SHARE_BIN}")
 
         # Bundle the Universal CRT so the portable zip launches on a clean or
-        # older Windows. heap.exe and the qwindows platform plugin statically
+        # older Windows. tabless.exe and the qwindows platform plugin statically
         # import api-ms-win-crt-*.dll; on a fully-updated Win10/11 those are an
         # OS component, but on a fresh/un-updated/LTSC/Win8.1 machine they are
         # absent and the loader aborts before main() with
@@ -1206,13 +1261,12 @@ if(WIN32)
         endif()
 
         add_custom_target(portable
-                DEPENDS heap heap-updater heap-cli heap-legacy-launcher
+                DEPENDS heap heap-updater heap-cli
                 COMMAND ${CMAKE_COMMAND} -E rm -rf          "${PORTABLE_DIR}"
                 COMMAND ${CMAKE_COMMAND} -E make_directory  "${PORTABLE_DIR}"
                 COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:heap>" "${PORTABLE_DIR}/"
                 COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:heap-updater>" "${PORTABLE_DIR}/"
                 COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:heap-cli>" "${PORTABLE_DIR}/"
-                COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:heap-legacy-launcher>" "${PORTABLE_DIR}/"
                 COMMAND ${CMAKE_COMMAND} -E env "PATH=${_windeploy_path}"
                         ${WINDEPLOYQT_EXECUTABLE}
                         --no-translations
@@ -1226,7 +1280,7 @@ if(WIN32)
                 ${_copy_ucrt}
                 COMMAND ${CMAKE_COMMAND} -E copy_directory "${MSYS_QML_DIR}/QtQuick"  "${PORTABLE_DIR}/QtQuick"
                 # Drop the Controls styles other than Basic and the QML modules
-                # heap never imports (Particles, LocalStorage → Qt6Sql) before
+                # Tabless never imports (Particles, LocalStorage → Qt6Sql) before
                 # the closure walk below, which re-adds anything still needed.
                 COMMAND bash "${CMAKE_SOURCE_DIR}/packaging/windows/prune-bundle.sh" "${PORTABLE_DIR}"
                 # windeployqt bundles Qt's own DLLs + plugins but not qtkeychain
@@ -1240,7 +1294,7 @@ if(WIN32)
                         "${PORTABLE_DIR}" "${MSYS_BIN_DIR}"
                 # Tells an in-app update this folder is a release's portable
                 # bundle (APP-125). The installer packs it too, but there
-                # unins000.exe beside heap.exe decides first.
+                # unins000.exe beside tabless.exe decides first.
                 COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_SOURCE_DIR}/packaging/windows/tabless-portable.txt" "${PORTABLE_DIR}/"
                 COMMENT "Assembling portable bundle → ${PORTABLE_DIR}"
         )

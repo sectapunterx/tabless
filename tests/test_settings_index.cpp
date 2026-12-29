@@ -42,9 +42,15 @@ struct IndexEntry {
 
 QList<IndexEntry> loadIndex() {
   const QString src = readFile(qmlPath(QStringLiteral("SettingsIndex.js")));
+  const auto begin = src.indexOf(QStringLiteral("var ITEMS = ["));
+  const auto end = src.indexOf(QStringLiteral("\n];"), begin);
+  if(begin < 0 || end < 0) {
+    return {};
+  }
+  const auto catalog = src.mid(begin, end - begin);
   static const QRegularExpression rx(QStringLiteral(R"re(\[\s*"(\w+)"\s*,\s*"(\w+)"\s*,\s*"([^"]+)"\s*(?:,\s*"[^"]+"\s*)?\])re"));
   QList<IndexEntry> out;
-  auto it = rx.globalMatch(src);
+  auto it = rx.globalMatch(catalog);
   while(it.hasNext()) {
     const auto m = it.next();
     out.append({m.captured(1), m.captured(2), m.captured(3)});

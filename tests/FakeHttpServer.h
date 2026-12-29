@@ -26,7 +26,7 @@ namespace heap::testing {
 class FakeHttpServer {
  public:
   struct Response {
-    int status = 200;
+    int status = 200;  // 0 closes the connection after the request, without an HTTP response.
     QByteArray body = "{}";
     QList<QPair<QByteArray, QByteArray>> headers;  // extra response headers (e.g. Mattermost's "Token")
   };
@@ -191,6 +191,10 @@ class FakeHttpServer {
     m_requests.append(req);
 
     const Response r = responseFor(req);
+    if(r.status == 0) {
+      sock->disconnectFromHost();
+      return;
+    }
     QByteArray out = "HTTP/1.1 " + QByteArray::number(r.status) + " " + reason(r.status) + "\r\n";
     out += "Content-Type: application/json\r\n";
     for(const auto& h : r.headers) {

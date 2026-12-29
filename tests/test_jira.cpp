@@ -1173,6 +1173,7 @@ TEST(JiraSprint, TheActiveOneWins_AClosedOneIsNeverShown) {
   ])")
                              .array();
   const QJsonObject s = jiraCurrentSprint(two);
+  EXPECT_EQ(s.value(QStringLiteral("id")).toString(), QStringLiteral("2"));
   EXPECT_EQ(s.value(QStringLiteral("name")).toString(), QStringLiteral("S 14"));
   EXPECT_EQ(s.value(QStringLiteral("state")).toString(), QStringLiteral("active"));
   EXPECT_EQ(s.value(QStringLiteral("end")).toString(), QStringLiteral("2026-10-16T17:00:00.000Z"));
@@ -1194,6 +1195,7 @@ TEST(JiraSprint, ServerStringsAreRead) {
       QStringLiteral("com.atlassian.greenhopper.service.sprint.Sprint@1a2b[id=7,rapidViewId=3,state=ACTIVE,name=Team, sprint 7,"
                      "startDate=2026-10-05T09:00:00.000+03:00,endDate=2026-10-16T18:00:00.000+03:00,completeDate=<null>,sequence=7]")};
   const QJsonObject s = heap::integrations::jiraCurrentSprint(server);
+  EXPECT_EQ(s.value(QStringLiteral("id")).toString(), QStringLiteral("7"));
   EXPECT_EQ(s.value(QStringLiteral("name")).toString(), QStringLiteral("Team, sprint 7"));
   EXPECT_EQ(s.value(QStringLiteral("state")).toString(), QStringLiteral("active"));
   EXPECT_EQ(s.value(QStringLiteral("end")).toString(), QStringLiteral("2026-10-16T18:00:00.000+03:00"));
@@ -1208,6 +1210,101 @@ TEST(JiraSprint, AnIssueCarriesItsSprintOnlyWhenTheSiteHasTheField) {
   const QVector<ExternalTask> without = parseJiraIssues(json, QStringLiteral("https://x"));
   ASSERT_EQ(without.size(), 1);
   EXPECT_TRUE(without.at(0).details.isEmpty());
+}
+
+TEST_F(JiraNetwork, DisconnectedSearchRetriesTheSamePageOnlyOnceOnCloudAndServer) {
+  for(const auto deployment : {heap::integrations::JiraDeployment::Cloud, heap::integrations::JiraDeployment::Server}) {
+    FakeJira server;
+    const QByteArray search =
+        deployment == heap::integrations::JiraDeployment::Cloud ? "POST /rest/api/3/search/jql" : "POST /rest/api/2/search";
+    server.routeSequence(search, {{0}, {200, R"({"isLast":true,"issues":[{"key":"LTE-1","fields":{"summary":"one"}}]})"}});
+    heap::integrations::JiraProvider p;
+    p.setConfig(server.base(), QStringLiteral("me@example.com"), QStringLiteral("tok"), QStringLiteral("project = LTE"));
+    p.setDeployment(deployment);
+    int successes = 0;
+    int failures = 0;
+    QObject::connect(&p, &heap::integrations::IntegrationProvider::tasksFetched, &p, [&](const QVector<ExternalTask>& tasks) {
+      ++successes;
+      ASSERT_EQ(tasks.size(), 1);
+      EXPECT_EQ(tasks.first().externalId, QStringLiteral("LTE-1"));
+    });
+    QObject::connect(&p, &heap::integrations::IntegrationProvider::pullFailed, &p, [&](int, const QString&) {
+      ++failures;
+    });
+    p.pullTasks();
+    ASSERT_TRUE(heap::testing::waitUntil([&] {
+      return successes + failures > 0;
+    }));
+    EXPECT_EQ(successes, 1);
+    EXPECT_EQ(failures, 0);
+    QList<QByteArray> bodies;
+    for(const auto& req : server.requests()) {
+      if(req.key() == search) {
+        bodies.append(req.body);
+      }
+    }
+    ASSERT_EQ(bodies.size(), 2);
+    EXPECT_FALSE(bodies.first().isEmpty());
+    EXPECT_EQ(bodies.first(), bodies.last());
+
+    server.routeSequence(search, {{0}});
+    p.pullTasks();
+    ASSERT_TRUE(heap::testing::waitUntil([&] {
+      return successes + failures > 1;
+    }));
+    EXPECT_EQ(successes, 1);
+    EXPECT_EQ(failures, 1);
+    EXPECT_EQ(server.seen().count(search), 4);
+  }
+}
+
+TEST_F(JiraNetwork, DisconnectedProbeStopsWhenTheAccountChangesOrIsRemoved) {
+  for(const bool remove : {true, false}) {
+    FakeJira server;
+    const QByteArray search = "POST /rest/api/3/search/jql";
+    server.routeSequence(search, {{0}, {200, R"({"issues":[]})"}});
+    heap::integrations::JiraProvider p;
+    p.setConfig(server.base(), QStringLiteral("me@example.com"), QStringLiteral("tok"), QString());
+    p.setDeployment(heap::integrations::JiraDeployment::Cloud);
+    bool done = false;
+    QObject::connect(&p, &heap::integrations::IntegrationProvider::changesProbed, &p, [&](bool ok) {
+      EXPECT_FALSE(ok);
+      done = true;
+    });
+    p.probeChanges(5);
+    if(remove) {
+      p.retire();
+    } else {
+      p.setConfig(server.base(), QStringLiteral("another@example.com"), QStringLiteral("other"), QString());
+      p.setDeployment(heap::integrations::JiraDeployment::Cloud);
+    }
+    ASSERT_TRUE(waitFor(done));
+    EXPECT_EQ(server.seen().count(search), 1);
+  }
+}
+
+TEST_F(JiraNetwork, DisconnectedCommentIsNeverReplayed) {
+  FakeJira server;
+  server.route("GET /rest/api/3/issue/LTE-1", {200, R"({"key":"LTE-1","fields":{"project":{"key":"LTE"}}})"});
+  const QByteArray comment = "POST /rest/api/3/issue/LTE-1/comment";
+  server.routeSequence(comment, {{0}, {201, R"({"id":"99"})"}});
+  heap::integrations::JiraProvider p;
+  p.setConfig(server.base(), QStringLiteral("me@example.com"), QStringLiteral("tok"), QString());
+  p.setDeployment(heap::integrations::JiraDeployment::Cloud);
+  bool done = false;
+  p.postComment(
+      QStringLiteral("LTE-1"),
+      QStringLiteral("LTE"),
+      QStringLiteral("Check the build"),
+      [] {
+        return true;
+      },
+      [&](bool ok, const QString&) {
+        EXPECT_FALSE(ok);
+        done = true;
+      });
+  ASSERT_TRUE(waitFor(done));
+  EXPECT_EQ(server.seen().count(comment), 1);
 }
 
 TEST_F(JiraNetwork, PullAsksForTheSprintFieldOnce_AndOnlyWhenTheSiteHasOne) {
@@ -1326,6 +1423,7 @@ TEST_F(JiraNetwork, ProbeReportsRetryAfterOnA429) {
   ASSERT_TRUE(waitFor(done));
   EXPECT_FALSE(ok);
   EXPECT_EQ(status, 429);
+  EXPECT_EQ(server.seen().count("POST /rest/api/3/search/jql"), 1);
   EXPECT_EQ(retryAfter, 42);
 }
 

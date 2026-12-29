@@ -12,23 +12,23 @@ Item {
     id: root
     property string searchText: ""
     readonly property var stages: ["backlog", "todo", "prog", "half", "blocked", "review", "done"]
-    readonly property string _searchKeepDone: root.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim()
+    readonly property string _searchKeepDone: QueryWords.boardQuery(root.searchText)
     // The applied saved view's query, as the folded Done column reads it:
     // strict there too (IDIOT-TASKS-11).
-    readonly property string _strictKeepDone: AppController.strictQuery.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim()
+    readonly property string _strictKeepDone: QueryWords.boardQuery(AppController.strictQuery)
     // How every column is ordered. "manual" is the board's own rank, which is
     // what a drag writes; the others are read-only views over the same cards,
     // so switching back to manual restores the order the user arranged rather
     // than whatever the last sort left behind.
     property string sortMode: "manual"
     property var prioritiesFilter: ({})
-    property var scheduleMap: ({})
     property bool showArchived: false
     // The card under the cursor, read by Main.qml so a single-key action knows
     // which ticket it means when nothing is selected (HEAP-117).
     property string hoveredTaskId: ""
     signal taskClicked(string id)
     signal createInStatus(string statusId)
+    signal archiveRequested()
     // "сбросить фильтр · Esc" under a filter that found nothing (DG-160).
     signal resetFilterRequested()
 
@@ -796,7 +796,10 @@ Item {
     }
     // E: archive the selection, or the cursor's card when nothing is selected.
     function archiveCursor() {
-        if (AppController.selectionCount > 0) { AppController.setSelectedTasksArchived(true); return; }
+        if (AppController.selectionCount > 0) {
+            AppController.setSelectedTasksArchived(AppController.selectedArchivedCount() === 0);
+            return;
+        }
         const id = root._actionCardId();
         if (!id) return;
         // Keep the cursor on the board: step to a neighbour first.
@@ -806,7 +809,7 @@ Item {
             const ids = cols[pos.col].ids;
             root.cursorTaskId = pos.row + 1 < ids.length ? ids[pos.row + 1] : (pos.row > 0 ? ids[pos.row - 1] : "");
         }
-        AppController.setArchived(id, true);
+        AppController.setArchived(id, !AppController.taskById(id).archived);
     }
 
     function toggleCursorSelection() {
@@ -1083,7 +1086,7 @@ Item {
                     // done-stage column, and whether it is folded (APP-262).
                     property var board: null
                     property bool isDone: false
-                    readonly property string category: (AppController.statuses, AppController.statusCategory(col.statusId))
+                    readonly property string category: AppController.statuses.length > 0 ? AppController.statusCategory(col.statusId) : ""
                     property bool folded: false
                     // Folded by the narrow board (BoardFit), not by its own
                     // fold; a Done folded so is a strip too, not the wide
@@ -1139,7 +1142,11 @@ Item {
                     // limit the badge turns, and that is all it does: a hard
                     // cap would make a drag silently do nothing, which reads
                     // as a bug rather than as a rule.
-                    readonly property int wipLimit: col.swip > 0 ? col.swip : AppController.effectiveWipLimit(col.statusId)
+                    readonly property int wipLimit: {
+                        if (col.swip > 0) return col.swip;
+                        if (!AppController.statuses.length || AppController.devTools.wipCycleTime === false) return 0;
+                        return AppController.effectiveWipLimit(col.statusId);
+                    }
                     // The column's real load, not what a filter leaves on
                     // screen (IDIOT-TASKS-12).
                     readonly property int loadCount: Number(AppController.statusCounts[col.statusId] || 0)
@@ -1481,12 +1488,14 @@ Item {
                                 }
                                 Item {
                                     id: nameBox
-                                    // As wide as the name, shrinking only when
-                                    // the column has no room for it (then the
-                                    // count still follows it).
-                                    Layout.preferredWidth: Math.max(0, Math.min(nameMetrics.advanceWidth + 1,
-                                        headRow.width - colorSwatch.width - cntPill.implicitWidth - 3 * headRow.spacing))
-                                    Layout.preferredHeight: 22
+                                    // The local move hint shares the name's line. Reserve its
+                                    // measured width before eliding a long column name.
+                                    readonly property real hintWidth: Math.ceil(localOnlyFm.advanceWidth) + 1
+                                    readonly property real extra: localOnlyText.visible ? hintWidth + headRow.spacing : 0
+                                    readonly property real reserved: localOnlyText.visible ? 0 : cntPill.implicitWidth + headRow.spacing
+                                    Layout.preferredWidth: Math.max(0, Math.min(nameMetrics.advanceWidth + 1 + extra,
+                                        headRow.width - colorSwatch.width - reserved - 2 * headRow.spacing))
+                                    Layout.preferredHeight: Math.max(Theme.px(22), colName.implicitHeight)
                                     TextMetrics {
                                         id: nameMetrics
                                         font: colName.font
@@ -1507,7 +1516,23 @@ Item {
                                         font.pixelSize: Theme.fsMd
                                         font.weight: Style.fills ? Theme.fwHeading : Theme.fwBody
                                         elide: Text.ElideRight
-                                        width: parent.width
+                                        width: Math.max(0, nameBox.width - nameBox.extra)
+                                    }
+                                    TextMetrics { id: localOnlyFm; font: localOnlyText.font; text: localOnlyText.text }
+                                    Text {
+                                        id: localOnlyText
+                                        objectName: "column-drop-local-only"
+                                        visible: col.dragOver && col.dropLocalOnly && !col.folded
+                                        anchors.left: colName.right
+                                        anchors.leftMargin: headRow.spacing
+                                        anchors.verticalCenter: colName.verticalCenter
+                                        width: Math.max(0, Math.min(nameBox.hintWidth, nameBox.width - headRow.spacing))
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                        text: I18n.t("kanban.drop.localOnly")
+                                        color: Theme.textDim
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsXs
                                     }
                                     MouseArea {
                                         anchors.fill: parent
@@ -1581,7 +1606,7 @@ Item {
                                         id: cntT; anchors.centerIn: parent
                                         textFormat: Text.PlainText
                                         text: col.wipLimit > 0
-                                            ? col.shownCount + "/" + col.wipLimit
+                                            ? col.loadCount + "/" + col.wipLimit
                                             : col.shownCount
                                         color: col.overWip ? Theme.signalUrgent : Theme.textDim
                                         font.family: Theme.fontUi
@@ -1595,9 +1620,13 @@ Item {
                                     Accessible.name: col.overWip
                                         ? I18n.t("kanban.wip.over").arg(col.statusName).arg(col.wipLimit)
                                         : cntT.text
-                                    QQC.ToolTip.visible: col.overWip && wipHover.hovered
-                                    QQC.ToolTip.text: I18n.t("kanban.wip.over").arg(col.statusName).arg(col.wipLimit)
-                                    HoverHandler { id: wipHover }
+                                    ClickArea {
+                                        objectName: "column-wip-limit-" + col.statusId
+                                        label: I18n.t("kanban.wip.title").arg(col.statusName)
+                                        tip: (col.overWip ? I18n.t("kanban.wip.over").arg(col.statusName).arg(col.wipLimit) + " · " : "")
+                                           + I18n.t("colmenu.wip")
+                                        onActivated: wipPopup.openFor(col.statusId, col.statusName, col.wipLimit, col)
+                                    }
                                     // The closed card has landed: a small
                                     // pop as the count ticks up.
                                     SequentialAnimation {
@@ -1644,29 +1673,6 @@ Item {
                                         + (col.estimate.without > 0 ? " · " + I18n.count(col.estimate.without, "estimate.without") : "")
                                     HoverHandler { id: estHover }
                                 }
-                                // A tracker card with writes off over the
-                                // column: the move stays here, said in the
-                                // header beside the name, over no card (a-30,
-                                // X-Oth-Select-Drag). It takes the count's and
-                                // the estimate's place for the drag: a 163 px
-                                // column at 100 % has no room for all three.
-                                TextMetrics { id: localOnlyFm; font: localOnlyText.font; text: I18n.t("kanban.drop.localOnly") }
-                                Text {
-                                    id: localOnlyText
-                                    objectName: "column-drop-local-only"
-                                    visible: col.dragOver && col.dropLocalOnly && !col.folded
-                                    readonly property real room: headRow.width - colorSwatch.width - nameBox.width
-                                        - 2 * headRow.spacing
-                                    Layout.preferredWidth: Math.max(0, Math.min(Math.ceil(localOnlyFm.advanceWidth), room))
-                                    elide: Text.ElideRight
-                                    textFormat: Text.PlainText
-                                    text: I18n.t("kanban.drop.localOnly")
-                                    color: Theme.textDim
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsXs
-                                }
-                                // Off during the caption: its spacing is the
-                                // caption's last few pixels.
                                 Item { Layout.fillWidth: true; visible: !localOnlyText.visible }
                             }
                             // "+" at the header's end, laid over it like the
@@ -1798,7 +1804,7 @@ Item {
                                     objectName: "col-menu-archive"
                                     text: I18n.t("kanban.archive.set")
                                     note: {
-                                        const days = (AppController.statuses, AppController.statusArchiveDays(col.statusId));
+                                        const days = AppController.statuses.length > 0 ? AppController.statusArchiveDays(col.statusId) : 0;
                                         return days > 0 ? days + " " + I18n.t("common.days")
                                                         : I18n.t("settings.tasks.archiveNever").toLowerCase();
                                     }
@@ -2049,7 +2055,6 @@ Item {
                                             function _settlingIn(view) {
                                                 return !!(view && view.column && view.column.settling);
                                             }
-                                            scheduled: root.scheduleMap[tc.id] || ""
                                             // Clicking a card also puts the
                                             // keyboard cursor on it, so mouse
                                             // and keyboard never disagree about
@@ -2621,11 +2626,9 @@ Item {
     }
 
     // ── Board-level empty state ──
-    // Shown when the profile has no tasks at all (e.g. right after "Start
-    // fresh"). Non-interactive so the column "+" affordances stay reachable.
-    // Live tasks: a board whose every card is archived is empty too, and
-    // says where they went (TASKS-33).
-    readonly property int _boardTotal: AppController.statusCounts["_total"] || 0
+    // Keep the column controls reachable. Only the next action is clickable.
+    // Archived cards count when the user has asked the board to show them.
+    readonly property int _boardTotal: root.showArchived ? root._allRows : (AppController.statusCounts["_total"] || 0)
     // A search or a priority filter that hides every card is not an empty
     // board: it says the search found nothing, once, like the other views
     // (FUNC-1). It used to be "Nothing here yet" in every column.
@@ -2642,7 +2645,7 @@ Item {
         priorities: root.activePriorities
         today: AppController.today
     }
-    readonly property bool _nothingFound: root._filtering && root._boardTotal > 0 && boardFilter.count === 0
+    readonly property bool _nothingFound: root._filtering && boardFilter.count === 0
     readonly property bool nothingFound: root._nothingFound
     // The filter as words for "Ничего под «…»" (DG-160).
     readonly property string filterLabel: QueryWords.label(root.searchText, root.activePriorities)
@@ -2666,13 +2669,16 @@ Item {
              : root._allRows > 0 ? I18n.t("board.empty.archivedTitle") : I18n.t("board.empty.title")
         // Where the filter would find something (A3-13).
         hint: root._nothingFound ? AppController.matchesElsewhere(root.searchText) : ""
-        // The keys as bound now, not as they shipped (design audit DES-15).
-        lineLink: root._nothingFound
-        onLineActivated: root.resetFilterRequested()
+        lineLink: true
         line: root._nothingFound ? I18n.t("view.empty.resetFilter")
             : root._allRows > 0
-              ? I18n.t("board.empty.archivedHint").arg(AppController.shortcutText("task.new"))
-              : I18n.t("tasks.empty.line").arg(AppController.shortcutText("task.new"))
+            ? I18n.keyHint("view.archive", "board.empty.archivedHint", "filter.showArchived")
+            : I18n.keyHint("task.new", "tasks.empty.line", "keys.row.newTask")
+        onLineActivated: {
+            if (root._nothingFound) root.resetFilterRequested();
+            else if (root._allRows > 0) root.archiveRequested();
+            else root.createInStatus("");
+        }
     }
     // ── Column delete: confirm when it is not empty ───────────────────
     // Deleting a column re-homes every card in it. That is undoable, but a
@@ -2716,7 +2722,7 @@ Item {
         // column's dialog moved every finished task to Backlog as open work.
         // The last done-stage column has none, so the person picks one and
         // is told the tasks reopen (IDIOT-TASKS-12).
-        readonly property string category: (AppController.statuses, AppController.statusCategory(confirmDelete.statusId))
+        readonly property string category: AppController.statuses.length > 0 ? AppController.statusCategory(confirmDelete.statusId) : ""
         function defaultTarget() {
             for (let i = 0; i < confirmDelete.targets.length; i++)
                 if (AppController.statusCategory(confirmDelete.targets[i].id) === confirmDelete.category) return i;
@@ -2730,7 +2736,7 @@ Item {
         title: I18n.t("kanban.confirmDelete.title").arg(confirmDelete.statusName)
         fact: I18n.t("kanban.confirmDelete.fact")
                 .arg(I18n.count(confirmDelete.cardCount, "query.n.tasks"))
-                .arg(AppController.shortcutText("undo").replace(/\+/g, " "))
+                .arg(I18n.shortcut("undo") || I18n.t("textmenu.undo"))
         // Enter is the main button, as in every small dialog (X-Dlg-Small);
         // Tab reaches the column field.
         onOpened: { targetBox.currentIndex = confirmDelete.defaultTarget(); deleteKeys.forceActiveFocus(); }
@@ -2764,7 +2770,7 @@ Item {
                 Accessible.name: I18n.t("kanban.confirmDelete.into")
                 Layout.fillWidth: true
                 model: confirmDelete.targets.map(st => st.name)
-                displayText: currentIndex < 0 ? I18n.t("kanban.confirmDelete.pick") : currentText
+                displayText: currentIndex < 0 ? I18n.t("column.pick") : currentText
             }
             Text {
                 objectName: "confirm-delete-reopens"

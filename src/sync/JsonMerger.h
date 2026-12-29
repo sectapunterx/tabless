@@ -15,6 +15,13 @@ struct MergeConflict {
   QJsonValue remoteValue;
 };
 
+// A choice is a decision about these exact versions. Never replay it onto a
+// newer edit merely because the same JSON path still exists.
+struct MergeChoice {
+  MergeConflict conflict;
+  bool useRemote = false;
+};
+
 struct MergeResult {
   bool ok = false;  // true when there were no unresolved conflicts
   QJsonObject merged;
@@ -29,14 +36,18 @@ struct MergeResult {
 //   - nested objects: recurse field by field.
 //   - arrays of objects with an "id": merge by id. Items on one side only are
 //     kept (add) or dropped (delete-vs-unchanged); items edited on both sides
-//     use last-write-wins by an "updatedAt" field when present, else conflict.
+//     merge field by field. An edit clock never overrides user content.
 //     Arrays without id-objects are treated as an opaque scalar value.
 //   - "createdAt" is never a conflict — the earlier value always wins.
 // The merged document is always populated (conflicts resolve to local) so a
 // caller can proceed and surface `conflicts` in a resolver UI.
 class JsonMerger {
  public:
-  static MergeResult merge(const QJsonObject& base, const QJsonObject& local, const QJsonObject& remote);
+  static MergeResult merge(const QJsonObject& base,
+                           const QJsonObject& local,
+                           const QJsonObject& remote,
+                           const QVector<MergeChoice>& choices = {},
+                           const QString& rootPath = {});
 };
 
 }  // namespace heap::sync

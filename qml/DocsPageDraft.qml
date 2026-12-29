@@ -19,9 +19,11 @@ ColumnLayout {
     property string _heading: ""
     property bool _committed: false
     property string _initialParent: ""
+    property bool _saveCopy: false
+    property string _error: ""
     readonly property bool dirty: !root._committed && (nameField.text !== root._originalTitle
         || bodyField.text !== root._editorBody
-        || (!root.editing && String(parentField.currentValue || "") !== root._initialParent))
+        || String(parentField.currentValue || "") !== root._initialParent)
     signal committed(string id)
     signal cancelled()
     spacing: Theme.spLg
@@ -29,16 +31,38 @@ ColumnLayout {
     function snapshot() {
         return { id: root.pageId, original: root._originalTitle, title: nameField.text,
                  body: bodyField.text, parent: String(parentField.currentValue || ""),
-                 initialParent: root._initialParent };
+                 initialParent: root._initialParent, source: root._originalBody,
+                 editor: root._editorBody, heading: root._heading };
     }
     function restore(state) {
         root.start(state.id, state.original, state.parent, false);
         root._initialParent = state.initialParent;
+        root._originalBody = state.source;
+        root._editorBody = state.editor;
+        root._heading = state.heading;
         nameField.text = state.title;
         bodyField.text = state.body;
     }
+    // Keep the choice stable when the tree is refreshed in the background.
+    // Pages are in preorder, so skip the current page and its entire branch.
+    function locations(parentId) {
+        const choices = [{ id: "", name: I18n.t("docs.pageRoot") }];
+        let skip = -1;
+        for (const p of root.pages) {
+            if (skip >= 0 && p.depth > skip) continue;
+            skip = -1;
+            if (p.id === root.pageId) { skip = p.depth; continue; }
+            choices.push({ id: p.id, name: p.path || p.name });
+        }
+        parentField.model = choices;
+        const idx = choices.findIndex(p => p.id === parentId);
+        parentField.currentIndex = idx;
+        if (idx < 0) root._error = I18n.t("docs.parentChanged");
+    }
     function start(id, title, parentId, focusField) {
         root._committed = false;
+        root._saveCopy = false;
+        root._error = "";
         root.pageId = id;
         root._originalTitle = title;
         root._originalBody = id ? AppController.docPageBody(id) : "";
@@ -49,8 +73,8 @@ ColumnLayout {
         bodyField.text = root._originalBody.slice(root._heading.length);
         root._editorBody = bodyField.text;
         bodyField.cursorPosition = 0;
-        parentField.currentIndex = Math.max(0, parentField.model.findIndex(p => p.id === parentId));
-        root._initialParent = String(parentField.currentValue || "");
+        root.locations(parentId);
+        root._initialParent = parentId;
         if (focusField !== false) {
             root.focusTitle();
             nameField.selectAll();
@@ -63,17 +87,39 @@ ColumnLayout {
         if (!title) { nameField.forceActiveFocus(); return; }
         const parentId = parentField.currentValue || "";
         const pages = AppController.docPages;
-        if (root.editing && pages.indexOfId(root.pageId) < 0) return;
-        if (!root.editing && parentId && pages.indexOfId(parentId) < 0) return;
-        const id = root.editing ? root.pageId : AppController.newDocPage(title, parentId);
-        if (!id) return;
-        if (root.editing && title !== root._originalTitle) AppController.renameDocPage(id, title);
+        const edit = root.editing && !root._saveCopy;
+        if (edit) {
+            const row = pages.indexOfId(root.pageId);
+            if (row < 0 || AppController.docPageBody(root.pageId) !== root._originalBody
+                    || pages.data(pages.index(row, 0), pages.roleOf("title")) !== root._originalTitle
+                    || String(pages.data(pages.index(row, 0), pages.roleOf("parentId")) || "") !== root._initialParent) {
+                root._error = I18n.t("docs.pageChanged");
+                root._saveCopy = true;
+                return;
+            }
+        }
+        if (parentField.currentIndex < 0 || !AppController.validDocParent(edit ? root.pageId : "", parentId)) {
+            root._error = I18n.t("docs.parentChanged");
+            root.locations(null);
+            parentField.forceActiveFocus();
+            return;
+        }
         // A pre-existing page can be plain Markdown with no title heading.
         // Only rewrite the heading that was generated for this page.
         const content = root._editorBody === bodyField.text ? root._originalBody.slice(root._heading.length) : bodyField.text;
         const end = root._heading.slice(2 + root._originalTitle.length) || (content || !root.editing ? "\n\n" : "");
         const body = (!root.editing || root._heading ? "# " + title + end : "") + content;
-        if (body !== AppController.docPageBody(id)) AppController.setDocPageBody(id, body);
+        let id = root.pageId;
+        AppController.beginUndoGroup(I18n.t("editor.undo.save").arg(title));
+        try {
+            if (!edit) id = AppController.newDocPage(title, parentId);
+            if (!id) return;
+            if (edit && parentId !== root._initialParent) AppController.moveDocPage(id, parentId, "");
+            if (edit && title !== root._originalTitle) AppController.renameDocPage(id, title);
+            if (body !== AppController.docPageBody(id)) AppController.setDocPageBody(id, body);
+        } finally {
+            AppController.endUndoGroup();
+        }
         root._committed = true;
         root.committed(id);
     }
@@ -106,7 +152,6 @@ ColumnLayout {
         onAccepted: root.commit()
     }
     Text {
-        visible: !root.editing
         text: I18n.t("docs.pageLocation")
         color: Theme.textMuted
         font.family: Theme.fontUi
@@ -115,13 +160,22 @@ ColumnLayout {
     AppComboBox {
         id: parentField
         objectName: "docs-page-parent"
-        visible: !root.editing
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         Accessible.name: I18n.t("docs.pageLocation")
         textRole: "name"
         valueRole: "id"
-        model: [{ id: "", name: I18n.t("docs.pageRoot") }].concat(root.pages)
+        onActivated: root._error = root._saveCopy ? I18n.t("docs.pageChanged") : ""
+    }
+    Text {
+        objectName: "docs-page-error"
+        visible: root._error.length > 0
+        Layout.fillWidth: true
+        color: Theme.danger
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
+        text: root._error
+        wrapMode: Text.Wrap
     }
     QQC.ScrollView {
         Layout.fillWidth: true
@@ -158,8 +212,8 @@ ColumnLayout {
         PillButton { objectName: "docs-page-cancel"; text: I18n.t("common.cancel"); onClicked: root.cancelled() }
         PillButton {
             objectName: "docs-page-save"
-            text: I18n.t(root.editing ? "common.save" : "docs.createPage")
-            enabled: nameField.text.trim().length > 0
+            text: I18n.t(root._saveCopy ? "docs.saveCopy" : root.editing ? "common.save" : "docs.createPage")
+            enabled: parentField.currentIndex >= 0 && nameField.text.trim().length > 0
             primary: true
             onClicked: root.commit()
         }

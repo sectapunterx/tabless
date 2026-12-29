@@ -7,7 +7,9 @@
 #include "Models.h"
 
 #include "integrations/IntegrationTypes.h"
+#include "integrations/SecretStore.h"
 #include "notify/EventLog.h"
+#include "update/Updater.h"
 
 #include <QApplication>
 #include <QFile>
@@ -38,6 +40,17 @@ TEST(EventLog, KeepsTheNewestHundred) {
   const QVariantList list = log.toVariantList();
   ASSERT_EQ(list.size(), 100);
   EXPECT_EQ(list.first().toMap().value(QStringLiteral("message")).toString(), QStringLiteral("failure 129")) << "newest first";
+}
+
+TEST(EventLog, IdenticalUndoLabelsKeepSeparateTargets) {
+  heap::notify::EventLog log;
+  const auto now = QDateTime::currentDateTime();
+  log.add(now, "undo", "Card moved", {}, {}, "p", 8);
+  log.add(now, "undo", "Card moved", {}, {}, "p", 9);
+  const auto rows = log.toVariantList("p");
+  ASSERT_EQ(rows.size(), 2);
+  EXPECT_EQ(rows.first().toMap().value("undoSerial").toInt(), 9);
+  EXPECT_EQ(rows.last().toMap().value("undoSerial").toInt(), 8);
 }
 
 TEST(EventLog, TheSameThingSaidAgainIsCounted) {
@@ -92,6 +105,31 @@ class SyncVisibility : public ::testing::Test {
   std::unique_ptr<::AppController> app_;
 };
 
+TEST_F(SyncVisibility, OneLockedKeyringShowsAllAffectedServicesAndKeepsRetryAfterDismissal) {
+  auto* secrets = app_->findChild<heap::integrations::SecretStore*>();
+  ASSERT_TRUE(secrets);
+  const auto internal = QStringLiteral("untranslated OS error");
+  secrets->keychainReadFailed(QStringLiteral("unconfigured"), internal);
+  EXPECT_TRUE(app_->keychainProblem().isEmpty());
+  secrets->keychainReadFailed(QStringLiteral("calsub"), internal);
+  EXPECT_TRUE(app_->keychainProblem().value("reading").toBool());
+  secrets->keychainWriteFailed(QStringLiteral("jira"), internal);
+  secrets->keychainWriteFailed(QStringLiteral("gitlab"), internal);
+  auto state = app_->keychainProblem();
+  EXPECT_FALSE(state.value("reading").toBool());
+  EXPECT_EQ(state.value("services").toMap().size(), 3);
+  EXPECT_TRUE(state.value("name").toString().contains("GitLab"));
+  EXPECT_TRUE(state.value("name").toString().contains("Jira", Qt::CaseInsensitive));
+  EXPECT_FALSE(state.contains("error"));
+  app_->dismissKeychainProblem();
+  EXPECT_TRUE(app_->keychainProblem().value("dismissed").toBool());
+  secrets->keychainRecovered(QStringLiteral("jira"));
+  EXPECT_EQ(app_->keychainProblem().value("services").toMap().size(), 2);
+  EXPECT_TRUE(app_->keychainProblem().value("dismissed").toBool());
+  app_->retryKeychain();
+  EXPECT_TRUE(app_->keychainProblem().isEmpty());
+}
+
 TEST_F(SyncVisibility, NewCardsOfALaterSyncAreUnseen_TheFirstImportIsNot) {
   const auto first = merge({issue("1"), issue("2")});
   EXPECT_EQ(first.addedIds, (QStringList{QStringLiteral("gh-1"), QStringLiteral("gh-2")}));
@@ -126,6 +164,38 @@ TEST_F(SyncVisibility, IsNewFiltersToTheLatestSyncsCards) {
   // Seeing a card does not take it out of the filter under the user's eyes.
   app_->markTaskSeen(QStringLiteral("gh-2"));
   EXPECT_EQ(app_->compileSearch(QStringLiteral("is:new")).value(QStringLiteral("ids")).toStringList().size(), 2);
+}
+
+TEST_F(SyncVisibility, ASecondProfileWithTheSameTicketIdHasItsOwnLogAndNewMarkers) {
+  const auto original = app_->activeProfileId();
+  merge({issue("1")});
+  const auto fresh = merge({issue("1"), issue("12")}).addedIds;
+  ASSERT_EQ(fresh.size(), 1);
+  const auto& duplicate = fresh.first();
+  app_->logEvent("warning", "recheck the ticket", fresh);
+  ASSERT_TRUE(app_->isTaskUnseen(duplicate));
+  const auto originalLatest = app_->syncNewTaskIds();
+  const auto& changed = QSignalSpy(app_.get(), &AppController::eventLogChanged);
+  const auto second = app_->createProfile("Another client", "");
+  ASSERT_FALSE(second.isEmpty());
+  ASSERT_NE(original, second);
+  EXPECT_GT(changed.count(), 0);
+  EXPECT_FALSE(app_->isTaskUnseen(duplicate));
+  EXPECT_TRUE(app_->syncNewTaskIds().isEmpty());
+  merge({issue("12", "Other server")});
+  EXPECT_FALSE(app_->isTaskUnseen(duplicate));
+  app_->logEvent("warning", "recheck the ticket", fresh);
+  const auto secondRow = app_->eventLog().first().toMap();
+  EXPECT_EQ(secondRow.value("count").toInt(), 1);
+  EXPECT_EQ(secondRow.value("profileId").toString(), second);
+  app_->markTaskSeen(duplicate);
+  app_->setActiveProfileId(original);
+  EXPECT_TRUE(app_->isTaskUnseen(duplicate));
+  EXPECT_EQ(app_->syncNewTaskIds(), originalLatest);
+  const auto row = app_->eventLog().first().toMap();
+  EXPECT_EQ(row.value("profileId").toString(), original);
+  EXPECT_EQ(row.value("message").toString(), "recheck the ticket");
+  EXPECT_NE(row.value("id"), secondRow.value("id"));
 }
 
 TEST_F(SyncVisibility, TheToastNamesThreeNewTicketsAndCountsTheRest) {
@@ -201,6 +271,22 @@ TEST_F(SyncVisibility, ErrorsRefusalsAndUndoableActionsAreLogged) {
     app_->logEvent(QStringLiteral("error"), QStringLiteral("e%1").arg(i));
   }
   EXPECT_EQ(app_->eventLog().size(), 100);
+}
+
+TEST_F(SyncVisibility, TheUpdateOfferCanBeReadAfterNavigationAndClearsWhenWithdrawn) {
+  auto* feed = app_->findChild<heap::update::Updater*>(QString(), Qt::FindDirectChildrenOnly);
+  ASSERT_NE(feed, nullptr);
+  const auto tag = QStringLiteral("v9.0.1");
+  EXPECT_TRUE(app_->availableUpdateVersion().isEmpty());
+  emit feed->updateAvailable(tag, QStringLiteral("https://example.invalid/r"));
+  EXPECT_EQ(app_->property("availableUpdateVersion").toString(), tag);
+  EXPECT_EQ(app_->availableUpdateVersion(), tag);
+  emit feed->upToDate(QStringLiteral("v9.0.0"));
+  EXPECT_TRUE(app_->availableUpdateVersion().isEmpty());
+  emit feed->updateAvailable(tag, QStringLiteral("https://example.invalid/r"));
+  emit feed->checkFailed(static_cast<int>(heap::update::CheckFailure::Offline), QStringLiteral("offline"));
+  EXPECT_TRUE(app_->availableUpdateVersion().isEmpty());
+  EXPECT_FALSE(app_->updateCanInstall());
 }
 
 // APP-225: a toast with an action is gone in seconds; what it said stays in

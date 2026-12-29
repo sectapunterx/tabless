@@ -1,6 +1,5 @@
-// Load-smoke, config-contract and function-contract tests for the Notes
-// quick-capture popup (qml/QuickCaptureNotesPopup.qml). The component exposes
-// no objectName on any child, so input-driven paths are intentionally omitted.
+// Quick note configuration and destination. The shared mention overlay
+// and draft restoration are covered by tst_MentionAutocomplete.qml.
 import QtQuick
 import QtQuick.Controls
 import QtTest
@@ -124,6 +123,7 @@ b");
         ed.forceActiveFocus();
         ed.text = "qc-draft-probe";
         qc.attachId = "APP-DRAFT";
+        qc.label = "review";
         keyClick(Qt.Key_Escape);
         tryVerify(function () { return !qc.opened; });
         compare(AppController.quickNoteDraft().text, "qc-draft-probe");
@@ -134,10 +134,36 @@ b");
         tryVerify(function () { return again.opened; });
         compare(editorOf(again).text, "qc-draft-probe");
         compare(again.attachId, "APP-DRAFT");
+        compare(again.label, "review");
         again.attachId = "";
         again._submit();
         tryVerify(function () { return !again.opened; });
         verify(!AppController.quickNoteDraft().text, "a saved note leaves no draft");
+    }
+
+    function test_changing_destination_does_not_redirect_a_pending_entry() {
+        const qc = make('import TodoCpp; QuickCaptureNotesPopup { }');
+        const first = AppController.appendNoteEntry("first probe", "probe");
+        qc.open();
+        tryCompare(qc, "opened", true);
+        qc.attachId = "";
+        qc.label = "probe";
+        const ed = editorOf(qc);
+        ed.text = "pending probe";
+        const other = AppController.appendNoteEntry("other probe", "newlabel");
+        qc._submit();
+        verify(qc.opened);
+        verify(qc._targetMoved);
+        compare(ed.text, "pending probe");
+        let receipt = null;
+        qc.captured.connect((title, body, task, saved) => { receipt = saved; });
+        qc._submit();
+        verify(receipt && receipt.id !== first && receipt.id !== other);
+        compare(AppController.noteBody(receipt.id).split("\n")[receipt.line], "pending probe");
+        AppController.deleteNote(first);
+        AppController.deleteNote(other);
+        AppController.deleteNote(receipt.id);
+        AppController.clearPendingUndo();
     }
 
     // APP-320: the header says where the note goes: on in the last one, or

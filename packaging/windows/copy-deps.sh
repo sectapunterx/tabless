@@ -16,7 +16,7 @@
 # dropped and the published v0.5.0/v0.5.1 zips shipped broken. objdump reads the
 # same bytes on every machine, so a bundle that verifies locally verifies on CI.
 #
-# Seed = every PE already in the bundle (heap.exe + windeployqt's Qt DLLs AND
+# Seed = every PE already in the bundle (tabless.exe + windeployqt's Qt DLLs AND
 # every plugin DLL in the subdirs, including the large qml/ tree). Any imported
 # DLL that exists in the ucrt64 bin dir is copied in and recursed into; anything
 # not there is a Windows system DLL and is left alone.
@@ -36,6 +36,22 @@ set -euo pipefail
 
 bundle="$1"
 libdir="$2"
+
+# Both the installer and the ZIP ship this directory. Keep only the three
+# entry points that belong to Tabless, even in an incremental build.
+for program in tabless.exe tabless-cli.exe tabless-updater.exe; do
+  if [[ ! -s "$bundle/$program" ]]; then
+    echo "Missing Windows executable: $program" >&2
+    exit 1
+  fi
+done
+for file in "$bundle"/*.[Ee][Xx][Ee]; do
+  case "${file##*/}" in
+    tabless.exe|tabless-cli.exe|tabless-updater.exe) ;;
+    *) echo "Unexpected Windows executable: $file" >&2; exit 1 ;;
+  esac
+done
+
 objdump="${libdir}/objdump.exe"
 [ -x "$objdump" ] || objdump="objdump"   # fall back to PATH if not beside libs
 

@@ -49,24 +49,34 @@ QString trelloLabelColor(const QString& name) {
 
 }  // namespace
 
-QHash<QString, QString> parseTrelloLists(const QByteArray& json) {
-  QHash<QString, QString> out;
-  const QJsonDocument doc = QJsonDocument::fromJson(json);
-  if(!doc.isArray()) {
-    return out;
-  }
-  for(const auto& v : doc.array()) {
-    const QJsonObject o = v.toObject();
-    const QString id = o.value(QStringLiteral("id")).toString();
-    const QString name = o.value(QStringLiteral("name")).toString();
-    if(!id.isEmpty()) {
-      out.insert(id, name);
+TrelloBoardLists trelloBoardLists(const QByteArray& json, bool acrossBoards) {
+  TrelloBoardLists result;
+  result.acrossBoards = acrossBoards;
+  const auto doc = QJsonDocument::fromJson(json);
+  result.valid = acrossBoards ? doc.isArray() : doc.isObject();
+  const auto boards = acrossBoards ? doc.array() : QJsonArray{doc.object()};
+  for(const auto& row : boards) {
+    const auto board = row.toObject();
+    const auto id = board.value(QStringLiteral("id")).toString();
+    const auto lists = board.value(QStringLiteral("lists"));
+    if(id.isEmpty() || !lists.isArray()) {
+      result.valid = false;
+      continue;
+    }
+    result.boards.insert(id, board.value(QStringLiteral("name")).toString());
+    for(const auto& item : lists.toArray()) {
+      const auto list = item.toObject();
+      const auto key = list.value(QStringLiteral("id")).toString();
+      if(!key.isEmpty()) {
+        result.names.insert(key, list.value(QStringLiteral("name")).toString());
+        result.owners.insert(key, id);
+      }
     }
   }
-  return out;
+  return result;
 }
 
-QVector<ExternalTask> parseTrelloCards(const QByteArray& json, const QHash<QString, QString>& listNames) {
+QVector<ExternalTask> parseTrelloCards(const QByteArray& json, const TrelloBoardLists& context) {
   QVector<ExternalTask> out;
   const QJsonDocument doc = QJsonDocument::fromJson(json);
   if(!doc.isArray()) {
@@ -83,7 +93,22 @@ QVector<ExternalTask> parseTrelloCards(const QByteArray& json, const QHash<QStri
     t.body = o.value(QStringLiteral("desc")).toString();
     t.url = o.value(QStringLiteral("url")).toString();
     // A card's status is the name of the list it lives in.
-    t.status = listNames.value(o.value(QStringLiteral("idList")).toString());
+    const auto list = o.value(QStringLiteral("idList")).toString();
+    const auto board = o.value(QStringLiteral("idBoard")).toString();
+    t.project = context.boards.value(board, board);
+    t.details.insert(QStringLiteral("sourceBoardId"), board);
+    t.details.insert(QStringLiteral("sourceListId"), list);
+    if(context.owners.value(list, board) == board) {
+      t.status = context.names.value(list);
+    }
+    if(t.status.isEmpty()) {
+      t.details.insert(QStringLiteral("unknownList"), true);
+    } else if(context.acrossBoards && !board.isEmpty()) {
+      // User-defined column mappings are per provider and status name.
+      // Scope the name by board so two independent workflows never share one.
+      t.details.insert(QStringLiteral("listName"), t.status);
+      t.status += QStringLiteral(" · ") + t.project + QStringLiteral(" [") + board + QChar(']');
+    }
     t.updatedAt = parseTrackerTimestamp(o.value(QStringLiteral("dateLastActivity")));
     t.createdAt = trelloCreatedFromId(t.externalId);
     t.dueAt = parseTrackerTimestamp(o.value(QStringLiteral("due")), &t.dueHasTime);
@@ -165,51 +190,58 @@ void TrelloProvider::pullTasks() {
     emit pullFailed(0, QStringLiteral("Trello key/token not configured"));
     return;
   }
-  // With a board id we can resolve list names (→ statuses) first; without one we
-  // pull the member's cards across all boards and leave statuses unresolved.
-  if(m_board.isEmpty()) {
-    fetchCards({});
-    return;
-  }
-  QNetworkReply* reply = m_nam->get(trelloRequest(trelloUrl(QStringLiteral("/boards/") + m_board + QStringLiteral("/lists"),
-                                                            m_key,
-                                                            m_token,
-                                                            {{QStringLiteral("fields"), QStringLiteral("name")}})));
+  const auto path = m_board.isEmpty() ? QStringLiteral("/members/me/boards") : QStringLiteral("/boards/") + m_board;
+  QNetworkReply* reply = m_nam->get(trelloRequest(trelloUrl(
+      path, m_key, m_token, {{QStringLiteral("fields"), QStringLiteral("name")}, {QStringLiteral("lists"), QStringLiteral("open")}})));
   connect(reply, &QNetworkReply::finished, this, [this, reply]() {
     reply->deleteLater();
-    QHash<QString, QString> listNames;
-    if(reply->error() == QNetworkReply::NoError) {
-      listNames = parseTrelloLists(reply->readAll());
+    if(retired()) {
+      return;
     }
-    fetchCards(listNames);
+    if(replyHttpStatus(reply) == 401 || replyHttpStatus(reply) == 429) {
+      emit pullFailed(replyHttpStatus(reply), describeReplyError(reply));
+      return;
+    }
+    const auto json = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
+    fetchCards(trelloBoardLists(json, m_board.isEmpty()));
   });
 }
 
-void TrelloProvider::fetchCards(const QHash<QString, QString>& listNames) {
+void TrelloProvider::fetchCards(const TrelloBoardLists& context) {
   const QString path =
       m_board.isEmpty() ? QStringLiteral("/members/me/cards") : QStringLiteral("/boards/") + m_board + QStringLiteral("/cards");
   const QUrl url = trelloUrl(path,
                              m_key,
                              m_token,
-                             {{QStringLiteral("fields"), QStringLiteral("name,desc,idList,url,dateLastActivity,labels,due,badges")},
+                             {{QStringLiteral("fields"), QStringLiteral("name,desc,idList,idBoard,url,dateLastActivity,labels,due,badges")},
                               {QStringLiteral("members"), QStringLiteral("true")},
                               {QStringLiteral("member_fields"), QStringLiteral("fullName")}});
   QNetworkReply* reply = m_nam->get(trelloRequest(url));
-  connect(reply, &QNetworkReply::finished, this, [this, reply, listNames]() {
+  connect(reply, &QNetworkReply::finished, this, [this, reply, context]() {
     reply->deleteLater();
+    if(retired()) {
+      return;
+    }
     if(reply->error() != QNetworkReply::NoError) {
       emit pullFailed(replyHttpStatus(reply), describeReplyError(reply));
       return;
     }
-    setLastPullComplete(true);
-    emit tasksFetched(parseTrelloCards(reply->readAll(), listNames));
+    const auto json = reply->readAll();
+    if(!QJsonDocument::fromJson(json).isArray()) {
+      setLastPullComplete(false);
+      emit pullFailed(0, QStringLiteral("unexpected list response"));
+      return;
+    }
+    setLastPullComplete(context.valid);
+    emit tasksFetched(parseTrelloCards(json, context));
+    if(!context.valid) {
+      emit pullFailed(0, QStringLiteral("board lists unavailable"));
+    }
   });
 }
 
 void TrelloProvider::pushStatusChange(const QString& externalId, const QString& /*newStatus*/, const QString& project) {
-  // Pull-only for v1: moving a card would require resolving the target column to
-  // a list id on the card's board. Report success so linked-task moves stay quiet.
-  emit taskPushed(externalId, project, true, QStringLiteral("pull-only"), QString());
+  emit taskPushed(externalId, project, false, QStringLiteral("pull-only"), QString());
 }
 
 }  // namespace heap::integrations

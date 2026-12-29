@@ -297,6 +297,23 @@ TestCase {
         tc.win.typeAheadHoldMs = 250;
     }
 
+    function test_enter_cannot_delete_a_different_selection_of_the_same_size() {
+        const many = [];
+        for (let i = 0; i < 10; ++i) {
+            seed("BKS-" + i, "Deletion target " + i);
+            many.push("BKS-" + i);
+        }
+        AppController.currentView = "board";
+        AppController.setSelectedTaskIds(many);
+        tc.win.deleteSelectedAsk();
+        const dialog = dataByName("bulk-delete-dialog");
+        tryCompare(dialog, "opened", true);
+        AppController.setSelectedTaskIds(["BK-0"].concat(many.slice(1)));
+        keyClick(Qt.Key_Return);
+        tryCompare(dialog, "opened", false);
+        for (const id of ["BK-0"].concat(many)) compare(AppController.taskById(id).id, id);
+    }
+
     // A1-27: a saved view's key from Today opens it; only on screen does it
     // turn it off.
     function test_a_saved_view_key_opens_it_from_today() {
@@ -570,6 +587,29 @@ TestCase {
         verify(Math.abs(sched.y - (rp.y + row.height)) < Theme.px(12) || sched.y + sched.height <= rp.y + 1,
                "under (or over) the row: popup y " + sched.y + ", row y " + rp.y);
         keyClick(Qt.Key_Escape); wait(100);
+        const saved = AppController.shortcutFor("task.schedule");
+        const spy = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "scheduleRequested" }', tray);
+        spy.target = tray;
+        try {
+            verify(AppController.setShortcut("task.schedule", "Ctrl+Alt+F9"));
+            verify(tray.focusRow(1));
+            tryVerify(() => at() === "undated-key-" + ids[1]);
+            keyClick(Qt.Key_F9, Qt.ControlModifier | Qt.AltModifier);
+            tryCompare(spy, "count", 1);
+            compare(spy.signalArguments[0][0], ids[1]);
+            tryVerify(() => sched.opened);
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !sched.visible);
+            verify(AppController.setShortcut("task.schedule", ""));
+            verify(tray.focusRow(1));
+            tryVerify(() => at() === "undated-key-" + ids[1]);
+            keyClick(Qt.Key_S);
+            compare(spy.count, 1, "an unbound S must not schedule a tray task");
+            verify(!sched.visible);
+        } finally {
+            AppController.setShortcut("task.schedule", saved);
+            closeAll();
+        }
         AppController.currentView = "board";
         tryVerify(function () { return tc.win.activeViewItem() && tc.win.activeViewItem().moveCursor; }, 3000);
     }

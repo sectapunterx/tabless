@@ -19,8 +19,8 @@ Row {
     // The host may know there is no request and spare the lookup.
     property bool active: true
 
-    readonly property var mr: root.active && root.task
-        ? (AppController.mrRevision, AppController.mrOf(root.task)) : ({})
+    readonly property var mr: root.active && root.task && AppController.mrRevision >= 0
+        ? AppController.mrOf(root.task) : ({})
     readonly property string ci: String(root.mr.ci || "")
     readonly property string merge: String(root.mr.merge || "")
     // What each dot says, for the tooltip and the screen reader.

@@ -108,6 +108,15 @@ TEST(TaskListGroups, ByPriorityThenNone) {
   EXPECT_EQ(keys(groups), QStringList({"priority:P0", "priority:P2", "priority"}));
 }
 
+TEST(TaskListGroups, ImportedLowercasePrioritiesShareOneGroupWithNativeTasks) {
+  QVector<Item> items = {task("old"), task("new"), task("unspecified")};
+  items[0].priority = "p0";
+  items[1].priority = "P0";
+  items[2].priority = "unknown";
+  const auto groups = heap::tasklist::group(items, "priority", kToday);
+  EXPECT_EQ(keys(groups), QStringList({"priority:P0", "priority"}));
+}
+
 TEST(TaskListGroups, ByProfileActiveFirst) {
   QVector<Item> items = {task("A"), task("B")};
   items[0].profile = "Work";

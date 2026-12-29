@@ -191,6 +191,54 @@ TestCase {
 
     // ── A2-25: the repeats ahead in Week ──
 
+    function test_forecasts_separate_the_plan_from_the_deadline_and_follow_layers() {
+        AppController.language = "en";
+        const wed = probeDay(735);
+        wed.setDate(wed.getDate() - (wed.getDay() + 6) % 7 + 2);
+        const plan = new Date(wed.getFullYear(), wed.getMonth(), wed.getDate(), 10, 0);
+        const due = new Date(wed.getFullYear(), wed.getMonth(), wed.getDate() + 2, 18, 30);
+        const draft = AppController.newTaskDraft("todo");
+        draft.title = "Weekly review";
+        draft.recurrence = "every:week";
+        draft.scheduledAt = plan;
+        draft.scheduledHasTime = true;
+        draft.dueAt = due;
+        draft.dueHasTime = true;
+        verify(AppController.saveTask(draft));
+        tc.made.push(draft.id);
+        const next = new Date(plan);
+        next.setDate(next.getDate() + 7);
+        AppController.selectedDate = next;
+        const week = make('import TodoCpp; WeekView { anchors.fill: parent }');
+        const month = make('import TodoCpp; MonthView { anchors.fill: parent }');
+        function ghosts(days) {
+            const out = [];
+            for (const day of days)
+                for (const t of day.tasks)
+                    if (t.ghost && t.id === draft.id)
+                        out.push({day:day.date.getDay(), item:t});
+            return out;
+        }
+        const all = ghosts(week.days);
+        compare(all.length, 2);
+        compare(all[0].day, 3);
+        compare(all[1].day, 5);
+        compare(all[0].item.hour, 10);
+        compare(all[1].item.hour, 18.5);
+        verify(week.ghostTitle(all[0].item).includes("plan " + I18n.fmtTime(plan)));
+        verify(week.ghostTitle(all[1].item).includes("due " + I18n.fmtTime(due)));
+        verify(ghosts(month.cells).some(t => t.day === 3 && t.item.repeatKind === "plan"));
+        week.layers = {timed:false, deadlines:true};
+        month.layers = week.layers;
+        const dueOnly = ghosts(week.days);
+        compare(dueOnly.length, 1);
+        compare(dueOnly[0].day, 5);
+        const visible = ghosts(month.cells);
+        verify(visible.length > 0 && visible.every(t => t.day === 5 && t.item.repeatKind === "due"));
+        month.layers = {timed:false, deadlines:false};
+        compare(ghosts(month.cells).length, 0);
+    }
+
     function test_week_shows_repeats_ahead_faint_and_read_only() {
         AppController.language = "en";
         // A Monday, so the repeats every other day fall in the same week

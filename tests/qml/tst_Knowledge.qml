@@ -46,6 +46,129 @@ TestCase {
         return list.rows.filter((r) => r.kind === kind);
     }
 
+    function test_selected_snippet_keeps_its_identity_across_delete_edit_undo_and_reorder() {
+        const keep = AppController.docsState;
+        try {
+            const d = {snippets: [
+                {title: "Deploy", lang: "sh", code: "echo alpha"},
+                {title: "Deploy", lang: "sh", code: "echo beta"},
+                {title: "Deploy", lang: "sh", code: "echo gamma"}
+            ]};
+            AppController.docsState = JSON.stringify(d);
+            const nv = docsOf();
+            const list = findChild(nv, "notes-list-pane");
+            const code = findChild(nv, "docs-item-text");
+            const rows = rowsOf(nv, "snippet");
+            list.itemShown(rows[1]);
+            compare(code.text, "echo beta");
+            list.deleteItem(rows[0]);
+            compare(code.text, "echo beta");
+            compare(list.shownKey, "snippet:0");
+            AppController.undo();
+            compare(list.shownKey, "snippet:1");
+            compare(code.text, "echo beta");
+            list.saveSnippet(1, "Release", "bash", "echo updated");
+            compare(code.text, "echo updated");
+            const updated = JSON.parse(AppController.docsState);
+            verify(!!updated.snippets[1].id);
+            updated.snippets.unshift(updated.snippets.pop());
+            AppController.docsState = JSON.stringify(updated);
+            compare(code.text, "echo updated");
+            compare(list.shownKey, "snippet:2");
+            // A stale row from before the edit must not delete its neighbour.
+            list.deleteItem(rows[1]);
+            compare(rowsOf(nv, "snippet").length, 3);
+            list.deleteItem(rowsOf(nv, "snippet")[2]);
+            compare(list.shownKey, "");
+            verify(!findChild(nv, "docs-item-view").visible);
+            AppController.undo();
+            compare(code.text, "echo updated");
+        } finally {
+            AppController.docsState = keep;
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_snippet_draft_follows_a_move_but_does_not_replace_a_concurrent_edit() {
+        const keep = AppController.docsState;
+        try {
+            AppController.docsState = JSON.stringify({snippets: [
+                {id: "a", title: "Test", lang: "sh", code: "make quick"},
+                {id: "b", title: "Test", lang: "sh", code: "make all"}
+            ]});
+            const nv = docsOf();
+            const list = findChild(nv, "notes-list-pane");
+            const dlg = findChild(nv, "knowledge-doc-dialog");
+            list.editItem("snippet", rowsOf(nv, "snippet")[1]);
+            tryCompare(dlg, "opened", true);
+            const field = findChild(dlg.contentItem, "knowledge-doc-code");
+            field.text = "make local";
+            const d = JSON.parse(AppController.docsState);
+            d.snippets.reverse();
+            AppController.docsState = JSON.stringify(d);
+            dlg.commit();
+            tryCompare(dlg, "visible", false);
+            const after = JSON.parse(AppController.docsState);
+            compare(after.snippets.length, 2);
+            compare(after.snippets[0].code, "make local");
+            compare(after.snippets[1].code, "make quick");
+            list.editItem("snippet", rowsOf(nv, "snippet")[0]);
+            tryCompare(dlg, "opened", true);
+            field.text = "make second";
+            after.snippets[0].code = "make upstream";
+            AppController.docsState = JSON.stringify(after);
+            dlg.commit();
+            verify(dlg.opened && dlg.saveCopy);
+            compare(JSON.parse(AppController.docsState).snippets.length, 2);
+            dlg.commit();
+            const result = JSON.parse(AppController.docsState);
+            compare(result.snippets.length, 3);
+            compare(result.snippets[0].code, "make upstream");
+            compare(result.snippets[2].code, "make second");
+            verify(result.snippets[2].id && result.snippets[2].id !== "b");
+        } finally {
+            AppController.docsState = keep;
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_catalog_keyboard_uses_the_selected_row_and_undo_preserves_links() {
+        const keep = AppController.docsState;
+        try {
+            const nv = docsOf();
+            const pane = findChild(nv, "notes-list-pane");
+            const row = rowsOf(nv, "ref")[0];
+            pane.pinItem(row);
+            verify(!rowsOf(nv, "ref")[0].pinned);
+            AppController.undo();
+            verify(rowsOf(nv, "ref")[0].pinned);
+            pane.saveContact(-1, "Alex", "Maintainer", "@one");
+            pane.saveContact(-1, "Alex", "Reviewer", "@two");
+            nv.selectDocTab("contact");
+            const pick = rowsOf(nv, "contact")[1];
+            pane.revealCatalogItem(pick.catalogKey);
+            tryVerify(() => pane.listTarget()?.mm === "@two");
+            verify(pane.renameFromList());
+            const dlg = findChild(nv, "knowledge-doc-dialog");
+            tryCompare(dlg, "opened", true);
+            compare(findChild(dlg.contentItem, "knowledge-doc-f3").text, "@two");
+            dlg.close();
+            tryCompare(dlg, "visible", false);
+            pane.deleteCurrent();
+            const remaining = rowsOf(nv, "contact");
+            compare(remaining.length, 1);
+            compare(remaining[0].mm, "@one");
+            AppController.undo();
+            compare(rowsOf(nv, "contact").length, 2);
+            AppController.docsState = '{"snippets":{"unknown":"format"}}';
+            pane.saveSnippet(-1, "New", "", "echo hi");
+            compare(AppController.docsState, '{"snippets":{"unknown":"format"}}');
+        } finally {
+            AppController.docsState = keep;
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_docs_list_the_catalogue() {
         const nv = docsOf();
         const refs = rowsOf(nv, "ref");
@@ -214,15 +337,45 @@ TestCase {
             compare(pane.filter, "");
             verify(pane.displayRows.some(r => r.id === child));
             findChild(nv, "docs-page-edit").clicked();
+            const location = findChild(nv, "docs-page-parent");
+            verify(location.visible);
+            compare(location.currentValue, parent);
+            verify(!location.model.some(p => p.id === child));
+            location.currentIndex = 0;
             compare(title.text, "Child probe");
             compare(content.text, "embedded_search_probe");
             title.text = "Renamed";
             keyClick(Qt.Key_Return);
             compare(AppController.docPageBody(child), "# Renamed\n\nembedded_search_probe");
+            pane.rebuildNow();
+            compare(pane.ancestors(child).length, 0);
             compare(AppController.docPages.rowCount(), count + 2);
         } finally {
             if (child) AppController.deleteDocPage(child);
             AppController.deleteDocPage(parent);
+        }
+    }
+
+    function test_page_draft_conflict_keeps_both_versions() {
+        const nv = docsOf();
+        const id = AppController.newDocPage("Original");
+        let copy = "";
+        try {
+            nv.startPage("", true, id);
+            const draft = findChild(nv, "docs-page-draft");
+            findChild(nv, "docs-page-content").text = "local";
+            AppController.setDocPageBody(id, "remote");
+            draft.commit();
+            verify(draft.visible && draft.dirty);
+            compare(findChild(nv, "docs-page-save").text, I18n.t("docs.saveCopy"));
+            draft.commit();
+            copy = nv.pageId;
+            verify(copy && copy !== id);
+            compare(AppController.docPageBody(id), "remote");
+            compare(AppController.docPageBody(copy), "# Original\n\nlocal");
+        } finally {
+            if (copy && copy !== id) AppController.deleteDocPage(copy);
+            AppController.deleteDocPage(id);
         }
     }
 
@@ -271,6 +424,114 @@ TestCase {
             tryVerify(() => pane.displayRows[1].pinned);
             compare(pane.displayRows[0].label, I18n.t("docs.pinGroup"));
         } finally { AppController.docsState = keep; }
+    }
+
+    function test_docs_delete_and_f2_follow_the_keyboard_row_not_the_open_subtree() {
+        const nv = docsOf();
+        const pane = findChild(nv, "notes-list-pane");
+        const list = findChild(pane, "note-list");
+        const parent = AppController.newDocPage("U02 root");
+        const child = AppController.newDocPage("U02 child", parent);
+        try {
+            nv.openPage(parent);
+            pane.rebuildNow();
+            pane.focusList();
+            tryVerify(() => list.activeFocus && pane.listTarget()?.id === parent);
+            keyClick(Qt.Key_Down);
+            compare(pane.listTarget()?.id, child);
+            compare(nv.pageId, parent);
+            AppController.renameDocPage(child, "Renamed while browsing");
+            tryVerify(() => !pane._rebuildQueued);
+            compare(pane.listTarget()?.id, child);
+            nv.renameShown();
+            const rename = findChild(pane, "knowledge-page-rename");
+            tryCompare(rename, "opened", true);
+            compare(rename.pageId, child);
+            rename.close();
+            list.forceActiveFocus();
+            verify(list.claimLive("notes.delete"));
+            verify(list.runClaimed("notes.delete"));
+            compare(AppController.docPages.indexOfId(child), -1);
+            verify(AppController.docPages.indexOfId(parent) >= 0);
+            pane.setFilter("empty-result-U02-83ca1");
+            compare(pane.displayRows.length, 0);
+            verify(!list.claimLive("notes.delete"));
+            pane.deleteCurrent();
+            verify(AppController.docPages.indexOfId(parent) >= 0);
+        } finally {
+            AppController.deleteDocPage(parent);
+        }
+    }
+
+    function test_escape_from_a_dirty_docs_footer_asks_once_and_keeps_the_draft() {
+        const nv = docsOf();
+        const pane = findChild(nv, "notes-list-pane");
+        pane.editItem("snippet", {idx: -1});
+        const dlg = findChild(pane, "knowledge-doc-dialog");
+        tryCompare(dlg, "opened", true);
+        findChild(dlg.contentItem, "knowledge-doc-f1").text = "retained";
+        verify(dlg.dirty);
+        const save = findChild(dlg.footer, "knowledge-doc-save");
+        save.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Escape);
+        const guard = findChild(pane, "draft-discard-prompt");
+        tryCompare(guard, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(guard, "visible", false);
+        verify(dlg.opened && dlg.dirty);
+        dlg.close();
+    }
+
+    function test_docs_confirm_the_whole_filtered_subtree_and_refuse_a_different_one() {
+        const nv = docsOf();
+        const pane = findChild(nv, "notes-list-pane");
+        const parent = AppController.newDocPage("Hidden descendants 14");
+        AppController.setDocPageBody(parent, "# Hidden descendants 14\n\nroot-only-filter");
+        const child = AppController.newDocPage("Child 14", parent);
+        const grand = AppController.newDocPage("Grandchild 14", child);
+        try {
+            nv.openPage(parent);
+            pane.rebuildNow();
+            pane.togglePage(parent);
+            pane.setFilter("root-only-filter");
+            compare(pane.displayRows.length, 1);
+            pane.focusList();
+            pane.deleteCurrent();
+            const confirm = findChild(pane, "docs-delete-tree");
+            verify(confirm !== null);
+            tryCompare(confirm, "opened", true);
+            const cancel = findChild(confirm.contentItem, "docs-delete-cancel");
+            tryVerify(() => cancel.activeFocus);
+            compare(confirm.affected.length, 3);
+            verify(confirm.title.includes("Hidden descendants 14"));
+            verify(confirm.fact.includes("2"));
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !confirm.visible);
+            verify(AppController.docPages.indexOfId(grand) >= 0);
+
+            pane.askRemovePage(parent);
+            tryCompare(confirm, "opened", true);
+            const later = AppController.newDocPage("One more child", parent);
+            confirm.confirm();
+            tryVerify(() => !confirm.visible);
+            verify(AppController.docPages.indexOfId(later) >= 0);
+            verify(AppController.docPages.indexOfId(grand) >= 0);
+
+            pane.askRemovePage(parent);
+            tryCompare(confirm, "opened", true);
+            compare(confirm.affected.length, 4);
+            const remove = findChild(confirm.contentItem, "docs-delete-accept");
+            remove.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => !confirm.visible);
+            const tree = [parent, child, grand, later];
+            for (const id of tree) compare(AppController.docPages.indexOfId(id), -1);
+            AppController.undo();
+            for (const id of tree) verify(AppController.docPages.indexOfId(id) >= 0);
+            compare(AppController.docPages.subtreeIds(parent).length, 4);
+        } finally {
+            AppController.deleteDocPage(parent);
+        }
     }
 
     // Docs with no page open says so; Notes draws the note.
@@ -361,9 +622,57 @@ TestCase {
         verify(!findChild(nv, "docs-no-page").visible);
         compare(findChild(nv, "docs-item-text").text, "make up");
         compare(list.shownKey, "snippet:" + sn.idx);
+        const code = findChild(nv, "docs-item-text");
+        code.forceActiveFocus();
+        code.select(0, 4);
+        nv.focusSearch();
+        const find = findChild(nv, "docs-snippet-find");
+        verify(find.opened);
+        compare(find.query, "make");
+        compare(find.matches.length, 1);
+        find.close();
+        compare(code.selectedText, "make");
         // A page takes the document back.
         nv.openPage("");
         verify(!view.visible);
+    }
+
+    function test_snippet_search_reveals_matches_on_long_lines() {
+        const keep = AppController.docsState;
+        try {
+            const d = JSON.parse(keep);
+            d.snippets[0].code = "#\n".repeat(150) + "start " + "x".repeat(700) + "end\nstart\n";
+            d.snippets.push({ title: "Short", code: "git status", lang: "sh" });
+            AppController.docsState = JSON.stringify(d);
+            const nv = docsOf();
+            findChild(nv, "notes-list-pane").itemShown(rowsOf(nv, "snippet")[0]);
+            const code = findChild(nv, "docs-item-text");
+            const find = findChild(nv, "docs-snippet-find");
+            const scroll = find.flickable;
+            tryVerify(() => scroll.width > nv.width / 2 && scroll.contentWidth > scroll.width);
+            code.forceActiveFocus();
+            code.cursorPosition = 0;
+            nv.focusSearch();
+            const query = findChild(find, "note-find-field");
+            query.text = "end";
+            compare(find.totalMatches, 1);
+            const at = code.text.indexOf("end");
+            const right = code.x + code.positionToRectangle(at + 3).x;
+            tryVerify(() => scroll.contentX > 0 && right <= scroll.contentX + scroll.width);
+            const bottom = code.y + code.positionToRectangle(at).y + code.positionToRectangle(at).height;
+            tryVerify(() => scroll.contentY > 0 && bottom <= scroll.contentY + scroll.height);
+            query.text = "start";
+            tryCompare(find, "totalMatches", 2);
+            tryVerify(() => scroll.contentX <= code.x + code.positionToRectangle(code.text.indexOf("start")).x);
+            find.close();
+            compare(code.selectedText, "start");
+            findChild(nv, "notes-list-pane").itemShown(rowsOf(nv, "snippet")[1]);
+            tryCompare(code, "text", "git status");
+            tryCompare(scroll, "contentX", 0);
+            tryCompare(scroll, "contentY", 0);
+        } finally {
+            AppController.docsState = keep;
+        }
     }
 
     // A link has nothing inside but its address: a click opens it (after

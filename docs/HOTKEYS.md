@@ -1,36 +1,36 @@
 # Keyboard reference
 
-Tabless has two keymaps; **Settings → Keys → Keymap** switches between them.
+Choose a keymap in **Settings → Keys**.
 
-- **Classic** (the default of a new install): arrows, `Enter`, `Del`, `F2`,
-  `Home` / `End`, and chords with `Ctrl` or `Alt` — the way Linear and Todoist
-  are driven. Nothing needs a bare letter or a two-key sequence (the Calendar's
-  `P` / `T` / `N` are an extra, on its grid only). Its keys are
-  listed in [Classic keymap](#classic-keymap) below.
-- **Vim**: `h j k l`, the `g` / `y` / `z` / `c` sequences, single letters on
-  the task under the cursor, `d d`. An install that was on the Vim-based keymap
-  of 0.8 stays on it after the update. The rest of this page is written for
-  this keymap.
+- **Classic** is the default for new profiles on a fresh install. Use arrows, `Enter`, `Del`,
+  `F2`, `Home`, `End` and shortcuts with `Ctrl` or `Alt`. See [Classic keymap](#classic-keymap).
+- **Vim** adds `h j k l`, sequences starting with `g`, `y`, `z` or `c` and single-letter actions.
+  Existing installations retain their choice. After the Classic table, single-letter sequences
+  in this guide refer to the Vim preset unless a section specifies otherwise.
 
 The arrows, `Enter`, `Esc`, `Del` and `Space` work in both. A key you gave an
 action yourself stays when you switch; a default of the other keymap that it
 holds steps aside, and **Reset** gives back the key of the keymap that is on.
 
-`?` (or `Ctrl+/`) opens the cheat sheet:
-every key by area, in columns, with a search by action or by key. The cheat
-sheet is read-only; **Change shortcuts…** at its foot (or **Settings →
-Keys**) opens the panel that rebinds. There, `Enter` on a binding starts
-recording, the new key (or two keys in a row, like `g` then `b`) and `Enter`
-save it, `Esc` cancels, `Backspace` clears. A key another action has is
-handed over (a toast names what was freed); a key that is the start of
-another's sequence (`g` while `g b` exists) and keys the system keeps
-(`Alt+F4`, the Windows key, `Tab`) are refused with the reason. `↺` restores a
-single default, `↺ all` the whole catalog after a second press. The settings
-search finds a key both ways: by the action's name (in either language) and by
-the key itself (`ctrl+k`, `g b`, `F2`, `del`).
+Open the shortcut reference with `?` or `Ctrl+/`. Search by action or key.
+Use the arrow keys or `PgUp` and `PgDown` to scroll while the search field
+has focus. In Vim, `Ctrl+U` and `Ctrl+D` move half a page.
 
-The same catalog is in the command line, the menus and the hints: a rebinding
-changes the key everywhere at once.
+Open **Settings → Keys** from the foot of the reference. You can also find
+an action directly in Settings by its English or Russian name, a key such
+as `F2`, a shortcut such as `Ctrl+K` or a sequence such as `g b`.
+
+1. Choose the primary or alternate shortcut and press `Enter`.
+2. Press the new key or chord. To record a sequence, press both keys in
+   order. There is no time limit between them.
+3. Press `Enter` to apply the change. If another action owns this key,
+   review its name before confirming the reassignment. You can choose
+   another key or press `Esc` to leave the existing bindings intact.
+
+During recording, `Backspace` lets you start over and `Delete` removes the
+binding. Reserved keys and conflicting sequence prefixes show the reason
+they cannot be used. You can reset one action or confirm **Reset all**.
+Menus, shortcut hints and the command line use the same assignments.
 
 ## Classic keymap
 
@@ -112,16 +112,24 @@ Keys go to the innermost thing that holds the keyboard:
 
 ## Global
 
+Quick capture, the mini-panel and developer utilities work outside the main window while
+Tabless is running and the operating system grants the shortcut. Close to the tray to keep
+those bindings active when a tray is available. If another app owns a key, change the
+binding in **Settings → Keys**. Other commands in this table work inside Tabless.
+
 | Action | Default |
 |--------|---------|
 | Command line | `Ctrl+K` or `Ctrl+P` |
 | Command line on its commands | `:` |
 | Section filter | `/`, `Ctrl+F` or `Ctrl+L` |
 | New task (in Notes: a new note) | `Ctrl+N` |
-| Quick-capture task (from any app) | `Ctrl+Shift+Space` |
+| Quick-capture task | `Ctrl+Shift+Space` |
 | Quick-capture note | `Ctrl+Shift+N` |
-| Mini-panel (from any app) | `Ctrl+Alt+Space` |
-| Dev utilities (from any app) | `Ctrl+Alt+U` |
+| Mini-panel | `Ctrl+Alt+Space` |
+| Dev utilities | `Ctrl+Alt+U` |
+| Quit Tabless, including background capture | `Ctrl+Q` |
+| Switch profile (`profile.open`) | Assign a shortcut in Settings → Keys |
+| Preview an issue report (`app.report`) | Assign a shortcut in Settings → Keys |
 | Undo | `U` or `Ctrl+Z` (not while a dialog is open; in a text field `Ctrl+Z` undoes the typing) |
 | Redo | `Ctrl+R` or `Ctrl+Shift+Z` |
 | Cheat sheet | `?` or `Ctrl+/` |
@@ -176,7 +184,19 @@ a due date, `#label`, a column by the start of a word (`block`, `заблок`),
 (`Backspace` on an empty line takes the last one back); `Tab` makes a chip of
 the word still being typed. The syntax card beside the results can be hidden.
 
-Results come in groups: the tasks found (fifty, then "more — show as a list";
+Use the same field names as in Tasks to combine filters. For example,
+`remote:"On Hold" OR (priority:P0 AND due:today)` finds tickets on hold
+plus urgent tasks due today. You can also type `status = "On Hold"` for
+a tracker status. The complete expression stays editable in one field.
+`Ctrl+Enter` shows that query in Tasks without also applying a previous
+view's priority filter. `Ctrl+S` lets you save the query without leaving
+the current view.
+
+Bulk actions are available only for a complete result set. If a sync
+changes the matching tasks, Tabless refreshes the list so you can check
+the new selection before acting.
+
+The results include the tasks found (fifty, then "more — show as a list";
 archived ones last), what to do with them (*Mark done*, *Unblock*), what to do
 with this filter (*Save as view*, *Open as board*, *Open as list*), the task the
 cursor was on, the commands, then notes, docs and people. Nothing found offers
@@ -185,15 +205,28 @@ to create the task.
 | Action | Key |
 |---|---|
 | Next / previous result | `↓` / `↑` |
+| Next / previous page of text or error matches | `Ctrl+PgDown` / `Ctrl+PgUp` |
 | Run | `Enter` |
 | Everything found as a list in Tasks | `Ctrl+Enter` |
 | Save the filter as a view | `Ctrl+S` |
 | Take the hint | `Tab` |
 | Close | `Esc` |
 
+### Find an earlier incident
+
+Type `seen connection refused` or `было: connection refused`. This searches
+notes, Docs pages, task descriptions and personal task notes across profiles.
+Use `Enter` on a match to open its profile and jump to the source. A title
+match opens the document. The counter covers every matching document or task
+section. Each page contains up to 20 results.
+
+Pasting an error into the regular command line can also show three suggested
+matches. Choose **Show all matches in error memory** to page through the rest.
+For log streams and the shell equivalent see [Terminal](CLI.md).
+
 ## Task under the cursor
 
-Every view has one keyboard cursor (0.8.0): the card on the board, the row
+Each task view has a keyboard cursor. It follows the card on the board, the row
 in the List, the meeting or task on Today and in the calendar, the note in
 Notes. Without one the keys act on the selection or the task under the
 pointer.
@@ -248,6 +281,7 @@ own: the filter opens with it and the board narrows as you go.
 
 | Action | Default |
 |--------|---------|
+| Find a meeting by title, participant, room or date | `Ctrl+Alt+F` |
 | Back to today | `0`; on the Calendar's grid also `T` (the timer's `T` stands down there) |
 | Previous / next period (a day on Today; a day, week or month in the Calendar, as it shows) | `[` / `]`, `P` / `N` |
 | Calendar: day / week / month | `Z, D` / `Z, W` / `Z, M` |
@@ -293,21 +327,6 @@ its key from the catalog; in Priority `1`–`4` pick, in Column the column's
 number. Typing letters finds a row by the start of its name (a pause of a
 second starts over); in a drop-down the letters open the list on the match and
 `Enter` takes it.
-
-## What changed for 0.7 users
-
-| Was | Now |
-|---|---|
-| `Ctrl+1`…`Ctrl+8` (Board, Timeline, Week, Month, Archive, Docs, Notes, Settings) | `Ctrl+1`–`Ctrl+3` sections, `G, B` / `G, L` / `G, C` / `G, N`, `Ctrl+,`; archive is a filter |
-| `O` open in tracker | `G, X` |
-| `Z` fold column | `Z, A` |
-| `T` back to today | `0`; `T` is the timer |
-| `G` go to date | `:` and the date; `Shift+G` is "to the last" |
-| 0.9: `Ctrl+4` / `Ctrl+5` My views 1 and 2 | `Ctrl+4` the Calendar, `Ctrl+5` Docs; My views are `Ctrl+6`…`Ctrl+9` |
-
-The first time after the update that you press one of the old keys you
-actually used, a toast says once where its action went. Keys you rebound
-yourself are not touched.
 
 ## Interface scale
 
@@ -397,7 +416,7 @@ A new task's editor opens with the cursor in the title.
 
 ## Notes view
 
-Rebindable in Settings → Hotkeys; live only while Notes is on screen.
+Rebindable in Settings → Keys; live only while Notes is on screen.
 
 | Action | Shortcut |
 |---|---|
@@ -431,8 +450,8 @@ what was done to notes and pages; a change made on another screen is
 
 ## Notes and doc page editor
 
-These work while the cursor is in the notes editor or a Docs page, and only
-there — `Ctrl+K` still opens the command line everywhere else. With text
+With the cursor in a Markdown editor, `Ctrl+K` inserts a link. Use `Ctrl+P`
+to open the command line while editing a note or Docs page. With text
 selected, the formatting keys wrap the selection, and `Tab`, `Shift+Tab` and
 the heading key act on every selected line. `Ctrl+Z` with nothing left to undo
 in the text undoes the last app action (a deleted note or page, an import).
@@ -443,6 +462,9 @@ in the text undoes the last app action (a deleted note or page, an import).
 | Italic | `Ctrl+I` |
 | Inline code | `Ctrl+E` |
 | Link | `Ctrl+K` |
+| Find in the open document | `Ctrl+F` |
+| Next / previous match while typing the search | `Enter` / `Shift+Enter` or `↓` / `↑` |
+| Return to the selected match | `Esc` |
 | Strikethrough | `Ctrl+Shift+X` |
 | Highlight (`==text==`) | `Ctrl+Shift+H` |
 | Heading level — cycles none → H1 … H6 → none | `Ctrl+Shift+L` |
@@ -455,7 +477,42 @@ in the text undoes the last app action (a deleted note or page, an import).
 | Paste a copied table (web page, spreadsheet, spec) as a markdown table | `Ctrl+V` (notes editor) |
 | Paste as plain text (no table, no attachment) | `Ctrl+Shift+V` (notes editor) |
 
-In a table of the notes editor (rebindable in Settings → Hotkeys; also in the
+Use `[[Support/Runbook#Rollback]]` to link to a heading in a particular
+folder. If several documents or tracker tickets share the same name or key,
+use `↑`, `↓` and `Enter` to choose the destination. `Esc` closes the chooser.
+
+### Original Markdown files and attachments
+
+After importing a folder, open **Markdown file** on an imported note. Compare
+the two texts with `F7` for the next change and `Shift+F7` for the previous one.
+**Watch file** enables automatic reloads for this particular file on this
+device. Without file notifications, Tabless checks again after a minute.
+**Save to file** requires confirmation and saves a backup. If both copies
+changed, **Keep both** puts local edits in a separate note and loads the file
+into the original note. `Ctrl+Z` can undo a reload.
+
+An attachment opens in a separate viewer. Use `Ctrl+F` to search the entire
+text or workbook. `Ctrl+PgDown` and `Ctrl+PgUp` move between text pages or
+groups of rows. In a table, the arrow keys move between cells, including
+across page boundaries. The selected cell's full value appears below the grid.
+
+For an incident outside a log preview, open the attached file, find the event
+with `Ctrl+F` and press `Esc` to keep the selection. Right-click it and choose
+**Create post-mortem from selection**. The report includes the selected text
+and a link back to its line and column. The original log stays attached, so
+check an export for private data before sharing it. **Preview for sharing**
+uses the completed cause and fix sections only.
+
+### Markdown table editing
+
+When importing a table, check the worksheet, header and any skipped lines in
+the preview. You can step through all skipped lines in groups of 100. Long
+values appear as excerpts. The inserted table uses the complete values with
+in-cell line breaks converted to spaces. Keep the original file alongside the
+table to preserve line breaks and other sheets. For a large workbook you can
+also choose **Attach the original without converting**.
+
+In a table of the notes editor (rebindable in Settings → Keys; also in the
 right-click menu, the command line, and the `/` menu in an empty cell or on
 the line under a table):
 

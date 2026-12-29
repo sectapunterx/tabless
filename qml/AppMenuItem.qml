@@ -65,7 +65,7 @@ MenuItem {
     // Written the way every key is (keymap.md, APP-279): "s", "Shift S",
     // "y y", "Enter", from the one catalogue, so a rebinding shows here too.
     readonly property string hint: item.shortcutId.length > 0
-        ? (AppController.shortcuts.length >= 0 ? AppController.shortcutText(item.shortcutId) : "") : item.keyText
+        ? I18n.shortcut(item.shortcutId) : item.keyText
     // A third pick of the row with the mouse suggests its key once (APP-166).
     onTriggered: if (item.shortcutId.length > 0 && item.hint.length > 0 && item.hovered) AppController.noteMouseAction(item.shortcutId)
     readonly property bool _check: item.marked || (item.checkable && item.checked)

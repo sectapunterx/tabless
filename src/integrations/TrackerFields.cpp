@@ -194,10 +194,10 @@ QString linkedIssueKey(
   }
   // A key stands on its own: not the tail of a longer word, not the head of a
   // longer number. Branches are often lower-case, so case does not matter.
-  static const QRegularExpression kKey(QStringLiteral(R"((?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]*-\d+)(?![0-9]))"));
+  static const QRegularExpression kKey(QStringLiteral(R"((?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9]))"));
   static const QRegularExpression kBodyKey(
       QStringLiteral(
-          R"((?:(?:close[sd]?|closing|fix(?:e[sd])?|fixing|resolve[sd]?|resolving|implement(?:s|ed)?|refs?|part of)\s*:?\s+|/browse/)([A-Za-z][A-Za-z0-9]*-\d+)(?![0-9]))"),
+          R"((?:(?:close[sd]?|closing|fix(?:e[sd])?|fixing|resolve[sd]?|resolving|implement(?:s|ed)?|refs?|part of)\s*:?\s+|/browse/)([A-Za-z][A-Za-z0-9_]*-\d+)(?![A-Za-z0-9]))"),
       QRegularExpression::CaseInsensitiveOption);
   const auto firstKnown = [&knownKeys](const QRegularExpression& re, const QString& text) -> QString {
     auto it = re.globalMatch(text);
@@ -225,6 +225,45 @@ QString linkedIssueKey(
     *strength = 1;
   }
   return key;
+}
+
+QString jiraAddress(const QString& text) {
+  auto url = QUrl(text, QUrl::StrictMode)
+                 .adjusted(QUrl::NormalizePathSegments | QUrl::RemoveQuery | QUrl::RemoveFragment | QUrl::StripTrailingSlash);
+  if(!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty() ||
+     (url.scheme() != QLatin1String("https") && url.scheme() != QLatin1String("http"))) {
+    return {};
+  }
+  if(url.port() == (url.scheme() == QLatin1String("https") ? 443 : 80)) {
+    url.setPort(-1);
+  }
+  return url.toString(QUrl::FullyEncoded);
+}
+
+QString linkedIssueAddress(const QString& branch, const QString& title, const QString& body, const QSet<QString>& known, int* strength) {
+  const auto key = linkedIssueKey(branch, title, body, known, strength);
+  if(key.isEmpty()) {
+    return {};
+  }
+  static const QRegularExpression browse(
+      QStringLiteral(R"((?:[a-z][a-z0-9+.-]*:)?//[^\s<>"'?#]+?/browse/([a-z][a-z0-9_]*-\d+)(?![a-z0-9]))"),
+      QRegularExpression::CaseInsensitiveOption);
+  QString address;
+  for(const auto& text : {title, body}) {
+    auto links = browse.globalMatch(text);
+    while(links.hasNext()) {
+      const auto match = links.next();
+      if(match.captured(1).toUpper() != key) {
+        continue;
+      }
+      const auto url = jiraAddress(match.captured(0).chopped(match.capturedLength(1)) + key);
+      if(url.isEmpty() || (!address.isEmpty() && address != url)) {
+        return {};
+      }
+      address = url;
+    }
+  }
+  return address.isEmpty() ? key : address;
 }
 
 QString joinObjectField(const QJsonValue& array, const QString& key) {

@@ -114,6 +114,10 @@ TestCase {
     function test_a_key_typed_into_a_search_reads_as_keys() {
         verify(KeyRules.keyQueryMatches("ctrl+k", ["Ctrl+K"]), "ctrl+k");
         verify(KeyRules.keyQueryMatches("Ctrl K", ["Ctrl+K"]), "Ctrl K");
+        verify(KeyRules.keyQueryMatches("⌘K", ["Ctrl+K"]), "macOS display keys");
+        verify(KeyRules.keyQueryMatches("Cmd K", ["Ctrl+K"]), "Command in Qt");
+        verify(KeyRules.keyQueryMatches("⌃⇧P", ["Meta+Shift+P"]), "macOS Control");
+        verify(!KeyRules.keyQueryMatches("⌘K", ["Meta+K"]));
         verify(KeyRules.keyQueryMatches("shift ctrl k", ["Ctrl+Shift+K"]), "shift ctrl k");
         verify(KeyRules.keyQueryMatches("g b", ["G, B"]), "g b");
         verify(KeyRules.keyQueryMatches("gb", ["G, B"]), "gb");

@@ -28,6 +28,8 @@ struct SaveOutcome {
   bool ok = false;
   QString error;
   qint64 bytes = 0;
+  bool updateSnapshot = false;
+  bool importSnapshot = false;
 };
 
 class AsyncSaver : public QObject {
@@ -40,6 +42,13 @@ class AsyncSaver : public QObject {
 
   // Queue `job` under `generation` (stamped onto its outcome).
   void submit(quint64 generation, Job job);
+
+  // A pending save can still publish a snapshot of an earlier model.
+  // Destructive maintenance defers instead of blocking the UI on flush().
+  bool busy() {
+    const std::lock_guard lock(m_mutex);
+    return m_busy || m_pending.has_value();
+  }
 
   // Blocks until no job is pending or running, then delivers every finished
   // outcome synchronously through finished().

@@ -1,6 +1,7 @@
 #include "TaskFilterProxy.h"
 
 #include "local/Effective.h"
+#include "local/Priority.h"
 
 #include <QDate>
 #include <QDateTime>
@@ -30,6 +31,53 @@ TaskFilterProxy::TaskFilterProxy(QObject* parent) : QSortFilterProxyModel(parent
   connect(this, &QAbstractItemModel::modelReset, this, rowsMoved);
 }
 
+void TaskFilterProxy::setSourceModel(QAbstractItemModel* source) {
+  if(source == sourceModel()) {
+    return;
+  }
+  for(const auto& connection : std::as_const(m_blockConnections)) {
+    disconnect(connection);
+  }
+  m_blockConnections.clear();
+  QSortFilterProxyModel::setSourceModel(source);
+  if(!source) {
+    return;
+  }
+
+  // A blocker may be in a completely different column or filtered out
+  // itself. Dynamic sorting only revisits the changed source row. Read
+  // the graph again after a burst of changes, once per active query.
+  const auto changed = [this]() {
+    if(!m_query.usesBlocked() || m_blockRefreshPending) {
+      return;
+    }
+    m_blockRefreshPending = true;
+    QMetaObject::invokeMethod(
+        this,
+        [this]() {
+          m_blockRefreshPending = false;
+          if(sourceModel() && m_query.usesBlocked()) {
+            refilter();
+            emit countChanged();
+          }
+        },
+        Qt::QueuedConnection);
+  };
+  m_blockConnections.append(connect(source, &QAbstractItemModel::rowsInserted, this, changed));
+  m_blockConnections.append(connect(source, &QAbstractItemModel::rowsRemoved, this, changed));
+  m_blockConnections.append(connect(source, &QAbstractItemModel::modelReset, this, changed));
+  m_blockConnections.append(
+      connect(source, &QAbstractItemModel::dataChanged, this, [changed](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
+        if(roles.isEmpty() || roles.contains(TaskModel::StatusRole) || roles.contains(TaskModel::ArchivedRole)) {
+          changed();
+        }
+      }));
+  if(m_query.usesBlocked()) {
+    refilter();
+    emit countChanged();
+  }
+}
+
 void TaskFilterProxy::refilter() {
   // `is:blocked` is a fact about other rows: taken from the model now.
   if(m_query.usesBlocked()) {
@@ -40,7 +88,12 @@ void TaskFilterProxy::refilter() {
     }
   }
   m_refiltering = true;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+  beginFilterChange();
+  endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
   invalidateFilter();
+#endif
   m_refiltering = false;
 }
 
@@ -175,20 +228,6 @@ void TaskFilterProxy::setSortMode(const QString& v) {
   emit sortModeChanged();
 }
 
-namespace {
-
-// P0 is the most urgent, so it sorts first. `?? 4` rather than `|| 4`: a
-// priority that maps to 0 is P0, and the falsy-zero form would send it to the
-// bottom — the same bug that once demoted every P0 in four views.
-int priorityRank(const QString& p) {
-  static const QHash<QString, int> kRanks = {
-      {QStringLiteral("P0"), 0}, {QStringLiteral("P1"), 1}, {QStringLiteral("P2"), 2}, {QStringLiteral("P3"), 3}};
-  const auto it = kRanks.constFind(p);
-  return it == kRanks.constEnd() ? 4 : *it;
-}
-
-}  // namespace
-
 int TaskFilterProxy::compareTaskIds(const QString& a, const QString& b) {
   // "APP-9" before "APP-10": the key's text first, then its trailing number
   // as a number. A plain string compare put APP-10 between APP-1 and APP-2.
@@ -243,8 +282,8 @@ bool TaskFilterProxy::lessThan(const QModelIndex& left, const QModelIndex& right
   int cmp = 0;
 
   if(mode == QStringLiteral("priority")) {
-    cmp = priorityRank(src->data(left, TaskModel::PriorityRole).toString()) -
-          priorityRank(src->data(right, TaskModel::PriorityRole).toString());
+    cmp = heap::local::priorityRank(src->data(left, TaskModel::PriorityRole).toString()) -
+          heap::local::priorityRank(src->data(right, TaskModel::PriorityRole).toString());
   } else if(mode == QStringLiteral("due")) {
     const QDateTime ld = src->data(left, TaskModel::DueAtRole).toDateTime();
     const QDateTime rd = src->data(right, TaskModel::DueAtRole).toDateTime();
@@ -314,7 +353,7 @@ bool TaskFilterProxy::filterAcceptsRow(int sourceRow, const QModelIndex& sourceP
     if(m_archivedOnly ? !t.archived : (!m_showArchived && t.archived)) {
       return false;
     }
-    if(!m_priorities.isEmpty() && !m_priorities.contains(heap::local::effectivePriority(t))) {
+    if(!m_priorities.isEmpty() && !m_priorities.contains(heap::local::effectivePriority(t), Qt::CaseInsensitive)) {
       return false;
     }
     // The model's cached haystack (see SearchTextRole), not a concatenation
@@ -341,7 +380,7 @@ bool TaskFilterProxy::filterAcceptsRow(int sourceRow, const QModelIndex& sourceP
   }
   // An empty priority set means "no filter", not "nothing passes" — the filter
   // bar starts with every chip off.
-  if(!m_priorities.isEmpty() && !m_priorities.contains(src->data(idx, TaskModel::PriorityRole).toString())) {
+  if(!m_priorities.isEmpty() && !m_priorities.contains(src->data(idx, TaskModel::PriorityRole).toString(), Qt::CaseInsensitive)) {
     return false;
   }
   // SearchTextRole is the model's own prebuilt haystack: already lowercased,

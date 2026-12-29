@@ -1,6 +1,7 @@
 // The task as a document (APP-265): edited from the keyboard, saved by
 // itself, Esc back; the body edited block by block where it is drawn.
 import QtQuick
+import QtQuick.Controls.Basic
 import QtTest
 import TodoCpp
 
@@ -35,6 +36,34 @@ TestCase {
     }
     function typeText(s) { for (let i = 0; i < s.length; i++) keyClick(s[i]); }
 
+    SignalSpy { id: requested; target: AppController; signalName: "openTaskRequested" }
+    function test_repeat_action_confirms_one_new_local_task_and_keeps_private_content() {
+        const id = mkTask("Support pass", "Store this only on the original");
+        const menu = createTemporaryQmlObject("import TodoCpp; TaskMenuHost {}", host);
+        menu.taskId = id;
+        requested.clear();
+        menu.repeatPlan();
+        const overlay = tc.Overlay.overlay;
+        tryVerify(() => !!findChild(overlay, "repeat-task-title"));
+        const field = findChild(overlay, "repeat-task-title");
+        tryCompare(field, "activeFocus", true);
+        compare(field.text, "Support pass");
+        const description = findChild(overlay, "repeat-task-description");
+        verify(description && description.visible && !description.checked);
+        field.text = "Support next";
+        keyClick(Qt.Key_Return);
+        tryCompare(requested, "count", 1);
+        const created = requested.signalArguments[0][0];
+        tc.made.push(created);
+        verify(created && created !== id);
+        compare(AppController.taskById(created).title, "Support next");
+        compare(AppController.taskById(created).desc, "");
+        compare(AppController.taskById(id).desc, "Store this only on the original");
+        AppController.undo();
+        verify(!AppController.taskById(created).id);
+        compare(AppController.taskById(id).title, "Support pass");
+    }
+
     function test_title_saves_by_itself() {
         const id = mkTask("doc probe");
         const doc = make();
@@ -50,6 +79,84 @@ TestCase {
         tryVerify(() => AppController.taskById(id).title === "doc probe two", 3000, "the title was not saved");
         doc.close();
         verify(!doc.opened);
+    }
+
+    function test_live_debug_entry_preserves_both_sides_of_the_next_keystroke() {
+        const id = mkTask("debug race", "in flight");
+        const doc = make();
+        doc.open(id);
+        const body = findChild(doc, "task-doc-body");
+        body.focusEditor();
+        const field = body.editor;
+        tryVerify(() => field.activeFocus);
+        field.cursorPosition = field.length;
+        typeText(" before");
+        verify(AppController.appendTaskDebugLog(id, "server replied"));
+        compare(field.cursorPosition, "in flight before".length);
+        typeText(" after");
+        tryVerify(() => String(AppController.taskById(id).desc).includes("in flight before after"), 2200);
+        const saved = AppController.taskById(id).desc;
+        compare(saved.split("server replied").length, 2);
+        verify(saved.startsWith("in flight before after\n\n## Debug Log"));
+        compare(field.text, saved);
+        doc.close();
+        doc.open(id);
+        compare(field.text, saved);
+        doc.close();
+    }
+
+    function test_live_debug_entry_reanchors_a_selection_after_an_existing_log_section() {
+        const original = "## Debug Log\r\nprior evidence\r\n\r\n## Next\r\nLeave\u00a0this alone";
+        const id = mkTask("debug before selection", original);
+        const doc = make();
+        doc.open(id);
+        const body = findChild(doc, "task-doc-body");
+        body.focusEditor();
+        const field = body.editor;
+        tryVerify(() => field.activeFocus);
+        field.select(field.text.indexOf("alone"), field.length);
+        compare(field.selectedText, "alone");
+        verify(AppController.appendTaskDebugLog(id, "worker finished"));
+        compare(field.selectedText, "alone");
+        verify(field.activeFocus);
+        typeText("intact");
+        doc.flush();
+        const saved = AppController.taskById(id).desc;
+        compare(saved.split("worker finished").length, 2);
+        verify(saved.indexOf("worker finished") < saved.indexOf("## Next"));
+        verify(saved.endsWith("## Next\r\nLeave\u00a0this intact"), JSON.stringify(saved));
+        doc.close();
+    }
+
+    function test_concurrent_local_body_updates_keep_a_separate_exact_draft() {
+        const id = mkTask("two writers", "one");
+        const doc = make();
+        doc.open(id);
+        const body = findChild(doc, "task-doc-body");
+        body.focusEditor();
+        tryVerify(() => body.editor.activeFocus);
+        typeText(" two");
+        const prior = AppController.activeNoteId;
+        const notes = AppController.recentNoteIds();
+        const other = AppController.taskById(id);
+        other._originalId = id;
+        other.desc = "three";
+        verify(AppController.saveTask(other));
+        doc.flush();
+        compare(AppController.taskById(id).desc, "three");
+        const copies = AppController.recentNoteIds().filter(note => notes.indexOf(note) < 0);
+        compare(copies.length, 1);
+        try {
+            compare(AppController.noteBody(copies[0]), "one two");
+            compare(AppController.activeNoteId, prior);
+            compare(body.editor.text, "three");
+            verify(doc._recoveredNote.length > 0);
+            doc.flush();
+            doc.close();
+            compare(AppController.recentNoteIds().filter(note => notes.indexOf(note) < 0).length, 1);
+        } finally {
+            AppController.deleteNote(copies[0]);
+        }
     }
 
     function test_body_is_edited_where_it_is_drawn() {
@@ -114,8 +221,63 @@ TestCase {
         doc.open(id);
         verify(!findChild(doc, "task-doc-due").visible, "an empty due date was shown");
         verify(!findChild(doc, "task-doc-estimate").visible);
+        verify(!findChild(doc, "te-waiting").visible);
         verify(findChild(doc, "task-doc-add").visible, "no + property");
         verify(findChild(doc, "task-doc-status").visible);
+    }
+
+    function test_request_a_reply_from_the_properties_menu_and_dismiss_without_changes_data() {
+        return [{tag: "animated", reduced: false}, {tag: "reduced motion", reduced: true}];
+    }
+    function test_request_a_reply_from_the_properties_menu_and_dismiss_without_changes(row) {
+        const original = AppController.appSettingsJson;
+        const settings = JSON.parse(original || "{}");
+        settings.appearance = Object.assign({}, settings.appearance, {reducedMotion: row.reduced});
+        try {
+            AppController.appSettingsJson = JSON.stringify(settings);
+            checkReplyMenu();
+        } finally {
+            AppController.appSettingsJson = original;
+        }
+    }
+
+    function checkReplyMenu() {
+        const id = mkTask("reply probe");
+        const doc = make();
+        doc.open(id);
+        const add = findChild(doc, "task-doc-add");
+        // The Flow has valid implicit sizes before its first frame, while
+        // the chips are still at their unlaid-out positions. In reduced
+        // motion opacity is already 1, so it cannot be a layout barrier.
+        waitForRendering(doc, 1000);
+        tryCompare(doc, "opacity", 1);
+        tryVerify(() => add.visible && add.enabled && add.width > 0 && add.height > 0);
+        const clicked = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "clicked" }', host);
+        clicked.target = add;
+        mouseClick(add);
+        tryCompare(clicked, "count", 1, 2000, "Add property did not receive the click");
+        const menu = findChild(doc, "task-doc-add-menu");
+        tryVerify(() => menu.opened);
+        const entry = findChild(menu, "task-doc-add-waiting");
+        verify(!!entry);
+        tryVerify(() => entry.visible && entry.enabled && entry.width > 0 && entry.height > 0);
+        // A zero-duration popup can be open before its list has positioned
+        // the delegates. Click the real row after it has painted.
+        waitForRendering(entry, 1000);
+        const activated = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "triggered" }', host);
+        activated.target = entry;
+        mouseClick(entry);
+        tryCompare(activated, "count", 1);
+        tryVerify(() => !menu.visible);
+        const picker = findChild(doc, "te-waiting-picker");
+        tryVerify(() => picker.opened);
+        compare(picker.target, id);
+        compare(picker.owner, AppController.activeProfileId);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !picker.visible);
+        verify(doc.opened);
+        verify(!findChild(doc, "te-waiting").visible);
+        verify(!AppController.waitingOn[id]);
     }
 
     function test_a_deleted_task_closes_the_document() {
@@ -124,6 +286,20 @@ TestCase {
         doc.open(id);
         AppController.deleteTask(id);
         tryVerify(() => !doc.opened, 1000, "the document stayed on a deleted task");
+    }
+
+    function test_deleted_task_check_does_not_close_the_next_document() {
+        const old = mkTask("gone before the next event");
+        const next = mkTask("keep this one open");
+        const doc = make();
+        doc.open(old);
+        AppController.deleteTask(old);
+        // The missing-row check is deferred across model resets.
+        doc.open(next);
+        waitForRendering(doc);
+        compare(doc.taskId, next);
+        verify(doc.opened);
+        compare(doc.task.title, "keep this one open");
     }
 
     function test_slash_offers_blocks() {

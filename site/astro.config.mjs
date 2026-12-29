@@ -7,18 +7,17 @@ import { BASE, SITE_ORIGIN } from './repo.mjs';
 const base = BASE;
 const repo = GITHUB_URL;
 
-// Pages of the heap 0.7 site that the one-page site replaced. Old links (the README, posts)
-// land on the closest place instead of a 404.
+// Keep links to previous pages useful, including individual manuals.
 const docs = ['tutorial', 'hotkeys', 'integrations', 'oauth-setup', 'data', 'distribution', 'packaging'];
-const areas = ['plan', 'time', 'know', 'connect', 'flow'];
+const areas = { plan: 'day', time: 'day', know: 'day', connect: 'trust', flow: 'keys' };
 const redirects = {
   '/demo': `${base}/#try`,
   '/privacy': `${base}/#trust`,
   '/compare': `${base}/`,
   '/features': `${base}/`,
-  ...Object.fromEntries(areas.map((a) => [`/features/${a}`, `${base}/`])),
+  ...Object.fromEntries(Object.entries(areas).map(([name, id]) => [`/features/${name}`, `${base}/#${id}`])),
   '/docs': `${repo}/tree/master/docs`,
-  ...Object.fromEntries(docs.map((d) => [`/docs/${d}`, `${repo}/tree/master/docs`])),
+  ...Object.fromEntries(docs.map((d) => [`/docs/${d}`, `${repo}/blob/master/docs/${d.toUpperCase()}.md`])),
   '/changelog': `${repo}/releases`,
   '/brand': `${base}/`,
 };

@@ -6,6 +6,8 @@
 #include "git/BranchTaskResolve.h"
 #include "local/Effective.h"
 #include "platform/Brand.h"
+#include "platform/Paths.h"
+#include "safety/StandupInputs.h"
 #include "text/LocaleFormat.h"
 
 #include <QCommandLineOption>
@@ -21,6 +23,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace heap::cli {
 
@@ -91,7 +94,7 @@ QString helpText() {
              "  list [--profile <p>] [--status <s>] [--json]\n"
              "                                          tasks in board order (archived left out)\n"
              "  today [--profile <p>] [--json]          overdue first, then today\n"
-             "  standup [--profile <p>] [--json]        recent done, active, and blocked summary\n"
+             "  standup [--profile <p>] [--json]        previous workday, today and blockers\n"
              "  done <ID>                               move a task to Done\n"
              "  open <ID>                               show the task in the window\n"
              "  sched <ID> <when>                       plan it for a day: \"tomorrow 14:00\",\n"
@@ -105,17 +108,21 @@ QString helpText() {
              "  timer [start <ID>|stop|status] [--json] control or inspect the running timer\n"
              "  focus [start [<ID>]|stop|status] [--json]\n"
              "                                          control or inspect immersion focus mode\n"
-             "  note \"<text>\" [--json]                  append a quick note to Inbox\n"
+             "  note \"<text>\" [--new] [--profile <p>] [--json]\n"
+             "                                          add to the last quick note within one hour\n"
+             "                                          use --new to start a separate note\n"
              "  note --stdin [--title <name>] [--profile <p>] [--json]\n"
              "                                          save stdin as a highlighted log note at EOF\n"
              "  log \"<message>\" [--profile <p>] [--json]\n"
              "                                          append a timestamped debug log line to the active task\n"
-             "  seen \"<error>\" [--json]                 search past notes, docs and tasks for a similar error\n"
-             "  sync [--json]                           run personal Git state sync\n"
+             "  seen \"<error>\" [--page N] [--json]     search past notes, docs and tasks for a similar error\n"
+             "  sync [--all-profiles] [--json]          sync all profiles, notes, Docs, drafts and calendar to Git\n"
+             "                                          --all-profiles approves records for this run only\n"
+             "                                          attachment bytes require prior approval in Settings\n"
              "  help                                    this text\n"
              "\n"
-             "<ID> is a task id or tracker key; \".\" is the task the git branch of the\n"
-             "current directory names.\n"
+             "<ID> accepts a task ID, full key (org/project#42), tracker URL, or . for the current branch.\n"
+             "Ambiguous? Use --profile <id> and id:<local-id>. Focus needs an open Tabless window.\n"
              "\n"
              "Options:\n"
              "  --data-dir <dir>   use the profile kept in <dir> (also HEAP_DATA_DIR)\n"
@@ -143,14 +150,18 @@ ParsedArgs parseArgs(const QStringList& args) {
   const QCommandLineOption status(QStringLiteral("status"), QString(), QStringLiteral("status"));
   const QCommandLineOption format(QStringLiteral("format"), QString(), QStringLiteral("format"));
   const QCommandLineOption json(QStringLiteral("json"), QString());
+  const QCommandLineOption allProfiles(QStringLiteral("all-profiles"), QString());
   const QCommandLineOption fromPipe(QStringLiteral("stdin"), QString());
+  const QCommandLineOption newNote(QStringLiteral("new"), QString());
   const QCommandLineOption title(QStringLiteral("title"), QString(), QStringLiteral("name"));
+  const QCommandLineOption page(QStringLiteral("page"), QString(), QStringLiteral("number"));
   // Window-launch switches that may ride along with --help/--version; known
   // here so they are not refused, and otherwise ignored.
   const QCommandLineOption perfLog(QStringLiteral("perf-log"), QString());
   const QCommandLineOption capture(QStringLiteral("capture"), QString());
   const QCommandLineOption minimized(QStringLiteral("minimized"), QString());
-  parser.addOptions({help, version, dataDir, profile, status, format, json, fromPipe, title, perfLog, capture, minimized});
+  parser.addOptions(
+      {help, version, dataDir, profile, status, format, json, allProfiles, fromPipe, newNote, title, page, perfLog, capture, minimized});
 
   QStringList withProgram = args;
   withProgram.prepend(QLatin1String(heap::brand::kName));
@@ -195,6 +206,9 @@ ParsedArgs parseArgs(const QStringList& args) {
 
   r.json = parser.isSet(json);
   r.profile = parser.value(profile).trimmed();
+  if(parser.isSet(profile) && (r.profile.isEmpty() || parser.values(profile).size() != 1)) {
+    return fail(QStringLiteral("supply exactly one non-empty --profile"));
+  }
   r.status = parser.value(status).trimmed();
   r.format = parser.value(format);
 
@@ -209,11 +223,35 @@ ParsedArgs parseArgs(const QStringList& args) {
   if(refuse(version)) {
     return notFor(QStringLiteral("version"));
   }
+  if(parser.isSet(allProfiles)) {
+    if(r.verb != Verb::Sync) {
+      return notFor(QStringLiteral("all-profiles"));
+    }
+    r.value = QStringLiteral("all-profiles");
+  }
   if(parser.isSet(fromPipe) && r.verb != Verb::Note) {
     return notFor(QStringLiteral("stdin"));
   }
+  if(parser.isSet(newNote)) {
+    if(r.verb != Verb::Note) {
+      return notFor(QStringLiteral("new"));
+    }
+    if(parser.isSet(fromPipe)) {
+      return fail(QStringLiteral("note --stdin always creates a separate note. Omit --new."));
+    }
+    r.newNote = true;
+  }
   if(parser.isSet(title) && !parser.isSet(fromPipe)) {
     return fail(QStringLiteral("--title requires note --stdin"));
+  }
+  if(parser.isSet(page)) {
+    if(r.verb != Verb::Seen) {
+      return notFor(QStringLiteral("page"));
+    }
+    r.incidentPage = parser.value(page).toInt();
+    if(parser.values(page).size() != 1 || r.incidentPage <= 0 || r.incidentPage > std::numeric_limits<int>::max() / kIncidentPageSize) {
+      return fail(QStringLiteral("--page needs one positive page number"));
+    }
   }
 
   switch(r.verb) {
@@ -233,9 +271,6 @@ ParsedArgs parseArgs(const QStringList& args) {
     case Verb::Status:
       if(refuse(status)) {
         return notFor(QStringLiteral("status"));
-      }
-      if(refuse(profile)) {
-        return notFor(QStringLiteral("profile"));
       }
       if(!positional.isEmpty()) {
         return fail(QStringLiteral("unexpected argument '%1'").arg(positional.constFirst()));
@@ -266,8 +301,8 @@ ParsedArgs parseArgs(const QStringList& args) {
         return notFor(QStringLiteral("format"));
       }
       if(positional.size() != 1 || positional.constFirst().trimmed().isEmpty()) {
-        return fail(positional.isEmpty() ? QStringLiteral("%1 needs a task id, e.g. tabless %1 APP-12").arg(name)
-                                         : QStringLiteral("unexpected argument '%1'").arg(positional.at(1)));
+        return fail(positional.size() <= 1 ? QStringLiteral("%1 needs a task id, e.g. tabless %1 APP-12").arg(name)
+                                           : QStringLiteral("unexpected argument '%1'").arg(positional.at(1)));
       }
       r.taskId = positional.constFirst().trimmed();
       break;
@@ -280,9 +315,6 @@ ParsedArgs parseArgs(const QStringList& args) {
       }
       if(refuse(format)) {
         return notFor(QStringLiteral("format"));
-      }
-      if(refuse(profile)) {
-        return notFor(QStringLiteral("profile"));
       }
       const char* example = r.verb == Verb::Sched ? "sched APP-12 tomorrow 14:00"
                             : r.verb == Verb::Due ? "due APP-12 fri"
@@ -327,9 +359,6 @@ ParsedArgs parseArgs(const QStringList& args) {
       if(refuse(format)) {
         return notFor(QStringLiteral("format"));
       }
-      if(refuse(profile)) {
-        return notFor(QStringLiteral("profile"));
-      }
       if(positional.isEmpty()) {
         r.value = QStringLiteral("status");
       } else {
@@ -357,9 +386,6 @@ ParsedArgs parseArgs(const QStringList& args) {
       }
       if(refuse(format)) {
         return notFor(QStringLiteral("format"));
-      }
-      if(refuse(profile)) {
-        return notFor(QStringLiteral("profile"));
       }
       if(positional.isEmpty()) {
         r.value = QStringLiteral("status");
@@ -460,7 +486,21 @@ QByteArray encodeRequest(const Request& r) {
   QJsonObject o;
   o.insert(QStringLiteral("heap"), 1);
   // Older windows must reject a capture instead of appending the title alone.
-  o.insert(QStringLiteral("verb"), r.stdinLog ? QStringLiteral("note-stdin") : verbName(r.verb));
+  QString wireVerb;
+  if(r.queryNoteTarget) {
+    wireVerb = QStringLiteral("note-target");
+  } else if(r.stdinLog) {
+    wireVerb = QStringLiteral("note-stdin");
+  } else if(r.verb == Verb::Note && r.newNote) {
+    // An older window must decline this request instead of appending to an unrelated note.
+    wireVerb = QStringLiteral("note-new");
+  } else if(r.verb == Verb::Seen && r.incidentPage > 1) {
+    wireVerb = QStringLiteral("seen-page");
+    o.insert(QStringLiteral("page"), r.incidentPage);
+  } else {
+    wireVerb = verbName(r.verb);
+  }
+  o.insert(QStringLiteral("verb"), wireVerb);
   const auto put = [&o](const char* key, const QString& value) {
     if(!value.isEmpty()) {
       o.insert(QLatin1String(key), value);
@@ -473,6 +513,9 @@ QByteArray encodeRequest(const Request& r) {
   put("status", r.status);
   put("format", r.format);
   put("branch", r.branch);
+  put("worktree", r.worktree);
+  put("stdinOwner", r.stdinOwner);
+  put("stdinAttachment", r.stdinAttachment);
   if(r.json) {
     o.insert(QStringLiteral("json"), true);
   }
@@ -491,13 +534,31 @@ std::optional<Request> decodeRequest(const QByteArray& line) {
   }
   const QString wireVerb = o.value(QStringLiteral("verb")).toString();
   const bool stdinLog = wireVerb == QLatin1String("note-stdin");
-  const std::optional<Verb> verb = stdinLog ? Verb::Note : verbFromName(wireVerb);
+  const bool newNote = wireVerb == QLatin1String("note-new");
+  const bool queryNoteTarget = wireVerb == QLatin1String("note-target");
+  const bool paged = wireVerb == QLatin1String("seen-page");
+  std::optional<Verb> verb;
+  if(stdinLog || queryNoteTarget || newNote) {
+    verb = Verb::Note;
+  } else {
+    verb = paged ? Verb::Seen : verbFromName(wireVerb);
+  }
   if(!verb) {
     return std::nullopt;
   }
   Request r;
   r.verb = *verb;
+  if(paged) {
+    r.incidentPage = o.value(QStringLiteral("page")).toInt();
+    if(r.incidentPage < 2 || r.incidentPage > std::numeric_limits<int>::max() / kIncidentPageSize) {
+      return std::nullopt;
+    }
+  }
   r.stdinLog = stdinLog;
+  r.newNote = newNote;
+  r.queryNoteTarget = queryNoteTarget;
+  r.stdinOwner = o.value(QStringLiteral("stdinOwner")).toString();
+  r.stdinAttachment = o.value(QStringLiteral("stdinAttachment")).toString();
   r.text = o.value(QStringLiteral("text")).toString();
   r.taskId = o.value(QStringLiteral("id")).toString();
   r.value = o.value(QStringLiteral("value")).toString();
@@ -505,6 +566,7 @@ std::optional<Request> decodeRequest(const QByteArray& line) {
   r.status = o.value(QStringLiteral("status")).toString();
   r.format = o.value(QStringLiteral("format")).toString();
   r.branch = o.value(QStringLiteral("branch")).toString();
+  r.worktree = o.value(QStringLiteral("worktree")).toString();
   r.json = o.value(QStringLiteral("json")).toBool();
   return r;
 }
@@ -542,7 +604,7 @@ Snapshot snapshotFromProfiles(const QVector<Profile>& profiles,
   s.language = language == QLatin1String("ru") ? language : QStringLiteral("en");
   s.profiles.reserve(profiles.size());
   for(const Profile& p : profiles) {
-    s.profiles.append({p.id, p.name, p.tasks, p.statuses});
+    s.profiles.append({p.id, p.name, p.tasks, p.statuses, p.statusLog});
   }
   return s;
 }
@@ -565,7 +627,7 @@ std::optional<Snapshot> snapshotFromState(QJsonObject root, QString* error) {
       continue;
     }
     const Profile p = heap::state::profileFromJson(v.toObject());
-    s.profiles.append({p.id, p.name, p.tasks, p.statuses});
+    s.profiles.append({p.id, p.name, p.tasks, p.statuses, p.statusLog});
   }
   s.activeProfileId = root.value(QStringLiteral("activeProfileId")).toString();
   const bool activeExists = std::any_of(s.profiles.cbegin(), s.profiles.cend(), [&s](const ProfileData& p) {
@@ -574,6 +636,24 @@ std::optional<Snapshot> snapshotFromState(QJsonObject root, QString* error) {
   if(!activeExists && !s.profiles.isEmpty()) {
     s.activeProfileId = s.profiles.constFirst().id;
   }
+  s.savedEvents = root.value(QStringLiteral("events")).toArray();
+  s.workDays = root.value(QStringLiteral("settings"))
+                   .toObject()
+                   .value(QStringLiteral("app"))
+                   .toObject()
+                   .value(QStringLiteral("calendar"))
+                   .toObject()
+                   .value(QStringLiteral("workDays"))
+                   .toArray()
+                   .toVariantList();
+  s.linkBranches = root.value(QStringLiteral("settings"))
+                       .toObject()
+                       .value(QStringLiteral("app"))
+                       .toObject()
+                       .value(QStringLiteral("git"))
+                       .toObject()
+                       .value(QStringLiteral("linkBranches"))
+                       .toBool(true);
   const QString prefix = root.value(QStringLiteral("settings"))
                              .toObject()
                              .value(QStringLiteral("app"))
@@ -605,66 +685,66 @@ int findProfile(const Snapshot& s, const QString& wanted) {
       return static_cast<int>(i);
     }
   }
+  int found = -1;
   for(qsizetype i = 0; i < s.profiles.size(); ++i) {
     const ProfileData& p = s.profiles.at(i);
     if(p.name.trimmed().compare(key, Qt::CaseInsensitive) == 0 || p.id.compare(key, Qt::CaseInsensitive) == 0) {
-      return static_cast<int>(i);
-    }
-  }
-  return -1;
-}
-
-TaskRef findTask(const Snapshot& s, const QString& query, int preferred) {
-  const QString q = query.trimmed();
-  if(q.isEmpty()) {
-    return {};
-  }
-  QVector<int> order;
-  if(preferred >= 0 && preferred < s.profiles.size()) {
-    order << preferred;
-  }
-  for(int i = 0; i < s.profiles.size(); ++i) {
-    if(i != preferred) {
-      order << i;
-    }
-  }
-  // Exact id beats any-case id beats tracker key, across all profiles: a
-  // precise answer elsewhere is better than a loose one here.
-  const auto search = [&](const auto& matches) -> TaskRef {
-    for(const int pi : order) {
-      const QVector<Task>& tasks = s.profiles.at(pi).tasks;
-      for(qsizetype ti = 0; ti < tasks.size(); ++ti) {
-        if(matches(tasks.at(ti))) {
-          return {pi, static_cast<int>(ti)};
-        }
+      if(found >= 0) {
+        return -1;
       }
+      found = static_cast<int>(i);
     }
-    return {};
-  };
-  TaskRef hit = search([&q](const Task& t) {
-    return t.id == q;
-  });
-  if(!hit.found()) {
-    hit = search([&q](const Task& t) {
-      return t.id.compare(q, Qt::CaseInsensitive) == 0;
-    });
   }
-  if(!hit.found()) {
-    hit = search([&q](const Task& t) {
-      return !t.externalId.isEmpty() && externalKeyOf(t).compare(q, Qt::CaseInsensitive) == 0;
-    });
-  }
-  return hit;
+  return found;
 }
 
-NowResult resolveNow(const Snapshot& s, const QString& branch) {
-  const int active = findProfile(s, QString());
+TaskRef findTask(const Snapshot& s, const QString& query, int preferred, int onlyProfile, QString* error) {
+  const QString key = query.trimmed();
+  const bool byId = key.startsWith(QStringLiteral("id:"));
+  const QString local = byId ? key.mid(3) : QString();
+  TaskRef result;
+  QStringList matches;
+  for(int pi = 0; pi < s.profiles.size(); ++pi) {
+    if(onlyProfile >= 0 && onlyProfile != pi) {
+      continue;
+    }
+    const auto& p = s.profiles.at(pi);
+    for(int ti = 0; ti < p.tasks.size(); ++ti) {
+      const auto& t = p.tasks.at(ti);
+      if(byId ? local != t.id : !matchesTaskAddress(t, key)) {
+        continue;
+      }
+      const QString candidate = QStringLiteral("--profile %1 id:%2 (%3)").arg(p.id, t.id, shownKey(t));
+      if(pi == preferred) {
+        matches.prepend(candidate);
+      } else {
+        matches.append(candidate);
+      }
+      result = {pi, ti};
+    }
+  }
+  if(matches.size() == 1) {
+    return result;
+  }
+  if(error != nullptr) {
+    *error = matches.isEmpty()
+                 ? QStringLiteral("no task '%1'").arg(key)
+                 : QStringLiteral("ambiguous task '%1', specify a single target: %2").arg(key, matches.join(QStringLiteral("; ")));
+  }
+  return {};
+}
+
+NowResult resolveNow(const Snapshot& s, const QString& branch, const QString& profile, const QString& worktree) {
+  const int active = findProfile(s, profile);
+  if(!profile.isEmpty() && active < 0) {
+    return {};
+  }
   QVector<int> order;
   if(active >= 0) {
     order << active;
   }
   for(int i = 0; i < s.profiles.size(); ++i) {
-    if(i != active) {
+    if(profile.isEmpty() && i != active) {
       order << i;
     }
   }
@@ -686,9 +766,9 @@ NowResult resolveNow(const Snapshot& s, const QString& branch) {
     }
   }
   // 2. The branch checked out where the command runs, as the git banner reads it.
-  if(active >= 0 && !branch.isEmpty()) {
+  if(active >= 0 && !branch.isEmpty() && s.linkBranches) {
     const ProfileData& p = s.profiles.at(active);
-    const QString id = heap::git::taskIdForBranch(branch, s.idPrefix, p.tasks);
+    const QString id = heap::git::taskIdForWorktree(heap::paths::dataDir(), p.id, worktree, branch, s.idPrefix, p.tasks);
     for(qsizetype ti = 0; ti < p.tasks.size() && !id.isEmpty(); ++ti) {
       if(p.tasks.at(ti).id == id && !p.tasks.at(ti).archived) {
         return {{active, static_cast<int>(ti)}, QStringLiteral("branch")};
@@ -698,19 +778,24 @@ NowResult resolveNow(const Snapshot& s, const QString& branch) {
   return {};
 }
 
-TaskRef resolveTaskArg(const Snapshot& s, const QString& arg, const QString& branch, QString* error) {
+TaskRef resolveTaskArg(
+    const Snapshot& s, const QString& arg, const QString& branch, QString* error, const QString& profile, const QString& worktree) {
   const auto why = [error](const QString& text) {
     if(error != nullptr) {
       *error = text;
     }
   };
-  const int active = findProfile(s, QString());
+  const int active = findProfile(s, profile);
+  if(!profile.isEmpty() && active < 0) {
+    why(QStringLiteral("unknown or ambiguous profile '%1'").arg(profile));
+    return {};
+  }
   if(arg.trimmed() != QLatin1String(".")) {
-    const TaskRef hit = findTask(s, arg, active);
-    if(!hit.found()) {
-      why(QStringLiteral("no task '%1'").arg(arg.trimmed()));
-    }
-    return hit;
+    return findTask(s, arg, active, profile.isEmpty() ? -1 : active, error);
+  }
+  if(!s.linkBranches) {
+    why(QStringLiteral("branch links are disabled; use an explicit task ID"));
+    return {};
   }
   if(branch.isEmpty()) {
     why(QStringLiteral("'.' is the task of the current git branch, and this directory is not on one"));
@@ -718,14 +803,14 @@ TaskRef resolveTaskArg(const Snapshot& s, const QString& arg, const QString& bra
   }
   if(active >= 0) {
     const ProfileData& p = s.profiles.at(active);
-    const QString id = heap::git::taskIdForBranch(branch, s.idPrefix, p.tasks);
+    const QString id = heap::git::taskIdForWorktree(heap::paths::dataDir(), p.id, worktree, branch, s.idPrefix, p.tasks);
     for(qsizetype ti = 0; ti < p.tasks.size() && !id.isEmpty(); ++ti) {
       if(p.tasks.at(ti).id == id) {
         return {active, static_cast<int>(ti)};
       }
     }
   }
-  why(QStringLiteral("branch '%1' names no task").arg(branch));
+  why(QStringLiteral("branch '%1' names no task unambiguously here; use --profile and id:<local-id>").arg(branch));
   return {};
 }
 
@@ -902,7 +987,7 @@ QVector<int> todayTasks(const ProfileData& p, const QDate& today) {
 // ── Output ─────────────────────────────────────────────────────────────────
 
 QString shownKey(const Task& t) {
-  const QString key = externalKeyOf(t);
+  const QString key = displayTicketKey(t);
   return key.isEmpty() ? t.id : key;
 }
 
@@ -1010,8 +1095,11 @@ Response answer(const Snapshot& s, const Request& r, const QDateTime& now) {
     return QString::fromUtf8(doc.toJson(QJsonDocument::Indented));
   };
 
+  if(!r.profile.isEmpty() && findProfile(s, r.profile) < 0) {
+    return {kExitNotFound, {}, QStringLiteral("tabless: unknown or ambiguous profile '%1'\n").arg(r.profile)};
+  }
   if(r.verb == Verb::Now || r.verb == Verb::Status) {
-    const NowResult hit = resolveNow(s, r.branch);
+    const NowResult hit = resolveNow(s, r.branch, r.profile, r.worktree);
     if(!hit.ref.found()) {
       // Nothing current is not an error: a prompt calls this on every line.
       if(r.json) {
@@ -1044,48 +1132,22 @@ Response answer(const Snapshot& s, const Request& r, const QDateTime& now) {
       return resp;
     }
     const ProfileData& p = s.profiles.at(pi);
-    const QDate since = now.date().addDays(-1);
-    const QString doneCol = doneStatus(p.statuses);
-    const auto statusCat = [&p, &doneCol](const QString& sid) -> QString {
-      for(const QVariant& v : p.statuses) {
-        const QVariantMap m = v.toMap();
-        if(m.value(QStringLiteral("id")).toString() == sid) {
-          const QString cat = m.value(QStringLiteral("category")).toString();
-          if(!cat.isEmpty()) {
-            return cat;
-          }
-          if(m.value(QStringLiteral("doing")).toBool()) {
-            return QStringLiteral("doing");
-          }
-          break;
-        }
-      }
-      if(sid == doneCol || sid == QLatin1String("done")) {
-        return QStringLiteral("done");
-      }
-      if(sid == QLatin1String("prog")) {
-        return QStringLiteral("doing");
-      }
-      if(sid == QLatin1String("blocked")) {
-        return QStringLiteral("blocked");
-      }
-      return {};
-    };
+    const auto facts = heap::safety::standupInputs(p.tasks,
+                                                   p.statuses,
+                                                   p.statusLog,
+                                                   s.savedEvents.isEmpty() ? s.events : heap::state::eventsFromJson(s.savedEvents),
+                                                   p.id,
+                                                   now.date(),
+                                                   s.workDays);
+    const auto draft = heap::safety::buildStandup(facts, s.language == QLatin1String("ru"));
     QVector<int> doneRows, activeRows, blockedRows;
-    for(qsizetype i = 0; i < p.tasks.size(); ++i) {
-      const Task& t = p.tasks.at(i);
-      if(t.archived) {
-        continue;
-      }
-      const QString cat = statusCat(t.status);
-      if(cat == QLatin1String("done")) {
-        if(!t.statusChangedAt.isValid() || t.statusChangedAt.date() >= since) {
-          doneRows << static_cast<int>(i);
-        }
-      } else if(cat == QLatin1String("doing") || isDoingStatus(p.statuses, t.status)) {
-        activeRows << static_cast<int>(i);
-      } else if(cat == QLatin1String("blocked") || t.status == QLatin1String("blocked")) {
-        blockedRows << static_cast<int>(i);
+    for(const auto& t : facts.tasks) {
+      if(t.closed == facts.today || t.closed == facts.previousDay) {
+        doneRows << t.row;
+      } else if(t.blocked) {
+        blockedRows << t.row;
+      } else if(heap::safety::activeToday(t, facts.today)) {
+        activeRows << t.row;
       }
     }
     sortBoardOrder(p, doneRows);
@@ -1100,27 +1162,16 @@ Response answer(const Snapshot& s, const Request& r, const QDateTime& now) {
         return arr;
       };
       QJsonObject rootObj;
+      rootObj.insert(QStringLiteral("profileId"), p.id);
+      rootObj.insert(QStringLiteral("previousDay"), facts.previousDay.toString(Qt::ISODate));
+      rootObj.insert(QStringLiteral("today"), facts.today.toString(Qt::ISODate));
+      rootObj.insert(QStringLiteral("draft"), draft);
       rootObj.insert(QStringLiteral("done"), toArr(doneRows));
       rootObj.insert(QStringLiteral("active"), toArr(activeRows));
       rootObj.insert(QStringLiteral("blocked"), toArr(blockedRows));
       resp.out = jsonText(QJsonDocument(rootObj));
     } else {
-      const auto appendGroup = [&](const QString& heading, const QVector<int>& rows) {
-        if(rows.isEmpty()) {
-          return;
-        }
-        if(!resp.out.isEmpty()) {
-          resp.out += QChar('\n');
-        }
-        resp.out += heading + QStringLiteral(":\n");
-        for(const int row : rows) {
-          const Task& t = p.tasks.at(row);
-          resp.out += QStringLiteral("- %1 %2\n").arg(shownKey(t), t.title);
-        }
-      };
-      appendGroup(QStringLiteral("Done"), doneRows);
-      appendGroup(QStringLiteral("Active"), activeRows);
-      appendGroup(QStringLiteral("Blocked"), blockedRows);
+      resp.out = draft + QLatin1Char('\n');
     }
     return resp;
   }
@@ -1275,7 +1326,10 @@ int parseEstimate(const QString& text) {
   return -1;
 }
 
-QString branchAt(const QString& dir) {
+QString branchAt(const QString& dir, QString* worktree) {
+  if(worktree != nullptr) {
+    worktree->clear();
+  }
   QDir d(dir.isEmpty() ? QDir::currentPath() : dir);
   // Walk up to the work tree's root, as git does.
   for(int depth = 0; depth < 64; ++depth) {
@@ -1284,6 +1338,9 @@ QString branchAt(const QString& dir) {
       QFile head(QDir(gitDir).filePath(QStringLiteral("HEAD")));
       if(!head.open(QIODevice::ReadOnly)) {
         return {};
+      }
+      if(worktree != nullptr) {
+        *worktree = d.absolutePath();
       }
       const QString branch = heap::git::BranchTaskMatcher::branchFromHeadText(QString::fromUtf8(head.read(4096)));
       return branch == QLatin1String("(detached HEAD)") ? QString() : branch;

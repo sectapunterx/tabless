@@ -18,6 +18,10 @@ AppMenu {
     signal editRequested(string id)
     signal linksRequested(string id)
 
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { menu.close(); }
+    }
     function openFor(p) {
         // The stored person: a row's map may not carry the role.
         menu.person = p && p.id ? AppController.personById(p.id) : ({});
@@ -33,8 +37,22 @@ AppMenu {
         objectName: "person-menu-wrote"
         visible: menu.person.state !== "pinged" && menu.person.state !== "replied"
         height: visible ? implicitHeight : 0
-        text: I18n.t("people.menu.wrote")
+        text: I18n.t(menu.person.replyOwed ? "people.answered" : "people.menu.wrote")
         onTriggered: AppController.setPersonState(menu.person.id, "pinged")
+    }
+    AppMenuItem {
+        objectName: "person-menu-written"
+        visible: menu.person.state === "todo" && !menu.person.replyOwed
+        height: visible ? implicitHeight : 0
+        text: I18n.t("people.noReply")
+        onTriggered: AppController.finishWriting(menu.person.id, menu.person._profileId)
+    }
+    AppMenuItem {
+        objectName: "person-menu-owed"
+        visible: menu.person.state === "todo"
+        height: visible ? implicitHeight : 0
+        text: I18n.t(menu.person.replyOwed ? "people.myQuestion" : "people.owe")
+        onTriggered: AppController.setReplyOwed(menu.person.id, menu.person._profileId, !menu.person.replyOwed)
     }
     AppMenuItem {
         objectName: "person-menu-replied"
@@ -57,6 +75,13 @@ AppMenu {
         text: I18n.t("pings.menu.done")
         keyText: "Del"
         onTriggered: AppController.donePersonPing(menu.person.id)
+    }
+    AppMenuItem {
+        objectName: "person-menu-defer"
+        visible: !!menu.person.canDefer
+        height: visible ? implicitHeight : 0
+        text: I18n.t("people.defer")
+        onTriggered: AppController.deferPing(menu.person.id, menu.person._profileId)
     }
     AppMenuItem {
         objectName: "person-menu-edit"

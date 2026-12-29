@@ -107,7 +107,12 @@ TestCase {
         waitForRendering(bar);
         for (const n of ["sel-done", "sel-schedule", "sel-priority", "sel-move", "sel-archive", "sel-delete", "sel-clear"])
             verify(find(bar, n) !== null, n);
-        compare(find(bar, "sel-done").keys, AppController.shortcutText("task.done"));
+        const done = find(bar, "sel-done");
+        const doneKey = AppController.shortcutText("task.done");
+        compare(done.keys, doneKey);
+        const action = done.children.find(c => c.tip !== undefined);
+        verify(!!action && action._tipText.endsWith(doneKey));
+        compare(action.showTip, !bar.showHints && !!doneKey);
         find(bar, "sel-schedule").activated();
         compare(bar.ran, "task.schedule");
         AppController.clearSelection();

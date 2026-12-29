@@ -21,6 +21,8 @@ Popup {
     padding: 0
     margins: Theme.spSm
     width: Theme.popupWidth(428, Overlay.overlay)
+    height: Theme.popupHeight(implicitHeight, Overlay.overlay)
+    onAboutToShow: message.contentY = 0
     anchors.centerIn: Overlay.overlay
     Overlay.modal: ModalScrim {}
 
@@ -40,48 +42,71 @@ Popup {
 
     contentItem: ColumnLayout {
         spacing: 0
-        Text {
-            objectName: "small-dialog-eyebrow"
-            visible: root.eyebrow.length > 0
-            Layout.topMargin: Theme.inset
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: root.eyebrow
-            color: Theme.textDim
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
-            wrapMode: Text.Wrap
+        // A pasted description or a long server URL must never displace
+        // Cancel or Confirm. Keep fields and actions outside the scroller.
+        Keys.onPressed: event => {
+            if (message.contentHeight <= message.height || event.modifiers !== Qt.NoModifier) return;
+            if (event.key !== Qt.Key_PageUp && event.key !== Qt.Key_PageDown) return;
+            const y = message.contentY + (event.key === Qt.Key_PageDown ? 1 : -1) * message.height * 0.9;
+            message.contentY = Math.max(0, Math.min(message.contentHeight - message.height, y));
+            event.accepted = true;
         }
-        Text {
-            objectName: "small-dialog-title"
-            Layout.topMargin: root.eyebrow.length > 0 ? Theme.spMd : Theme.inset
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+        Flickable {
+            id: message
+            objectName: "small-dialog-scroll"
             Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: root.title
-            color: Theme.text
-            font.family: Theme.fontDisplay
-            font.pixelSize: Theme.fsLg
-            font.weight: Theme.fwHeading
-            wrapMode: Text.Wrap
-        }
-        Text {
-            objectName: "small-dialog-fact"
-            visible: root.fact.length > 0
-            Layout.topMargin: Theme.spXs
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: root.fact
-            // N/X-Dlg-Small, -Err-Storage: the fact in dim body type at 1.5
-            // (R4-105).
-            color: root.factColor
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
-            lineHeightMode: Text.FixedHeight
-            lineHeight: Math.round(font.pixelSize * 1.5)
-            wrapMode: Text.Wrap
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            Layout.preferredHeight: messageContent.implicitHeight
+            contentWidth: width
+            contentHeight: messageContent.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            ScrollBar.vertical: ThinScrollBar {}
+            ColumnLayout {
+                id: messageContent
+                width: message.width
+                spacing: 0
+                Text {
+                    objectName: "small-dialog-eyebrow"
+                    visible: root.eyebrow.length > 0
+                    Layout.topMargin: Theme.inset
+                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: root.eyebrow
+                    color: Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    objectName: "small-dialog-title"
+                    Layout.topMargin: root.eyebrow.length > 0 ? Theme.spMd : Theme.inset
+                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: root.title
+                    color: Theme.text
+                    font.family: Theme.fontDisplay
+                    font.pixelSize: Theme.fsLg
+                    font.weight: Theme.fwHeading
+                    wrapMode: Text.Wrap
+                }
+                SelectableText {
+                    objectName: "small-dialog-fact"
+                    visible: root.fact.length > 0
+                    Layout.topMargin: Theme.spXs
+                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.fillWidth: true
+                    textFormat: TextEdit.PlainText
+                    text: root.fact
+                    color: root.factColor
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsMd
+                    wrapMode: TextEdit.Wrap
+                }
+            }
         }
         ColumnLayout {
             id: fieldCol

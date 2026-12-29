@@ -1,46 +1,59 @@
-# Glossary of the interface (APP-215)
+# Tabless interface glossary
 
-One thing, one word, in each language. New strings use these terms;
-`tests/qml/tst_Glossary.qml` fails when a banned synonym comes back into a
-live string (strings of views leaving with the 0.8.0 redesign — welcome tour, side rail,
-Tweaks — are not checked).
+Use the English or Russian label to find the same control in either language.
+For a walkthrough, see [Your first day in Tabless](TUTORIAL.md).
 
-| Term (en) | Термин (ru) | What it is | Not |
-|---|---|---|---|
-| Today | Сегодня | The day screen: input line, day plan, what is due | dashboard, home |
-| Tasks | Задачи | The section with the board, list and calendar | tickets, cards (in UI copy) |
-| Task | Задача | One item, local or from a tracker | ticket, card, issue |
-| Task document | Задача-документ | A task opened as a full page | task editor, details |
-| Notes | Заметки | The notes section (Ctrl 3, g n) | Knowledge, Знания |
-| Docs | Доки | Pinned references, pages and snippets | Knowledge, Знания |
-| Pinned | Закреплено | References (RFC, API links with a tag) on top of Docs | Reference, Справочник |
-| Due (date) | Срок | When a task must be done by | deadline, дедлайн |
-| Backup | Резервная копия | A copy of the data in the backups folder | бэкап |
-| Time machine | Машина времени | Hourly snapshots in the history folder | backup |
-| My views | Мои виды | Saved task queries in the sidebar | saved filters |
-| Save as view | Сохранить как вид | Saving the current query | Save view, Сохранить вид |
-| Column stage | Этап колонки | What a column means: todo / in progress / done… | status category |
-| Command line | Командная строка | Ctrl K: find anything, run any command | palette, палитра |
-| Style: Quiet / Bold / Custom | Стиль: Тихий / Насыщенный / Свой | The look of the app | theme preset |
-| Appearance (Settings) | Внешний вид (Настройки) | Theme, colours, density, style, scale | Tweaks, Твики |
-| Only yours | Только у вас | Data that never leaves this computer | private, local-only |
-| Profile | Профиль | A set of tasks with its own trackers and statuses | project, workspace |
+## Finding your work
 
-## Tone
+| English | Русский | What it means |
+| --- | --- | --- |
+| Profile | Профиль | A collection of tasks, statuses, notes and other work. Check the profile when names or task numbers repeat. |
+| Switch profile | Сменить профиль | Choose which profile to work in. |
+| Today | Сегодня | The plan, meetings and due dates for the selected day. Check the date when returning from another day. |
+| Tasks | Задачи | The section where you work with local tasks and tasks from trackers. |
+| Board / List | Доска / Список | Two ways to see Tasks, in columns or rows. |
+| Column stage | Этап колонки | What a column means to Tabless. For example, a column called “Shipped” can count as done. |
+| Calendar | Календарь | Day, week and month views of scheduled work and events. |
+| Command line | Командная строка | In-app search for items and commands. Press `Ctrl+K` or `Ctrl+P` with the default Windows or Linux bindings. |
+| Save as view | Сохранить как вид | Give the current task query a name so you can run it again. |
+| My views | Мои виды | Saved views in the sidebar. Results change as tasks change. |
+| People to talk to | С кем поговорить | Questions and follow-ups grouped by person. |
 
-- Russian: addressing the person as «вы», lower case after the first word in
-  buttons and headings, quotes «», no trailing period in buttons and
-  one-line hints; a period after full sentences.
-- English: sentence case, curly quotes “”, same punctuation rules.
-- ru and en say the same thing; neither adds a promise the other lacks.
-- An error says what happened and what to do next.
+## Planning and recording work
 
-## Decided (owner, 2026-10-09)
+| English | Русский | What it means |
+| --- | --- | --- |
+| Target start | Целевое начало | When you plan to work. A timed start puts a task on the calendar grid. |
+| Due date | Срок исполнения | When work is due. An unfinished task becomes overdue when its due date passes. |
+| Estimate | Оценка | How much effort you expect. Resizing a task block changes the time reserved on the calendar and keeps the estimate. |
+| Reminder | Напоминание | A request for a notification at a chosen time. |
+| Find a meeting | Найти встречу | Search calendar meetings. Check the occurrence date for a series. |
+| End of day | Итог дня | The Today action that opens **Day summary** to review timers, completed work and unfinished plans. |
+| Notes | Заметки | Markdown notes, including notes linked to meetings. |
+| Scratchpad | Черновик | A place to jot down text in the current profile. |
+| Meeting note / Open note | Заметка встречи / Открыть заметку | Create a note for the meeting or return to its existing note. |
+| Open meeting | К встрече | Go back from a linked note to the meeting occurrence. |
+| Action items → tasks | Чеклист → задачи | Turn unchecked Markdown checklist items into tasks. |
+| Docs | Доки | Reference material such as pages and snippets. |
 
-- `taskmenu.localOnly` means the place: en "only here", ru «только здесь»;
-  the tooltip says why — the tracker is not changed, writing to it is off.
-- Weekly "recap" (en) and «сводка» (ru) stay: the natural word in each
-  language for the same thing.
-- Tone confirmed as written above: «вы» only where an address is needed
-  (hints, explanations); buttons and menu rows are verbs without one
-  («Сохранить», «Открыть в трекере»); sentence case; no exclamations, no "we".
+## Settings and data
+
+| English | Русский | What it means |
+| --- | --- | --- |
+| Keys → Keymap | Клавиши → Раскладка клавиш | Choose **Classic** (Классическая, the default) or **Vim** in Settings. |
+| Appearance | Внешний вид | Theme, colours, density and interface scale. |
+| Workspace Studio | Конструктор рабочего пространства | Arrange sections and widgets. |
+| only here | только здесь | The change applies in Tabless. The connected tracker keeps its current value. |
+| Backups | Резервные копии | Saved copies of app data for recovery. |
+| Time machine | Машина времени | Browse available snapshots and recover earlier data. |
+
+A local edit can still be included in an export or a sync you enable.
+See [Data](DATA.md) and [Integrations](INTEGRATIONS.md) for what moves where.
+
+## Writing interface text
+
+- Use sentence case. Start action labels with a verb and omit the final period.
+- Use “English quotes” and «русские кавычки». Address the reader as «вы» in Russian.
+- Give both languages the same meaning. Say whether a change is local, pending
+  or confirmed by the service.
+- Explain what went wrong, what was saved and what the person can do next.

@@ -72,6 +72,17 @@ TEST(LogSyntaxTest, RecognizesRecordsButLeavesNotesAndFencesAlone) {
   EXPECT_EQ(logMarkdown(QStringLiteral("INFO hi\r\n  a\tb\r\n")), QStringLiteral("```log\nINFO hi\n  a\tb\n```"));
   EXPECT_TRUE(logMarkdown(QStringLiteral("```log\nINFO hi\n```")).isEmpty());
   EXPECT_TRUE(logMarkdown(QStringLiteral("WARN\n  ~~~\n# header")).isEmpty());
+  EXPECT_EQ(logMarkdown(QStringLiteral("WARN\n  ```\n# header"), true), QStringLiteral("````log\nWARN\n  ```\n# header\n````"));
+}
+
+TEST(LogSyntaxTest, ColouredOutputUsesReadableLabelsAndPlainMarkdownStaysPlain) {
+  const auto coloured = QStringLiteral(
+      "\x1b[32mINFO\x1b[0m started\n\x1b[31mERROR\x1b[0m failed: \x1b]8;;https://example.invalid\a"
+      "command\x1b]8;;\a [2]");
+  EXPECT_TRUE(looksLikeLog(coloured));
+  EXPECT_EQ(logMarkdown(coloured), QStringLiteral("```log\nINFO started\nERROR failed: command [2]\n```"));
+  EXPECT_FALSE(looksLikeLog(QStringLiteral("\x1b[32mDiscuss the project\nDecide the status\x1b[0m")));
+  EXPECT_TRUE(logMarkdown(QStringLiteral("INFO \x1b]unclosed\nERROR keep the label\a")).contains(QStringLiteral("ERROR keep the label")));
 }
 
 TEST(LogSyntaxTest, JsonRecordsDistinguishTheLevelFromAQuotedMessage) {

@@ -123,6 +123,123 @@ class MattermostNetwork : public ::testing::Test {
   }
 };
 
+class MattermostConversation : public MattermostNetwork {
+ protected:
+  using Action = MattermostClient::ChatAction;
+  FakeHttpServer server;
+  MattermostClient client;
+  MattermostClient::Chat chat;
+
+  void SetUp() override {
+    routeIdentity(server);
+    server.route("GET /api/v4/users/u", {200, R"({"id":"u","username":"peer"})", {}});
+    server.route("GET /api/v4/channels/d", {200, R"({"id":"d","name":"me__u","type":"D"})", {}});
+    server.route("GET /api/v4/channels/d/posts",
+                 {200, R"({"posts":{"p":{"id":"p","channel_id":"d","user_id":"u","message":"schema?"}}})", {}});
+    client.setConfig(server.base(), "test", {});
+    chat.host = server.base();
+    chat.owner = "me";
+    chat.peer = "u";
+    chat.login = "peer";
+    chat.channel = "d";
+    chat.type = "D";
+    chat.current = [] {
+      return true;
+    };
+  }
+
+  QVariantMap runChat() {
+    bool done = false;
+    QVariantMap result;
+    chat.finished = [&](const QVariantMap& reply) {
+      result = reply;
+      done = true;
+    };
+    client.conversation(chat);
+    EXPECT_TRUE(waitFor(done));
+    return result;
+  }
+};
+
+TEST_F(MattermostConversation, PostOnlyAfterConsentAndRecheckRecipient) {
+  const auto read = runChat();
+  ASSERT_EQ(read.value("code").toString(), "read");
+  EXPECT_EQ(read.value("posts").toList().size(), 1);
+  chat.action = Action::Post;
+  chat.message = "OK";
+  EXPECT_EQ(runChat().value("code").toString(), "permission");
+  EXPECT_FALSE(server.seen().contains("POST /api/v4/posts"));
+  chat.consent = true;
+  server.route("GET /api/v4/channels/d", {200, R"({"id":"d","name":"me__someone","type":"D"})", {}});
+  EXPECT_EQ(runChat().value("code").toString(), "changed");
+  EXPECT_FALSE(server.seen().contains("POST /api/v4/posts"));
+  server.route("GET /api/v4/channels/d", {200, R"({"id":"d","name":"me__u","type":"D"})", {}});
+  server.route("POST /api/v4/posts", {403, "{}", {}});
+  EXPECT_EQ(runChat().value("code").toString(), "denied");
+  EXPECT_EQ(server.seen().count("POST /api/v4/posts"), 1);
+  server.route("POST /api/v4/posts", {201, R"({"id":"x","user_id":"me","channel_id":"other","message":"OK"})", {}});
+  EXPECT_EQ(runChat().value("code").toString(), "uncertain");
+  EXPECT_EQ(server.seen().count("POST /api/v4/posts"), 2);
+}
+
+TEST_F(MattermostConversation, SelectedChannelThreadFilterForeignPostsAndCheckParentBeforeReply) {
+  chat.channel = "c";
+  chat.type = "P";
+  chat.team = "t";
+  chat.name = "backend";
+  chat.root = "root";
+  server.route("GET /api/v4/channels/c", {200, R"({"id":"c","name":"backend","team_id":"t","type":"P"})", {}});
+  server.route("GET /api/v4/channels/c/members/u", {200, R"({"user_id":"u","channel_id":"c"})", {}});
+  server.route("GET /api/v4/posts/root/thread",
+               {200,
+                R"({"posts":{
+    "root":{"id":"root","user_id":"u","channel_id":"c","message":"schema?","create_at":1},
+    "wrong":{"id":"wrong","user_id":"x","channel_id":"other","message":"PRIVATE"},
+    "unrelated":{"id":"unrelated","user_id":"x","channel_id":"c","message":"PRIVATE"},
+    "reply":{"id":"reply","root_id":"root","user_id":"me","channel_id":"c","message":"v1","create_at":2}
+  }})",
+                {}});
+  const auto read = runChat();
+  ASSERT_EQ(read.value("code").toString(), "read");
+  ASSERT_EQ(read.value("posts").toList().size(), 2);
+  EXPECT_EQ(read.value("posts").toList().first().toMap().value("message").toString(), "schema?");
+  EXPECT_FALSE(QJsonDocument::fromVariant(read).toJson().contains("PRIVATE"));
+  chat.action = Action::Post;
+  chat.consent = true;
+  chat.message = "v2";
+  chat.rootVersion = read.value("rootVersion").toString();
+  server.route("GET /api/v4/posts/root", {200, R"({"id":"root","user_id":"u","channel_id":"c","message":"changed"})", {}});
+  EXPECT_EQ(runChat().value("code").toString(), "changed");
+  EXPECT_FALSE(server.seen().contains("POST /api/v4/posts"));
+  server.route("GET /api/v4/posts/root", {200, R"({"id":"root","user_id":"u","channel_id":"c","message":"schema?"})", {}});
+  server.route("POST /api/v4/posts", {201, R"({"id":"p2","root_id":"root","user_id":"me","channel_id":"c","message":"v2"})", {}});
+  const auto reply = runChat();
+  EXPECT_EQ(reply.value("code").toString(), "sent");
+  const auto post = QJsonDocument::fromJson(server.lastRequest("POST /api/v4/posts").body).object();
+  const QJsonObject expected{{"channel_id", "c"}, {"root_id", "root"}, {"message", "v2"}};
+  EXPECT_EQ(post, expected);
+  EXPECT_EQ(server.seen().count("POST /api/v4/posts"), 1);
+}
+
+TEST_F(MattermostConversation, OpeningDirectIsASeparateWriteAndRevocationCancelsAnInFlightCheck) {
+  chat.action = Action::OpenDirect;
+  chat.channel.clear();
+  EXPECT_EQ(runChat().value("code").toString(), "permission");
+  EXPECT_TRUE(server.seen().isEmpty());
+  chat.consent = true;
+  server.route("POST /api/v4/channels/direct", {201, R"({"id":"d","name":"u__me","type":"D"})", {}});
+  chat.current = [&] {
+    return !server.seen().contains("GET /api/v4/users/u");
+  };
+  EXPECT_EQ(runChat().value("code").toString(), "changed");
+  EXPECT_FALSE(server.seen().contains("POST /api/v4/channels/direct"));
+  chat.current = [] {
+    return true;
+  };
+  EXPECT_EQ(runChat().value("channel").toString(), "d");
+  EXPECT_FALSE(server.seen().contains("POST /api/v4/posts"));
+}
+
 TEST_F(MattermostNetwork, SignsInWithAPasswordAndReadsTheTokenHeader) {
   FakeHttpServer server;
   // Mattermost returns the session token in a header, not in the body.
@@ -243,6 +360,10 @@ TEST_F(MattermostNetwork, ImportsDirectMessagePeersWithoutAskingForMembers) {
   ASSERT_EQ(got.size(), 1);
   EXPECT_EQ(got[0].username, QStringLiteral("olga.t"));
   EXPECT_EQ(got[0].channelLabel, QStringLiteral("direct message"));
+  EXPECT_EQ(got[0].host, server.base());
+  EXPECT_EQ(got[0].accountId, "me");
+  ASSERT_EQ(got[0].channels.size(), 1);
+  EXPECT_EQ(got[0].channels.first().toObject().value("channel").toString(), "c1");
   // A DM names its peer, so no member lookup is needed; an unused DM and the
   // self-DM are not people worth importing; and an ordinary channel nobody
   // asked for would drag in the whole company.
@@ -287,6 +408,10 @@ TEST_F(MattermostNetwork, ImportsMembersOfGroupDmsAndTheNamedChannels) {
   }
   EXPECT_EQ(byName.value(QStringLiteral("olga.t")).channelLabel, QStringLiteral("olga, pavel"));
   EXPECT_EQ(byName.value(QStringLiteral("pavel")).channelLabel, QStringLiteral("#backend"));
+  const auto destinations = byName.value("pavel").channels;
+  ASSERT_EQ(destinations.size(), 1);
+  EXPECT_EQ(destinations.first().toObject().value("channel").toString(), "c9");
+  EXPECT_EQ(destinations.first().toObject().value("team").toString(), "t1");
   // With no job title, the channel role is what is left to show.
   EXPECT_EQ(byName.value(QStringLiteral("pavel")).role, QStringLiteral("Channel admin"));
   EXPECT_EQ(byName.value(QStringLiteral("olga.t")).role, QStringLiteral("Member"));

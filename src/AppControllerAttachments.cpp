@@ -5,17 +5,21 @@
 
 #include "AppController.h"
 
-#include "integrations/TrackerImages.h"
 #include "markdown/LogSyntax.h"
 #include "markdown/TableImport.h"
 #include "markdown/TablePaste.h"
 #include "markdown/TableText.h"
+#include "markdown/TerminalText.h"
 #include "markdown/Xlsx.h"
+#include "notes/FindMatches.h"
+#include "notes/NoteId.h"
 #include "notify/NotificationCenter.h"
+#include "storage/AttachmentPages.h"
 #include "storage/Attachments.h"
 
 #include <QBuffer>
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -25,12 +29,17 @@
 #include <QImage>
 #include <QJsonObject>
 #include <QMimeData>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStringDecoder>
+#include <QThread>
 #include <QUrl>
 #include <QUuid>
 
 #include <algorithm>
+#include <memory>
+#include <optional>
+#include <utility>
 
 namespace att = heap::attachments;
 
@@ -56,6 +65,8 @@ const QHash<QString, AttText>& attTable() {
       {"attached.undo", {"Attachment undone: %1", "Вложение отменено: %1"}},
       {"removed", {"Detached %1 from %2", "«%1» откреплён от %2"}},
       {"removed.undo", {"Reattached %1 to %2", "«%1» снова прикреплён к %2"}},
+      {"open.failed", {"The system could not open this file.", "Система не смогла открыть файл."}},
+      {"reveal.failed", {"The system could not show the file in its folder.", "Система не смогла показать файл в папке."}},
       {"missing", {"%1 is no longer in the attachments folder", "«%1» больше нет в папке вложений"}},
       {"pasted", {"pasted-%1.png", "вставка-%1.png"}},
       {"export.omitted",
@@ -69,8 +80,22 @@ const QHash<QString, AttText>& attTable() {
       {"table.cut",
        {"%1: the first %2 of %3 rows went into the text; the whole file is linked under the table",
         "%1: в текст вставлены первые %2 из %3 строк; весь файл — по ссылке под таблицей"}},
+      {"table.tooLarge", {"Table files over 64 MiB can only be attached", "Таблицы больше 64 МиБ можно только прикрепить"}},
+      {"table.expanded",
+       {"Padding short rows would create a Markdown table over 64 MiB. Attach the original instead.",
+        "Дополнение коротких строк создаст Markdown-таблицу больше 64 МиБ. Прикрепите исходник."}},
       {"table.unreadable", {"%1 could not be read as a table: %2", "%1 не удалось прочитать как таблицу: %2"}},
-      {"log.preview", {"%1: preview only. The full log is attached.", "%1: показано начало лога. Полный файл во вложении."}},
+      {"table.lines",
+       {"%1 contains multiline cells. The Markdown preview uses spaces. The attachment keeps line breaks.",
+        "В таблице «%1» есть многострочные ячейки. В Markdown переносы станут пробелами. Во вложении они сохранены."}},
+      {"table.shortened",
+       {"%1 is too large to insert in full. Open the attachment for all cells.",
+        "Таблица «%1» слишком велика для вставки целиком. Все ячейки доступны во вложении."}},
+      {"import.task", {"Preparing attachments for %1…", "Подготавливаем вложения для %1…"}},
+      {"import.busy", {"Files are still being prepared. Try again when ready.", "Файлы ещё обрабатываются. Повторите после завершения."}},
+      {"import.changed", {"The destination has changed. Attach the files again.", "Место вставки изменилось. Прикрепите файлы ещё раз."}},
+      {"log.preview", {"%1: preview only. The full log is attached.", "%1: показана часть лога. Полный файл во вложении."}},
+      {"log.gap", {"Preview shortened. The full log is attached.", "Показана часть лога. Полный файл во вложении."}},
       {"log.link", {"%1: preview unavailable. The original is attached.", "%1: предпросмотр недоступен. Исходный файл во вложении."}},
   };
   return table;
@@ -87,7 +112,8 @@ FileKind kindOf(const QString& name) {
   if(ext == QLatin1String("xlsx")) {
     return FileKind::Workbook;
   }
-  if(ext == QLatin1String("log")) {
+  static const QRegularExpression rotated(QStringLiteral(R"(\.log\.[0-9]+$)"), QRegularExpression::CaseInsensitiveOption);
+  if(ext == QLatin1String("log") || ext == QLatin1String("out") || ext == QLatin1String("trace") || rotated.match(name).hasMatch()) {
     return FileKind::Log;
   }
   if(ext == QLatin1String("txt")) {
@@ -96,25 +122,155 @@ FileKind kindOf(const QString& name) {
   return FileKind::Other;
 }
 
-// A text file's characters: UTF-8 (its BOM dropped), else the system's
-// code page (a csv from Excel on a Russian Windows is cp1251).
-QString decodeText(const QByteArray& bytes) {
-  QByteArray b = bytes;
-  if(b.startsWith("\xEF\xBB\xBF")) {
-    b.remove(0, 3);
+// PowerShell and Windows applications also write UTF-16/32 logs. A BOM
+// determines the encoding for the whole file, including the tail excerpt.
+using TextEncoding = QStringConverter::Encoding;
+
+QString decodeText(const QByteArray& bytes, std::optional<TextEncoding> encoding = {}) {
+  const auto codec = encoding ? encoding : QStringConverter::encodingForData(bytes);
+  if(codec && *codec != QStringConverter::Utf8) {
+    QStringDecoder wide(*codec, QStringDecoder::Flag::Stateless);
+    return wide.decode(bytes);
   }
   QStringDecoder utf8(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
-  QString s = utf8.decode(b);
-  if(!utf8.hasError()) {
-    return s;
+  QString text = utf8.decode(bytes);
+  if(!utf8.hasError() || codec) {
+    return text;
   }
+  // Old text exports without a BOM can use the system code page.
   QStringDecoder system(QStringDecoder::System);
-  return system.decode(b);
+  return system.decode(bytes);
+}
+
+// Reserve room for the end of the run: CI errors often occur after many
+// thousands of progress lines. Keep the two excerpts separate in Markdown.
+QString logPreview(QFile& file, const QString& gap, bool& clipped) {
+  constexpr qint64 kBytes = 256LL * 1024;
+  constexpr qsizetype kLines = 2000;
+  constexpr qsizetype kLineChars = 4096;
+  if(!file.open(QIODevice::ReadOnly)) {
+    return {};
+  }
+  const auto decode = [](const QByteArray& bytes, std::optional<TextEncoding> encoding = {}) {
+    auto text = decodeText(bytes, encoding);
+    heap::terminal::stripFormatting(text);
+    return text.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
+  };
+  QString start;
+  QString end;
+  bool split = file.size() > kBytes;
+  if(split) {
+    auto head = file.read(kBytes / 2);
+    if(!file.seek(file.size() - kBytes / 2)) {
+      return {};
+    }
+    auto tail = file.read(kBytes / 2);
+    if(head.size() != kBytes / 2 || tail.size() != kBytes / 2) {
+      return {};
+    }
+    const auto encoding = QStringConverter::encodingForData(head);
+    if(encoding && *encoding != QStringConverter::Utf8) {
+      // The byte budget is a multiple of four. Use character boundaries,
+      // not a byte search for 0x0a inside a multibyte character.
+      const bool utf32 = *encoding == QStringConverter::Utf32LE || *encoding == QStringConverter::Utf32BE;
+      if(file.size() % (utf32 ? 4 : 2) != 0) {
+        return {};
+      }
+      start = decode(head, encoding);
+      end = decode(tail, encoding);
+      if(const auto last = start.lastIndexOf(QLatin1Char('\n')); last >= 0) {
+        start.truncate(last + 1);
+      } else if(!start.isEmpty() && (start.back().isHighSurrogate() || start.back() == QChar::ReplacementCharacter)) {
+        start.chop(1);
+      }
+      if(const auto first = end.indexOf(QLatin1Char('\n')); first >= 0 && first + 1 < end.size()) {
+        end.remove(0, first + 1);
+      } else if(!end.isEmpty() && (end.front().isLowSurrogate() || end.front() == QChar::ReplacementCharacter)) {
+        end.remove(0, 1);
+      }
+    } else {
+      if(const auto last = head.lastIndexOf('\n'); last >= 0) {
+        head.truncate(last + 1);
+      } else {
+        // Discard the boundary codepoint if it can be incomplete.
+        qsizetype i = head.size() - 1;
+        while(i > 0 && (static_cast<unsigned char>(head.at(i)) & 0xc0) == 0x80) {
+          --i;
+        }
+        if(static_cast<unsigned char>(head.at(i)) >= 0xc0) {
+          head.truncate(i);
+        }
+      }
+      const auto first = tail.indexOf('\n');
+      if(first >= 0 && first + 1 < tail.size()) {
+        tail.remove(0, first + 1);
+      } else {
+        qsizetype i = 0;
+        while(i < tail.size() && (static_cast<unsigned char>(tail.at(i)) & 0xc0) == 0x80) {
+          ++i;
+        }
+        tail.remove(0, i);
+      }
+      start = decode(head);
+      end = decode(tail);
+    }
+  } else {
+    start = decode(file.read(kBytes));
+    split = start.count(QLatin1Char('\n')) + (start.endsWith(QLatin1Char('\n')) ? 0 : 1) > kLines;
+    if(split) {
+      end = start;
+    }
+  }
+  if(file.error() != QFile::NoError) {
+    return {};
+  }
+  if(split) {
+    if(end.endsWith(QLatin1Char('\n'))) {
+      end.chop(1);
+    }
+    start = start.section(QLatin1Char('\n'), 0, kLines / 2 - 1);
+    if(end.count(QLatin1Char('\n')) >= kLines / 2) {
+      end = end.section(QLatin1Char('\n'), -kLines / 2);
+    }
+  }
+  clipped = split;
+  const auto block = [&](const QString& text) {
+    QString preview;
+    preview.reserve(text.size());
+    bool first = true;
+    for(const QStringView line : QStringView(text).tokenize(QLatin1Char('\n'))) {
+      if(!first) {
+        preview += QLatin1Char('\n');
+      }
+      first = false;
+      if(line.size() <= kLineChars) {
+        preview += line;
+      } else {
+        clipped = true;
+        const qsizetype n = kLineChars / 2;
+        preview += line.left(n - (line.at(n - 1).isHighSurrogate() ? 1 : 0));
+        preview += QStringLiteral(" … ");
+        preview += line.right(n - (line.at(line.size() - n).isLowSurrogate() ? 1 : 0));
+      }
+    }
+    return heap::md::logMarkdown(preview, true);
+  };
+  const QString first = block(start);
+  if(first.isEmpty()) {
+    return {};
+  }
+  const QString marker = QStringLiteral("\n\n*") + gap + QStringLiteral("*");
+  if(!split) {
+    return clipped ? first + marker : first;
+  }
+  const QString last = block(end);
+  return last.isEmpty() ? first + marker : first + marker + QStringLiteral("\n\n") + last;
 }
 
 // The rows of a .csv / .tsv / .xlsx: one sheet for delimited text, the
 // workbook's sheets for .xlsx. `error` says why there are none.
-QList<heap::md::XlsxSheet> tableSheets(const QString& path, const QString& name, int maxRows, QString* error) {
+QList<heap::md::XlsxSheet> tableSheets(
+    const QString& path, const QString& name, int maxRows, QString* error, QByteArray* original = nullptr) {
   QFile f(path);
   if(!f.open(QIODevice::ReadOnly)) {
     *error = f.errorString();
@@ -122,7 +278,18 @@ QList<heap::md::XlsxSheet> tableSheets(const QString& path, const QString& name,
   }
   // A viewer and a paste, not a database: past this the file opens outside.
   constexpr qint64 kMaxBytes = 64LL * 1024 * 1024;
+  if(f.size() > kMaxBytes) {
+    *error = QStringLiteral("table.tooLarge");
+    return {};
+  }
   const QByteArray data = f.read(kMaxBytes);
+  if(f.error() != QFileDevice::NoError || !f.atEnd()) {
+    *error = f.errorString();
+    return {};
+  }
+  if(original != nullptr) {
+    *original = data;
+  }
   if(kindOf(name) == FileKind::Workbook) {
     return heap::md::readXlsx(data, maxRows, error);
   }
@@ -149,14 +316,18 @@ QString localPathOf(const QVariant& v) {
   return s;
 }
 
-}  // namespace
-
-QString AppController::attText(const char* key) const {
+QString attachmentLabel(const char* key, bool ru) {
   const auto it = attTable().constFind(QString::fromLatin1(key));
   if(it == attTable().constEnd()) {
     return QString::fromLatin1(key);
   }
-  return QString::fromUtf8(m_language == QStringLiteral("ru") ? it->ru : it->en);
+  return QString::fromUtf8(ru ? it->ru : it->en);
+}
+
+}  // namespace
+
+QString AppController::attText(const char* key) const {
+  return attachmentLabel(key, m_language == QStringLiteral("ru"));
 }
 
 QString AppController::attachmentsDir() const {
@@ -172,9 +343,9 @@ void AppController::toastAddFailure(const QString& name, int error) {
              QStringLiteral("warning"));
 }
 
-QVariantList AppController::describeAttachments(const QVariantList& attachments) const {
-  const att::Store store(attachmentsDir());
-  const bool ru = m_language == QStringLiteral("ru");
+namespace {
+
+QVariantList describeFiles(const att::Store& store, const QVariantList& attachments, bool ru) {
   QVariantList out;
   for(const ::Attachment& a : att::fromVariantList(attachments)) {
     QVariantMap m;
@@ -193,13 +364,19 @@ QVariantList AppController::describeAttachments(const QVariantList& attachments)
   return out;
 }
 
+}  // namespace
+
+QVariantList AppController::describeAttachments(const QVariantList& attachments) const {
+  return describeFiles(att::Store(attachmentsDir()), attachments, m_language == QStringLiteral("ru"));
+}
+
 QString AppController::saveTerminalLog(const QString& profileId, const QString& title, const QString& body, const QDateTime& now) {
   const int index = profileIndexOf(profileId);
   if(index < 0 || body.isEmpty() || storageState() != QLatin1String("ok")) {
     return {};
   }
   Note note;
-  note.id = QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+  note.id = heap::notes::unusedNoteId(profileId == m_activeProfileId ? m_notes.items() : m_profiles.at(index).notes);
   note.created = note.updated = now;
   note.title = title;
   note.body = body;
@@ -213,6 +390,17 @@ QString AppController::saveTerminalLog(const QString& profileId, const QString& 
   scheduleSave();
   flushSave();
   if(storageState() != QLatin1String("ok")) {
+    // The CLI keeps the spool for a retry. Don't let a later recovery save
+    // the same unconfirmed note from a stale model or profile snapshot.
+    if(profileId == m_activeProfileId) {
+      m_notes.removeById(note.id);
+    }
+    if(const int owner = profileIndexOf(profileId); owner >= 0) {
+      m_profiles[owner].notes.removeIf([&](const Note& item) {
+        return item.id == note.id;
+      });
+      emit profilesChanged();
+    }
     return {};
   }
   if(immersion() || inQuietHours(now)) {
@@ -243,60 +431,75 @@ QString AppController::saveTerminalLog(const QString& profileId, const QString& 
   return note.id;
 }
 
-QVariantList AppController::importAttachments(const QVariantList& urls, bool intoText) {
-  const att::Store store(attachmentsDir());
+namespace {
+
+QStringList attachmentPaths(const QVariantList& urls) {
+  QStringList out;
+  for(const QVariant& url : urls) {
+    const QString path = localPathOf(url);
+    if(!path.isEmpty()) {
+      out << path;
+    }
+  }
+  return out;
+}
+
+struct AttachmentBatch {
+  QVariantList files;
+  QStringList warnings;
+};
+
+AttachmentBatch prepareAttachments(
+    const QString& dir, const QStringList& paths, bool intoText, bool forceLog, bool ru, const QString& expected = {}) {
+  AttachmentBatch batch;
+  const auto attText = [ru](const char* key) {
+    return attachmentLabel(key, ru);
+  };
+  const att::Store store(dir);
   QVector<::Attachment> stored;
-  for(const QVariant& v : urls) {
-    const QString path = localPathOf(v);
+  for(const QString& path : paths) {
     if(path.isEmpty()) {
       continue;
     }
-    const att::AddResult r = store.addFile(path);
+    const auto name = QFileInfo(path).fileName();
+    // The viewer may be opened from just a Markdown reference. Keep an
+    // unambiguous log suffix on disk for explicit text imports and numeric
+    // rotations. The original display name and the bytes remain intact.
+    const auto kind = kindOf(name);
+    const bool logSuffix = (forceLog && kind == FileKind::Text) || (kind == FileKind::Log && QFileInfo(name).suffix().at(0).isDigit());
+    auto r = store.addFile(path, logSuffix ? name + QStringLiteral(".log") : name, att::kMaxFileBytes, expected);
+    r.attachment.name = name;
     if(!r.ok()) {
-      toastAddFailure(QFileInfo(path).fileName(), r.error);
+      batch.warnings << att::errorText(r.error, QFileInfo(path).fileName(), ru);
       continue;
     }
     stored.append(r.attachment);
-    if(intoText) {
-      m_attachmentsLinkedThisSession.insert(r.attachment.id);
-    }
   }
-  QVariantList out = describeAttachments(att::toVariantList(stored));
+  QVariantList& out = batch.files;
+  out = describeFiles(store, att::toVariantList(stored), ru);
   if(intoText) {
     // A .csv / .tsv / .xlsx goes into the text as its table (APP-315), the
     // file linked under it: the text holds what it can, the file the rest.
     for(QVariant& v : out) {
       QVariantMap m = v.toMap();
       const QString name = m.value(QStringLiteral("name")).toString();
-      const FileKind kind = kindOf(name);
+      const FileKind kind = forceLog ? FileKind::Log : kindOf(name);
       if(kind == FileKind::Log) {
         // Keep a byte-for-byte copy, even when only a preview fits comfortably
         // in the note. Don't load a multi-megabyte log into the editor.
-        constexpr qint64 kBytes = 256 * 1024;
-        constexpr int kLines = 2000;
         QFile log(store.pathFor(m.value(QStringLiteral("id")).toString()));
-        QByteArray bytes;
-        if(log.open(QIODevice::ReadOnly)) {
-          bytes = log.read(kBytes);
-        }
-        bool clipped = log.isOpen() && !log.atEnd();
-        if(clipped) {
-          bytes.truncate(bytes.lastIndexOf('\n') + 1);
-        }
-        QString text = decodeText(bytes);
-        text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-        text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-        const QString preview = text.section(QLatin1Char('\n'), 0, kLines - 1);
-        clipped = clipped || text.size() > preview.size() + 1;
-        const QString block = heap::md::logMarkdown(preview);
+        bool clipped = false;
+        const QString block = logPreview(log, attText("log.gap"), clipped);
+        m[QStringLiteral("previewClipped")] = clipped || block.isEmpty();
         if(block.isEmpty()) {
-          emit toast(attText("log.link").arg(name), QStringLiteral("warning"));
+          v = m;
+          batch.warnings << (attText("log.link").arg(name));
           continue;
         }
         m[QStringLiteral("ref")] = block + QStringLiteral("\n\n") + m.value(QStringLiteral("ref")).toString();
         v = m;
         if(clipped) {
-          emit toast(attText("log.preview").arg(name), QStringLiteral("warning"));
+          batch.warnings << (attText("log.preview").arg(name));
         }
         continue;
       }
@@ -304,11 +507,15 @@ QVariantList AppController::importAttachments(const QVariantList& urls, bool int
         continue;
       }
       constexpr int kRowsIntoText = 200;
-      constexpr int kCellChars = 300;
+      constexpr qsizetype kMaxTableChars = 1024LL * 1024;
+      qsizetype available = kMaxTableChars;
+      bool abbreviated = false;
+      bool multiline = false;
       QString error;
       const QList<heap::md::XlsxSheet> sheets = tableSheets(store.pathFor(m.value(QStringLiteral("id")).toString()), name, 0, &error);
       if(sheets.isEmpty()) {
-        emit toast(attText("table.unreadable").arg(name, error), QStringLiteral("warning"));
+        batch.warnings
+            << (attText("table.unreadable").arg(name, error == QLatin1String("table.tooLarge") ? attText("table.tooLarge") : error));
         continue;
       }
       QStringList parts;
@@ -316,18 +523,50 @@ QVariantList AppController::importAttachments(const QVariantList& urls, bool int
         if(sheet.rows.isEmpty()) {
           continue;
         }
-        if(sheets.size() > 1) {
-          parts << QStringLiteral("#### ") + sheet.name;
+        // Preserve complete cells. A huge row becomes a link to the original
+        // instead of an apparently editable but silently shortened value.
+        qsizetype rows = 0;
+        qsizetype width = 0;
+        qsizetype cost = 0;
+        for(const auto& row : sheet.rows) {
+          const auto columns = std::max(width, row.size());
+          qsizetype add = (columns - width) * (rows + 1) * 6 + columns * 3 + 3;
+          for(const auto& cell : row) {
+            add += cell.size() * 4;
+            multiline = multiline || cell.contains(QLatin1Char('\n')) || cell.contains(QLatin1Char('\r'));
+          }
+          if(rows >= kRowsIntoText + 1 || cost + add > available) {
+            abbreviated = abbreviated || rows < kRowsIntoText + 1;
+            break;
+          }
+          ++rows;
+          width = columns;
+          cost += add;
         }
-        parts << heap::md::markdownTable(sheet.rows, kRowsIntoText, kCellChars);
+        if(rows < 2 && sheet.rows.size() >= 2) {
+          abbreviated = true;
+          continue;
+        }
+        if(rows > 0) {
+          available -= cost;
+          if(sheets.size() > 1) {
+            parts << QStringLiteral("#### ") + sheet.name;
+          }
+          parts << heap::md::markdownTable(sheet.rows.mid(0, rows), kRowsIntoText, 0);
+        }
         const qsizetype records = sheet.rows.size() - 1;
-        if(records > kRowsIntoText) {
-          emit toast(attText("table.cut")
-                         .arg(sheets.size() > 1 ? name + QStringLiteral(" / ") + sheet.name : name)
-                         .arg(kRowsIntoText)
-                         .arg(records),
-                     QStringLiteral("warning"));
+        if(records > kRowsIntoText && rows == kRowsIntoText + 1) {
+          batch.warnings << (attText("table.cut")
+                                 .arg(sheets.size() > 1 ? name + QStringLiteral(" / ") + sheet.name : name)
+                                 .arg(kRowsIntoText)
+                                 .arg(records));
         }
+      }
+      if(multiline) {
+        batch.warnings << attText("table.lines").arg(name);
+      }
+      if(abbreviated) {
+        batch.warnings << attText("table.shortened").arg(name);
       }
       if(parts.isEmpty()) {
         continue;
@@ -337,18 +576,161 @@ QVariantList AppController::importAttachments(const QVariantList& urls, bool int
       v = m;
     }
   }
-  return out;
+  return batch;
 }
 
-int AppController::attachFilesToTask(const QString& taskId, const QVariantList& urls) {
+// The socket accepts only an opaque spool token. Resolve and check it when
+// the worker starts, not when it joins the queue. A mismatched digest must
+// never publish bytes into the attachment store or create a note.
+QVariantMap prepareCapture(const QString& root, const QString& spool, const QString& expected, bool ru) {
+  static const QRegularExpression token(QStringLiteral("\\A\\.stdin-[A-Za-z0-9]{6}\\z"));
+  if(!token.match(spool).hasMatch()) {
+    return {};
+  }
+  const QDir folder(QDir(root).filePath(spool));
+  const QFileInfo log(folder.filePath(QStringLiteral("terminal.log")));
+  const QFileInfo directory(folder.path());
+  if(directory.isSymLink() || directory.isJunction() || directory.isAlias() || !directory.isDir() || log.isSymLink() || !log.isFile() ||
+     log.size() <= 0) {
+    return {};
+  }
+  const auto batch = prepareAttachments(QDir(root).filePath(QStringLiteral("attachments")), {log.filePath()}, true, true, ru, expected);
+  return batch.files.isEmpty() ? QVariantMap{} : batch.files.first().toMap();
+}
+
+}  // namespace
+
+QVariantMap AppController::prepareTerminalCapture(const QString& spool, const QString& expected) {
+  return prepareCapture(dataDir(), spool, expected, m_language == QStringLiteral("ru"));
+}
+
+void AppController::queueTerminalCapture(const QString& spool, const QString& expected, std::function<void(QVariantMap)> complete) {
+  // A burst of finishing jobs should not start a matching burst of 100 MiB
+  // copies. Queue independently of the editor and commit each on its owner.
+  if(m_pendingTerminalCaptures.size() >= 16) {
+    complete({{"busy", true}});
+    return;
+  }
+  auto start = [this, spool, expected, complete = std::move(complete)] {
+    m_terminalCaptureBusy = true;
+    const auto file = std::make_shared<QVariantMap>();
+    auto* worker = QThread::create([file, spool, expected, root = dataDir(), ru = m_language == QStringLiteral("ru")] {
+      *file = prepareCapture(root, spool, expected, ru);
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    connect(worker, &QThread::finished, this, [this, file, complete] {
+      complete(*file);
+      m_terminalCaptureBusy = false;
+      if(!m_pendingTerminalCaptures.isEmpty()) {
+        auto next = m_pendingTerminalCaptures.takeFirst();
+        next();
+      }
+    });
+    worker->start(QThread::LowPriority);
+  };
+  if(m_terminalCaptureBusy) {
+    m_pendingTerminalCaptures.append(std::move(start));
+  } else {
+    start();
+  }
+}
+
+bool AppController::deferAttachmentImport(const QVariantList& urls) const {
+  if(urls.size() > 4) {
+    return true;
+  }
+  qint64 bytes = 0;
+  for(const QString& path : attachmentPaths(urls)) {
+    if(path.startsWith(QLatin1String("//")) || kindOf(path) == FileKind::Workbook) {
+      return true;
+    }
+    bytes += QFileInfo(path).size();
+    if(bytes > 256LL * 1024) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void AppController::publishAttachmentResult(const QVariantList& files, const QStringList& warnings, bool intoText) {
+  if(intoText) {
+    for(const auto& file : files) {
+      m_attachmentsLinkedThisSession.insert(file.toMap().value(QStringLiteral("id")).toString());
+    }
+  }
+  for(const auto& warning : warnings) {
+    emit toast(warning, QStringLiteral("warning"));
+  }
+}
+
+QVariantList AppController::importAttachments(const QVariantList& urls, bool intoText, bool forceLog) {
+  const auto batch = prepareAttachments(attachmentsDir(), attachmentPaths(urls), intoText, forceLog, m_language == QStringLiteral("ru"));
+  publishAttachmentResult(batch.files, batch.warnings, intoText);
+  return batch.files;
+}
+
+QString AppController::requestAttachmentImport(const QVariantList& urls, bool intoText, bool forceLog, const QString& taskId) {
+  if(m_attachmentImportBusy) {
+    emit toast(attText("import.busy"), QStringLiteral("warning"));
+    return {};
+  }
   const int row = m_tasks.indexOfId(taskId);
-  if(row < 0) {
+  const auto paths = attachmentPaths(urls);
+  if(paths.isEmpty() || (!taskId.isEmpty() && row < 0)) {
+    return {};
+  }
+  const QString owner = m_activeProfileId;
+  const auto token = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const QPersistentModelIndex position(taskId.isEmpty() ? QModelIndex{} : m_tasks.index(row, 0));
+  const Task destination = taskId.isEmpty() ? Task{} : m_tasks.items().at(row);
+  if(!taskId.isEmpty()) {
+    emit toast(attText("import.task").arg(taskId));
+  }
+  m_attachmentImportBusy = true;
+  const auto batch = std::make_shared<AttachmentBatch>();
+  auto* worker = QThread::create([batch, paths, dir = attachmentsDir(), ru = m_language == QStringLiteral("ru"), intoText, forceLog] {
+    *batch = prepareAttachments(dir, paths, intoText, forceLog, ru);
+  });
+  connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+  connect(worker, &QThread::finished, this, [this, batch, token, intoText, owner, taskId, destination, position] {
+    m_attachmentImportBusy = false;
+    const auto sameTask = [&] {
+      const auto i = m_tasks.indexOfId(taskId);
+      if(i < 0 || !position.isValid() || position.row() != i) {
+        return false;
+      }
+      const auto& current = m_tasks.items().at(i);
+      return current.externalId == destination.externalId && current.externalProvider == destination.externalProvider &&
+             current.externalUrl == destination.externalUrl && current.title == destination.title;
+    };
+    if(m_activeProfileId != owner || (!taskId.isEmpty() && !sameTask())) {
+      emit toast(attText("import.changed"), QStringLiteral("warning"));
+      emit attachmentImportReady(token, QVariantList());
+      return;
+    }
+    publishAttachmentResult(batch->files, batch->warnings, intoText);
+    if(!taskId.isEmpty()) {
+      attachPreparedFiles(taskId, batch->files);
+    }
+    emit attachmentImportReady(token, batch->files);
+  });
+  worker->start(QThread::LowPriority);
+  return token;
+}
+
+int AppController::attachFilesToTask(const QString& taskId, const QVariantList& urls, bool deferLarge) {
+  if(m_tasks.indexOfId(taskId) < 0) {
     return 0;
   }
-  // Stored first, outside the undo scope: the bytes are not part of what undo
-  // puts back, only the task's list is.
-  const QVariantList added = importAttachments(urls);
-  if(added.isEmpty()) {
+  if(deferLarge && deferAttachmentImport(urls)) {
+    return requestAttachmentImport(urls, false, false, taskId).isEmpty() ? 0 : static_cast<int>(urls.size());
+  }
+  return attachPreparedFiles(taskId, importAttachments(urls));
+}
+
+int AppController::attachPreparedFiles(const QString& taskId, const QVariantList& added) {
+  const int row = m_tasks.indexOfId(taskId);
+  if(row < 0 || added.isEmpty()) {
     return 0;
   }
   ::Task t = m_tasks.items().at(row);
@@ -414,12 +796,17 @@ QVariantList AppController::taskAttachments(const QString& taskId) const {
 
 QVariantList AppController::markdownAttachments(const QString& markdown) const {
   const att::Store store(attachmentsDir());
-  const QHash<QString, QString> labels = att::refLabelsIn(markdown);
+  QSet<QString> seen;
   QVector<::Attachment> xs;
-  for(const QString& id : att::refsIn(markdown)) {
+  for(const auto& link : att::inlineFileLinks(markdown)) {
+    const auto& id = link.id;
+    if(seen.contains(id)) {
+      continue;
+    }
+    seen.insert(id);
     ::Attachment a;
     a.id = id;
-    a.name = labels.value(id);
+    a.name = link.label;
     a.size = qMax<qint64>(0, store.sizeOf(id));
     a.mime = att::mimeFor(a.name.isEmpty() ? id : a.name);
     // The id keeps the real extension; a label may have none.
@@ -431,7 +818,43 @@ QVariantList AppController::markdownAttachments(const QString& markdown) const {
   return describeAttachments(att::toVariantList(xs));
 }
 
-QString AppController::openAttachment(const QString& id, bool confirmed) {
+QVariantMap AppController::attachmentRemoval(const QString& markdown, const QString& id) const {
+  if(!att::isValidId(id)) {
+    return {};
+  }
+  // One replacement covering all real occurrences means one editor Undo.
+  qsizetype from = -1;
+  qsizetype to = -1;
+  int count = 0;
+  QString between;
+  for(const auto& link : att::inlineFileLinks(markdown)) {
+    if(link.id != id) {
+      continue;
+    }
+    if(from == -1) {
+      from = link.start;
+    } else {
+      between += QStringView(markdown).mid(to, link.start - to);
+    }
+    to = link.end;
+    // Drop a paragraph break only for a line occupied by the link alone.
+    // Never join the neighbouring lines when removing a trailing link.
+    if(link.start == 0 || markdown.at(link.start - 1) == QLatin1Char('\n')) {
+      if(QStringView(markdown).mid(to, 2) == QLatin1String("\r\n")) {
+        to += 2;
+      } else if(to < markdown.size() && markdown.at(to) == QLatin1Char('\n')) {
+        ++to;
+      }
+    }
+    ++count;
+  }
+  if(!count) {
+    return {};
+  }
+  return {{"from", static_cast<int>(from)}, {"to", static_cast<int>(to)}, {"text", between}, {"count", count}};
+}
+
+QString AppController::openAttachment(const QString& id, bool confirmed, bool outside) {
   const att::Store store(attachmentsDir());
   if(!att::isValidId(id)) {
     return QStringLiteral("invalid");
@@ -440,83 +863,183 @@ QString AppController::openAttachment(const QString& id, bool confirmed) {
     emit toast(attText("missing").arg(id), QStringLiteral("warning"));
     return QStringLiteral("missing");
   }
-  // The same rule links follow (LinkConfirmDialog): anything that would run
-  // rather than show is asked about first. The id carries the extension the
-  // shell decides by.
+  // Viewing a log (including .out and .trace) never invokes the shell.
+  // An explicit external open goes through the same gate from every menu.
+  if(!outside && kindOf(id) != FileKind::Other) {
+    return QStringLiteral("view");
+  }
   if(!confirmed && att::needsOpenConfirmation(id)) {
     return QStringLiteral("confirm");
   }
-  // Tables and text the app reads itself (APP-315).
-  if(kindOf(id) != FileKind::Other) {
-    return QStringLiteral("view");
+  if(!att::shell(store.pathFor(id), false)) {
+    emit toast(attText("open.failed"), QStringLiteral("warning"));
+    return QStringLiteral("failed");
   }
-  att::shell(store.pathFor(id), false);
   return QStringLiteral("opened");
 }
 
-bool AppController::openAttachmentExternally(const QString& id) {
-  const att::Store store(attachmentsDir());
-  if(!att::isValidId(id) || !store.contains(id)) {
-    return false;
-  }
-  return att::shell(store.pathFor(id), false);
+QVariantMap AppController::findTextWindow(const QString& text, const QString& query, bool sensitive, int anchor, int ordinal) const {
+  heap::notes::FindMatches index;
+  index.reset(text, query, sensitive);
+  return index.window(text, anchor, ordinal).fields();
 }
 
-QVariantMap AppController::attachmentPreview(const QString& id) const {
-  QVariantMap out{{"kind", "none"}};
-  const att::Store store(attachmentsDir());
+namespace {
+
+att::AttachmentPages readAttachment(const QString& dir, const QString& id, bool ru, bool verify = false) {
+  att::AttachmentPages pages;
+  auto& out = pages.info;
+  const att::Store store(dir);
   if(!att::isValidId(id) || !store.contains(id)) {
-    out["error"] = attText("missing").arg(id);
-    return out;
+    out["error"] = attachmentLabel("missing", ru).arg(id);
+    return pages;
   }
   const QString path = store.pathFor(id);
   const FileKind kind = kindOf(id);
   out["name"] = QFileInfo(path).fileName();
   if(kind == FileKind::Delimited || kind == FileKind::Workbook) {
-    constexpr int kViewRows = 5000;
     QString error;
-    const QList<heap::md::XlsxSheet> sheets = tableSheets(path, id, 0, &error);
-    QVariantList list;
-    bool truncated = false;
-    for(const heap::md::XlsxSheet& sheet : sheets) {
-      QVariantList rows;
-      qsizetype columns = 0;
-      for(qsizetype i = 0; i < sheet.rows.size() && i < kViewRows; ++i) {
-        rows << QVariant(sheet.rows.at(i));
-        columns = std::max(columns, sheet.rows.at(i).size());
-      }
-      truncated = truncated || sheet.rows.size() > kViewRows;
-      list << QVariantMap{
-          {"name", sheet.name}, {"rows", rows}, {"total", static_cast<int>(sheet.rows.size())}, {"columns", static_cast<int>(columns)}};
-    }
-    out["kind"] = QStringLiteral("table");
-    out["sheets"] = list;
-    out["truncated"] = truncated;
+    auto sheets = tableSheets(path, id, 0, &error);
     if(sheets.isEmpty()) {
-      out["error"] = error;
+      out["error"] = error == QLatin1String("table.tooLarge") ? attachmentLabel("table.tooLarge", ru) : error;
+    } else {
+      pages.setTable(std::move(sheets));
     }
-    return out;
-  }
-  // A picture, for the viewer a picture in a text opens (dogfood
-  // 2026-10-20). Opening a picture from its chip still hands it over.
-  if(att::isDisplayableImage(att::mimeFor(path))) {
+  } else if(att::isDisplayableImage(att::mimeFor(path))) {
     out["kind"] = QStringLiteral("image");
     out["url"] = QUrl::fromLocalFile(path).toString();
-    return out;
-  }
-  if(kind == FileKind::Text || kind == FileKind::Log) {
+  } else if(kind == FileKind::Text || kind == FileKind::Log) {
     QFile f(path);
     if(!f.open(QIODevice::ReadOnly)) {
       out["error"] = f.errorString();
-      return out;
+      return pages;
     }
-    constexpr qint64 kViewBytes = 4LL * 1024 * 1024;
-    out["kind"] = QStringLiteral("text");
-    out["text"] = decodeText(f.read(kViewBytes));
-    out["truncated"] = f.size() > kViewBytes;
-    out["language"] = kind == FileKind::Log ? QStringLiteral("log") : QString();
+    const auto bytes = f.read(att::kMaxFileBytes);
+    if(!f.atEnd() || f.error() != QFileDevice::NoError) {
+      out["error"] = f.error() != QFileDevice::NoError ? f.errorString() : att::errorText(att::AddResult::TooLarge, id, ru);
+      return pages;
+    }
+    if(verify && att::idFor(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256), id) != id) {
+      out["sourceChanged"] = true;
+    }
+    auto text = decodeText(bytes);
+    const auto log = kind == FileKind::Log || heap::md::looksLikeLog(text.left(128LL * 1024));
+    if(log) {
+      heap::terminal::stripFormatting(text);
+    }
+    pages.setText(std::move(text), log);
   }
-  return out;
+  return pages;
+}
+
+}  // namespace
+
+QVariantMap AppController::attachmentPreview(const QString& id) const {
+  return readAttachment(attachmentsDir(), id, m_language == QStringLiteral("ru")).page({});
+}
+
+struct AppController::AttachmentSession {
+  QString owner;
+  QString id;
+  bool ready = false;
+  bool busy = false;
+  bool pending = false;
+  QVariantMap next;
+  att::AttachmentPages pages;
+};
+
+QString AppController::openAttachmentSession(const QString& id, const QVariantMap& options) {
+  const QString token = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  auto session = std::make_shared<AttachmentSession>();
+  session->owner = m_activeProfileId;
+  session->id = id;
+  m_attachmentSessions.insert(token, session);
+  requestAttachmentPage(token, options);
+  return token;
+}
+
+QString AppController::saveAttachmentIncident(const QString& token, const QString& fileName, int offset, const QString& selected) {
+  const auto session = m_attachmentSessions.value(token);
+  if(!session || !session->ready || session->busy || session->owner != m_activeProfileId ||
+     !devToolsSettings().value(QStringLiteral("errorMemory"), true).toBool() || !att::Store(attachmentsDir()).contains(session->id)) {
+    return {};
+  }
+  const auto symptom = selected.trimmed();
+  const auto pos = session->pages.selection(offset, selected);
+  if(pos.line <= 0 || symptom.isEmpty() || session->pages.info.value("sourceChanged").toBool()) {
+    return {};
+  }
+  const auto start = session->pages.selection(offset + static_cast<int>(selected.indexOf(symptom)), symptom);
+  Attachment source;
+  source.id = session->id;
+  source.name = QFileInfo(QDir::fromNativeSeparators(fileName)).fileName().simplified();
+  if(source.name.isEmpty()) {
+    source.name = source.id;
+  }
+  QString link = att::markdownRef(source);
+  link.chop(1);
+  link += QStringLiteral("#L%1C%2) · L%1").arg(start.line).arg(start.column);
+  return recordIncident(source.name, {}, {}, link, symptom, {}, {});
+}
+
+void AppController::requestAttachmentPage(const QString& token, const QVariantMap& options) {
+  const auto session = m_attachmentSessions.value(token);
+  if(!session || session->owner != m_activeProfileId) {
+    return;
+  }
+  // Serialize work per document. New searches replace any queued search,
+  // and a completed older search cannot move a newer result underneath it.
+  if(session->busy) {
+    session->pending = true;
+    session->next = options;
+    return;
+  }
+  session->busy = true;
+  auto result = std::make_shared<QVariantMap>();
+  auto* worker =
+      QThread::create([session, options, result, load = !session->ready, dir = attachmentsDir(), ru = m_language == QStringLiteral("ru")] {
+        if(load) {
+          session->pages = readAttachment(dir, session->id, ru, options.contains("line"));
+        }
+        *result = session->pages.page(options);
+        if(options.contains("query")) {
+          result->insert("query", options.value("query"));
+          result->insert("sensitive", options.value("sensitive"));
+        }
+      });
+  connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+  connect(worker, &QThread::finished, this, [this, token, session, result] {
+    if(session != m_attachmentSessions.value(token) || session->owner != m_activeProfileId) {
+      m_attachmentSessions.remove(token);
+      return;
+    }
+    session->busy = false;
+    session->ready = true;
+    if(session->pending) {
+      session->pending = false;
+      requestAttachmentPage(token, std::exchange(session->next, QVariantMap{}));
+      return;
+    }
+    emit attachmentPageReady(token, *result);
+  });
+  worker->start(QThread::LowPriority);
+}
+
+QVariantMap AppController::attachmentCell(const QString& token, int sheet, int row, int column, int part, bool copy) {
+  const auto session = m_attachmentSessions.value(token);
+  if(!session || !session->ready || session->owner != m_activeProfileId) {
+    return {};
+  }
+  const QString value = session->pages.cell(sheet, row, column);
+  if(copy) {
+    copyToClipboard(value);
+    return {};
+  }
+  return att::AttachmentPages::cellPage(value, part);
+}
+
+void AppController::closeAttachmentSession(const QString& token) {
+  m_attachmentSessions.remove(token);
 }
 
 bool AppController::revealAttachment(const QString& id) {
@@ -527,7 +1050,11 @@ bool AppController::revealAttachment(const QString& id) {
     }
     return false;
   }
-  return att::shell(store.pathFor(id), true);
+  if(!att::shell(store.pathFor(id), true)) {
+    emit toast(attText("reveal.failed"), QStringLiteral("warning"));
+    return false;
+  }
+  return true;
 }
 
 QString AppController::attachmentPath(const QString& id) const {
@@ -613,6 +1140,8 @@ namespace {
 
 // What an import source holds, read once for the preview and the import.
 struct ImportSource {
+  QByteArray original;
+  QStringList skipped;
   QString name;                       // file name, or "" for the clipboard
   QList<heap::md::XlsxSheet> sheets;  // .xlsx / .csv / .tsv
   QString text;                       // anything else: plain text
@@ -620,19 +1149,26 @@ struct ImportSource {
   QString error;
 };
 
-ImportSource readImportSource(const QVariant& source, int sheetRows) {
+ImportSource readImportFile(const QString& path) {
   ImportSource src;
-  if(source.toString() == QLatin1String("clipboard")) {
-    const QClipboard* cb = QGuiApplication::clipboard();
-    src.text = cb != nullptr ? cb->text() : QString();
-    src.isText = true;
-    return src;
-  }
-  const QString path = localPathOf(source);
   src.name = QFileInfo(path).fileName();
   const FileKind kind = kindOf(path);
+  const auto size = QFileInfo(path).size();
+  if(size > 64LL * 1024 * 1024 && size <= att::kMaxFileBytes) {
+    // The viewer's conversion limit is lower than the attachment limit.
+    // Preserve the exact bytes for an explicit file-only import.
+    QFile file(path);
+    src.error = QStringLiteral("table.tooLarge");
+    if(file.open(QIODevice::ReadOnly)) {
+      const auto bytes = file.read(att::kMaxFileBytes);
+      if(file.atEnd() && file.error() == QFileDevice::NoError) {
+        src.original = bytes;
+      }
+    }
+    return src;
+  }
   if(kind == FileKind::Workbook || kind == FileKind::Delimited) {
-    src.sheets = tableSheets(path, src.name, sheetRows, &src.error);
+    src.sheets = tableSheets(path, src.name, 0, &src.error, &src.original);
     return src;
   }
   QFile f(path);
@@ -641,9 +1177,32 @@ ImportSource readImportSource(const QVariant& source, int sheetRows) {
     return src;
   }
   constexpr qint64 kMaxBytes = 64LL * 1024 * 1024;
-  src.text = decodeText(f.read(kMaxBytes));
+  if(f.size() > kMaxBytes) {
+    src.error = QStringLiteral("table.tooLarge");
+    return src;
+  }
+  src.original = f.read(kMaxBytes);
+  if(f.error() != QFileDevice::NoError || !f.atEnd()) {
+    src.error = f.errorString();
+    return src;
+  }
+  src.text = decodeText(src.original);
   src.isText = true;
   return src;
+}
+
+ImportSource readImportSource(const QVariant& source) {
+  if(source.metaType() == QMetaType::fromType<ImportSource>()) {
+    return source.value<ImportSource>();
+  }
+  if(source.toString() == QLatin1String("clipboard")) {
+    const QClipboard* cb = QGuiApplication::clipboard();
+    ImportSource src;
+    src.text = cb != nullptr ? cb->text() : QString();
+    src.isText = true;
+    return src;
+  }
+  return readImportFile(localPathOf(source));
 }
 
 heap::md::TextTableOptions textOptions(const QVariantMap& o) {
@@ -653,6 +1212,7 @@ heap::md::TextTableOptions textOptions(const QVariantMap& o) {
   opt.custom = custom.isEmpty() ? QChar() : custom.at(0);
   opt.skipLinesWithout = o.value(QStringLiteral("skipLinesWithout"), true).toBool();
   opt.collapseRepeats = o.value(QStringLiteral("collapse"), false).toBool();
+  opt.padRows = false;  // A single wide log line must not expand every row during preview.
   return opt;
 }
 
@@ -665,92 +1225,198 @@ QList<QStringList> withHeader(QList<QStringList> rows, int columns, bool firstRo
   return rows;
 }
 
-}  // namespace
+constexpr int kSkippedPage = 100;
+constexpr int kPreviewColumns = 40;
 
-QVariantMap AppController::tableImportPreview(const QVariant& source, const QVariantMap& options) const {
-  constexpr int kPreviewRows = 50;
-  constexpr int kSkippedShown = 200;
-  QVariantMap out;
-  const ImportSource src = readImportSource(source, 0);
-  out[QStringLiteral("name")] = src.name;
-  out[QStringLiteral("error")] = src.error;
+QString previewExcerpt(const QString& text) {
+  constexpr int length = 256;
+  if(text.size() <= length) {
+    return text;
+  }
+  return text.left(text.at(length - 1).isHighSurrogate() ? length - 1 : length) + QChar(0x2026);
+}
+
+// Keep the full set of rows on the worker. A distant wide record cannot
+// silently multiply a narrow log into an unbounded rows × columns matrix.
+QVariantMap convertTable(ImportSource src, const QVariantMap& options, bool commit, const QString& dir, bool ru) {
+  QVariantMap out{{"name", src.name}};
+  const bool fileOnly = commit && options.value("fileOnly").toBool();
+  const bool asText = commit && options.value("asText").toBool();
+  const bool original = !src.original.isEmpty();
+  out["canAttach"] = original;
+  if(!src.error.isEmpty() && !(fileOnly && original)) {
+    out["error"] = src.error == "table.tooLarge" ? attachmentLabel("table.tooLarge", ru) : src.error;
+    if(!commit) {
+      out["snapshot"] = QVariant::fromValue(src);
+    }
+    return out;
+  }
+  if(asText && src.isText) {
+    out["markdown"] = src.text;
+    return out;
+  }
   QList<QStringList> rows;
   int columns = 0;
-  if(src.isText) {
-    const heap::md::TextTable t = heap::md::parseTextTable(src.text, textOptions(options));
-    out[QStringLiteral("kind")] = QStringLiteral("text");
-    out[QStringLiteral("separator")] = heap::md::textSeparatorName(t.separator);
-    out[QStringLiteral("lines")] = t.lines;
-    out[QStringLiteral("matched")] = t.matched;
-    out[QStringLiteral("skipped")] = static_cast<int>(t.skipped.size());
-    out[QStringLiteral("skippedLines")] = QStringList(t.skipped.mid(0, kSkippedShown));
-    out[QStringLiteral("markdown")] = t.markdown;
-    out[QStringLiteral("isTable")] = t.isTable();
-    rows = t.rows;
+  if(!fileOnly && src.isText) {
+    auto t = heap::md::parseTextTable(src.text, textOptions(options));
+    out["kind"] = QStringLiteral("text");
+    out["separator"] = heap::md::textSeparatorName(t.separator);
+    out["lines"] = t.lines;
+    out["matched"] = t.matched;
+    out["skipped"] = static_cast<int>(t.skipped.size());
+    out["skippedPages"] = static_cast<int>((t.skipped.size() + kSkippedPage - 1) / kSkippedPage);
+    out["isTable"] = t.isTable();
+    rows = std::move(t.rows);
     columns = t.columns;
-  } else {
+    src.skipped = std::move(t.skipped);
+  } else if(!fileOnly) {
     QStringList names;
-    for(const heap::md::XlsxSheet& sh : src.sheets) {
-      names << sh.name;
+    for(const auto& item : std::as_const(src.sheets)) {
+      names << item.name;
     }
-    const int sheet = std::clamp(options.value(QStringLiteral("sheet")).toInt(), 0, std::max(0, static_cast<int>(src.sheets.size()) - 1));
-    out[QStringLiteral("kind")] = QStringLiteral("sheets");
-    out[QStringLiteral("sheets")] = names;
-    out[QStringLiteral("sheet")] = sheet;
-    if(!src.sheets.isEmpty()) {
+    const int sheet = options.value("sheet").toInt();
+    out["kind"] = QStringLiteral("sheets");
+    out["sheets"] = names;
+    out["sheet"] = sheet;
+    if(sheet >= 0 && sheet < src.sheets.size()) {
       rows = src.sheets.at(sheet).rows;
-      for(const QStringList& r : rows) {
-        columns = std::max(columns, static_cast<int>(r.size()));
+      for(const auto& row : std::as_const(rows)) {
+        columns = std::max(columns, static_cast<int>(row.size()));
       }
     }
-    out[QStringLiteral("isTable")] = !rows.isEmpty() && columns >= 1;
+    out["isTable"] = !rows.isEmpty() && columns >= 1;
   }
-  rows = withHeader(rows, columns, options.value(QStringLiteral("header"), true).toBool());
+  const bool header = options.value("header", true).toBool();
+  if(!fileOnly && static_cast<qint64>(rows.size() + 1) * columns * 3 > 64LL * 1024 * 1024) {
+    out["isTable"] = false;
+    out["error"] = attachmentLabel("table.expanded", ru);
+  }
+  if(commit) {
+    QString markdown;
+    if(!fileOnly) {
+      if(!out.value("isTable").toBool()) {
+        return out;
+      }
+      markdown = heap::md::markdownTable(withHeader(std::move(rows), columns, header));
+    }
+    if(fileOnly || (options.value("keepOriginal").toBool() && original)) {
+      if(!original) {
+        return out;
+      }
+      const auto added = att::Store(dir).addBytes(src.original, src.name);
+      if(!added.ok()) {
+        out["error"] = att::errorText(added.error, src.name, ru);
+        return out;
+      }
+      out["attachmentId"] = added.attachment.id;
+      if(!markdown.isEmpty()) {
+        markdown += QStringLiteral("\n\n");
+      }
+      markdown += att::markdownRef(added.attachment);
+    }
+    out["markdown"] = markdown;
+    return out;
+  }
+
+  out["snapshot"] = QVariant::fromValue(src);
+  const int width = std::min(columns, kPreviewColumns);
   QVariantList shown;
-  for(qsizetype i = 0; i < rows.size() && i < kPreviewRows + 1; ++i) {
-    shown << QVariant(rows.at(i));
+  if(!header && width > 0) {
+    shown << QVariant(heap::md::letterHeader(width));
   }
-  out[QStringLiteral("rows")] = shown;
-  out[QStringLiteral("total")] = std::max(0, static_cast<int>(rows.size()) - 1);
-  out[QStringLiteral("columns")] = columns;
+  int multiline = 0;
+  for(qsizetype i = 0; i < rows.size(); ++i) {
+    const auto& row = rows.at(i);
+    const bool visible = shown.size() < 51;
+    QStringList cells;
+    for(qsizetype j = 0; j < row.size(); ++j) {
+      const auto& cell = row.at(j);
+      if(cell.contains(QLatin1Char('\n')) || cell.contains(QLatin1Char('\r'))) {
+        if(++multiline == 1) {
+          out["example"] = previewExcerpt(heap::md::markdownCellValue(cell));
+          out["exampleRow"] = i + (header ? 1 : 2);
+          out["exampleColumn"] = j + 1;
+        }
+      }
+      if(visible && j < width) {
+        cells << previewExcerpt(heap::md::markdownCellValue(cell));
+      }
+    }
+    if(visible) {
+      while(cells.size() < width) {
+        cells << QString();
+      }
+      shown << QVariant(cells);
+    }
+  }
+  out["multiline"] = multiline;
+  out["columnsShown"] = width;
+  out["rows"] = shown;
+  out["total"] = std::max(0, static_cast<int>(rows.size()) - (header ? 1 : 0));
+  out["columns"] = columns;
   return out;
 }
 
-QString AppController::tableImportMarkdown(const QVariant& source, const QVariantMap& options) const {
-  const ImportSource src = readImportSource(source, 0);
-  const bool header = options.value(QStringLiteral("header"), true).toBool();
-  if(src.isText) {
-    if(options.value(QStringLiteral("asText")).toBool()) {
-      return src.text;
+}  // namespace
+
+QVariantMap AppController::processTableImport(const QVariant& source, const QVariantMap& options, bool commit) {
+  const auto token = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const bool ru = m_language == QStringLiteral("ru");
+  // Only the GUI thread accesses the clipboard, exactly once per dialog.
+  const auto input = source.toString() == QLatin1String("clipboard") ? QVariant::fromValue(readImportSource(source)) : source;
+  if(input.metaType() == QMetaType::fromType<ImportSource>()) {
+    const auto snapshot = input.value<ImportSource>();
+    if(snapshot.name.isEmpty() && snapshot.text.size() <= 16LL * 1024 && !options.value("fileOnly").toBool()) {
+      return convertTable(snapshot, options, commit, {}, ru);
     }
-    const heap::md::TextTable t = heap::md::parseTextTable(src.text, textOptions(options));
-    if(!t.isTable()) {
-      return {};
-    }
-    // Every row, one table: the owner's call, however long (dogfood 2026-10-23).
-    return heap::md::markdownTable(withHeader(t.rows, t.columns, header));
   }
-  if(src.sheets.isEmpty()) {
+  auto result = std::make_shared<QVariantMap>();
+  QThread* worker = QThread::create([input, options, commit, dir = attachmentsDir(), ru, result]() {
+    *result = convertTable(readImportSource(input), options, commit, dir, ru);
+  });
+  connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+  connect(worker, &QThread::finished, this, [this, token, result, profile = m_activeProfileId]() {
+    if(profile != m_activeProfileId) {
+      emit tableImportReady(token, {{"error", attText("import.changed")}});
+      return;
+    }
+    const auto id = result->value("attachmentId").toString();
+    if(!id.isEmpty()) {
+      m_attachmentsLinkedThisSession.insert(id);
+    }
+    emit tableImportReady(token, *result);
+  });
+  worker->start(QThread::LowPriority);
+  return {{"request", token}};
+}
+
+QStringList AppController::skippedTableLines(const QVariant& snapshot, int page) const {
+  const auto src = snapshot.value<ImportSource>();
+  if(page < 0 || page > src.skipped.size() / kSkippedPage) {
     return {};
   }
-  const int sheet = std::clamp(options.value(QStringLiteral("sheet")).toInt(), 0, static_cast<int>(src.sheets.size()) - 1);
-  const QList<QStringList>& rows = src.sheets.at(sheet).rows;
-  int columns = 0;
-  for(const QStringList& r : rows) {
-    columns = std::max(columns, static_cast<int>(r.size()));
+  QStringList excerpts;
+  for(auto i = page * kSkippedPage; i < src.skipped.size() && excerpts.size() < kSkippedPage; ++i) {
+    excerpts << previewExcerpt(src.skipped.at(i));
   }
-  return rows.isEmpty() ? QString() : heap::md::markdownTable(withHeader(rows, columns, header));
+  return excerpts;
+}
+
+QVariantList AppController::clipboardAttachmentUrls() const {
+  const QClipboard* cb = QGuiApplication::clipboard();
+  const QMimeData* mime = cb != nullptr ? cb->mimeData() : nullptr;
+  QVariantList urls;
+  for(const QString& file : clipboardFiles(mime)) {
+    urls << QUrl::fromLocalFile(file);
+  }
+  return urls;
 }
 
 QVariantList AppController::importClipboardAttachments() {
   const QClipboard* cb = QGuiApplication::clipboard();
   const QMimeData* mime = cb != nullptr ? cb->mimeData() : nullptr;
-  const QStringList files = clipboardFiles(mime);
-  if(!files.isEmpty()) {
-    QVariantList urls;
-    for(const QString& f : files) {
-      urls << QUrl::fromLocalFile(f);
-    }
+  const auto urls = clipboardAttachmentUrls();
+  if(!urls.isEmpty()) {
     return importAttachments(urls, /*intoText=*/true);
   }
   if(!clipboardImageWins(mime)) {
@@ -778,42 +1444,9 @@ QVariantList AppController::importClipboardAttachments() {
 
 // ── What still points at a file ──
 
-namespace {
-
-void collectTask(const ::Task& t, QSet<QString>* ids) {
-  for(const ::Attachment& a : t.attachments) {
-    ids->insert(a.id);
-  }
-  for(const QString& id : att::refsIn(t.desc)) {
-    ids->insert(id);
-  }
-}
-
-void collectText(const QString& text, QSet<QString>* ids) {
-  for(const QString& id : att::refsIn(text)) {
-    ids->insert(id);
-  }
-}
-
-void collectProfile(const Profile& p, QSet<QString>* ids) {
-  for(const ::Task& t : p.tasks) {
-    collectTask(t, ids);
-  }
-  for(const Note& n : p.notes) {
-    collectText(n.body, ids);
-  }
-  for(const DocPage& d : p.docPages) {
-    collectText(d.body, ids);
-  }
-  collectText(p.notesState, ids);
-  collectText(p.docsState, ids);
-}
-
-}  // namespace
-
 void AppController::trackAttachmentRefsInText() {
   const auto note = [this](const QString& text) {
-    collectText(text, &m_attachmentsLinkedThisSession);
+    att::collectTextRefs(text, &m_attachmentsLinkedThisSession);
   };
   // Rows as they are inserted, changed or reset: that covers typing, undo,
   // imports and a profile switch alike.
@@ -821,7 +1454,7 @@ void AppController::trackAttachmentRefsInText() {
     const auto scan = [model, textOf, this](int first, int last) {
       const auto& items = model->items();
       for(int row = qMax(0, first); row <= last && row < items.size(); ++row) {
-        collectText(textOf(items.at(row)), &m_attachmentsLinkedThisSession);
+        att::collectTextRefs(textOf(items.at(row)), &m_attachmentsLinkedThisSession);
       }
     };
     connect(model, &QAbstractItemModel::dataChanged, this, [scan](const QModelIndex& from, const QModelIndex& to) {
@@ -834,6 +1467,9 @@ void AppController::trackAttachmentRefsInText() {
       scan(0, model->rowCount() - 1);
     });
   };
+  watch(&m_events, [](const CalEvent& event) -> const QString& {
+    return event.notes;
+  });
   watch(&m_notes, [](const Note& n) -> const QString& {
     return n.body;
   });
@@ -849,258 +1485,4 @@ void AppController::trackAttachmentRefsInText() {
   connect(this, &AppController::docsStateChanged, this, [this, note]() {
     note(m_docsState);
   });
-}
-
-QSet<QString> AppController::referencedAttachmentIds() const {
-  QSet<QString> ids = m_attachmentsLinkedThisSession;
-  for(const Profile& p : m_profiles) {
-    if(p.id != m_activeProfileId) {
-      collectProfile(p, &ids);
-    }
-  }
-  // The active profile lives in the models, which are ahead of its snapshot.
-  for(const ::Task& t : m_tasks.items()) {
-    collectTask(t, &ids);
-  }
-  // A ticket's pictures fetched from its tracker (dogfood 2026-10-20), while
-  // the ticket is here and still has the file.
-  loadTrackerImages();
-  for(const ::Task& t : m_tasks.items()) {
-    if(t.externalProvider.isEmpty()) {
-      continue;
-    }
-    for(const heap::integrations::TrackerAttachment& f : heap::integrations::trackerAttachments(t.externalMeta.details)) {
-      const QString local = m_trackerImageIds.value(t.externalProvider + QChar('\n') + f.id);
-      if(!local.isEmpty()) {
-        ids.insert(local);
-      }
-    }
-  }
-  // Comment authors' pictures (dogfood 2026-10-23): a few kilobytes each,
-  // kept while they are known, so the cleanup does not make them fetched
-  // again.
-  const QString avatarMark = trackerAvatarKey(QString(), QString());
-  for(auto it = m_trackerImageIds.constBegin(); it != m_trackerImageIds.constEnd(); ++it) {
-    if(it.key().contains(avatarMark)) {
-      ids.insert(it.value());
-    }
-  }
-  for(const Note& n : m_notes.items()) {
-    collectText(n.body, &ids);
-  }
-  for(const DocPage& d : m_docPages.items()) {
-    collectText(d.body, &ids);
-  }
-  collectText(m_notesState, &ids);
-  collectText(m_docsState, &ids);
-  // Undo and redo can bring back anything they hold, the other profiles'
-  // parked stacks included (A3-14).
-  const auto collectEntry = [&](const heap::undo::Entry& e) {
-    for(const auto& x : e.tasks) {
-      collectTask(x.before, &ids);
-      collectTask(x.after, &ids);
-    }
-    for(const auto& x : e.notes) {
-      collectText(x.before.body, &ids);
-      collectText(x.after.body, &ids);
-    }
-    for(const auto& x : e.docPages) {
-      collectText(x.before.body, &ids);
-      collectText(x.after.body, &ids);
-    }
-    collectText(e.docsStateBefore, &ids);
-    collectText(e.docsStateAfter, &ids);
-    if(e.profileRemoved) {
-      collectProfile(e.profile, &ids);
-    }
-  };
-  m_undo.forEachEntry(collectEntry);
-  for(const heap::undo::UndoStack& parked : std::as_const(m_parkedUndo)) {
-    parked.forEachEntry(collectEntry);
-  }
-  // A backup holds only state.json, so a file it names is gone for good once
-  // cleaned up, and restoring it brings back a broken attachment (TASKS-16,
-  // audit 2026-09-30). An id is a hash plus extension, which no other text in
-  // the file can spell, so finding it in the raw bytes is enough.
-  const QStringList stored = att::Store(attachmentsDir()).ids();
-  QStringList unseen;
-  for(const QString& id : stored) {
-    if(!ids.contains(id)) {
-      unseen.append(id);
-    }
-  }
-  if(!unseen.isEmpty()) {
-    const QDir backups(backupDirPath());
-    for(const QString& name : backups.entryList({QStringLiteral("state-*.json")}, QDir::Files | QDir::NoSymLinks)) {
-      QFile f(backups.filePath(name));
-      if(!f.open(QIODevice::ReadOnly)) {
-        continue;
-      }
-      const QByteArray bytes = f.readAll();
-      for(qsizetype i = unseen.size() - 1; i >= 0; --i) {
-        if(bytes.contains(unseen.at(i).toLatin1())) {
-          ids.insert(unseen.takeAt(i));
-        }
-      }
-      if(unseen.isEmpty()) {
-        break;
-      }
-    }
-  }
-  return ids;
-}
-
-QVariantMap AppController::unusedAttachments() const {
-  const att::Store store(attachmentsDir());
-  const QSet<QString> used = referencedAttachmentIds();
-  int count = 0;
-  qint64 bytes = 0;
-  for(const QString& id : store.ids()) {
-    if(!used.contains(id)) {
-      ++count;
-      bytes += qMax<qint64>(0, store.sizeOf(id));
-    }
-  }
-  QVariantMap out;
-  out["count"] = count;
-  out["bytes"] = static_cast<double>(bytes);
-  out["sizeText"] = att::formatSize(bytes, m_language == QStringLiteral("ru"));
-  return out;
-}
-
-QVariantMap AppController::cleanUpUnusedAttachments() {
-  // What an editor has typed but not yet handed over is a reference too.
-  emit flushEditorsRequested();
-  syncActiveNoteBody();
-  const att::Store store(attachmentsDir());
-  const QSet<QString> used = referencedAttachmentIds();
-  int count = 0;
-  qint64 bytes = 0;
-  for(const QString& id : store.ids()) {
-    if(used.contains(id)) {
-      continue;
-    }
-    const qint64 size = qMax<qint64>(0, store.sizeOf(id));
-    if(store.remove(id)) {
-      ++count;
-      bytes += size;
-    }
-  }
-  QVariantMap out;
-  out["count"] = count;
-  out["bytes"] = static_cast<double>(bytes);
-  out["sizeText"] = att::formatSize(bytes, m_language == QStringLiteral("ru"));
-  emit toast(count > 0 ? attText("cleanup.done").arg(count).arg(out["sizeText"].toString()) : attText("cleanup.none"));
-  return out;
-}
-
-// ── Profile export / import ──
-
-QStringList AppController::profileAttachmentIds(const Profile& p) const {
-  QSet<QString> ids;
-  collectProfile(p, &ids);
-  QStringList out(ids.cbegin(), ids.cend());
-  out.sort();
-  return out;
-}
-
-QJsonArray AppController::attachmentsForExport(const Profile& p, qint64* omittedBytes, int* omittedCount) const {
-  const att::Store store(attachmentsDir());
-  // The names a task kept for its files, so a file only a note links still
-  // gets a sensible one from the note's label.
-  QHash<QString, ::Attachment> meta;
-  for(const ::Task& t : p.tasks) {
-    for(const ::Attachment& a : t.attachments) {
-      meta.insert(a.id, a);
-    }
-  }
-  const auto labelsFrom = [&](const QString& text) {
-    const QHash<QString, QString> labels = att::refLabelsIn(text);
-    for(auto it = labels.cbegin(); it != labels.cend(); ++it) {
-      if(!meta.contains(it.key()) && !it.value().isEmpty()) {
-        meta.insert(it.key(), ::Attachment{it.key(), it.value(), 0, QString()});
-      }
-    }
-  };
-  for(const Note& n : p.notes) {
-    labelsFrom(n.body);
-  }
-  for(const DocPage& d : p.docPages) {
-    labelsFrom(d.body);
-  }
-  const QStringList ids = profileAttachmentIds(p);
-  qint64 total = 0;
-  int present = 0;
-  for(const QString& id : ids) {
-    const qint64 size = store.sizeOf(id);
-    if(size >= 0) {
-      total += size;
-      ++present;
-    }
-  }
-  *omittedBytes = 0;
-  *omittedCount = 0;
-  QJsonArray out;
-  if(total > att::kMaxExportBytes) {
-    *omittedBytes = total;
-    *omittedCount = present;
-    return out;
-  }
-  for(const QString& id : ids) {
-    QFile f(store.pathFor(id));
-    if(!store.contains(id) || !f.open(QIODevice::ReadOnly)) {
-      continue;  // missing here too: the task still says what it was
-    }
-    const ::Attachment a = meta.value(id, ::Attachment{id, id, 0, QString()});
-    QJsonObject o;
-    o["id"] = id;
-    o["name"] = a.name.isEmpty() ? id : a.name;
-    o["mime"] = a.mime.isEmpty() ? att::mimeFor(id) : a.mime;
-    const QByteArray bytes = f.readAll();
-    o["size"] = static_cast<double>(bytes.size());
-    o["data"] = QString::fromLatin1(bytes.toBase64());
-    out.append(o);
-  }
-  return out;
-}
-
-QHash<QString, QString> AppController::importAttachmentBlobs(const QJsonArray& blobs, QStringList* problems) {
-  const att::Store store(attachmentsDir());
-  const bool ru = m_language == QStringLiteral("ru");
-  QHash<QString, QString> remap;
-  for(const QJsonValue& v : blobs) {
-    const QJsonObject o = v.toObject();
-    const QString claimed = o.value("id").toString();
-    QString name = o.value("name").toString();
-    if(name.trimmed().isEmpty()) {
-      name = claimed;
-    }
-    // Never a path: the name is metadata, the id is recomputed from the bytes.
-    name = QFileInfo(name).fileName();
-    const QByteArray b64 = o.value("data").toString().toLatin1();
-    // A base64 string four thirds the size of the cap is the cap.
-    if(b64.size() > att::kMaxFileBytes / 3 * 4 + 4) {
-      problems->append(att::errorText(att::AddResult::TooLarge, name, ru));
-      continue;
-    }
-    const auto decoded = QByteArray::fromBase64Encoding(b64);
-    if(!decoded) {
-      problems->append(att::errorText(att::AddResult::Unreadable, name, ru));
-      continue;
-    }
-    // The stored name decides the extension, and with it the id: keep the
-    // claimed id's extension when the name lost it.
-    if(att::isValidId(claimed) && att::extensionOf(name) != att::extensionOf(claimed) && !att::extensionOf(claimed).isEmpty()) {
-      name += QLatin1Char('.') + att::extensionOf(claimed);
-    }
-    const att::AddResult r = store.addBytes(*decoded, name, o.value("mime").toString());
-    if(!r.ok()) {
-      problems->append(att::errorText(r.error, name, ru));
-      continue;
-    }
-    if(att::isValidId(claimed) && claimed != r.attachment.id) {
-      remap.insert(claimed, r.attachment.id);
-    }
-  }
-  return remap;
 }

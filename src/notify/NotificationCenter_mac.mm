@@ -16,10 +16,6 @@
 // Built without ARC, like the rest of heap's Objective-C++: every alloc has
 // its release.
 
-namespace heap::notify {
-std::unique_ptr<NotificationCenter> createTrayFallback(QObject* parent);
-}
-
 // What the delegate reports: a click on the notification, on a button, or the
 // notification closed.
 enum class HeapNotifyResponse { Activated, Action, Dismissed };
@@ -97,12 +93,7 @@ namespace {
 
 class MacNotifyBackend : public NotificationCenter {
  public:
-  explicit MacNotifyBackend(QObject* parent) : NotificationCenter(parent), m_tray(createTrayFallback(this)) {
-    // The menu-bar icon stays: it is heap's presence while the window is hidden.
-    connect(m_tray.get(), &NotificationCenter::showWindowRequested, this, &NotificationCenter::showWindowRequested);
-    connect(m_tray.get(), &NotificationCenter::quitRequested, this, &NotificationCenter::quitRequested);
-    connect(m_tray.get(), &NotificationCenter::activated, this, &NotificationCenter::activated);
-
+  explicit MacNotifyBackend(QObject* parent) : NotificationCenter(parent) {
     m_delegate = [[HeapNotificationDelegate alloc] initWithOwner:this];
     m_categories = [[NSMutableSet alloc] init];
     UNUserNotificationCenter* center = [UNUserNotificationCenter currentNotificationCenter];
@@ -180,7 +171,6 @@ class MacNotifyBackend : public NotificationCenter {
     return categoryId.toNSString();
   }
 
-  std::unique_ptr<NotificationCenter> m_tray;
   HeapNotificationDelegate* m_delegate = nil;
   NSMutableSet<UNNotificationCategory*>* m_categories = nil;
   QSet<QString> m_categoryIds;

@@ -27,16 +27,23 @@ Flow {
 
     // Opens through the controller, which asks first about a file that would
     // run something rather than show (a script, a program, a shortcut).
+    function openLink(link: string): bool {
+        const match = /^attachments\/([0-9a-f]{32}(?:\.[a-z0-9]{1,12})?)(?:#L([1-9][0-9]{0,8})C([1-9][0-9]{0,8}))?$/.exec(link);
+        if (!match) return false;
+        if (match[2]) root._view(match[1], match[1], { line: Number(match[2]), column: Number(match[3]) });
+        else root.open(match[1], match[1]);
+        return true;
+    }
     function open(attachmentId, name) {
         const r = AppController.openAttachment(attachmentId, false);
         if (r === "confirm") root._askOpen(attachmentId, name || attachmentId);
         // A table or a text file: shown in the app (APP-315).
-        else if (r === "view") root._view(attachmentId, name || attachmentId);
+        else if (r === "view") root._view(attachmentId, name || attachmentId, {});
     }
     property var _viewer: null
-    function _view(attachmentId, name) {
+    function _view(attachmentId, name, options) {
         if (!root._viewer) root._viewer = viewerComponent.createObject(root);
-        root._viewer.show(attachmentId, name);
+        root._viewer.show(attachmentId, name, options || {});
     }
     Component {
         id: viewerComponent
@@ -208,66 +215,6 @@ Flow {
     }
     Component {
         id: confirmComponent
-    QQC.Dialog {
-        PopupArrival { popup: confirm }
-        id: confirm
-        objectName: "att-open-confirm"
-        focus: true
-        onOpened: safeCancel.forceActiveFocus(Qt.TabFocusReason)
-        property string attId: ""
-        property string attName: ""
-        function ask(id, name) {
-            confirm.attId = id;
-            confirm.attName = name;
-            confirm.open();
-        }
-        modal: true
-        QQC.Overlay.modal: ModalScrim {}
-        parent: QQC.Overlay.overlay
-        anchors.centerIn: parent
-        width: Math.min(460, (parent ? parent.width : 460) - 2 * Theme.sp3xl)
-        padding: Theme.inset
-        title: I18n.t("att.confirm.title")
-        background: ModalSurface {}
-        contentItem: ColumnLayout {
-            spacing: Theme.spMd
-            Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: I18n.t("att.confirm.body")
-                color: Theme.textMuted
-                font.pixelSize: Theme.fsMd
-                wrapMode: Text.Wrap
-            }
-            Text {
-                Layout.fillWidth: true
-                text: confirm.attName
-                textFormat: Text.PlainText
-                color: Theme.text
-                font.family: Theme.fontMono
-                font.pixelSize: Theme.fsMd
-                wrapMode: Text.WrapAnywhere
-            }
-        }
-        footer: RowLayout {
-            spacing: Theme.spMd
-            Item { Layout.fillWidth: true }
-            PillButton {
-                text: I18n.t("common.cancel")
-                id: safeCancel
-                onClicked: confirm.close()
-            }
-            PillButton {
-                objectName: "att-open-confirm-open"
-                text: I18n.t("att.confirm.open")
-                danger: true
-                onClicked: {
-                    confirm.close();
-                    AppController.openAttachment(confirm.attId, true);
-                }
-            }
-            Item { Layout.preferredWidth: Theme.spMd }
-        }
-    }
+        AttachmentOpenDialog {}
     }
 }

@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
@@ -50,7 +51,12 @@ struct Seen {
   QString run;
   QString state;
   QDateTime at;
+  QString attempt = {};
+  QDateTime finishedAt = {};
+  QJsonArray history = {};
 };
+
+inline constexpr int kHistoryLimit = 6;
 
 // What a source sees now.
 struct Observation {
@@ -60,6 +66,8 @@ struct Observation {
   QDateTime finishedAt;  // when the run last changed, if known
   QString title;         // "!7 cache the build"
   QString taskId;        // the card a click opens ("" = none)
+  QString attempt = {};  // the tracker knows the pipeline/check ids; Git may know only the head
+  QDateTime observedAt = {};  // Git can re-emit cached PR facts when only a local branch changed
 };
 
 enum class News : std::uint8_t { None, Failed, Passed };
@@ -70,12 +78,19 @@ inline constexpr qint64 kStaleSecs = 12LL * 3600;
 // Records of merge requests not seen for this long are dropped.
 inline constexpr qint64 kForgetSecs = 30LL * 24 * 3600;
 
+inline bool obsolete(const Seen& previous, const Observation& next) {
+  if(next.observedAt.isValid() && previous.at.isValid() && next.observedAt < previous.at) {
+    return true;
+  }
+  return next.finishedAt.isValid() && previous.finishedAt.isValid() && next.finishedAt < previous.finishedAt;
+}
+
 // Whether a run's change is news. Never from nothing (the first time a merge
 // request is seen, after an install or an upgrade), never for the same state
 // of the same run twice (a restart, two sources), never for a run still
 // going or cancelled. A run is new when its head commit moved.
 inline News newsOf(const std::optional<Seen>& before, const Observation& now, const QDateTime& clock) {
-  if(!before.has_value() || now.state.isEmpty()) {
+  if(!before.has_value() || now.state.isEmpty() || obsolete(*before, now)) {
     return News::None;
   }
   if(now.state != QLatin1String("failed") && now.state != QLatin1String("success")) {
@@ -85,7 +100,8 @@ inline News newsOf(const std::optional<Seen>& before, const Observation& now, co
     return News::None;
   }
   const bool sameRun = before->run.isEmpty() || now.run.isEmpty() || before->run == now.run;
-  if(sameRun && before->state == now.state) {
+  const bool sameAttempt = before->attempt.isEmpty() || now.attempt.isEmpty() || before->attempt == now.attempt;
+  if(sameRun && sameAttempt && before->state == now.state) {
     return News::None;
   }
   return now.state == QLatin1String("failed") ? News::Failed : News::Passed;
@@ -94,10 +110,34 @@ inline News newsOf(const std::optional<Seen>& before, const Observation& now, co
 // What the store keeps after `now` is seen: an unknown state leaves the
 // record as it was (an error reading CI is not "no CI").
 inline std::optional<Seen> nextSeen(const std::optional<Seen>& before, const Observation& now, const QDateTime& clock) {
-  if(now.state.isEmpty()) {
+  if(now.state.isEmpty() || (before && obsolete(*before, now))) {
     return before;
   }
-  return Seen{now.run.isEmpty() && before.has_value() ? before->run : now.run, now.state, clock};
+  const bool sameHead = before && (now.run.isEmpty() || now.run == before->run);
+  QJsonArray history = before ? before->history : QJsonArray{};
+  if(before && !before->state.isEmpty() &&
+     (before->state != now.state || (!before->run.isEmpty() && !sameHead) ||
+      (!before->attempt.isEmpty() && !now.attempt.isEmpty() && now.attempt != before->attempt))) {
+    // Keep only the identity and outcome. Never persist output or log text.
+    const auto pipeline = before->attempt.contains(QChar('/')) ? before->attempt.section(QChar('/'), 0, 0) : QString();
+    history.prepend(QJsonObject{{QStringLiteral("run"), before->run},
+                                {QStringLiteral("state"), before->state},
+                                {QStringLiteral("pipeline"), pipeline},
+                                {QStringLiteral("at"), before->at.toUTC().toString(Qt::ISODateWithMs)}});
+    while(history.size() > kHistoryLimit) {
+      history.removeLast();
+    }
+  }
+  // Git can learn the outcome of a retry before its attempt id arrives
+  // through the tracker. Do not attribute that outcome to the old attempt,
+  // or receiving its id later would ring a second time.
+  const bool sameState = sameHead && before->state == now.state;
+  return Seen{sameHead ? before->run : now.run,
+              now.state,
+              now.observedAt.isValid() ? now.observedAt : clock,
+              sameState && now.attempt.isEmpty() ? before->attempt : now.attempt,
+              sameHead && !now.finishedAt.isValid() ? before->finishedAt : now.finishedAt,
+              history};
 }
 
 // One notification of a batch.
@@ -106,7 +146,7 @@ struct Message {
   int failedCount = 0;
   int passedCount = 0;
   QStringList lines;  // "!7 cache the build"
-  QString taskId;     // what a click opens: the first failed, else the first
+  QString subject;    // single request's address; a batch opens the inbox
 };
 
 // The notifications of one batch: failed ones together, passed ones
@@ -120,19 +160,16 @@ inline QVector<Message> compose(const QVector<std::pair<Observation, News>>& new
     if(n == News::Failed) {
       ++failed.failedCount;
       failed.lines.append(o.title);
-      if(failed.taskId.isEmpty()) {
-        failed.taskId = o.taskId;
-      }
+      failed.subject = failed.failedCount == 1 ? o.key : QString();
     } else if(n == News::Passed) {
       ++passed.passedCount;
       passed.lines.append(o.title);
-      if(passed.taskId.isEmpty()) {
-        passed.taskId = o.taskId;
-      }
+      passed.subject = passed.passedCount == 1 ? o.key : QString();
     }
   }
   QVector<Message> out;
   if(summary && failed.failedCount > 0 && passed.passedCount > 0) {
+    failed.subject.clear();
     failed.passedCount = passed.passedCount;
     failed.lines.append(passed.lines);
     out.append(failed);
@@ -154,9 +191,21 @@ inline QHash<QString, Seen> seenFromJson(const QJsonObject& o, const QDateTime& 
     const QJsonObject r = it.value().toObject();
     Seen s{r.value(QStringLiteral("run")).toString(),
            r.value(QStringLiteral("state")).toString(),
-           QDateTime::fromString(r.value(QStringLiteral("at")).toString(), Qt::ISODate)};
+           QDateTime::fromString(r.value(QStringLiteral("at")).toString(), Qt::ISODate),
+           r.value(QStringLiteral("attempt")).toString(),
+           QDateTime::fromString(r.value(QStringLiteral("finishedAt")).toString(), Qt::ISODateWithMs)};
     if(s.at.isValid() && s.at.secsTo(clock) > kForgetSecs) {
       continue;
+    }
+    for(const auto& item : r.value(QStringLiteral("history")).toArray()) {
+      if(s.history.size() >= kHistoryLimit) {
+        break;
+      }
+      const auto step = item.toObject();
+      const auto at = QDateTime::fromString(step.value(QStringLiteral("at")).toString(), Qt::ISODateWithMs);
+      if(at.isValid() && at.secsTo(clock) <= kForgetSecs && !normalState(step.value(QStringLiteral("state")).toString()).isEmpty()) {
+        s.history.append(step);
+      }
     }
     out.insert(it.key(), s);
   }
@@ -166,10 +215,13 @@ inline QHash<QString, Seen> seenFromJson(const QJsonObject& o, const QDateTime& 
 inline QJsonObject seenToJson(const QHash<QString, Seen>& seen) {
   QJsonObject o;
   for(auto it = seen.constBegin(); it != seen.constEnd(); ++it) {
-    o.insert(
-        it.key(),
-        QJsonObject{
-            {QStringLiteral("run"), it->run}, {QStringLiteral("state"), it->state}, {QStringLiteral("at"), it->at.toString(Qt::ISODate)}});
+    o.insert(it.key(),
+             QJsonObject{{QStringLiteral("run"), it->run},
+                         {QStringLiteral("state"), it->state},
+                         {QStringLiteral("at"), it->at.toString(Qt::ISODateWithMs)},
+                         {QStringLiteral("attempt"), it->attempt},
+                         {QStringLiteral("history"), it->history},
+                         {QStringLiteral("finishedAt"), it->finishedAt.toString(Qt::ISODateWithMs)}});
   }
   return o;
 }

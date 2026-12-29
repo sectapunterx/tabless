@@ -47,6 +47,7 @@ ColumnLayout {
     property bool copied: false
     // Whether the colour editor is unfolded. Not saved: it opens folded.
     property bool colorsOpen: false
+    onCurrentIdChanged: if (delBtn) delBtn.armed = false
 
     function pick(id) { setKey(slotKey, id); }
 
@@ -131,7 +132,7 @@ ColumnLayout {
     // copied from, followed back past other deleted copies, as long as that
     // one belongs in the slot; otherwise the slot's default. It used to be the
     // default every time, so deleting a copy of Crimson landed on heap. dark.
-    function fallbackFor(id, slotName, remaining) {
+    function fallbackFor(id: string, slotName: string, remaining: var): string {
         const seen = {};
         let cur = _custom(id);
         while (cur && cur.from && !seen[cur.from]) {
@@ -179,148 +180,167 @@ ColumnLayout {
 
     Timer { id: copiedTimer; interval: 1600; onTriggered: ts.copied = false }
 
-    // ── Slot ─────────────────────────────────────────────────────────
+    // Only the active theme enters the tab order. Arrow keys move by the
+    // number of columns that actually fit after a resize or font change.
     Text {
+        Layout.fillWidth: true
         textFormat: Text.PlainText
-        text: I18n.t("settings.theme.slotHint")
+        text: I18n.t(ts.slot === "dark" ? "settings.theme.editDark" : "settings.theme.editLight")
         color: Theme.textMuted
         font.pixelSize: Theme.fsSm
         wrapMode: Text.WordWrap
-        Layout.fillWidth: true
     }
 
-    // ── Theme cards, by contrast ─────────────────────────────────────
-    Repeater {
-        model: Presets.CATEGORIES
-        delegate: ColumnLayout {
-            id: catCol
-            required property string modelData
-            readonly property var members: ts.themes.filter((t) => Presets.category(t, ts.customs) === catCol.modelData)
-            objectName: "theme-category-" + modelData
-            visible: members.length > 0
-            Layout.fillWidth: true
-            spacing: Theme.spSm
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spMd
-                Text {
-                    textFormat: Text.PlainText
-                    text: I18n.t("settings.theme.cat." + catCol.modelData)
-                    color: Theme.textDim
-                    font.pixelSize: Theme.fsSm; font.weight: Theme.fwTitle
-                }
-                Text {
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: I18n.t("settings.theme.cat." + catCol.modelData + ".hint")
-                    color: Theme.textDim
-                    font.pixelSize: Theme.fsXs
-                    elide: Text.ElideRight
-                }
+    function focusSelected() {
+        for (let i = 0; i < cards.count; i++) {
+            const c = cards.itemAt(i);
+            if (c && c.selected) {
+                c.button.forceActiveFocus(Qt.TabFocusReason);
+                break;
             }
-            Flow {
-                objectName: "theme-cards-" + catCol.modelData
-                Layout.fillWidth: true
-                spacing: Theme.spMd
-                Repeater {
-                    model: catCol.members
-                    delegate: Rectangle {
-                        id: card
-                        required property var modelData
-                        readonly property var t: Presets.resolve(card.modelData.id, ts.customs, ts.slot)
-                        readonly property bool selected: card.modelData.id === ts.currentId
-                        objectName: "theme-card-" + modelData.id
-                        width: 158; height: 96
-                        radius: Theme.radius
-                        color: t.colors.bg
-                        border.color: selected ? Theme.accent : (cardMA.hovered ? Theme.borderStrong : Theme.border)
-                        Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                        border.width: selected ? 2 : 1
-                        scale: cardMA.pressed && !Theme.reducedMotion ? 0.98 : (cardMA.hovered && !Theme.reducedMotion ? 1.02 : 1.0)
-                        Behavior on scale { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+        }
+    }
 
-                        // A miniature of the theme: sidebar strip, card surface,
-                        // crisp lines of text, accent pill, and status dots.
-                        Rectangle {
-                            x: 8; y: 8; width: parent.width - 16; height: 46
-                            radius: Theme.radiusSm
-                            color: card.t.colors.panel
-                            border.color: card.t.colors.border; border.width: 1
-                            clip: true
-                            // Mini sidebar strip
-                            Rectangle {
-                                x: 0; y: 0; width: 22; height: parent.height
-                                color: card.t.colors.nav || card.t.colors.bg2
-                                Rectangle { x: 4; y: 8; width: 14; height: 4; radius: 2; color: card.t.colors.accent }
-                                Rectangle { x: 4; y: 15; width: 10; height: 3; radius: 1; color: card.t.colors.textDim }
-                                Rectangle { x: 4; y: 21; width: 12; height: 3; radius: 1; color: card.t.colors.textDim }
-                            }
-                            // Mini card surface
-                            Rectangle {
-                                x: 27; y: 6; width: parent.width - 33; height: 34
-                                radius: Theme.radiusXs
-                                color: card.t.colors.card || card.t.colors.panel2
-                                border.color: card.t.base === "light" ? card.t.colors.border : "transparent"; border.width: 1
-                                Rectangle { x: 6; y: 6; width: 48; height: 5; radius: 2; color: card.t.colors.text }
-                                Rectangle { x: 6; y: 14; width: 32; height: 3; radius: 1; color: card.t.colors.textMuted }
-                                Rectangle { x: parent.width - 22; y: 6; width: 16; height: 9; radius: Theme.radiusXs; color: card.t.colors.accent }
-                                Row {
-                                    x: 6; y: 22; spacing: Theme.sp2xs
-                                    Repeater {
-                                        model: ["danger", "warning", "success", "info"]
-                                        Rectangle {
-                                            required property string modelData
-                                            width: 6; height: 6; radius: 3
-                                            color: card.t.colors[modelData]
-                                        }
-                                    }
+    function pickAt(index) {
+        if (index < 0 || index >= themes.length) return;
+        pick(themes[index].id);
+        Qt.callLater(ts.focusSelected);
+    }
+
+    GridLayout {
+        id: gallery
+        objectName: "theme-gallery"
+        Layout.fillWidth: true
+        columnSpacing: Theme.spMd
+        rowSpacing: Theme.spMd
+        columns: Math.max(1, Math.min(3, Math.floor((width + columnSpacing) / (Theme.px(144) + columnSpacing))))
+        Repeater {
+            id: cards
+            model: ts.themes
+            delegate: Rectangle {
+                id: card
+                required property int index
+                required property var modelData
+                readonly property var t: Presets.resolve(card.modelData.id, ts.customs, ts.slot)
+                readonly property bool selected: card.modelData.id === ts.currentId
+                readonly property alias button: cardMA
+                objectName: "theme-card-" + modelData.id
+                Layout.fillWidth: true
+                Layout.preferredWidth: 160
+                implicitHeight: sample.implicitHeight + name.implicitHeight + Theme.spSm + Theme.spMd * 2
+                radius: Theme.radius
+                color: t.colors.bg
+                border.width: selected ? 2 : 1
+                border.color: selected ? Theme.accent : (cardMA.hovered ? Theme.borderStrong : Theme.border)
+                Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                RowLayout {
+                    id: sample
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: Theme.spMd }
+                    spacing: Theme.spXs
+                    Rectangle {
+                        Layout.preferredWidth: Theme.px(28)
+                        Layout.preferredHeight: Theme.px(48)
+                        radius: Theme.px(4)
+                        color: card.t.colors.nav || card.t.colors.bg2
+                        border.color: card.t.colors.border
+                        Column {
+                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: Theme.px(6) }
+                            spacing: Theme.px(5)
+                            Repeater {
+                                model: 4
+                                Rectangle {
+                                    required property int index
+                                    width: parent ? parent.width * (index === 2 ? 0.65 : 1) : 0
+                                    height: Theme.px(3)
+                                    radius: height / 2
+                                    color: index === 1 ? card.t.colors.accent : card.t.colors.borderStrong
                                 }
                             }
                         }
-                        // Active checkmark badge
-                        Rectangle {
-                            visible: card.selected
-                            x: parent.width - 22; y: 12
-                            width: 14; height: 14; radius: 7
-                            color: card.t.colors.accent
-                            Icon {
-                                anchors.centerIn: parent
-                                name: "check"
-                                size: Theme.px(9)
-                                color: card.t.colors.textOnAccent
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.px(4)
+                        Repeater {
+                            model: ["accent", "success"]
+                            Rectangle {
+                                id: mini
+                                required property string modelData
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Theme.px(22)
+                                color: card.t.colors.card || card.t.colors.panel
+                                radius: Theme.px(4)
+                                border.color: card.t.colors.border
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: Theme.px(7)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    height: Theme.px(6)
+                                    width: height
+                                    radius: height / 2
+                                    color: card.t.colors[mini.modelData]
+                                }
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: Theme.px(19)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    height: Theme.px(3)
+                                    width: Math.max(0, parent.width - Theme.px(32)) * (mini.modelData === "accent" ? 0.9 : 0.65)
+                                    radius: height / 2
+                                    color: mini.modelData === "accent" ? card.t.colors.text : card.t.colors.textDim
+                                }
                             }
                         }
-                        Text {
-                            x: 10; y: 60
-                            width: parent.width - 20
-                            textFormat: Text.PlainText
-                            text: ts.nameOf(card.t)
-                            color: card.t.colors.text
-                            elide: Text.ElideRight
-                            font.pixelSize: Theme.fsSm
-                            font.weight: Theme.fwTitle
-                        }
-                        Text {
-                            x: 10; y: 76
-                            textFormat: Text.PlainText
-                            text: (card.t.builtin ? I18n.t("settings.theme.builtin") : I18n.t("settings.theme.custom"))
-                                  + " · " + I18n.t(card.t.base === "light" ? "settings.appearance.theme.light"
-                                                                          : "settings.appearance.theme.dark")
-                            color: card.t.colors.textMuted
-                            font.pixelSize: Theme.fsXs
-                        }
-                        ClickArea {
-                            id: cardMA
-                            objectName: "theme-card-area-" + card.modelData.id
-                            label: ts.nameOf(card.t)
-                            showTip: false
-                            role: Accessible.RadioButton
-                            checkable: true
-                            checked: card.selected
-                            onActivated: ts.pick(card.modelData.id)
+                    }
+                }
+                RowLayout {
+                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: Theme.spMd }
+                    spacing: Theme.spXs
+                    Text {
+                        id: name
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: ts.nameOf(card.t)
+                        color: card.t.colors.text
+                        elide: Text.ElideRight
+                        font.pixelSize: Theme.fsSm
+                        font.weight: Theme.fwTitle
+                    }
+                    Rectangle {
+                        visible: card.selected
+                        implicitWidth: Theme.px(14)
+                        implicitHeight: implicitWidth
+                        radius: width / 2
+                        color: card.t.colors.accent
+                        Icon {
+                            anchors.centerIn: parent
+                            name: "check"
+                            size: Theme.px(10)
+                            color: card.t.colors.textOnAccent
                         }
                     }
+                }
+                ClickArea {
+                    id: cardMA
+                    activeFocusOnTab: cardMA.activeFocus || card.selected
+                    objectName: "theme-card-area-" + card.modelData.id
+                    label: ts.nameOf(card.t) + " · " + I18n.t(card.t.base === "light" ? "settings.appearance.theme.light" : "settings.appearance.theme.dark")
+                           + " · " + I18n.t("settings.theme.cat." + Presets.category(card.modelData, ts.customs))
+                    showTip: name.truncated
+                    role: Accessible.RadioButton
+                    checkable: true
+                    checked: card.selected
+                    Keys.onLeftPressed: ts.pickAt(card.index - 1)
+                    Keys.onRightPressed: ts.pickAt(card.index + 1)
+                    Keys.onUpPressed: ts.pickAt(card.index - gallery.columns)
+                    Keys.onDownPressed: ts.pickAt(card.index + gallery.columns)
+                    Keys.onPressed: (event) => {
+                        if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                            ts.pickAt(event.key === Qt.Key_Home ? 0 : cards.count - 1);
+                            event.accepted = true;
+                        }
+                    }
+                    onActivated: ts.pick(card.modelData.id)
                 }
             }
         }
@@ -335,8 +355,9 @@ ColumnLayout {
             id: nameField
             ContextMenu.menu: TextEditMenu { editor: nameField }
             objectName: "theme-name"
-            Layout.preferredWidth: 200
-            enabled: !ts.currentIsBuiltin
+            Layout.preferredWidth: 170
+            Layout.fillWidth: true
+            visible: !ts.currentIsBuiltin
             text: ts.nameOf(ts.current)
             color: Theme.text
             font.pixelSize: Theme.fsMd

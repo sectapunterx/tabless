@@ -6,6 +6,7 @@
 // the real state.json.
 
 #include "AppController.h"
+#include "AttachmentCleanup.h"
 #include "FakeHttpServer.h"
 #include "Models.h"
 
@@ -25,6 +26,7 @@
 #include "views/UiScale.h"
 
 #include <QApplication>
+#include <QCryptographicHash>
 #include <QDate>
 #include <QDateTime>
 #include <QDir>
@@ -39,6 +41,7 @@
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QVariantMap>
 #include <QVector>
 
@@ -61,6 +64,14 @@ class AppControllerTest : public ::testing::Test {
  protected:
   void SetUp() override {
     app_ = std::make_unique<AppController>();
+    // The test profile survives across fixtures, including failed assertions.
+    // Each fake server has a new port. Reusing the previous fixture's host
+    // holds its token, and reconnecting a signed-out account clears grants.
+    auto settings = QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object();
+    if(settings.contains(QStringLiteral("integrations"))) {
+      settings.remove(QStringLiteral("integrations"));
+      app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
+    }
     app_->tasks()->reset({});
     app_->events()->reset({});
     app_->setLanguage(QStringLiteral("en"));
@@ -592,6 +603,23 @@ TEST_F(AppControllerTest, SubscriptionEventsAreReadOnly) {
   EXPECT_EQ(toasts.count(), 4);
 }
 
+TEST_F(AppControllerTest, ATruncatedFeedOrSingleInvitationCannotEmptyTheCachedCalendar) {
+  ASSERT_EQ(app_->applyCalendarSubscriptionFeed("t1", feed({kSync, kRetro})), 2);
+  const auto saved = app_->events()->items();
+  for(const auto& bad : QList<QByteArray>{feed({kSync}).chopped(12),
+                                          feed({kSync, "UID:other\r\nDTSTART:bad"}),
+                                          feed({kSync, "UID:retro-1\r\nSTATUS:CANCELLED\r\nRECURRENCE-ID:wrong"}),
+                                          feed({kSync}).replace("VERSION:2.0", "VERSION:2.0\r\nMETHOD:REQUEST"),
+                                          feed({kSync}).replace("VERSION:2.0", "VERSION:2.0\r\nMETHOD:CANCEL")}) {
+    QString error;
+    EXPECT_EQ(app_->applyCalendarSubscriptionFeed("t1", bad, &error), -1);
+    EXPECT_FALSE(error.isEmpty());
+    EXPECT_EQ(app_->events()->items(), saved);
+  }
+  EXPECT_EQ(app_->applyCalendarSubscriptionFeed("t1", feed({})), 0);
+  EXPECT_EQ(app_->events()->rowCount(), 0);
+}
+
 TEST_F(AppControllerTest, NotACalendarIsAnError) {
   QString error;
   EXPECT_EQ(app_->applyCalendarSubscriptionFeed(QStringLiteral("t1"), QByteArray("<html>login</html>"), &error), -1);
@@ -621,6 +649,53 @@ TEST_F(AppControllerTest, DesktopOutlookEventsAreMirroredReadOnly) {
   EXPECT_GE(app_->events()->indexOfId(id), 0);
   EXPECT_EQ(app_->replaceSubscriptionEvents(QStringLiteral("outlook"), {}), 0);
   EXPECT_LT(app_->events()->indexOfId(id), 0);
+}
+
+TEST_F(AppControllerTest, DesktopOutlookRefreshUpdatesAvailabilityWithoutReplacingLocalMeetings) {
+  const QDate day(2031, 6, 2);
+  const QDate next = day.addDays(1);
+  auto local = app_->newEventDraft(16, day);
+  local["title"] = "Design review";
+  app_->saveEvent(local);
+  const auto localId = local.value("id").toString();
+  const auto before = app_->eventById(localId);
+  ASSERT_FALSE(before.isEmpty());
+
+  heap::cal::OutlookItem meeting;
+  meeting.key = "G1";
+  meeting.subject = local.value("title").toString();
+  meeting.start = QDateTime(day, QTime(10, 0));
+  meeting.end = QDateTime(day, QTime(11, 0));
+  meeting.responseStatus = 3;
+  meeting.busyStatus = 0;
+  heap::cal::OutlookItem leave;
+  leave.key = "G2";
+  leave.subject = "Out of office";
+  leave.allDay = true;
+  leave.start = QDateTime(next, QTime(0, 0));
+  leave.end = leave.start.addDays(1);
+  leave.busyStatus = 3;
+  const auto refresh = [&]() {
+    const auto id = QStringLiteral("office");
+    return app_->replaceSubscriptionEvents(id, heap::cal::outlookEvents({meeting, leave}, id));
+  };
+  const auto clashes = [&](const QDate& date) {
+    return app_->calendarChangePreview({}, date, 10, 11).value("conflicts").toStringList();
+  };
+  ASSERT_EQ(refresh(), 2);
+  EXPECT_TRUE(clashes(day).isEmpty());
+  EXPECT_EQ(clashes(next), QStringList{leave.subject});
+  const auto blocks = app_->todayData(day, false).value("blocks").toList();
+  ASSERT_EQ(blocks.size(), 2);
+  EXPECT_FALSE(blocks.first().toMap().value("busy").toBool());
+  EXPECT_EQ(blocks.first().toMap().value("response").toString(), QStringLiteral("accepted"));
+
+  meeting.busyStatus = 2;
+  leave.busyStatus = 4;
+  ASSERT_EQ(refresh(), 2);
+  EXPECT_EQ(clashes(day), QStringList{meeting.subject});
+  EXPECT_TRUE(clashes(next).isEmpty());
+  EXPECT_EQ(app_->eventById(localId), before);
 }
 
 TEST_F(AppControllerTest, ABadLinkIsRefusedBeforeAnythingIsStored) {
@@ -675,6 +750,47 @@ TEST_F(AppControllerTest, CalDavRefusesABadAddressAndAPasswordOverPlainHttp) {
   EXPECT_TRUE(app_->calendarSubscriptions().isEmpty());
 }
 
+TEST_F(AppControllerTest, CalDavPasswordRetryIsExplicitAndBoundToTheSameSource) {
+  heap::testing::FakeHttpServer server;
+  using Reply = heap::testing::FakeHttpServer::Response;
+  const auto endpoint = server.base() + "/work/";
+  const Reply challenge{401, "", {{"WWW-Authenticate", "Basic realm=\"cal\""}}};
+  const Reply calendar{207,
+                       R"(<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/work/</d:href>)"
+                       R"(<d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop>)"
+                       R"(<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>)",
+                       {}};
+  server.routeSequence("PROPFIND /work/", {challenge, challenge, challenge, calendar});
+  server.route("REPORT /work/", {207, R"(<d:multistatus xmlns:d="DAV:"/>)", {}});
+  const auto added = app_->addCalDavCalendar("Work", endpoint, "alice", "old-only", 15);
+  ASSERT_TRUE(added.value("ok").toBool());
+  const auto id = added.value("id").toString();
+  const auto source = [this] {
+    return app_->calendarSubscriptions().first().toMap();
+  };
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !source().value("busy").toBool();
+  }));
+  ASSERT_FALSE(source().value("error").toString().isEmpty());
+  const auto before = server.requests().size();
+  EXPECT_FALSE(app_->retryCalDavPassword(id, endpoint + "other", "alice", "new-only"));
+  EXPECT_FALSE(app_->retryCalDavPassword(id, endpoint, "bob", "new-only"));
+  EXPECT_FALSE(app_->retryCalDavPassword(id, endpoint, "alice", {}));
+  EXPECT_EQ(server.requests().size(), before);
+  ASSERT_TRUE(app_->retryCalDavPassword(id, endpoint, "alice", "new-only"));
+  EXPECT_FALSE(app_->retryCalDavPassword(id, endpoint, "alice", "again"));
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !source().value("busy").toBool();
+  }));
+  EXPECT_TRUE(source().value("error").toString().isEmpty());
+  EXPECT_FALSE(source().value("lastSync").toString().isEmpty());
+  EXPECT_FALSE(source().value("writeEnabled").toBool());
+  EXPECT_EQ(source().value("id").toString(), id);
+  EXPECT_EQ(server.lastRequest("PROPFIND /work/").headers.value("authorization"), "Basic " + QByteArray("alice:new-only").toBase64());
+  EXPECT_FALSE(app_->appSettingsJson().contains("new-only"));
+  app_->removeCalendarSubscription(id);
+}
+
 // A calendar collection read end to end: its meetings land as read-only
 // subscription events, and the settings keep the address but no password.
 TEST_F(AppControllerTest, CalDavCalendarIsReadIntoSubscriptionEvents) {
@@ -695,12 +811,22 @@ TEST_F(AppControllerTest, CalDavCalendarIsReadIntoSubscriptionEvents) {
   const QVariantMap r = app_->addCalDavCalendar(QStringLiteral("Team"), server.base() + QStringLiteral("/cal/"), {}, {}, 15);
   ASSERT_TRUE(r.value(QStringLiteral("ok")).toBool());
   const QString id = r.value(QStringLiteral("id")).toString();
-  const QString eventId = QStringLiteral("sub:%1:standup-1").arg(id);
+  // A CalDAV UID is only unique in its own collection. The actual resource
+  // address scopes it even on a read-only mirror, unlike a flat ICS feed.
+  const auto href = QUrl(server.base() + QStringLiteral("/cal/a.ics")).toEncoded();
+  const auto resource = QString::fromLatin1(QCryptographicHash::hash(href, QCryptographicHash::Sha256).toHex());
+  const QString eventId = QStringLiteral("sub:%1:dav-%2-standup-1").arg(id, resource);
   ASSERT_TRUE(heap::testing::waitUntil([&]() {
     return app_->events()->indexOfId(eventId) >= 0;
   }));
   const QVariantMap sub = app_->calendarSubscriptions().first().toMap();
   EXPECT_EQ(sub.value(QStringLiteral("kind")).toString(), QStringLiteral("caldav"));
+  const auto lastRead = sub.value("lastSync").toString();
+  EXPECT_FALSE(lastRead.isEmpty());
+  EXPECT_FALSE(sub.value("cached").toBool());
+  const auto fromDay = QDateTime::fromString(sub.value("coverageFrom").toString(), Qt::ISODate).toLocalTime().date();
+  const auto untilDay = QDateTime::fromString(sub.value("coverageUntil").toString(), Qt::ISODate).toLocalTime().date();
+  EXPECT_EQ(fromDay.daysTo(untilDay), 106);
   EXPECT_EQ(sub.value(QStringLiteral("events")).toInt(), 1);
   EXPECT_TRUE(sub.value(QStringLiteral("error")).toString().isEmpty());
   EXPECT_FALSE(app_->appSettingsJson().contains(QStringLiteral("password")));
@@ -713,6 +839,18 @@ TEST_F(AppControllerTest, CalDavCalendarIsReadIntoSubscriptionEvents) {
     return !app_->calendarSubscriptions().first().toMap().value(QStringLiteral("error")).toString().isEmpty();
   }));
   EXPECT_GE(app_->events()->indexOfId(eventId), 0);
+  EXPECT_EQ(app_->calendarSubscriptions().first().toMap().value("lastSync").toString(), lastRead);
+  app_->setCalendarSubscriptionAuto(id, false);
+  app_->flushSave();
+  app_.reset();
+  app_ = std::make_unique<AppController>();
+  ASSERT_FALSE(app_->calendarSubscriptions().isEmpty());
+  const auto cached = app_->calendarSubscriptions().first().toMap();
+  EXPECT_EQ(cached.value("lastSync").toString(), lastRead);
+  EXPECT_TRUE(cached.value("cached").toBool());
+  EXPECT_FALSE(cached.value("writeEnabled").toBool());
+  EXPECT_GE(app_->events()->indexOfId(eventId), 0);
+  app_->removeCalendarSubscription(id);
 }
 
 // ─── Shortcut catalog ─────────────────────────────────────────────────
@@ -927,6 +1065,8 @@ TEST_F(AppControllerTest, TheClassicKeymapNeedsNoLetterSequences) {
 // design (opened from Ctrl+K or the menus), each listed here.
 TEST_F(AppControllerTest, EveryActionHasAKeyInBothKeymaps) {
   const QSet<QString> noKeyByDesign = {QStringLiteral("view.archive"),
+                                       QStringLiteral("profile.open"),
+                                       QStringLiteral("app.report"),
                                        QStringLiteral("view.notes"),
                                        QStringLiteral("tweaks.open"),
                                        QStringLiteral("hotkeys.edit"),
@@ -964,6 +1104,23 @@ TEST_F(AppControllerTest, EveryActionHasAKeyInBothKeymaps) {
     EXPECT_TRUE(it.value().first) << it.key().toStdString() << " has no Vim key";
     EXPECT_TRUE(it.value().second) << it.key().toStdString() << " has no Classic key";
   }
+}
+
+TEST_F(AppControllerTest, ExplicitlyDisabledBindingsSurviveSchemeAndLanguageChanges) {
+  ASSERT_TRUE(app_->setShortcut("palette.open", ""));
+  ASSERT_TRUE(app_->setShortcut("task.done", "Ctrl+D"));
+  app_->setKeymapScheme("classic");
+  EXPECT_TRUE(app_->shortcutFor("palette.open").isEmpty());
+  EXPECT_EQ(app_->shortcutFor("task.done"), "Ctrl+D");
+  app_->setLanguage("ru");
+  app_->setKeymapScheme("vim");
+  EXPECT_TRUE(app_->shortcutFor("palette.open").isEmpty());
+  EXPECT_EQ(app_->shortcutFor("task.done"), "Ctrl+D");
+  app_->resetShortcut("palette.open");
+  app_->resetShortcut("task.done");
+  app_->setKeymapScheme("classic");
+  EXPECT_EQ(app_->shortcutFor("palette.open"), "Ctrl+K");
+  EXPECT_EQ(app_->shortcutFor("app.quit"), "Ctrl+Q");
 }
 
 // Switching keeps the user's own keys on top; a default of the new scheme
@@ -1064,6 +1221,34 @@ TEST_F(AppControllerTest, SystemKeysAreRefusedWithAReason) {
 
 // The command line (APP-267): "block p0 order" is the Blocked column, P0 and
 // a word; the clauses and the tasks they find.
+TEST_F(AppControllerTest, PaletteAndBoardUseTheSameBranchesForBulkResults) {
+  Task first = mkTask(QStringLiteral("APP-301"), QStringLiteral("Checkout"));
+  first.priority = QStringLiteral("P0");
+  Task second = mkTask(QStringLiteral("APP-302"), QStringLiteral("Login crash"));
+  second.priority = QStringLiteral("P2");
+  second.dueAt = QDateTime(app_->today(), QTime(13, 30));
+  Task later = mkTask(QStringLiteral("APP-303"), QStringLiteral("Checkout crash"));
+  later.priority = QStringLiteral("P2");
+  later.dueAt = second.dueAt.addDays(1);
+  app_->tasks()->reset({first, second, later});
+
+  const QString query = QStringLiteral("priority:p0 OR crash due:today");
+  const QVariantMap results = app_->commandLine(query);
+  EXPECT_TRUE(results.value(QStringLiteral("expression")).toBool());
+  EXPECT_EQ(results.value(QStringLiteral("query")).toString(), query);
+  EXPECT_FALSE(results.value(QStringLiteral("hasArchived")).toBool());
+  EXPECT_EQ(results.value(QStringLiteral("total")).toInt(), 2);
+  QSet<QString> ids;
+  const auto tasks = results.value(QStringLiteral("tasks")).toList();
+  for(const auto& task : tasks) {
+    ids.insert(task.toMap().value(QStringLiteral("id")).toString());
+  }
+  EXPECT_EQ(ids, (QSet<QString>{first.id, second.id}));
+  app_->setArchived(first.id, true);
+  EXPECT_TRUE(app_->commandLine(query, 1).value(QStringLiteral("hasArchived")).toBool());
+  EXPECT_EQ(app_->commandLine(query, -1).value(QStringLiteral("total")).toInt(), 0);
+}
+
 TEST_F(AppControllerTest, TheCommandLineReadsTheSharedLanguage) {
   Task a = mkTask(QStringLiteral("APP-105"), QStringLiteral("Order checkout times out"));
   a.status = QStringLiteral("blocked");
@@ -1452,13 +1637,17 @@ TEST_F(AppControllerTest, UpdateEventMovesTheDateWhenGivenOne) {
 namespace {
 // A QuickCapture "sync": one task plus one linked meeting event.
 void seedSync(AppController* app, const QString& taskId) {
-  app->tasks()->reset({mkTask(taskId, QStringLiteral("синк"))});
+  app->tasks()->reset({});
   app->events()->reset({});
+  auto task = app->newTaskDraft(QStringLiteral("todo"));
+  task["_isNew"] = true;
+  task["id"] = taskId;
+  task["title"] = QStringLiteral("синк");
   QVariantMap ev = app->newEventDraft(13.0, QDate(2026, 7, 13));
   ev["type"] = QStringLiteral("sync");
   ev["taskId"] = taskId;
   ev["title"] = QStringLiteral("синк");
-  app->saveEvent(ev);
+  ASSERT_TRUE(app->saveCapturedTask(task, ev));
 }
 }  // namespace
 
@@ -1489,6 +1678,99 @@ TEST_F(AppControllerTest, DeleteSyncEventRemovesMirrorTask) {
   ASSERT_EQ(app_->tasks()->rowCount(), 1);
   ASSERT_EQ(app_->events()->rowCount(), 1);
   EXPECT_EQ(app_->tasks()->items().at(0).id, QStringLiteral("SYNC-1"));
+}
+
+TEST_F(AppControllerTest, DraftAlternativesArePrivateAddressedAndResolvableOnlyAsReviewed) {
+  Task ticket;
+  ticket.id = "HT-5";
+  ticket.status = "todo";
+  ticket.externalProvider = "jira";
+  ticket.externalId = ticket.id;
+  ticket.externalUrl = "https://jira.invalid/browse/HT-5";
+  ticket.externalMeta.project = "HT";
+  ticket.local.commentDraft = "first";
+  app_->tasks()->reset({ticket});
+  const auto original = app_->taskInput(ticket.id, "comment");
+  app_->setTaskCommentDraft(ticket.id, "second");
+  ASSERT_FALSE(app_->saveTaskInput(ticket.id, original, "third"));
+  const auto choice = app_->taskInput(ticket.id, "comment");
+  EXPECT_EQ(choice.value("value").toString(), "second");
+  EXPECT_EQ(choice.value("other").toString(), "third");
+  const auto restored = heap::local::fromJson(heap::local::toJson(app_->tasks()->items().first().local, true));
+  EXPECT_EQ(restored, app_->tasks()->items().first().local);
+  EXPECT_TRUE(heap::local::draftTexts(restored).contains("third"));
+  EXPECT_TRUE(restored.notes.isEmpty());
+  app_->setTaskCommentDraft(ticket.id, "fourth");
+  EXPECT_FALSE(app_->resolveTaskInput(ticket.id, choice, true));
+  EXPECT_EQ(app_->taskCommentDraft(ticket.id), "fourth");
+  EXPECT_TRUE(app_->resolveTaskInput(ticket.id, app_->taskInput(ticket.id, "comment"), true));
+  EXPECT_EQ(app_->taskCommentDraft(ticket.id), "third");
+  EXPECT_FALSE(app_->taskInput(ticket.id, "comment").contains("conflict"));
+  app_->undo();
+  EXPECT_EQ(app_->taskCommentDraft(ticket.id), "fourth");
+  EXPECT_EQ(app_->taskInput(ticket.id, "comment").value("other").toString(), "third");
+  ticket.externalUrl = "https://second.invalid/browse/HT-5";
+  app_->tasks()->reset({ticket});
+  EXPECT_FALSE(app_->saveTaskInput(ticket.id, original, "foreign text"));
+  EXPECT_EQ(app_->tasks()->items().first(), ticket);
+}
+
+TEST_F(AppControllerTest, AManualLinkOrAChangedCaptureIsNotPermissionToDeleteTheOtherSide) {
+  const QString key = QStringLiteral("HT-5");
+  seedSync(app_.get(), key);
+  const auto id = app_->events()->items().first().id;
+  auto meeting = app_->eventById(id);
+  meeting["taskId"] = QString();
+  app_->saveEvent(meeting);
+  meeting["taskId"] = key;
+  app_->saveEvent(meeting);
+  app_->deleteEvent(id);
+  EXPECT_GE(app_->tasks()->indexOfId(key), 0);
+
+  seedSync(app_.get(), key);
+  auto task = app_->tasks()->items().first();
+  task.local.commentDraft = "still working";
+  app_->tasks()->upsert(task);
+  app_->deleteEvent(app_->events()->items().first().id);
+  EXPECT_EQ(app_->taskCommentDraft(key), "still working");
+
+  seedSync(app_.get(), key);
+  const auto changedId = app_->events()->items().first().id;
+  auto changed = app_->eventById(changedId);
+  changed["notes"] = "Agenda";
+  app_->saveEvent(changed);
+  app_->deleteTask(key);
+  EXPECT_EQ(app_->eventById(changedId).value("notes").toString(), "Agenda");
+  EXPECT_TRUE(app_->eventById(changedId).value("taskId").toString().isEmpty());
+  app_->undo();
+  EXPECT_EQ(app_->eventById(changedId).value("taskId").toString(), key);
+}
+
+TEST_F(AppControllerTest, ACalendarDeletionNeverTargetsAnotherProfilesTaskOrAnIssue) {
+  const auto key = QStringLiteral("HT-5");
+  seedSync(app_.get(), key);
+  const auto event = app_->events()->items().first();
+  const auto id = event.id;
+  const auto home = app_->activeProfileId();
+  auto task = app_->tasks()->items().first();
+  task.externalProvider = "jira";
+  task.externalId = key;
+  task.externalUrl = "https://jira.invalid/browse/HT-5";
+  app_->tasks()->upsert(task);
+  app_->deleteEvent(id);
+  EXPECT_GE(app_->tasks()->indexOfId(key), 0);
+  EXPECT_EQ(app_->events()->rowCount(), 0);
+  app_->undo();
+  ASSERT_GE(app_->events()->indexOfId(id), 0);
+
+  const auto next = app_->createProfile("Another calendar");
+  ASSERT_FALSE(next.isEmpty());
+  app_->tasks()->reset({mkTask(key, "private")});
+  app_->deleteEvent(id);
+  EXPECT_EQ(app_->events()->rowCount(), 0);
+  EXPECT_EQ(app_->taskById(key).value("title").toString(), "private");
+  app_->setActiveProfileId(home);
+  EXPECT_GE(app_->tasks()->indexOfId(key), 0);
 }
 
 TEST_F(AppControllerTest, DeleteFocusEventKeepsItsTask) {
@@ -2711,8 +2993,7 @@ TEST_F(AppControllerTest, AutoSyncIntoAnUnboundProfileIsANoopForTasks) {
   writeIntegrationConfig(QStringLiteral("github"), QJsonObject{});
 }
 
-// "Sync now" means "sync this, here" — a deliberate click rebinds the card.
-TEST_F(AppControllerTest, AManualSyncRebindsTheProviderToTheOpenProfile) {
+TEST_F(AppControllerTest, AManualSyncNeverMovesTheProviderWithoutTheProfileConfirmation) {
   writeIntegrationConfig(QStringLiteral("gitea"),
                          QJsonObject{
                              {QStringLiteral("connected"), true},
@@ -2722,18 +3003,41 @@ TEST_F(AppControllerTest, AManualSyncRebindsTheProviderToTheOpenProfile) {
                          });
   app_->setIntegrationSecret(QStringLiteral("gitea"), QStringLiteral("token"), QStringLiteral("tok"));
 
+  QSignalSpy skipped(app_.get(), &AppController::trackerProfileNotice);
   app_->syncProvider(QStringLiteral("gitea"));
-  EXPECT_EQ(readIntegrationConfig(QStringLiteral("gitea")).value(QStringLiteral("profileId")).toString(), app_->activeProfileId());
+  EXPECT_EQ(readIntegrationConfig(QStringLiteral("gitea")).value(QStringLiteral("profileId")).toString(),
+            QStringLiteral("some-other-profile"));
+  EXPECT_FALSE(app_->syncing());
+  ASSERT_EQ(skipped.count(), 1);
+  EXPECT_EQ(skipped.first().first().toString(), QStringLiteral("gitea"));
+  const auto profile = app_->activeProfileId();
+  EXPECT_TRUE(app_->trackerProfileChange("gitea", "missing").isEmpty());
+  const auto preview = app_->trackerProfileChange("gitea", profile);
+  EXPECT_EQ(preview.value("project").toString(), QStringLiteral("acme/web"));
+  const auto key = preview.value("key").toString();
+  ASSERT_FALSE(key.isEmpty());
+  EXPECT_FALSE(app_->changeTrackerProfile("gitea", profile, {}));
+  auto cfg = readIntegrationConfig("gitea");
+  cfg.insert("repo", "acme/api");
+  writeIntegrationConfig("gitea", cfg);
+  EXPECT_FALSE(app_->changeTrackerProfile("gitea", profile, key));
+  cfg = readIntegrationConfig("gitea");
+  cfg.insert("writeStatus", true);
+  cfg.insert("writeFutureAction", true);
+  writeIntegrationConfig("gitea", cfg);
+  const auto updated = app_->trackerProfileChange("gitea", profile).value("key").toString();
+  EXPECT_TRUE(app_->changeTrackerProfile("gitea", profile, updated));
+  EXPECT_FALSE(app_->changeTrackerProfile("gitea", profile, updated));
+  cfg = readIntegrationConfig("gitea");
+  EXPECT_EQ(cfg.value("profileId").toString(), profile);
+  EXPECT_FALSE(cfg.value("writeStatus").toBool());
+  EXPECT_FALSE(cfg.value("writeFutureAction").toBool());
 
   writeIntegrationConfig(QStringLiteral("gitea"), QJsonObject{});
   app_->setIntegrationSecret(QStringLiteral("gitea"), QStringLiteral("token"), QString());
 }
 
-// "Sync everything" by hand binds every tracker here, as each card's own
-// Sync now does: a GitLab bound to another profile had its MRs dropped
-// unmerged, so they never folded into the Jira issues open here (0.9.4).
-// The auto-sync tick moves nothing.
-TEST_F(AppControllerTest, SyncEverythingRebindsEveryTracker_TheTimerDoesNot) {
+TEST_F(AppControllerTest, NeitherSyncEverythingNorTheTimerRebindsOtherProfiles) {
   writeIntegrationConfig(QStringLiteral("gitea"),
                          QJsonObject{
                              {QStringLiteral("connected"), true},
@@ -2743,12 +3047,17 @@ TEST_F(AppControllerTest, SyncEverythingRebindsEveryTracker_TheTimerDoesNot) {
                          });
   app_->setIntegrationSecret(QStringLiteral("gitea"), QStringLiteral("token"), QStringLiteral("tok"));
 
+  const auto& skipped = QSignalSpy(app_.get(), &AppController::trackerProfileNotice);
   app_->syncNow(/*here=*/false);
+  EXPECT_EQ(skipped.count(), 0);
   EXPECT_EQ(readIntegrationConfig(QStringLiteral("gitea")).value(QStringLiteral("profileId")).toString(),
             QStringLiteral("some-other-profile"));
 
   app_->syncNow();
-  EXPECT_EQ(readIntegrationConfig(QStringLiteral("gitea")).value(QStringLiteral("profileId")).toString(), app_->activeProfileId());
+  EXPECT_EQ(skipped.count(), 1);
+  EXPECT_FALSE(app_->syncing());
+  EXPECT_EQ(readIntegrationConfig(QStringLiteral("gitea")).value(QStringLiteral("profileId")).toString(),
+            QStringLiteral("some-other-profile"));
 
   writeIntegrationConfig(QStringLiteral("gitea"), QJsonObject{});
   app_->setIntegrationSecret(QStringLiteral("gitea"), QStringLiteral("token"), QString());
@@ -3119,8 +3428,8 @@ TEST_F(AppControllerTest, ThePaletteFindsAMirroredIssueByItsTrackerKey) {
 TEST_F(AppControllerTest, MovingACrossProjectTicketPushesToItsOwnRepo) {
   heap::testing::FakeHttpServer gitea;
   gitea.route("GET /api/v1/repos/acme/web/issues", {200, "[]", {}});
-  gitea.route("PATCH /api/v1/repos/acme/web/issues/5", {200, "{}", {}});
-  gitea.route("PATCH /api/v1/repos/acme/api/issues/5", {200, "{}", {}});
+  gitea.route("PATCH /api/v1/repos/acme/web/issues/5", {200, R"({"number":5,"state":"closed","repository":{"full_name":"acme/web"}})", {}});
+  gitea.route("PATCH /api/v1/repos/acme/api/issues/5", {200, R"({"number":5,"state":"closed","repository":{"full_name":"acme/api"}})", {}});
   gitea.route("GET /api/v1/repos/acme/api/issues/5",
               {200, R"({"number":5,"title":"t","state":"open","repository":{"full_name":"acme/api"}})", {}});
 
@@ -3139,7 +3448,7 @@ TEST_F(AppControllerTest, MovingACrossProjectTicketPushesToItsOwnRepo) {
   foreign.id = QStringLiteral("gitea-api-5");
   foreign.externalId = QStringLiteral("5");
   foreign.externalProvider = QStringLiteral("gitea");
-  foreign.externalUrl = QStringLiteral("https://gitea.example.com/acme/api/issues/5");
+  foreign.externalUrl = gitea.base() + QStringLiteral("/acme/api/issues/5");
   foreign.status = QStringLiteral("todo");
   foreign.externalMeta.project = QStringLiteral("acme/api");
   foreign.externalMeta.crossProject = true;
@@ -3158,7 +3467,7 @@ TEST_F(AppControllerTest, MovingACrossProjectTicketPushesToItsOwnRepo) {
     return !asked.isEmpty();
   }));
   EXPECT_FALSE(gitea.seen().contains("PATCH /api/v1/repos/acme/api/issues/5"));
-  app_->confirmTrackerPush(QStringLiteral("gitea-api-5"));
+  app_->confirmTrackerPush(QStringLiteral("gitea-api-5"), app_->trackerStatusKey(QStringLiteral("gitea-api-5")), true);
   ASSERT_TRUE(heap::testing::waitUntil([&gitea]() {
     return gitea.seen().contains("PATCH /api/v1/repos/acme/api/issues/5");
   })) << "the issue's own repo was never told";
@@ -3176,7 +3485,7 @@ TEST_F(AppControllerTest, MovingACrossProjectTicketPushesToItsOwnRepo) {
 // moved card is still written back, to the repo it came from.
 TEST_F(AppControllerTest, MyIssuesModeWritesBackThroughTheIssuesOwnRepo) {
   heap::testing::FakeHttpServer gitea;
-  gitea.route("PATCH /api/v1/repos/acme/api/issues/7", {200, "{}", {}});
+  gitea.route("PATCH /api/v1/repos/acme/api/issues/7", {200, R"({"number":7,"state":"closed","repository":{"full_name":"acme/api"}})", {}});
   gitea.route("GET /api/v1/user", {200, R"({"login":"me"})", {}});
   gitea.route("GET /api/v1/repos/acme/api/issues/7",
               {200, R"({"number":7,"title":"t","state":"open","assignees":[{"login":"me"}],"repository":{"full_name":"acme/api"}})", {}});
@@ -3194,15 +3503,20 @@ TEST_F(AppControllerTest, MyIssuesModeWritesBackThroughTheIssuesOwnRepo) {
   mine.id = QStringLiteral("gitea-api-7");
   mine.externalId = QStringLiteral("7");
   mine.externalProvider = QStringLiteral("gitea");
+  mine.externalUrl = gitea.base() + QStringLiteral("/acme/api/issues/7");
   mine.status = QStringLiteral("todo");
   mine.externalMeta.project = QStringLiteral("acme/api");
   mine.externalMeta.crossProject = true;
   // Same number, other repo, never moved: must not be confused with the first.
   Task twin = mine;
   twin.id = QStringLiteral("gitea-web-7");
+  twin.externalUrl = gitea.base() + QStringLiteral("/acme/web/issues/7");
   twin.externalMeta.project = QStringLiteral("acme/web");
   app_->tasks()->reset({mine, twin});
 
+  QObject::connect(app_.get(), &AppController::trackerWriteAsk, app_.get(), [this](const QString& id) {
+    app_->confirmTrackerPush(id, app_->trackerStatusKey(id), false);
+  });
   app_->moveTask(QStringLiteral("gitea-api-7"), QStringLiteral("done"));
   ASSERT_TRUE(heap::testing::waitUntil([&gitea]() {
     return gitea.seen().contains("PATCH /api/v1/repos/acme/api/issues/7");
@@ -3236,14 +3550,19 @@ TEST_F(AppControllerTest, AFailedCrossProjectPushFlagsOnlyTheMovedCard) {
   mine.id = QStringLiteral("gitea-api-7");
   mine.externalId = QStringLiteral("7");
   mine.externalProvider = QStringLiteral("gitea");
+  mine.externalUrl = gitea.base() + QStringLiteral("/acme/api/issues/7");
   mine.status = QStringLiteral("todo");
   mine.externalMeta.project = QStringLiteral("acme/api");
   mine.externalMeta.crossProject = true;
   Task twin = mine;
   twin.id = QStringLiteral("gitea-web-7");
+  twin.externalUrl = gitea.base() + QStringLiteral("/acme/web/issues/7");
   twin.externalMeta.project = QStringLiteral("acme/web");
   app_->tasks()->reset({twin, mine});
 
+  QObject::connect(app_.get(), &AppController::trackerWriteAsk, app_.get(), [this](const QString& id) {
+    app_->confirmTrackerPush(id, app_->trackerStatusKey(id), false);
+  });
   app_->moveTask(QStringLiteral("gitea-api-7"), QStringLiteral("done"));
   ASSERT_TRUE(heap::testing::waitUntil([this]() {
     const int row = app_->tasks()->indexOfId(QStringLiteral("gitea-api-7"));
@@ -3259,8 +3578,8 @@ TEST_F(AppControllerTest, AFailedCrossProjectPushFlagsOnlyTheMovedCard) {
 // "Synced 12 issue(s)" every quarter of an hour said nothing about whether
 // anything changed, and the merge rewrote state.json either way.
 TEST_F(AppControllerTest, AQuietResyncReportsNoChangeAndWritesNothing) {
-  const QByteArray issues = R"([{"number":5,"title":"t","state":"open","html_url":"https://gitea.example.com/acme/web/issues/5"}])";
   heap::testing::FakeHttpServer gitea;
+  const QByteArray issues = R"([{"number":5,"title":"t","state":"open","html_url":")" + gitea.base().toUtf8() + R"(/acme/web/issues/5"}])";
   gitea.route("GET /api/v1/repos/acme/web/issues", {200, issues, {}});
 
   app_->setIntegrationSecret(QStringLiteral("gitea"), QStringLiteral("token"), QStringLiteral("tok"));
@@ -3323,7 +3642,7 @@ TEST_F(AppControllerTest, TicketCommentsAreFetchedForTheIssuesOwnRepoAndCachedRe
   t.id = QStringLiteral("gitea-api-5");
   t.externalId = QStringLiteral("5");
   t.externalProvider = QStringLiteral("gitea");
-  t.externalUrl = QStringLiteral("https://gitea.example.com/acme/api/issues/5");
+  t.externalUrl = gitea.base() + QStringLiteral("/acme/api/issues/5");
   t.externalMeta.project = QStringLiteral("acme/api");
   t.externalMeta.crossProject = true;
   app_->tasks()->reset({t});
@@ -3719,7 +4038,7 @@ TEST_F(AppControllerTest, CatalogFlagsWhichProvidersCanDoOneClick) {
     EXPECT_FALSE(m.value(QStringLiteral("oauthReady")).toBool()) << m.value(QStringLiteral("id")).toString().toStdString();
     EXPECT_TRUE(m.value(QStringLiteral("oauth")).toBool()) << m.value(QStringLiteral("id")).toString().toStdString();
   }
-  EXPECT_GE(checked, 4) << "todoist, asana, clickup and bitbucket all need a secret";
+  EXPECT_GE(checked, 4) << "Todoist, Asana, ClickUp and Jira require a secret";
 
   // Sentry is the counterexample, and the whole point of registering it as a
   // public client: no secret exists to ship, PKCE stands in for one, and the
@@ -4014,7 +4333,7 @@ TEST_F(AppControllerTest, ATicketsScreenshotIsFetchedAndShown) {
     }
   }
   // Kept by the attachments cleanup while the ticket is here.
-  EXPECT_EQ(app_->unusedAttachments().value(QStringLiteral("count")).toInt(), 0);
+  EXPECT_EQ(heap::test::inspectAttachments(*app_).value(QStringLiteral("count")).toInt(), 0);
 
   writeIntegrationConfig(QStringLiteral("jira"), QJsonObject{});
   app_->setIntegrationSecret(QStringLiteral("jira"), QStringLiteral("token"), QString());
@@ -4169,7 +4488,7 @@ TEST_F(AppControllerTest, ACommentAuthorsAvatarIsFetchedOncePerAddress) {
   EXPECT_EQ(req.headers.value("authorization"), QByteArray("Bearer pat")) << "Server/DC keeps avatars behind the login";
 
   // Kept by the attachments cleanup, like a ticket's pictures.
-  app_->cleanUpUnusedAttachments();
+  heap::test::confirmCleanup(*app_);
   EXPECT_TRUE(QFileInfo::exists(app_->dataDir() + QChar('/') + stored)) << "the cleanup took the avatar";
   // The test profile outlives a run; stored read-only, so through the store.
   EXPECT_TRUE(heap::attachments::Store(app_->dataDir() + QStringLiteral("/attachments")).remove(stored.mid(12)));
@@ -4605,6 +4924,119 @@ TEST_F(ContactMergeTest, AutoSyncIntoAnUnboundProfileIsANoop) {
   EXPECT_TRUE(contactNamed(QStringLiteral("Pavel")).isEmpty());
 }
 
+TEST_F(ContactMergeTest, ALoginChangePreservesTheLocalQuestionAndASecondServerIsAnotherContact) {
+  auto peer = mkContact("user7", "dev.one", "Developer", "Engineer", kDm);
+  peer.host = "https://team.example";
+  peer.accountId = "me";
+  peer.channels = QJsonArray{QJsonObject{{"channel", "one"}, {"type", "D"}}};
+  ASSERT_EQ(merge({peer}), 1);
+  auto draft = app_->personById("dev.one");
+  draft["question"] = "Review the schema";
+  draft["state"] = "todo";
+  ASSERT_TRUE(app_->savePerson(draft));
+  peer.username = "new.login";
+  ASSERT_EQ(merge({peer}), 1);
+  ASSERT_EQ(contacts().size(), 1);
+  EXPECT_EQ(app_->personIdForHandle("@new.login"), "dev.one");
+  EXPECT_EQ(app_->personById("dev.one").value("question").toString(), "Review the schema");
+  peer.host = "https://elsewhere.example";
+  ASSERT_EQ(merge({peer}), 1);
+  ASSERT_EQ(contacts().size(), 2);
+  EXPECT_NE(contacts().first().toObject().value("personId"), contacts().last().toObject().value("personId"));
+  EXPECT_TRUE(app_->personIdForHandle("@new.login").isEmpty());
+  EXPECT_EQ(app_->personById("dev.one").value("question").toString(), "Review the schema");
+}
+
+TEST_F(ContactMergeTest, CaptureKeepsTheQuestionAndItsExactConversationAcrossUndoAndLoginChanges) {
+  auto peer = mkContact("account16", "writer.test", "Alex Baker", "Engineer", kDm);
+  peer.host = "https://team.example";
+  peer.accountId = "me";
+  peer.channels = QJsonArray{QJsonObject{{"channel", "one"}, {"type", "D"}}};
+  ASSERT_EQ(merge({peer}), 1);
+  const auto originalId = contacts().first().toObject().value("personId").toString();
+  auto draft = app_->personById(originalId);
+  draft["question"] = "Original";
+  draft["state"] = "todo";
+  ASSERT_TRUE(app_->savePerson(draft));
+  const auto before = app_->people()->rowCount();
+  const auto at = QDateTime(QDate(2026, 12, 31), QTime(13, 0));
+  const auto profile = app_->activeProfileId();
+  const auto captured = app_->saveCaptureBatch({QVariantMap{{"raw", "remind me to ping @writer.test and @unknown.test tomorrow at 15:00"},
+                                                            {"asReminder", true},
+                                                            {"kind", "contact"},
+                                                            {"valid", true},
+                                                            {"profileId", profile}}},
+                                               at,
+                                               "todo",
+                                               "Captured %1");
+  ASSERT_EQ(captured.value("saved").toInt(), 1);
+  ASSERT_EQ(app_->people()->rowCount(), before + 2);
+  EXPECT_EQ(app_->personById(originalId).value("question").toString(), "Original");
+  const auto items = captured.value("items").toList();
+  ASSERT_EQ(items.size(), 2);
+  const auto id = items.first().toMap().value("id").toString();
+  EXPECT_NE(id, originalId);
+  EXPECT_EQ(items.first().toMap().value("at").toDateTime(), QDateTime(QDate(2027, 1, 1), QTime(15, 0)));
+  EXPECT_EQ(app_->mattermostTargets(id).size(), 1);
+  EXPECT_TRUE(app_->mattermostTargets(items.last().toMap().value("id").toString()).isEmpty());
+  app_->undo();
+  EXPECT_EQ(app_->people()->rowCount(), before);
+  EXPECT_TRUE(app_->personById(id).isEmpty());
+  app_->redo();
+  EXPECT_EQ(app_->people()->rowCount(), before + 2);
+  peer.username = "other.login";
+  ASSERT_EQ(merge({peer}), 1);
+  ASSERT_EQ(app_->mattermostTargets(id).size(), 1);
+  EXPECT_EQ(app_->mattermostTargets(id).first().toMap().value("peer").toString(), "account16");
+  EXPECT_EQ(app_->mattermostTargets(id).first().toMap().value("login").toString(), "other.login");
+}
+
+TEST_F(ContactMergeTest, AConversationRequiresItsBoundAccountAndOnlyAPinnedAddressIsSaved) {
+  heap::testing::FakeHttpServer server;
+  server.route("GET /api/v4/users/me", {200, R"({"id":"me","username":"me"})", {}});
+  server.route("GET /api/v4/users/peer", {200, R"({"id":"peer","username":"developer"})", {}});
+  server.route("GET /api/v4/channels/d1", {200, R"({"id":"d1","name":"me__peer","type":"D"})", {}});
+  server.route("GET /api/v4/posts/root/thread",
+               {200, R"({"posts":{"root":{"id":"root","user_id":"peer","channel_id":"d1","message":"private chat sample"}}})", {}});
+  auto peer = mkContact("peer", "developer", "Developer", "Engineer", kDm);
+  peer.host = server.base();
+  peer.accountId = "me";
+  peer.channels = QJsonArray{QJsonObject{{"channel", "d1"}, {"type", "D"}}};
+  ASSERT_EQ(merge({peer}), 1);
+  const auto id = contacts().first().toObject().value("personId").toString();
+  const auto routes = app_->mattermostTargets(id);
+  ASSERT_EQ(routes.size(), 1);
+  const auto route = routes.first().toMap().value("id").toString();
+  EXPECT_EQ(routes.first().toMap().value("reason").toString(), "offline");
+  EXPECT_FALSE(app_->pinMattermostThread(id, route, "root", true));
+  QSignalSpy finished(app_.get(), &AppController::mattermostFinished);
+  app_->requestMattermost(id, route, "read", {{"root", "root"}});
+  ASSERT_EQ(finished.size(), 1);
+  EXPECT_EQ(finished.takeFirst().at(1).toMap().value("code").toString(), "offline");
+  EXPECT_TRUE(server.seen().isEmpty());
+  const auto reset = qScopeGuard([&] {
+    writeIntegrationConfig("mattermost", {});
+    app_->setIntegrationSecret("mattermost", "token", {});
+  });
+  app_->setIntegrationSecret("mattermost", "token", "synthetic");
+  writeIntegrationConfig("mattermost", {{"host", server.base()}, {"profileId", app_->activeProfileId()}, {"connected", true}});
+  app_->requestMattermost(id, route, "send", {{"root", "root"}, {"message", "test"}, {"consent", true}});
+  ASSERT_EQ(finished.size(), 1);
+  EXPECT_EQ(finished.takeFirst().at(1).toMap().value("code").toString(), "changed");
+  app_->requestMattermost(id, route, "read", {{"root", "root"}});
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !finished.isEmpty();
+  }));
+  EXPECT_EQ(finished.takeFirst().at(1).toMap().value("code").toString(), "read");
+  ASSERT_TRUE(app_->pinMattermostThread(id, route, "root", true));
+  EXPECT_EQ(app_->mattermostTargets(id).first().toMap().value("pins").toList().size(), 1);
+  EXPECT_FALSE(app_->docsState().contains("private chat sample"));
+  EXPECT_FALSE(QJsonDocument(app_->people()->items().at(app_->people()->indexOfId(id)).extra).toJson().contains("private chat sample"));
+  EXPECT_FALSE(server.seen().contains("POST /api/v4/posts"));
+  app_->undo();
+  EXPECT_TRUE(app_->mattermostTargets(id).first().toMap().value("pins").toList().isEmpty());
+}
+
 TEST_F(ContactMergeTest, ImportingDoesNotInflateThePendingCount) {
   const int before = app_->pendingPeopleCount();
   merge({mkContact(QStringLiteral("u1"), QStringLiteral("olga.t"), QStringLiteral("Olga"), QString(), kDm),
@@ -4842,6 +5274,25 @@ TEST_F(PeoplePickerTest, PickingAContactCreatesThePersonAndLinksThemBack) {
   const QVariantMap again = app_->pingDraftFor(candidateNamed(QStringLiteral("Olga Titova")));
   EXPECT_FALSE(again.value(QStringLiteral("_isNew")).toBool());
   EXPECT_EQ(again.value(QStringLiteral("question")).toString(), QStringLiteral("release cut?"));
+}
+
+TEST_F(PeoplePickerTest, AnOldContactPickerCannotStealAConversationFromTheNewOwner) {
+  const QString contact = QStringLiteral(R"({"name":"Alex","mattermost":"@alex","source":"mattermost","mmId":"peer",)"
+                                         R"("mmHost":"https://example.invalid","mmOwner":"me"})");
+  app_->setDocsState(QStringLiteral(R"({"contacts":[%1]})").arg(contact));
+  const auto picker = app_->pingDraftFor(candidateNamed("Alex"));
+  ASSERT_TRUE(picker.value("_isNew").toBool());
+  app_->setDocsState(QStringLiteral(R"({"contacts":[%1,%1]})").arg(contact));
+  EXPECT_FALSE(app_->savePerson(picker));
+  EXPECT_EQ(app_->people()->rowCount(), 0);
+
+  app_->setDocsState(QStringLiteral(R"({"contacts":[%1]})").arg(contact));
+  auto owner = picker;
+  owner["id"] = "alex.new";
+  ASSERT_TRUE(app_->savePerson(owner));
+  EXPECT_FALSE(app_->savePerson(picker));
+  EXPECT_EQ(contacts().first().toObject().value("personId").toString(), "alex.new");
+  EXPECT_EQ(app_->people()->rowCount(), 1);
 }
 
 TEST_F(PeoplePickerTest, PickingSomeoneAlreadyOnTheRailKeepsTheirState) {
@@ -5143,6 +5594,26 @@ int main(int argc, char** argv) {
 
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
+}
+
+TEST_F(AppControllerTest, ManagedLaunchDoesNotScheduleAnyAutomaticUpdateCheck) {
+  app_.reset();
+  const QByteArray before = qgetenv("TABLESS_NO_UPDATE_CHECK");
+  const auto restore = qScopeGuard([before]() {
+    if(before.isNull()) {
+      qunsetenv("TABLESS_NO_UPDATE_CHECK");
+    } else {
+      qputenv("TABLESS_NO_UPDATE_CHECK", before);
+    }
+  });
+  qputenv("TABLESS_NO_UPDATE_CHECK", "1");
+  app_ = std::make_unique<AppController>();
+  qunsetenv("TABLESS_NO_UPDATE_CHECK");
+  EXPECT_TRUE(app_->manualUpdatesOnly());
+  const auto& status = QSignalSpy(app_.get(), &AppController::updateStatusChanged);
+  app_->autoCheckForUpdates();
+  EXPECT_TRUE(app_->updateStatus().isEmpty());
+  EXPECT_EQ(status.count(), 0);
 }
 
 // Flathub forbids an app that checks for or offers its own updates: inside a

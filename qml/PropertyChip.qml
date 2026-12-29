@@ -12,6 +12,7 @@ Item {
 
     property string key: ""
     property string value: ""
+    property string hint: ""
     // A value that is a signal (P0, "today"): coloured in the bold style only.
     property color valueColor: Theme.text
     property bool removable: false
@@ -45,7 +46,17 @@ Item {
     signal removed()
 
     implicitHeight: small ? Theme.chipHSmall : Theme.chipH
-    implicitWidth: Math.min(Theme.chipMaxW, row.implicitWidth + 2 * Theme.spMd)
+    // The parent can compress a chip below its preferred width. Measure
+    // without the layout, then let only the value shrink. Otherwise Row
+    // centres the full caption outside a narrow filter and over its neighbour.
+    readonly property real _sideSpace: 2 * Theme.spMd
+                + (root.ring.length && Style.fills ? statusRing.size + Theme.spXs : 0)
+                + (root.icon.length ? leading.size + Theme.spXs : 0)
+                + (root._inlineRemove ? Theme.iconSize + Theme.spXs : 0)
+    readonly property real _keySpace: root.key.length ? Math.ceil(keyText.implicitWidth) + Theme.spXs : 0
+    readonly property bool _showKey: root.key.length > 0 && width >= _sideSpace + _keySpace
+                + Math.min(Math.ceil(valueText.implicitWidth), Theme.px(42))
+    implicitWidth: Math.min(Theme.chipMaxW, _sideSpace + _keySpace + Math.ceil(valueText.implicitWidth))
 
     Rectangle {
         anchors.fill: parent
@@ -81,8 +92,8 @@ Item {
     ClickArea {
         id: area
         label: (root.key.length ? root.key + " " : "") + root.value
-        showTip: valueText.truncated
-        tip: root.value
+        showTip: valueText.truncated || root.hint.length > 0 || (root.key.length > 0 && !root._showKey)
+        tip: root.hint.length > 0 ? root.hint : root._showKey ? root.value : label
         onActivated: root.clicked()
         Keys.onDeletePressed: if (root.removable) root.removed()
     }
@@ -92,7 +103,9 @@ Item {
         anchors.centerIn: parent
         spacing: Theme.spXs
         Text {
-            visible: root.key.length > 0
+            id: keyText
+            objectName: "property-chip-key"
+            visible: root._showKey
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
             text: root.key
@@ -101,6 +114,7 @@ Item {
             font.pixelSize: root.small ? Theme.fsXs : Theme.fsSm
         }
         Icon {
+            id: leading
             visible: root.icon.length > 0
             anchors.verticalCenter: parent.verticalCenter
             name: root.icon
@@ -108,6 +122,7 @@ Item {
             color: Theme.textMuted
         }
         StatusRing {
+            id: statusRing
             visible: root.ring.length > 0 && Style.fills
             anchors.verticalCenter: parent.verticalCenter
             category: root.ring
@@ -116,11 +131,9 @@ Item {
         Text {
             id: valueText
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, Theme.chipMaxW - 2 * Theme.spMd
-                            - (root.key.length ? keyMetrics.advanceWidth + Theme.spXs : 0)
-                            - (root.ring.length > 0 && Style.fills ? Theme.iconSize + Theme.spXs : 0)
-                            - (root.icon.length > 0 ? Theme.iconSize + Theme.spXs : 0)
-                            - (root._inlineRemove ? Theme.iconSize + Theme.spXs : 0))
+            objectName: "property-chip-value"
+            width: Math.max(0, Math.min(Math.ceil(implicitWidth), root.width - root._sideSpace
+                    - (root._showKey ? root._keySpace : 0)))
             elide: Text.ElideRight
             textFormat: Text.PlainText
             text: root.add ? "+ " + root.value : root.value
@@ -129,12 +142,6 @@ Item {
             font.family: root.mono ? Theme.fontMono : Theme.fontUi
             font.pixelSize: root.small ? Theme.fsXs : Theme.fsSm
             font.weight: root.add || root.outlined ? Theme.fwBody : Theme.fwTitle
-        }
-        TextMetrics {
-            id: keyMetrics
-            font.family: Theme.fontUi
-            font.pixelSize: root.small ? Theme.fsXs : Theme.fsSm
-            text: root.key
         }
         Item {
             visible: root._inlineRemove

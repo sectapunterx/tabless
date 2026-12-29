@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QDate>
 #include <QDateTime>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
@@ -24,6 +25,8 @@
 // and a headless run answer from the same code. Mutations go through
 // AppController (see CliExecutor.h).
 namespace heap::cli {
+
+inline constexpr int kIncidentPageSize = 5;
 
 // Process exit codes of a verb.
 inline constexpr int kExitOk = 0;
@@ -69,7 +72,13 @@ struct Request {
   // working directory. Read by the caller, because the window's own working
   // directory is somewhere else.
   QString branch;
+  QString worktree;       // absolute working tree of the caller; never sent to trackers
   bool stdinLog = false;  // note --stdin: text is the title, value is the temporary capture directory name
+  bool queryNoteTarget = false;  // internal IPC, before a long capture starts
+  QString stdinOwner;            // exact id of the profile at capture time
+  QString stdinAttachment;       // content id computed while reading stdin
+  int incidentPage = 1;          // seen --page N counts from one
+  bool newNote = false;          // note --new starts a separate quick-note chain
 };
 
 struct Response {
@@ -111,6 +120,7 @@ struct ProfileData {
   QString name;
   QVector<Task> tasks;
   QVariantList statuses;  // [{id, name, doing, …}] in board order
+  QVector<StatusChange> statusLog = {};
 };
 
 struct Snapshot {
@@ -118,6 +128,10 @@ struct Snapshot {
   QString activeProfileId;
   QString idPrefix = QStringLiteral("TASK");  // settings → tasks → idPrefix, uppercased
   QString language = QStringLiteral("en");    // the app's language: "ru" or "en"
+  QVariantList workDays = {};
+  QVector<CalEvent> events = {};
+  QJsonArray savedEvents = {};  // decoded only for standup, never in the prompt's "now" path
+  bool linkBranches = true;
 };
 
 Snapshot snapshotFromProfiles(const QVector<Profile>& profiles,
@@ -144,10 +158,10 @@ struct TaskRef {
   }
 };
 
-// The task `query` names: its id (exact, then any case) or, for a mirrored
-// issue, the tracker key ("PROJ-12", "#42"). Profile `preferred` is searched
-// first, then the others.
-TaskRef findTask(const Snapshot& s, const QString& query, int preferred);
+// Every ambiguous task address, including an exact ID shared between profiles,
+// requires a profile or an explicitly qualified address. preferred affects
+// candidate order only. onlyProfile restricts the search to one profile.
+TaskRef findTask(const Snapshot& s, const QString& query, int preferred, int onlyProfile = -1, QString* error = nullptr);
 
 // What `heap now` reports, in this order: the task whose timer is running
 // (the active profile first, then the others; the most recently started
@@ -158,12 +172,17 @@ struct NowResult {
   QString source;  // "timer" | "branch" | "" (nothing)
 };
 
-NowResult resolveNow(const Snapshot& s, const QString& branch);
+NowResult resolveNow(const Snapshot& s, const QString& branch, const QString& profile = QString(), const QString& worktree = {});
 
 // The task a verb's id argument names. "." is the task the checked-out
 // `branch` names in the active profile (APP-254), as `now` reads it; anything
 // else goes through findTask. `error` says why nothing was found.
-TaskRef resolveTaskArg(const Snapshot& s, const QString& arg, const QString& branch, QString* error = nullptr);
+TaskRef resolveTaskArg(const Snapshot& s,
+                       const QString& arg,
+                       const QString& branch,
+                       QString* error = nullptr,
+                       const QString& profile = QString(),
+                       const QString& worktree = {});
 
 // A column's display name, or the id when the column is unknown.
 QString statusName(const QVariantList& statuses, const QString& statusId);
@@ -215,6 +234,6 @@ Response answer(const Snapshot& s, const Request& r, const QDateTime& now);
 // The branch checked out in the git work tree containing `dir`: HEAD read
 // straight from the repository (no git process — `heap now` runs in a shell
 // prompt). "" outside a repository or on a detached HEAD.
-QString branchAt(const QString& dir);
+QString branchAt(const QString& dir, QString* worktree = nullptr);
 
 }  // namespace heap::cli

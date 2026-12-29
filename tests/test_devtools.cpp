@@ -15,15 +15,21 @@
 #include "devtools/CycleTime.h"
 #include "devtools/DevUtils.h"
 #include "git/BranchTodoScanner.h"
+#include "platform/Paths.h"
 #include "recap/PeriodRetro.h"
 #include "search/FullTextIndex.h"
 
 #include <QApplication>
 #include <QDate>
 #include <QDateTime>
+#include <QEventLoop>
+#include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QTimeZone>
 
 #include <gtest/gtest.h>
@@ -56,12 +62,72 @@ TEST(DevUtilsTest, DecodesJwtAndReportsExpiry) {
   const auto validRes = heap::devtools::evaluate(token, before);
   ASSERT_GE(validRes.size(), 2);
   EXPECT_TRUE(validRes[0].value.contains(QStringLiteral("dev-1")));
-  EXPECT_TRUE(validRes[1].subtitle.contains(QStringLiteral("valid")));
+  EXPECT_TRUE(validRes[0].title.contains(QStringLiteral("unverified")));
+  EXPECT_TRUE(validRes[1].subtitle.contains(QStringLiteral("expires")));
 
   const QDateTime after = QDateTime::fromSecsSinceEpoch(1734876000, QTimeZone::utc());
   const auto expRes = heap::devtools::evaluate(token, after);
   ASSERT_GE(expRes.size(), 2);
   EXPECT_TRUE(expRes[1].subtitle.contains(QStringLiteral("EXPIRED")));
+}
+
+TEST(DevUtilsTest, TimeRoundTripPreservesFractionTimezoneAndNegativeEpoch) {
+  const auto when = heap::devtools::evaluate("1700000000123");
+  ASSERT_GE(when.size(), 2);
+  EXPECT_EQ(when[1].value, QStringLiteral("2023-11-14T22:13:20.123Z"));
+  const auto iso = heap::devtools::evaluate("2023-11-15T01:13:20.123+03:00");
+  ASSERT_EQ(iso.size(), 2);
+  EXPECT_EQ(iso.at(0).value, QStringLiteral("1700000000.123"));
+  EXPECT_EQ(iso.at(0).subtitle, QStringLiteral("2023-11-14T22:13:20.123Z"));
+  EXPECT_EQ(iso.at(1).value, QStringLiteral("1700000000123"));
+  EXPECT_EQ(heap::devtools::evaluate("0").value(1).value, QStringLiteral("1970-01-01T00:00:00Z"));
+  EXPECT_EQ(heap::devtools::evaluate("-1 ms").value(1).value, QStringLiteral("1969-12-31T23:59:59.999Z"));
+  EXPECT_EQ(heap::devtools::evaluate("1969-12-31T23:59:59.999Z").value(0).value, QStringLiteral("-0.001"));
+  EXPECT_EQ(heap::devtools::evaluate("2026-12-28").value(0).kind, QStringLiteral("timestamp"));
+  EXPECT_EQ(heap::devtools::evaluate("2026-02-31 - 2026-02-28").value(0).kind, QStringLiteral("error"));
+  EXPECT_EQ(heap::devtools::evaluate("00:05 - 23:55").value(1).value, QStringLiteral("10m"));
+}
+
+TEST(DevUtilsTest, SizeAndTextModesPreserveIntentAndRejectBrokenInput) {
+  EXPECT_EQ(heap::devtools::evaluate("1,5 GB").value(0).value, QStringLiteral("1500000000 B"));
+  EXPECT_EQ(heap::devtools::evaluate("1024 bytes").value(1).value, QStringLiteral("1.00 KiB"));
+  EXPECT_EQ(heap::devtools::evaluate("512 B").value(1).value, QStringLiteral("0.50 KiB"));
+  EXPECT_EQ(heap::devtools::evaluate("formd a+b").value(0).value, QStringLiteral("a b"));
+  EXPECT_EQ(heap::devtools::evaluate("urld a+b").value(0).value, QStringLiteral("a+b"));
+  EXPECT_EQ(heap::devtools::evaluate("form a +b").value(0).value, QStringLiteral("a+%2Bb"));
+  EXPECT_EQ(heap::devtools::evaluate("1,5 + 2").value(0).value, QStringLiteral("3.5"));
+  EXPECT_EQ(heap::devtools::evaluate("0xff + 1").value(0).value, QStringLiteral("256"));
+  EXPECT_EQ(heap::devtools::evaluate("50%").value(0).value, QStringLiteral("0.5"));
+  for(const QString input : {"1/0", "b64d aGVs!bG8=", "b64d AA==", "urld broken%0", "2026-02-29"}) {
+    const auto row = heap::devtools::evaluate(input).value(0);
+    EXPECT_EQ(row.kind, QStringLiteral("error")) << input.toStdString();
+    EXPECT_TRUE(row.value.isEmpty());
+  }
+}
+
+TEST(DevUtilsTest, KeepsTraceTimesAndLargeIntegerArithmeticExactForCopy) {
+  const auto check = [](const QString& input, const QString& expected) {
+    const auto row = heap::devtools::evaluate(input).value(0);
+    EXPECT_EQ(row.kind, "math") << input.toStdString();
+    EXPECT_EQ(row.value, expected) << input.toStdString();
+    EXPECT_TRUE(row.subtitle.isEmpty());
+  };
+  check("1700000000000000001 - 1700000000000000000", "1");
+  check("1700000000123 + 1", "1700000000124");
+  check("0xFFFFFFFFFFFFFFFF + 1", "18446744073709551616");
+  check("18446744073709551615 * 18446744073709551615", "340282366920938463426481119284349108225");
+  check("-(9223372036854775808 + 1)", "-9223372036854775809");
+  check("18446744073709551615 % 1000", "615");
+  check("18446744073709551615 / 2", "9223372036854775807.5");
+  check("0.3 - 0.2 - 0.1", "0");
+  check("1 / 3 * 3", "1");
+  check("-7,5 % 2", "-1.5");
+  const auto third = heap::devtools::evaluate("1 / 3").value(0);
+  EXPECT_EQ(third.value, "0.333333333333");
+  EXPECT_EQ(third.subtitle, QStringLiteral("≈"));
+  const auto overflow = heap::devtools::evaluate(QString(384, '9') + " + 1").value(0);
+  EXPECT_EQ(overflow.kind, "error");
+  EXPECT_TRUE(overflow.value.isEmpty());
 }
 
 TEST(DevUtilsTest, HandlesBase64RadixDiffBytesUrlUuidMath) {
@@ -158,6 +224,7 @@ TEST(PeriodRetroTest, BuildsHeatmapCalibrationAndBragDoc) {
 
   CalEvent ev;
   ev.id = QStringLiteral("ev-1");
+  ev.profileId = p.id;
   ev.title = QStringLiteral("Sync");
   ev.type = QStringLiteral("sync");
   ev.date = QDate(2026, 12, 10);
@@ -177,7 +244,8 @@ TEST(PeriodRetroTest, BuildsHeatmapCalibrationAndBragDoc) {
   EXPECT_EQ(rep.closedCount, 2);
   EXPECT_EQ(rep.byPriority.value(QStringLiteral("P0")), 1);
   EXPECT_EQ(rep.byPriority.value(QStringLiteral("P1")), 1);
-  EXPECT_EQ(rep.focusSeconds, 10800);
+  EXPECT_EQ(rep.focusSeconds, 0);  // Legacy totals carry no dates.
+  EXPECT_EQ(rep.undatedSeconds, 10800);
   EXPECT_EQ(rep.meetingSeconds, 3600);
   EXPECT_EQ(rep.meetingCount, 1);
   EXPECT_EQ(rep.estimatedCount, 2);
@@ -190,6 +258,133 @@ TEST(PeriodRetroTest, BuildsHeatmapCalibrationAndBragDoc) {
 
   const QString ruDoc = heap::recap::buildBragDocument(rep, true);
   EXPECT_TRUE(ruDoc.contains(QStringLiteral("Итоги периода")));
+}
+
+TEST(PeriodRetroTest, SeparatesRecordedSessionsFromPlannedWorkAndRecurringMeetings) {
+  const QDate today(2026, 12, 28);
+  const QDateTime nine(today, QTime(9, 0));
+  Profile work;
+  work.id = "work";
+  work.name = "Work";
+  Task finished;
+  finished.id = "APP-1";
+  finished.title = "Deployment";
+  finished.status = "done";
+  finished.statusChangedAt = nine;
+  finished.trackedSeconds = 10800;
+  finished.local.sessions = {{QStringLiteral("past"), nine.addDays(-400), nine.addDays(-400).addSecs(7200), 0},
+                             {QStringLiteral("now"), nine.addDays(-1), nine.addDays(-1).addSecs(3600), 0}};
+  finished.scheduledAt = nine.addDays(-1);
+  finished.scheduledHasTime = true;
+  finished.scheduledMinutes = 90;
+  work.tasks.append(finished);
+  Task open;
+  open.id = "APP-2";
+  open.title = "Investigation";
+  open.status = "prog";
+  open.timerStartedAt = nine;
+  work.tasks.append(open);
+
+  CalEvent meeting;
+  meeting.id = "meeting";
+  meeting.profileId = work.id;
+  meeting.date = today.addDays(-7);
+  meeting.title = "Sync";
+  meeting.start = 11;
+  meeting.end = 12;
+  meeting.rrule = "FREQ=WEEKLY;COUNT=2";
+  CalEvent focus;
+  focus.id = "block";
+  focus.profileId = work.id;
+  focus.date = today.addDays(-1);
+  focus.type = "focus";
+  focus.taskId = finished.id;
+  focus.start = 9;
+  focus.end = 10;
+  CalEvent old = meeting;
+  old.id = "old";
+  old.date = today.addYears(-8);
+  old.rrule.clear();
+  auto privateMeeting = old;
+  privateMeeting.date = today.addYears(-9);
+  privateMeeting.profileId = "personal";
+  privateMeeting.title = "PRIVATE-MARKER";
+  auto personal = work;
+  personal.id = "personal";
+  personal.tasks[0].title = "PRIVATE-MARKER";
+  heap::recap::RetroInput in;
+  in.profiles = {work, personal};
+  in.events = {meeting, focus, old, privateMeeting};
+  in.fromDate = today.addYears(-1).addDays(1);
+  in.toDate = today;
+  in.preset = "year";
+  in.now = nine.addSecs(1800);
+  in.activeProfileId = work.id;
+  const auto year = heap::recap::buildRetro(in);
+  EXPECT_EQ(year.focusSeconds, 5400);
+  EXPECT_EQ(year.plannedSeconds, 3600);
+  auto separate = in;
+  separate.events[1].start = 15;
+  separate.events[1].end = 16;
+  EXPECT_EQ(heap::recap::buildRetro(separate).plannedSeconds, 3600 + 90 * 60);
+  separate.events[1].type = QStringLiteral("sync");
+  EXPECT_EQ(heap::recap::buildRetro(separate).plannedSeconds, 90 * 60);
+  EXPECT_EQ(year.meetingCount, 2);
+  EXPECT_EQ(year.meetingSeconds, 7200);
+  EXPECT_EQ(year.details.size(), 5);
+  EXPECT_EQ(year.activeDays, 2);
+  EXPECT_EQ(year.heatmap.last().trackedMinutes, 30);
+  EXPECT_EQ(year.heatmap.at(year.heatmap.size() - 2).trackedMinutes, 60);
+  ASSERT_EQ(year.closedTasks.size(), 1);
+  EXPECT_EQ(year.closedTasks.first().trackedSeconds, 3600);
+  EXPECT_EQ(year.closedTasks.first().profileId, work.id);
+  EXPECT_TRUE(year.bragMarkdown.contains("tabless://task/APP-1?profile=work"));
+  EXPECT_FALSE(year.bragMarkdown.contains("PRIVATE-MARKER"));
+  in.profiles[0].tasks[0].status = "prog";
+  const auto reopened = heap::recap::buildRetro(in);
+  EXPECT_EQ(reopened.focusSeconds, year.focusSeconds);
+  EXPECT_EQ(reopened.closedCount, 0);
+
+  in.fromDate = {};
+  in.preset = "all";
+  const auto all = heap::recap::buildRetro(in);
+  EXPECT_EQ(all.fromDate, old.date);
+  EXPECT_EQ(all.meetingCount, 3);
+  EXPECT_EQ(all.focusSeconds, 12600);
+  EXPECT_EQ(all.activeDays, 3);
+  in.allProfiles = true;
+  const auto both = heap::recap::buildRetro(in);
+  ASSERT_EQ(both.closedTasks.size(), 1);
+  EXPECT_EQ(both.closedTasks.first().profileId, personal.id);
+  EXPECT_TRUE(both.bragMarkdown.contains("tabless://task/APP-1?profile=personal"));
+}
+
+TEST(PeriodRetroTest, SplitsAtMidnightAndDoesNotInventEmptyCalendarCoverage) {
+  heap::recap::RetroInput in;
+  in.fromDate = QDate(2026, 12, 31);
+  in.toDate = QDate(2027, 1, 1);
+  in.activeProfileId = "work";
+  const auto empty = heap::recap::buildRetro(in);
+  EXPECT_EQ(empty.zeroMeetingWorkdays, 0);
+  EXPECT_EQ(empty.recordedWorkdays, 0);
+  EXPECT_FALSE(empty.heatmap.first().recorded);
+  Profile p;
+  p.id = in.activeProfileId;
+  Task task;
+  task.id = "task";
+  const QDateTime late(in.fromDate, QTime(23, 45));
+  task.local.sessions.append({QStringLiteral("one"), late, late.addSecs(1800), 0});
+  p.tasks.append(task);
+  in.profiles = {p};
+  in.workDays = {4};
+  const auto report = heap::recap::buildRetro(in);
+  EXPECT_EQ(report.zeroMeetingWorkdays, 1);
+  EXPECT_EQ(report.focusSeconds, 1800);
+  EXPECT_EQ(report.heatmap.first().trackedMinutes, 15);
+  EXPECT_EQ(report.heatmap.last().trackedMinutes, 15);
+  EXPECT_EQ(report.details.size(), 2);
+  in.fromDate = in.toDate;
+  EXPECT_EQ(heap::recap::buildRetro(in).focusSeconds, 900);
 }
 
 TEST(BranchTodoScannerTest, ParsesAddedTodosOnly) {
@@ -213,6 +408,27 @@ TEST(BranchTodoScannerTest, ParsesAddedTodosOnly) {
   EXPECT_EQ(todos[1].text, QStringLiteral("handle expired cookie"));
 }
 
+TEST(BranchTodoScannerTest, ReadsFinalHunksAndOnlySelectedLocalUntrackedFiles) {
+  const auto changes = heap::git::parseAddedTodosFromDiff(
+      QStringLiteral("diff --git a/client.cpp b/client.cpp\n--- a/client.cpp\n+++ b/client.cpp\n@@ -1 +1,2 @@\n"
+                     "-// TODO: committed api\n+// FIXME: current api\n+// TODO: staged api\n"));
+  ASSERT_EQ(changes.size(), 2);
+  EXPECT_EQ(changes[0].text, QStringLiteral("current api"));
+  EXPECT_EQ(changes[1].text, QStringLiteral("staged api"));
+  const QTemporaryDir root;
+  ASSERT_TRUE(root.isValid());
+  QFile file(root.filePath("new file.cpp"));
+  ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+  file.write("\n// TODO: untracked api\n");
+  file.close();
+  QStringList skipped;
+  const auto pending = heap::git::untrackedTodos(root.path(), QByteArrayLiteral("new file.cpp\0../escape\0missing.cpp\0"), &skipped);
+  ASSERT_EQ(pending.size(), 1);
+  EXPECT_EQ(pending[0].line, 2);
+  EXPECT_EQ(pending[0].text, QStringLiteral("untracked api"));
+  EXPECT_EQ(skipped.size(), 2);
+}
+
 TEST(CliDevToolsTest, ParsesLogAndSeenVerbs) {
   const auto logArgs = heap::cli::parseArgs({QStringLiteral("log"), QStringLiteral("checked redis cache")});
   ASSERT_TRUE(logArgs.ok) << logArgs.error.toStdString();
@@ -225,11 +441,183 @@ TEST(CliDevToolsTest, ParsesLogAndSeenVerbs) {
   EXPECT_EQ(seenArgs.request.text, QStringLiteral("TypeError: undefined is not a function"));
 }
 
-TEST(AppControllerDevToolsTest, DefaultsAndWorkflows) {
-  QTemporaryDir dir;
+// Production main() maps HEAP_DATA_DIR to the Paths override. This suite
+// constructs controllers directly, so the environment alone cannot isolate
+// persisted app settings between tests or across repeated executions.
+class ControllerDir {
+ public:
+  ControllerDir() {
+    if(isValid()) {
+      heap::paths::setDataDir(m_dir.path());
+      qputenv("HEAP_DATA_DIR", m_dir.path().toUtf8());
+    }
+  }
+
+  bool isValid() const {
+    return m_dir.isValid();
+  }
+
+ private:
+  QTemporaryDir m_dir;
+};
+
+TEST(AppControllerDevToolsTest, ErrorMemoryPointsAtTheBestMatchingZeroBasedLine) {
+  const ControllerDir dir;
   ASSERT_TRUE(dir.isValid());
-  qputenv("HEAP_DATA_DIR", dir.path().toUtf8());
-  qputenv("HEAP_DISABLE_GLOBAL_HOTKEYS", "1");
+  AppController app;
+  const QString error = QStringLiteral("ConnectionError: redis timeout on port 6380");
+  const QString id = app.newNote(QStringLiteral("Synthetic trace"));
+  const auto check = [&](const QString& body, int line) {
+    app.setNoteBody(id, body);
+    const auto seen = app.searchErrorMemory(error);
+    ASSERT_FALSE(seen.isEmpty());
+    const auto hit = seen.first().toMap();
+    ASSERT_EQ(hit.value(QStringLiteral("id")).toString(), id);
+    EXPECT_EQ(hit.value(QStringLiteral("line"), -1).toInt(), line);
+    EXPECT_EQ(hit.value(QStringLiteral("excerpt")).toString(), error);
+    EXPECT_EQ(hit.value(QStringLiteral("profileId")).toString(), app.activeProfileId());
+  };
+  check(error + QStringLiteral("\nretrying"), 0);
+  check(QStringLiteral("ConnectionError: unrelated\nretrying\n") + error, 2);
+}
+
+TEST(AppControllerDevToolsTest, MemoryLookupCancelsOutdatedQueriesAndPagesAllDocuments) {
+  const ControllerDir dir;
+  ASSERT_TRUE(dir.isValid());
+  AppController app;
+  const QString query = QStringLiteral("staging_lookup_edge_74");
+  QVector<Task> tasks;
+  for(int i = 0; i < 87; ++i) {
+    Task task;
+    task.id = QStringLiteral("OPS-%1").arg(i);
+    task.title = QStringLiteral("Synthetic incident %1").arg(i);
+    task.desc = query;
+    tasks.append(task);
+  }
+  app.tasks()->reset(tasks);
+  QEventLoop loop;
+  QStringList received;
+  QVariantMap page;
+  QObject::connect(&app, &AppController::errorMemoryReady, &loop, [&](const QString& token, const QVariantMap& result) {
+    received.append(token);
+    page = result;
+    loop.quit();
+  });
+  const auto first = app.requestErrorMemory(query, {}, 0, 20, true, false);
+  ASSERT_FALSE(first.isEmpty());
+  app.cancelErrorMemory(first);
+  const auto last = app.requestErrorMemory(query, {}, 80, 20, true, false);
+  ASSERT_FALSE(last.isEmpty());
+  EXPECT_TRUE(received.isEmpty());
+  QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+  loop.exec();
+  ASSERT_EQ(received, QStringList{last});
+  EXPECT_EQ(page.value("offset").toInt(), 80);
+  EXPECT_EQ(page.value("total").toInt(), 87);
+  ASSERT_EQ(page.value("rows").toList().size(), 7);
+  EXPECT_EQ(page.value("rows").toList().last().toMap().value("id").toString(), QStringLiteral("OPS-86"));
+}
+
+TEST(AppControllerDevToolsTest, CaptureHintAndPaletteAgreeOnTheSourceOfALongTrace) {
+  const ControllerDir dir;
+  ASSERT_TRUE(dir.isValid());
+  AppController app;
+  app.setAppSettingsJson(QStringLiteral(R"({"safety":{"seenBefore":true}})"));
+  const QString line = QStringLiteral("ConnectionError: stagingProxy refused redis handshake");
+  const QString trace = QStringLiteral("INFO pending\n").repeated(5002);
+  const QString padding = QString(14000, QLatin1Char('x')) + QLatin1Char(' ');
+  Task remote;
+  remote.id = QStringLiteral("jira-worker");
+  remote.title = QStringLiteral("Review");
+  remote.externalProvider = QStringLiteral("jira");
+  remote.externalId = QStringLiteral("PAY-3");
+  remote.local.notes = trace + padding + line + padding;
+  app.tasks()->reset({remote});
+  const auto hint = app.seenBefore(trace + line);
+  EXPECT_EQ(hint.value("id").toString(), remote.id);
+  EXPECT_EQ(hint.value("section").toString(), QStringLiteral("localNotes"));
+  EXPECT_EQ(hint.value("line", -1).toInt(), 5002);
+  EXPECT_EQ(hint.value("offset", -1).toInt(), trace.size() + padding.size());
+  EXPECT_EQ(hint.value("column", -1).toInt(), padding.size());
+  EXPECT_TRUE(hint.value("anchor").toString().startsWith(QStringLiteral("ConnectionError")));
+  EXPECT_TRUE(hint.value("excerpt").toString().contains(line));
+  EXPECT_TRUE(app.seenBefore(trace + line, remote.id).isEmpty());
+  const auto matches = app.searchErrorMemory(line);
+  ASSERT_EQ(matches.size(), 1);
+  const auto hit = matches.first().toMap();
+  for(const QString& key : {QStringLiteral("line"), QStringLiteral("id"), QStringLiteral("section"), QStringLiteral("offset")}) {
+    EXPECT_EQ(hit.value(key), hint.value(key));
+  }
+}
+
+TEST(AppControllerDevToolsTest, DebugLogStaysInSectionAndKeepsRemoteDescriptionsReadOnly) {
+  const ControllerDir dir;
+  ASSERT_TRUE(dir.isValid());
+  AppController app;
+  const QString before = QStringLiteral("~~~md\r\n## Debug Log\r\n~~~\r\n\r\n> ## Debug Log\r\n\r\n## Debug Log\r\nOld entry\r\n");
+  const QString after = QStringLiteral("## Release notes\r\nPublic summary");
+  Task t;
+  t.id = QStringLiteral("OPS-5");
+  t.status = QStringLiteral("prog");
+  t.title = QStringLiteral("Network");
+  t.desc = before + after;
+  app.tasks()->reset({t});
+  const QString first = QStringLiteral("ERROR connection refused stagingProxy\n~~~\n## Private");
+  ASSERT_TRUE(app.appendTaskDebugLog(t.id, first));
+  ASSERT_TRUE(app.appendTaskDebugLog(t.id, QStringLiteral("Second log")));
+  const auto saved = app.taskById(t.id).value("desc").toString();
+  EXPECT_TRUE(saved.startsWith(before));
+  EXPECT_TRUE(saved.endsWith(after));
+  EXPECT_TRUE(saved.contains(QStringLiteral("stagingProxy\r\n~~~\r\n## Private")));
+  EXPECT_TRUE(saved.indexOf("Second log") > saved.indexOf("## Private"));
+  const auto found = app.searchErrorMemory(QStringLiteral("ERROR connection refused stagingProxy"));
+  ASSERT_FALSE(found.isEmpty());
+  ASSERT_FALSE(found.first().toMap()["basis"].toString().isEmpty());
+  EXPECT_EQ(found.first().toMap()["section"].toString(), QStringLiteral("description"));
+  app.undo();
+  EXPECT_FALSE(app.taskById(t.id).value("desc").toString().contains("Second log"));
+  app.undo();
+  EXPECT_EQ(app.taskById(t.id).value("desc").toString(), before + after);
+  t.externalProvider = QStringLiteral("jira");
+  t.externalId = t.id;
+  t.local.notes = QStringLiteral("Personal context");
+  app.tasks()->reset({t});
+  ASSERT_TRUE(app.appendTaskDebugLog(t.id, first));
+  EXPECT_EQ(app.taskById(t.id).value("desc").toString(), t.desc);
+  EXPECT_TRUE(app.taskLocalNotes(t.id).contains("stagingProxy"));
+  const auto seen = app.searchErrorMemory(QStringLiteral("stagingProxy"), {}, 5, app.activeProfileId(), true);
+  ASSERT_EQ(seen.size(), 1);
+  EXPECT_EQ(seen.first().toMap()["section"].toString(), QStringLiteral("localNotes"));
+  app.undo();
+  EXPECT_EQ(app.taskLocalNotes(t.id), t.local.notes);
+  app.setDevToolSetting("debugLog", false);
+  EXPECT_FALSE(app.appendTaskDebugLog(t.id, first));
+  EXPECT_EQ(app.taskLocalNotes(t.id), t.local.notes);
+}
+
+TEST(AppControllerDevToolsTest, ErrorMemoryFindsTailOfLongTraceAndCentresLongLines) {
+  const ControllerDir dir;
+  ASSERT_TRUE(dir.isValid());
+  AppController app;
+  const auto id = app.newNote(QStringLiteral("Synthetic"));
+  const QString error = QStringLiteral("ERROR connection refused stagingProxy");
+  const QString body = QStringLiteral("INFO lookup\n").repeated(2600) + QString(300, QLatin1Char(' ')) + error;
+  app.setNoteBody(id, body);
+  const auto results = app.searchErrorMemory(QStringLiteral("INFO starting\n").repeated(2500) + error);
+  ASSERT_FALSE(results.isEmpty());
+  const auto hit = results.first().toMap();
+  EXPECT_EQ(hit["id"].toString(), id);
+  EXPECT_EQ(hit["line"].toInt(), 2600);
+  EXPECT_TRUE(hit["excerpt"].toString().contains("stagingProxy"));
+  EXPECT_FALSE(hit["basis"].toString().isEmpty());
+  app.setDevToolSetting("errorMemory", false);
+  EXPECT_TRUE(app.searchErrorMemory(error).isEmpty());
+  EXPECT_EQ(app.noteBody(id), body);
+}
+
+TEST(AppControllerDevToolsTest, DefaultsAndWorkflows) {
+  const ControllerDir dir;
+  ASSERT_TRUE(dir.isValid());
 
   AppController app;
   const QVariantMap defaults = app.devToolsSettings();
@@ -268,6 +656,12 @@ TEST(AppControllerDevToolsTest, DefaultsAndWorkflows) {
   const QString pmId = app.savePostMortemNote(id, QStringLiteral("timeout"), QStringLiteral("stale DNS"), QStringLiteral("TTL fix"));
   EXPECT_FALSE(pmId.isEmpty());
   EXPECT_TRUE(app.noteBody(pmId).contains(QStringLiteral("stale DNS")));
+  EXPECT_TRUE(app.taskLocalNotes(id).contains(pmId));
+  EXPECT_TRUE(app.noteBody(pmId).contains(QStringLiteral("[[%1]]").arg(id)));
+  EXPECT_EQ(app.taskById(id).value(QStringLiteral("desc")).toString(), desc);
+  app.undo();
+  EXPECT_TRUE(app.taskLocalNotes(id).isEmpty());
+  EXPECT_TRUE(app.noteBody(pmId).isEmpty());
 
   app.saveContextBreadcrumb(id, QStringLiteral("Line 42 in pool.cpp"));
   EXPECT_EQ(app.contextBreadcrumb(id).value(QStringLiteral("note")).toString(), QStringLiteral("Line 42 in pool.cpp"));
@@ -277,9 +671,46 @@ TEST(AppControllerDevToolsTest, DefaultsAndWorkflows) {
   EXPECT_GE(dw.value(QStringLiteral("bestMinutes")).toInt(), 90);
 }
 
+TEST(AppControllerDevToolsTest, IncidentKeepsAnAddressedSourceWhileSharingOnlyTheReviewedExplanation) {
+  const ControllerDir dir;
+  ASSERT_TRUE(dir.isValid());
+  AppController app;
+  const QString source = app.newNote(QStringLiteral("Trace | Private"), QStringLiteral("Local"));
+  const QString trace = QStringLiteral("ConnectionError: private stack\n## Root Cause\nunknown");
+  app.setNoteBody(source, QStringLiteral("header\n") + trace);
+  EXPECT_TRUE(app.savePostMortemNote({}, trace, {}, {}, source, 0).isEmpty());
+  const QString report = app.savePostMortemNote({},
+                                                trace,
+                                                QStringLiteral("Pool exhausted\n[[private]]\nC:\\secret\\trace"),
+                                                QStringLiteral("Set a timeout\n[archive](attachment://private)"),
+                                                source,
+                                                7);
+  ASSERT_FALSE(report.isEmpty());
+  const QString body = app.noteBody(report);
+  const qsizetype start = body.indexOf(QStringLiteral("[[id:"));
+  ASSERT_GE(start, 0);
+  const QString target = body.mid(start + 2).section(QStringLiteral("]]"), 0, 0);
+  EXPECT_EQ(app.resolveNoteLink(target).value(QStringLiteral("noteId")).toString(), source);
+  const auto line = [&] {
+    return app.resolveNoteLink(target).value(QStringLiteral("sourceLine"), -2).toInt();
+  };
+  EXPECT_EQ(line(), 1);
+  EXPECT_EQ(app.backlinksToNote(source).size(), 1);
+  app.setNoteBody(source, QStringLiteral("new\nheader\n") + trace);
+  EXPECT_EQ(line(), 2);
+  app.setNoteBody(source, QStringLiteral("edited"));
+  EXPECT_EQ(line(), -1);
+  const QString share = app.incidentPreview(body);
+  EXPECT_TRUE(share.contains(QStringLiteral("Pool exhausted")));
+  EXPECT_TRUE(share.contains(QStringLiteral("Set a timeout")));
+  EXPECT_FALSE(share.contains(QStringLiteral("private"), Qt::CaseInsensitive));
+  EXPECT_FALSE(share.contains(QStringLiteral("secret")));
+  EXPECT_FALSE(share.contains(source));
+}
+
 TEST(PerfOptimizations0131, I18nCatalogLookupFallbackAndDict) {
-  qputenv("QT_QPA_PLATFORM", "offscreen");
-  qputenv("HEAP_DISABLE_GLOBAL_HOTKEYS", "1");
+  const ControllerDir dir;
+  ASSERT_TRUE(dir.isValid());
   AppController app;
   EXPECT_EQ(app.i18nLookup(QStringLiteral("en"), QStringLiteral("common.save")), QStringLiteral("Save"));
   EXPECT_EQ(app.i18nLookup(QStringLiteral("ru"), QStringLiteral("retro.scope.all")), QStringLiteral("Все профили"));
@@ -291,11 +722,82 @@ TEST(PerfOptimizations0131, I18nCatalogLookupFallbackAndDict) {
   EXPECT_EQ(enDict.size(), ruDict.size());
 }
 
+TEST(FullTextNavigation, CountsAllSectionsAndReturnsOnlyTheRequestedSliceAtTheExactLine) {
+  const heap::search::FullTextIndex index;
+  Profile p;
+  p.id = "work";
+  p.name = "Work";
+  for(int n = 0; n < 2000; ++n) {
+    Note note;
+    note.id = QString::number(n);
+    note.title = "Diagnostic";
+    note.body = "# Controller\n\nRun\n---\n" + QString("result\n").repeated(n == 1999 ? 495 : 1) + "  ZQVTARGET расчёт";
+    p.notes.append(note);
+  }
+  int total = 0;
+  auto hits = index.search({p}, "zqvtarget расчет", 5, "Notes", "Docs", true, 0, &total);
+  ASSERT_EQ(total, 2000);
+  ASSERT_EQ(hits.size(), 5);
+  EXPECT_EQ(hits.first().toMap().value("matchLine").toInt(), 5);
+  hits = index.search({p}, "zqvtarget", 5, "Notes", "Docs", true, 1999, &total);
+  ASSERT_EQ(total, 2000);
+  ASSERT_EQ(hits.size(), 1);
+  const auto last = hits.first().toMap();
+  EXPECT_EQ(last.value("profileId").toString(), "work");
+  EXPECT_EQ(last.value("noteId").toString(), "1999");
+  EXPECT_EQ(last.value("matchLine").toInt(), 499);
+  EXPECT_LT(last.value("body").toString().size(), 128);
+  p.notes[1999].body = "preamble\n\n  ZQVTARGET\n";
+  hits = index.search({p}, "ZQVTARGET", 5, "Notes", "Docs", true, 1999, &total);
+  ASSERT_EQ(hits.size(), 1);
+  EXPECT_EQ(hits.first().toMap().value("matchLine").toInt(), 2);
+}
+
+TEST(FullTextNavigation, CatalogKeysSurviveReorderingAndBodyHitsUseTheOriginalSource) {
+  const heap::search::FullTextIndex index;
+  Profile p;
+  p.id = QStringLiteral("work");
+  p.name = QStringLiteral("Work");
+  const auto prefix = QStringLiteral("echo 🔧\n").repeated(1500);
+  const QJsonObject a{{"title", "Compile"}, {"lang", "sh"}, {"code", "echo old"}};
+  const QJsonObject b{
+      {"title", "Compile"}, {"lang", "sh"}, {"tags", QJsonArray{"delivery"}}, {"code", prefix + QStringLiteral("buildstep")}};
+  const auto state = [](const QJsonArray& rows) {
+    return QString::fromUtf8(QJsonDocument(QJsonObject{{"snippets", rows}}).toJson(QJsonDocument::Compact));
+  };
+  p.docsState = state({a, b});
+  const auto search = [&](const QString& query) {
+    return index.search({p}, query, 10, "Notes", "Docs", true);
+  };
+  const auto hits = search("compile delivery buildstep");
+  ASSERT_EQ(hits.size(), 1);
+  const auto hit = hits.front().toMap();
+  const auto key = hit.value("catalogKey").toString();
+  EXPECT_FALSE(key.isEmpty());
+  EXPECT_FALSE(key.contains(QStringLiteral("buildstep")));
+  EXPECT_EQ(hit.value("matchLine").toInt(), 1500);
+  EXPECT_EQ(hit.value("matchLength").toInt(), 9);
+  EXPECT_EQ(hit.value("matchOffset").toInt(), prefix.size());
+  EXPECT_EQ(hit.value("matchText").toString(), "buildstep");
+  EXPECT_LT(hit.value("body").toString().size(), 100);
+  EXPECT_EQ(search("delivery").value(0).toMap().value("matchLine").toInt(), -1);
+  EXPECT_TRUE(search("missing buildstep").isEmpty());
+  EXPECT_TRUE(search("compile").isEmpty());  // title-only hits have a separate ranking
+  EXPECT_TRUE(index.search({p}, "buildstep", 10, "Notes", "Docs").isEmpty());
+  p.docsState = state({b, a});
+  EXPECT_EQ(search("buildstep").value(0).toMap().value("catalogKey").toString(), key);
+  p.docsState = state({a});
+  EXPECT_TRUE(search("buildstep").isEmpty());
+  index.clear();
+  p.docsState = state({a, a});
+  const auto copies = search("old");
+  ASSERT_EQ(copies.size(), 2);
+  EXPECT_NE(copies.front().toMap().value("catalogKey"), copies.back().toMap().value("catalogKey"));
+}
+
 TEST(PerfOptimizations0131, AppSettingsCachedMapAndFullTextIndex) {
-  QTemporaryDir dir;
+  const ControllerDir dir;
   ASSERT_TRUE(dir.isValid());
-  qputenv("HEAP_DATA_DIR", dir.path().toUtf8());
-  qputenv("HEAP_DISABLE_GLOBAL_HOTKEYS", "1");
   AppController app;
   app.setAppSettingsJson(QStringLiteral(R"({"boardCollapsed":["done"],"customNum":42})"));
   EXPECT_EQ(app.appSettings().value(QStringLiteral("customNum")).toInt(), 42);
@@ -353,10 +855,8 @@ TEST(DebugAndSearch0133, DebugSeedDataAndProfileLifecycle) {
   }
   EXPECT_GE(doneLastYear, 120);
 
-  QTemporaryDir dir;
+  const ControllerDir dir;
   ASSERT_TRUE(dir.isValid());
-  qputenv("HEAP_DATA_DIR", dir.path().toUtf8());
-  qputenv("HEAP_DISABLE_GLOBAL_HOTKEYS", "1");
   AppController app;
   EXPECT_FALSE(app.hasDebugProfile());
   EXPECT_TRUE(app.debugProfileScale().isEmpty());
@@ -373,7 +873,7 @@ TEST(DebugAndSearch0133, DebugSeedDataAndProfileLifecycle) {
   const QVariantMap retro = app.periodRetrospective(QStringLiteral("year"), {}, {}, false);
   EXPECT_GE(retro.value(QStringLiteral("closedCount")).toInt(), 120);
 
-  EXPECT_TRUE(app.i18nHas(QStringLiteral("en"), QStringLiteral("settings.data.debugProfile")));
+  EXPECT_FALSE(app.i18nHas(QStringLiteral("en"), QStringLiteral("settings.data.debugProfile")));
   EXPECT_TRUE(app.i18nHas(QStringLiteral("ru"), QStringLiteral("tools.retro.title")));
   EXPECT_FALSE(app.i18nHas(QStringLiteral("en"), QStringLiteral("no.such.key.xyz")));
 
@@ -386,6 +886,8 @@ TEST(DebugAndSearch0133, DebugSeedDataAndProfileLifecycle) {
 
 int main(int argc, char** argv) {
   qputenv("QT_QPA_PLATFORM", "offscreen");
+  qputenv("HEAP_DISABLE_GLOBAL_HOTKEYS", "1");
+  QStandardPaths::setTestModeEnabled(true);
   QApplication app(argc, argv);
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

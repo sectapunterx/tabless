@@ -3,8 +3,10 @@
 #include "platform/Brand.h"
 #include "update/Updater.h"
 
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
@@ -16,11 +18,15 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QTemporaryFile>
+#include <QThread>
 #include <QUrl>
 
 #include <algorithm>
+#include <memory>
 #include <utility>
 
 namespace heap::update {
@@ -464,7 +470,9 @@ Updater::Updater(QString currentVersion, QObject* parent) :
     m_nam(heap::net::Network::instance().createManager(this)) {
 }
 
-Updater::~Updater() = default;
+Updater::~Updater() {
+  cancelDownload();
+}
 
 bool Updater::wouldCheck(bool manual) const {
   // A test run (QStandardPaths test mode: the QML suite) never asks the real
@@ -472,7 +480,7 @@ bool Updater::wouldCheck(bool manual) const {
   if(QStandardPaths::isTestModeEnabled() && m_latestUrl.startsWith(QLatin1String("https://api.github.com/"))) {
     return false;
   }
-  return !m_checking && m_gate.allows(m_clock ? m_clock() : QDateTime::currentDateTimeUtc(), manual);
+  return !m_checking && !isDownloading() && m_gate.allows(m_clock ? m_clock() : QDateTime::currentDateTimeUtc(), manual);
 }
 
 bool Updater::checkForUpdates(bool manual) {
@@ -605,8 +613,176 @@ void Updater::clearResponseCache() {
   responseCache().clear();
 }
 
+// The network manager, the on-disk stream and the checksum all live on
+// one worker. A slow volume must not stall typing or closing the window.
+// Each attempt owns its replies and a private staging file. A retry never
+// receives progress, bytes or a late failure from a cancelled attempt.
+class PackageDownload final : public QThread {
+  Q_OBJECT
+
+ public:
+  PackageDownload(QString path, QString name, QUrl package, QUrl sums) :
+      destination(std::move(path)), asset(std::move(name)), packageUrl(std::move(package)), sumsUrl(std::move(sums)) {
+  }
+
+  void cancel() {
+    requestInterruption();
+    emit stopRequested();
+  }
+
+  const QString destination;
+  QString digest;
+  QString error;
+  DownloadFailure failure = DownloadFailure::Network;
+
+ signals:
+  void progress(qint64, qint64);  // received bytes, total bytes
+  void stopRequested();
+
+ private:
+  const QString asset;
+  const QUrl packageUrl;
+  const QUrl sumsUrl;
+
+  bool fetch(QNetworkAccessManager& manager, const QUrl& url, QIODevice& stream, bool package) {
+    if(isInterruptionRequested()) {
+      return false;
+    }
+    auto req = updaterRequest(url);
+    req.setRawHeader("Accept", "application/octet-stream");
+    req.setTransferTimeout(package ? kDownloadStallMs : kCheckTimeoutMs);
+    QEventLoop loop;
+    auto* reply = manager.get(req);
+    const auto limit = package ? kMaxPackageBytes : kMaxSumsBytes;
+    guardReply(reply, limit);
+    connect(this, &PackageDownload::stopRequested, reply, &QNetworkReply::abort, Qt::QueuedConnection);
+    connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    if(package) {
+      connect(reply, &QNetworkReply::downloadProgress, &loop, [this](qint64 received, qint64 total) {
+        emit progress(received, total);
+      });
+    }
+    const auto drain = [&] {
+      while(reply->bytesAvailable() > 0) {
+        const auto bytes = reply->read(256LL * 1024);
+        if(bytes.isEmpty() || isInterruptionRequested() || bytes.size() > limit - stream.pos()) {
+          error = QStringLiteral("package transfer incomplete or too large");
+          return false;
+        }
+        if(stream.write(bytes) != bytes.size()) {
+          failure = DownloadFailure::Disk;
+          error = stream.errorString();
+          return false;
+        }
+      }
+      return true;
+    };
+    connect(reply, &QNetworkReply::readyRead, &loop, [&] {
+      if(!drain()) {
+        reply->abort();
+      }
+    });
+    if(isInterruptionRequested()) {
+      reply->abort();
+    }
+    if(!reply->isFinished()) {
+      loop.exec();
+    }
+    if(!error.isEmpty() || isInterruptionRequested()) {
+      return false;
+    }
+    if(reply->error() != QNetworkReply::NoError) {
+      error = reply->errorString();
+      return false;
+    }
+    return drain();
+  }
+
+  void run() override {
+    const std::unique_ptr<QNetworkAccessManager> manager(heap::net::Network::instance().createManager());
+    QBuffer sums;
+    sums.open(QIODevice::WriteOnly);
+    if(!fetch(*manager, sumsUrl, sums, false)) {
+      return;
+    }
+    const auto expected = sha256FromSums(sums.data(), asset);
+    if(expected.isEmpty()) {
+      failure = DownloadFailure::NoChecksum;
+      error = asset;
+      return;
+    }
+    const auto dir = QFileInfo(destination).absoluteDir();
+    QTemporaryFile staging(dir.filePath(QStringLiteral(".tabless-XXXXXX")));
+    if(!dir.mkpath(QStringLiteral(".")) || !staging.open()) {
+      failure = DownloadFailure::Disk;
+      error = staging.errorString();
+      return;
+    }
+    if(!fetch(*manager, packageUrl, staging, true)) {
+      return;
+    }
+    if(!staging.flush() || !staging.seek(0)) {
+      failure = DownloadFailure::Disk;
+      error = staging.errorString();
+      return;
+    }
+    const QFileInfo previous(destination);
+    const bool replacing = previous.exists();
+    QSaveFile replacement(destination);
+    if(previous.isSymLink() || (replacing && !replacement.open(QIODevice::WriteOnly))) {
+      failure = DownloadFailure::Disk;
+      error = previous.isSymLink() ? QStringLiteral("Invalid update destination.") : replacement.errorString();
+      return;
+    }
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    while(!staging.atEnd()) {
+      if(isInterruptionRequested()) {
+        return;
+      }
+      const auto bytes = staging.read(1024LL * 1024);
+      if(bytes.isEmpty()) {
+        failure = DownloadFailure::Disk;
+        error = staging.errorString();
+        return;
+      }
+      if(replacing && replacement.write(bytes) != bytes.size()) {
+        failure = DownloadFailure::Disk;
+        error = replacement.errorString();
+        return;
+      }
+      hash.addData(bytes);
+    }
+    const auto actual = QString::fromLatin1(hash.result().toHex());
+    if(actual != expected) {
+      failure = DownloadFailure::ChecksumMismatch;
+      error = QStringLiteral("expected %1, got %2").arg(expected, actual);
+      return;
+    }
+    staging.close();
+    if(isInterruptionRequested()) {
+      return;
+    }
+    // A failed retry must not remove a previous verified copy.
+    if(replacing) {
+      if(!replacement.commit()) {
+        failure = DownloadFailure::Disk;
+        error = replacement.errorString();
+        return;
+      }
+    } else {
+      if(!staging.rename(destination)) {
+        failure = DownloadFailure::Disk;
+        error = staging.errorString();
+        return;
+      }
+      staging.setAutoRemove(false);
+    }
+    digest = actual;
+  }
+};
+
 void Updater::downloadAsset(const QString& assetName, const QString& dir) {
-  if(m_downloading) {
+  if(isDownloading()) {
     return;
   }
   // A release published only under an older name (or a test feed) is still
@@ -639,109 +815,34 @@ void Updater::downloadAsset(const QString& assetName, const QString& dir) {
     emit downloadFailed(static_cast<int>(DownloadFailure::Disk), QStringLiteral("no private folder for the update"));
     return;
   }
-  QDir().mkpath(dir);
-  const QString path = QDir(dir).filePath(assetName);
-  m_file = std::make_unique<QSaveFile>(path);
-  if(!m_file->open(QIODevice::WriteOnly)) {
-    const QString why = m_file->errorString();
-    m_file.reset();
-    emit downloadFailed(static_cast<int>(DownloadFailure::Disk), why);
-    return;
-  }
-  m_downloading = true;
-
-  QNetworkRequest req = updaterRequest(QUrl(url));
-  req.setRawHeader("Accept", "application/octet-stream");
-  req.setTransferTimeout(kDownloadStallMs);
-  QNetworkReply* reply = m_nam->get(req);
-  guardReply(reply, kMaxPackageBytes);
-  m_download = reply;
-  connect(reply, &QNetworkReply::downloadProgress, this, &Updater::downloadProgress);
-  connect(reply, &QNetworkReply::readyRead, this, [this, reply]() {
-    if(m_file && m_file->write(reply->readAll()) < 0) {
-      reply->abort();
+  auto* worker = new PackageDownload(QDir(dir).filePath(assetName), name, QUrl(url), QUrl(m_assets.value(m_sumsAsset)));
+  m_download = worker;
+  connect(worker, &PackageDownload::progress, this, [this, worker](qint64 received, qint64 total) {
+    if(worker == m_download) {
+      emit downloadProgress(received, total);
     }
   });
-  connect(reply, &QNetworkReply::finished, this, [this, reply, path, name]() {
-    reply->deleteLater();
-    if(!m_file) {
-      return;  // cancelled
-    }
-    if(reply->error() != QNetworkReply::NoError) {
-      const bool disk = m_file->error() != QFileDevice::NoError;
-      const QString why = disk ? m_file->errorString() : reply->errorString();
-      m_file->cancelWriting();
-      m_file.reset();
-      failDownload(disk ? DownloadFailure::Disk : DownloadFailure::Network, why);
+  connect(worker, &QThread::finished, this, [this, worker] {
+    if(worker != m_download) {
       return;
     }
-    m_file->write(reply->readAll());
-    if(!m_file->commit()) {
-      const QString why = m_file->errorString();
-      m_file.reset();
-      failDownload(DownloadFailure::Disk, why);
-      return;
-    }
-    m_file.reset();
-    fetchSums(path, name);  // the checksum is listed under the name it was published as
-  });
-}
-
-void Updater::fetchSums(const QString& path, const QString& assetName) {
-  QNetworkRequest req = updaterRequest(QUrl(m_assets.value(m_sumsAsset)));
-  req.setRawHeader("Accept", "application/octet-stream");
-  req.setTransferTimeout(kCheckTimeoutMs);
-  QNetworkReply* reply = m_nam->get(req);
-  guardReply(reply, kMaxSumsBytes);
-  m_download = reply;
-  connect(reply, &QNetworkReply::finished, this, [this, reply, path, assetName]() {
-    reply->deleteLater();
-    if(!m_downloading) {
-      return;  // cancelled
-    }
-    if(reply->error() != QNetworkReply::NoError) {
-      QFile::remove(path);
-      failDownload(DownloadFailure::Network, reply->errorString());
-      return;
-    }
-    const QString expected = sha256FromSums(reply->readAll(), assetName);
-    if(expected.isEmpty()) {
-      QFile::remove(path);
-      failDownload(DownloadFailure::NoChecksum, assetName);
-      return;
-    }
-    const QString actual = sha256OfFile(path);
-    if(actual != expected) {
-      // Not the file the release published: never hand it on.
-      QFile::remove(path);
-      failDownload(DownloadFailure::ChecksumMismatch, QStringLiteral("expected %1, got %2").arg(expected, actual));
-      return;
-    }
-    m_downloading = false;
     m_download = nullptr;
-    emit downloadVerified(path, actual);
+    if(worker->digest.isEmpty()) {
+      emit downloadFailed(static_cast<int>(worker->failure), worker->error);
+    } else {
+      emit downloadVerified(worker->destination, worker->digest);
+    }
   });
+  connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+  worker->start(QThread::LowPriority);
 }
 
 void Updater::cancelDownload() {
-  if(!m_downloading) {
-    return;
+  if(auto* worker = std::exchange(m_download, nullptr)) {
+    worker->cancel();
   }
-  m_downloading = false;
-  if(m_file) {
-    m_file->cancelWriting();
-    m_file.reset();
-  }
-  if(m_download) {
-    m_download->abort();
-  }
-  m_download = nullptr;
-}
-
-void Updater::failDownload(DownloadFailure kind, const QString& error) {
-  m_downloading = false;
-  m_download = nullptr;
-  emit downloadFailed(static_cast<int>(kind), error);
 }
 
 }  // namespace heap::update
+
+#include "Updater.moc"

@@ -53,7 +53,7 @@ std::optional<DeepLink> parseDeepLink(const QString& rawUri) {
     return std::nullopt;
   }
   const QUrl url(trimmed, QUrl::StrictMode);
-  if(!url.isValid()) {
+  if(!url.isValid() || !url.userInfo().isEmpty() || url.port() != -1) {
     return std::nullopt;
   }
   const QString scheme = url.scheme().toLower();
@@ -75,23 +75,50 @@ std::optional<DeepLink> parseDeepLink(const QString& rawUri) {
     path.chop(1);
   }
 
+  QString profile;
+  QString section;
+  int line = -1;
+  if(host == QLatin1String("task") || host == QLatin1String("note") || host == QLatin1String("doc")) {
+    const auto items = QUrlQuery(url).queryItems(QUrl::FullyDecoded);
+    for(const auto& [key, value] : items) {
+      if(key == QLatin1String("profile") && profile.isEmpty() && isSafeId(value)) {
+        profile = value;
+      } else if(key == QLatin1String("section") && section.isEmpty() && host == QLatin1String("task") &&
+                (value == QLatin1String("description") || value == QLatin1String("localNotes"))) {
+        section = value;
+      } else if(key == QLatin1String("line") && line < 0) {
+        static const QRegularExpression number(QStringLiteral("^[1-9][0-9]{0,8}\\z"));
+        if(!number.match(value).hasMatch()) {
+          return std::nullopt;
+        }
+        line = value.toInt() - 1;
+      } else {
+        return std::nullopt;
+      }
+    }
+  }
   if(host == QLatin1String("task")) {
     // Support `#42` fragment when unencoded (e.g. tabless://task/web#42 -> path "web", fragment "42").
     QString id = path;
     if(url.hasFragment()) {
       id += QLatin1Char('#') + url.fragment(QUrl::FullyDecoded);
     }
-    if(!isSafeId(id)) {
+    if(id.size() > kMaxDeepLinkIdLen || (line >= 0) != !section.isEmpty()) {
       return std::nullopt;
     }
-    return DeepLink{DeepLink::Kind::Task, id};
+    for(const auto& part : id.split(QLatin1Char('/'))) {
+      if(!isSafeId(part) || part == QLatin1String(".")) {
+        return std::nullopt;
+      }
+    }
+    return DeepLink{DeepLink::Kind::Task, id, profile, line, section};
   }
 
-  if(host == QLatin1String("note")) {
-    if(!isSafeId(path)) {
+  if(host == QLatin1String("note") || host == QLatin1String("doc")) {
+    if(!isSafeId(path) || url.hasFragment()) {
       return std::nullopt;
     }
-    return DeepLink{DeepLink::Kind::Note, path};
+    return DeepLink{host == QLatin1String("note") ? DeepLink::Kind::Note : DeepLink::Kind::DocPage, path, profile, line};
   }
 
   if(host == QLatin1String("capture")) {
@@ -100,26 +127,49 @@ std::optional<DeepLink> parseDeepLink(const QString& rawUri) {
     if(text.size() > kMaxDeepLinkTargetLen || hasControlChars(text, true)) {
       return std::nullopt;
     }
-    return DeepLink{DeepLink::Kind::Capture, text};
+    return DeepLink{DeepLink::Kind::Capture, text, {}};
   }
 
   if(host == QLatin1String("companion")) {
-    return DeepLink{DeepLink::Kind::Companion, {}};
+    return DeepLink{DeepLink::Kind::Companion, {}, {}};
   }
 
   if(host == QLatin1String("today")) {
-    return DeepLink{DeepLink::Kind::Today, {}};
+    return DeepLink{DeepLink::Kind::Today, {}, {}};
   }
 
   return std::nullopt;
 }
 
-QString taskDeepLink(const QString& taskId) {
-  return QStringLiteral("tabless://task/") + QString::fromUtf8(QUrl::toPercentEncoding(taskId.trimmed()));
+namespace {
+
+QString targetLink(const QString& kind, const QString& id, const QString& profile, int line, const QString& section = {}) {
+  const QString uri = QStringLiteral("tabless://") + kind + QLatin1Char('/') + QString::fromUtf8(QUrl::toPercentEncoding(id.trimmed()));
+  QStringList query;
+  if(!profile.isEmpty()) {
+    query << QStringLiteral("profile=") + QString::fromUtf8(QUrl::toPercentEncoding(profile));
+  }
+  if(line >= 0 && line < 999999999) {
+    if(!section.isEmpty()) {
+      query << QStringLiteral("section=") + QString::fromUtf8(QUrl::toPercentEncoding(section));
+    }
+    query << QStringLiteral("line=") + QString::number(line + 1);
+  }
+  return query.isEmpty() ? uri : uri + QLatin1Char('?') + query.join(QLatin1Char('&'));
 }
 
-QString noteDeepLink(const QString& noteId) {
-  return QStringLiteral("tabless://note/") + QString::fromUtf8(QUrl::toPercentEncoding(noteId.trimmed()));
+}  // namespace
+
+QString taskDeepLink(const QString& taskId, const QString& profile, const QString& section, int line) {
+  return targetLink(QStringLiteral("task"), taskId, profile, section.isEmpty() ? -1 : line, section);
+}
+
+QString docPageDeepLink(const QString& pageId, const QString& profile, int line) {
+  return targetLink(QStringLiteral("doc"), pageId, profile, line);
+}
+
+QString noteDeepLink(const QString& noteId, const QString& profile, int line) {
+  return targetLink(QStringLiteral("note"), noteId, profile, line);
 }
 
 QString captureDeepLink(const QString& text) {

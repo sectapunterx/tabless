@@ -7,5 +7,5 @@ Exec=tabless
 Icon=tabless
 Terminal=false
 Categories=Office;ProjectManagement;Utility;
-Keywords=tasks;todo;kanban;calendar;notes;planner;tickets;lowkey;heap;
+Keywords=tasks;todo;kanban;calendar;notes;planner;tickets;Jira;GitLab;GitHub;
 StartupWMClass=Tabless

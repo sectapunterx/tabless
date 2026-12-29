@@ -112,6 +112,153 @@ TestCase {
         cmd.close();
     }
 
+    function test_parentheses_and_quoted_phrases_find_the_original_code_in_notes() {
+        const id = AppController.newNote("Socket failure");
+        tc.notes.push(id);
+        AppController.setNoteBody(id, "check zqvhandler()\nthen retry zqvcontroller now");
+        for (const text of ["zqvhandler()", '"retry zqvcontroller"']) {
+            const cmd = openWith(text);
+            tryVerify(() => cmd._matches.some(row => row.kind === "note" && row.noteId === id), 2000, text);
+            verify(!cmd._parse.expression, text);
+        }
+    }
+
+    function test_search_hits_survive_a_matching_task_and_page_with_the_keyboard() {
+        add("zqvscanissue");
+        for (let i = 0; i < 12; ++i) {
+            const id = AppController.newNote("Report " + i);
+            tc.notes.push(id);
+            AppController.setNoteBody(id, "output\n\nzqvscanissue in request " + i);
+        }
+        const cmd = openWith("zqvscanissue");
+        tryCompare(cmd, "textTotal", 12);
+        compare(cmd._matches.filter(m => m.kind === "note" && m.matchLine === 2).length, 5);
+        verify(cmd._matches.some(m => m.kind === "task"));
+        verify(cmd._matches.some(m => m.kind === "note" && m._snippet.includes("request")));
+        keyClick(Qt.Key_PageDown, Qt.ControlModifier);
+        tryCompare(cmd, "textOffset", 5);
+        keyClick(Qt.Key_PageDown, Qt.ControlModifier);
+        tryCompare(cmd, "textOffset", 10);
+        compare(cmd._matches.filter(m => m.kind === "note" && m.matchLine === 2).length, 2);
+        keyClick(Qt.Key_PageUp, Qt.ControlModifier);
+        tryCompare(cmd, "textOffset", 5);
+        cmd.close();
+    }
+
+    function test_catalog_hits_use_the_exact_entry_and_reveal_deep_code_in_another_profile() {
+        const home = AppController.activeProfileId;
+        const other = AppController.createProfile("Catalog owner", "");
+        verify(!!other);
+        try {
+            AppController.activeProfileId = other;
+            const needle = "zqvfarsnippet";
+            const prefix = "echo checking\n".repeat(900) + "x".repeat(520) + " ";
+            const code = prefix + needle;
+            const data = {snippets: [
+                {title: "Release", lang: "sh", code: "echo wrong"},
+                {title: "Release", lang: "sh", code}
+            ]};
+            AppController.docsState = JSON.stringify(data);
+            AppController.activeProfileId = home;
+            AppController.currentView = "board";
+            const cmd = openWith(needle);
+            tryVerify(() => cmd._matches.some(m => m.kind === "snippet" && m.matchLine === 900));
+            const i = cmd._matches.findIndex(m => m.kind === "snippet" && m.matchLine === 900);
+            const hit = cmd._matches[i];
+            compare(hit.profileId, other);
+            verify(hit.body.includes(needle) && hit.body.length < 200);
+            compare(hit.matchOffset, prefix.length);
+            cmd._selectedIdx = i;
+            keyClick(Qt.Key_Return);
+            tryCompare(AppController, "activeProfileId", other);
+            tryCompare(AppController, "currentView", "docs");
+            tryVerify(() => !!findChild(tc.win.contentItem, "docs-item-text")?.visible);
+            const editor = findChild(tc.win.contentItem, "docs-item-text");
+            tryCompare(editor, "text", code);
+            tryCompare(editor, "selectedText", needle);
+            const scroll = findChild(tc.win.contentItem, "docs-snippet-find").flickable;
+            tryVerify(() => scroll.contentY > 0 && scroll.contentX > 0);
+            const recents = JSON.parse(AppController.appSettingsJson).paletteRecents || [];
+            verify(recents.some(k => k.includes(hit.catalogKey) && k.includes(other)));
+            verify(!recents.some(k => k.includes(needle)));
+        } finally {
+            AppController.activeProfileId = home;
+            AppController.deleteProfile(other);
+        }
+    }
+
+    function test_catalog_links_and_contacts_focus_the_selected_result_without_opening_it() {
+        const keep = AppController.docsState;
+        try {
+            const url = "https://example.invalid/zqvexactref";
+            AppController.docsState = JSON.stringify({
+                sections: [{items: [{title: "Ops", url: "https://other.invalid"}, {title: "Ops", url}]}],
+                contacts: [{name: "Sam", mattermost: "@one"}, {name: "Sam", mattermost: "@zqvexactuser"}]
+            });
+            for (const [q, kind, key, value] of [["zqvexactref", "doc", "url", url],
+                    ["zqvexactuser", "contact", "mm", "@zqvexactuser"]]) {
+                const cmd = openWith(q);
+                tryVerify(() => cmd._matches.some(m => m.kind === kind && m.catalogKey));
+                cmd._selectedIdx = cmd._matches.findIndex(m => m.kind === kind);
+                keyClick(Qt.Key_Return);
+                tryCompare(AppController, "currentView", "docs");
+                tryVerify(() => findChild(tc.win.contentItem, "notes-list-pane")?.listTarget()?.[key] === value);
+                tryVerify(() => findChild(tc.win.contentItem, "note-list").activeFocus);
+            }
+        } finally {
+            AppController.docsState = keep;
+        }
+    }
+
+    function test_body_hit_in_another_profile_opens_the_real_document_and_line() {
+        const home = AppController.activeProfileId;
+        const other = AppController.createProfile("Palette target", "");
+        verify(other.length > 0);
+        try {
+            AppController.activeProfileId = other;
+            const id = AppController.newNote("Service run");
+            const text = "# service\n\n" + "INFO request finished\n".repeat(497) + "ERROR zqvfindat500";
+            AppController.setNoteBody(id, text);
+            AppController.activeProfileId = home;
+            AppController.currentView = "notes";
+            tryVerify(() => tc.win.activeViewItem() && tc.win.activeViewItem().viewMode !== undefined);
+            tc.win.activeViewItem().viewMode = "edit";
+            AppController.currentView = "board";
+            const cmd = openWith("zqvfindat500");
+            tryVerify(() => cmd._matches.some(m => m.noteId === id && m.matchLine === 499));
+            const i = cmd._matches.findIndex(m => m.noteId === id && m.matchLine === 499);
+            cmd._selectedIdx = i;
+            keyClick(Qt.Key_Return);
+            tryCompare(AppController, "activeProfileId", other);
+            tryCompare(AppController, "currentView", "notes");
+            tryCompare(AppController, "activeNoteId", id);
+            const editor = findChild(tc.win.contentItem, "notesEditor");
+            verify(!!editor);
+            tryCompare(editor, "text", text);
+            tryCompare(editor, "cursorPosition", text.indexOf("ERROR"));
+        } finally {
+            AppController.activeProfileId = home;
+            AppController.deleteProfile(other);
+        }
+    }
+
+    function test_saved_view_named_for_a_weekday_beats_a_partial_date() {
+        const name = "Review this Friday";
+        const id = AppController.saveView(name, {query: "source:jira", view: "list", sort: "due-desc"});
+        verify(id.length > 0);
+        try {
+            const cmd = openWith(">" + name);
+            tryVerify(() => cmd._matches.length > 0);
+            compare(cmd._matches[0].commandId, "savedview:" + id);
+            keyClick(Qt.Key_Return);
+            tryCompare(AppController, "currentView", "list");
+            tryCompare(tc.win, "searchText", "source:jira");
+        } finally {
+            tc.win.resetTaskFilter();
+            AppController.deleteSavedView(id);
+        }
+    }
+
     function test_find_a_late_error_in_an_unsectioned_log() {
         const id = AppController.newNote("service capture");
         tc.notes.push(id);
@@ -120,10 +267,120 @@ TestCase {
         verify(AppController.searchFullText("deadlinegarnetxqv расчет").some(x => x.noteId === id));
         const cmd = openWith("deadlinegarnetxqv");
         tryVerify(function () { return cmd._matches.some(m => m.action === "searchNotes"); }, 1000);
-        compare(cmd._matches[0].action, "searchNotes");
+        compare(cmd._matches[0].noteId, id);
+        compare(cmd._matches[0].matchLine, 516);
         const hit = cmd._filterAndScore("deadlinegarnetxqv").find(m => m.noteId === id);
         verify(hit && hit._snippet.includes("ERROR") && hit._snippet.length < 256);
         cmd.close();
+    }
+
+    function test_search_an_error_goes_to_the_exact_task_and_line_in_its_profile() {
+        const home = AppController.activeProfileId;
+        const other = AppController.createProfile("Support 02", "");
+        verify(other.length > 0);
+        const doc = findChild(tc.win.contentItem, "task-doc");
+        try {
+            AppController.activeProfileId = other;
+            const d = AppController.newTaskDraft("todo");
+            d._isNew = true;
+            d.title = "Incident notes";
+            d.desc = "request sample\n".repeat(145) + "wrapped ".repeat(120) + "zqvretrycode p0";
+            verify(AppController.saveTask(d));
+            AppController.activeProfileId = home;
+            const cmd = openWith("было: zqvretrycode p0");
+            verify(cmd.memoryMode);
+            compare(cmd.chips.length, 0);
+            compare(cmd._parse.query, "");
+            tryVerify(() => !cmd.memoryBusy && cmd._matches.length > 0 && cmd._matches.every(e => e.kind === "seen"));
+            const entry = cmd._selectedEntry;
+            compare(entry.hit.id, d.id);
+            compare(entry.hit.profileId, other);
+            compare(entry.line, 145);
+            compare(entry.hit.column, 960);
+            verify(entry.hit.basis && entry.sub.includes(entry.hit.basis));
+            keyClick(Qt.Key_Return);
+            tryCompare(AppController, "activeProfileId", other);
+            tryCompare(doc, "taskId", d.id);
+            const body = findChild(doc, "task-doc-body");
+            tryCompare(body.editor, "cursorPosition", d.desc.indexOf("zqv"));
+            const scroll = findChild(doc, "task-doc-scroll");
+            // Formatting a long wrapped line can increase the editor height
+            // after the initial jump. A non-zero scroll is not sufficient.
+            const matchVisible = function () {
+                const rect = body.editor.cursorRectangle;
+                const y = body.editor.mapToItem(scroll, 0, rect.y).y;
+                return y >= -1 && y + rect.height <= scroll.height + 1;
+            };
+            waitForRendering(body);
+            tryVerify(matchVisible, 3000, "the search match must be visible after rich layout");
+            verify(doc.scrollPos() > 0);
+            compare(AppController.taskById(d.id).desc, d.desc);
+        } finally {
+            if (doc && doc.opened) doc.close();
+            AppController.activeProfileId = home;
+            AppController.deleteProfile(other);
+        }
+    }
+
+    function test_missing_error_does_not_create_or_save_a_task_query() {
+        const cmd = openWith("seen qzxnopriorentry");
+        verify(cmd.memoryMode);
+        tryVerify(() => !cmd.memoryBusy);
+        compare(cmd._matches.length, 0);
+        compare(cmd._parse.query, "");
+        keyClick(Qt.Key_Return);
+        keyClick(Qt.Key_S, Qt.ControlModifier);
+        verify(cmd.opened);
+        cmd.close();
+    }
+
+    function test_memory_search_uses_all_pages_and_drops_the_old_request() {
+        const query = "zzmemorypagemarker";
+        for (let i = 0; i < 23; ++i) {
+            const id = AppController.newNote("Incident probe " + i);
+            tc.notes.push(id);
+            AppController.setNoteBody(id, "Intro\n" + query + " " + i);
+        }
+        const cmd = openWith("seen " + query);
+        tryCompare(cmd, "memoryTotal", 23);
+        compare(cmd._matches.filter(entry => entry.kind === "seen").length, cmd.memoryPageSize);
+        keyClick(Qt.Key_PageDown, Qt.ControlModifier);
+        tryCompare(cmd, "memoryOffset", cmd.memoryPageSize);
+        compare(cmd._matches.filter(entry => entry.kind === "seen").length, 3);
+        keyClick(Qt.Key_PageUp, Qt.ControlModifier);
+        tryCompare(cmd, "memoryOffset", 0);
+        cmd.openWith("seen " + query);
+        cmd.openWith("seen qzxuniquemissing");
+        tryVerify(() => !cmd.memoryBusy);
+        compare(cmd.memoryTotal, 0);
+        compare(cmd._matches.length, 0);
+        cmd.close();
+    }
+
+    function test_profile_switch_is_cancelable_while_the_screen_layout_is_dirty() {
+        const home = AppController.activeProfileId;
+        const other = AppController.createProfile("Studio target", "");
+        verify(other.length > 0);
+        AppController.activeProfileId = home;
+        let switched = false;
+        try {
+            AppController.currentView = "today";
+            Workspace.enterEdit();
+            verify(Workspace.editMode);
+            Workspace.addWidget("__today__", "clock", {}, 0.25, 140);
+            verify(Workspace.dirty);
+            tc.win.routeProfile(other, () => { switched = true; });
+            tryVerify(() => Array.from(tc.win.contentData).some(p => p && p.objectName === "layout-exit-dialog" && p.opened));
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !Array.from(tc.win.contentData).some(p => p && p.objectName === "layout-exit-dialog" && p.visible));
+            compare(AppController.activeProfileId, home);
+            verify(!switched);
+            verify(Workspace.dirty);
+        } finally {
+            if (Workspace.editMode) Workspace.cancelDraft();
+            AppController.activeProfileId = home;
+            AppController.deleteProfile(other);
+        }
     }
 
     // A4-8: a word only in a note's body offers the notes search, not a task.
@@ -134,7 +391,7 @@ TestCase {
         const cmd = openWith("zqvbodyword");
         tryVerify(function () { return cmd._matches.some(m => m.action === "searchNotes"); }, 1000,
                   JSON.stringify(cmd._matches.map(m => m.label)));
-        compare(cmd._matches[0].action, "searchNotes", "the notes search is what Enter takes");
+        compare(cmd._matches[0].noteId, id, "Enter goes directly to the matching note");
         keyClick(Qt.Key_Return);
         tryCompare(cmd, "opened", false);
         tryCompare(AppController, "currentView", "notes");

@@ -13,8 +13,8 @@ qint64 overlapOn(const QDateTime& a, const QDateTime& b, const QDate& day) {
   if(!a.isValid() || !b.isValid() || b <= a) {
     return 0;
   }
-  const QDateTime dayStart(day, QTime(0, 0));
-  const QDateTime dayEnd(day.addDays(1), QTime(0, 0));
+  const auto dayStart = day.startOfDay();
+  const auto dayEnd = day.addDays(1).startOfDay();
   const QDateTime from = std::max(a, dayStart);
   const QDateTime to = std::min(b, dayEnd);
   return to > from ? from.secsTo(to) : 0;
@@ -29,7 +29,7 @@ int lengthOf(const TimerSession& s) {
   if(!s.end.isValid() || s.end <= s.start) {
     return 0;
   }
-  return static_cast<int>(s.start.secsTo(s.end));
+  return static_cast<int>(std::min<qint64>(s.start.secsTo(s.end), std::numeric_limits<int>::max()));
 }
 
 int total(const QVector<TimerSession>& xs) {
@@ -63,7 +63,18 @@ void adoptTotal(QVector<TimerSession>& xs, int trackedSeconds) {
   if(missing <= 0) {
     return;
   }
-  xs.prepend(TimerSession{heap::local::checklist::newId(), QDateTime(), QDateTime(), missing});
+  // Two offline devices can both start recording against the same legacy
+  // counter. It represents one undated entry, including in the editor and
+  // Git merge, regardless of which device materialized it first.
+  const auto stem = QStringLiteral("legacy-undated-%1").arg(missing);
+  QString id = stem;
+  int suffix = 2;
+  while(std::any_of(xs.cbegin(), xs.cend(), [&](const TimerSession& entry) {
+    return entry.id == id;
+  })) {
+    id = stem + '-' + QString::number(suffix++);
+  }
+  xs.prepend(TimerSession{id, QDateTime(), QDateTime(), missing});
 }
 
 }  // namespace heap::local::sessions

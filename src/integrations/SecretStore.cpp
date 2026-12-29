@@ -3,16 +3,16 @@
 #include "platform/Paths.h"
 
 #include <QDebug>
-#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QStandardPaths>
-#include <QTimer>
+#include <QUuid>
 
 #include <memory>
+#include <utility>
 
 #ifdef HEAP_USE_KEYCHAIN
 #include <qt6keychain/keychain.h>
@@ -35,34 +35,83 @@ namespace heap::integrations {
 
 namespace {
 const QString kService = QLatin1String(heap::brand::kKeychainService);
-
-// Values in secrets.json carrying this prefix are DPAPI blobs (Windows): only
-// the same Windows user on the same machine can read them back.
 const QString kProtectedPrefix = QStringLiteral("dpapi:");
-
-#ifdef HEAP_USE_KEYCHAIN
-// Windows Credential Manager refuses blobs over 2560 bytes and an Atlassian
-// access token is a JWT that can be longer, so a big value is spread over
-// "<key>#0", "<key>#1", … with the plain key holding this marker + the count.
 const QString kChunkMarker = QStringLiteral("heap-chunked:");
 constexpr int kMaxKeychainBytes = 2000;
+constexpr int kMaxChunks = 256;
 
-QString chunkKey(const QString& key, int index) {
-  return key + QLatin1Char('#') + QString::number(index);
+QString chunkKey(const QString& prefix, int i) {
+  return prefix + QLatin1Char('#') + QString::number(i);
 }
+
+#ifdef HEAP_USE_KEYCHAIN
+class QtBackend final : public QObject, public CredentialBackend {
+ public:
+  void read(const QString& service, const QString& key, const Read& done) override {
+    auto* job = new QKeychain::ReadPasswordJob(service, this);
+    start(job, key, [job, done](QKeychain::Job* j) {
+      done(j->error() == QKeychain::NoError ? job->textData() : QString(), error(j, true));
+    });
+  }
+
+  void write(const QString& service, const QString& key, const QString& value, const Done& done) override {
+    auto* job = new QKeychain::WritePasswordJob(service, this);
+    job->setTextData(value);
+    start(job, key, [done](QKeychain::Job* j) {
+      done(error(j, false));
+    });
+  }
+
+  void erase(const QString& service, const QString& key, const Done& done) override {
+    auto* job = new QKeychain::DeletePasswordJob(service, this);
+    start(job, key, [done](QKeychain::Job* j) {
+      done(error(j, true));
+    });
+  }
+
+ private:
+  static QString error(QKeychain::Job* job, bool allowMissing) {
+    if(job->error() == QKeychain::NoError || (allowMissing && job->error() == QKeychain::EntryNotFound)) {
+      return {};
+    }
+    const auto message = job->errorString();
+    return message.isEmpty() ? QStringLiteral("Keychain unavailable") : message;
+  }
+
+  template<typename Callback>
+  void start(QKeychain::Job* job, const QString& key, Callback callback) {
+    job->setKey(key);
+    job->setInsecureFallback(false);
+    job->setAutoDelete(true);
+    connect(job, &QKeychain::Job::finished, this, callback);
+    job->start();
+  }
+};
 #endif
+
+std::unique_ptr<CredentialBackend> systemBackend() {
+#ifdef HEAP_USE_KEYCHAIN
+  if(!heap::paths::dataDirOverridden() && !QStandardPaths::isTestModeEnabled()) {
+    return std::make_unique<QtBackend>();
+  }
+#endif
+  return {};
+}
 }  // namespace
 
-SecretStore::SecretStore(QObject* parent) : QObject(parent) {
-#ifdef HEAP_USE_KEYCHAIN
-  // A redirected data dir (--data-dir, HEAP_DATA_DIR) or Qt's test mode means
-  // "don't touch this user's real data" — and the OS keychain is per-user, not
-  // per-data-dir, so a test run or a throwaway profile would otherwise read and
-  // overwrite the real tokens. Those runs keep their secrets next to state.json.
-  m_keychain = !heap::paths::dataDirOverridden() && !QStandardPaths::isTestModeEnabled();
-#endif
-  if(!m_keychain) {
-    loadFallbackFile();
+SecretStore::SecretStore(QObject* parent) : SecretStore(systemBackend(), parent) {
+}
+
+SecretStore::SecretStore(std::unique_ptr<CredentialBackend> backend, QObject* parent) : QObject(parent), m_backend(std::move(backend)) {
+  QFile file(fallbackPath());
+  if(!file.open(QIODevice::ReadOnly)) {
+    return;
+  }
+  const auto entries = QJsonDocument::fromJson(file.readAll()).object();
+  for(auto it = entries.constBegin(); it != entries.constEnd(); ++it) {
+    if(it.value().isString()) {
+      m_legacyEntries.insert(it.key(), it.value().toString());
+    }
   }
 }
 
@@ -74,16 +123,30 @@ QStringList SecretStore::chunkValue(const QString& value, int maxBytes) {
   if(maxBytes <= 0 || value.toUtf8().size() <= maxBytes) {
     return {value};
   }
-  // Tokens are ASCII in practice, where one char is one byte. Anything else
-  // gets the worst case UTF-8 can produce from one UTF-16 unit (3 bytes), so a
-  // chunk never splits into something over the limit.
-  const bool ascii = value.toUtf8().size() == value.size();
-  const int step = qMax(1, ascii ? maxBytes : maxBytes / 3);
-  QStringList out;
-  for(int pos = 0; pos < value.size(); pos += step) {
-    out.append(value.mid(pos, step));
+  QStringList parts;
+  qsizetype start = 0;
+  int bytes = 0;
+  for(qsizetype pos = 0; pos < value.size();) {
+    const bool pair = value.at(pos).isHighSurrogate() && pos + 1 < value.size() && value.at(pos + 1).isLowSurrogate();
+    const auto unit = value.at(pos).unicode();
+    int size = 1;
+    if(pair) {
+      size = 4;
+    } else if(unit >= 0x800) {
+      size = 3;
+    } else if(unit >= 0x80) {
+      size = 2;
+    }
+    if(bytes != 0 && bytes + size > maxBytes) {
+      parts.append(value.mid(start, pos - start));
+      start = pos;
+      bytes = 0;
+    }
+    bytes += size;
+    pos += pair ? 2 : 1;
   }
-  return out;
+  parts.append(value.mid(start));
+  return parts;
 }
 
 QString SecretStore::value(const QString& providerId, const QString& field) const {
@@ -91,234 +154,354 @@ QString SecretStore::value(const QString& providerId, const QString& field) cons
 }
 
 bool SecretStore::has(const QString& providerId, const QString& field) const {
-  return !m_cache.value(cacheKey(providerId, field)).isEmpty();
+  return !value(providerId, field).isEmpty();
 }
 
 void SecretStore::setValue(const QString& providerId, const QString& field, const QString& value) {
-  const QString key = cacheKey(providerId, field);
   if(value.isEmpty()) {
     remove(providerId, field);
     return;
   }
+  const auto key = cacheKey(providerId, field);
   m_cache.insert(key, value);
-#ifdef HEAP_USE_KEYCHAIN
-  if(m_keychain && !m_fileProviders.contains(providerId)) {
-    const QStringList chunks = chunkValue(value, kMaxKeychainBytes);
-    const int newCount = chunks.size() > 1 ? static_cast<int>(chunks.size()) : 0;
-    const int oldCount = m_chunkCounts.value(key);
-    // Chunks first, marker last: a reader that sees the marker finds its parts.
-    for(int i = 0; i < newCount; ++i) {
-      writeKeychain(chunkKey(key, i), chunks.at(i));
-    }
-    writeKeychain(key, newCount > 0 ? kChunkMarker + QString::number(newCount) : value);
-    for(int i = newCount; i < oldCount; ++i) {
-      deleteKeychain(chunkKey(key, i));
-    }
-    if(newCount > 0) {
-      m_chunkCounts.insert(key, newCount);
-    } else {
-      m_chunkCounts.remove(key);
-    }
-    return;
-  }
-#endif
-  writeFallbackFile();
+  ++m_revision[key];
+  m_failedReads.remove(key);
+  store(key);
 }
 
 void SecretStore::remove(const QString& providerId, const QString& field) {
-  const QString key = cacheKey(providerId, field);
+  const auto key = cacheKey(providerId, field);
+  ++m_revision[key];
+  m_failedReads.remove(key);
   m_cache.remove(key);
-#ifdef HEAP_USE_KEYCHAIN
-  if(m_keychain && !m_fileProviders.contains(providerId)) {
-    deleteKeychain(key);
-    const int oldCount = m_chunkCounts.take(key);
-    for(int i = 0; i < oldCount; ++i) {
-      deleteKeychain(chunkKey(key, i));
-    }
+  if(!m_backend) {
+    finishWrite(key, m_revision.value(key), {});
     return;
   }
-#endif
-  writeFallbackFile();
+  store(key);
 }
 
-#ifdef HEAP_USE_KEYCHAIN
-void SecretStore::writeKeychain(const QString& key, const QString& value) {
-  auto* job = new QKeychain::WritePasswordJob(kService, this);
-  job->setAutoDelete(true);
-  job->setKey(key);
-  job->setTextData(value);
-  // A failed write used to vanish: the token worked until restart (the cache
-  // still had it) and then the integration was silently signed out.
-  connect(job, &QKeychain::Job::finished, this, [this, key](QKeychain::Job* j) {
-    if(j->error() != QKeychain::NoError) {
-      qWarning() << "keychain write failed for" << key << ":" << j->errorString();
-      const QString provider = providerOf(key);
-      if(!m_failedReported.contains(provider)) {
-        m_failedReported.insert(provider);
-        emit keychainWriteFailed(provider, j->errorString());
+void SecretStore::finishWrite(const QString& key, quint64 revision, const QString& error) {
+  m_writing.remove(key);
+  if(m_revision.value(key) != revision) {
+    store(key);
+    return;
+  }
+  if(error.isEmpty() && discardLegacyEntry(key)) {
+    m_failedWrites.remove(key);
+    recoveredIfComplete(key);
+    return;
+  }
+  m_failedWrites.insert(key);
+  const auto provider = providerOf(key);
+  if(!m_failedReported.contains(provider)) {
+    m_failedReported.insert(provider);
+    emit keychainWriteFailed(provider, error.isEmpty() ? QStringLiteral("Legacy entry cleanup failed") : error);
+  }
+}
+
+void SecretStore::removeChunks(const QString& service, const QString& prefix, int count) {
+  for(int i = 0; i < count; ++i) {
+    m_backend->erase(service, chunkKey(prefix, i), [](const QString&) {});
+  }
+}
+
+// Serialize updates per logical key. Different trackers remain independent.
+// A multi-part credential gets a fresh generation so a failed rotation cannot
+// splice parts from two different tokens. Publish its marker only at the end.
+void SecretStore::store(const QString& key) {
+  if(!m_backend || m_writing.contains(key)) {
+    return;
+  }
+  m_writing.insert(key);
+  const quint64 revision = m_revision.value(key);
+  if(!m_cache.contains(key)) {
+    forget(key, revision);
+    return;
+  }
+  const QString value = m_cache.value(key);
+  const auto parts = chunkValue(value, kMaxKeychainBytes);
+  if(parts.size() > kMaxChunks) {
+    finishWrite(key, revision, QStringLiteral("Credential too large for the keychain"));
+    return;
+  }
+  const auto previous = m_chunks.value(kService + QLatin1Char('/') + key);
+  const bool split = parts.size() > 1 || value.startsWith(kChunkMarker);
+  const QString generation = split ? QUuid::createUuid().toString(QUuid::Id128) : QString();
+  const QString prefix = key + QLatin1Char('#') + generation;
+  const int count = split ? static_cast<int>(parts.size()) : 0;
+  const QString marker = split ? kChunkMarker + QString::number(count) + QLatin1Char(':') + generation : value;
+  const auto publish = [this, key, revision, previous, count, prefix, marker, value]() {
+    if(m_revision.value(key) != revision) {
+      removeChunks(kService, prefix, count);
+      finishWrite(key, revision, {});
+      return;
+    }
+    m_backend->write(kService, key, marker, [this, key, revision, previous, count, prefix, value](const QString& error) {
+      if(!error.isEmpty()) {
+        removeChunks(kService, prefix, count);
+        finishWrite(key, revision, error);
+        return;
       }
+      // Never retire the previous file entry (or generation) before the
+      // complete credential can be read back through the normal read path.
+      readValue(kService, key, [this, key, revision, previous, value](const QString& result, const QString& readError) {
+        if(!readError.isEmpty() || result != value) {
+          finishWrite(key, revision, readError.isEmpty() ? QStringLiteral("Keychain verification failed") : readError);
+          return;
+        }
+        removeChunks(kService, previous.first, previous.second);
+        finishWrite(key, revision, {});
+      });
+    });
+  };
+  if(!split) {
+    publish();
+    return;
+  }
+  auto left = std::make_shared<int>(count);
+  auto failed = std::make_shared<QString>();
+  for(int i = 0; i < count; ++i) {
+    m_backend->write(
+        kService, chunkKey(prefix, i), parts.at(i), [this, key, revision, prefix, count, left, failed, publish](const QString& error) {
+          if(!error.isEmpty()) {
+            *failed = error;
+          }
+          if(--(*left) == 0) {
+            if(failed->isEmpty()) {
+              publish();
+            } else {
+              removeChunks(kService, prefix, count);
+              finishWrite(key, revision, *failed);
+            }
+          }
+        });
+  }
+}
+
+void SecretStore::forget(const QString& key, quint64 revision) {
+  // An older installation's token must not silently return at the next
+  // launch after an explicit sign-out. Remove only this field in each store.
+  QStringList services{kService};
+  for(const auto& legacy : heap::brand::kLegacy) {
+    services.append(QLatin1String(legacy.keychainService));
+  }
+  auto left = std::make_shared<int>(static_cast<int>(services.size()));
+  auto failed = std::make_shared<QString>();
+  for(const auto& service : services) {
+    m_backend->erase(service, key, [this, service, key, revision, left, failed](const QString& error) {
+      if(!error.isEmpty()) {
+        *failed = error;
+      } else {
+        const auto previous = m_chunks.take(service + QLatin1Char('/') + key);
+        removeChunks(service, previous.first, previous.second);
+      }
+      if(--(*left) == 0) {
+        finishWrite(key, revision, *failed);
+      }
+    });
+  }
+}
+
+void SecretStore::readValue(const QString& service, const QString& key, const Read& done) {
+  m_backend->read(service, key, [this, service, key, done](const QString& marker, const QString& error) {
+    if(!error.isEmpty()) {
+      done({}, error);
+      return;
+    }
+    const auto address = service + QLatin1Char('/') + key;
+    if(!marker.startsWith(kChunkMarker)) {
+      m_chunks.remove(address);
+      done(marker, {});
+      return;
+    }
+    // A previous release used key#0 … key#N directly, without a generation.
+    const auto manifest = marker.mid(kChunkMarker.size()).split(QLatin1Char(':'));
+    const int count = manifest.at(0).toInt();
+    if(count < 1 || count > kMaxChunks || manifest.size() > 2 || (manifest.size() == 2 && manifest.at(1).size() != 32)) {
+      done({}, QStringLiteral("Invalid keychain entry"));
+      return;
+    }
+    const QString prefix = manifest.size() == 2 ? key + QLatin1Char('#') + manifest.at(1) : key;
+    auto parts = std::make_shared<QStringList>(count);
+    auto left = std::make_shared<int>(count);
+    auto failed = std::make_shared<QString>();
+    for(int i = 0; i < count; ++i) {
+      m_backend->read(service,
+                      chunkKey(prefix, i),
+                      [this, address, prefix, i, count, parts, left, failed, done](const QString& part, const QString& problem) {
+                        if(!problem.isEmpty() || part.isEmpty()) {
+                          *failed = problem.isEmpty() ? QStringLiteral("Incomplete keychain entry") : problem;
+                        } else {
+                          (*parts)[i] = part;
+                        }
+                        if(--(*left) == 0) {
+                          if(failed->isEmpty()) {
+                            m_chunks.insert(address, {prefix, count});
+                            done(parts->join(QString()), {});
+                          } else {
+                            done({}, *failed);
+                          }
+                        }
+                      });
     }
   });
-  job->start();
 }
 
-void SecretStore::deleteKeychain(const QString& key) {
-  auto* job = new QKeychain::DeletePasswordJob(kService, this);
-  job->setAutoDelete(true);
-  job->setKey(key);
-  job->start();
+void SecretStore::readChain(int legacyIndex, const QString& key, const Read& done) {
+  const auto& legacy = heap::brand::kLegacy;
+  const QString service = legacyIndex < 0 ? kService : QString::fromLatin1(legacy.at(static_cast<size_t>(legacyIndex)).keychainService);
+  readValue(service, key, [this, key, legacyIndex, done](const QString& value, const QString& error) {
+    if(!value.isEmpty() || !error.isEmpty() || legacyIndex + 1 == static_cast<int>(heap::brand::kLegacy.size())) {
+      if(legacyIndex >= 0 && !value.isEmpty() && !m_revision.contains(key)) {
+        setValue(providerOf(key), key.section(QLatin1Char('/'), 1), value);
+      }
+      done(value, error);
+      return;
+    }
+    readChain(legacyIndex + 1, key, done);
+  });
 }
-#endif
 
 void SecretStore::load(const QVector<QPair<QString, QString>>& keys, const std::function<void()>& done) {
-#ifdef HEAP_USE_KEYCHAIN
-  if(m_keychain) {
-    if(keys.isEmpty()) {
-      QTimer::singleShot(0, this, [done]() {
-        if(done) {
-          done();
-        }
-      });
-      return;
+  if(keys.isEmpty()) {
+    if(done) {
+      done();
     }
-    // Tokens the user chose to keep in the file (R2-040) come from there.
-    QHash<QString, QString> fromFile;
-    {
-      QFile f(fallbackPath());
-      if(f.open(QIODevice::ReadOnly)) {
-        const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
-        for(auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
-          const QString value = unprotectFromFile(it.value().toString());
-          if(!value.isEmpty()) {
-            fromFile.insert(it.key(), value);
-            m_fileProviders.insert(providerOf(it.key()));
-          }
-        }
-      }
+    return;
+  }
+  auto remaining = std::make_shared<qsizetype>(keys.size());
+  const auto finishOne = [remaining, done]() {
+    if(--(*remaining) == 0 && done) {
+      done();
     }
-    auto remaining = std::make_shared<int>(keys.size());
-    const auto finishOne = [remaining, done]() {
-      if(--(*remaining) == 0 && done) {
-        done();
-      }
-    };
-    for(const auto& k : keys) {
-      const QString providerId = k.first;
-      const QString field = k.second;
-      const QString cache = cacheKey(providerId, field);
-      if(m_fileProviders.contains(providerId)) {
-        if(fromFile.contains(cache)) {
-          m_cache.insert(cache, fromFile.value(cache));
-        }
-        QTimer::singleShot(0, this, finishOne);
+  };
+  for(const auto& item : keys) {
+    const auto key = cacheKey(item.first, item.second);
+    if(m_revision.contains(key)) {
+      finishOne();
+      continue;
+    }
+    if(m_legacyEntries.contains(key)) {
+      const auto raw = m_legacyEntries.value(key);
+      const auto legacy = unprotectFromFile(raw);
+      if(!legacy.isEmpty()) {
+        // Older versions preferred an explicit per-provider file choice.
+        // Its value may be newer than the keychain entry. It stays intact
+        // until finishWrite verifies the new copy.
+        setValue(item.first, item.second, legacy);
+        finishOne();
         continue;
       }
-      readKeychainValue(kService, cache, [this, cache, providerId, field, finishOne](const QString& text) {
-        if(!text.isEmpty()) {
-          m_cache.insert(cache, text);
-          finishOne();
-          return;
-        }
-        // Nothing under Tabless's name yet: a lowkey 0.8 or heap 0.7 token is
-        // read once and copied over, so an upgrade does not sign anyone out.
-        readLegacyKeychainValue(0, cache, [this, providerId, field, finishOne](const QString& old) {
-          if(!old.isEmpty()) {
-            setValue(providerId, field, old);
+    }
+    if(!m_backend) {
+      finishOne();
+      continue;
+    }
+    readChain(-1, key, [this, key, finishOne](const QString& value, const QString& error) {
+      // A newer manual entry, refresh or sign-out always wins over a late read.
+      if(!m_revision.contains(key)) {
+        if(error.isEmpty()) {
+          const bool recovered = m_failedReads.remove(key);
+          if(!value.isEmpty()) {
+            m_cache.insert(key, value);
           }
-          finishOne();
-        });
-      });
-    }
-    return;
-  }
-#endif
-  (void)keys;
-  loadFallbackFile();
-  if(done) {
-    done();
-  }
-}
-
-#ifdef HEAP_USE_KEYCHAIN
-// lowkey 0.8's and heap 0.7's entries, newest first: read when the new
-// service has nothing, then copied over (never deleted, so a downgrade still
-// signs in).
-void SecretStore::readLegacyKeychainValue(std::size_t index, const QString& cache, const std::function<void(const QString&)>& done) {
-  if(index >= heap::brand::kLegacy.size()) {
-    done(QString());
-    return;
-  }
-  readKeychainValue(QLatin1String(heap::brand::kLegacy[index].keychainService), cache, [this, index, cache, done](const QString& old) {
-    if(!old.isEmpty()) {
-      done(old);
-      return;
-    }
-    readLegacyKeychainValue(index + 1, cache, done);
-  });
-}
-
-void SecretStore::readKeychainValue(const QString& service, const QString& cache, const std::function<void(const QString&)>& done) {
-  auto* job = new QKeychain::ReadPasswordJob(service, this);
-  job->setAutoDelete(true);
-  job->setKey(cache);
-  connect(job, &QKeychain::Job::finished, this, [this, service, cache, done](QKeychain::Job* j) {
-    QString text;
-    if(j->error() == QKeychain::NoError) {
-      text = static_cast<QKeychain::ReadPasswordJob*>(j)->textData();
-    }
-    const int count = text.startsWith(kChunkMarker) ? text.mid(kChunkMarker.size()).toInt() : 0;
-    if(count <= 0) {
-      done(text);
-      return;
-    }
-    // Chunked value: read every part, then stitch them together. One missing
-    // part makes the whole value useless, so it is dropped.
-    if(service == kService) {
-      m_chunkCounts.insert(cache, count);
-    }
-    auto parts = std::make_shared<QStringList>(count);
-    auto partsLeft = std::make_shared<int>(count);
-    auto partsOk = std::make_shared<bool>(true);
-    for(int i = 0; i < count; ++i) {
-      auto* partJob = new QKeychain::ReadPasswordJob(service, this);
-      partJob->setAutoDelete(true);
-      partJob->setKey(chunkKey(cache, i));
-      connect(partJob, &QKeychain::Job::finished, this, [cache, i, parts, partsLeft, partsOk, done](QKeychain::Job* pj) {
-        if(pj->error() == QKeychain::NoError) {
-          (*parts)[i] = static_cast<QKeychain::ReadPasswordJob*>(pj)->textData();
+          if(recovered) {
+            recoveredIfComplete(key);
+          }
         } else {
-          *partsOk = false;
+          m_failedReads.insert(key);
+          emit keychainReadFailed(providerOf(key), error);
         }
-        if(--(*partsLeft) > 0) {
-          return;
-        }
-        if(!*partsOk) {
-          qWarning() << "keychain value for" << cache << "is missing a part — ignoring it";
-        }
-        done(*partsOk ? parts->join(QString()) : QString());
-      });
-      partJob->start();
-    }
-  });
-  job->start();
-}
-#endif
-
-QString SecretStore::protectForFile(const QString& plain) {
-#ifdef Q_OS_WIN
-  // The fallback file was plaintext, and on Windows setPermissions() does
-  // next to nothing for it. DPAPI ties the value to this Windows account.
-  QByteArray bytes = plain.toUtf8();
-  DATA_BLOB in{static_cast<DWORD>(bytes.size()), reinterpret_cast<BYTE*>(bytes.data())};
-  DATA_BLOB out{};
-  if(CryptProtectData(&in, L"heap", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) {
-    const QByteArray blob(reinterpret_cast<const char*>(out.pbData), static_cast<qsizetype>(out.cbData));
-    LocalFree(out.pbData);
-    return kProtectedPrefix + QString::fromLatin1(blob.toBase64());
+      }
+      finishOne();
+    });
   }
-  qWarning() << "CryptProtectData failed; storing the secret unprotected";
-#endif
-  return plain;
+}
+
+void SecretStore::recoveredIfComplete(const QString& key) {
+  const auto provider = providerOf(key);
+  for(const auto* fields : {&m_failedReads, &m_failedWrites}) {
+    for(const auto& failed : std::as_const(*fields)) {
+      if(providerOf(failed) == provider) {
+        return;
+      }
+    }
+  }
+  m_failedReported.remove(provider);
+  emit keychainRecovered(provider);
+}
+
+void SecretStore::retryProviders(const QStringList& providerIds) {
+  // A locked keyring often affects a proxy, a calendar and several trackers
+  // together. Only retry configured providers. Rebuild consumers once, after
+  // all the requested reads finish, so none start with half the credentials.
+  for(const auto& id : providerIds) {
+    m_failedReported.remove(id);
+  }
+  QVector<QPair<QString, QString>> missing;
+  for(const QString& key : std::as_const(m_failedReads)) {
+    const auto id = providerOf(key);
+    if(providerIds.contains(id)) {
+      missing.append({id, key.section(QLatin1Char('/'), 1)});
+    }
+  }
+  const auto pending = m_failedWrites;
+  for(const auto& key : pending) {
+    if(providerIds.contains(providerOf(key))) {
+      if(!m_backend && !m_cache.contains(key)) {
+        finishWrite(key, m_revision.value(key), {});
+      } else {
+        store(key);
+      }
+    }
+  }
+  if(!missing.isEmpty()) {
+    load(missing, [this]() {
+      emit credentialsReloaded();
+    });
+  }
+}
+
+QString SecretStore::fallbackPath() {
+  return heap::paths::dataDir() + QStringLiteral("/secrets.json");
+}
+
+bool SecretStore::discardLegacyEntry(const QString& key) {
+  if(!m_legacyEntries.contains(key)) {
+    return true;
+  }
+  const auto path = fallbackPath();
+  QFile in(path);
+  if(!in.exists()) {
+    m_legacyEntries.remove(key);
+    return true;
+  }
+  if(QFileInfo(path).isSymLink() || !in.open(QIODevice::ReadOnly)) {
+    return false;
+  }
+  const auto doc = QJsonDocument::fromJson(in.readAll());
+  in.close();
+  auto previous = doc.object();
+  if(!doc.isObject() || previous.value(key).toString() != m_legacyEntries.value(key)) {
+    return false;
+  }
+  previous.remove(key);
+  if(previous.isEmpty()) {
+    if(!QFile::remove(path)) {
+      return false;
+    }
+  } else {
+    // Only the old, unmigrated entries survive. Never serialize the cache.
+    QSaveFile out(path);
+    const auto bytes = QJsonDocument(previous).toJson(QJsonDocument::Compact);
+    if(!out.open(QIODevice::WriteOnly) || !out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
+       out.write(bytes) != bytes.size() || !out.commit()) {
+      return false;
+    }
+  }
+  m_legacyEntries.remove(key);
+  return true;
 }
 
 QString SecretStore::unprotectFromFile(const QString& stored) {
@@ -341,83 +524,6 @@ QString SecretStore::unprotectFromFile(const QString& stored) {
 
 QString SecretStore::providerOf(const QString& key) {
   return key.section(QLatin1Char('/'), 0, 0);
-}
-
-void SecretStore::keepInFile(const QString& providerId) {
-  m_fileProviders.insert(providerId);
-  m_failedReported.remove(providerId);
-  writeFallbackFile();
-}
-
-void SecretStore::retryKeychain(const QString& providerId) {
-  m_failedReported.remove(providerId);
-  const bool wasInFile = m_fileProviders.remove(providerId);
-  const QString prefix = providerId + QLatin1Char('/');
-  const QStringList keys = m_cache.keys();
-  for(const QString& k : keys) {
-    if(k.startsWith(prefix)) {
-      setValue(providerId, k.mid(prefix.size()), m_cache.value(k));
-    }
-  }
-  if(wasInFile) {
-    writeFallbackFile();
-  }
-}
-
-QString SecretStore::fallbackPath() const {
-  return heap::paths::dataDir() + QStringLiteral("/secrets.json");
-}
-
-void SecretStore::loadFallbackFile() {
-  QFile f(fallbackPath());
-  if(!f.open(QIODevice::ReadOnly)) {
-    return;
-  }
-  const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-  if(!doc.isObject()) {
-    return;
-  }
-  const QJsonObject obj = doc.object();
-  for(auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
-    const QString value = unprotectFromFile(it.value().toString());
-    if(!value.isEmpty()) {
-      m_cache.insert(it.key(), value);
-    }
-  }
-}
-
-void SecretStore::writeFallbackFile() const {
-  const QString path = fallbackPath();
-  QDir().mkpath(QFileInfo(path).absolutePath());
-  QJsonObject obj;
-  for(auto it = m_cache.constBegin(); it != m_cache.constEnd(); ++it) {
-    // A keychain build writes only the providers kept in the file by choice.
-    if(m_keychain && !m_fileProviders.contains(providerOf(it.key()))) {
-      continue;
-    }
-    obj.insert(it.key(), protectForFile(it.value()));
-  }
-  QSaveFile f(path);
-  if(!f.open(QIODevice::WriteOnly)) {
-    qWarning() << "cannot write" << path << ":" << f.errorString();
-    return;
-  }
-  f.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
-  if(!f.commit()) {
-    qWarning() << "cannot write" << path << ":" << f.errorString();
-    return;
-  }
-  // This file holds access tokens and OAuth refresh tokens — DPAPI-wrapped on
-  // Windows, in plain text elsewhere. It
-  // is the fallback for builds without QtKeychain, and it is always what a
-  // --data-dir run uses. QSaveFile writes through a temp file and renames, so
-  // the result carries whatever the default mask or the parent ACL gave it.
-  // Owner-only is the only portable guarantee; on Windows this maps onto the
-  // file's own ACL rather than a mode bit, which is still narrower than
-  // inheriting the directory's.
-  if(!QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
-    qWarning() << "could not restrict permissions on" << path;
-  }
 }
 
 }  // namespace heap::integrations

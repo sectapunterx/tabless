@@ -18,6 +18,7 @@
 #include <QUrl>
 #include <QUrlQuery>
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 
@@ -38,10 +39,6 @@ QString enc(const QString& s) {
 // "/projects/group%2Fapp" or "/repos/o/r".
 QString projectBase(const ForgeAuth& auth, const QString& project) {
   return auth.glab ? QStringLiteral("/projects/") + enc(project) : QStringLiteral("/repos/") + project;
-}
-
-bool isPublicForge(const QString& host) {
-  return host == QLatin1String("github.com") || host == QLatin1String("gitlab.com");
 }
 
 }  // namespace
@@ -86,6 +83,50 @@ bool forgeHostMatches(const ForgeAuth& auth, const QString& repoHost) {
   return !h.isEmpty() && h == forgeHostOf(auth.host);
 }
 
+namespace {
+QString webPath(const ForgeAuth& auth) {
+  const QUrl api(auth.apiBase);
+  auto path = api.path();
+  const auto suffix = auth.glab ? QStringLiteral("/api/v4") : QStringLiteral("/api/v3");
+  if(path.endsWith(suffix)) {
+    path.chop(suffix.size());
+  }
+  if(!path.endsWith(QLatin1Char('/'))) {
+    path += QLatin1Char('/');
+  }
+  return path;
+}
+}  // namespace
+
+bool forgeMatchesWebUrl(const ForgeAuth& auth, const QString& webUrl) {
+  const QUrl api(auth.apiBase);
+  const QUrl web(webUrl);
+  const auto defaultPort = api.scheme() == QLatin1String("https") ? 443 : 80;
+  if(!api.isValid() || !web.isValid() || !web.userInfo().isEmpty() ||
+     (api.scheme() != QLatin1String("https") && api.scheme() != QLatin1String("http")) || web.scheme() != api.scheme() ||
+     web.port(defaultPort) != api.port(defaultPort) || !forgeHostMatches(auth, web.host())) {
+    return false;
+  }
+  return web.adjusted(QUrl::NormalizePathSegments).path().startsWith(webPath(auth));
+}
+
+QString forgeProjectAt(const ForgeAuth& auth, const QString& webUrl, const QString& webProject) {
+  if(!forgeMatchesWebUrl(auth, webUrl)) {
+    return {};
+  }
+  const auto prefix = webPath(auth).mid(1);
+  const auto path = QUrl(webUrl).path().mid(1);
+  if(!webProject.startsWith(prefix) || (path != webProject && !path.startsWith(webProject + QLatin1Char('/')))) {
+    return {};
+  }
+  auto project = webProject.mid(prefix.size());
+  const auto parts = project.split('/');
+  if(parts.size() < 2 || (!auth.glab && parts.size() != 2) || parts.contains("") || parts.contains(".") || parts.contains("..")) {
+    return {};
+  }
+  return project;
+}
+
 QString forgeGraphqlUrl(const QString& apiBase) {
   QString base = apiBase;
   while(base.endsWith(QLatin1Char('/'))) {
@@ -105,34 +146,42 @@ QList<int> forgeAuthCandidates(const QList<ForgeAuth>& auths, const QString& rep
       matched << i;
     }
   }
-  const QString host = forgeHostOf(repoHost);
-  if(!matched.isEmpty() || host.isEmpty() || isPublicForge(host)) {
-    return matched;
+  return matched;
+}
+
+QSet<QString> inactiveForgeHosts(const QString& providerId, const QVariantMap& config, bool inWorkspace, const QList<ForgeAuth>& active) {
+  const auto hostOf = [&](const QVariantMap& account) {
+    const auto host = forgeHostOf(account.value("host").toString());
+    return host.isEmpty() ? providerId + QStringLiteral(".com") : host;
+  };
+  QSet<QString> inactive;
+  const auto saved = config.value("savedConnections").toMap();
+  for(const auto& item : saved) {
+    inactive.insert(hostOf(item.toMap()));
   }
-  // An alias: the one whose kind the name hints at first ("gitlab" → GitLab).
-  QList<int> likely;
-  QList<int> rest;
-  const bool saysLab = host.contains(QStringLiteral("gitlab")) || host.contains(QStringLiteral("lab"));
-  const bool saysHub = host.contains(QStringLiteral("github")) || host.contains(QStringLiteral("hub"));
-  for(int i = 0; i < auths.size(); ++i) {
-    if(!auths.at(i).valid()) {
-      continue;
-    }
-    const bool hinted = auths.at(i).glab ? saysLab : saysHub;
-    (hinted ? likely : rest) << i;
+  const QString current = hostOf(config);
+  const bool enabled = inWorkspace && config.value("enabled", true).toBool();
+  if(enabled && std::any_of(active.cbegin(), active.cend(), [&](const ForgeAuth& auth) {
+       return auth.providerId == providerId && auth.valid() && forgeHostMatches(auth, current);
+     })) {
+    // Two accounts on one instance: only the selected account's API may run.
+    inactive.remove(current);
+  } else if(!enabled || !saved.isEmpty() || config.value("connected").toBool() || !config.value("connectionId").toString().isEmpty()) {
+    // A configured but unavailable account must not silently use gh's login.
+    inactive.insert(current);
   }
-  return likely + rest;
+  return inactive;
 }
 
 ForgePrRef parseForgePrUrl(const QString& url) {
   ForgePrRef r;
   const QUrl u(url.trimmed());
-  if(!u.isValid() || u.host().isEmpty()) {
+  if(!u.isValid() || u.host().isEmpty() || !u.userInfo().isEmpty() || (u.scheme() != "https" && u.scheme() != "http")) {
     return r;
   }
   QString path = u.path();
-  static const QRegularExpression glabRx(QStringLiteral("^/(.+?)/-/merge_requests/(\\d+)"));
-  static const QRegularExpression ghRx(QStringLiteral("^/([^/]+/[^/]+)/pull/(\\d+)"));
+  static const QRegularExpression glabRx(QStringLiteral("^/(.+?)/-/merge_requests/(\\d+)(?:/|$)"));
+  static const QRegularExpression ghRx(QStringLiteral("^/(.+/[^/]+)/pull/(\\d+)(?:/|$)"));
   if(const auto m = glabRx.match(path); m.hasMatch()) {
     r.glab = true;
     r.project = m.captured(1);
@@ -275,6 +324,7 @@ QVariantMap ownersReportVariant(const CodeOwnersReport& report, const PrInfo& pr
   QVariantMap v = report.toVariant();
   v[QStringLiteral("prNumber")] = pr.number;
   v[QStringLiteral("prUrl")] = pr.url;
+  v[QStringLiteral("headSha")] = pr.headSha;
   v[QStringLiteral("prTitle")] = pr.title;
   v[QStringLiteral("flavor")] = glab ? QStringLiteral("gitlab") : QStringLiteral("github");
   v[QStringLiteral("fileCount")] = fileCount;
@@ -288,6 +338,7 @@ QVariantMap ownersReasonVariant(const QString& reason, const QString& host, bool
                      {QStringLiteral("flavor"), glab ? QStringLiteral("gitlab") : QStringLiteral("github")},
                      {QStringLiteral("prNumber"), pr.number},
                      {QStringLiteral("prUrl"), pr.url},
+                     {QStringLiteral("headSha"), pr.headSha},
                      {QStringLiteral("prTitle"), pr.title},
                      {QStringLiteral("baseRef"), pr.baseRef}};
 }
@@ -680,12 +731,6 @@ void ForgeApi::pageStep(const ForgeAuth& auth,
 void ForgeApi::fetchLogin(const ForgeAuth& auth, const std::function<void(const QString&, int)>& done) {
   get(auth, QStringLiteral("/user"), [done](const Reply& r) {
     done(r.ok() ? parseForgeLogin(r.body) : QString(), r.status);
-  });
-}
-
-void ForgeApi::probeProject(const ForgeAuth& auth, const QString& project, const std::function<void(bool, int)>& done) {
-  get(auth, projectBase(auth, project), [done](const Reply& r) {
-    done(r.ok(), r.status);
   });
 }
 

@@ -8,7 +8,7 @@ InstallModes:
   - silentWithProgress
 UpgradeBehavior: install
 ReleaseDate: 2026-10-25
-# installer/tabless.iss: AppId shared with lowkey and heap, so the ARP entry is the same program.
+# Match the stable AppId in installer/tabless.iss so upgrades keep one entry in Installed Apps.
 ProductCode: '{6F4C9E2A-3B7D-4E1F-9A6C-0D2B1E8F5A44}_is1'
 Installers:
   # "All users" (Program Files) is the installer's default and asks for elevation itself.

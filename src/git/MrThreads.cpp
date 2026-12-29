@@ -16,6 +16,13 @@ namespace heap::git {
 
 namespace {
 
+int discussionReadStatus(const ForgeApi::Reply& reply, bool parsed) {
+  if(!reply.ok()) {
+    return reply.status;
+  }
+  return parsed ? 200 : 422;
+}
+
 QString bare(const QString& handle) {
   QString s = handle.trimmed();
   while(s.startsWith(QLatin1Char('@'))) {
@@ -153,6 +160,8 @@ MrThreadFacts parseGitlabDiscussions(const QByteArray& pages, const QString& mrU
       }
       t.resolvable = anyResolvable;
       t.resolved = anyResolvable && allResolved;
+      t.canResolve = anyResolvable && !allResolved;
+      t.canReply = !t.resolved && !d.value(QStringLiteral("individual_note")).toBool(!anyResolvable);
       t.noteCount = static_cast<int>(t.notes.size());
       t.starter = t.notes.first().author;
       f.threads.append(t);
@@ -172,10 +181,12 @@ QByteArray githubThreadsQuery(const QString& owner, const QString& repo, int num
   static const QString kQuery = QStringLiteral(
       "query($owner:String!,$name:String!,$number:Int!){viewer{login}"
       "repository(owner:$owner,name:$name){pullRequest(number:$number){"
-      "reviewThreads(first:100){nodes{id isResolved path line "
+      "reviewThreads(first:100){nodes{id isResolved viewerCanResolve viewerCanReply path line "
       "head:comments(first:1){nodes{author{login}}} "
-      "comments(last:20){totalCount nodes{databaseId author{login} body createdAt url}}}}"
-      "comments(last:50){totalCount nodes{databaseId author{login} body createdAt url}}"
+      "comments(last:20){totalCount pageInfo{startCursor hasPreviousPage} nodes{databaseId:fullDatabaseId author{login} body createdAt "
+      "url}}}}"
+      "comments(last:50){totalCount pageInfo{startCursor hasPreviousPage} nodes{databaseId:fullDatabaseId author{login} body createdAt "
+      "url}}"
       "timelineItems(last:50,itemTypes:[REVIEW_REQUESTED_EVENT,PULL_REQUEST_REVIEW,PULL_REQUEST_COMMIT]){nodes{__typename "
       "... on ReviewRequestedEvent{createdAt requestedReviewer{... on User{login}}} "
       "... on PullRequestReview{author{login} submittedAt state} "
@@ -189,7 +200,7 @@ MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok) {
   const QJsonObject root = QJsonDocument::fromJson(raw).object();
   const QJsonObject data = root.value(QStringLiteral("data")).toObject();
   const QJsonObject pr = data.value(QStringLiteral("repository")).toObject().value(QStringLiteral("pullRequest")).toObject();
-  const bool good = !pr.isEmpty();
+  const bool good = !pr.isEmpty() && root.value(QStringLiteral("errors")).toArray().isEmpty();
   if(ok != nullptr) {
     *ok = good;
   }
@@ -197,12 +208,18 @@ MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok) {
     return f;
   }
   f.viewer = data.value(QStringLiteral("viewer")).toObject().value(QStringLiteral("login")).toString();
+  const auto before = [](const QJsonObject& comments) {
+    const auto page = comments.value(QStringLiteral("pageInfo")).toObject();
+    return page.value(QStringLiteral("hasPreviousPage")).toBool() ? page.value(QStringLiteral("startCursor")).toString() : QString();
+  };
   for(const auto& tv : pr.value(QStringLiteral("reviewThreads")).toObject().value(QStringLiteral("nodes")).toArray()) {
     const QJsonObject o = tv.toObject();
     MrThread t;
     t.id = o.value(QStringLiteral("id")).toString();
     t.resolvable = true;
     t.resolved = o.value(QStringLiteral("isResolved")).toBool();
+    t.canResolve = !t.resolved && o.value(QStringLiteral("viewerCanResolve")).toBool();
+    t.canReply = !t.resolved && o.value(QStringLiteral("viewerCanReply")).toBool();
     t.path = o.value(QStringLiteral("path")).toString();
     t.line = o.value(QStringLiteral("line")).toInt();
     const QJsonArray head = o.value(QStringLiteral("head")).toObject().value(QStringLiteral("nodes")).toArray();
@@ -210,6 +227,7 @@ MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok) {
       t.starter = head.first().toObject().value(QStringLiteral("author")).toObject().value(QStringLiteral("login")).toString();
     }
     const QJsonObject comments = o.value(QStringLiteral("comments")).toObject();
+    t.before = before(comments);
     for(const auto& cv : comments.value(QStringLiteral("nodes")).toArray()) {
       t.notes.append(githubNote(cv.toObject()));
     }
@@ -222,6 +240,7 @@ MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok) {
   MrThread general;
   general.id = QStringLiteral("conversation");
   const QJsonObject conv = pr.value(QStringLiteral("comments")).toObject();
+  general.before = before(conv);
   for(const auto& cv : conv.value(QStringLiteral("nodes")).toArray()) {
     general.notes.append(githubNote(cv.toObject()));
   }
@@ -373,35 +392,6 @@ QHash<QString, ThreadIgnore> ignoresOf(const QJsonObject& store, const QString& 
   return out;
 }
 
-QJsonObject rebaseIgnores(const QJsonObject& now, const QJsonObject& from, const QJsonObject& to, bool* clean) {
-  QJsonObject out = now;
-  bool ok = true;
-  QSet<QString> keys;
-  for(auto it = from.constBegin(); it != from.constEnd(); ++it) {
-    keys.insert(it.key());
-  }
-  for(auto it = to.constBegin(); it != to.constEnd(); ++it) {
-    keys.insert(it.key());
-  }
-  for(const QString& k : std::as_const(keys)) {
-    const QJsonValue a = from.value(k);
-    const QJsonValue b = to.value(k);
-    if(a == b) {
-      continue;
-    }
-    ok = ok && now.value(k) == a;
-    if(b.isUndefined()) {
-      out.remove(k);
-    } else {
-      out.insert(k, b);
-    }
-  }
-  if(clean != nullptr) {
-    *clean = ok;
-  }
-  return out;
-}
-
 MrWaits summarizeWaits(const MrBrief& mr, const MrThreadFacts& facts, const QString& me, const QHash<QString, ThreadIgnore>& ignores) {
   MrWaits w;
   if(!mr.open || bare(me).isEmpty()) {
@@ -531,6 +521,15 @@ void MrThreadWatch::clear() {
   emit changed();
 }
 
+void MrThreadWatch::invalidate(const QString& url) {
+  auto it = m_entries.find(url);
+  if(it != m_entries.end()) {
+    it->generation = ++m_generation;
+    it->reading = false;
+    it->readStamp.clear();
+  }
+}
+
 void MrThreadWatch::setFactsForTests(const QString& url, const MrThreadFacts& facts, const QString& stamp) {
   Entry& e = m_entries[url];
   e.facts = facts;
@@ -583,6 +582,8 @@ void MrThreadWatch::read(const WatchedMr& mr) {
     return;
   }
   m_entries[mr.url].reading = true;
+  const auto generation = ++m_generation;
+  m_entries[mr.url].generation = generation;
   ++m_reads;
   QPointer<MrThreadWatch> self(this);
   const QString url = mr.url;
@@ -595,13 +596,13 @@ void MrThreadWatch::read(const WatchedMr& mr) {
     m_api->getAllPages(
         mr.auth.withFeature(heap::net::features::mrThreads()),
         path,
-        [self, url, stamp](const ForgeApi::Reply& last, const QByteArray& pages) {
+        [self, url, stamp, generation](const ForgeApi::Reply& last, const QByteArray& pages) {
           if(!self) {
             return;
           }
           bool ok = false;
           const MrThreadFacts f = last.ok() ? parseGitlabDiscussions(pages, url, &ok) : MrThreadFacts{};
-          self->finish(url, stamp, f, ok ? 200 : (last.ok() ? 422 : last.status), last.held);
+          self->finish(url, stamp, generation, f, discussionReadStatus(last, ok), last.held);
         },
         10);
     return;
@@ -610,19 +611,20 @@ void MrThreadWatch::read(const WatchedMr& mr) {
   const QString repo = mr.project.section(QLatin1Char('/'), 1, 1);
   m_api->graphql(mr.auth.withFeature(heap::net::features::mrThreads()),
                  githubThreadsQuery(owner, repo, mr.number),
-                 [self, url, stamp](const ForgeApi::Reply& r) {
+                 [self, url, stamp, generation](const ForgeApi::Reply& r) {
                    if(!self) {
                      return;
                    }
                    bool ok = false;
                    const MrThreadFacts f = r.ok() ? parseGithubThreads(r.body, &ok) : MrThreadFacts{};
-                   self->finish(url, stamp, f, ok ? 200 : (r.ok() ? 422 : r.status), r.held);
+                   self->finish(url, stamp, generation, f, discussionReadStatus(r, ok), r.held);
                  });
 }
 
-void MrThreadWatch::finish(const QString& url, const QString& stamp, const MrThreadFacts& facts, int status, bool held) {
+void MrThreadWatch::finish(
+    const QString& url, const QString& stamp, quint64 generation, const MrThreadFacts& facts, int status, bool held) {
   auto it = m_entries.find(url);
-  if(it == m_entries.end()) {
+  if(it == m_entries.end() || it->generation != generation) {
     return;  // closed or gone meanwhile
   }
   it->reading = false;

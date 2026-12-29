@@ -59,6 +59,95 @@ TestCase {
         return open(p, i);
     }
 
+    function test_jira_required_fields_and_server_options() {
+        const workflow = createTemporaryQmlObject('import TodoCpp; JiraTransitionDialog {}', host);
+        verify(workflow !== null);
+        compare(workflow.sending, false);
+        const dialog = createTemporaryQmlObject('import TodoCpp; TicketDialog {}', host);
+        verify(dialog !== null);
+        compare(dialog.ready, false);
+        const fields = createTemporaryQmlObject('import TodoCpp; TrackerFormFields {}', host);
+        verify(fields !== null);
+        fields.fields = [{key:"tier", kind:"choice", required:true, label:"Tier", options:[{id:"12",label:"High"}]},
+                         {key:"due", kind:"date", required:true, label:"Due", options:[]}];
+        compare(fields.complete, false);
+        fields.values = {tier:"wrong",due:"2026-09-10"};
+        compare(fields.complete, false);
+        fields.values = {tier:"12",due:"2026-09-10"};
+        compare(fields.complete, true);
+        verify(fields.summary().includes("High"));
+        fields.values = {tier:"12", due:"2026-02-29"};
+        compare(fields.complete, false);
+        fields.fields = [{key:"when", kind:"datetime", required:true, label:"When", options:[]},
+                         {key:"people", kind:"users", required:true, label:"People", options:[]}];
+        fields.values = {when:"2026-09-11T09:00", people:"a,b"};
+        compare(fields.complete, false);
+        fields.values = {when:"2026-09-11T09:00+03:00", people:"a,b"};
+        compare(fields.complete, true);
+        fields.names = {".a":"Alice", ".b":"Bob"};
+        verify(fields.summary().includes("Alice (a), Bob (b)"));
+        fields.values = {when:"2026-09-11T09:00+03:00", people:"a,a"};
+        compare(fields.complete, false);
+        fields.address = "different";
+        verify(!fields.summary().includes("Alice"));
+        const worklog = createTemporaryQmlObject('import TodoCpp; WorklogDialog {}', host);
+        verify(worklog !== null);
+        compare(worklog.canSend, false);
+        compare(worklog.duration(3661), "01:01:01");
+    }
+
+    function test_diff_targets_use_correct_side_and_independent_line_numbers() {
+        const dialog = createTemporaryQmlObject('import TodoCpp; ReviewDialog {}', host);
+        verify(dialog !== null);
+        const rows = dialog.rows("--- src/a\n+++ src/b\n@@ -21,2 +23,3 @@\n same\n-old\n+new\n+extra\n@@ -70,0 +85 @@\n+last");
+        compare(rows[0].side, "");
+        compare(rows[3].side, "");
+        compare(rows[4].side, "LEFT");
+        compare(rows[4].line, 22);
+        compare(rows[5].side, "RIGHT");
+        compare(rows[5].line, 24);
+        compare(rows[8].line, 85);
+    }
+
+    function test_unlinked_reply_has_its_own_address_and_no_destination_on_the_current_review() {
+        const dialog = createTemporaryQmlObject('import TodoCpp; ReviewDialog {}', host);
+        const row = {localKey: "local:old", thread: "d1", head: "abc", body: "A only", url: tc.url, account: "Work"};
+        dialog.draftRows = [row];
+        dialog.draftsOpen = true;
+        dialog.open();
+        tryVerify(() => dialog.opened);
+        findChild(dialog, "review-drafts-list").currentIndex = 0;
+        const preview = findChild(dialog, "review-draft-preview");
+        tryCompare(preview, "text", "A only");
+        verify(preview.readOnly);
+        verify(dialog.draftLabel(row).includes(tc.url));
+        verify(dialog.draftLabel(row).includes("d1"));
+        compare(dialog.original, null);
+        verify(!findChild(dialog, "review-draft-open-original").visible);
+        verify(!findChild(dialog, "review-draft-reuse").visible);
+        verify(!dialog.canSend);
+        dialog.close();
+    }
+
+    function test_an_unconfirmed_reply_offers_a_read_before_another_post() {
+        const dialog = createTemporaryQmlObject('import TodoCpp; ReviewDialog {}', host);
+        dialog.section = "conversation";
+        dialog.threadId = "d1";
+        dialog.pendingReply = {id: "attempt", last: "15"};
+        dialog.open();
+        tryVerify(() => dialog.opened);
+        const check = findChild(dialog, "review-reply-check");
+        verify(check.visible);
+        verify(dialog.needsCheck);
+        verify(!dialog.canSend);
+        dialog.ask("reply");
+        verify(!findChild(dialog, "review-confirm").visible);
+        dialog.pendingReply = {};
+        verify(!dialog.needsCheck);
+        verify(!check.visible);
+        dialog.close();
+    }
+
     function test_i_sets_the_focused_thread_aside_and_undo_brings_it_back() {
         const s = setUp(false);
         const p = s.panel;
@@ -114,6 +203,22 @@ TestCase {
         mouseClick(ready(p, 1), 20, 10, Qt.RightButton);
         tryVerify(() => menu.opened, 1000);
         compare(findChild(menu, "task-thread-menu-ignore").text, I18n.t("threads.menu.unignore"));
+        menu.close();
+    }
+
+    function test_a_menu_cannot_ignore_a_reply_that_arrived_after_it_opened() {
+        const p = setUp(false).panel;
+        const menu = findChild(p, "task-thread-menu");
+        const index = p.threads.findIndex(row => row.id === "d1");
+        verify(index >= 0);
+        mouseClick(ready(p, index), 20, 10, Qt.RightButton);
+        tryVerify(() => menu.opened);
+        const shown = menu.target;
+        verify(AppController.setMrThreadsForTest("gitlab", tc.url, "Retry webhooks on 5xx", "fin", [], "fin", tc.threads(true)));
+        tryVerify(() => p.threads.some(row => row.id === shown.id && row.last !== shown.last));
+        p.toggleIgnore(shown, index, false);
+        compare(p.ignoredThreads.length, 0);
+        compare(p.threads.length, 2);
         menu.close();
     }
 

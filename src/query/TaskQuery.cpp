@@ -1,6 +1,7 @@
 #include "board/ColumnCategory.h"
 #include "chrono/ChronoParser.h"
 #include "local/Effective.h"
+#include "query/ExpressionSyntax.h"
 #include "query/TaskQuery.h"
 
 #include <QDateTime>
@@ -8,6 +9,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
+#include <QUrl>
 
 namespace heap::query {
 
@@ -15,6 +17,7 @@ namespace {
 
 const QSet<QString>& knownFields() {
   static const QSet<QString> f = {QStringLiteral("status"),
+                                  QStringLiteral("id"),
                                   QStringLiteral("remote"),
                                   QStringLiteral("priority"),
                                   QStringLiteral("deadline"),
@@ -36,32 +39,56 @@ const QSet<QString>& knownFields() {
 
 // Whitespace-separated tokens, except that a double-quoted run stays one token
 // including its quotes, so "OR" can still mean the literal word.
-QStringList tokenize(const QString& text) {
+QStringList tokenize(const QString& text, bool& unclosedQuote) {
   QStringList out;
   QString cur;
   bool quoted = false;
-  bool any = false;
+  // Brackets delimit groups at word boundaries. Keep function names,
+  // URLs, ordinary prose and quoted names such as "QA (staging)" intact.
+  static const QRegularExpression kBool(QStringLiteral(R"((?:^|\s)(?:AND|OR|И|ИЛИ|\|)(?:\s|$))"),
+                                        QRegularExpression::CaseInsensitiveOption);
+  const bool grouped = (text.contains(QLatin1Char('(')) || text.contains(QLatin1Char(')'))) &&
+                       (text.contains(QLatin1Char(':')) || text.contains(QLatin1Char('=')) || kBool.match(text).hasMatch());
+  int depth = 0;
+  int literal = 0;
+  auto finish = [&] {
+    if(!cur.isEmpty()) {
+      out << cur;
+      cur.clear();
+    }
+    literal = 0;
+  };
   for(const QChar c : text) {
     if(c == QLatin1Char('"')) {
       quoted = !quoted;
-      cur.append(c);
-      any = true;
-      continue;
-    }
-    if(c.isSpace() && !quoted) {
-      if(any) {
-        out << cur;
+    } else if(!quoted) {
+      if(c.isSpace()) {
+        finish();
+        continue;
       }
-      cur.clear();
-      any = false;
-      continue;
+      if(grouped && c == QLatin1Char('(')) {
+        if(cur.isEmpty() || cur == QLatin1String("-")) {
+          out << (cur + c);
+          cur.clear();
+          ++depth;
+          continue;
+        }
+        ++literal;
+      } else if(grouped && c == QLatin1Char(')')) {
+        if(literal > 0) {
+          --literal;
+        } else if(depth > 0 || !cur.contains(QLatin1String("://"))) {
+          finish();
+          out << QString(c);
+          --depth;
+          continue;
+        }
+      }
     }
     cur.append(c);
-    any = true;
   }
-  if(any) {
-    out << cur;
-  }
+  finish();
+  unclosedQuote = quoted;
   // Saved filters and command-palette queries can bypass TopBar. Accept
   // Jira's common status = "On Hold" syntax here too, without rewriting
   // quoted free text. Equality names the tracker, ':' the local column.
@@ -258,7 +285,8 @@ QString haystackOf(const Task& t) {
   for(const LocalTag& l : t.local.tags) {
     parts << l.id;
   }
-  parts << t.local.notes << t.local.commentDraft;
+  parts << t.local.notes;
+  parts.append(heap::local::draftTexts(t.local));
   return foldSearch(parts.join(QChar(' ')));
 }
 
@@ -295,7 +323,7 @@ bool textMatches(const QString& haystack, const QString& freeText) {
 // Two clauses on a field a task holds one value of ("p0 p1", "status:todo
 // status:prog") can never both match: in one group they read as either
 // (A1-25). Returns whether `cl` was folded into an earlier clause.
-bool TaskQuery::mergeSingleValued(QVector<Clause>& group, const Clause& cl) {
+bool TaskQuery::mergeSingleValued(Group& group, const Clause& cl) {
   if(cl.negate || (cl.op != Op::Eq && cl.op != Op::In) || !cl.special.isEmpty()) {
     return false;
   }
@@ -303,7 +331,8 @@ bool TaskQuery::mergeSingleValued(QVector<Clause>& group, const Clause& cl) {
      cl.field != QLatin1String("remote")) {
     return false;
   }
-  for(Clause& prev : group) {
+  for(qsizetype i = group.mergeStart; i < group.clauses.size(); ++i) {
+    Clause& prev = group.clauses[i];
     if(prev.field != cl.field || prev.negate || (prev.op != Op::Eq && prev.op != Op::In) || !prev.special.isEmpty()) {
       continue;
     }
@@ -312,7 +341,7 @@ bool TaskQuery::mergeSingleValued(QVector<Clause>& group, const Clause& cl) {
         prev.values << v;
       }
     }
-    prev.statusIds.unite(cl.statusIds);
+    prev.exactIds.unite(cl.exactIds);
     prev.op = prev.values.size() > 1 ? Op::In : Op::Eq;
     return true;
   }
@@ -330,9 +359,11 @@ QStringList queryFields() {
 
 QSet<QString> TaskQuery::statusIds() const {
   QSet<QString> out;
-  for(const QVector<Clause>& group : m_groups) {
-    for(const Clause& c : group) {
-      out.unite(c.statusIds);
+  for(const Group& group : m_groups) {
+    for(const Clause& c : group.clauses) {
+      if(c.field == QLatin1String("status")) {
+        out.unite(c.exactIds);
+      }
     }
   }
   return out;
@@ -346,31 +377,91 @@ TaskQuery TaskQuery::compile(
   // Done is a kind of column, not the id "done": is:open listed the cards of
   // a user's "Shipped" column (IDIOT-TASKS-10).
   q.m_doneIds = heap::board::doneColumnIds(statuses);
-  q.m_groups.append(QVector<Clause>());
-  // The search words of each OR group, parallel to m_groups. Without an OR
-  // they are the one free text the caller substring-matches; with one, each
-  // group's words are a clause of that group, so "a OR b" means either word
-  // rather than the phrase "a b" (TASKS-4).
+  // A group holds a conjunction. Alternatives and parentheses point to other
+  // groups by index, so deeply nested filters never expand into a cross product.
+  q.m_groups.append(Group{});
   QVector<QStringList> groupWords(1);
-  const auto addWord = [&groupWords](const QString& w) {
-    groupWords.last() << foldSearch(w);
+  QVector<int> parents;
+  int group = 0;
+  bool expectingTerm = true;
+  QString lastOperator;
+  const auto nextGroup = [&] {
+    q.m_groups.append(Group{});
+    groupWords.append(QStringList{});
+    return static_cast<int>(q.m_groups.size() - 1);
   };
-
-  for(QString token : tokenize(text)) {
-    if(token.compare(QStringLiteral("OR"), Qt::CaseInsensitive) == 0 || token.compare(QStringLiteral("ИЛИ"), Qt::CaseInsensitive) == 0 ||
-       token == QStringLiteral("|")) {
-      if(!q.m_groups.constLast().isEmpty() || !groupWords.constLast().isEmpty()) {
-        q.m_groups.append(QVector<Clause>());
-        groupWords.append(QStringList());
+  const auto addWord = [&](const QString& w) {
+    groupWords[group] << foldSearch(w);
+  };
+  const auto malformed = [&](const QString& token) {
+    q.m_isQuery = true;
+    q.m_malformed = true;
+    if(!q.m_unknown.contains(token)) {
+      q.m_unknown << token;
+    }
+  };
+  bool unclosedQuote = false;
+  const auto tokens = tokenize(text, unclosedQuote);
+  if(unclosedQuote) {
+    malformed(QStringLiteral("\""));
+    return q;
+  }
+  for(QString token : tokens) {
+    if(token == QLatin1String("(") || token == QLatin1String("-(")) {
+      if(parents.size() >= 32) {
+        malformed(token);
+        return q;
       }
       q.m_isQuery = true;
+      Clause nested;
+      nested.negate = token.startsWith(QLatin1Char('-'));
+      nested.nested = nextGroup();
+      q.m_groups[group].clauses.append(nested);
+      parents.append(group);
+      group = nested.nested;
+      expectingTerm = true;
+      lastOperator.clear();
       continue;
     }
-    if(token == QStringLiteral("AND") || token == QStringLiteral("И")) {
+    if(token == QLatin1String(")")) {
+      if(parents.isEmpty() || expectingTerm) {
+        malformed(token);
+        return q;
+      }
+      group = parents.takeLast();
+      expectingTerm = false;
+      lastOperator.clear();
       continue;
     }
+    const bool either = isDisjunction(token);
+    if(either || isConjunction(token)) {
+      if(expectingTerm) {
+        malformed(token);
+        return q;
+      }
+      if(either) {
+        q.m_isQuery = true;
+        const int next = nextGroup();
+        q.m_groups[group].next = next;
+        group = next;
+      } else {
+        // Explicit AND between two single-valued fields is an intersection.
+        // Keep the normal multi-select shorthand ("p0 p1") within each term.
+        q.m_groups[group].mergeStart = q.m_groups.at(group).clauses.size();
+      }
+      lastOperator = token;
+      expectingTerm = true;
+      continue;
+    }
+    lastOperator.clear();
+    expectingTerm = false;
     if(token.startsWith(QLatin1Char('"')) && token.endsWith(QLatin1Char('"'))) {
-      addWord(token.mid(1, token.size() - 2).toLower());
+      const auto phrase = token.mid(1, token.size() - 2);
+      if(phrase.trimmed().isEmpty()) {
+        malformed(token);
+        return q;
+      }
+      addWord(phrase.toLower());
       continue;
     }
     token.remove(QLatin1Char('"'));
@@ -400,7 +491,11 @@ TaskQuery TaskQuery::compile(
       spec = token.mid(1);
     } else if(!looksLikeFieldToken(token, &field, &spec)) {
       if(negate) {
-        q.m_negatedWords << foldSearch(token);
+        Clause negative;
+        negative.negate = true;
+        negative.field = QStringLiteral("text");
+        negative.values << foldSearch(token);
+        q.m_groups[group].clauses.append(negative);
         q.m_isQuery = true;
       } else {
         addWord(token.toLower());
@@ -430,6 +525,15 @@ TaskQuery TaskQuery::compile(
     Clause cl;
     cl.field = field == QLatin1String("due") ? QStringLiteral("deadline") : field;
     cl.negate = negate;
+    if(field == QLatin1String("id")) {
+      // Log and reminder links can name many tasks. These are exact local
+      // identifiers, including case, never substrings of descriptions.
+      for(const auto& tokenId : spec.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        cl.exactIds.insert(QUrl::fromPercentEncoding(tokenId.trimmed().toUtf8()));
+      }
+      q.m_groups[group].clauses.append(std::move(cl));
+      continue;
+    }
     cl.op = takeOp(spec);
     for(const QString& raw : spec.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
       QString v = raw.trimmed().toLower();
@@ -458,17 +562,17 @@ TaskQuery TaskQuery::compile(
           const QString id = m.value(QStringLiteral("id")).toString();
           const QString name = m.value(QStringLiteral("name")).toString();
           if(id.toLower() == v || name.toLower() == v || slug(name) == vs || slug(id) == vs) {
-            cl.statusIds.insert(id);
+            cl.exactIds.insert(id);
             hit = true;
           }
         }
         if(statuses.isEmpty()) {
-          cl.statusIds.insert(v);  // no catalog: ids as typed
+          cl.exactIds.insert(v);  // no catalog: ids as typed
           hit = true;
         }
         ok = ok && hit;
       }
-      ok = ok && !cl.statusIds.isEmpty();
+      ok = ok && !cl.exactIds.isEmpty();
     } else if(cl.field == QLatin1String("priority")) {
       QStringList norm;
       if(cl.values.size() == 1 && cl.values.first() == QLatin1String("none")) {
@@ -554,13 +658,27 @@ TaskQuery TaskQuery::compile(
         continue;
       }
     }
-    if(!mergeSingleValued(q.m_groups.last(), cl)) {
-      q.m_groups.last().append(cl);
+    auto& current = q.m_groups[group];
+    if(!mergeSingleValued(current, cl)) {
+      current.clauses.append(cl);
     }
   }
-  if(q.m_groups.size() > 1 && q.m_groups.constLast().isEmpty() && groupWords.constLast().isEmpty()) {
-    q.m_groups.removeLast();  // a trailing OR
-    groupWords.removeLast();
+  if(!parents.isEmpty()) {
+    malformed(QStringLiteral("("));
+  }
+  if(!lastOperator.isEmpty()) {
+    // While typing, show the term already entered. Do not allow bulk edits
+    // with an unfinished expression.
+    q.m_unknown << lastOperator;
+    if(group > 0 && q.m_groups[group].clauses.isEmpty() && groupWords[group].isEmpty()) {
+      q.m_groups.removeLast();
+      groupWords.removeLast();
+      for(auto& part : q.m_groups) {
+        if(part.next == group) {
+          part.next = -1;
+        }
+      }
+    }
   }
   if(q.m_groups.size() == 1) {
     q.m_freeText = groupWords.constFirst().join(QChar(' '));
@@ -571,7 +689,10 @@ TaskQuery TaskQuery::compile(
       Clause words;
       words.field = QStringLiteral("text");
       words.values << groupWords.at(i).join(QChar(' '));
-      q.m_groups[i].append(words);
+      q.m_groups[i].clauses.append(words);
+    } else if(q.m_groups.at(i).clauses.isEmpty()) {
+      // An unknown condition must never turn an OR branch into "match all".
+      q.m_malformed = true;
     }
   }
   return q;
@@ -601,8 +722,11 @@ bool TaskQuery::clauseMatches(const Clause& c, const Task& t, const QString& hay
   if(c.field == QLatin1String("text")) {
     return textMatches(haystack, c.values.constFirst());
   }
+  if(c.field == QLatin1String("id")) {
+    return c.exactIds.contains(t.id);
+  }
   if(c.field == QLatin1String("status")) {
-    return c.statusIds.contains(t.status) || c.statusIds.contains(t.status.toLower());
+    return c.exactIds.contains(t.status) || c.exactIds.contains(t.status.toLower());
   }
   if(c.field == QLatin1String("priority")) {
     if(c.special == QLatin1String("none")) {
@@ -652,7 +776,7 @@ bool TaskQuery::clauseMatches(const Clause& c, const Task& t, const QString& hay
       if(v == QLatin1String("notes")) {
         hit = !t.local.notes.trimmed().isEmpty();
       } else if(v == QLatin1String("draft")) {
-        hit = !t.local.commentDraft.trimmed().isEmpty();
+        hit = heap::local::hasDraft(t.local);
       } else if(v == QLatin1String("checklist")) {
         hit = !t.local.checklist.isEmpty();
       } else if(v == QLatin1String("links")) {
@@ -762,32 +886,26 @@ bool TaskQuery::matches(const Task& t, const QString& haystack) const {
     }
     return built;
   };
-  if(!m_negatedWords.isEmpty()) {
-    for(const QString& w : m_negatedWords) {
-      if(hay().contains(w)) {
-        return false;
+  if(m_malformed) {
+    return false;
+  }
+  const auto anyOf = [&](const auto& self, int group) -> bool {
+    for(int i = group; i >= 0; i = m_groups.at(i).next) {
+      bool all = true;
+      for(const Clause& c : m_groups.at(i).clauses) {
+        const bool hit = c.nested >= 0 ? self(self, c.nested) : clauseMatches(c, t, c.field == QLatin1String("text") ? hay() : QString());
+        if(hit == c.negate) {
+          all = false;
+          break;
+        }
+      }
+      if(all) {
+        return true;
       }
     }
-  }
-  bool anyClauses = false;
-  for(const QVector<Clause>& group : m_groups) {
-    if(group.isEmpty()) {
-      continue;
-    }
-    anyClauses = true;
-    bool all = true;
-    for(const Clause& c : group) {
-      const bool hit = c.field == QLatin1String("text") ? clauseMatches(c, t, hay()) : clauseMatches(c, t, QString());
-      if(hit == c.negate) {
-        all = false;
-        break;
-      }
-    }
-    if(all) {
-      return true;
-    }
-  }
-  return !anyClauses;
+    return false;
+  };
+  return m_groups.isEmpty() || anyOf(anyOf, 0);
 }
 
 QSet<QString> openlyBlockedIds(const QVector<Task>& tasks, const std::function<bool(const Task&)>& isDone) {

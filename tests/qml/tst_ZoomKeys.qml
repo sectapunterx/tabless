@@ -181,17 +181,25 @@ TestCase {
     }
 
     function test_not_while_recording_a_key() {
-        const hk = popup("HotkeysPanel");
-        verify(hk !== null);
-        hk.capturingId = "theme.toggle";
+        tc.win.runCommand("hotkeys.edit");
+        tryCompare(AppController, "currentView", "settings");
+        let chip = null;
+        tryVerify(() => {
+            chip = find(tc.win.contentItem, it => it.objectName === "hotkey-chip-theme.toggle");
+            return !!chip && chip.visible;
+        }, 5000);
+        chip.forceActiveFocus();
+        keyClick(Qt.Key_Return);
+        tryVerify(() => tc.win.shortcutRecording && !tc.win._zoomKeysOn);
         try {
-            verify(!tc.win._zoomKeysOn);
             keyClick(Qt.Key_Equal, Qt.ControlModifier);
             compare(Theme.scale, 1);
+            if (tc.win.shortcutRecording) keyClick(Qt.Key_Escape);
         } finally {
-            hk.capturingId = "";
+            tc.win.leaveSettings();
+            AppController.resetShortcut("theme.toggle");
         }
-        verify(tc.win._zoomKeysOn);
+        tryVerify(() => !tc.win.shortcutRecording && tc.win._zoomKeysOn);
     }
 
     // The capture window is a window of its own: the keys there are its own.

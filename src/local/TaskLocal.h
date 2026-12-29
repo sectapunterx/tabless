@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QJsonObject>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 // What the developer keeps on top of a task (ADR 0001, APP-244). No sync path
@@ -78,15 +79,23 @@ struct TaskLocal {
   QVector<LocalLink> related;
   // Local draft. Sync never publishes this text.
   QString commentDraft;
+  QJsonObject trackerDrafts;  // addressed tracker edits and private input versions under local/
+  QJsonObject reviewDrafts;   // addressed by profile, source, merge request and thread
+  QJsonObject issueDrafts;    // one per account/site, including pending verification
   // The column a task was in when "Done" (d) took it out, so a second d puts
   // it back there (APP-268).
   QString doneFrom;
   // What the timer recorded, session by session (APP-251). The task's
   // trackedSeconds is their sum, kept in step by every write.
   QVector<TimerSession> sessions;
+  QJsonObject worklogs;     // session id -> confirmed or pending intervals, independent of the plan and estimate
+  QJsonObject reviewLinks;  // Jira ticket -> all folded reviews by full MR / PR URL
   // "Remind me" (APP-319), mine on any card: at a moment, or `remindLead`
   // minutes before the task's own time (its plan, else its deadline), which
   // follows the task when it moves. Invalid / -1 = none.
+  // A moved, renamed, archived or completed successor still fulfils the
+  // original occurrence. Reopening its parent must not fork a second run.
+  QString nextOccurrenceId;
   QDateTime remindAt;
   int remindLead = -1;
   // A reminder to self rather than a piece of work (dogfood 2026-10-22):
@@ -103,6 +112,11 @@ struct TaskLocal {
 namespace heap::local {
 
 bool isEmpty(const TaskLocal& l);
+
+// Drafts are searchable locally, and their attachment links must stay
+// reachable. Addresses, heads and receipts are not user-authored text.
+bool hasDraft(const TaskLocal& l);
+QStringList draftTexts(const TaskLocal& l);
 
 // `compact` drops empty fields (state.json, so a task with nothing local stays
 // byte-identical); the sync form writes every key, because the three-way

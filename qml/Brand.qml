@@ -1,7 +1,4 @@
-// Tabless — brand singleton for Qt 6 / QML (heap until 0.8.0, lowkey until
-// APP-283)
-// Drop this in qml/ and register as a singleton in qt_add_qml_module().
-// Then use Brand.accent, Brand.bg, Brand.fontMono, Brand.tagline, etc.
+// Typography, wordmark and shared Tabless identity.
 
 pragma Singleton
 import QtQuick

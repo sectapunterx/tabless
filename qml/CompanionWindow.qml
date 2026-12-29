@@ -9,42 +9,35 @@ import TodoCpp
 // Companion mini-panel (PLAN 5a + 5b): a compact surface summoned over any app
 // by global hotkey (Ctrl+Alt+Space) or a click on the tray icon. Never raises
 // the main window unless the user asks for something that needs it.
-Window {
+ToolWindow {
     id: root
     objectName: "companion-window"
-    flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-    transientParent: null
-    color: "transparent"
-    width: Theme.px(440)
-    height: Math.min(Theme.px(560), Math.max(Theme.px(320), cardCol.implicitHeight + Theme.sp2xl))
-    visible: false
-    title: Brand.name
-
-    property var hostScreen: null
+    preferredWidth: Theme.px(440)
+    preferredHeight: Math.min(Theme.px(560), Math.max(Theme.px(320), cardCol.implicitHeight + 2 * Theme.spXl))
     property string activeTab: "now" // "now" | "scratchpad"
-    property int _rev: 0
     property bool _wasActive: false
 
     signal openMainRequested()
     signal openTaskRequested(string taskId)
     signal openCommandLineRequested()
-    signal openMeetingNoteRequested(string eventId, var date)
+    signal openMeetingNoteRequested(string eventId, var date, string sourceDay)
     signal openNotesRequested()
     signal captured(string title, string body, string taskId)
+    signal quickCaptureRequested(string raw)
 
     function _switchCandidates() {
         const out = [];
         const m = AppController.tasks;
         const rId = m.roleOf("id"), rTitle = m.roleOf("title"),
-              rCat = m.roleOf("category"), rArch = m.roleOf("archived"),
-              rKey = m.roleOf("externalId");
+              rStatus = m.roleOf("status"), rArch = m.roleOf("archived"),
+              rKey = m.roleOf("externalKey");
         const curId = root.activeTask ? String(root.activeTask.id || "") : "";
         for (let i = 0; i < m.rowCount(); i++) {
             const idx = m.index(i, 0);
             if (m.data(idx, rArch)) continue;
-            if (String(m.data(idx, rCat)) === "done") continue;
+            if (AppController.statusCategory(String(m.data(idx, rStatus))) === "done") continue;
             const id = String(m.data(idx, rId));
-            if (id === curId) continue;
+            if (id === curId && root.activeTask.profileId === AppController.activeProfileId) continue;
             const key = String(m.data(idx, rKey) || "");
             out.push({ id: id, key: key || id, title: String(m.data(idx, rTitle) || id) });
             if (out.length >= 8) break;
@@ -52,64 +45,25 @@ Window {
         return out;
     }
 
-    readonly property bool _timerRunning: {
-        void(root._rev);
-        const rt = AppController.runningTimer();
-        return !!(rt && rt.id);
+    FocusState {
+        id: focusState
+        enabled: root.visible && root.visibility !== Window.Minimized && root.activeTab === "now"
+        showSessionClock: false
     }
-    Timer {
-        interval: root._timerRunning ? 1000 : 30000
-        repeat: true
-        running: root.visible && root.visibility !== Window.Minimized
-        onTriggered: root._rev++
-    }
-    Connections {
-        target: AppController.tasks
-        function onDataChanged() { root._rev++; }
-        function onModelReset() { root._rev++; }
-    }
-    Connections {
-        target: AppController.events
-        function onDataChanged() { root._rev++; }
-        function onModelReset() { root._rev++; }
-    }
-    Connections {
-        target: AppController
-        function onMrThreadsChanged() { root._rev++; }
-        function onFocusedGitChanged() { root._rev++; }
-    }
+    readonly property var stateData: focusState.data
+    readonly property var activeTask: stateData.activeTask || null
+    readonly property var checklist: focusState.nextSteps
+    readonly property var nextMeeting: focusState.meeting
 
-    readonly property var stateData: root._rev >= 0 && root.visible ? AppController.companionData() : ({})
-    readonly property var activeTask: root.stateData.activeTask || null
-    readonly property var checklist: root.activeTask && root.activeTask.checklist ? root.activeTask.checklist : []
-    readonly property var nextMeeting: root.stateData.nextMeeting || null
-    readonly property var waits: root.stateData.waits || []
-
-    function _syncScratch() {
-        const txt = AppController.scratchpadText();
-        if (scratchField.text !== txt) scratchField.text = txt;
-    }
-
-    function _fmtClock(sec) {
-        const s = Math.max(0, Number(sec) || 0);
-        const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
-        const p2 = (n) => (n < 10 ? "0" : "") + n;
-        return h > 0 ? h + ":" + p2(m) + ":" + p2(r) : m + ":" + p2(r);
-    }
+    function _syncScratch() { scratchBinding.reload(); }
 
     function summon() {
-        root._rev++;
+        focusState.refresh();
         if (root.visible && root.active) {
             root.hide();
             return;
         }
-        let g = Qt.rect(Screen.virtualX, Screen.virtualY, Screen.width, Screen.height);
-        if (root.hostScreen && root.hostScreen.availableGeometry) {
-            root.screen = root.hostScreen;
-            g = root.hostScreen.availableGeometry;
-        }
-        root.x = g.x + Math.round((g.width - root.width) / 2);
-        root.y = g.y + Math.round(g.height * 0.14);
+        root.positionForHost(0.14, 0);
         root._wasActive = false;
         root.show();
         root.raise();
@@ -125,11 +79,20 @@ Window {
     function _submitQuick() {
         const raw = quickField.text.trim();
         if (raw.length === 0) return;
-        const draft = AppController.quickTaskDraft(raw, new Date());
+        const now = new Date();
+        const parsed = AppController.captureParse(raw, now, []);
+        if (parsed.profileId || parsed.profileAmbiguous || parsed.ticketTaken || AppController.reminderCapture(raw, now, []).found
+                || AppController.classifyTaskKind(raw) === "contact") {
+            quickField.clear();
+            root.hide();
+            root.quickCaptureRequested(raw);
+            return;
+        }
+        const draft = AppController.quickTaskDraft(raw, now);
         if (String(draft.title || "").trim().length === 0) return;
-        if (AppController.saveTask(draft)) {
+        if (AppController.saveCapturedTask(draft, {})) {
             quickField.text = "";
-            root._rev++;
+            focusState.refresh();
             root.captured(I18n.t("capture.done").arg(draft.id), draft.title, draft.id);
         }
     }
@@ -137,7 +100,7 @@ Window {
     onActiveChanged: {
         if (root.active) { root._wasActive = true; return; }
         if (root._wasActive && root.visible) {
-            if (root.activeTab === "scratchpad") AppController.setScratchpadText(scratchField.text);
+            if (root.activeTab === "scratchpad") scratchBinding.flush();
             root.hide();
         }
     }
@@ -151,7 +114,7 @@ Window {
 
         Keys.onPressed: (e) => {
             if (e.key === Qt.Key_Escape) {
-                if (root.activeTab === "scratchpad") AppController.setScratchpadText(scratchField.text);
+                if (root.activeTab === "scratchpad") scratchBinding.flush();
                 root.hide();
                 e.accepted = true;
             } else if ((e.modifiers & Qt.ControlModifier) && e.key === Qt.Key_K) {
@@ -161,8 +124,38 @@ Window {
             }
         }
 
+        Flickable {
+            id: cardScroll
+            objectName: "companion-scroll"
+            anchors.fill: parent
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            contentWidth: width
+            contentHeight: cardCol.implicitHeight + 2 * Theme.spXl
+            QQC.ScrollBar.vertical: ThinScrollBar {}
+
+            function reveal() {
+                const child = root.activeFocusItem;
+                if (!child || !root.visible || height <= 0) return;
+                let parentItem = child.parent;
+                while (parentItem && parentItem !== cardCol) parentItem = parentItem.parent;
+                if (!parentItem) return;
+                const y0 = child.mapToItem(cardCol, 0, 0).y + Theme.spXl;
+                const y1 = y0 + child.height;
+                if (y0 < contentY || y1 > contentY + height)
+                    contentY = Math.max(0, Math.min(contentHeight - height, y0 - Theme.spMd, y1 + Theme.spMd - height));
+            }
+            onHeightChanged: Qt.callLater(cardScroll.reveal)
+            onContentHeightChanged: Qt.callLater(cardScroll.reveal)
+            Connections {
+                target: root
+                function onActiveFocusItemChanged() { Qt.callLater(cardScroll.reveal); }
+            }
+        }
+
         ColumnLayout {
             id: cardCol
+            parent: cardScroll.contentItem
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
@@ -221,7 +214,7 @@ Window {
                             ClickArea {
                                 label: I18n.t("companion.title")
                                 onActivated: {
-                                    if (root.activeTab === "scratchpad") AppController.setScratchpadText(scratchField.text);
+                                    if (root.activeTab === "scratchpad") scratchBinding.flush();
                                     root.activeTab = "now";
                                     quickField.forceActiveFocus();
                                 }
@@ -307,7 +300,7 @@ Window {
                             Text {
                                 visible: !!root.activeTask && (root.activeTask.elapsed > 0 || root.activeTask.isTiming)
                                 textFormat: Text.PlainText
-                                text: root.activeTask ? root._fmtClock(root.activeTask.elapsed) : ""
+                                text: root.activeTask ? focusState.clockText : ""
                                 color: root.activeTask && root.activeTask.isTiming ? Theme.signalNow : Theme.textMuted
                                 font.family: Theme.fontMono
                                 font.pixelSize: Theme.fsXs
@@ -318,8 +311,7 @@ Window {
                                 text: I18n.t("taskmenu.done")
                                 onClicked: {
                                     if (!root.activeTask) return;
-                                    AppController.toggleDone([root.activeTask.id]);
-                                    root._rev++;
+                                    focusState.act("done");
                                 }
                             }
                             PillButton {
@@ -336,9 +328,7 @@ Window {
                                 text: root.activeTask && root.activeTask.isTiming ? I18n.t("today.stopTimer") : I18n.t("today.startTimer")
                                 onClicked: {
                                     if (!root.activeTask) return;
-                                    if (root.activeTask.isTiming) AppController.stopTaskTimer(root.activeTask.id);
-                                    else AppController.startTaskTimer(root.activeTask.id);
-                                    root._rev++;
+                                    focusState.toggleTimer();
                                 }
                             }
                         }
@@ -354,12 +344,13 @@ Window {
                             visible: !!root.activeTask
                             Layout.fillWidth: true
                             spacing: Theme.spSm
-                            StatusRing { category: "prog" }
+                            StatusRing { category: focusState.task.category || "todo" }
                             Text {
                                 id: activeTaskTitle
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText
-                                text: root.activeTask ? (root.activeTask.title || "") : ""
+                                text: root.activeTask ? (root.activeTask.profileId !== AppController.activeProfileId
+                                        ? root.activeTask.profile + " · " : "") + (root.activeTask.title || "") : ""
                                 elide: Text.ElideRight
                                 color: Theme.text
                                 font.family: Theme.fontUi
@@ -369,9 +360,9 @@ Window {
                                     label: activeTaskTitle.text
                                     onActivated: {
                                         if (!root.activeTask) return;
-                                        const id = root.activeTask.id;
+                                        const t = root.activeTask;
                                         root.hide();
-                                        root.openTaskRequested(id);
+                                        AppController.focusTaskAction("open", t.id, t.profileId);
                                     }
                                 }
                             }
@@ -385,6 +376,16 @@ Window {
                                 font.family: Theme.fontMono
                                 font.pixelSize: Theme.fsXs
                             }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            visible: !!focusState.breadcrumb
+                            text: focusState.breadcrumb
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
                         }
                         // Inline clickable checklist (up to 4 open/recent items)
                         Repeater {
@@ -420,8 +421,7 @@ Window {
                                     label: String(ckItem.modelData.text || "")
                                     onActivated: {
                                         if (!root.activeTask) return;
-                                        AppController.toggleChecklistItem(root.activeTask.id, ckItem.modelData.id);
-                                        root._rev++;
+                                        focusState.act("check", ckItem.modelData.id);
                                     }
                                 }
                             }
@@ -495,8 +495,9 @@ Window {
                                     if (!root.nextMeeting) return;
                                     const eid = String(root.nextMeeting.id || "");
                                     const dt = root.nextMeeting.date || AppController.today;
+                                    const sourceDay = String(root.nextMeeting.sourceDay || "");
                                     root.hide();
-                                    root.openMeetingNoteRequested(eid, dt);
+                                    root.openMeetingNoteRequested(eid, dt, sourceDay);
                                 }
                             }
                             PillButton {
@@ -515,59 +516,17 @@ Window {
                     }
                 }
 
-                // Waiting on me (top 3)
-                ColumnLayout {
-                    visible: root.waits.length > 0
+                // The same review queue as Today. Hidden windows do no work.
+                Loader {
+                    objectName: "companion-reviews"
                     Layout.fillWidth: true
-                    spacing: Theme.spXs
-                    Text {
-                        textFormat: Text.PlainText
-                        text: I18n.t("companion.waits") + " · " + root.waits.length
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
-                    }
-                    Repeater {
-                        model: root.waits.slice(0, 3)
-                        delegate: Rectangle {
-                            id: wRow
-                            required property var modelData
-                            Layout.fillWidth: true
-                            implicitHeight: Theme.px(32)
-                            radius: Theme.radiusMd
-                            color: wCA.hovered ? Theme.panel2 : "transparent"
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: Theme.spSm; anchors.rightMargin: Theme.spSm
-                                spacing: Theme.spSm
-                                Text {
-                                    Layout.fillWidth: true
-                                    textFormat: Text.PlainText
-                                    text: String(wRow.modelData.title || "")
-                                    elide: Text.ElideRight
-                                    color: Theme.text
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsSm
-                                }
-                                Text {
-                                    textFormat: Text.PlainText
-                                    text: String(wRow.modelData.age || "")
-                                    color: Theme.textDim
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsXs
-                                }
-                            }
-                            ClickArea {
-                                id: wCA
-                                label: String(wRow.modelData.title || "")
-                                onActivated: {
-                                    const tid = String(wRow.modelData.taskId || "");
-                                    const url = String(wRow.modelData.url || "");
-                                    root.hide();
-                                    if (tid.length > 0) root.openTaskRequested(tid);
-                                    else if (url.length > 0) AppController.openExternalLink(url);
-                                }
-                            }
+                    active: focusState.enabled
+                    visible: !!item && (item as SidebarWaits).hasAny
+                    sourceComponent: SidebarWaits {
+                        limit: 3
+                        onTaskRequested: id => {
+                            root.openTaskRequested(id);
+                            root.hide();
                         }
                     }
                 }
@@ -637,14 +596,19 @@ Window {
                             font.pixelSize: Theme.fsSm
                             wrapMode: TextEdit.Wrap
                             selectByMouse: true
-                            onTextChanged: scratchSaveTimer.restart()
+                            ScratchpadBinding { id: scratchBinding; editor: scratchField }
+                            Component.onDestruction: scratchBinding.flush()
                         }
                     }
                 }
-                Timer {
-                    id: scratchSaveTimer
-                    interval: 400
-                    onTriggered: AppController.setScratchpadText(scratchField.text)
+                PillButton {
+                    objectName: "companion-legacy-scratchpad"
+                    visible: !!scratchBinding.candidate && !scratchBinding.dirty
+                    text: I18n.t("companion.resumePinned").arg(scratchBinding.candidate)
+                    onClicked: {
+                        AppController.usePinnedScratchpad(scratchBinding.document);
+                        scratchBinding.reload();
+                    }
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -653,12 +617,8 @@ Window {
                         objectName: "companion-extract-tasks"
                         text: I18n.t("companion.extractTasks")
                         onClicked: {
-                            AppController.setScratchpadText(scratchField.text);
-                            const nid = AppController.scratchpadNoteId();
-                            const n = AppController.extractNoteActionItems(nid);
-                            root._syncScratch();
-                            root._rev++;
-                            AppController.showToast(n > 0 ? I18n.t("companion.extracted").arg(n) : I18n.t("companion.extractNone"));
+                            scratchBinding.extract();
+                            focusState.refresh();
                         }
                     }
                     Item { Layout.fillWidth: true }
@@ -666,7 +626,7 @@ Window {
                         objectName: "companion-open-notes"
                         text: I18n.t("companion.openInNotes")
                         onClicked: {
-                            AppController.setScratchpadText(scratchField.text);
+                            if (!scratchBinding.flush()) return;
                             const nid = AppController.scratchpadNoteId();
                             if (nid) AppController.activeNoteId = nid;
                             root.hide();
@@ -742,7 +702,7 @@ Window {
                         label: swRow.modelData.title
                         onActivated: {
                             AppController.startTaskTimer(swRow.modelData.id);
-                            root._rev++;
+                            focusState.refresh();
                             switchTaskPopup.close();
                         }
                     }

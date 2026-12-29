@@ -66,7 +66,7 @@ inline QVector<DueChime> dueMeetingChimes(const QVector<CalEvent>& occurrences,
       continue;
     }
     const QDateTime startsAt(e.date, hourToTime(e.start));
-    if(now >= startsAt) {
+    if(now >= startsAt || snoozed.contains(meetingReminderKey(e.id, startsAt))) {
       continue;  // under way: too late for a countdown
     }
     // The latest moment that has come, if it came just now.

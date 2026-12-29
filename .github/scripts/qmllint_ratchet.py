@@ -21,7 +21,7 @@ Usage:
 
 <qmllint.json> is what `cmake --build build --target all_qmllint_json` writes.
 The counts depend on the Qt version's qmllint, so the baseline must come from
-the Qt that CI runs (install-qt-action 6.9.1): take it from the job's
+the Qt that CI runs (install-qt-action 6.9.3): take it from the job's
 `qmllint` artifact rather than from a local build on a different Qt.
 """
 

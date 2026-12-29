@@ -15,6 +15,33 @@ import TodoCpp
 QtObject {
     id: activity
 
+    // A personal column and a remote workflow state are separate. One policy
+    // feeds the document, context menu, list and board, also for MR/PR cards.
+    readonly property var _statusProviders: AppController.trackerWriteProviders
+    readonly property var _movableReviews: {
+        let sources = {};
+        try { sources = JSON.parse(AppController.appSettingsJson || "{}").integrations || {}; }
+        catch (e) { return []; }
+        return Object.keys(sources).filter(id => !!sources[id].reviewMovable);
+    }
+    function canPublishStatus(ticket: var) : bool {
+        return !!ticket && !!ticket.provider && !ticket.review && activity._statusProviders.includes(ticket.provider);
+    }
+    function columnLock(ticket: var) : string {
+        if (!ticket || !ticket.provider) return "";
+        if (ticket.review) return activity._movableReviews.includes(ticket.provider) ? "" : I18n.t("ticket.lockReview");
+        if (!activity.canPublishStatus(ticket)) return "";
+        if (ticket.gone) return I18n.t("taskcard.gone.tip");
+        if (ticket.outOfScope) return I18n.t("ticket.lockOutside");
+        return "";
+    }
+    function columnHint(ticket: var) : string {
+        if (!ticket || !ticket.provider) return "";
+        const status = ticket.remoteStatus ? I18n.t("taskcard.trackerStatus").arg(ticket.remoteStatus) + "\n" : "";
+        return status + (activity.columnLock(ticket)
+                || I18n.t(activity.canPublishStatus(ticket) ? "ticket.publishAfterReview" : "ticket.localColumn"));
+    }
+
     // id -> { busy: { sync|test|oauth|signin: started ms }, error, errorAt, syncedAt }
     property var states: ({})
 

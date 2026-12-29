@@ -1,6 +1,5 @@
-// Design gaps 0.9.4, group "tasks" (docs/DESIGN-GAPS-0.9.4.md): the app
-// against the reference sheets — board, list, calendar, menus, dialogs,
-// Settings → Appearance — and the binding loops the log showed (b-01, b-23).
+// Personal task views, menus, dialogs and appearance settings.
+// Keep the layout and binding-loop regressions in docs/DESIGN-DECISIONS.md covered.
 import QtQuick
 import QtQuick.Controls
 import QtTest
@@ -145,30 +144,31 @@ TestCase {
         wait(50);
         const captions = all(board, "column-drop-local-only", []);
         verify(captions.length > 0);
-        // The caption sits in the column's header row, after the count.
+        // The caption shares the header with the name, replacing the count.
         const colOf = (it) => { let c = it; while (c && c.dropLocalOnly === undefined) c = c.parent; return c; };
         const at = captions.findIndex(c => colOf(c) && !colOf(c).folded);
         verify(at >= 0, "no open column");
         const caption = captions[at];
         const col = colOf(caption);
-        captions[0] = caption;
+        const head = findChild(col, "column-name");
+        const count = findChild(col, "column-count");
+        verify(head && count);
         verify(!caption.visible);
         col.dropLocalOnly = true;
         col.dragOver = true;
-        wait(50);
-        {
-            verify(captions[0].visible, "no caption while the card is over the column");
-            compare(captions[0].text, I18n.t("kanban.drop.localOnly"));
-            verify(!captions[0].truncated, "the caption is cut");
-            verify(!all(col, "column-count", [])[0].visible, "the count keeps the caption's room");
-            const head = all(col, "column-name", [])[0];
-            verify(head !== undefined);
-            const yc = captions[0].mapToItem(col, 0, captions[0].height / 2).y;
-            const yh = head.mapToItem(col, 0, head.height / 2).y;
-            verify(Math.abs(yc - yh) <= 2, "not on the header line");
-        }
+        tryCompare(caption, "visible", true);
+        compare(caption.text, I18n.t("kanban.drop.localOnly"));
+        tryVerify(() => caption.width > 0 && !caption.truncated, 2000, "the caption is cut");
+        verify(!count.visible, "the count keeps the caption's room");
+        // Even before the next layout pass the two labels need a common center.
+        const center = item => item.mapToItem(col, 0, item.height / 2).y;
+        verify(Math.abs(center(caption) - center(head)) <= 2, "not on the header line");
+        tryVerify(() => {
+            const start = caption.mapToItem(col, 0, 0).x;
+            return start >= head.mapToItem(col, head.width, 0).x && start + caption.width <= col.width + 1;
+        }, 2000, "the local-only hint overlaps the title or crosses the column edge");
         col.dragOver = false;
-        verify(all(col, "column-count", [])[0].visible, "the count did not come back");
+        verify(count.visible, "the count did not come back");
         compare(I18n.dict.ru["kanban.drop.localOnly"], "только здесь");
     }
 
@@ -214,6 +214,69 @@ TestCase {
         for (const d of dates) compare(d.width, dates[0].width, "date column width differs: " + d.text);
         const pris = all(l, "list-row-priority", []).filter(p => p.visible);
         for (const p of pris) compare(p.mapToItem(l, 0, 0).x, pris[0].mapToItem(l, 0, 0).x, "P out of line");
+    }
+
+    function test_list_due_and_plan_are_distinct_on_one_day() {
+        Style.apply("bold");
+        const start = today(10, 0), finish = today(17, 0);
+        addTask({ title: "uniqueclock dual", scheduledAt: start, scheduledHasTime: true, hasTime: true, dueAt: finish, dueHasTime: true });
+        addTask({ title: "uniqueclock planned", scheduledAt: start, scheduledHasTime: true, hasTime: true });
+        const l = createTemporaryQmlObject('import TodoCpp; TaskListView { anchors.fill: parent }', host);
+        l.groupBy = "tickets";
+        l.searchText = "uniqueclock";
+        l.refresh();
+        const lines = name => all(l, name, []).filter(d => d.visible && d.text.length > 0);
+        tryVerify(() => lines("list-row-date").length === 2, 2000);
+        const first = lines("list-row-date");
+        const deadline = first.find(d => d.text.includes(I18n.fmtTime(finish)));
+        const scheduled = first.find(d => d.text.includes(I18n.fmtTime(start)));
+        verify(!!deadline && !!scheduled, first.map(d => d.text).join(" / "));
+        const second = lines("list-row-planned-date");
+        compare(second.length, 1);
+        compare(second[0].parent, deadline.parent);
+        verify(second[0].text.includes(I18n.fmtTime(start)));
+        compare(second[0].text, scheduled.text);
+        compare(scheduled.color, Theme.textMuted);
+        compare(deadline.color, Theme.signalNow);
+        verify(!deadline.truncated && !second[0].truncated);
+        const allDay = l.rowDates({ due: today(), when: today(), dueHasTime: false, whenHasTime: false }, false);
+        compare(allDay.second, "");
+        verify(allDay.first.includes(I18n.t("task.due.today")));
+        const midnight = l.rowDates({ due: today(), when: today(), whenHasTime: true }, true);
+        verify(midnight.second.includes(I18n.fmtTime(today())));
+    }
+
+    function test_list_hints_follow_the_enabled_scheme_and_rebinding() {
+        Style.apply("bold");
+        const was = AppController.keymapScheme;
+        AppController.keymapScheme = "classic";
+        const l = createTemporaryQmlObject('import TodoCpp; TaskListView { width: 580; height: 600 }', host);
+        const key = name => findChild(l, "list-key-list.hint." + name);
+        try {
+            tryVerify(() => !!key("done"));
+            compare(key("done").text, AppController.shortcutText("task.done"));
+            compare(key("mark").text, AppController.shortcutText("board.toggleSelect"));
+            compare(key("move").text, AppController.shortcutText("board.cursorDown") + " " + AppController.shortcutText("board.cursorUp"));
+            const hints = findChild(l, "list-hints");
+            for (const name of ["move", "done", "schedule", "open", "menu", "keys", "mark"]) {
+                const group = key(name).parent;
+                tryVerify(() => group.mapToItem(hints, group.width, group.height).x <= hints.width
+                                 && group.mapToItem(hints, group.width, group.height).y <= hints.height);
+            }
+            verify(AppController.setShortcut("task.done", "Ctrl+Alt+F9"));
+            tryVerify(() => !!key("done") && key("done").text === AppController.keyText("Ctrl+Alt+F9"));
+            verify(AppController.setShortcut("task.done", ""));
+            tryVerify(() => !key("done"));
+            AppController.resetShortcut("task.done");
+            AppController.keymapScheme = "vim";
+            tryVerify(() => !!key("done") && key("done").text === "d");
+            compare(key("mark").text, AppController.shortcutText("selection.toggle"));
+            compare(key("move").text, "j k");
+        } finally {
+            AppController.keymapScheme = "classic";
+            AppController.resetShortcut("task.done");
+            AppController.keymapScheme = was;
+        }
     }
 
     // ── b-07: both delete rows of an event's menu are red ──

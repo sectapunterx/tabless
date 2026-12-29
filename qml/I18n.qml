@@ -34,6 +34,27 @@ QtObject {
         return AppController.i18nLookup(String(code), String(key));
     }
 
+    // Buttons, tooltips and menus stay alive when the keymap changes.
+    // Index their native display strings once per change. Calling an
+    // invokable per label both loses the dependency and scans the catalogue.
+    // Keep alternative bindings separate so an unbound key stays blank.
+    readonly property var _shortcutLabels: {
+        const labels = Object.create(null);
+        for (const binding of AppController.shortcuts) {
+            if (binding.sequence) labels[binding.id] = AppController.keyText(binding.sequence);
+        }
+        return labels;
+    }
+
+    function shortcut(id: string): string {
+        return _shortcutLabels[id] || "";
+    }
+
+    function keyHint(id: string, label: string, unbound: string): string {
+        const key = shortcut(id);
+        return key ? t(label).arg(key) : t(unbound);
+    }
+
     function hasLang(code, key) {
         return AppController.i18nHas(String(code), String(key));
     }
@@ -82,6 +103,19 @@ QtObject {
             i = n === 1 ? 0 : 1;
         }
         return forms[Math.min(i, forms.length - 1)].replace("%1", n);
+    }
+    // One elapsed duration format for the sidebar, task, day and focus
+    // surfaces. Timings are absolute so a suspended window catches up.
+    function elapsedAt(task: var, nowMs: real) : real {
+        const base = Number(task.trackedSeconds || 0);
+        const start = task.startedAt && task.startedAt.getTime ? task.startedAt.getTime() : NaN;
+        return base + (Number.isFinite(start) ? Math.max(0, Math.floor((nowMs - start) / 1000)) : 0);
+    }
+    function fmtElapsed(value: real) : string {
+        const s = Math.max(0, Math.floor(value || 0));
+        const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+        const pad = n => String(n).padStart(2, "0");
+        return (h > 0 ? h + ":" + pad(m) : String(m)) + ":" + pad(s % 60);
     }
     function fmtMinutes(m) {
         const n = Math.max(0, Math.round(Number(m) || 0));

@@ -6,7 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Tabless reads 13 trackers today ([the list](https://github.com/sectapunterx/tabless/blob/master/docs/INTEGRATIONS.md)). Search the open `tracker` issues first — a 👍 on an existing one counts.
+        Check the [integration guide](https://github.com/sectapunterx/tabless/blob/master/docs/INTEGRATIONS.md) for supported connections and actions.
+        If there’s an open `tracker` request, add your use case there. Leave out company URLs and private data.
   - type: input
     id: name
     attributes:
@@ -33,7 +34,7 @@ body:
     id: needs
     attributes:
       label: What you'd want from it
-      description: Usually the issues assigned to you, their status and due dates. Anything beyond that?
+      description: Which task would you finish in Tabless? Mention any limits on permissions, sign-in or network access.
   - type: checkboxes
     id: help
     attributes:

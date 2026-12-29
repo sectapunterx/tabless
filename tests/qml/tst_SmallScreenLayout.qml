@@ -189,9 +189,10 @@ TestCase {
         verify(title.width >= Theme.px(440));
         verify(main.width - d.width >= Theme.px(400), "the view beside the sheet is squeezed");
         // Whole pixels: a sheet at x.5 drew its text between pixels.
-        // The animation driver can miss a frame under parallel compilation.
-        // Wait for PanelArrival to finish before checking exact pixel alignment.
-        tryCompare(d, "opacity", 1, 2000);
+        // QtTest compares real numbers with a tolerance. Opacity can be
+        // within that tolerance one frame before the translation reaches 0.
+        tryVerify(() => d.opacity === 1 && d.transform[0].x === 0, 2000,
+                  "the task panel did not finish sliding into place");
         compare(sceneX(d), Math.round(sceneX(d)), "the sheet stands between pixels");
         // Закрыть.
         mouseClick(byName("task-doc-close-area", d));

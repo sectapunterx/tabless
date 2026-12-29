@@ -241,7 +241,7 @@ bool open(const QString& path) {
   const QMutexLocker lock(&s.mutex);
   auto f = std::make_unique<QFile>(path);
   if(!f->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-    qWarning("heap: cannot open HEAP_FRAME_LOG %s", qUtf8Printable(path));
+    qWarning("Tabless: cannot open HEAP_FRAME_LOG %s", qUtf8Printable(path));
     return false;
   }
   s.file = std::move(f);

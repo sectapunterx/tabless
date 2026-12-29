@@ -50,6 +50,10 @@ QVector<Label> mergeLabels(const QVector<Label>& local,
 // expected to carry. Stable across launches; empty for an unknown provider.
 QString scopeFingerprint(const ProviderDescriptor& d, const QVariantMap& cfg);
 
+// Keep the full pull scope for reads and approvals. An unsent local draft
+// can use the connection instead so a filter edit does not orphan it.
+QString ticketAddress(const QString& profile, const Task& task, const QString& scope);
+
 // Add or drop `field` from a conflict list, keeping the rest in order.
 void setConflict(QStringList& conflicts, const QString& field, bool on);
 

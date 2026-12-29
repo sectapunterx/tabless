@@ -68,6 +68,12 @@ class MdDocument : public QObject {
     return m_text;
   }
 
+  // An immutable, implicitly shared snapshot for the links pane. Never
+  // force a synchronous parse just to fill a secondary view.
+  MdAst cachedAstFor(const QString& source) const {
+    return !m_dirty && source == m_text ? m_ast : MdAst{};
+  }
+
   void setText(const QString& text);
 
   QObject* model() {

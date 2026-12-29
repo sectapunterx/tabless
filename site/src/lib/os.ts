@@ -17,9 +17,10 @@ export function detectOS(userAgent: string, platform = ''): DetectedOS {
   const pf = platform.toLowerCase();
   if (/android|iphone|ipad|ipod|mobile/.test(ua)) return 'mobile';
   // iPadOS reports itself as a Mac; a touch-capable "Mac" is caught by the caller.
-  if (pf.includes('win') || ua.includes('windows')) return 'windows';
+  if (/cros|chrome os/.test(ua + ' ' + pf)) return null;
+  if (pf.startsWith('win') || ua.includes('windows')) return 'windows';
   if (pf.includes('mac') || ua.includes('mac os x') || ua.includes('macintosh')) return 'macos';
-  if (pf.includes('linux') || ua.includes('linux') || ua.includes('x11') || ua.includes('cros')) return 'linux';
+  if (pf.includes('linux') || ua.includes('linux')) return 'linux';
   return null;
 }
 

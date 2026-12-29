@@ -79,8 +79,7 @@ QQC.Popup {
 
     function _shortcut(id) {
         if (!id || id.length === 0) return "";
-        const raw = AppController.shortcuts.length >= 0 ? AppController.shortcutFor(id) : "";
-        return raw ? AppController.keyText(String(raw)) : "";
+        return I18n.shortcut(id);
     }
 
     component GroupHead: Text {

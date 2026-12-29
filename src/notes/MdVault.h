@@ -29,6 +29,12 @@
 // which side wins when both changed — can be tested without a filesystem.
 namespace heap::notes {
 
+// Kept in the machine-local root registry, outside the source-id keyspace.
+// A picker can return /var while macOS records the source under /private/var.
+inline QString chosenRootKey(const QString& source) {
+  return QStringLiteral("chosen/") + source;
+}
+
 // One file, as it will be written.
 struct VaultFile {
   // Relative to the vault root, with '/' separators: "meetings/2026/standup.md".
@@ -156,7 +162,15 @@ inline QString contentHash(const QString& title, const QString& body) {
 }
 
 inline QString contentHash(const Note& n) {
-  return contentHash(n.title, n.body);
+  // Compare authored fields, not generated IDs, mtimes or export paths. Include
+  // unknown YAML so metadata-only changes round trip, including key removal.
+  QCryptographicHash h(QCryptographicHash::Sha256);
+  for(const QString* field : {&n.title, &n.body, &n.folder, &n.frontmatter}) {
+    h.addData((*field).toUtf8());
+    h.addData(QByteArrayView("\0", 1));
+  }
+  h.addData(n.pinned ? QByteArrayView("1", 1) : QByteArrayView("0", 1));
+  return QStringLiteral("v2:") + QString::fromLatin1(h.result().toHex());
 }
 
 namespace detail {
@@ -468,25 +482,34 @@ struct VaultSource {
 // Decide, file by file, what an import does. Pure: nothing is changed until
 // the caller applies the plan, so the same function drives a preview.
 //
-// A file finds its note by the id heap wrote into its frontmatter, then by the
-// path it was last imported from or exported to, then — for notes that predate
-// this bookkeeping — by the path an export would give the note. Never by a
-// lowercased title: "Meeting", "Meeting" and "meeting" are three notes.
+// Paths and file IDs only have meaning within their source. A moved folder
+// must be rebound explicitly. A new source cannot claim another vault's note
+// just because the repositories share a file path or a frontmatter ID.
 inline QVector<VaultPlanItem> planImport(const QVector<Note>& existing,
                                          const QVector<VaultSource>& files,
                                          const std::function<QString()>& newId,
-                                         const QString& conflictSuffix) {
+                                         const QString& conflictSuffix,
+                                         const QString& source = {},
+                                         const QString& relocatedFrom = {}) {
   QHash<QString, int> byId;
   QHash<QString, int> byVaultPath;
   QHash<QString, int> byNaturalPath;
   QSet<QString> naturalTaken;
   for(int i = 0; i < existing.size(); ++i) {
     const Note& n = existing.at(i);
+    if(n.vaultSource != source) {
+      const bool oldRoot = !relocatedFrom.isEmpty() && n.vaultSource == relocatedFrom;
+      const bool legacy = n.vaultSource.isEmpty() && !n.vaultPath.isEmpty() && relocatedFrom == QLatin1String("legacy");
+      const bool localOnly = n.vaultSource.isEmpty() && n.vaultPath.isEmpty();
+      if(!oldRoot && !legacy && !localOnly) {
+        continue;
+      }
+    }
     byId.insert(n.id, i);
     if(!n.vaultPath.isEmpty()) {
-      byVaultPath.insert(n.vaultPath.toLower(), i);
-    } else {
-      const QString natural = detail::naturalPath(n).toLower();
+      byVaultPath.insert(n.vaultPath, i);
+    } else if(source.isEmpty()) {
+      const QString natural = detail::naturalPath(n);
       // Two old notes that would export to the same name cannot be told apart
       // by it; neither claims the file.
       if(naturalTaken.contains(natural)) {
@@ -499,6 +522,13 @@ inline QVector<VaultPlanItem> planImport(const QVector<Note>& existing,
   }
 
   QSet<int> claimed;
+  // A copied file may still carry another file's frontmatter ID. When
+  // both paths are present the original retains its note, even if a copy
+  // sorts first and is the only file selected for this import.
+  QSet<QString> incomingPaths;
+  for(const VaultSource& file : files) {
+    incomingPaths.insert(file.path);
+  }
   QSet<QString> usedIds;
   for(const Note& n : existing) {
     usedIds.insert(n.id);
@@ -522,17 +552,20 @@ inline QVector<VaultPlanItem> planImport(const QVector<Note>& existing,
     if(!fromFile.id.isEmpty()) {
       const auto it = byId.constFind(fromFile.id);
       if(it != byId.constEnd() && !claimed.contains(it.value())) {
-        match = it.value();
+        const QString& previousPath = existing.at(it.value()).vaultPath;
+        if(previousPath == src.path || !incomingPaths.contains(previousPath)) {
+          match = it.value();
+        }
       }
     }
     if(match < 0) {
-      const auto it = byVaultPath.constFind(src.path.toLower());
+      const auto it = byVaultPath.constFind(src.path);
       if(it != byVaultPath.constEnd() && !claimed.contains(it.value())) {
         match = it.value();
       }
     }
     if(match < 0) {
-      const auto it = byNaturalPath.constFind(src.path.toLower());
+      const auto it = byNaturalPath.constFind(src.path);
       if(it != byNaturalPath.constEnd() && !claimed.contains(it.value())) {
         match = it.value();
       }
@@ -550,6 +583,7 @@ inline QVector<VaultPlanItem> planImport(const QVector<Note>& existing,
         usedIds.insert(fromFile.id);
       }
       fromFile.vaultPath = src.path;
+      fromFile.vaultSource = source;
       fromFile.vaultHash = fileHash;
       item.note = fromFile;
       plan.append(item);
@@ -561,15 +595,13 @@ inline QVector<VaultPlanItem> planImport(const QVector<Note>& existing,
     const QString localHash = contentHash(local);
     Note next = local;
     next.vaultPath = src.path;
+    next.vaultSource = source;
     // The file version heap has now seen, whatever it decides below: the
     // next import of the same file is then not a conflict all over again.
     next.vaultHash = fileHash;
 
     if(localHash == fileHash) {
       item.action = VaultAction::Unchanged;
-      if(next.frontmatter.isEmpty()) {
-        next.frontmatter = fromFile.frontmatter;
-      }
     } else if(!local.vaultHash.isEmpty() && local.vaultHash == localHash) {
       // Untouched in heap since the last import: the file is the newer one.
       item.action = VaultAction::Update;
@@ -589,6 +621,7 @@ inline QVector<VaultPlanItem> planImport(const QVector<Note>& existing,
       copy.id = freshId();
       copy.title = fromFile.title + conflictSuffix;
       copy.vaultPath.clear();
+      copy.vaultSource.clear();
       copy.vaultHash.clear();
       item.copy = copy;
     }

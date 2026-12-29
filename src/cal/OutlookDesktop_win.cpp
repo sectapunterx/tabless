@@ -1,7 +1,8 @@
 // The COM half of OutlookDesktop.h: asks the desktop Outlook for the default
 // calendar's occurrences in a range. Plain IDispatch late binding, so the build
 // needs no Outlook type library and no ActiveQt — only ole32/oleaut32, which
-// every Windows has. Read-only: nothing here sets anything on an item.
+// every Windows has. Reads never mutate an item. Writes need a separate
+// explicitly confirmed action and an exact fresh target match.
 
 #include "cal/OutlookDesktop.h"
 #include "cal/OutlookWatch.h"
@@ -163,10 +164,24 @@ bool getBool(IDispatch* obj, const wchar_t* name) {
 
 int getInt(IDispatch* obj, const wchar_t* name) {
   Var r;
-  if(FAILED(invoke(obj, name, DISPATCH_PROPERTYGET, &r.v)) || FAILED(VariantChangeType(&r.v, &r.v, 0, VT_I4))) {
+  // VT_EMPTY converts to zero, which would turn missing BusyStatus into olFree.
+  if(FAILED(invoke(obj, name, DISPATCH_PROPERTYGET, &r.v)) || r.v.vt == VT_EMPTY || FAILED(VariantChangeType(&r.v, &r.v, 0, VT_I4))) {
     return -1;
   }
   return static_cast<int>(r.v.lVal);
+}
+
+// Do not treat an unavailable COM property as an explicit "off".
+int outlookAlarm(IDispatch* item) {
+  Var enabled;
+  if(FAILED(invoke(item, L"ReminderSet", DISPATCH_PROPERTYGET, &enabled.v)) ||
+     FAILED(VariantChangeType(&enabled.v, &enabled.v, 0, VT_BOOL))) {
+    return CalEvent::kReminderDefault;
+  }
+  if(enabled.v.boolVal == VARIANT_FALSE) {
+    return CalEvent::kReminderOff;
+  }
+  return getInt(item, L"ReminderMinutesBeforeStart");
 }
 
 // Outlook's DATE is local wall-clock time.
@@ -238,6 +253,73 @@ constexpr int kOlMeetingReceivedAndCanceled = 7;
 // enumerating for minutes.
 constexpr int kMaxItems = 5000;
 
+HRESULT applyChange(IDispatch* item, const OutlookChange& change) {
+  if(change.action == "alarm") {
+    // Change the selected appointment in the default folder only. Saving
+    // a personal reminder must not call Respond, Send or alter the series.
+    const int before = change.target.value("outlookReminder", CalEvent::kReminderDefault).toInt();
+    if(!validOutlookAlarm(change.target, change.alarm) || outlookAlarm(item) != before) {
+      return E_INVALIDARG;
+    }
+    const bool enable = change.alarm != CalEvent::kReminderOff;
+    const VARIANT flag = boolVar(enable);
+    if((before == CalEvent::kReminderOff || !enable) && FAILED(invoke(item, L"ReminderSet", DISPATCH_PROPERTYPUT, nullptr, {&flag}))) {
+      return E_FAIL;
+    }
+    if(enable) {
+      const auto minutes = intVar(change.alarm);
+      if(FAILED(invoke(item, L"ReminderMinutesBeforeStart", DISPATCH_PROPERTYPUT, nullptr, {&minutes}))) {
+        if(before == CalEvent::kReminderOff) {
+          const auto off = boolVar(false);
+          invoke(item, L"ReminderSet", DISPATCH_PROPERTYPUT, nullptr, {&off});
+        }
+        return E_FAIL;
+      }
+    }
+    if(FAILED(invoke(item, L"Save", DISPATCH_METHOD, nullptr))) {
+      return E_FAIL;
+    }
+    return getBool(item, L"Saved") && outlookAlarm(item) == change.alarm ? S_OK : E_FAIL;
+  }
+  const int code = outlookResponseCode(change.action);
+  if(code) {
+    // Respond returns the response; Send submits it. The original EntryID
+    // can cease to exist even if sending subsequently fails.
+    const VARIANT response = intVar(code);
+    const VARIANT noUI = boolVar(true);
+    const Disp reply = getObject(item, L"Respond", DISPATCH_METHOD, {&response, &noUI});
+    return reply ? invoke(reply.get(), L"Send", DISPATCH_METHOD, nullptr) : E_FAIL;
+  }
+  const bool personal = change.target.value("status").toInt() == 0;
+  if(change.action == "cancel" && personal) {
+    return invoke(item, L"Delete", DISPATCH_METHOD, nullptr);
+  }
+  HRESULT hr = E_INVALIDARG;
+  if(change.action == "cancel") {
+    const VARIANT cancelled = intVar(kOlMeetingCanceled);
+    hr = invoke(item, L"MeetingStatus", DISPATCH_PROPERTYPUT, nullptr, {&cancelled});
+  } else if(change.action == "move" && change.start.isValid()) {
+    const QDate day = change.start.date();
+    const QTime time = change.start.time();
+    SYSTEMTIME wall{};
+    wall.wYear = static_cast<WORD>(day.year());
+    wall.wMonth = static_cast<WORD>(day.month());
+    wall.wDay = static_cast<WORD>(day.day());
+    wall.wHour = static_cast<WORD>(time.hour());
+    wall.wMinute = static_cast<WORD>(time.minute());
+    VARIANT value{};
+    value.vt = VT_DATE;
+    if(!SystemTimeToVariantTime(&wall, &value.date)) {
+      return E_INVALIDARG;
+    }
+    hr = invoke(item, L"Start", DISPATCH_PROPERTYPUT, nullptr, {&value});
+  }
+  if(FAILED(hr)) {
+    return hr;
+  }
+  return invoke(item, personal ? L"Save" : L"Send", DISPATCH_METHOD, nullptr);
+}
+
 }  // namespace
 
 bool outlookDesktopAvailable() {
@@ -246,8 +328,13 @@ bool outlookDesktopAvailable() {
   return SUCCEEDED(CLSIDFromProgID(L"Outlook.Application", &clsid));
 }
 
-OutlookRead readOutlookCalendar(const QDateTime& from, const QDateTime& to) {
+OutlookRead readOutlookCalendar(const QDateTime& from, const QDateTime& to, const OutlookChange& change) {
   OutlookRead out;
+  const bool write = !change.action.isEmpty();
+  if(QStandardPaths::isTestModeEnabled() || (write && !outlookAllowedActions(change.target).contains(change.action))) {
+    out.error = "unavailable";
+    return out;
+  }
   const ComScope com;
   if(FAILED(com.hr) && com.hr != RPC_E_CHANGED_MODE) {
     out.error = QStringLiteral("COM ") + hrText(com.hr);
@@ -291,6 +378,11 @@ OutlookRead readOutlookCalendar(const QDateTime& from, const QDateTime& to) {
     return out;
   }
 
+  const QString store = getString(folder.get(), L"StoreID");
+  const QString folderId = getString(folder.get(), L"EntryID");
+  const QString account = getString(getObject(folder.get(), L"Store").get(), L"DisplayName");
+  QSet<QString> keys;
+  Disp candidate;
   Disp item = getObject(found.get(), L"GetFirst", DISPATCH_METHOD);
   while(item && out.items.size() < kMaxItems) {
     const int status = getInt(item.get(), L"MeetingStatus");
@@ -303,16 +395,71 @@ OutlookRead readOutlookCalendar(const QDateTime& from, const QDateTime& to) {
       it.location = getString(item.get(), L"Location");
       it.body = getString(item.get(), L"Body");
       it.responseStatus = getInt(item.get(), L"ResponseStatus");
+      it.busyStatus = getInt(item.get(), L"BusyStatus");
       QString gid = getString(item.get(), L"GlobalAppointmentID");
+      it.organizer = getString(item.get(), L"Organizer");
+      it.attendees = getString(item.get(), L"RequiredAttendees");
+      const QString optional = getString(item.get(), L"OptionalAttendees");
+      if(!optional.isEmpty()) {
+        if(!it.attendees.isEmpty()) {
+          it.attendees += "; ";
+        }
+        it.attendees += optional;
+      }
+      it.target = {{"store", store},
+                   {"folder", folderId},
+                   {"account", account},
+                   {"entry", getString(item.get(), L"EntryID")},
+                   {"global", gid},
+                   {"modified", getDate(item.get(), L"LastModificationTime")},
+                   {"start", it.start},
+                   {"end", it.end},
+                   {"allDay", it.allDay},
+                   {"subject", it.subject},
+                   {"recurrence", getInt(item.get(), L"RecurrenceState")},
+                   {"response", it.responseStatus},
+                   {"outlookReminder", outlookAlarm(item.get())},
+                   {"status", status},
+                   {"organizer", it.organizer},
+                   {"attendees", it.attendees}};
+      if(write && it.target == change.target) {
+        if(candidate) {
+          out.error = "conflict";
+          return out;
+        }
+        item.get()->AddRef();
+        candidate = Disp(item.get());
+      }
       if(gid.isEmpty()) {
         gid = getString(item.get(), L"EntryID");
       }
       if(!gid.isEmpty() && it.start.isValid()) {
         it.key = gid.right(40) + QLatin1Char('-') + it.start.toString(QStringLiteral("yyyyMMddHHmm"));
+        if(keys.contains(it.key)) {
+          out.error = "conflict";
+          return out;
+        }
+        keys.insert(it.key);
         out.items.append(it);
       }
     }
     item = getObject(found.get(), L"GetNext", DISPATCH_METHOD);
+  }
+  if(item) {
+    out.error = "tooBig";
+    return out;
+  }
+  if(write) {
+    if(!candidate || getDate(candidate.get(), L"LastModificationTime") != change.target.value("modified").toDateTime() ||
+       !getBool(candidate.get(), L"Saved")) {
+      out.error = "conflict";
+      return out;
+    }
+    const HRESULT sent = applyChange(candidate.get(), change);
+    if(FAILED(sent)) {
+      out.error = "unconfirmed";
+      return out;
+    }
   }
   out.ok = true;
   return out;

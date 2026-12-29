@@ -4,11 +4,17 @@
 
 #include "AppController.h"
 
+#include "board/ColumnCategory.h"
 #include "cal/Occurrences.h"
 #include "cal/OutlookDesktop.h"
+#include "git/BranchTaskMatcher.h"
+#include "git/RemoteRepo.h"
 #include "git/RepoDiscovery.h"
+#include "integrations/Sprints.h"
 #include "local/Checklist.h"
 #include "local/Effective.h"
+#include "local/Sessions.h"
+#include "notes/NoteId.h"
 #include "platform/DeepLink.h"
 #include "query/TaskQuery.h"
 #include "text/LocaleFormat.h"
@@ -16,91 +22,138 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
+#include <QThread>
 #include <QUrl>
 
+#include <algorithm>
 #include <cmath>
+#include <memory>
+#include <utility>
 
-namespace {
-
-QString normalizeUrlKey(QString u) {
-  u = u.trimmed();
-  const int q = u.indexOf(QLatin1Char('?'));
-  if(q >= 0) {
-    u = u.left(q);
+void AppController::focusTaskAction(const QString& action, const QString& id, const QString& profileId, const QString& itemId) {
+  const int profile = profileIndexOf(profileId);
+  if(profile < 0 || id.isEmpty()) {
+    return;
   }
-  const int h = u.indexOf(QLatin1Char('#'));
-  if(h >= 0) {
-    u = u.left(h);
+  const auto& tasks = profileId == m_activeProfileId ? m_tasks.items() : m_profiles.at(profile).tasks;
+  if(std::none_of(tasks.cbegin(), tasks.cend(), [&](const Task& t) {
+       return t.id == id;
+     })) {
+    return;
   }
-  while(u.endsWith(QLatin1Char('/'))) {
-    u.chop(1);
+  if(action == "open") {
+    emit openTaskRequested(id, profileId);
+    return;
   }
-  return u.toLower();
+  if(action == "pause") {
+    stopTaskTimer(id, profileId);
+    return;
+  }
+  if(action != "check" && action != "resume" && action != "done") {
+    return;
+  }
+  const QString current = m_activeProfileId;
+  setActiveProfileId(profileId);
+  if(m_activeProfileId != profileId) {
+    return;
+  }
+  if(action == "check") {
+    toggleChecklistItem(id, itemId);
+  } else if(action == "resume") {
+    startTaskTimer(id);
+  } else if(action == "done") {
+    const int row = m_tasks.indexOfId(id);
+    if(row >= 0 && statusCategory(m_tasks.items().at(row).status) != "done") {
+      if(immersion() && id == m_immersionTaskId && profileId == m_immersionProfileId) {
+        stopImmersion();
+      }
+      toggleDone({id});
+    }
+  }
+  setActiveProfileId(current);
 }
-
-}  // namespace
 
 QVariantMap AppController::companionData() const {
   QVariantMap out;
   const QDateTime now = QDateTime::currentDateTime();
   const QDate today = now.date();
-  const double nowHour = now.time().hour() + now.time().minute() / 60.0;
 
-  // 1. Active task: running timer first, else git-focused task, else first In Progress task.
+  // A paused immersion keeps its own task, even after a profile switch.
   QString activeId;
-  const QVariantMap timer = runningTimer();
-  if(!timer.value(QStringLiteral("id")).toString().isEmpty()) {
-    activeId = timer.value(QStringLiteral("id")).toString();
+  QString profileId = m_activeProfileId;
+  const auto timer = runningTimer();
+  if(!timer.isEmpty()) {
+    activeId = timer.value("id").toString();
+    profileId = timer.value("profileId").toString();
+  } else if(immersion()) {
+    activeId = m_immersionTaskId;
+    profileId = m_immersionProfileId;
   } else if(!m_focusedTaskId.isEmpty() && m_tasks.indexOfId(m_focusedTaskId) >= 0) {
     activeId = m_focusedTaskId;
   } else {
     for(const Task& t : m_tasks.items()) {
-      if(!t.archived && t.status == QLatin1String("prog")) {
+      if(!t.archived && isDoingStatus(t.status)) {
         activeId = t.id;
         break;
       }
     }
   }
-
-  if(!activeId.isEmpty()) {
-    const int row = m_tasks.indexOfId(activeId);
-    if(row >= 0) {
-      const Task& t = m_tasks.items().at(row);
-      QVariantMap at;
-      at[QStringLiteral("id")] = t.id;
-      at[QStringLiteral("key")] = externalKeyOf(t).isEmpty() ? t.id : externalKeyOf(t);
-      at[QStringLiteral("title")] = t.title;
-      at[QStringLiteral("branch")] = t.branch;
-      at[QStringLiteral("isTiming")] = t.timerStartedAt.isValid();
-      at[QStringLiteral("elapsed")] = elapsedSecondsFor(t.id);
-      at[QStringLiteral("checklist")] = taskChecklist(t.id);
-      out[QStringLiteral("activeTask")] = at;
+  const int profile = profileIndexOf(profileId);
+  if(!activeId.isEmpty() && profile >= 0) {
+    const auto& p = m_profiles.at(profile);
+    const auto& tasks = profileId == m_activeProfileId ? m_tasks.items() : p.tasks;
+    for(const Task& t : tasks) {
+      if(t.id != activeId) {
+        continue;
+      }
+      const auto category = profileId == m_activeProfileId
+                                ? statusCategory(t.status)
+                                : heap::board::stageFor(heap::board::columnStages(p.statuses), t.status).category;
+      out["activeTask"] = QVariantMap{{"id", t.id},
+                                      {"profileId", profileId},
+                                      {"profile", p.name},
+                                      {"key", externalKeyOf(t).isEmpty() ? t.id : externalKeyOf(t)},
+                                      {"title", t.title},
+                                      {"status", t.status},
+                                      {"category", category},
+                                      {"branch", t.branch},
+                                      {"isTiming", t.timerStartedAt.isValid()},
+                                      {"startedAt", t.timerStartedAt},
+                                      {"trackedSeconds", t.trackedSeconds},
+                                      {"elapsed", timer.isEmpty() ? t.trackedSeconds : timer.value("seconds").toInt()},
+                                      {"checklist", taskChecklist(t.id, profileId)}};
+      break;
     }
   }
 
   // 2. Ongoing or next meeting today.
-  const QVector<CalEvent> todayEvents = heap::cal::expandedEvents(m_events.items(), today, today);
+  const auto todayEvents = heap::cal::expandEvents(m_events.items(), today, today);
+  const auto zone = QTimeZone::systemTimeZone();
   const CalEvent* bestEvent = nullptr;
   bool bestOngoing = false;
-  double bestStart = 25.0;
-  for(const CalEvent& e : todayEvents) {
-    if(e.allDay || e.date != today || e.response == QLatin1String("declined") || e.type == QLatin1String("focus")) {
+  QDateTime bestStart;
+  QDate sourceDay;
+  for(const auto& occurrence : todayEvents) {
+    const auto& e = occurrence.event;
+    if(!heap::cal::isMeeting(e)) {
       continue;
     }
-    const bool ongoing = (e.start <= nowHour && e.end > nowHour);
-    if(ongoing) {
-      if(!bestOngoing || e.start < bestStart) {
-        bestEvent = &e;
-        bestOngoing = true;
-        bestStart = e.start;
-      }
-    } else if(!bestOngoing && e.start > nowHour && e.start < bestStart) {
+    const auto start = heap::cal::wallInstant(e.date, e.start, zone);
+    const auto end = heap::cal::wallInstant(e.endDate.isValid() ? e.endDate : e.date, e.end, zone);
+    if(!start.isValid() || !end.isValid() || end <= now) {
+      continue;
+    }
+    if(!bestEvent || start < bestStart) {
       bestEvent = &e;
-      bestStart = e.start;
+      bestOngoing = start <= now;
+      bestStart = start;
+      sourceDay = occurrence.occurrenceDate;
     }
   }
   if(bestEvent != nullptr) {
@@ -108,135 +161,285 @@ QVariantMap AppController::companionData() const {
     nm[QStringLiteral("id")] = bestEvent->id;
     nm[QStringLiteral("title")] = bestEvent->title.isEmpty() ? tr_(QStringLiteral("event.newDefault")) : bestEvent->title;
     nm[QStringLiteral("date")] = bestEvent->date;
+    nm[QStringLiteral("sourceDay")] = sourceDay.toString(Qt::ISODate);
     nm[QStringLiteral("start")] = bestEvent->start;
     nm[QStringLiteral("end")] = bestEvent->end;
     nm[QStringLiteral("time")] = heap::text::formatTime(heap::cal::hourToTime(bestEvent->start), twelveHourClock());
     nm[QStringLiteral("ongoing")] = bestOngoing;
-    nm[QStringLiteral("inMinutes")] = bestOngoing ? 0 : qMax(1, static_cast<int>(std::lround((bestEvent->start - nowHour) * 60.0)));
-    const QString joinUrl = !bestEvent->url.isEmpty() ? bestEvent->url : heap::cal::firstMeetingUrl(bestEvent->location, bestEvent->notes);
-    nm[QStringLiteral("url")] = joinUrl;
+    nm[QStringLiteral("inMinutes")] =
+        bestOngoing ? 0 : qMax(1, static_cast<int>(std::lround(static_cast<double>(now.secsTo(bestStart)) / 60.0)));
+    nm[QStringLiteral("url")] = heap::cal::meetingLink(*bestEvent);
+    nm[QStringLiteral("location")] = bestEvent->location;
     out[QStringLiteral("nextMeeting")] = nm;
   }
 
-  // 3. Top waiting-on-me rows (MR + ticket waits).
-  const QVariantList waits = mrWaitRows();
-  QVariantList topWaits;
-  for(const QVariant& v : waits) {
-    const QVariantMap m = v.toMap();
-    if(m.value(QStringLiteral("leaving")).toBool()) {
-      continue;
-    }
-    topWaits.append(m);
-    if(topWaits.size() >= 5) {
-      break;
-    }
-  }
-  out[QStringLiteral("waits")] = topWaits;
   return out;
 }
 
 QVariantMap AppController::findTaskByExternalUrl(const QString& url) const {
-  const QString want = normalizeUrlKey(url);
-  if(want.isEmpty()) {
+  const QString address = url.trimmed();
+  const QUrl want(address, QUrl::StrictMode);
+  if(!want.isValid() || want.host().isEmpty() || !want.userInfo().isEmpty() || (want.scheme() != "https" && want.scheme() != "http")) {
     return {};
   }
+  const auto describe = [](const Task* t) {
+    return QVariantMap{{"id", t->id}, {"key", t->externalId.isEmpty() ? t->id : displayTicketKey(*t)}, {"title", t->title}};
+  };
+  const Task* result = nullptr;
   for(const Task& t : m_tasks.items()) {
-    if(t.archived) {
+    if(t.archived || !matchesTaskAddress(t, address)) {
       continue;
     }
-    bool match = (!t.externalUrl.isEmpty() && normalizeUrlKey(t.externalUrl) == want);
-    if(!match && !t.desc.isEmpty() && t.desc.toLower().contains(want)) {
-      match = true;
+    if(result) {
+      return {};
     }
-    if(!match && !t.local.notes.isEmpty() && t.local.notes.toLower().contains(want)) {
-      match = true;
-    }
-    if(match) {
-      QVariantMap m;
-      m[QStringLiteral("id")] = t.id;
-      m[QStringLiteral("key")] = externalKeyOf(t).isEmpty() ? t.id : externalKeyOf(t);
-      m[QStringLiteral("title")] = t.title;
-      return m;
-    }
+    result = &t;
   }
-  return {};
+  if(result) {
+    return describe(result);
+  }
+
+  // A pasted address can also point to a local investigation. It must
+  // match a complete URL in exactly one note, never a prefix of another id.
+  static const QRegularExpression link(QStringLiteral(R"(https?://[^\s<>"\x{60}\x{5D}\x{29}]+)"),
+                                       QRegularExpression::CaseInsensitiveOption);
+  const auto mentions = [&](const QString& text) {
+    if(!text.contains(want.host(), Qt::CaseInsensitive)) {
+      return false;
+    }
+    auto addresses = link.globalMatch(text);
+    while(addresses.hasNext()) {
+      QString raw = addresses.next().captured();
+      while(raw.endsWith('.') || raw.endsWith(',')) {
+        raw.chop(1);
+      }
+      const QUrl candidate(raw, QUrl::StrictMode);
+      if(candidate.isValid() && want.matches(candidate, QUrl::StripTrailingSlash | QUrl::NormalizePathSegments)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for(const Task& t : m_tasks.items()) {
+    if(t.archived || (!mentions(t.desc) && !mentions(t.local.notes))) {
+      continue;
+    }
+    if(result) {
+      return {};
+    }
+    result = &t;
+  }
+  return result ? describe(result) : QVariantMap();
 }
 
-QString AppController::scratchpadNoteId() {
-  const QString ruTitle = QStringLiteral("Черновик");
-  const QString enTitle = QStringLiteral("Scratchpad");
-  for(const Note& n : m_notes.items()) {
-    if(n.folder.isEmpty() && (n.title == enTitle || n.title == ruTitle)) {
-      return n.id;
+QVariantMap AppController::scratchpadDocument() const {
+  const int profile = profileIndexOf(m_activeProfileId);
+  if(profile < 0) {
+    return {};
+  }
+  const auto id = m_profiles.at(profile).extra.value("scratchpadNoteId").toString();
+  const bool exists = !id.isEmpty() && m_notes.indexOfId(id) >= 0;
+  QVariantMap doc{{"profileId", m_activeProfileId}, {"noteId", exists ? id : QString()}, {"text", QString()}};
+  if(exists) {
+    doc["text"] = id == m_activeNoteId ? m_notesState : noteBody(id);
+  }
+  // Legacy scratchpads have no marker. An ordinary pinned note could
+  // have exactly the same title, so only offer an explicit choice.
+  if(id.isEmpty()) {
+    for(const auto& note : m_notes.items()) {
+      if(!note.pinned || !note.folder.isEmpty() || !note.vaultPath.isEmpty() ||
+         (note.title != QStringLiteral("Scratchpad") && note.title != QStringLiteral("Черновик"))) {
+        continue;
+      }
+      if(doc.contains("candidateId")) {
+        doc.remove("candidateId");
+        doc.remove("candidateTitle");
+        break;
+      }
+      doc["candidateId"] = note.id;
+      doc["candidateTitle"] = note.title;
     }
   }
-  const QString title = (m_language == QLatin1String("ru")) ? ruTitle : enTitle;
-  const QString id = newNote(title, QString());
-  if(!id.isEmpty()) {
-    setNotePinned(id, true);
+  return doc;
+}
+
+bool AppController::usePinnedScratchpad(const QVariantMap& original) {
+  const auto doc = scratchpadDocument();
+  const auto id = original.value("candidateId").toString();
+  const int profile = profileIndexOf(m_activeProfileId);
+  if(profile < 0 || id.isEmpty() || doc != original) {
+    return false;
+  }
+  m_profiles[profile].extra["scratchpadNoteId"] = id;
+  scheduleSave();
+  emit profilesChanged();
+  return true;
+}
+
+QString AppController::createScratchpadNote(const QString& text, bool recovered) {
+  const auto title = m_language == QLatin1String("ru") ? QStringLiteral("Черновик") : QStringLiteral("Scratchpad");
+  const QString id = storeTextNote(title, text, !recovered);
+  if(recovered) {
+    const int row = m_notes.indexOfId(id);
+    if(row >= 0) {
+      emit toast(tr_("scratch.conflict").arg(m_notes.items().at(row).title), QStringLiteral("warning"));
+    }
   }
   return id;
 }
 
-QString AppController::scratchpadText() const {
-  const QString ruTitle = QStringLiteral("Черновик");
-  const QString enTitle = QStringLiteral("Scratchpad");
-  for(const Note& n : m_notes.items()) {
-    if(n.folder.isEmpty() && (n.title == enTitle || n.title == ruTitle)) {
-      return n.body;
-    }
+QString AppController::storeTextNote(const QString& title, const QString& text, bool asScratchpad) {
+  const int profile = profileIndexOf(m_activeProfileId);
+  if(profile < 0) {
+    return {};
   }
-  return {};
+  Note n;
+  n.id = heap::notes::unusedNoteId(m_notes.items());
+  n.title = title;
+  for(int suffix = 2; noteTitleTaken(n.title, {}, {}); ++suffix) {
+    n.title = QStringLiteral("%1 (%2)").arg(title).arg(suffix);
+  }
+  n.body = text;
+  n.created = n.updated = QDateTime::currentDateTime();
+  n.pinned = true;
+  if(asScratchpad) {
+    m_profiles[profile].extra["scratchpadNoteId"] = n.id;
+  }
+  // Writing in a small widget must not navigate Notes or change the note
+  // to which a subsequent quick capture is appended.
+  m_notes.upsert(n);
+  scheduleSave();
+  return n.id;
+}
+
+QString AppController::scratchpadNoteId() {
+  const auto id = scratchpadDocument().value("noteId").toString();
+  return id.isEmpty() ? createScratchpadNote({}, false) : id;
+}
+
+QString AppController::scratchpadText() const {
+  return scratchpadDocument().value("text").toString();
 }
 
 void AppController::setScratchpadText(const QString& text) {
-  const QString id = scratchpadNoteId();
-  if(!id.isEmpty()) {
-    setNoteBody(id, text);
-  }
+  saveScratchpad(scratchpadDocument(), text);
 }
 
-QVariantMap AppController::discoverLocalRepos() const {
-  const QStringList existing = settingsMap().value(QStringLiteral("git")).toMap().value(QStringLiteral("repos")).toStringList();
-  const heap::git::EnvironmentProbe probe = heap::git::probeLocalDevEnvironment(existing);
-  QVariantList list;
-  for(const auto& r : probe.repos) {
-    QVariantMap m;
-    m[QStringLiteral("path")] = r.path;
-    m[QStringLiteral("name")] = r.name;
-    list.append(m);
+bool AppController::saveScratchpad(const QVariantMap& original, const QString& text) {
+  const auto profile = original.value("profileId").toString();
+  if(profile.isEmpty() || profile != m_activeProfileId) {
+    return false;
   }
-  QVariantMap out;
-  out[QStringLiteral("repos")] = list;
-  out[QStringLiteral("hasGit")] = probe.hasGit;
-  out[QStringLiteral("hasGh")] = probe.hasGh;
-  out[QStringLiteral("hasGlab")] = probe.hasGlab;
-  return out;
+  const auto id = original.value("noteId").toString();
+  if(!id.isEmpty() && id == m_activeNoteId) {
+    emit aboutToChangeActiveNote();
+    syncActiveNoteBody();
+  }
+  const auto now = scratchpadDocument();
+  if(now.value("profileId").toString() != profile) {
+    return false;
+  }
+  if(now.value("noteId").toString() != id || now.value("text") != original.value("text")) {
+    if(now.value("text").toString() == text && now.value("noteId").toString() == id) {
+      return true;
+    }
+    createScratchpadNote(text, true);
+    return false;
+  }
+  if(now.value("text").toString() == text) {
+    return true;
+  }
+  if(id.isEmpty()) {
+    return !createScratchpadNote(text, false).isEmpty();
+  }
+  setNoteBody(id, text);
+  return true;
+}
+
+void AppController::discoverLocalRepos() {
+  const auto git = settingsMap().value(QStringLiteral("git")).toMap();
+  const auto watched = git.value(QStringLiteral("watchedRepos")).toStringList();
+  const auto legacy = git.value(QStringLiteral("repos")).toStringList();
+  const auto choices = std::make_shared<QVariantList>();
+  auto* scan = QThread::create([watched, legacy, choices] {
+    QStringList paths = legacy;
+    for(const auto& repo : heap::git::probeLocalDevEnvironment(watched).repos) {
+      paths.append(repo.path);
+    }
+    QSet<QString> seen;
+    for(const auto& path : watched) {
+      seen.insert(QDir::cleanPath(path));
+    }
+    for(const auto& name : std::as_const(paths)) {
+      if(!QDir::isAbsolutePath(name)) {
+        continue;
+      }
+      const QString path = QDir::cleanPath(name);
+      if(seen.contains(path)) {
+        continue;
+      }
+      const auto dir = heap::git::BranchTaskMatcher::resolveGitDir(path);
+      if(dir.isEmpty()) {
+        continue;
+      }
+      QFile head(QDir(dir).filePath(QStringLiteral("HEAD")));
+      if(!head.open(QIODevice::ReadOnly)) {
+        continue;
+      }
+      QString branch = QString::fromUtf8(head.readLine(512)).trimmed();
+      if(branch.startsWith(QStringLiteral("ref: refs/heads/"))) {
+        branch.remove(0, 16);
+      } else {
+        branch = QStringLiteral("HEAD ") + branch.left(10);
+      }
+      choices->append(QVariantMap{{"path", path}, {"branch", branch}});
+      seen.insert(path);
+    }
+  });
+  connect(scan, &QThread::finished, this, [this, choices] {
+    emit localReposFound(*choices);
+  });
+  connect(scan, &QThread::finished, scan, &QObject::deleteLater);
+  scan->start(QThread::LowPriority);
+}
+
+bool AppController::addLocalRepoFolder(const QUrl& folder) {
+  return folder.isLocalFile() && addDiscoveredRepos({folder.toLocalFile()}) > 0;
 }
 
 int AppController::addDiscoveredRepos(const QStringList& paths) {
-  if(paths.isEmpty()) {
-    return 0;
-  }
   QJsonObject root = QJsonDocument::fromJson(m_appSettingsJson.toUtf8()).object();
   QJsonObject gitObj = root.value(QStringLiteral("git")).toObject();
-  QJsonArray arr = gitObj.value(QStringLiteral("repos")).toArray();
+  QJsonArray arr = gitObj.value(QStringLiteral("watchedRepos")).toArray();
+  const auto key = [](const QString& path) {
+#ifdef Q_OS_WIN
+    return QDir::cleanPath(path).toCaseFolded();
+#else
+    return QDir::cleanPath(path);
+#endif
+  };
   QSet<QString> existing;
   for(const QJsonValue& v : arr) {
-    existing.insert(v.toString().toLower());
+    existing.insert(key(v.toString()));
   }
   int added = 0;
   for(const QString& raw : paths) {
-    const QString clean = raw.trimmed();
-    if(clean.isEmpty() || existing.contains(clean.toLower())) {
+    const QString clean = QDir::cleanPath(raw.trimmed());
+    if(existing.contains(key(clean))) {
+      continue;
+    }
+    const auto dir =
+        QDir::isAbsolutePath(clean) && !heap::git::isCloneAddress(raw) ? heap::git::BranchTaskMatcher::resolveGitDir(clean) : QString();
+    if(dir.isEmpty() || !QFileInfo(QDir(dir).filePath(QStringLiteral("HEAD"))).isFile()) {
+      emit toast(tr_("git.repo.invalid").arg(raw), QStringLiteral("warning"));
       continue;
     }
     arr.append(clean);
-    existing.insert(clean.toLower());
+    existing.insert(key(clean));
     ++added;
   }
   if(added > 0) {
-    gitObj[QStringLiteral("repos")] = arr;
+    gitObj[QStringLiteral("watchedRepos")] = arr;
     root[QStringLiteral("git")] = gitObj;
     setAppSettingsJson(QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
   }
@@ -244,11 +447,11 @@ int AppController::addDiscoveredRepos(const QStringList& paths) {
 }
 
 QString AppController::taskDeepLink(const QString& taskId) const {
-  return heap::platform::taskDeepLink(taskId);
+  return heap::platform::taskDeepLink(taskId, m_activeProfileId);
 }
 
-QString AppController::noteDeepLink(const QString& noteId) const {
-  return heap::platform::noteDeepLink(noteId);
+QString AppController::noteDeepLink(const QString& noteId, int line) const {
+  return heap::platform::noteDeepLink(noteId, m_activeProfileId, line);
 }
 
 bool AppController::handleDeepLink(const QString& rawUri) {
@@ -257,32 +460,72 @@ bool AppController::handleDeepLink(const QString& rawUri) {
     return false;
   }
   switch(parsed->kind) {
-    case heap::platform::DeepLink::Kind::Task: {
-      // Search active profile first, then others by id or tracker key.
-      QString resolved = taskIdForBranchMatch(parsed->target);
-      if(!resolved.isEmpty() && m_tasks.indexOfId(resolved) >= 0) {
-        emit openTaskRequested(resolved, m_activeProfileId);
-        return true;
-      }
-      for(const Profile& p : m_profiles) {
-        for(const Task& t : p.tasks) {
-          if(t.id.compare(parsed->target, Qt::CaseInsensitive) == 0 || externalKeyOf(t).compare(parsed->target, Qt::CaseInsensitive) == 0) {
-            emit openTaskRequested(t.id, p.id);
-            return true;
+    case heap::platform::DeepLink::Kind::Task:
+    case heap::platform::DeepLink::Kind::DocPage:
+    case heap::platform::DeepLink::Kind::Note: {
+      emit flushEditorsRequested();
+      const bool note = parsed->kind == heap::platform::DeepLink::Kind::Note;
+      const bool page = parsed->kind == heap::platform::DeepLink::Kind::DocPage;
+      QString owner;
+      QString id;
+      int count = 0;
+      bool lineMissing = false;
+      const auto profiles = profilesSnapshot();
+      for(const auto& p : profiles) {
+        if(!parsed->profile.isEmpty() && parsed->profile != p.id) {
+          continue;
+        }
+        const auto record = [&](const QString& resolved, const QString& body) {
+          owner = p.id;
+          id = resolved;
+          ++count;
+          lineMissing = parsed->line >= 0 && parsed->line > body.count(QLatin1Char('\n'));
+        };
+        if(note || page) {
+          const auto match = [&](const auto& items) {
+            for(const auto& item : items) {
+              if(item.id == parsed->target) {
+                record(item.id, item.body);
+              }
+            }
+          };
+          if(note) {
+            match(p.id == m_activeProfileId ? m_notes.items() : p.notes);
+          } else {
+            match(p.id == m_activeProfileId ? m_docPages.items() : p.docPages);
+          }
+        } else {
+          for(const auto& task : p.tasks) {
+            if(matchesTaskAddress(task, parsed->target)) {
+              record(task.id, parsed->section == QLatin1String("localNotes") ? task.local.notes : task.desc);
+            }
           }
         }
       }
-      emit toast(tr_(QStringLiteral("notes.link.noTask")).arg(parsed->target), QStringLiteral("warning"));
-      return true;
-    }
-    case heap::platform::DeepLink::Kind::Note: {
-      if(m_notes.indexOfId(parsed->target) >= 0) {
-        setActiveNoteId(parsed->target);
-        setCurrentView(QStringLiteral("notes"));
-        emit openNoteRequested(parsed->target);
+      if(count != 1) {
+        emit deepLinkShowWindowRequested();
+        const auto* missing = note ? "notes.link.noNote" : "notes.link.noTask";
+        const auto* key = page ? "deepLink.noPage" : missing;
+        emit toast(tr_(count > 1 ? "deepLink.ambiguous" : key).arg(parsed->target), QStringLiteral("warning"));
         return true;
       }
-      emit toast(tr_(QStringLiteral("notes.link.noNote")).arg(parsed->target), QStringLiteral("warning"));
+      // Main resolves an open draft before changing profile or replacing the
+      // current document, and rechecks the owner once that decision completes.
+      const int line = lineMissing ? -1 : parsed->line;
+      if(note) {
+        emit openQuickNoteRequested(owner, id, line);
+      } else if(page || line >= 0) {
+        emit openKnowledgeMatchRequested(QVariantMap{{"id", id},
+                                                     {"kind", page ? QStringLiteral("docPage") : QStringLiteral("task")},
+                                                     {"profileId", owner},
+                                                     {"section", parsed->section},
+                                                     {"line", line}});
+      } else {
+        emit openTaskRequested(id, owner);
+      }
+      if(lineMissing) {
+        emit toast(tr_("notes.incident.moved"), QStringLiteral("warning"));
+      }
       return true;
     }
     case heap::platform::DeepLink::Kind::Capture:
@@ -292,6 +535,7 @@ bool AppController::handleDeepLink(const QString& rawUri) {
       emit companionRequested();
       return true;
     case heap::platform::DeepLink::Kind::Today:
+      setSelectedDate(today());
       setCurrentView(QStringLiteral("today"));
       emit deepLinkShowWindowRequested();
       return true;
@@ -324,159 +568,6 @@ QString AppController::expandSnippet(const QString& text) const {
   return out;
 }
 
-namespace {
-
-void boxBlurH(const QRgb* src, QRgb* dst, int w, int h, int radius) {
-  const int win = 2 * radius + 1;
-  for(int y = 0; y < h; ++y) {
-    const QRgb* row = src + y * w;
-    QRgb* out = dst + y * w;
-    int rSum = 0, gSum = 0, bSum = 0, aSum = 0;
-    for(int k = -radius; k <= radius; ++k) {
-      const QRgb c = row[qBound(0, k, w - 1)];
-      rSum += qRed(c);
-      gSum += qGreen(c);
-      bSum += qBlue(c);
-      aSum += qAlpha(c);
-    }
-    for(int x = 0; x < w; ++x) {
-      out[x] = qRgba(rSum / win, gSum / win, bSum / win, aSum / win);
-      const QRgb prev = row[qBound(0, x - radius, w - 1)];
-      const QRgb next = row[qBound(0, x + radius + 1, w - 1)];
-      rSum += qRed(next) - qRed(prev);
-      gSum += qGreen(next) - qGreen(prev);
-      bSum += qBlue(next) - qBlue(prev);
-      aSum += qAlpha(next) - qAlpha(prev);
-    }
-  }
-}
-
-void boxBlurV(const QRgb* src, QRgb* dst, int w, int h, int radius) {
-  const int win = 2 * radius + 1;
-  for(int x = 0; x < w; ++x) {
-    int rSum = 0, gSum = 0, bSum = 0, aSum = 0;
-    for(int k = -radius; k <= radius; ++k) {
-      const QRgb c = src[qBound(0, k, h - 1) * w + x];
-      rSum += qRed(c);
-      gSum += qGreen(c);
-      bSum += qBlue(c);
-      aSum += qAlpha(c);
-    }
-    for(int y = 0; y < h; ++y) {
-      dst[y * w + x] = qRgba(rSum / win, gSum / win, bSum / win, aSum / win);
-      const QRgb prev = src[qBound(0, y - radius, h - 1) * w + x];
-      const QRgb next = src[qBound(0, y + radius + 1, h - 1) * w + x];
-      rSum += qRed(next) - qRed(prev);
-      gSum += qGreen(next) - qGreen(prev);
-      bSum += qBlue(next) - qBlue(prev);
-      aSum += qAlpha(next) - qAlpha(prev);
-    }
-  }
-}
-
-QImage fastBlurredImage(const QImage& input) {
-  if(input.isNull()) {
-    return {};
-  }
-  QImage small = input.width() > 480 ? input.scaledToWidth(480, Qt::SmoothTransformation) : input;
-  small = small.convertToFormat(QImage::Format_ARGB32);
-  const int w = small.width();
-  const int h = small.height();
-  if(w <= 0 || h <= 0) {
-    return small;
-  }
-  QImage tmp(w, h, QImage::Format_ARGB32);
-  const int radius = 10;
-  for(int pass = 0; pass < 3; ++pass) {
-    boxBlurH(reinterpret_cast<const QRgb*>(small.constBits()), reinterpret_cast<QRgb*>(tmp.bits()), w, h, radius);
-    boxBlurV(reinterpret_cast<const QRgb*>(tmp.constBits()), reinterpret_cast<QRgb*>(small.bits()), w, h, radius);
-  }
-  return small.scaledToWidth(qMin(1280, qMax(640, input.width())), Qt::SmoothTransformation);
-}
-
-bool loadAndScaleWorkspaceImage(const QString& dataDirPath,
-                                 const QString& sourceUrlOrPath,
-                                 int maxDim,
-                                 QImage* outImg,
-                                 QDir* outWsDir,
-                                 QString* outError) {
-  const QString raw = sourceUrlOrPath.trimmed();
-  if(raw.isEmpty()) {
-    *outError = QStringLiteral("Empty path");
-    return false;
-  }
-  const QUrl url = QUrl::fromUserInput(raw);
-  const QString localPath = url.isLocalFile() ? url.toLocalFile() : raw;
-  QImage img(localPath);
-  if(img.isNull()) {
-    *outError = QStringLiteral("Cannot read image");
-    return false;
-  }
-  img = img.convertToFormat(QImage::Format_ARGB32);
-  if(img.width() > maxDim || img.height() > maxDim) {
-    img = img.scaled(maxDim, maxDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-  }
-  const QDir baseDir(dataDirPath);
-  if(!baseDir.mkpath(QStringLiteral("workspace"))) {
-    *outError = QStringLiteral("Cannot create workspace directory");
-    return false;
-  }
-  *outImg = img;
-  *outWsDir = QDir(baseDir.filePath(QStringLiteral("workspace")));
-  return true;
-}
-
-}  // namespace
-
-QVariantMap AppController::importWorkspaceBackground(const QString& sourceUrlOrPath) {
-  QVariantMap out{{QStringLiteral("ok"), false}};
-  QImage img;
-  QDir wsDir;
-  QString err;
-  if(!loadAndScaleWorkspaceImage(dataDir(), sourceUrlOrPath, 2560, &img, &wsDir, &err)) {
-    out[QStringLiteral("error")] = err;
-    return out;
-  }
-  const qint64 rev = QDateTime::currentMSecsSinceEpoch();
-  const QString bgPath = wsDir.filePath(QStringLiteral("bg_%1.png").arg(rev));
-  const QString blurPath = wsDir.filePath(QStringLiteral("bg_%1_blur.png").arg(rev));
-  if(!img.save(bgPath, "PNG")) {
-    out[QStringLiteral("error")] = QStringLiteral("Failed to write background image");
-    return out;
-  }
-  const QImage blurred = fastBlurredImage(img);
-  if(!blurred.save(blurPath, "PNG")) {
-    out[QStringLiteral("error")] = QStringLiteral("Failed to write blurred background image");
-    return out;
-  }
-  out[QStringLiteral("ok")] = true;
-  out[QStringLiteral("imageUrl")] = QUrl::fromLocalFile(bgPath).toString();
-  out[QStringLiteral("blurUrl")] = QUrl::fromLocalFile(blurPath).toString();
-  out[QStringLiteral("rev")] = rev;
-  return out;
-}
-
-QVariantMap AppController::importWorkspaceAsset(const QString& sourceUrlOrPath) {
-  QVariantMap out{{QStringLiteral("ok"), false}};
-  QImage img;
-  QDir wsDir;
-  QString err;
-  if(!loadAndScaleWorkspaceImage(dataDir(), sourceUrlOrPath, 1600, &img, &wsDir, &err)) {
-    out[QStringLiteral("error")] = err;
-    return out;
-  }
-  const qint64 rev = QDateTime::currentMSecsSinceEpoch();
-  const QString assetPath = wsDir.filePath(QStringLiteral("asset_%1.png").arg(rev));
-  if(!img.save(assetPath, "PNG")) {
-    out[QStringLiteral("error")] = QStringLiteral("Failed to write workspace asset");
-    return out;
-  }
-  out[QStringLiteral("ok")] = true;
-  out[QStringLiteral("imageUrl")] = QUrl::fromLocalFile(assetPath).toString();
-  out[QStringLiteral("rev")] = rev;
-  return out;
-}
-
 void AppController::clearWorkspaceBackground() {
   const QDir wsDir(QDir(dataDir()).filePath(QStringLiteral("workspace")));
   if(!wsDir.exists()) {
@@ -488,49 +579,171 @@ void AppController::clearWorkspaceBackground() {
   }
 }
 
-QVariantList AppController::queryTasksForWidget(const QString& query, int limit) const {
-  QVariantList out;
-  const int cap = qBound(1, limit, 100);
-  const QString eff = query.trimmed().isEmpty() ? QStringLiteral("is:open") : query.trimmed();
-  const heap::query::TaskQuery q = compileTaskQuery_(eff);
-  const QString free = q.freeText();
-  const QVector<Task>& items = m_tasks.items();
-  for(int row = 0; row < items.size(); ++row) {
-    const Task& t = items.at(row);
-    if(t.archived) {
-      continue;
+// A widget filters and sorts the same task set as the main window. Only
+// materialize the visible page, so a count never depends on the page size.
+QVariantMap AppController::widgetTaskPage(const QVariantMap& options, int offset, int limit) const {
+  const QString type = options.value("type").toString();
+  const QString status = options.value("statusId").toString();
+  const QString pinned = options.value("taskId").toString();
+  const QString sprintKey = options.value("sprintKey").toString();
+  const QString query = options.value("query").toString().trimmed();
+  const QString order = options.value("sortBy", type == "deadlines" ? "due" : "manual").toString();
+  const bool summary = type == "summary";
+  const auto contains = options.value("contains").toString().trimmed();
+  const auto planDate = options.value("day").toDate();
+  const auto& items = m_tasks.items();
+  const auto& today = m_today;
+  const auto now = QDateTime::currentDateTime();
+  if(summary) {
+    QSet<QString> closed;
+    for(const auto& change : m_statusLog) {
+      if(change.at.toLocalTime().date() == today && statusCategory(change.to) == "done" && statusCategory(change.from) != "done") {
+        closed.insert(change.taskId);
+      }
     }
-    const QString hay = m_tasks.searchTextAt(row);
-    if(!free.isEmpty() && !heap::query::textMatches(hay, free)) {
-      continue;
+    int open = 0;
+    int doing = 0;
+    int done = 0;
+    int doneToday = 0;
+    int urgent = 0;
+    int overdue = 0;
+    int branch = 0;
+    qint64 seconds = 0;
+    for(const auto& t : items) {
+      seconds += heap::local::sessions::secondsOn(t.local.sessions, today, t.timerStartedAt, now);
+      const bool complete = statusCategory(t.status) == "done";
+      if(complete && closed.contains(t.id)) {
+        ++doneToday;
+      }
+      if(t.archived) {
+        continue;
+      }
+      if(complete) {
+        ++done;
+        continue;
+      }
+      ++open;
+      if(isDoingStatus(t.status)) {
+        ++doing;
+      }
+      const auto priority = heap::local::effectivePriority(t);
+      if(priority == "P0" || priority == "P1") {
+        ++urgent;
+      }
+      const auto due = heap::local::effectiveDueAt(t);
+      if(due.isValid() && (due.date() < today || (heap::local::effectiveDueHasTime(t) && due < now))) {
+        ++overdue;
+      }
+      if(!t.branch.trimmed().isEmpty()) {
+        ++branch;
+      }
     }
-    if(q.isQuery() && !q.matches(t, hay)) {
-      continue;
-    }
-    QVariantMap m;
-    const QString key = externalKeyOf(t);
-    const auto prog = heap::local::checklist::progress(t.local.checklist);
-    const int nextIdx = heap::local::checklist::nextStep(t.local.checklist);
-    m[QStringLiteral("id")] = t.id;
-    m[QStringLiteral("key")] = key.isEmpty() ? t.id : key;
-    m[QStringLiteral("title")] = t.title;
-    m[QStringLiteral("status")] = t.status;
-    m[QStringLiteral("category")] = statusCategory(t.status);
-    m[QStringLiteral("priority")] = heap::local::effectivePriority(t);
-    m[QStringLiteral("branch")] = t.branch;
-    m[QStringLiteral("dueAt")] = t.dueAt;
-    m[QStringLiteral("dueHasTime")] = t.dueHasTime;
-    m[QStringLiteral("scheduledAt")] = t.scheduledAt;
-    m[QStringLiteral("scheduledHasTime")] = t.scheduledHasTime;
-    m[QStringLiteral("isTiming")] = t.timerStartedAt.isValid();
-    m[QStringLiteral("checklistDone")] = prog.done;
-    m[QStringLiteral("checklistTotal")] = prog.total;
-    m[QStringLiteral("nextStep")] = nextIdx >= 0 ? t.local.checklist.at(nextIdx).text : QString();
-    m[QStringLiteral("nextStepId")] = nextIdx >= 0 ? t.local.checklist.at(nextIdx).id : QString();
-    out.append(m);
-    if(out.size() >= cap) {
-      break;
-    }
+    return {{"open", open},
+            {"prog", doing},
+            {"done", done},
+            {"doneToday", doneToday},
+            {"mins", qRound(static_cast<double>(seconds) / 60.0)},
+            {"urgent", urgent},
+            {"overdue", overdue},
+            {"branch", branch}};
   }
-  return out;
+
+  if(type == "statusColumn" && (status.isEmpty() || statusIndexOf(status) < 0)) {
+    return {{"error", tr_("ws.widget.missingColumn").arg(status)}, {"rows", QVariantList{}}, {"total", 0}};
+  }
+  const auto parsed = compileTaskQuery_(query);
+  if(!parsed.unknownClauses().isEmpty()) {
+    return {{"error", tr_("ws.widget.badFilter").arg(parsed.unknownClauses().join(", "))}, {"rows", QVariantList{}}, {"total", 0}};
+  }
+  const auto free = parsed.freeText();
+  QVector<const Task*> matches;
+  for(int row = 0; row < items.size(); ++row) {
+    const auto& t = items.at(row);
+    if((!pinned.isEmpty() && t.id != pinned) || (t.archived && !parsed.asksArchived())) {
+      continue;
+    }
+    if(!sprintKey.isEmpty() && heap::integrations::sprintOf(t).key != sprintKey) {
+      continue;
+    }
+    if(type == "unscheduled" && t.scheduledAt.isValid() && (t.scheduledHasTime || t.scheduledAt.date() != planDate)) {
+      continue;
+    }
+    if(!contains.isEmpty() && !t.id.contains(contains, Qt::CaseInsensitive) && !t.title.contains(contains, Qt::CaseInsensitive) &&
+       !displayTicketKey(t).contains(contains, Qt::CaseInsensitive) && !t.branch.contains(contains, Qt::CaseInsensitive)) {
+      continue;
+    }
+    if(type == "statusColumn" && t.status != status) {
+      continue;
+    }
+    if(type == "inProgress" && (!isDoingStatus(t.status) || statusCategory(t.status) == "done")) {
+      continue;
+    }
+    if(type == "deadlines") {
+      const auto due = heap::local::effectiveDueAt(t);
+      if(!due.isValid() || due.date() > today || statusCategory(t.status) == "done") {
+        continue;
+      }
+    }
+    if(!query.isEmpty()) {
+      const auto hay = m_tasks.searchTextAt(row);
+      if((!free.isEmpty() && !heap::query::textMatches(hay, free)) || (parsed.isQuery() && !parsed.matches(t, hay))) {
+        continue;
+      }
+    }
+    matches.append(&t);
+  }
+
+  const int count = static_cast<int>(matches.size());
+  const int from = qBound(0, offset, count);
+  const int end = from + qBound(0, limit, count - from);
+  const auto before = [&](const Task* a, const Task* b) {
+    if(order == "priority") {
+      const auto pa = heap::local::effectivePriority(*a);
+      const auto pb = heap::local::effectivePriority(*b);
+      if(pa != pb) {
+        return !pa.isEmpty() && (pb.isEmpty() || pa < pb);
+      }
+    } else if(order == "due") {
+      const auto da = heap::local::effectiveDueAt(*a);
+      const auto db = heap::local::effectiveDueAt(*b);
+      if(da != db) {
+        return da.isValid() && (!db.isValid() || da < db);
+      }
+    }
+    return a->rank == b->rank ? a->id < b->id : a->rank < b->rank;
+  };
+  if(end > from) {
+    std::partial_sort(matches.begin(), matches.begin() + end, matches.end(), before);
+  }
+  QVariantList rows;
+  rows.reserve(end - from);
+  for(int index = from; index < end; ++index) {
+    const Task& t = *matches.at(index);
+    const auto progress = heap::local::checklist::progress(t.local.checklist);
+    const int next = heap::local::checklist::nextStep(t.local.checklist);
+    const auto key = displayTicketKey(t);
+    const auto due = heap::local::effectiveDueAt(t);
+    rows.append(QVariantMap{{"id", t.id},
+                            {"key", key.isEmpty() ? t.id : key},
+                            {"title", t.title},
+                            {"status", t.status},
+                            {"category", statusCategory(t.status)},
+                            {"priority", heap::local::effectivePriority(t)},
+                            {"branch", t.branch},
+                            {"dueAt", due.isValid() ? QVariant(due) : QVariant()},
+                            {"dueHasTime", heap::local::effectiveDueHasTime(t)},
+                            {"scheduledAt", t.scheduledAt},
+                            {"scheduledHasTime", t.scheduledHasTime},
+                            {"isTiming", t.timerStartedAt.isValid()},
+                            {"checklistDone", progress.done},
+                            {"checklistTotal", progress.total},
+                            {"nextStep", next >= 0 ? t.local.checklist.at(next).text : QString()},
+                            {"nextStepId", next >= 0 ? t.local.checklist.at(next).id : QString()}});
+  }
+  return {{"rows", rows}, {"total", count}, {"more", end < count}};
+}
+
+QVariantList AppController::queryTasksForWidget(const QString& query, int limit) const {
+  const auto text = query.trimmed();
+  return widgetTaskPage({{"query", text.isEmpty() ? QStringLiteral("is:open") : text}}, 0, limit).value("rows").toList();
 }

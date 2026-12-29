@@ -1103,6 +1103,12 @@ class ChronoParser::Impl {
       return false;
     }
     int u = i + 1;
+    if(u + 1 < toks.size() && toks[u].lower == QStringLiteral("полтора") &&
+       (primary->hourUnits.contains(toks[u + 1].lower) || fallback->hourUnits.contains(toks[u + 1].lower))) {
+      at = QDateTime(ref.date(), QTime(ref.time().hour(), ref.time().minute()), ref.timeZone()).addSecs(90LL * 60);
+      last = u + 1;
+      return true;
+    }
     // Half an hour: "через полчаса", "через пол часа", "in half an hour".
     {
       int h = u;
@@ -1124,7 +1130,7 @@ class ChronoParser::Impl {
         }
       }
       if(half) {
-        at = QDateTime(ref.date(), QTime(ref.time().hour(), ref.time().minute())).addSecs(30 * 60);
+        at = QDateTime(ref.date(), QTime(ref.time().hour(), ref.time().minute()), ref.timeZone()).addSecs(30LL * 60);
         last = h;
         return true;
       }
@@ -1145,9 +1151,23 @@ class ChronoParser::Impl {
     if(!hours && !minutes) {
       return false;
     }
-    const QDateTime base(ref.date(), QTime(ref.time().hour(), ref.time().minute()));
-    at = base.addSecs(static_cast<qint64>(n) * (hours ? 3600 : 60));
+    const QDateTime base(ref.date(), QTime(ref.time().hour(), ref.time().minute()), ref.timeZone());
+    qint64 seconds = static_cast<qint64>(n) * (hours ? 3600 : 60);
     last = u;
+    if(hours) {
+      int pos = u + 1;
+      if(pos < toks.size() && (toks[pos].lower == "и" || toks[pos].lower == "and")) {
+        ++pos;
+      }
+      if(pos + 1 < toks.size() && toks[pos].kind == TokenKind::Number && toks[pos + 1].kind == TokenKind::Word) {
+        const auto& suffix = toks[pos + 1].lower;
+        if(primary->minuteUnits.contains(suffix) || fallback->minuteUnits.contains(suffix) || suffix == "м" || suffix == "m") {
+          seconds += static_cast<qint64>(toks[pos].value) * 60;
+          last = pos + 1;
+        }
+      }
+    }
+    at = base.addSecs(seconds);
     return true;
   }
 

@@ -40,8 +40,19 @@ inline bool attendeesName(const QString& attendees, const QString& name, const Q
     if(words.size() == 1) {
       return true;
     }
-    if(nameWords.size() > 1 && words.at(1).at(0) == nameWords.at(1).at(0)) {
-      return true;
+    if(nameWords.size() > 1) {
+      auto surname = words.at(1);
+      auto expected = nameWords.at(1);
+      if(surname.endsWith('.')) {
+        surname.chop(1);
+      }
+      if(expected.endsWith('.')) {
+        expected.chop(1);
+      }
+      if(surname == expected || ((surname.size() == 1 || expected.size() == 1) && !surname.isEmpty() && !expected.isEmpty() &&
+                                 surname.front() == expected.front())) {
+        return true;
+      }
     }
   }
   return false;

@@ -447,16 +447,39 @@ TestCase {
         const holder = createTemporaryQmlObject('import QtQuick; Item { width: 1200; height: 600 }', host);
         const wv = createTemporaryQmlObject('import TodoCpp; WeekView { anchors.fill: parent }', holder);
         const flick = findChild(wv, "week-hour-scroll").contentItem;
-        // Opened on the working day, or on the hour before now past
-        // midnight: told by a pure rule, never by the clock of the run.
-        compare(wv.workdayFirstHour(0), 0);
-        compare(wv.workdayFirstHour(14), Math.max(0, wv.workStart - wv.hoursStart));
+        const start = wv.workStart - wv.hoursStart;
+        // A quiet midnight opens on work. A call in progress, an early
+        // standup or a lone late deployment must still be discoverable.
+        compare(wv.workdayFirstHour(0, 10, 1, []), start);
+        compare(wv.workdayFirstHour(0, 10, 1, [{dayIndex:1, start:0, end:1}]), 0);
+        compare(wv.workdayFirstHour(0, 10, 1, [{dayIndex:1, hour:0.5}]), 0);
+        compare(wv.workdayFirstHour(0, 10, 1, [{dayIndex:0, start:7, end:8}, {dayIndex:1, start:11, end:12}]), 7);
+        compare(wv.workdayFirstHour(0, 8, -1, [{dayIndex:0, start:21.5, end:22}]), 21);
+        compare(wv.workdayFirstHour(14, 12, 1, []), Math.max(0, start));
+        const first = wv.workdayFirstHour(17.5, 5, 1, []);
+        verify(first <= 17.5 && first + 5 >= 18, "late work stays in view on a short screen");
+        compare(wv.workdayFirstHour(17.5, 5, -1, []), start);
         tryVerify(() => wv.scrollToWorkday(), 2000, "the grid is laid out");
         wait(100);   // the opening scroll has stopped trying
         flick.contentY = 9 * wv.hourH;
         const chip = findChild(wv, "week-more-earlier");
         tryVerify(() => chip.visible, 1000);
         verify(chip.items.some(x => x.title === "early sync probe"));
+    }
+
+    function test_shared_meeting_and_earlier_focus_never_hide_separate_time_for_work() {
+        const day = tc.probeDay();
+        AppController.selectedDate = day;
+        const start = new Date(day);
+        start.setHours(15, 0);
+        const id = addTask("implementation", {scheduledAt:start, scheduledHasTime:true});
+        addEvent("call", day, 9, 10, {taskId:id});
+        addEvent("earlier work", day, 11, 12, {taskId:id, type:"focus"});
+        addEvent("shared", day, 15, 16, {taskId:id, type:"focus", profileId:""});
+        const week = createTemporaryQmlObject('import TodoCpp; WeekView { anchors.fill: parent; zoom: "day" }', host);
+        tryVerify(() => week.days.length && week.days[0].blocks.some(row => row.id === id && row.start === 15));
+        addEvent("actual reservation", day, 15, 16, {taskId:id, type:"focus"});
+        tryVerify(() => !week.days[0].blocks.some(row => row.id === id));
     }
 
     // A7-14: the empty day zoom says "this day", not "this week".

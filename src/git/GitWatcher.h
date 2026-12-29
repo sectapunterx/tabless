@@ -68,12 +68,9 @@ class GitWatcher : public QObject {
     m_api->setTimeoutMs(ms);
   }
 
-  // The connected GitLab / GitHub trackers, token and all (dogfood
-  // 2026-10-20). A repository one of them answers for — its origin's host,
-  // or, for an ssh alias host, whichever of them knows the project — is read
-  // through the forge's API: no gh / glab needed on this computer. Otherwise
-  // the CLI, as before; with neither, the owners panel says why.
-  void setForgeCredentials(const QList<ForgeAuth>& auths);
+  // Resolve only configured origins, including the HTTP installation
+  // path. SSH aliases use an explicit alias, never a project-name probe.
+  void setForgeCredentials(const QList<ForgeAuth>& auths, const QSet<QString>& disabledHosts = {});
 
   const QList<ForgeAuth>& forgeCredentials() const {
     return m_forgeAuths;
@@ -111,10 +108,8 @@ class GitWatcher : public QObject {
 
   void requestPrFetch(const QString& repoPath, const QString& branch);
 
-  // gh is at hand for `gh pr checks`.
-  bool hasGh() const {
-    return !m_ghPath.isEmpty();
-  }
+  // Only for a checkout that is read through gh itself.
+  bool hasGhFor(const QString& prUrl) const;
 
   // The checks of one pull request, by its URL (no checkout needed):
   // `gh pr checks <url> --json …`, run once; `done` gets the exit code
@@ -136,7 +131,12 @@ class GitWatcher : public QObject {
   // Returns false only when the request could not be started at all (no git
   // on PATH, no repository, empty name), in which case branchCreated() is
   // still emitted with the reason so one handler covers every outcome.
-  bool createBranch(const QString& repoPath, const QString& branchName, QString* errorOut);
+  bool createBranch(const QString& repoPath, const QString& branchName, QString* errorOut, const QString& sourceSha = {});
+  void inspectTree(const QString& repo, const std::function<void(const QVariantMap&)>& done);
+  void readBranchDiff(const QString& repo,
+                      const QString& base,
+                      bool untracked,
+                      const std::function<void(const QByteArray&, const QByteArray&, const QString&)>& done);
 
   // How much is not committed in `repoPath`: `git status --porcelain` and
   // `git stash list`, run asynchronously one after the other (APP-157). The
@@ -177,7 +177,10 @@ class GitWatcher : public QObject {
 
   QHash<QString, RepoConfig> m_configs;        // repoPath → config
   QHash<QString, RepoState> m_state;           // repoPath → state
-  QHash<QString, QString> m_watchedFileOwner;  // file path → repoPath
+  QHash<QString, QSet<QString>> m_watchedFileOwner;  // a common ref can belong to several worktrees
+  QSet<QString> m_upstreamChanged;
+  QSet<QString> m_refreshAgain;
+  void removeUnusedWatches(const QString& repo, const QSet<QString>& keep = {});
 
   QString m_lastRepo, m_lastBranch, m_lastTaskId;
 
@@ -195,6 +198,10 @@ class GitWatcher : public QObject {
 
   QString m_ghPath, m_glabPath, m_gitPath, m_sshPath;
   bool m_prEnabled = true;
+  QSet<QString> m_disabledHosts;
+  QHash<QString, quint64> m_repoRevision;
+  void invalidateForgeReads();
+  bool mayReadForge(const QString& repo) const;
   bool m_ownersEnabled = true;
 
   BranchTaskMatcher m_matcher;
@@ -240,7 +247,8 @@ class GitWatcher : public QObject {
                  const QString& branch,
                  const QString& sha,
                  const QString& upstream,
-                 const std::optional<std::pair<int, int>>& aheadBehind);
+                 const std::optional<std::pair<int, int>>& aheadBehind,
+                 const QString& origin);
   // Which forge CLI answers for `repo`, and the extra `-R …` arguments when
   // it does not run inside the work tree. False when none can.
   // An unknown host with both tools installed is asked about first (`gh /
@@ -272,7 +280,7 @@ class GitWatcher : public QObject {
   // and stdout.
   void runGitAsync(const QString& repoPath, const QStringList& args, const std::function<void(int, const QByteArray&)>& done);
   // Who the user is on the forge, for whose-move (APP-156). Asked once.
-  void fetchLoginAsync(const QString& workDir, const QString& tool, bool glab);
+  void fetchLoginAsync(const QString& workDir, const QString& tool, bool glab, const QString& host);
   void applyMove(PrInfo& info, const QString& login) const;
   // What a PR read ends in, CLI or API: the cache, the banner, the owners.
   void onPrFetched(const QString& repoPath, const QString& branch, bool emitOneShot, PrInfo info);
@@ -295,36 +303,34 @@ class GitWatcher : public QObject {
 
   // The forge path and host of a repo's origin.
   ForgeRepo forgeRepoOf(const QString& repo) const;
-  // Which connected integration answers for `repo`: 1 = `*out` is it, 0 =
-  // none (use the CLI), -1 = being found out (`pending` runs again then).
-  int apiAuthFor(const QString& repo, ForgeAuth* out, const PendingPr& pending);
-  void probeAuth(const QString& key, const QString& project, const QList<int>& candidates, int at, bool unsure);
-  void fetchPrViaApi(const QString& repoPath, const QString& branch, bool emitOneShot, const ForgeAuth& auth);
+  // 1 = one exact integration, 0 = no integration, -1 = unsafe to
+  // select one or to fall back to another account's CLI.
+  int apiAuthFor(const QString& repo, ForgeAuth* out, QString* project) const;
+  void fetchPrViaApi(const QString& repoPath, const QString& branch, bool emitOneShot, const ForgeAuth& auth, const QString& project);
+  bool currentOwners(const QString& repo, const QString& branch, const PrInfo& pr);
   void fetchApiLogin(const ForgeAuth& auth);
 
   ForgeApi* m_api{};
   QList<ForgeAuth> m_forgeAuths;
-  int m_authGen = 0;  // bumped with the credentials: older answers are dropped
-  // "host\nproject" (the origin's) → index into m_forgeAuths; -1 none knows it,
-  // -2 could not be told this time (offline).
-  QHash<QString, int> m_authFor;
+  int m_authGen = 0;                     // bumped with the credentials: older answers are dropped
   QHash<QString, ForgeAuth> m_repoAuth;  // repo → the integration its PR came from
   QHash<QString, QString> m_apiLogins;   // apiBase → login
   QSet<QString> m_apiLoginAsked;
 
   QString m_myLogin;
-  bool m_loginAsked = false;
+  QHash<QString, QString> m_cliLogins;
+  QHash<QString, QString> m_sshAliases;
+  QSet<QString> m_loginAsked;
   // `gh api user` failed this many times in a row; not asked again before
   // m_loginRetryAtMs (the shared back-off, net/Backoff.h).
-  int m_loginFailures = 0;
-  qint64 m_loginRetryAtMs = 0;
+  QHash<QString, int> m_loginFailures;
+  QHash<QString, qint64> m_loginRetryAtMs;
   int m_forgeTimeoutMs = 30000;
 
   // Which CLI answers for a forge host: true = glab. Asked once per host.
   QHash<QString, bool> m_forgeByHost;
 
   QHash<QString, QList<PendingPr>> m_forgeProbes;  // host → fetches waiting on it
-  QHash<QString, QList<PendingPr>> m_authWaiting;  // m_authFor key → fetches waiting on it
 
   static QString cacheKey(const QString& repo, const QString& branch);
   static QString readHeadText(const QString& gitDir);

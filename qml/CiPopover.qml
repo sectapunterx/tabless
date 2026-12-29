@@ -24,9 +24,14 @@ QQC.Popup {
     PopupArrival { popup: root; dialog: false }
 
     property string taskId: ""
-    readonly property var ci: root.taskId.length > 0 && root.visible
-        ? (AppController.mrRevision, AppController.ciOf(root.taskId)) : ({})
+    readonly property var ci: root.taskId.length > 0 && root.visible && AppController.mrRevision >= 0
+        ? AppController.ciOf(root.taskId) : ({})
     readonly property string ciState: String(root.ci.state || "")
+    readonly property string runKey: String(root.ci.key || "")
+    onRunKeyChanged: {
+        root.resetRun();
+        Qt.callLater(root.loadRun);
+    }
 
     property var jobs: []
     property bool jobsLoading: false
@@ -85,16 +90,24 @@ QQC.Popup {
         root.parent = anchor;
         root._anchor = anchor;
         root._placeNow();
+        root.resetRun();
+        root.open();
+        Qt.callLater(root.loadRun);
+    }
+    function resetRun() {
         root.jobs = [];
+        root.jobsLoading = false;
         root.jobsError = "";
         root.logJob = "";
         root.logText = "";
         root.logError = "";
         root.logLoading = false;
-        root.open();
+    }
+    function loadRun() {
+        if (!root.visible || root.jobsLoading || !root.runKey) return;
         // The jobs once a run (the controller keeps what it read): only when
         // there is something to say about them.
-        const now = AppController.ciOf(id);
+        const now = root.ci;
         if (now.hasRef && (now.state === "failed" || now.state === "running")) {
             root.jobsLoading = true;
             AppController.fetchCiJobs(root.taskId);
@@ -112,6 +125,8 @@ QQC.Popup {
         enabled: root.visible
         function onCiJobsLoaded(taskId, jobs, error) {
             if (taskId !== root.taskId) return;
+            if (!root.runKey || (root.ciState !== "running" && root.ciState !== "failed")) return;
+            root.resetRun();
             root.jobsLoading = false;
             root.jobs = jobs;
             root.jobsError = error;

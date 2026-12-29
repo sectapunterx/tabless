@@ -3,7 +3,7 @@ name: Site
 # The website lives in site/ (Astro, GSAP, Lenis; ru + en) and is published to
 # GitHub Pages. Besides its own files it reads the newest state fixture and the
 # schema version (tests/fixtures/state, src/StateSerializer.h) for the state.json
-# example, the Scoop bucket (bucket/) to decide whether to offer Scoop, and
+# example, the screenshots and release guide in docs/, the Scoop bucket, and
 # release data from the GitHub API at build time — so it rebuilds when any of
 # those change and after the Release workflow finishes (the download sizes follow
 # each release). That hook is workflow_run, not `release: published`: the release
@@ -16,6 +16,9 @@ on:
     branches: [master]
     paths:
       - 'site/**'
+      - 'README.md'
+      - 'docs/assets/img/readme/**'
+      - 'docs/releases/**'
       - 'tests/fixtures/state/**'
       - 'src/StateSerializer.h'
       - 'bucket/**'
@@ -23,6 +26,9 @@ on:
   pull_request:
     paths:
       - 'site/**'
+      - 'README.md'
+      - 'docs/assets/img/readme/**'
+      - 'docs/releases/**'
       - 'tests/fixtures/state/**'
       - 'src/StateSerializer.h'
       - 'bucket/**'

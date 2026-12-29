@@ -68,6 +68,25 @@ class SelectionTest : public ::testing::Test {
 
 // ─── selection mutators ───────────────────────────────────────────────
 
+TEST_F(SelectionTest, InvalidOrUnfinishedSearchCannotTargetTasksForBulkEdits) {
+  const auto ids = seedTasks(*app_, 4);
+  app_->setSelectedTaskIds(ids);
+  EXPECT_EQ(app_->selectedTaskIds().size(), 4);
+  for(const auto& query : QStringList{"priority:px is:open", "source:local AND (p0 OR p1", "priority:p2 OR", "status:missing"}) {
+    app_->setSelectionFilter(query, {}, false);
+    EXPECT_TRUE(app_->selectedTaskIds().isEmpty());
+    app_->setSelectedTaskIds(ids);
+    EXPECT_TRUE(app_->selectedTaskIds().isEmpty());
+    app_->toggleTaskSelection(ids.first());
+    EXPECT_TRUE(app_->selectedTaskIds().isEmpty());
+    app_->deleteSelectedTasks();
+    EXPECT_EQ(app_->tasks()->rowCount(), 4);
+  }
+  app_->setSelectionFilter("source:local AND (p0 OR p2)", {}, false);
+  app_->setSelectedTaskIds(ids);
+  EXPECT_EQ(app_->selectedTaskIds().size(), 4);
+}
+
 TEST_F(SelectionTest, StartsEmpty) {
   EXPECT_EQ(app_->selectionCount(), 0);
   EXPECT_TRUE(app_->selectedTaskIds().isEmpty());
@@ -153,6 +172,69 @@ TEST_F(SelectionTest, DeleteSelectedRemovesAndArmsUndo) {
   EXPECT_TRUE(app_->hasPendingUndo());
 }
 
+TEST_F(SelectionTest, AConfirmedDeleteMustStillNameTheSameCardsAndCalendarChanges) {
+  const auto ids = seedTasks(*app_, 3);
+  app_->events()->reset({});
+  auto ticket = app_->tasks()->items().first();
+  ticket.externalProvider = "jira";
+  ticket.externalId = "HT-5";
+  ticket.externalUrl = "https://jira.invalid/browse/HT-5";
+  app_->tasks()->upsert(ticket);
+  const QStringList pair{ids.first(), ids.at(1)};
+  app_->setSelectedTaskIds(pair);
+  const auto preview = app_->beginTaskDeletion();
+  const auto key = preview.value("key").toString();
+  ASSERT_FALSE(key.isEmpty());
+  EXPECT_EQ(preview.value("count").toInt(), 2);
+  EXPECT_EQ(preview.value("tracked").toInt(), 1);
+  EXPECT_EQ(preview.value("provider").toString(), "jira");
+  app_->setSelectedTaskIds({ids.at(1), ids.last()});
+  EXPECT_FALSE(app_->finishTaskDeletion(key, true));
+
+  app_->setSelectedTaskIds(pair);
+  const auto moved = app_->beginTaskDeletion().value("key").toString();
+  ticket.externalUrl = "https://different.invalid/browse/HT-5";
+  app_->tasks()->upsert(ticket);
+  EXPECT_FALSE(app_->finishTaskDeletion(moved, true));
+  const auto filtered = app_->beginTaskDeletion().value("key").toString();
+  app_->setSelectionFilter("source:local", {}, false);
+  EXPECT_FALSE(app_->finishTaskDeletion(filtered, true));
+  app_->setSelectionFilter({}, {}, false);
+  app_->setSelectedTaskIds(pair);
+  const auto linked = app_->beginTaskDeletion().value("key").toString();
+  auto event = app_->newEventDraft(10, QDate::currentDate());
+  event["taskId"] = ids.first();
+  app_->saveEvent(event);
+  EXPECT_FALSE(app_->finishTaskDeletion(linked, true));
+  const auto canceled = app_->beginTaskDeletion();
+  EXPECT_EQ(canceled.value("detached").toInt(), 1);
+  EXPECT_FALSE(app_->finishTaskDeletion(canceled.value("key").toString(), false));
+  EXPECT_FALSE(app_->finishTaskDeletion(canceled.value("key").toString(), true));
+  ASSERT_EQ(app_->tasks()->rowCount(), 3);
+  const auto exact = app_->beginTaskDeletion().value("key").toString();
+  EXPECT_TRUE(app_->finishTaskDeletion(exact, true));
+  EXPECT_EQ(app_->tasks()->rowCount(), 1);
+  EXPECT_EQ(app_->events()->rowCount(), 1);
+  app_->undo();
+  EXPECT_EQ(app_->tasks()->rowCount(), 3);
+  EXPECT_EQ(app_->events()->items().first().taskId, ids.first());
+}
+
+TEST_F(SelectionTest, ADeletionCannotCrossAProfileSwitchEvenWhenEveryTaskIsIdentical) {
+  const auto ids = seedTasks(*app_, 3);
+  app_->setSelectedTaskIds(ids);
+  const auto key = app_->beginTaskDeletion().value("key").toString();
+  const auto home = app_->activeProfileId();
+  ASSERT_FALSE(app_->createProfile("Another deletion target").isEmpty());
+  seedTasks(*app_, 3);
+  app_->setSelectedTaskIds(ids);
+  EXPECT_FALSE(app_->finishTaskDeletion(key, true));
+  EXPECT_EQ(app_->tasks()->rowCount(), 3);
+  app_->tasks()->reset({});
+  app_->setActiveProfileId(home);
+  EXPECT_EQ(app_->tasks()->rowCount(), 3);
+}
+
 TEST_F(SelectionTest, UndoRestoresBulkDeleteToOriginalRows) {
   seedTasks(*app_, 4);
   app_->setSelectedTaskIds({"T-1", "T-3"});
@@ -168,6 +250,53 @@ TEST_F(SelectionTest, UndoRestoresBulkDeleteToOriginalRows) {
   EXPECT_EQ(app_->tasks()->indexOfId("T-3"), 2);
   EXPECT_EQ(app_->tasks()->indexOfId("T-4"), 3);
   EXPECT_FALSE(app_->hasPendingUndo());
+}
+
+TEST_F(SelectionTest, TaskDeletionOnlyOwnsLocalSlotsAndNeverDeletesSharedOrOtherProfilesMeetings) {
+  const auto ids = seedTasks(*app_, 3);
+  const auto today = QDate::currentDate();
+  const auto home = app_->activeProfileId();
+  app_->events()->reset({});
+  app_->scheduleTask(ids.first(), 14, today);
+  const auto slot = app_->events()->items().first().id;
+  auto linked = app_->newEventDraft(8, today);
+  linked["taskId"] = ids.first();
+  linked["title"] = "Team meeting";
+  app_->saveEvent(linked);
+  const auto meeting = linked.value("id").toString();
+  auto global = app_->newEventDraft(7, today);
+  global["profileId"] = QString();
+  global["taskId"] = ids.last();
+  app_->saveEvent(global);
+  const auto shared = global.value("id").toString();
+  auto other = app_->newEventDraft(6, today);
+  other["profileId"] = "another";
+  other["taskId"] = ids.first();
+  app_->saveEvent(other);
+  const auto foreign = other.value("id").toString();
+  auto feed = app_->events()->items().first();
+  feed.id = "sub:office:1";
+  feed.profileId = home;
+  app_->events()->upsert(feed);
+  const auto before = app_->events()->items();
+  for(const bool bulk : {false, true}) {
+    if(bulk) {
+      app_->setSelectedTaskIds(ids);
+      app_->deleteSelectedTasks();
+    } else {
+      app_->deleteTask(ids.first());
+    }
+    EXPECT_EQ(app_->events()->indexOfId(slot), -1);
+    ASSERT_GE(app_->events()->indexOfId(meeting), 0);
+    EXPECT_TRUE(app_->eventById(meeting).value("taskId").toString().isEmpty());
+    ASSERT_GE(app_->events()->indexOfId(shared), 0);
+    EXPECT_EQ(app_->eventById(shared).value("taskId").toString(), bulk ? QString() : ids.last());
+    EXPECT_EQ(app_->eventById(foreign).value("taskId").toString(), ids.first());
+    EXPECT_GE(app_->events()->indexOfId(feed.id), 0);
+    app_->undo();
+    EXPECT_EQ(app_->events()->items(), before);
+    EXPECT_EQ(app_->tasks()->rowCount(), 3);
+  }
 }
 
 TEST_F(SelectionTest, DeleteSelectedOnEmptyIsNoOp) {

@@ -8,6 +8,7 @@
 #include <QPair>
 #include <QString>
 #include <QStringList>
+#include <QVariantMap>
 #include <QVector>
 
 #include <functional>
@@ -75,6 +76,30 @@ class MattermostClient : public QObject {
   // Walk my teams → channels → members → users. Emits contactsFetched.
   void fetchContacts();
 
+  // One explicit operation. No message content is put in the directory.
+  enum class ChatAction { Read, OpenDirect, Post };
+
+  struct Chat {
+    ChatAction action = ChatAction::Read;
+    QString host;
+    QString owner;
+    QString peer;
+    QString login;
+    QString team;
+    QString channel;
+    QString type;
+    QString name;
+    QString root;
+    QString before;
+    QString message;
+    QString rootVersion;
+    bool consent = false;
+    std::function<bool()> current;  // renewed before every request, especially a write
+    std::function<void(const QVariantMap&)> finished;
+  };
+
+  void conversation(const Chat& chat);
+
  signals:
   void connectionTested(bool ok, const QString& error);
   void loggedIn(bool ok, const QString& token, const QString& error);
@@ -93,6 +118,10 @@ class MattermostClient : public QObject {
   using ApiCallback = std::function<void(const ApiResult&)>;
 
   void send(const QByteArray& method, const QString& path, const QByteArray& body, const ApiCallback& done);
+  void checkPeer(const Chat& chat, const QString& account);
+  void checkAudience(const Chat& chat, const QString& account);
+  void fetchPosts(const Chat& chat, const QString& account);
+  void publishPost(const Chat& chat, const QString& account);
   // The choreography of fetchContacts, one step per method so each one reads as
   // a single request rather than a pyramid of callbacks.
   void fetchTeams(const QString& myId);
@@ -112,6 +141,8 @@ class MattermostClient : public QObject {
   // is in flight is ignored rather than interleaved.
   bool m_fetching = false;
   QString m_myId;
+  QHash<QString, QJsonObject> m_channels;
+  QHash<QString, QJsonArray> m_destinations;
   QHash<QString, QString> m_wanted;       // user id → where we met them
   QHash<QString, QString> m_channelRole;  // user id → their roles in that channel
 };

@@ -6,7 +6,6 @@ import TodoCpp
 import "Overlap.js" as Overlap
 import "Segments.js" as Seg
 import "Search.js" as Search
-import "QueryWords.js" as QueryWords
 import "Reschedule.js" as Resched
 import "EventRule.js" as EventRule
 import "TaskDates.js" as TaskDates
@@ -16,6 +15,9 @@ Item {
 
     property bool activeView: true
     property string searchText: ""
+    property string sourceWarning: ""
+    property string emptyAction: ""
+    signal emptyActionRequested(bool showLayers)
     property var prioritiesFilter: ({})
     property bool showArchived: false
     // The Calendar's layers (dogfood 2026-10-22): meetings, tasks with a
@@ -61,7 +63,7 @@ Item {
     function setBlockLength(hours) {
         const b = root.menuBlock;
         if (!b) return;
-        AppController.resizeTaskBlock(b.id, b.date, b.start, Math.min(24, b.start + hours));
+        root._commitBlock(b.id, b.title, b.date, b.start, Math.min(24, b.start + hours), false, null);
     }
     AppMenu {
         id: blockMenu
@@ -212,11 +214,11 @@ Item {
         }
         AppMenuItem {
             objectName: "week-event-menu-join"
-            visible: String(root._menuOcc.url || "").length > 0
+            visible: String(root._menuOcc.joinUrl || "").length > 0
             height: visible ? implicitHeight : 0
             text: I18n.t("calmenu.join")
             onTriggered: {
-                const u = String(root._menuOcc.url || "").trim();
+                const u = String(root._menuOcc.joinUrl || "").trim();
                 AppController.openExternalLink(/^[a-z]+:\/\//i.test(u) ? u : "https://" + u);
             }
         }
@@ -363,6 +365,12 @@ Item {
     Connections {
         target: AppController
 
+        function onCalendarTimeZoneChanged() {
+            if (scopeAsk.visible) scopeAsk.close();
+            if (eventMenu.visible) eventMenu.close();
+            root.now = new Date();
+            eventTick.bump();
+        }
         function onSelectedTaskIdsChanged() {
             if (AppController.selectionCount === 0) {
                 root.shiftAnchorId = "";
@@ -428,16 +436,44 @@ Item {
 
     property date now: new Date()
 
-    // Returns false while the grid has no height to scroll yet.
-    // The hour the grid opens on (rows from hoursStart): the working day,
-    // or the hour before now when that is earlier. Pure, for the tests.
-    function workdayFirstHour(nowHour) {
-        return Math.max(0, Math.min(root.workStart, nowHour - 1) - root.hoursStart);
+    // Pick an opening range once. Outside office hours, an empty night
+    // should not push the workday off screen. Keep a live or imminent
+    // overnight call in view, even when it started the previous day.
+    function workdayFirstHour(hour, visibleHours, todayIndex, items) {
+        const heightInHours = Math.max(1, visibleHours);
+        let first = root.workStart;
+        let earliest = root.hoursEnd;
+        let inView = false;
+        let showNow = todayIndex >= 0 && hour >= root.workStart - 1 && hour < root.workEnd;
+        for (const item of items) {
+            const start = item.start ?? item.hour;
+            const end = item.end ?? start + 0.25;
+            if (item.dayIndex === todayIndex && start <= hour + 1 && end > hour)
+                showNow = true;
+            if (start < root.workStart + heightInHours && end > root.workStart)
+                inView = true;
+            // Keep an early standup next to the start of the workday.
+            if (start >= root.workStart - 2)
+                first = Math.min(first, Math.floor(start));
+            earliest = Math.min(earliest, start);
+        }
+        if (showNow) {
+            first = Math.min(first, Math.floor(hour));
+            const after = Math.min(1, heightInHours / 2);
+            first = Math.max(first, hour + after - heightInHours);
+        } else if (!inView && earliest < root.hoursEnd) {
+            first = Math.floor(earliest);
+        }
+        return Math.max(0, first - root.hoursStart);
     }
     function scrollToWorkday() {
         const flick = hourScroll.contentItem;
         if (!flick || flick.height <= 0 || flick.contentHeight <= flick.height) return false;
-        const first = root.workdayFirstHour(new Date().getHours());
+        const clock = new Date();
+        const todayIndex = root.days.findIndex(day => root.isSameDay(day.date, clock));
+        const first = root.workdayFirstHour(clock.getHours() + clock.getMinutes() / 60,
+                                           flick.height / root.hourH, todayIndex,
+                                           root.flatEvents.concat(root.flatBlocks, root.flatReminders));
         const maxY = Math.max(0, flick.contentHeight - flick.height);
         flick.contentY = Math.min(maxY, first * root.hourH);
         return true;
@@ -501,7 +537,7 @@ Item {
         const n = root.dowLabelsByJsDow[d.getDay()];
         return I18n.lang === "ru" ? n.toLowerCase() : n;
     }
-    function isSameDay(a, b) {
+    function isSameDay(a: var, b: var): bool {
         if (!a || !b || !a.getFullYear || !b.getFullYear) return false;
         return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
     }
@@ -572,7 +608,7 @@ Item {
     // One week in either direction. Named to match MonthView.step(), so the
     // keyboard can move the date without knowing which calendar is on screen.
     function step(dir) {
-        const w = root.weekStart;
+        const w = AppController.selectedDate;
         if (!w || !w.getFullYear) return;
         AppController.selectedDate = new Date(w.getFullYear(), w.getMonth(), w.getDate() + (root.spanDays * dir));
     }
@@ -583,9 +619,8 @@ Item {
     // once with the old week's input and again when that caught up — and
     // every extra run of eventDays rebuilt all the event delegates (TIME-18).
     function buildSpans() {
-        const _e = root.eventRev;
         const start = root.weekStart;
-        if (!start || !start.getFullYear) return [];
+        if (root.eventRev < 0 || !start || !start.getFullYear) return [];
         // A day either side of the week: a timed event that crosses midnight
         // reaches in from the Sunday before, and out into the Monday after.
         const from = new Date(start.getFullYear(), start.getMonth(), start.getDate() - 1);
@@ -628,7 +663,7 @@ Item {
         // past midnight. Each day takes the piece that lands on it, so a
         // 22:00-02:00 call draws on both days instead of only the one its
         // `date` happens to name.
-        const linked = [];   // per column: task ids a linked event stands in for
+        const linked = [];   // per column: task and minute represented by a reservation
         for (let k = 0; k < days.length; k++) linked.push({});
         // Which days of the week each occurrence covers, found once by
         // arithmetic (as MonthView does) rather than by asking Segments.js
@@ -648,7 +683,8 @@ Item {
             for (let off = Math.max(0, a); off <= Math.min(span - 1, b); off++) {
                 const k = colOf[off];
                 if (k < 0) continue;
-                if (e.taskId) linked[k][String(e.taskId)] = true;
+                if (e.taskSlot && e.profileId === AppController.activeProfileId && off === a)
+                    linked[k][String(e.taskId) + "@" + Math.round(e.start * 60)] = true;
                 if (strip) continue;
                 const segFirst = off === a;
                 const segLast = off === b;
@@ -671,7 +707,7 @@ Item {
     readonly property var eventDays: buildEventDays()
 
     function buildDays() {
-        const _t = root.taskRev;
+        if (root.taskRev < 0) return [];
         const ev = root.eventDays;
         const start = ev.weekStart;
         const colOf = ev.colOf;
@@ -706,7 +742,7 @@ Item {
             if (dueCol >= 0 && !timedThere) days[dueCol].tasks.push(t);
             if (schedCol >= 0) {
                 if (t.schedHour >= 0) {
-                    if (!linked[schedCol][t.id]) {
+                    if (!linked[schedCol][t.id + "@" + Math.round(t.schedHour * 60)]) {
                         // As long as Today and the day's load count it.
                         const len = (t.blockMinutes > 0 ? t.blockMinutes
                                    : t.estimateMinutes > 0 ? t.estimateMinutes : 60) / 60;
@@ -729,8 +765,7 @@ Item {
         // A2-25: the occurrences ahead of a repeating task, worked out from
         // its rule, faint and read-only after the day's real chips. Shown,
         // never created; Return on one opens the task itself.
-        // They go with the tasks layer.
-        const ghosts = showTimed ? AppController.calendarRepeats(start, end) : [];
+        const ghosts = AppController.calendarRepeats(start, end, root.layers);
         for (let i = 0; i < ghosts.length; i++) {
             const g = ghosts[i];
             const col = g.day >= 0 && g.day < colOf.length ? colOf[g.day] : -1;
@@ -775,12 +810,10 @@ Item {
     // A repeat ahead (A2-25): its clock time when the task has one, then the
     // title — "09:00 Проверить бэкапы". What the tip and a reader say.
     function ghostTitle(g) {
-        if (!g || !g.hasTime || !(g.hour >= 0)) return g ? g.title : "";
-        const h = Math.floor(g.hour);
-        return I18n.fmtTime(new Date(2000, 0, 1, h, Math.round((g.hour - h) * 60))) + " " + g.title;
+        return TaskDates.projectedTitle(g, true);
     }
     function ghostTip(g) {
-        return I18n.t("cal.ghost.tip").arg(g.title).arg(TaskDates.repeatText(g.recurrence));
+        return TaskDates.projectedTip(g);
     }
 
     // The day zoom's header line (DG-051, X-Oth-DayMonth): "2 встречи ·
@@ -871,22 +904,30 @@ Item {
     // `done` runs once the move is made, after the scope answer for a series.
     function _commitMove(occ, deltaHours, cancel, done) {
         if (!occ || Math.abs(deltaHours) < 1e-9) { if (cancel) cancel(); return; }
-        if (String(occ.masterId || "").length > 0) {
-            scopeAsk.ask("move", (scope) => {
-                AppController.moveOccurrence(occ, deltaHours, scope);
-                if (done) done();
-            }, cancel);
-        } else {
-            AppController.moveOccurrence(occ, deltaHours, "this");
-            if (done) done();
-        }
+        const at = Number(occ.start) + deltaHours;
+        const days = Math.floor(at / 24);
+        const day = new Date(occ.date.getFullYear(), occ.date.getMonth(), occ.date.getDate() + days);
+        const start = at - days * 24;
+        const duration = Number(occ.end) - Number(occ.start) + 24 * (occ.endDate ? root._daysBetween(occ.date, occ.endDate) : 0);
+        scopeAsk.review(occ, day, start, Math.min(24, start + duration), "move", (scope) => {
+            const savedId = AppController.moveOccurrence(occ, deltaHours, scope);
+            if (!savedId) { if (cancel) cancel(); return; }
+            if (done) done(savedId, day, start);
+        }, cancel);
     }
     function _commitResize(occ, start, end, cancel) {
         if (!occ) { if (cancel) cancel(); return; }
-        if (String(occ.masterId || "").length > 0)
-            scopeAsk.ask("move", (scope) => AppController.resizeOccurrence(occ, start, end, scope), cancel);
-        else
-            AppController.resizeOccurrence(occ, start, end, "this");
+        scopeAsk.review(occ, occ.date, start, end, "move",
+            (scope) => AppController.resizeOccurrence(occ, start, end, scope), cancel);
+    }
+    function _commitBlock(id, title, day, start, end, move, cancel) {
+        let changed = false;
+        const asked = scopeAsk.review({id, title, isTask: true}, day, start, end, "move", () => {
+            changed = move ? AppController.rescheduleTask(id, "scheduled", Resched.atHour(day, start), true)
+                           : AppController.resizeTaskBlock(id, day, start, end);
+            if (!changed && cancel) cancel();
+        }, cancel);
+        return asked || changed;
     }
     function _daysBetween(a, b) {
         return Math.round((Date.UTC(b.getFullYear(), b.getMonth(), b.getDate())
@@ -1008,7 +1049,7 @@ Item {
             // A repeat ahead (A2-25) is its own stop: Return opens the task,
             // nothing moves, selects or archives it.
             if (chips[i].ghost)
-                out.push({ kind: "ghost", id: chips[i].id, key: "ghost:" + chips[i].id + "@" + d, start: -1 });
+                out.push({ kind: "ghost", id: chips[i].id, key: "ghost:" + chips[i].ghostKey + "@" + d, start: -1 });
             else
                 out.push({ kind: "task", id: chips[i].id, key: "task:" + chips[i].id, start: -1 });
         }
@@ -1038,11 +1079,13 @@ Item {
         return null;
     }
     function clearCursor() {
+        root._pendingMove = null;
         root.cursorVisible = false;
         root.cursorKey = "";
     }
     function _place(d, i) {
         if (root.days.length === 0) return;
+        root._pendingMove = null;
         d = Math.max(0, Math.min(root.days.length - 1, d));
         const items = root._dayItems(d);
         root.cursorDay = d;
@@ -1106,6 +1149,7 @@ Item {
         Qt.callLater(root._reconcile);
     }
     function _reconcile() {
+        if (root._pendingMove) { root._findMoved(); return; }
         if (!root.cursorVisible || root.cursorKey === "" || root._cursorIndex() >= 0) return;
         for (let d = 0; d < root.days.length; d++) {
             const items = root._dayItems(d);
@@ -1181,27 +1225,37 @@ Item {
         // (IDIOT-CAL-14): Esc left it a day off, on the series' next
         // occurrence, and the next Return opened another meeting.
         const occ = it.ev.occ;
-        const days = Math.abs(deltaHours) >= 24 ? Math.round(deltaHours / 24) : 0;
-        root._commitMove(occ, deltaHours, null, () => {
+        root._commitMove(occ, deltaHours, null, (savedId, day, start) => {
+            const days = root._daysBetween(occ.date, day);
+            root.cursorKey = "";
+            root._pendingMove = { id: savedId, date: day, start: start };
             if (days !== 0) root._follow(days);
-            Qt.callLater(root._findMoved, occ);
+            root._findMoved();
         });
         return true;
     }
-    // After a move the occurrence may have a new id (an override): the cursor
-    // goes on it in its day by its series and name.
-    function _findMoved(occ) {
+    // Both an exception and a split can have a new id. A second occurrence
+    // of the same series may already be on the destination day. Keep the
+    // cursor off that neighbor while ChangeTick delivers the last model edit.
+    property var _pendingMove: null
+    function _findMoved() {
+        const target = root._pendingMove;
+        if (!target) return;
+        const day = root.days[root.cursorDay];
+        if (!day || !root.isSameDay(day.date, AppController.selectedDate)) {
+            root.clearCursor();
+            return;
+        }
         const items = root._dayItems(root.cursorDay);
-        const series = String(occ.masterId || occ.id);
         for (let i = 0; i < items.length; i++) {
             const e = items[i].ev;
-            if (!e || !e.occ) continue;
-            if ((String(e.occ.masterId || e.occ.id) === series || e.occ.id === occ.id) && e.occ.title === occ.title) {
-                root.cursorKey = items[i].key;
-                root._cursorIdx = i;
+            if (e && e.id === target.id && root.isSameDay(e.occ.date, target.date)
+                    && Math.abs(e.occ.start - target.start) < 1e-8) {
+                root._place(root.cursorDay, i);
                 return;
             }
         }
+        if (!eventTick._pending) root.clearCursor();
     }
     // Ctrl Shift J / K (APP-278): the block under the cursor a grid step
     // longer or shorter — what stretching its lower edge does.
@@ -1212,7 +1266,7 @@ Item {
         const end = Math.min(24, it.end + steps * step);
         if (end - it.start < step - 1e-9) return false;
         if (it.kind === "task")
-            return AppController.resizeTaskBlock(it.id, root.days[root.cursorDay].date, it.start, end);
+            return root._commitBlock(it.id, it.title, root.days[root.cursorDay].date, it.start, end, false, null);
         if (!it.ev.segFirst || !it.ev.segLast) return false;
         root._commitResize(it.ev.occ, it.start, end, null);
         return true;
@@ -1369,7 +1423,7 @@ Item {
                     Accessible.name: I18n.t("miniweek.prevWeek")
                     ToolTip.visible: prevWeekBtn.hovered || prevWeekBtn.visualFocus
                     ToolTip.delay: 500
-                    ToolTip.text: I18n.t("miniweek.prevWeek") + "  " + AppController.shortcutFor("cal.prev")
+                    ToolTip.text: I18n.t("miniweek.prevWeek") + "  " + I18n.shortcut("cal.prev")
                     onClicked: root.step(-1)
                 }
                 ColumnLayout {
@@ -1415,7 +1469,7 @@ Item {
                     text: I18n.t("common.today")
                     ToolTip.visible: todayBtn.hovered || todayBtn.visualFocus
                     ToolTip.delay: 500
-                    ToolTip.text: I18n.t("common.today") + "  " + AppController.shortcutFor("cal.today")
+                    ToolTip.text: I18n.t("common.today") + "  " + I18n.shortcut("cal.today")
                     onClicked: AppController.selectedDate = AppController.today
                 }
                 PillButton {
@@ -1425,7 +1479,7 @@ Item {
                     Accessible.name: I18n.t("miniweek.nextWeek")
                     ToolTip.visible: nextWeekBtn.hovered || nextWeekBtn.visualFocus
                     ToolTip.delay: 500
-                    ToolTip.text: I18n.t("miniweek.nextWeek") + "  " + AppController.shortcutFor("cal.next")
+                    ToolTip.text: I18n.t("miniweek.nextWeek") + "  " + I18n.shortcut("cal.next")
                     onClicked: root.step(1)
                 }
             }
@@ -1714,7 +1768,7 @@ Item {
                                         FocusRing {
                                             objectName: "week-cursor"
                                             visible: root.cursorVisible && root.cursorDay === headCol.index
-                                                     && root.cursorKey === (dueChip.ghost ? "ghost:" + dueChip.modelData.id + "@" + headCol.index
+                                                     && root.cursorKey === (dueChip.ghost ? "ghost:" + dueChip.modelData.ghostKey + "@" + headCol.index
                                                                                           : "task:" + dueChip.modelData.id)
                                         }
                                         // The keyboard's way in (design audit
@@ -2070,7 +2124,7 @@ Item {
                                     const src = drag.source;
                                     const t = src && src.taskId ? AppController.taskById(String(src.taskId)) : null;
                                     dragTitle = t ? String(t.title || "") : "";
-                                    dragMinutes = t ? Number(t.estimateMinutes || 0) : 0;
+                                    dragMinutes = t ? Number(t.blockMinutes || 0) : 0;
                                     hoverY = drag.y;
                                 }
                                 onPositionChanged: (drag) => hoverY = drag.y
@@ -2854,8 +2908,9 @@ Item {
                                         const l = wkBlock.landing();
                                         didDrag = false;
                                         dragLayer.finish();
-                                        const changed = AppController.rescheduleTask(wkBlock.modelData.id, "scheduled", Resched.atHour(l.day, l.start), true);
-                                        if (!changed && wkBlock) wkBlock.resetDrag();
+                                        root._commitBlock(wkBlock.modelData.id, wkBlock.modelData.title, l.day, l.start,
+                                                          l.start + wkBlock.modelData.end - wkBlock.modelData.start,
+                                                          true, () => { if (wkBlock) wkBlock.resetDrag(); });
                                         return;
                                     }
                                     root.taskClicked(wkBlock.modelData.id);
@@ -2894,11 +2949,13 @@ Item {
                                     if (inert) return;
                                     const ns = wkBlock.pendingStartH;
                                     if (isNaN(ns) || Math.abs(ns - wkBlock.modelData.start) < 1e-9) { wkBlock.resetDrag(); return; }
-                                    AppController.resizeTaskBlock(wkBlock.modelData.id, root.days[wkBlock.modelData.dayIndex].date, ns, wkBlock.modelData.end);
+                                    root._commitBlock(wkBlock.modelData.id, wkBlock.modelData.title,
+                                                      root.days[wkBlock.modelData.dayIndex].date, ns, wkBlock.modelData.end,
+                                                      false, () => { if (wkBlock) wkBlock.resetDrag(); });
                                 }
                                 onCanceled: { wkBlock.resetDrag(); dragLayer.finish(); }
                             }
-                            // Bottom edge: the length, which becomes the estimate.
+                            // Bottom edge: change the reservation, keeping the estimate.
                             MouseArea {
                                 id: wkBot
                                 objectName: "week-taskblock-bottom"
@@ -2930,7 +2987,9 @@ Item {
                                     if (inert) return;
                                     const ne = wkBlock.pendingEndH;
                                     if (isNaN(ne) || Math.abs(ne - wkBlock.modelData.end) < 1e-9) { wkBlock.resetDrag(); return; }
-                                    AppController.resizeTaskBlock(wkBlock.modelData.id, root.days[wkBlock.modelData.dayIndex].date, wkBlock.modelData.start, ne);
+                                    root._commitBlock(wkBlock.modelData.id, wkBlock.modelData.title,
+                                                      root.days[wkBlock.modelData.dayIndex].date, wkBlock.modelData.start, ne,
+                                                      false, () => { if (wkBlock) wkBlock.resetDrag(); });
                                 }
                                 onCanceled: { wkBlock.resetDrag(); dragLayer.finish(); }
                             }
@@ -3058,23 +3117,19 @@ Item {
         ClickArea { label: ec.fullText; onActivated: ec.activated(ec.first) }
     }
 
-    // Empty-week hint — shown only when the week has no tasks and no events, so
-    // the grid does not read as blank. Non-interactive: a click goes through
-    // to the slot under it, which is what the hint says to do.
-    EmptyState {
+    CalendarEmptyState {
         objectName: "week-empty"
         anchors.centerIn: parent
         width: Math.min(parent.width - 2 * Theme.sp3xl, 420)
         visible: root.weekEmpty
-        // The default "не готово" (is:open) is not a search (DG-020).
-        readonly property bool searching: root.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim().length > 0
-        // A search that finds nothing reads as on the board (N/X-Err-Empty, R4-100).
-        title: searching ? I18n.t("view.empty.noMatchFor").arg(QueryWords.label(root.searchText, []))
-                         : I18n.t(root.dayZoom ? "day.empty.title" : "week.empty.title")
-        line: searching ? I18n.t("view.empty.resetFilter")
-                        : I18n.t("calendar.empty.hint").arg(AppController.shortcutText("task.schedule"))
-        lineLink: searching
-        onLineActivated: root.resetFilterRequested()
+        periodTitle: I18n.t(root.dayZoom ? "day.empty.title" : "week.empty.title")
+        layers: root.layers
+        sourceWarning: root.sourceWarning
+        searchText: root.searchText
+        priorities: root.prioritiesFilter
+        action: root.emptyAction
+        onClearRequested: root.resetFilterRequested()
+        onActionRequested: showLayers => root.emptyActionRequested(showLayers)
     }
 
     // A sweep to create or a meeting being moved: Esc puts everything back,

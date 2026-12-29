@@ -1,43 +1,38 @@
 import QtQuick
 import TodoCpp
 
-// The OS keychain refused a tracker's sign-in (X/N-Err-Storage, R2-040). The
-// token is only in memory now and would be gone after a restart, so the
-// card asks: keep it in a file in the data folder (on Windows only this
-// Windows account can read it back), or try the keychain again. Esc leaves
-// it in memory for this session.
+// Retry only after closing the previous card. A fast failure can then open
+// a new one without the previous close handler dismissing the new problem.
 SmallDialog {
     id: root
     objectName: "keychain-card"
-    property string _name: ""
-    readonly property bool windows: Qt.platform.os === "windows"
+    property string accountName: ""
+    property bool reading: false
+    property bool retry: false
 
     eyebrow: I18n.t("keychain.eyebrow")
-    title: I18n.t("keychain.title").arg(root._name)
-    fact: I18n.t(root.windows ? "keychain.fact.win" : "keychain.fact.other").arg(AppController.keychainName())
-    onAccepted: { AppController.retryKeychain(); root.close(); }
-    onClosed: AppController.dismissKeychainProblem()
-
-    Connections {
-        target: AppController
-        function onKeychainProblemChanged() {
-            const p = AppController.keychainProblem;
-            if (p && p.provider) { root._name = p.name || p.provider; root.open(); }
-        }
+    title: I18n.t(reading ? "keychain.readTitle" : "keychain.title").arg(accountName)
+    fact: I18n.t(reading ? "keychain.readFact" : "keychain.fact").arg(AppController.keychainName())
+    onAccepted: { retry = true; close(); }
+    onClosed: {
+        const again = retry;
+        retry = false;
+        if (again) AppController.retryKeychain();
+        else AppController.dismissKeychainProblem();
     }
 
     buttons: [
         PillButton {
-            objectName: "keychain-file"
-            text: I18n.t("keychain.file")
-            onClicked: { AppController.keepSecretsInFile(); root.close(); }
+            objectName: "keychain-session"
+            text: I18n.t(root.reading ? "common.close" : "keychain.session")
+            onClicked: root.close()
         },
         PillButton {
             objectName: "keychain-retry"
             text: I18n.t("keychain.retry")
             primary: true
             solid: Style.fills
-            onClicked: { AppController.retryKeychain(); root.close(); }
+            onClicked: { root.retry = true; root.close(); }
         }
     ]
 }

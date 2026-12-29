@@ -27,29 +27,34 @@ void NotificationCenter::setNativeAllowed(bool allowed) {
   nativeAllowed() = allowed;
 }
 
+void NotificationCenter::attachTray(std::unique_ptr<NotificationCenter> fallback) {
+  m_fallback = std::move(fallback);
+  connect(m_fallback.get(), &NotificationCenter::showWindowRequested, this, &NotificationCenter::showWindowRequested);
+  connect(m_fallback.get(), &NotificationCenter::companionRequested, this, &NotificationCenter::companionRequested);
+  connect(m_fallback.get(), &NotificationCenter::quitRequested, this, &NotificationCenter::quitRequested);
+  connect(m_fallback.get(), &NotificationCenter::activated, this, &NotificationCenter::activated);
+  connect(m_fallback.get(), &NotificationCenter::trayMenuAboutToShow, this, &NotificationCenter::trayMenuAboutToShow);
+  connect(m_fallback.get(), &NotificationCenter::trayItemTriggered, this, &NotificationCenter::trayItemTriggered);
+}
+
 std::unique_ptr<NotificationCenter> NotificationCenter::create(QObject* parent) {
-#if defined(Q_OS_LINUX)
-  if(auto n = createLinuxDBus(parent)) {
-    return n;
-  }
-#elif defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-  // The native backends register heap with the OS (an AppUserModelID and a
-  // URI scheme on Windows, a notification permission on macOS); a test run
-  // must not, so it keeps the tray.
+  std::unique_ptr<NotificationCenter> backend;
+  // Do not register an application, prompt for permission or contact a
+  // desktop notification daemon from a test or a headless client.
   if(nativeAllowed() && !QStandardPaths::isTestModeEnabled()) {
-#if defined(Q_OS_WIN)
-    if(auto n = createWindowsToast(parent)) {
-      return n;
-    }
-#else
-    if(auto n = createMacNative(parent)) {
-      return n;
-    }
+#if defined(Q_OS_LINUX)
+    backend = createLinuxDBus(parent);
+#elif defined(Q_OS_WIN)
+    backend = createWindowsToast(parent);
+#elif defined(Q_OS_MACOS)
+    backend = createMacNative(parent);
 #endif
   }
-#endif
-  // Any environment without a native backend available.
-  return createTrayFallback(parent);
+  if(!backend) {
+    return createTrayFallback(parent);
+  }
+  backend->attachTray(createTrayFallback(backend.get()));
+  return backend;
 }
 
 }  // namespace heap::notify

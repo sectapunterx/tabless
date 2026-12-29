@@ -46,6 +46,103 @@ TestCase {
         viewer.close();
     }
 
+    function test_ctrl_f_finds_the_matching_cell_and_the_arrow_moves_to_its_neighbour() {
+        const id = AppController.importAttachments([tc.csvFile], false)[0].id;
+        const viewer = createTemporaryQmlObject('import TodoCpp; FileViewerDialog {}', host);
+        viewer.show(id, "table.csv");
+        tryCompare(viewer, "opened", true);
+        tryCompare(viewer, "isTable", true);
+        const grid = findChild(viewer.contentItem, "file-viewer-grid");
+        grid.forceActiveFocus();
+        keyClick(Qt.Key_F, Qt.ControlModifier);
+        const bar = findChild(viewer.contentItem, "file-find-bar");
+        tryCompare(bar, "visible", true);
+        const field = findChild(bar, "note-find-field");
+        field.text = "paris";
+        tryCompare(viewer, "cellText", "Paris");
+        compare(bar.totalMatches, 1);
+        keyClick(Qt.Key_Escape);
+        tryCompare(grid, "activeFocus", true);
+        verify(viewer.opened);
+        keyClick(Qt.Key_Left);
+        tryCompare(viewer, "cellText", "Bob");
+        viewer.close();
+    }
+
+    function test_cell_right_click_copies_the_picked_cell_and_escape_dismisses_one_layer() {
+        const id = AppController.importAttachments([tc.csvFile], false)[0].id;
+        const viewer = createTemporaryQmlObject('import TodoCpp; FileViewerDialog {}', host);
+        viewer.show(id, "table.csv");
+        tryCompare(viewer, "opened", true);
+        tryCompare(viewer, "isTable", true);
+        const grid = findChild(viewer.contentItem, "file-viewer-grid");
+        const menu = findChild(grid, "file-cell-menu");
+        verify(menu !== null);
+        let closed = 0;
+        menu.closed.connect(() => ++closed);
+        tryCompare(grid, "count", 3);
+        // The asynchronous preview can publish the model before ListView
+        // has positioned its rows. Hit the visible cell, including on Qt 6.9.
+        tryCompare(viewer, "opacity", 1);
+        tryVerify(() => {
+            const row = grid.itemAtIndex(2);
+            return row && row.visible && row.height > 0 && row.y > 0
+                && grid.indexAt(20, row.y + row.height / 2) === 2;
+        });
+        const row = grid.itemAtIndex(2);
+        mouseClick(row, 20, Math.round(row.height / 2), Qt.RightButton);
+        tryCompare(menu, "opened", true);
+        compare(viewer.cellText, "Bob");
+        verify(findChild(menu, "attachment-menu-reveal").enabled);
+        findChild(menu, "file-cell-menu-copy").triggered();
+        compare(AppController.clipboardPlainText(), "Bob");
+        menu.close();
+        grid.forceActiveFocus();
+        keyClick(Qt.Key_F, Qt.ControlModifier);
+        const findBar = findChild(viewer.contentItem, "file-find-bar");
+        tryCompare(findBar, "visible", true);
+        tryCompare(viewer, "reading", false);
+        grid.forceActiveFocus();
+        keyClick(Qt.Key_F10, Qt.ShiftModifier);
+        tryCompare(menu, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
+        compare(closed, 2);
+        verify(findBar.visible && viewer.opened);
+        grid.forceActiveFocus();
+        keyClick(Qt.Key_Escape);
+        tryCompare(findBar, "visible", false);
+        verify(viewer.opened);
+        keyClick(Qt.Key_Escape);
+        tryCompare(viewer, "visible", false);
+    }
+
+    function test_incident_reopens_the_original_record_at_the_selected_column() {
+        const id = AppController.importAttachments([tc.logFile], false)[0].id;
+        const chips = createTemporaryQmlObject('import TodoCpp; AttachmentChips { model: [] }', host);
+        chips.open(id, "run.log");
+        const viewer = chips._viewer;
+        tryCompare(viewer, "opened", true);
+        tryCompare(viewer, "reading", false);
+        const body = findChild(viewer.contentItem, "file-viewer-text");
+        const at = body.text.indexOf("ERROR src/a.cc:12");
+        verify(at > 0);
+        body.select(at, at + "ERROR src/a.cc:12".length);
+        viewer.createIncident();
+        tryCompare(viewer, "opened", false);
+        const result = AppController.noteBody(AppController.activeNoteId);
+        const link = result.match(/attachments\/[^)]+#L\d+C\d+/);
+        verify(link !== null, result);
+        verify(chips.openLink(link[0]));
+        tryCompare(viewer, "opened", true);
+        tryCompare(viewer, "reading", false);
+        // The caret reaches the source before the deferred line selection.
+        tryVerify(() => body.selectedText.startsWith("ERROR src/a.cc:12"));
+        compare(body.selectionStart, at);
+        viewer.close();
+        AppController.undo();
+    }
+
     function test_a_log_opens_as_a_log() {
         const ref = AppController.importAttachments([tc.logFile], true)[0].ref;
         verify(ref.startsWith("```log\n2026-10-14"));

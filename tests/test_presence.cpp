@@ -8,6 +8,7 @@
 #include "AppController.h"
 #include "Models.h"
 
+#include "notify/NotificationCenter.h"
 #include "notify/NotifyPayload.h"
 #include "platform/Autostart.h"
 #include "platform/Paths.h"
@@ -47,6 +48,72 @@ struct AutostartRoot {
 };
 
 }  // namespace
+
+TEST(Presence, NativeBackendsRelayTheWholeTraySurfaceAndRespectTheAbsenceOfAnIcon) {
+  using Center = heap::notify::NotificationCenter;
+
+  struct Fake : Center {
+    Fake() : Center(nullptr) {
+    }
+
+    using Center::attachTray;
+
+    void post(const heap::notify::Notification&) override {
+    }
+
+    void dismiss(const QString&) override {
+    }
+
+    bool supportsActions() const override {
+      return false;
+    }
+  };
+
+  struct Tray : Fake {
+    QString menuHeader;
+    QString tip;
+
+    bool trayAvailable() const override {
+      return true;
+    }
+
+    void setTrayMenu(const QString& value, const QVector<TrayItem>&) override {
+      menuHeader = value;
+    }
+
+    void setTrayToolTip(const QString& value) override {
+      tip = value;
+    }
+  };
+
+  Fake native;
+  EXPECT_FALSE(native.trayAvailable());
+  EXPECT_FALSE(Center::create(nullptr)->trayAvailable());
+  auto tray = std::make_unique<Tray>();
+  auto* icon = tray.get();
+  native.attachTray(std::move(tray));
+  EXPECT_TRUE(native.trayAvailable());
+  native.setTrayMenu("Tabless", {});
+  native.setTrayToolTip("Focus");
+  EXPECT_EQ(icon->menuHeader, "Tabless");
+  EXPECT_EQ(icon->tip, "Focus");
+  const QSignalSpy opened(&native, &Center::showWindowRequested);
+  const QSignalSpy compact(&native, &Center::companionRequested);
+  const QSignalSpy actions(&native, &Center::trayItemTriggered);
+  const QSignalSpy refresh(&native, &Center::trayMenuAboutToShow);
+  const QSignalSpy quit(&native, &Center::quitRequested);
+  emit icon->showWindowRequested();
+  emit icon->companionRequested();
+  emit icon->trayMenuAboutToShow();
+  emit icon->trayItemTriggered("capture");
+  emit icon->quitRequested();
+  EXPECT_EQ(opened.count(), 1);
+  EXPECT_EQ(compact.count(), 1);
+  EXPECT_EQ(refresh.count(), 1);
+  EXPECT_EQ(quit.count(), 1);
+  ASSERT_EQ(actions.count(), 1);
+  EXPECT_EQ(actions.first().first().toString(), "capture");
+}
 
 TEST(Autostart, TestModeNeverPointsAtTheSystem) {
   heap::platform::autostart::setRootForTesting(QString());
@@ -151,6 +218,23 @@ TEST(ReminderButtons, SnoozeBringsTheSameReminderBackLater) {
   EXPECT_TRUE(c.pendingSnoozes().isEmpty());
   c.runAutomationAt(kNoon.addSecs(660));
   EXPECT_EQ(refired(spy, id), 1) << "once";
+}
+
+TEST(ReminderButtons, AQuietSnoozeIsDeliveredOnceWhenTheWindowEnds) {
+  dropSavedSnoozes();
+  AppController c;
+  c.setAppSettingsJson(R"({"notifications":{"quietHours":true,"quietFrom":"11:59","quietTo":"12:30","desktopNotif":false}})");
+  const auto id = QStringLiteral("test:heap");
+  c.snoozeReminderAt(id, 10, kNoon);
+  const auto& spy = QSignalSpy(&c, &AppController::notification);
+  c.runAutomationAt(kNoon.addSecs(600));
+  c.runAutomationAt(kNoon.addSecs(1740));
+  EXPECT_EQ(refired(spy, id), 0);
+  ASSERT_EQ(c.pendingSnoozes().size(), 1);
+  c.runAutomationAt(kNoon.addSecs(1800));
+  c.runAutomationAt(kNoon.addSecs(1860));
+  EXPECT_EQ(refired(spy, id), 1);
+  EXPECT_TRUE(c.pendingSnoozes().isEmpty());
 }
 
 // A7-5: the test button always answers in the app, and says when real
@@ -414,7 +498,7 @@ TEST(LowkeyTheme, MigrationMovesBothSlotsAndKeepsCustomThemes) {
   ASSERT_TRUE(AppController::migrateLowkeyTheme(app));
   const QJsonObject a = app.value(QStringLiteral("appearance")).toObject();
   EXPECT_EQ(a.value(QStringLiteral("darkPreset")).toString(), QStringLiteral("heap-ink"));
-  EXPECT_EQ(a.value(QStringLiteral("lightPreset")).toString(), QStringLiteral("heap-light"));
+  EXPECT_EQ(a.value(QStringLiteral("lightPreset")).toString(), QStringLiteral("porcelain"));
   EXPECT_FALSE(a.contains(QStringLiteral("accent")));
   EXPECT_EQ(a.value(QStringLiteral("cursorColor")).toString(), QStringLiteral("ink"));
   EXPECT_EQ(a.value(QStringLiteral("customThemes")).toArray(), custom);
@@ -424,7 +508,7 @@ TEST(LowkeyTheme, MigrationMovesBothSlotsAndKeepsCustomThemes) {
 TEST(LowkeyTheme, MigrationLeavesTheLowkeyThemesAlone) {
   QJsonObject app{{QStringLiteral("appearance"),
                    QJsonObject{{QStringLiteral("darkPreset"), QStringLiteral("heap-ink")},
-                               {QStringLiteral("lightPreset"), QStringLiteral("heap-light")}}}};
+                               {QStringLiteral("lightPreset"), QStringLiteral("porcelain")}}}};
   EXPECT_FALSE(AppController::migrateLowkeyTheme(app));
 }
 
@@ -435,6 +519,10 @@ int main(int argc, char** argv) {
   scratch.setAutoRemove(true);
   qputenv("XDG_CONFIG_HOME", scratch.path().toUtf8());
   qputenv("XDG_DATA_HOME", scratch.path().toUtf8());
+  if(!scratch.isValid()) {
+    return 1;
+  }
+  heap::paths::setDataDir(scratch.path());
 
   QApplication qapp(argc, argv);
 

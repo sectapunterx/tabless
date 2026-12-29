@@ -10,17 +10,47 @@ function daysFrom(d, today) {
     return Math.round((b - a) / 86400000);
 }
 
-// The card: "сегодня" / "завтра", a weekday this week ("сб"), else "13 окт";
-// a clock time after it when the date has one. Past dates are counted.
-function cardText(d, hasTime, today) {
+// A day without a time and midnight on that day are different commitments.
+function sameSlot(a, aTimed, b, bTimed) {
+    if (!a || !a.getTime || !b || !b.getTime || !!aTimed !== !!bTimed) return false;
+    return aTimed ? a.getTime() === b.getTime() : daysFrom(a, b) === 0;
+}
+
+// Only deadlines can become overdue. A missed plan still names its date.
+function cardText(d, hasTime, today, plan) {
     const days = daysFrom(d, today);
     if (isNaN(days)) return "";
     const clock = hasTime ? " " + I18n.fmtTime(d) : "";
-    if (days < 0) return I18n.t("task.due.overdue").arg(-days) + clock;
+    if (days < 0) return (plan ? I18n.fmtDate(d, "dayMonth") : I18n.t("task.due.overdue").arg(-days)) + clock;
     if (days === 0) return I18n.t("task.due.today") + clock;
     if (days === 1) return I18n.t("task.due.tomorrow") + clock;
     if (days < 7) return I18n.dayName(d.getDay()) + clock;
     return I18n.fmtDate(d, "dayMonth") + clock;
+}
+
+// Calendar forecasts have no independent task yet. Name the displayed
+// timestamp, especially when work and its deadline fall on different days.
+function projectedTitle(g, showClock) {
+    if (!g) return "";
+    const clock = showClock && g.hasTime && g.hour >= 0
+        ? I18n.fmtTime(new Date(2000, 0, 1, 0, Math.round(g.hour * 60))) : "";
+    let label = clock;
+    if (g.repeatKind === "due") {
+        label = I18n.t("list.due").arg(clock).trim();
+    } else if (g.repeatKind === "reminder") {
+        label = I18n.t("today.reminder") + (clock ? " " + clock : "");
+    } else if (g.repeatKind === "both") {
+        const deadline = showClock && g.dueHasTime ? I18n.fmtTime(g.dueAt) : "";
+        label = clock === deadline ? I18n.t("list.sameDate").arg(clock).trim()
+              : I18n.t("list.plan").arg(clock).trim() + " · " + I18n.t("list.due").arg(deadline).trim();
+    } else if (g.dueAt && g.dueAt.getTime && !isNaN(g.dueAt.getTime())) {
+        label = I18n.t("list.plan").arg(clock).trim();
+    }
+    return label ? label + " " + g.title : g.title;
+}
+
+function projectedTip(g) {
+    return I18n.t("cal.ghost.tip").arg(projectedTitle(g, true)).arg(repeatText(g.recurrence));
 }
 
 // The list row, right-aligned (H2-List): "сегодня", "9 окт · 15:00" for
@@ -80,4 +110,24 @@ function intervalText(r) {
 function intervalTitle(r) {
     const s = intervalText(r);
     return s.length > 0 ? s.charAt(0).toUpperCase() + s.slice(1) : "";
+}
+
+function recurrenceText(r) {
+    const keys = {
+        "every:day": "daily", "every:week": "weekly", "every:weekday": "weekdays",
+        "every:mon": "everyMon", "every:tue": "everyTue", "every:wed": "everyWed",
+        "every:thu": "everyThu", "every:fri": "everyFri", "every:sat": "everySat",
+        "every:sun": "everySun", "every:month": "monthly"
+    };
+    // "раз в 2 недели", "по пн, ср" (B7).
+    const interval = intervalText(r);
+    if (interval.length > 0) return interval;
+    const monthly = /^every:month:(\d+)$/.exec(String(r || ""));
+    if (monthly) {
+        const l = I18n.t("editor.recur.monthlyOn").arg(monthly[1]);
+        return l.charAt(0).toLowerCase() + l.slice(1);
+    }
+    // Mid-sentence: "Повтор: по будням", not "Повтор: По будням".
+    const label = keys[r] ? I18n.t("editor.recur." + keys[r]) : r;
+    return label.charAt(0).toLowerCase() + label.slice(1);
 }

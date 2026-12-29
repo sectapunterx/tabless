@@ -20,6 +20,7 @@ class FullTextIndex {
     QString lowerHaystack;
     qsizetype bodyStart = 0;
     int line = 0;
+    int bodyLine = 0;
   };
 
   QVariantList search(const QVector<Profile>& profiles,
@@ -27,11 +28,11 @@ class FullTextIndex {
                       int limit,
                       const QString& notesLabel,
                       const QString& docsLabel,
-                      bool paletteSnapshot = false) const;
+                      bool paletteSnapshot = false,
+                      int offset = 0,
+                      int* total = nullptr) const;
 
   QVariantList entriesForProfile(const Profile& p, const QString& notesLabel, const QString& docsLabel) const;
-
-  QString cachedLowerText(const QString& scopeKey, const QString& id, const QString& title, const QString& body) const;
 
   void clear() const;
 
@@ -46,21 +47,23 @@ class FullTextIndex {
     QVector<Section> sections;
   };
 
-  struct CachedLower {
-    QString rawTitle;
-    QString rawBody;
-    QString lowerCombined;
+  struct CachedCatalog {
+    QString state;
+    QString profileName;
+    QHash<QString, CachedDoc> documents;
+    QVector<QString> order;
   };
 
+  void syncCatalog(const Profile& p) const;
   void syncProfile(const Profile& p, const QString& notesLabel, const QString& docsLabel) const;
   static CachedDoc buildDoc(
       const QString& kind, const QString& idKey, const QString& title, const QString& folder, const QString& where, const QString& body);
 
+  mutable QHash<QString, CachedCatalog> m_catalogByProfile;
   mutable QHash<QString, QHash<QString, CachedDoc>> m_notesByProfile;
   mutable QHash<QString, QHash<QString, CachedDoc>> m_docsByProfile;
   mutable QHash<QString, QVector<QString>> m_noteOrder;
   mutable QHash<QString, QVector<QString>> m_docOrder;
-  mutable QHash<QString, CachedLower> m_lowerCache;
 };
 
 }  // namespace heap::search

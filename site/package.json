@@ -12,7 +12,6 @@
     "check": "astro check",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "screens:en": "node tools/translate-screens.mjs",
     "state-example": "node tools/state-example.mjs"
   },
   "dependencies": {

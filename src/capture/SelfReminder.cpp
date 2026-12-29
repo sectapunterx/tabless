@@ -113,10 +113,10 @@ QVector<ReminderOption> reminderOptions(const QDateTime& now, const WorkHours& w
     out.append(hour);
   }
   // The end of a working day that is still ahead and is not the default.
-  if(isWorkDay(now.date(), w) && dayEnd > now && dayEnd != next.at) {
+  if(isWorkDay(now.date(), w) && dayEnd > now && dayEnd != next.at && dayEnd != hour.at) {
     out.append({QStringLiteral("endOfDay"), dayEnd});
   }
-  if(!off) {
+  if(!off && next.at != hour.at) {
     out.append(next);
   }
   out.append(none);

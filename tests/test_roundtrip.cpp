@@ -71,6 +71,7 @@ ExternalMeta makeFullMeta() {
 Task makeFullTask() {
   Task t;
   t.id = QStringLiteral("HEAP-104");
+  t.formerIds = {QStringLiteral("OLD-104")};
   t.title = QStringLiteral("Harden the task data model");
   t.desc = QStringLiteral("lossless, time-aware persistence");
   t.priority = QStringLiteral("P0");
@@ -90,6 +91,7 @@ Task makeFullTask() {
   t.externalProvider = QStringLiteral("github");
   t.labels = {Label{QStringLiteral("infra"), QStringLiteral("#5cc2dd")}, Label{QStringLiteral("trust"), QString()}};
   t.estimateMinutes = 480;
+  t.scheduledMinutes = 45;
   t.someday = true;
   t.assignee = QStringLiteral("sectapunterx");
   t.externalMeta = makeFullMeta();
@@ -121,12 +123,26 @@ Task makeFullTask() {
           QStringLiteral("r1"), QStringLiteral("related"), QStringLiteral("https://gitlab.example/a/b/-/merge_requests/17"), QString()},
       LocalLink{QStringLiteral("r2"), QStringLiteral("related"), QStringLiteral("APP-12"), QStringLiteral("work")}};
   t.local.commentDraft = QStringLiteral("Reproduced on 0.8.0, see notes.");
+  t.local.trackerDrafts = QJsonObject{
+      {QStringLiteral("scope/title"),
+       QJsonObject{{QStringLiteral("version"), QStringLiteral("abc")}, {QStringLiteral("value"), QStringLiteral("Keep my title")}}}};
+  t.local.reviewDrafts =
+      QJsonObject{{QStringLiteral("scope/2"),
+                   QJsonObject{{QStringLiteral("head"), QStringLiteral("abc")}, {QStringLiteral("body"), QStringLiteral("Unsent reply")}}}};
   t.local.doneFrom = QStringLiteral("review");
+  t.local.issueDrafts = QJsonObject{
+      {QStringLiteral("scope"), QJsonObject{{QStringLiteral("pending"), true}, {QStringLiteral("title"), QStringLiteral("Unverified")}}}};
   t.local.sessions = {
       TimerSession{QStringLiteral("before-0.8.0"), QDateTime(), QDateTime(), 3600},
       TimerSession{
           QStringLiteral("s1"), QDateTime(QDate(2026, 7, 10), QTime(23, 30, 0, 250)), QDateTime(QDate(2026, 7, 11), QTime(0, 45)), 0}};
+  t.local.worklogs = QJsonObject{
+      {QStringLiteral("s1"), QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("101")}, {QStringLiteral("seconds"), 900}}}}};
+  t.local.reviewLinks =
+      QJsonObject{{QStringLiteral("https://forge.invalid/a/repo/pull/42"),
+                   QJsonObject{{QStringLiteral("scope"), QStringLiteral("s")}, {QStringLiteral("title"), QStringLiteral("Fix #7")}}}};
   t.local.remindAt = QDateTime(QDate(2026, 10, 16), QTime(15, 0));
+  t.local.nextOccurrenceId = QStringLiteral("weekly-r2");
   t.local.remindLead = 15;
   t.local.reminder = true;
   t.local.extra = QJsonObject{{QStringLiteral("futureLocalField"), true}};
@@ -159,6 +175,9 @@ CalEvent makeFullEvent() {
   e.url = QStringLiteral("https://meet.example/abc");
   e.reminderMinutes = 15;
   e.response = QStringLiteral("tentative");
+  e.invitation = {{"sequence", 13}, {"uid", QStringLiteral("sprint@example.invalid")}};
+  e.transparency = QStringLiteral("TRANSPARENT");
+  e.conferenceUrl = QStringLiteral("https://example.invalid/meet");
   e.extra = QJsonObject{{QStringLiteral("futureEventField"), QStringLiteral("keep")}};
   return e;
 }
@@ -232,6 +251,7 @@ class Gen {
       t.labels.append(Label{QStringLiteral("l") + QString::number(pick(1, 20)), boolean() ? QStringLiteral("#ff0000") : QString()});
     }
     t.estimateMinutes = pick(0, 5000);
+    t.scheduledMinutes = pick(0, 1440);
     t.someday = boolean();
     t.assignee = text();
     // Half the cases carry tracker metadata, half leave it default, so both the
@@ -340,6 +360,9 @@ class Gen {
     e.notes = text();
     e.url = boolean() ? text() : QString();
     e.reminderMinutes = pick(-2, 60);
+    e.invitation = {{"sequence", pick(0, 100)}, {"uid", text()}};
+    e.transparency = boolean() ? QStringLiteral("OPAQUE") : QString();
+    e.conferenceUrl = text();
     return e;
   }
 
@@ -355,11 +378,11 @@ constexpr int kCases = 1000;
 // Mirrors the static_asserts inside both serializers. If the struct grows and
 // only one serializer is updated, that serializer's own static_assert fires.
 TEST(FieldCountGuard, TaskAndEventArityIsPinned) {
-  EXPECT_EQ(heap::meta::fieldCount<Task>(), 28u);
-  EXPECT_EQ(heap::meta::fieldCount<TaskLocal>(), 16u);
+  EXPECT_EQ(heap::meta::fieldCount<Task>(), 30u);
+  EXPECT_EQ(heap::meta::fieldCount<TaskLocal>(), 22u);
   EXPECT_EQ(heap::meta::fieldCount<TimerSession>(), 4u);
   EXPECT_EQ(heap::meta::fieldCount<Attachment>(), 4u);
-  EXPECT_EQ(heap::meta::fieldCount<CalEvent>(), 23u);
+  EXPECT_EQ(heap::meta::fieldCount<CalEvent>(), 26u);
 }
 
 // ExternalMeta is nested inside Task, so Task's own count stays 1 for the whole

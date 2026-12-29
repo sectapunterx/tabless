@@ -12,9 +12,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
-import "Segments.js" as Seg
 import "Search.js" as Search
-import "QueryWords.js" as QueryWords
 import "Reschedule.js" as Resched
 import "TaskDates.js" as TaskDates
 
@@ -24,6 +22,9 @@ Item {
     // Wired by Main.qml (mirrors WeekView).
     property bool activeView: true
     property string searchText: ""
+    property string sourceWarning: ""
+    property string emptyAction: ""
+    signal emptyActionRequested(bool showLayers)
     property var prioritiesFilter: ({})
     property bool showArchived: false
     // The Calendar's layers (dogfood 2026-10-22), as WeekView reads them.
@@ -60,7 +61,7 @@ Item {
     property int weeksCount: 2       // used in "weeks" mode (1..8)
 
     // ── Helpers ──────────────────────────────────────────────────────
-    function isSameDay(a, b) {
+    function isSameDay(a: var, b: var): bool {
         if (!a || !b || !a.getFullYear || !b.getFullYear) return false;
         return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
     }
@@ -124,7 +125,7 @@ Item {
     readonly property int anchorMonth: anchorDate.getMonth()
 
     function buildCells() {
-        const _t = root.taskRev; const _e = root.eventRev;   // track for reactivity
+        if (root.taskRev < 0 || root.eventRev < 0) return [];
         const start = gridStart;
         const n = rows * 7;
         const cells = [];
@@ -178,7 +179,7 @@ Item {
         }
         // A2-25: the occurrences ahead of a repeating task, from its rule,
         // faint and read-only after the day's real tasks. Nothing is created.
-        const ghosts = showTimed ? AppController.calendarRepeats(start, last) : [];
+        const ghosts = AppController.calendarRepeats(start, last, root.layers);
         for (let i = 0; i < ghosts.length; i++) {
             const g = ghosts[i];
             if (g.day >= 0 && g.day < n && root.passesFilter(g)) cells[g.day].tasks.push(g);
@@ -323,7 +324,7 @@ Item {
     property var hoverTaskDay: null
     // What a repeat ahead says on hover and to a reader (A2-25).
     function ghostTip(g) {
-        return I18n.t("cal.ghost.tip").arg(g.title).arg(TaskDates.repeatText(g.recurrence));
+        return TaskDates.projectedTip(g);
     }
     function moveKeyTaskByDays(days) {
         const it = root._cursorItem();
@@ -371,7 +372,7 @@ Item {
             // A repeat ahead (A2-25): Return opens the task; nothing moves it.
             const ghost = !!cell.tasks[i].ghost;
             out.push({ kind: ghost ? "ghost" : "task", id: cell.tasks[i].id,
-                       key: (ghost ? "ghost:" : "task:") + cell.tasks[i].id, index: i });
+                       key: ghost ? "ghost:" + cell.tasks[i].ghostKey : "task:" + cell.tasks[i].id, index: i });
         }
         for (let i = 0; i < cell.events.length; i++) {
             const e = cell.events[i];
@@ -457,6 +458,10 @@ Item {
     onCellsChanged: if (root.cursorVisible) Qt.callLater(root._reconcile)
     Connections {
         target: AppController
+        function onCalendarTimeZoneChanged() {
+            if (scopeAsk.visible) scopeAsk.close();
+            eventTick.bump();
+        }
         function onSelectedDateChanged() { if (root.cursorVisible) Qt.callLater(root._reconcile); }
     }
     function _actionCardId() {
@@ -527,7 +532,7 @@ Item {
                     id: navBtn
                     required property var modelData
                     objectName: navBtn.modelData.d < 0 ? "month-prev" : "month-next"
-                    width: 28; height: 28; radius: Theme.radiusMd
+                    implicitWidth: 28; implicitHeight: 28; radius: Theme.radiusMd
                     color: navMA.hovered ? Theme.panel3 : Theme.panel2
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     border.color: Theme.border; border.width: 1
@@ -545,10 +550,9 @@ Item {
                 textFormat: Text.PlainText
                 text: root.rangeTitle()
                 color: Theme.text; font.pixelSize: Theme.fsLg; font.weight: Theme.fwHeading
-                Layout.preferredWidth: 240
+                Layout.fillWidth: true
+                elide: Text.ElideRight
             }
-
-            Item { Layout.fillWidth: true }
 
             // Mode toggle: Month | Weeks
             Row {
@@ -602,11 +606,13 @@ Item {
             }
 
             Rectangle {
-                width: 60; height: 28; radius: Theme.radiusMd
+                implicitWidth: Math.max(Theme.px(60), todayLabel.implicitWidth + 2 * Theme.spMd)
+                implicitHeight: Math.max(28, todayLabel.implicitHeight + 2 * Theme.spXs)
+                radius: Theme.radiusMd
                 color: todayMA.hovered ? Theme.panel3 : Theme.panel2
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 border.color: Theme.border; border.width: 1
-                Text { anchors.centerIn: parent; text: I18n.t("common.today"); color: Theme.text; font.pixelSize: Theme.fsSm }
+                Text { id: todayLabel; anchors.centerIn: parent; text: I18n.t("common.today"); color: Theme.text; font.pixelSize: Theme.fsSm }
                 // AppController.today, like every other "today" in the app —
                 // a raw new Date() carries a time-of-day with it.
                 ClickArea {
@@ -829,7 +835,7 @@ Item {
                                 FocusRing {
                                     objectName: "month-cursor"
                                     visible: root.cursorVisible && dayCell._sel
-                                             && root.cursorKey === (taskChip.ghost ? "ghost:" : "task:") + dayCell.cell.tasks[taskChip.index].id
+                                             && root.cursorKey === (taskChip.ghost ? "ghost:" + taskChip.task.ghostKey : "task:" + taskChip.task.id)
                                 }
                                 // A repeat ahead (A2-25): faint, read-only.
                                 readonly property bool ghost: !!dayCell.cell.tasks[taskChip.index].ghost
@@ -887,6 +893,7 @@ Item {
                                         textFormat: Text.PlainText
                                         text: {
                                             const t = dayCell.cell.tasks[taskChip.index];
+                                            if (t.ghost) return TaskDates.projectedTitle(t, false);
                                             return t.remindChip && t.remindHour >= 0 ? Theme.fmtHour(t.remindHour) + " " + t.title : t.title;
                                         }
                                         color: taskChip.ghost ? Theme.textDim : Theme.textMuted
@@ -1048,9 +1055,7 @@ Item {
         }
     }
 
-    // A grid with nothing dated in it (APP-191): one line and its key
-    // (R3-133). Backed by the page colour, no frame, so the cell borders do
-    // not cut the text. Non-interactive: a click beside it selects the day.
+    // Only the action intercepts clicks. The surrounding cells stay selectable.
     Rectangle {
         objectName: "month-empty"
         visible: root.monthEmpty
@@ -1059,20 +1064,19 @@ Item {
         height: monthEmptyState.implicitHeight + 2 * Theme.sp2xl
         radius: Theme.radiusXl
         color: Theme.bg
-        EmptyState {
+        CalendarEmptyState {
             id: monthEmptyState
             objectName: "month-empty-state"
-            // The default "не готово" (is:open) is not a search (DG-020).
-            readonly property bool searching: root.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim().length > 0
             anchors.centerIn: parent
             width: Math.min(root.width - 2 * Theme.sp3xl - 96, 360)
-            // A search that finds nothing reads as on the board (N/X-Err-Empty, R4-100).
-            title: searching ? I18n.t("view.empty.noMatchFor").arg(QueryWords.label(root.searchText, []))
-                             : I18n.t("month.empty.title")
-            line: searching ? I18n.t("view.empty.resetFilter")
-                            : I18n.t("calendar.empty.hint").arg(AppController.shortcutText("task.schedule"))
-            lineLink: searching
-            onLineActivated: root.resetFilterRequested()
+            periodTitle: I18n.t("month.empty.title")
+            layers: root.layers
+            sourceWarning: root.sourceWarning
+            searchText: root.searchText
+            priorities: root.prioritiesFilter
+            action: root.emptyAction
+            onClearRequested: root.resetFilterRequested()
+            onActionRequested: showLayers => root.emptyActionRequested(showLayers)
         }
     }
 

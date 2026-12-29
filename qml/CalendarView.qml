@@ -16,14 +16,33 @@ Item {
     // "day" | "week" | "month"
     property string zoom: "week"
     property string searchText: ""
+    readonly property bool filteringTasks: searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim().length > 0
+        || Object.keys(root.prioritiesFilter).some(k => root.prioritiesFilter[k])
+    CalendarCoverage {
+        id: coverage
+        active: root.activeView
+        fromDay: root.calendarView ? (root.zoom === "month" ? root.calendarView.gridStart : root.calendarView.weekStart) : null
+        lastDay: {
+            const v = root.calendarView;
+            const from = coverage.fromDay;
+            if (!v || !from || !from.getFullYear) return null;
+            return new Date(from.getFullYear(), from.getMonth(), from.getDate() + (root.zoom === "month" ? v.rows * 7 : v.spanDays) - 1);
+        }
+    }
+    readonly property var sourceNotice: coverage.notice
     property var prioritiesFilter: ({})
     property bool showArchived: false
 
     signal taskClicked(string id)
+    WorkItemPicker {
+        id: sprintItems
+        onPicked: id => root.taskClicked(id)
+    }
     signal eventClicked(string id, var occurrence)
     // A slot (or a stretch) on the grid: the shell opens the event editor.
     signal createRequested(real startHour, real endHour, date day)
     signal newMeetingRequested()
+    signal findMeetingRequested()
     // "+N more" on a month day: that day, zoomed in.
     signal dayRequested(date day)
     // "New task at this time" on an empty slot (DG-045): the capture, with
@@ -86,6 +105,21 @@ Item {
         if (!show) tray.armedId = "";
     }
 
+    readonly property string emptyAction: tray.count === 0
+        ? I18n.keyHint("cal.newEvent", "calendar.empty.new", "calendar.empty.newNoKey")
+        : root.trayOpen ? "" : I18n.t("calendar.empty.undated").arg(tray.count)
+    function useEmptyAction(showLayers: bool): void {
+        if (showLayers) {
+            layerMenu.open();
+        } else if (tray.count === 0) {
+            root.newMeetingRequested();
+        } else {
+            root.setTrayOpen(true);
+            Qt.callLater(() => {
+                if (tray.visible && tray.count > 0) tray.focusRow(0);
+            });
+        }
+    }
     // The event model invalidates the calendar on the next change tick.
     // Use the same highlight and scroll path as keyboard navigation.
     function revealEvent(id, day) {
@@ -129,6 +163,28 @@ Item {
                 }
             }
             PillButton {
+                objectName: "calendar-find-meeting"
+                small: true
+                shortcutId: "cal.findMeeting"
+                text: I18n.t("calendar.findMeeting")
+                onClicked: root.findMeetingRequested()
+            }
+            PillButton {
+                objectName: "calendar-task-filter"
+                visible: root.filteringTasks
+                small: true
+                text: I18n.t("calendar.taskFilter")
+                onClicked: root.resetFilterRequested()
+            }
+            PillButton {
+                objectName: "calendar-source-warning"
+                visible: !!root.sourceNotice
+                small: true
+                enabled: !!root.sourceNotice && root.sourceNotice.canRefresh && !root.sourceNotice.source.busy
+                text: root.sourceNotice ? root.sourceNotice.text + (root.sourceNotice.canRefresh ? " ↻" : "") : ""
+                onClicked: if (root.sourceNotice) AppController.refreshCalendarSubscription(root.sourceNotice.source.id)
+            }
+            PillButton {
                 objectName: "calendar-tray-toggle"
                 visible: tray.count > 0
                 small: true
@@ -140,7 +196,7 @@ Item {
                 objectName: "calendar-new-event"
                 small: true
                 text: "+ " + I18n.t("calendar.meeting")
-                shortcutId: "event.new"
+                shortcutId: "cal.newEvent"
                 onClicked: root.newMeetingRequested()
             }
         }
@@ -177,6 +233,12 @@ Item {
                     delegate: SprintMarker {
                         required property var modelData
                         sprint: modelData
+                        width: Math.min(implicitWidth, sprintRow.width)
+                        onOpenRequested: anchor => {
+                            sprintItems.title = modelData.name;
+                            sprintItems.sprintKey = modelData.key;
+                            sprintItems.showAt(anchor);
+                        }
                     }
                 }
             }
@@ -209,6 +271,7 @@ Item {
             compact: root.trayCompact
             visible: root.trayOpen && tray.count > 0
             searchText: root.searchText
+            prioritiesFilter: root.prioritiesFilter
             onTaskOpened: (id) => root.taskClicked(id)
             onScheduleRequested: (id) => root.scheduleRequested(id)
         }
@@ -230,6 +293,9 @@ Item {
             prioritiesFilter: root.prioritiesFilter
             showArchived: root.showArchived
             layers: Theme.calendarLayers
+            sourceWarning: root.sourceNotice ? root.sourceNotice.text : ""
+            emptyAction: root.emptyAction
+            onEmptyActionRequested: showLayers => root.useEmptyAction(showLayers)
             armedTaskId: tray.armedId
             onArmedUsed: tray.armedId = ""
             onTaskClicked: (id) => root.taskClicked(id)
@@ -251,6 +317,9 @@ Item {
             prioritiesFilter: root.prioritiesFilter
             showArchived: root.showArchived
             layers: Theme.calendarLayers
+            sourceWarning: root.sourceNotice ? root.sourceNotice.text : ""
+            emptyAction: root.emptyAction
+            onEmptyActionRequested: showLayers => root.useEmptyAction(showLayers)
             armedTaskId: tray.armedId
             onArmedUsed: tray.armedId = ""
             onTaskClicked: (id) => root.taskClicked(id)

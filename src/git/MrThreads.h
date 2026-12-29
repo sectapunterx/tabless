@@ -44,6 +44,9 @@ struct MrThread {
   // Someone's first word is not in `notes` (GitHub: only the last ones are
   // read): its author still counts as a participant.
   QString starter;
+  QString before;  // GitHub cursor for the previous page, only loaded on demand
+  bool canResolve = false;
+  bool canReply = false;
 };
 
 // Things that happened to the request that are not talk: a push, an
@@ -150,11 +153,6 @@ QJsonObject ignoreToJson(const ThreadIgnore& mark);
 ThreadIgnore ignoreFromJson(const QJsonObject& o);
 // The marks of one request, by thread id.
 QHash<QString, ThreadIgnore> ignoresOf(const QJsonObject& store, const QString& mrUrl);
-// Takes one recorded change of the store (`from` -> `to`) the other way on
-// top of the store as it is now: only the keys it changed. `clean`: none of
-// them changed again since.
-QJsonObject rebaseIgnores(const QJsonObject& now, const QJsonObject& from, const QJsonObject& to, bool* clean);
-
 // `ignores`: the request's marks by thread id; a thread whose mark holds goes
 // to `ignored` and counts nowhere.
 MrWaits summarizeWaits(const MrBrief& mr, const MrThreadFacts& facts, const QString& me, const QHash<QString, ThreadIgnore>& ignores = {});
@@ -195,6 +193,11 @@ class MrThreadWatch : public QObject {
   // again — once, whatever the number of syncs — and nothing else is asked.
   void sync(const QList<WatchedMr>& mrs);
   void clear();
+  void invalidate(const QString& url);
+
+  void forget(const QString& url) {
+    m_entries.remove(url);
+  }
 
   bool has(const QString& url) const {
     return m_entries.contains(url);
@@ -231,10 +234,12 @@ class MrThreadWatch : public QObject {
     QString wantStamp;  // the stamp of the latest list
     MrThreadFacts facts;
     bool reading = false;
+    quint64 generation = 0;
   };
 
   void read(const WatchedMr& mr);
-  void finish(const QString& url, const QString& stamp, const MrThreadFacts& facts, int status, bool held);
+  void finish(const QString& url, const QString& stamp, quint64 generation, const MrThreadFacts& facts, int status, bool held);
+  quint64 m_generation = 0;
 
   ForgeApi* m_api;
   QHash<QString, Entry> m_entries;

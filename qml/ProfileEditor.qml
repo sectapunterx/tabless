@@ -17,6 +17,8 @@ SmallDialog {
     property string profileId: ""       // for rename / duplicate
     property string presetName: ""
     property string presetColor: ""
+    property var profileRoute: null
+    property string ownerId: ""
     property int selectedIndex: 0
     // Why Enter did not close it: a taken or empty name, said under the field
     // with the name still there (IDIOT-SHELL-12).
@@ -33,32 +35,43 @@ SmallDialog {
             if (String(root.swatches[k]).toLowerCase() === cur) return k;
         return 0;
     }
+    // Both creation and duplication activate the new workspace. Settle the
+    // outgoing one first so cancelling that prompt never creates a profile.
+    function _prepare(modeName, id, sourceName, sourceColor) {
+        const owner = AppController.activeProfileId;
+        const show = function () {
+            if (owner !== AppController.activeProfileId) return;
+            root.ownerId = owner;
+            root.mode = modeName;
+            root.profileId = id;
+            root.presetName = sourceName;
+            root.presetColor = sourceColor;
+            nameField.text = modeName === "duplicate" ? I18n.t("profile.copyName").arg(sourceName) : sourceName;
+            root.nameError = "";
+            root.selectedIndex = root._indexOf(sourceColor);
+            root.open();
+            nameField.focusField();
+        };
+        if (modeName !== "rename" && typeof root.profileRoute === "function") root.profileRoute(owner, show);
+        else show();
+    }
     function showCreate() {
-        mode = "create"; profileId = "";
-        nameField.text = "";
-        root.nameError = "";
-        root.selectedIndex = 0;
-        open();
-        nameField.focusField();
+        root._prepare("create", "", "", "");
     }
     function showRename(id, name, color) {
-        mode = "rename"; profileId = id;
-        nameField.text = name;
-        root.nameError = "";
-        root.selectedIndex = root._indexOf(color);
-        open();
-        nameField.focusField();
+        root._prepare("rename", id, name, color);
     }
     function showDuplicate(id, sourceName, sourceColor) {
-        mode = "duplicate"; profileId = id;
-        nameField.text = sourceName + " copy";
-        root.nameError = "";
-        root.selectedIndex = root._indexOf(sourceColor);
-        open();
-        nameField.focusField();
+        root._prepare("duplicate", id, sourceName, sourceColor);
     }
 
     function activate() {
+        if (!root.opened) return;
+        if (root.ownerId !== AppController.activeProfileId
+                || (root.mode !== "create" && AppController.profileById(root.profileId).name !== root.presetName)) {
+            root.nameError = I18n.t("profile.err.changed");
+            return;
+        }
         const name = nameField.text.trim();
         if (name.length === 0) {
             root.nameError = I18n.t("profile.err.empty");
@@ -74,14 +87,20 @@ SmallDialog {
         }
         const color = root.swatches[root.selectedIndex];
         if (root.mode === "create") {
-            AppController.createProfile(name, color);
+            if (!AppController.createProfile(name, color)) {
+                root.nameError = I18n.t("profile.err.changed");
+                return;
+            }
         } else if (root.mode === "rename") {
             AppController.renameProfile(root.profileId, name);
             AppController.setProfileColor(root.profileId, color);
         } else if (root.mode === "duplicate") {
-            AppController.duplicateProfile(root.profileId, name);
-            // The copy is the active profile now; its colour comes after.
-            AppController.setProfileColor(AppController.activeProfileId, color);
+            const copy = AppController.duplicateProfile(root.profileId, name);
+            if (!copy) {
+                root.nameError = I18n.t("profile.err.changed");
+                return;
+            }
+            AppController.setProfileColor(copy, color);
         }
         root.close();
     }

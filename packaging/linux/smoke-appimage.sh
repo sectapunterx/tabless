@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Starts a heap AppImage in the clean Ubuntu this runs in (release.yml starts it
-# in ubuntu:24.04) and checks it with heap --smoke.
+# Starts a Tabless AppImage in the clean Ubuntu this runs in (release.yml starts it
+# in ubuntu:24.04) and checks it with tabless --smoke.
 #
-#   smoke-appimage.sh <heap.AppImage>
+#   smoke-appimage.sh <tabless-…-linux-x86_64.AppImage>
 #
 # The AppImage carries Qt and everything linuxdeploy bundles; what it expects
 # from the system is what every desktop has — GL, fontconfig, the X client
 # libraries, a session bus. Only those are installed here, so a library the
 # AppImage should have bundled shows up as missing instead of being supplied
-# by the host. On failure it runs heap again under gdb and prints every
+# by the host. On failure it runs Tabless again under gdb and prints every
 # thread's stack.
 set -euo pipefail
 
@@ -40,7 +40,7 @@ if [[ -n "$missing" ]]; then
 fi
 
 # Without a session bus Qt blocks at startup on D-Bus. Both are started directly
-# so heap, or gdb below, is the child that the timeout signals; -k because heap
+# so Tabless, or gdb below, is the child that the timeout signals; -k because Tabless
 # turns SIGTERM into a quit request a blocked main thread never reads.
 Xvfb :99 -screen 0 1280x800x24 -nolisten tcp 2>/dev/null &
 export DISPLAY=:99

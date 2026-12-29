@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import "TaskDates.js" as TaskDates
 import TodoCpp
 
 // A reminder to self said in a capture line (dogfood 2026-10-22): "напомни
@@ -11,7 +12,7 @@ import TodoCpp
 // offers the times: Enter takes the first (in an hour, or the next working
 // day's start when the hour would end after work), ↓ steps into the row
 // where 1 2 3 and the arrows pick. Digits typed in the line stay text: the
-// row takes them only after ↓. Tab makes the line an ordinary task.
+// row takes them only after ↓. Changing type is an explicit choice.
 //
 // The owner keeps the focus in its field and hands its keys here first
 // (handleKey); `submitRequested` asks it to create, with choiceKey() picked.
@@ -23,7 +24,11 @@ ColumnLayout {
     // The line as typed, and the chip words taken back with ×.
     property string text: ""
     property var rejected: []
-    // Tab: "as an ordinary task" — the phrase stays words in the title.
+    // A user choice, also restored from a profile-scoped draft.
+    property date reference: new Date()
+    property string readText: ""
+    property bool reviewTime: false
+    property bool forContact: false
     property bool dismissed: false
     // ↓ moved into the choice row: digits, arrows and Enter pick there.
     property bool choosing: false
@@ -37,16 +42,41 @@ ColumnLayout {
 
     signal submitRequested()
 
-    visible: rc.active
+    visible: !!rc.info.found
 
     onTextChanged: readTimer.restart()
     onRejectedChanged: rc.refresh()
     Timer { id: readTimer; interval: 80; repeat: false; onTriggered: rc.refresh() }
 
+    // A relative preview can move by a minute while typing. A day change,
+    // waking from sleep or a different start of work needs another look.
+    function differentMoment(a: var, b: var): bool {
+        if (rc._valid(a) !== rc._valid(b)) return true;
+        return rc._valid(a) && (!rc._sameDay(a, b) || Math.abs(a - b) >= 120000);
+    }
+    function previewAt() {
+        if (!rc.active || rc.info.timed) return rc.info.at;
+        const o = rc.options[rc.choosing ? rc.choiceIndex : 0];
+        return o ? o.at : null;
+    }
     // Reads the line now (a submit must not act on what it read 80 ms ago).
-    function refresh() {
+    function refresh(now) {
         readTimer.stop();
-        rc.info = AppController.reminderCapture(rc.text, new Date(), rc.rejected);
+        const was = rc.choiceKey();
+        const previousAt = rc.previewAt();
+        const past = !!rc.info.past;
+        const pending = rc.reviewTime;
+        const activeBefore = rc.active;
+        const sameText = rc.readText === rc.text;
+        rc.reference = now || new Date();
+        rc.readText = rc.text;
+        rc.info = AppController.reminderCapture(rc.text, rc.reference, rc.rejected);
+        if (!sameText) rc.reviewTime = false;
+        else if (activeBefore && rc.active) {
+            if (rc.choosing && was && rc.asking) rc.restoreChoice(was);
+            rc.reviewTime = pending || rc.choiceKey() !== was || past !== !!rc.info.past
+                                    || rc.differentMoment(previousAt, rc.previewAt());
+        }
         if (!rc.info.found) {
             rc.dismissed = false;
             rc.choosing = false;
@@ -54,7 +84,22 @@ ColumnLayout {
         if (!rc.asking) rc.choosing = false;
         rc.choiceIndex = Math.max(0, Math.min(rc.choiceIndex, rc.options.length - 1));
     }
+    function restoreChoice(key) {
+        if (!key || !rc.asking) return;
+        const i = rc.options.findIndex(o => o.key === key);
+        rc.reviewTime = i < 0;
+        rc.choosing = i >= 0;
+        rc.choiceIndex = Math.max(0, i);
+    }
+    function confirmPreview() {
+        if (rc.info.expired) return false;
+        if (!rc.reviewTime) return true;
+        rc.reviewTime = false;
+        return false;
+    }
     function reset() {
+        rc.readText = "";
+        rc.reviewTime = false;
         rc.dismissed = false;
         rc.choosing = false;
         rc.choiceIndex = 0;
@@ -68,12 +113,13 @@ ColumnLayout {
     }
     // The task to save: the line without the phrase, flagged as a reminder.
     function draft() {
-        return AppController.reminderDraft(rc.text, new Date(), rc.choiceKey(), rc.rejected);
+        return AppController.reminderDraft(rc.text, rc.reference, rc.choiceKey(), rc.rejected);
     }
     function pick(i) {
         if (i < 0 || i >= rc.options.length) return;
         rc.choosing = true;
         rc.choiceIndex = i;
+        rc.reviewTime = false;
         rc.submitRequested();
     }
 
@@ -113,11 +159,6 @@ ColumnLayout {
             // Anything else is typing: back to the line, the key goes on.
             rc.choosing = false;
             return false;
-        }
-        if (e.key === Qt.Key_Tab && mods === 0) {
-            rc.dismissed = true;
-            e.accepted = true;
-            return true;
         }
         if (e.key === Qt.Key_Down && mods === 0 && rc.asking) {
             rc.choosing = true;
@@ -160,16 +201,27 @@ ColumnLayout {
     }
     // What the toast says it made.
     function summaryText(d) {
-        return rc._valid(d.remindAt) ? I18n.t("self.done").arg(rc.whenText(d.remindAt)) : I18n.t("self.done.noTime");
+        const timing = rc._valid(d.remindAt) ? I18n.t("self.done").arg(rc.whenText(d.remindAt)) : I18n.t("self.done.noTime");
+        return d.recurrence ? timing + " · " + I18n.t("self.onDone").arg(TaskDates.recurrenceText(d.recurrence)) : timing;
     }
 
     // ── the preview: bell, "Напоминание · when", «title» ──
     Flow {
         objectName: "reminder-preview"
+        PillButton {
+            objectName: "reminder-type"
+            small: true
+            text: I18n.t(rc.active ? "self.asTask" : "self.asReminder")
+            onClicked: {
+                rc.choosing = false;
+                rc.dismissed = !rc.dismissed;
+            }
+        }
         Layout.fillWidth: true
         spacing: Theme.spMd
         Rectangle {
             objectName: "reminder-chip"
+            visible: rc.active
             width: chipRow.implicitWidth + 2 * Theme.spMd
             height: Theme.chipH
             radius: Theme.radiusPill
@@ -183,7 +235,7 @@ ColumnLayout {
                     objectName: "reminder-chip-text"
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: I18n.t("self.chip") + (rc.info.timed ? " · " + rc.whenText(rc.info.at)
+                    text: I18n.t(rc.forContact ? "capture.row.contact" : "self.chip") + (rc.info.timed ? " · " + rc.whenText(rc.info.at)
                                                               + (rc.info.past ? " · " + I18n.t("capture.past") : "") : "")
                     color: Theme.accentStrong
                     font.family: Theme.fontUi
@@ -194,6 +246,7 @@ ColumnLayout {
         }
         Text {
             objectName: "reminder-title"
+            visible: rc.active
             height: Theme.chipH
             verticalAlignment: Text.AlignVCenter
             text: rc.title.length > 0 ? I18n.t("quick.quote").arg(rc.title) : I18n.t("self.empty")
@@ -204,6 +257,28 @@ ColumnLayout {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
         }
+    }
+
+    Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        visible: rc.active && !!rc.info.recurrence
+        text: visible ? I18n.t("self.onDone").arg(TaskDates.recurrenceText(rc.info.recurrence)) : ""
+        wrapMode: Text.WordWrap
+        color: Theme.textMuted
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
+    }
+
+    Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        visible: rc.active && !!rc.info.expired
+        text: I18n.t("self.expired")
+        wrapMode: Text.WordWrap
+        color: Theme.accentStrong
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
     }
 
     // ── no time said: the choices ──
@@ -241,10 +316,11 @@ ColumnLayout {
     // The keys, said where they work.
     Text {
         objectName: "reminder-keys"
+        visible: rc.active
         Layout.fillWidth: true
         textFormat: Text.PlainText
         text: rc.choosing ? I18n.t("self.hint.picking")
-                          : [I18n.t("self.hint.create"), I18n.t("self.hint.plain")]
+                          : [I18n.t("self.hint.create")]
                                 .concat(rc.asking ? [I18n.t("self.hint.pick")] : []).join(" · ")
         color: Theme.textDim
         elide: Text.ElideRight

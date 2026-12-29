@@ -286,6 +286,27 @@ class CoachMarks : public ::testing::Test {
   std::unique_ptr<AppController> app_;
 };
 
+TEST_F(CoachMarks, HintCommandsComeFromTheCatalogueAndRespectUnavailableTools) {
+  const auto saved = app_->appSettingsJson();
+  app_->setDevToolSetting(QStringLiteral("retrospective"), false);
+  EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("yearRetro")));
+  EXPECT_FALSE(app_->coachMarkSeen(QStringLiteral("yearRetro")));
+  bool found = false;
+  for(const auto& item : app_->coachMarkList()) {
+    const auto hint = item.toMap();
+    if(hint.value(QStringLiteral("id")).toString() != QStringLiteral("yearRetro")) {
+      continue;
+    }
+    found = true;
+    EXPECT_FALSE(hint.value(QStringLiteral("available")).toBool());
+    EXPECT_EQ(hint.value(QStringLiteral("hintCommand")).toString(), QStringLiteral("settings:safety"));
+  }
+  EXPECT_TRUE(found);
+  app_->setAppSettingsJson(saved);
+  EXPECT_TRUE(app_->offerCoachMark(QStringLiteral("weekRecap"), {{QStringLiteral("hintCommand"), QStringLiteral("app.quit")}}));
+  EXPECT_EQ(app_->coachMark().value(QStringLiteral("hintCommand")).toString(), QStringLiteral("recap.open"));
+}
+
 TEST_F(CoachMarks, OneWaitsAtATime_AndAnUnknownIdIsRefused) {
   QSignalSpy changed(app_.get(), &AppController::coachMarkChanged);
   EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("notAHint")));

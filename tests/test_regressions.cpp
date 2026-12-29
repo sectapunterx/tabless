@@ -237,18 +237,32 @@ TEST_F(AppController, MergeExternalTasks_GoneIssueReturns_ClearsTheMark) {
 
 TEST_F(AppController, MergeExternalTasks_IssueClosedUpstream_DropsFutureFocusBlocks) {
   merge({issue(QStringLiteral("5"), QStringLiteral("open"))});
-  CalEvent block;
-  block.id = QStringLiteral("ev-focus");
-  block.type = QStringLiteral("focus");
-  block.taskId = QStringLiteral("gh-5");
-  block.date = QDate::currentDate().addDays(1);
-  block.start = 10.0;
-  block.end = 11.5;
-  app_->events()->upsert(block);
+  const auto tomorrow = QDate::currentDate().addDays(1);
+  app_->events()->reset({});
+  app_->scheduleTask(QStringLiteral("gh-5"), 10.0, tomorrow);
+  ASSERT_EQ(app_->events()->rowCount(), 1);
+  const auto booked = app_->events()->items().first();
+  // Calendar entries can have the same type and reference without
+  // belonging to the ticket. Closing it must leave those alone.
+  auto linked = booked;
+  linked.id = QStringLiteral("manual");
+  linked.extra = {};
+  app_->events()->upsert(linked);
+  auto global = linked;
+  global.id = QStringLiteral("global");
+  global.profileId.clear();
+  app_->events()->upsert(global);
+  auto edited = booked;
+  edited.id = QStringLiteral("edited");
+  edited.title = QStringLiteral("User-owned event");
+  app_->events()->upsert(edited);
 
   merge({issue(QStringLiteral("5"), QStringLiteral("closed"))});
 
-  EXPECT_LT(app_->events()->indexOfId(QStringLiteral("ev-focus")), 0);
+  EXPECT_LT(app_->events()->indexOfId(booked.id), 0);
+  EXPECT_GE(app_->events()->indexOfId(linked.id), 0);
+  EXPECT_GE(app_->events()->indexOfId(global.id), 0);
+  EXPECT_GE(app_->events()->indexOfId(edited.id), 0);
 }
 
 // ─── S4: deleting a note ───────────────────────────────────────────────
@@ -328,6 +342,25 @@ TEST_F(AppController, SaveTask_UnknownPriorityAndStatus_KeepsTaskOnTheBoard) {
   EXPECT_EQ(task(QStringLiteral("APP-1"))->status, QStringLiteral("todo"));
 }
 
+TEST_F(AppController, EditingAnImportedTaskDoesNotCreateAnUnrequestedPriorityOverride) {
+  merge({issue(QStringLiteral("3"), QStringLiteral("open"))});
+  const auto id = QStringLiteral("gh-3");
+  ASSERT_NE(task(id), nullptr);
+  auto t = *task(id);
+  for(const QString& raw : {QStringLiteral("p1"), QString{}}) {
+    t.priority = raw;
+    app_->tasks()->upsert(t);
+    const auto visible = app_->taskById(id).value("priority").toString();
+    EXPECT_EQ(visible, raw.toUpper());
+    auto draft = draftOf(t, false);
+    draft.insert("priority", visible);
+    draft.insert("title", QStringLiteral("Checking a retry"));
+    ASSERT_TRUE(app_->saveTask(draft));
+    ASSERT_NE(task(id), nullptr);
+    EXPECT_EQ(task(id)->priority, raw);
+    EXPECT_TRUE(task(id)->local.myPriority.isEmpty());
+  }
+}
 // ─── A6: undo covers edits ─────────────────────────────────────────────
 
 TEST_F(AppController, SaveTask_EditThenUndo_RestoresPreviousTitle) {
@@ -469,20 +502,13 @@ TEST_F(AppController, FlushSave_RecentBackupFromEarlierRun_DoesNotCopyAgain) {
   EXPECT_EQ(backups.entryList({QStringLiteral("state-*.json")}, QDir::Files).size(), 1);
 }
 
-// ─── B8: the secrets.json fallback ─────────────────────────────────────
-
+// Legacy credentials must still be readable during migration.
 TEST(SecretStore, UnprotectFromFile_PlainValueFromOlderBuild_ReadsAsIs) {
   EXPECT_EQ(heap::integrations::SecretStore::unprotectFromFile(QStringLiteral("ghp_token")), QStringLiteral("ghp_token"));
 }
 
-TEST(SecretStore, ProtectForFile_RoundTrip_ReturnsTheValue) {
-  const QString token = QStringLiteral("glpat-ÄÖ-токен-123");
-  const QString stored = heap::integrations::SecretStore::protectForFile(token);
-#ifdef Q_OS_WIN
-  EXPECT_TRUE(stored.startsWith(QStringLiteral("dpapi:")));
-  EXPECT_FALSE(stored.contains(token));
-#endif
-  EXPECT_EQ(heap::integrations::SecretStore::unprotectFromFile(stored), token);
+TEST(SecretStore, UnreadableLegacyDpapiBlobIsNeverTreatedAsACredential) {
+  EXPECT_TRUE(heap::integrations::SecretStore::unprotectFromFile(QStringLiteral("dpapi:invalid")).isEmpty());
 }
 
 }  // namespace regression

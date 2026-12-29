@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Models.h"
+#include "ProfileTransfer.h"
 
 #include "board/Rank.h"
 #include "capture/CaptureParse.h"
@@ -13,6 +14,7 @@
 #include "integrations/IntegrationTypes.h"
 #include "integrations/LiveSync.h"
 #include "integrations/SyncHealth.h"
+#include "notify/ActionInbox.h"
 #include "notify/EventLog.h"
 #include "notify/NotifyPayload.h"
 #include "profile/ProfileMove.h"
@@ -32,6 +34,7 @@
 #include <qqmlregistration.h>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantList>
@@ -75,8 +78,14 @@ namespace heap::platform {
 class GlobalHotkey;
 }
 
+namespace heap::safety {
+struct ErrorLookup;
+}
+
 namespace heap::notes {
-struct VaultPlanItem;
+class ReadCache;
+struct VaultWork;
+class VaultLinks;
 }
 
 namespace heap::update {
@@ -94,6 +103,7 @@ struct NetworkConfig;
 
 namespace heap::integrations {
 class IntegrationProvider;
+class RestIssueProvider;
 class MattermostClient;
 class SecretStore;
 struct TrackerAttachment;
@@ -181,6 +191,8 @@ class AppController : public QObject {
   // other tracker only ever gets read.
   Q_PROPERTY(QStringList trackerWriteProviders READ trackerWriteProviders NOTIFY appSettingsJsonChanged)
   Q_PROPERTY(bool hasPendingUndo READ hasPendingUndo NOTIFY pendingUndoChanged)
+  Q_PROPERTY(double pendingUndoSerial READ pendingUndoSerial NOTIFY pendingUndoChanged)
+  Q_PROPERTY(double settingsUndoSerial READ settingsUndoSerial NOTIFY settingsUndoChanged)
   Q_PROPERTY(bool canRedo READ canRedo NOTIFY pendingUndoChanged)
 
   // ---- Onboarding (first run) ----
@@ -194,6 +206,7 @@ class AppController : public QObject {
   Q_PROPERTY(bool whatsNewDue READ whatsNewDue NOTIFY onboardingChanged)
 
   Q_PROPERTY(QVariantList profiles READ profiles NOTIFY profilesChanged)
+  Q_PROPERTY(ProfileTransfer* profileTransfer READ profileTransfer CONSTANT)
   // Calendars read from a link (APP-118), with how their last fetch went.
   Q_PROPERTY(QVariantList calendarSubscriptions READ calendarSubscriptions NOTIFY calendarSubscriptionsChanged)
   Q_PROPERTY(QString activeProfileId READ activeProfileId WRITE setActiveProfileId NOTIFY activeProfileChanged)
@@ -237,6 +250,7 @@ class AppController : public QObject {
   // Human-readable result of the last update check, shown in Settings → About:
   // "" (idle), a "checking" string, "up to date", or "update available: vX".
   Q_PROPERTY(QString updateStatus READ updateStatus NOTIFY updateStatusChanged)
+  Q_PROPERTY(QString availableUpdateVersion READ availableUpdateVersion NOTIFY updateStatusChanged)
   // In-app update (APP-125). canInstall: this copy is one heap can update
   // itself (installer, portable zip, heap.app, AppImage) and the release has
   // its package; otherwise "Download" opens the release page as before.
@@ -252,6 +266,7 @@ class AppController : public QObject {
   // that checks for or offers its own updates: no check, no download, no
   // update UI, only a line saying where updates come from.
   Q_PROPERTY(bool updatesFromStore READ updatesFromStore CONSTANT)
+  Q_PROPERTY(bool manualUpdatesOnly READ manualUpdatesOnly CONSTANT)
 
   // Per tracker: { offline: bool, outOfScope: int }. `offline` is set while
   // the token endpoint or the tracker cannot be reached and heap is retrying
@@ -269,6 +284,9 @@ class AppController : public QObject {
   // The event log (APP-187), newest first: { id, at, kind, message, taskIds,
   // route, count }. This session only, at most 100 entries.
   Q_PROPERTY(QVariantList eventLog READ eventLog NOTIFY eventLogChanged)
+  Q_PROPERTY(QVariantList inboxItems READ inboxItems NOTIFY inboxChanged)
+  Q_PROPERTY(int inboxUnread READ inboxUnread NOTIFY inboxChanged)
+  Q_PROPERTY(QString inboxError READ inboxError NOTIFY inboxChanged)
 
   // ---- Git focus banner ----
   Q_PROPERTY(QString focusedTaskId READ focusedTaskId NOTIFY focusedGitChanged)
@@ -534,6 +552,8 @@ class AppController : public QObject {
   // Without a title or folder it is empty, named later by its first line.
   Q_INVOKABLE QString newNote(const QString& title = QString(), const QString& folder = QString());
   // A terminal capture is independent of the current editor and quick-note chain.
+  QVariantMap prepareTerminalCapture(const QString& spool, const QString& expected);
+  void queueTerminalCapture(const QString& spool, const QString& expected, std::function<void(QVariantMap)> complete);
   QString saveTerminalLog(const QString& profileId, const QString& title, const QString& body, const QDateTime& now);
   // Whether `id` is the empty new note nobody has written in yet — the one
   // going to Notes opens, dropped again when left (dogfood 2026-10-20).
@@ -547,6 +567,7 @@ class AppController : public QObject {
   // same folder already has — [[links]] to that one would have changed
   // meaning (IDIOT-KNOW-3).
   Q_INVOKABLE bool renameNote(const QString& id, const QString& title);
+  Q_INVOKABLE bool renameAndMoveNote(const QString& id, const QString& title, const QString& folder);
   // Whether a note other than `exceptId` in `folder` is called `title`
   // (case-insensitive, as [[links]] read titles).
   Q_INVOKABLE bool noteTitleTaken(const QString& title, const QString& folder, const QString& exceptId) const;
@@ -573,9 +594,22 @@ class AppController : public QObject {
   // nor a failure. Keys: imported, updated, unchanged, kept (edited here, not
   // on disk), conflicts (edited in both: the file arrives as a copy), skipped,
   // files, folder, warnings. The whole import is one undo step.
-  Q_INVOKABLE QVariantMap importNotesFolder(const QUrl& folderUrl, bool checklistTasks = false);
+  Q_INVOKABLE QVariantMap importNotesFolder(const QUrl& folderUrl, bool checklistTasks = false, const QString& relocatedFrom = {});
   // The same summary without changing anything, for a confirm step.
-  Q_INVOKABLE QVariantMap previewNotesFolder(const QUrl& folderUrl);
+  Q_INVOKABLE QVariantMap previewNotesFolder(const QUrl& folderUrl, const QString& relocatedFrom = {});
+  Q_INVOKABLE QString requestVaultPreview(const QUrl& folderUrl, const QString& relocatedFrom);
+  // Edits apply only to the current reviewed manifest. The view requests
+  // visible paths by filtered index, then acts on a specific relative path.
+  Q_INVOKABLE QVariantMap vaultImportSelection(const QString& preview, const QString& filter, const QString& op, const QString& path);
+  Q_INVOKABLE QVariantMap vaultImportRow(const QString& preview, int index) const;
+  Q_INVOKABLE QString confirmVaultImport(const QString& preview, bool checklistTasks);
+  Q_INVOKABLE void cancelVaultRequest(const QString& id);
+  Q_INVOKABLE void requestNotesExport(const QUrl& url, const QString& subfolder, const QString& noteId);
+  Q_INVOKABLE QVariantMap vaultFileInfo(const QString& noteId) const;
+  Q_INVOKABLE QVariantMap vaultReviewPage(const QString& token, int number) const;
+  Q_INVOKABLE void releaseVaultReview(const QString& token);
+  Q_INVOKABLE QString requestVaultFile(const QString& noteId, const QString& action, const QString& review, const QUrl& picked = {});
+  Q_INVOKABLE void stopVaultWatch(const QString& noteId);
   // Writes into a new folder inside `folderUrl` — named `subfolder`, or dated
   // when that is empty, with a suffix when the name is taken — so an export
   // never overwrites a file. Keys: written, skipped, folder.
@@ -590,13 +624,13 @@ class AppController : public QObject {
   // { kind: "note"|"heading"|"missing", noteId, heading, title }. The caller
   // opens the note or scrolls to the heading; "missing" is an offer to create
   // it, because a broken link is usually a note somebody meant to write.
-  Q_INVOKABLE QVariantMap resolveNoteLink(const QString& target) const;
+  Q_INVOKABLE QVariantMap resolveNoteLink(const QString& target, bool fromNote = true) const;
   // Which notes link to this one: [{ noteId, title, line, text }, …].
   Q_INVOKABLE QVariantList backlinksToNote(const QString& noteId) const;
   // Targets in the open note that nothing answers to.
   Q_INVOKABLE QStringList unresolvedNoteLinks() const;
   // Create the note a broken link was asking for, named after it, and open it.
-  Q_INVOKABLE QString createNoteForLink(const QString& target);
+  Q_INVOKABLE QString createNoteForLink(const QString& target, bool fromNote = true);
 
   // Today's note, created on first use. A daily note that has to be made by
   // hand is one people stop making.
@@ -630,6 +664,7 @@ class AppController : public QObject {
   // Re-parent and re-order in one call, because dragging a page in a tree does
   // both at once. `beforeId` is the sibling to land above, empty for last.
   Q_INVOKABLE void moveDocPage(const QString& id, const QString& newParentId, const QString& beforeId);
+  Q_INVOKABLE bool validDocParent(const QString& id, const QString& newParentId) const;
   // The pages under `parentId`, in order — what a tree row expands into.
   Q_INVOKABLE QVariantList docPageChildren(const QString& parentId) const;
 
@@ -639,16 +674,15 @@ class AppController : public QObject {
 
   void setNotesState(const QString& v);
 
-  // QuickCapture for Notes: appends `text` to the Inbox note (made on first
-  // use) under a timestamped horizontal-rule header, whichever note is open
-  // (sheet N/X-Oth-Capture: "быстрая заметка → «Входящие»", R4-073). First
-  // entry gets the heading only (no leading HR — nothing to separate from).
   // A quick note (APP-320): goes on in the last note when that one was made
   // or written to less than an hour ago under the same label, else starts a
   // new note named by its first words. `label` ("hr", "#личное", "") is
   // written as a #tag. Returns the note's id.
   Q_INVOKABLE QString appendNoteEntry(const QString& text, const QString& label = QString());
-  QString appendNoteEntryAt(const QString& text, const QString& label, const QDateTime& now);
+  QString appendNoteEntryAt(const QString& text, const QString& label, const QDateTime& now, bool forceNew = false);
+  Q_INVOKABLE QVariantMap quickNoteDestination(const QString& label) const;
+  Q_INVOKABLE QVariantMap
+  captureNoteEntry(const QString& text, const QString& label, const QString& owner, const QString& expectedNote, bool forceNew);
   // The labels to offer for a quick note: the default three, the card labels
   // and the #tags already in notes, each once, lower case.
   Q_INVOKABLE QStringList noteLabels() const;
@@ -660,15 +694,28 @@ class AppController : public QObject {
   // "" when the next quick note under `label` starts a new note.
   Q_INVOKABLE QString quickNoteTarget(const QString& label = QString()) const;
   QString quickNoteTargetAt(const QString& label, const QDateTime& now) const;
-  // Where the next quick note goes on (settingsExtra.noteChain).
+  // The receiving note and draft are scoped to this profile.
   void noteChainTo(const QString& noteId, const QString& label, const QDateTime& at);
   // The Inbox note's id, "" until the first quick note made it.
   Q_INVOKABLE QString inboxNoteId() const;
-  // The quick note's unsaved draft and the task it is attached to, kept in
-  // settings.quickNoteDraft so it outlives a quit or a crash (R2-069).
-  // {text, attachId}, empty when there is none; an empty text clears it.
+  // Drafts stay on this device. A deferred confirmation may clear the
+  // original widget only while it still contains the reviewed text.
+  Q_INVOKABLE QVariantMap captureDraftFor(const QString& profileId, const QString& widget = {}) const;
+  Q_INVOKABLE QStringList captureDraftProfiles() const;
+  Q_INVOKABLE bool saveCaptureDraft(const QString& profileId,
+                                    const QVariantMap& draft,
+                                    const QString& widget = {},
+                                    const QString& expectedText = {});
+  Q_INVOKABLE QVariantMap saveCaptureBatch(const QVariantList& lines,
+                                           const QDateTime& reference,
+                                           const QString& status,
+                                           const QString& label);
   Q_INVOKABLE QVariantMap quickNoteDraft() const;
-  Q_INVOKABLE void setQuickNoteDraft(const QString& text, const QString& attachId);
+  Q_INVOKABLE void setQuickNoteDraft(const QString& text,
+                                     const QString& attachId,
+                                     const QString& label = QString(),
+                                     const QString& owner = QString(),
+                                     bool forceNew = false);
 
   // Note wiki-links (HEAP-79). Headings feed [[…]] autocomplete; backlinks list
   // which lines reference each [[target]]; the offset lets the editor jump to a
@@ -694,10 +741,15 @@ class AppController : public QObject {
   // left out and named in a toast. `intoText`: the caller links them from an
   // editor's text, whose own undo can bring the link back after it is deleted,
   // so the cleanup keeps them for the rest of the session (KNOW-3).
-  Q_INVOKABLE QVariantList importAttachments(const QVariantList& urls, bool intoText = false);
+  Q_INVOKABLE QVariantList importAttachments(const QVariantList& urls, bool intoText = false, bool forceLog = false);
+  Q_INVOKABLE bool deferAttachmentImport(const QVariantList& urls) const;
+  Q_INVOKABLE QString requestAttachmentImport(const QVariantList& urls, bool intoText, bool forceLog, const QString& taskId = {});
+  Q_INVOKABLE QVariantList clipboardAttachmentUrls() const;
   // Stores the files and appends them to the task, as one undo step. Returns
   // how many were attached (a file the task already has counts once).
-  Q_INVOKABLE int attachFilesToTask(const QString& taskId, const QVariantList& urls);
+  // With deferLarge, a positive result means accepted. Completion and failures
+  // are reported with a toast after rechecking the original task and profile.
+  Q_INVOKABLE int attachFilesToTask(const QString& taskId, const QVariantList& urls, bool deferLarge = false);
   // Detaches one file: one undo step. The bytes stay until the cleanup.
   Q_INVOKABLE bool removeTaskAttachment(const QString& taskId, const QString& attachmentId);
   // The task's files for the editor's chips: the stored metadata plus
@@ -706,19 +758,21 @@ class AppController : public QObject {
   // Chip data for a draft's list or for the files a piece of markdown links.
   Q_INVOKABLE QVariantList describeAttachments(const QVariantList& attachments) const;
   Q_INVOKABLE QVariantList markdownAttachments(const QString& markdown) const;
-  // Opens a stored file in its default application. Returns "opened",
-  // "confirm" (a type that runs something: ask, then call again with
-  // confirmed), "missing" or "invalid".
-  // A table or a text file (.csv .tsv .xlsx .txt .log) returns "view": the
-  // app shows it itself (attachmentPreview, APP-315).
-  Q_INVOKABLE QString openAttachment(const QString& id, bool confirmed = false);
-  // The same file in its own application, for the viewer's "open outside".
-  Q_INVOKABLE bool openAttachmentExternally(const QString& id);
+  Q_INVOKABLE QVariantMap attachmentRemoval(const QString& markdown, const QString& id) const;
+  // Supported text and tables open locally ("view"). External launches
+  // including from that viewer can require a second, confirmed request.
+  Q_INVOKABLE QString openAttachment(const QString& id, bool confirmed = false, bool outside = false);
   // What the in-app viewer shows (APP-315): { kind: "table" | "text" | "none",
   // name, sheets: [{ name, rows: [[cell…]…], total, columns }], text,
   // language ("log" for a log), truncated, error }. At most a few thousand
   // rows and a few MB of text; the rest is the file's, opened outside.
   Q_INVOKABLE QVariantMap attachmentPreview(const QString& id) const;
+  Q_INVOKABLE QString openAttachmentSession(const QString& id, const QVariantMap& options = {});
+  Q_INVOKABLE QString saveAttachmentIncident(const QString& token, const QString& fileName, int offset, const QString& selected);
+  Q_INVOKABLE void requestAttachmentPage(const QString& token, const QVariantMap& options);
+  Q_INVOKABLE QVariantMap attachmentCell(const QString& token, int sheet, int row, int column, int part = 0, bool copy = false);
+  Q_INVOKABLE void closeAttachmentSession(const QString& token);
+  Q_INVOKABLE QVariantMap findTextWindow(const QString& text, const QString& query, bool sensitive, int anchor, int ordinal = -1) const;
   // Shows the file in the system file manager.
   Q_INVOKABLE bool revealAttachment(const QString& id);
   Q_INVOKABLE QString attachmentPath(const QString& id) const;
@@ -740,21 +794,23 @@ class AppController : public QObject {
   // { separator: "auto"|"tab"|"semicolon"|"comma"|"pipe"|"spaces"|"custom",
   //   custom, header (first row is the header, default true),
   //   skipLinesWithout (default true), collapse, sheet, asText }.
-  // Preview: { kind: "text"|"sheets", name, error, rows (header + 50),
-  //   total, columns, isTable; text: separator (the one used), lines,
-  //   matched, skipped, skippedLines, markdown; sheets: sheets, sheet }.
-  Q_INVOKABLE QVariantMap tableImportPreview(const QVariant& source, const QVariantMap& options) const;
-  // Every row as one markdown table ("" when it is no table); with asText
-  // the text as it is.
-  Q_INVOKABLE QString tableImportMarkdown(const QVariant& source, const QVariantMap& options) const;
+  // Preview returns the frozen source plus the header and first 50 rows.
+  // Commit returns every row as one Markdown table or the chosen original.
+  // For a file or large paste the result arrives via tableImportReady.
+  Q_INVOKABLE QVariantMap processTableImport(const QVariant& source, const QVariantMap& options, bool commit);
+  Q_INVOKABLE QStringList skippedTableLines(const QVariant& snapshot, int page) const;
   // The clipboard's plain text, for "paste as plain text".
   Q_INVOKABLE QString clipboardPlainText() const;
-  // Settings → Data: files no task, note, page or undo step refers to, and
-  // that no text has linked since the app started (m_attachmentsLinkedThisSession).
-  // { count, bytes, sizeText }.
-  Q_INVOKABLE QVariantMap unusedAttachments() const;
-  // Deletes them. Returns what unusedAttachments() said, as it was removed.
-  Q_INVOKABLE QVariantMap cleanUpUnusedAttachments();
+  // Settings → Data. A review names a fixed set of files. A second scan
+  // can protect more of them, but can never expand the approved set.
+  Q_PROPERTY(QVariantMap attachmentCleanup READ attachmentCleanup NOTIFY attachmentCleanupChanged)
+
+  QVariantMap attachmentCleanup() const {
+    return m_attachmentCleanup;
+  }
+
+  Q_INVOKABLE bool scanUnusedAttachments();
+  Q_INVOKABLE bool cleanUpUnusedAttachments(const QString& review);
   Q_INVOKABLE QString formatBytes(double bytes) const;
 
   QString appSettingsJson() const {
@@ -833,7 +889,16 @@ class AppController : public QObject {
   // and panel layout, and anything the Settings page does not own. Undoable
   // through undoSettingsReset() for as long as the toast offers it.
   Q_INVOKABLE void resetSettingsToDefaults();
-  Q_INVOKABLE void undoSettingsReset();
+  Q_INVOKABLE bool undoSettingsReset(double expectedSerial = 0);
+
+  double settingsUndoSerial() const {
+    return static_cast<double>(m_settingsResetSerial);
+  }
+
+  double pendingUndoSerial() const {
+    const auto* entry = m_undo.peekUndo();
+    return entry ? static_cast<double>(entry->serial) : 0;
+  }
   // Re-open the welcome guide on demand (Settings → Help "Replay"). Purely a UI
   // request — it does NOT touch welcomeSeen/demoActive or any persisted state.
   Q_INVOKABLE void replayWelcome();
@@ -857,7 +922,9 @@ class AppController : public QObject {
   // another.
   Q_INVOKABLE void moveSelectedTasksTo(const QString& statusId, const QString& beforeTaskId);
   Q_INVOKABLE QVariantMap newTaskDraft(const QString& statusId) const;
-  // The draft QuickCapture saves: newTaskDraft in the To Do column, with the
+  // Resolve a saved preference against the current board without minting an id.
+  Q_INVOKABLE QString defaultTaskStatus(const QString& preferred = QString()) const;
+  // The draft QuickCapture saves: newTaskDraft in the default open column, with the
   // profile's id prefix like any other task. \p ticketKey, when the text named
   // a tracker ticket ("LTE-2398 fix login") and no task has that id yet, is
   // the id instead.
@@ -877,7 +944,11 @@ class AppController : public QObject {
   // and quickTaskDraft carries it as _targetProfileId.
   Q_INVOKABLE QVariantMap captureParse(const QString& raw,
                                        const QDateTime& reference = QDateTime(),
-                                       const QStringList& rejected = {}) const;
+                                       const QStringList& rejected = {},
+                                       const QString& targetProfile = {}) const;
+  Q_INVOKABLE QVariantMap captureMeetingDraft(const QVariantMap& task, const QVariantMap& parsed, const QString& rule) const;
+  Q_INVOKABLE bool saveCapturedTask(const QVariantMap& task, const QVariantMap& meeting);
+  Q_INVOKABLE bool addCapturedReminder(const QVariantMap& match, const QDateTime& at);
   // A reminder to self said in the line (dogfood 2026-10-22): "напомни мне
   // позвонить в банк завтра в 15:00". {found, phrase, title, timed, at, past,
   // options: [{key, at}]}: the line read without the phrase; `options` (the
@@ -898,16 +969,16 @@ class AppController : public QObject {
   // task (checklist in the description) onto the board.
   Q_INVOKABLE QVariantList taskTemplates() const;
   Q_INVOKABLE void createTaskFromTemplate(const QString& name);
+  Q_INVOKABLE QString repeatPersonalTask(const QString& profileId, const QString& id, const QString& title, const QVariantMap& options);
   // False when the draft was refused (taken or empty id, empty title) — the
   // editor then stays open on it.
   Q_INVOKABLE bool saveTask(const QVariantMap& draft);
-  // Send a card's current status to its tracker again, after a failed push.
-  // An explicit "send" from the card: goes out even while the tracker's
-  // switch is off, but only after the same fresh check (APP-204).
+  // Retries still ask. A confirmed status change carries the exact
+  // workspace, connection, card, previous status and destination.
   Q_INVOKABLE void retryTrackerPush(const QString& taskId);
-  // The user confirmed "send anyway" for a card whose issue is outside the
-  // filter (trackerPushNeedsConfirm). Sends without asking again.
-  Q_INVOKABLE void confirmTrackerPush(const QString& taskId);
+  Q_INVOKABLE QString trackerStatusKey(const QString& taskId) const;
+  Q_INVOKABLE void confirmTrackerPush(const QString& taskId, const QString& address, bool outside);
+  Q_INVOKABLE void submitJiraTransition(const QString& taskId, const QString& address, const QString& id, const QVariantMap& values);
   // Drop a move that was never sent: the card keeps its column here and the
   // tracker is left alone (APP-243 "cancel").
   Q_INVOKABLE void discardTrackerPush(const QString& taskId);
@@ -919,11 +990,6 @@ class AppController : public QObject {
   Q_INVOKABLE void setTrackerWriteEnabled(const QString& providerId, bool enabled);
   // Whether the tracker can be written to at all, i.e. has the switch.
   Q_INVOKABLE bool trackerCanWriteStatus(const QString& providerId) const;
-  // With writes on, a move asks before its status goes out ("Отправить
-  // статус в Jira?", X/N-Dlg-Conflict, R3-147) until the user ticks "don't
-  // ask again for <tracker>". On by default.
-  Q_INVOKABLE bool trackerAskBeforeWrite(const QString& providerId) const;
-  Q_INVOKABLE void setTrackerAskBeforeWrite(const QString& providerId, bool ask);
   // Jira Server / Data Center wiki markup shown as markdown, or as it is: the
   // user's choice per tracker, on by default (APP-313). Display only.
   Q_INVOKABLE bool trackerWikiToMarkdown(const QString& providerId) const;
@@ -964,6 +1030,8 @@ class AppController : public QObject {
   // field "title" (text) | "due" ("yyyy-MM-dd", "" clears) | "assignee"
   // ({id, name} from trackerAssigneesFound; an empty map unassigns).
   Q_INVOKABLE void editTrackerField(const QString& taskId, const QString& field, const QVariant& value);
+  Q_INVOKABLE QVariantMap trackerEditPreview(const QString& taskId, const QString& field) const;
+  Q_INVOKABLE bool saveTrackerFieldDraft(const QString& taskId, const QVariantMap& preview, const QString& value, bool discard);
   // A Smart Checklist item by its index in the card's list (headers count):
   // its status by the name Jira gives it — one smartChecklistStatuses lists
   // (To Do, In Progress, Done, Skipped or the team's own, "IN QA"); a
@@ -1037,6 +1105,13 @@ class AppController : public QObject {
   // Whether the timer, the live updates and the catch-up pulls sync this
   // tracker (on by default); "Sync now" works either way.
   Q_INVOKABLE bool trackerAutoSync(const QString& providerId) const;
+  Q_INVOKABLE QVariantMap trackerProfileChange(const QString& providerId, const QString& destination) const;
+  Q_INVOKABLE QVariantList trackerConnections(const QString& providerId) const;
+  Q_INVOKABLE bool trackerConnectionBusy(const QString& providerId) const;
+  Q_INVOKABLE QVariantMap trackerConnectionChange(const QString& providerId, const QString& destination, const QString& name) const;
+  Q_INVOKABLE bool changeTrackerConnection(const QString& providerId, const QString& destination, const QString& name, const QString& key);
+  Q_INVOKABLE QVariantMap taskTrackerConnection(const QString& taskId) const;
+  Q_INVOKABLE bool changeTrackerProfile(const QString& providerId, const QString& destination, const QString& key);
   Q_INVOKABLE void setTrackerAutoSync(const QString& providerId, bool on);
   // Whether a pull reads the CI of open MRs / PRs (on by default).
   Q_INVOKABLE void setTrackerCiFacts(const QString& providerId, bool on);
@@ -1051,10 +1126,7 @@ class AppController : public QObject {
   // A calendar link read by the timer (on by default) or only by hand.
   Q_INVOKABLE void setCalendarSubscriptionAuto(const QString& id, bool on);
 
-  // The keychain refused a sign-in (R2-040): { provider, name, error }, or
-  // empty. keepSecretsInFile() keeps that tracker's tokens in secrets.json
-  // in the data folder (DPAPI on Windows); retryKeychain() writes them to the
-  // keychain again; dismissKeychainProblem() puts the card away.
+  // A locked store keeps new credentials in memory until a retry succeeds.
   QVariantMap keychainProblem() const {
     return m_keychainProblem;
   }
@@ -1076,7 +1148,6 @@ class AppController : public QObject {
     }
   }
 
-  Q_INVOKABLE void keepSecretsInFile();
   Q_INVOKABLE void retryKeychain();
   Q_INVOKABLE void dismissKeychainProblem();
   Q_INVOKABLE QString keychainName() const;
@@ -1091,12 +1162,13 @@ class AppController : public QObject {
   }
 
   QStringList syncNewTaskIds() const {
-    return m_syncNewIds;
+    return m_profileNews.value(m_activeProfileId).latest;
   }
 
   // A card a sync brought in, not yet opened or reached by the cursor.
   Q_INVOKABLE bool isTaskUnseen(const QString& taskId) const {
-    return m_unseenTaskIds.contains(taskId);
+    const auto it = m_profileNews.constFind(m_activeProfileId);
+    return it != m_profileNews.cend() && it->unseen.contains(taskId);
   }
 
   // Opened, or the keyboard cursor landed on it: the dot goes.
@@ -1106,8 +1178,25 @@ class AppController : public QObject {
   Q_INVOKABLE void markTasksUnseen(const QStringList& taskIds);
 
   QVariantList eventLog() const {
-    return m_eventLog.toVariantList();
+    return m_eventLog.toVariantList(m_activeProfileId);
   }
+
+  QVariantList inboxItems() const {
+    return m_inboxItems;
+  }
+
+  int inboxUnread() const {
+    return m_inboxUnread;
+  }
+
+  QString inboxError() const {
+    return m_inboxError;
+  }
+
+  Q_INVOKABLE QVariantMap inboxAction(const QString& id, const QString& revision, const QString& action);
+  Q_INVOKABLE QVariantMap inboxReviews() const;
+  Q_INVOKABLE QVariantMap openInboxReview(const QString& id, const QString& action);
+  Q_INVOKABLE void inboxNotification(const QString& id, const QString& revision, const QString& consent);
 
   // Adds an entry to the event log. QML uses it for the failures it reports
   // itself (an import that did not read); everything C++ reports is logged
@@ -1137,8 +1226,7 @@ class AppController : public QObject {
     return m_lastOpenedExternalLink;
   }
 
-  // False when tokens live in secrets.json in the data folder rather than the
-  // OS keychain (portable --data-dir run, or a build without QtKeychain).
+  // False for ephemeral sessions (redirected data or no OS store).
   Q_INVOKABLE bool secretsInKeychain() const;
   Q_INVOKABLE void deleteTask(const QString& id);
   Q_INVOKABLE bool canTransitionStatus(const QString& taskId, const QString& newStatus);
@@ -1150,6 +1238,7 @@ class AppController : public QObject {
   // it, so a tracker card's own words live here.
   Q_INVOKABLE QString taskLocalNotes(const QString& id) const;
   Q_INVOKABLE void setTaskLocalNotes(const QString& id, const QString& text);
+  Q_INVOKABLE QVariantMap saveTaskDocumentText(const QString& profileId, const QString& id, const QVariantMap& edit);
   // Notes that name the task (its id as a word), newest first:
   // [{id, title, updated}] — the task document's "Mentioned in" (APP-265).
   Q_INVOKABLE QVariantList notesMentioningTask(const QString& id) const;
@@ -1173,7 +1262,7 @@ class AppController : public QObject {
 
   // The card's own checklist (APP-236). Items: [{id, text, level, done,
   // autoDone, cardId, cardExists, hasChildren}].
-  Q_INVOKABLE QVariantList taskChecklist(const QString& id) const;
+  Q_INVOKABLE QVariantList taskChecklist(const QString& id, const QString& profileId = {}) const;
   Q_INVOKABLE QString taskChecklistText(const QString& id) const;
   Q_INVOKABLE void setTaskChecklistText(const QString& id, const QString& text);
   // Adds the lines of `text` after `afterItemId` (empty = at the end). A line
@@ -1231,6 +1320,9 @@ class AppController : public QObject {
   Q_INVOKABLE void removeBlockLink(const QString& blockerId, const QString& blockedId);
 
   // The comment draft stays local until the user confirms publication.
+  Q_INVOKABLE QVariantMap taskInput(const QString& id, const QString& field) const;
+  Q_INVOKABLE bool saveTaskInput(const QString& id, const QVariantMap& original, const QString& text);
+  Q_INVOKABLE bool resolveTaskInput(const QString& id, const QVariantMap& shown, bool takeOther);
   Q_INVOKABLE QString taskCommentDraft(const QString& id) const;
   Q_INVOKABLE void setTaskCommentDraft(const QString& id, const QString& text);
   Q_INVOKABLE void clearTaskCommentDraft(const QString& id);
@@ -1238,7 +1330,8 @@ class AppController : public QObject {
   // such as Jira's) and returns the ticket's URL for the caller to open.
   Q_INVOKABLE QString copyCommentDraft(const QString& id);
   Q_INVOKABLE bool canPostTicketComment(const QString& id) const;
-  Q_INVOKABLE void postTicketComment(const QString& id);
+  Q_INVOKABLE QVariantMap ticketCommentPreview(const QString& id) const;
+  Q_INVOKABLE void postTicketComment(const QString& id, const QVariantMap& preview);
   Q_INVOKABLE bool postingTicketComment(const QString& id) const;
 
   // Estimates (APP-246): {count, minutes, without} over `ids` — the tasks
@@ -1247,7 +1340,9 @@ class AppController : public QObject {
 
   // Timer sessions (APP-251): [{id, start, end, seconds, undated}], newest
   // first. Edits recompute the task's total.
-  Q_INVOKABLE QVariantList taskSessions(const QString& id) const;
+  Q_INVOKABLE QVariantList taskSessions(const QString& id, bool checkOverlaps = false) const;
+  Q_INVOKABLE QVariantList worklogSources(const QString& taskId) const;
+  Q_INVOKABLE void worklogAction(const QString& taskId, const QString& sessionId, const QString& address, const QString& consent);
   Q_INVOKABLE bool addTaskSession(const QString& id, const QDateTime& start, const QDateTime& end);
   Q_INVOKABLE bool updateTaskSession(const QString& id, const QString& sessionId, const QDateTime& start, const QDateTime& end);
   Q_INVOKABLE void removeTaskSession(const QString& id, const QString& sessionId);
@@ -1260,16 +1355,17 @@ class AppController : public QObject {
   // statusName, category, profileName }]; a task of another profile carries
   // that profile's name, of the active one an empty one.
   Q_INVOKABLE QVariantList noteTaskRefs(const QString& markdown) const;
+  Q_INVOKABLE QVariantList noteTaskTargets(const QStringList& keys) const;
   // How each [[target]] of a note reads in the rendered view: a task key →
   // { kind: "task", label: "<stage glyph> KEY", tip }, a name nothing answers
   // to → { kind: "missing", label: "name · no such note" }. Notes and headings
   // that exist are left out (drawn as links).
-  Q_INVOKABLE QVariantMap wikiTargets(const QString& markdown) const;
+  Q_INVOKABLE QVariantMap wikiTargets(const QString& markdown, bool fromNote = true) const;
   // Tasks whose description or own notepad links the note by its title,
   // [[Title]]: [{ id, title }]. Backlinks from notes are backlinksToNote().
   Q_INVOKABLE QVariantList tasksLinkingToNote(const QString& noteId) const;
   Q_INVOKABLE void startTaskTimer(const QString& id);
-  Q_INVOKABLE void stopTaskTimer(const QString& id);
+  Q_INVOKABLE void stopTaskTimer(const QString& id, const QString& profileId = QString());
   Q_INVOKABLE int elapsedSecondsFor(const QString& id) const;
 
   // ---- Multi-select API ----
@@ -1293,8 +1389,11 @@ class AppController : public QObject {
   Q_INVOKABLE void setSelectionFilter(const QString& search, const QStringList& priorities, bool showArchived, bool hideDone = false);
 
   // Bulk ops — operate on the current selection set.
-  Q_INVOKABLE void deleteSelectedTasks();
+  Q_INVOKABLE QVariantMap beginTaskDeletion();
+  Q_INVOKABLE bool finishTaskDeletion(const QString& key, bool confirmed);
+  void deleteSelectedTasks();
   Q_INVOKABLE void moveSelectedTasksToStatus(const QString& statusId);
+  Q_INVOKABLE int selectedArchivedCount() const;
   Q_INVOKABLE void setSelectedTasksArchived(bool archived);
   // Priority and labels without the editor (src/AppControllerTaskEdits.cpp):
   // one card from its menu, or every selected card at once. Each is one undo
@@ -1346,6 +1445,10 @@ class AppController : public QObject {
   QDateTime currentReleasedAt() const;
   QDateTime latestPublishedAt() const;
 
+  QString availableUpdateVersion() const {
+    return m_availableVersion;
+  }
+
   // Built from a key at read time, so a language switch repaints it (it
   // used to be the English sentence stored when the check finished).
   QString updateStatus() const {
@@ -1373,6 +1476,9 @@ class AppController : public QObject {
 
   bool updateCanInstall() const;
 
+  bool manualUpdatesOnly() const {
+    return m_manualUpdatesOnly;
+  }
   bool updatesFromStore() const {
     return m_updatesFromStore;
   }
@@ -1396,26 +1502,11 @@ class AppController : public QObject {
   // ---- Diagnostics (HEAP-64) ----
   // Open the rotating-log directory in the system file manager.
   Q_INVOKABLE void openLogsFolder() const;
-  // Open a pre-filled GitHub "new issue" page carrying version / OS / Qt
-  // version / recent-log-tail diagnostics, so a user can file a report in one
-  // click.
-  // The full diagnostics go to the clipboard, not into the URL.
-  Q_INVOKABLE void reportAnIssue();
-  // The body reportAnIssue() pre-fills, built from purely local sources: app
-  // version, OS, Qt version, the log tail and the recovery log. Split out so the
-  // no-network-egress guarantee can be exercised without opening a browser.
-  // It travels in a URL, so the tails are short and scrubbed of the home
-  // folder and user name (audit PLAT-28).
+  // Optional local diagnostics and an explicit, length-checked handoff
+  // of exactly the text the user approved. No implicit clipboard writes.
   Q_INVOKABLE QString issueReportBody() const;
-  // The longer log and recovery tails, scrubbed the same way, for the
-  // clipboard.
-  Q_INVOKABLE QString issueDiagnostics() const;
-  // "Report a problem" form (R2-040): a GitHub "new issue" page with the
-  // body the user saw in the preview, nothing added.
-  Q_INVOKABLE void openIssueReport(const QString& body) const;
-  // The form's preview: "lowkey <version> · <OS> · Qt <version>", then the
-  // short log and recovery tails, scrubbed.
-  Q_INVOKABLE QString issueReportPreview() const;
+  Q_INVOKABLE bool issueReportFits(const QString& body) const;
+  Q_INVOKABLE bool openIssueReport(const QString& body) const;
 
   // How much one pull actually changed. An issue that came back identical
   // counts as neither, so a quiet auto-sync writes nothing and says so.
@@ -1520,7 +1611,7 @@ class AppController : public QObject {
   Q_INVOKABLE void checkForUpdates();
   // The check that runs by itself: at launch, then hourly ticks that the
   // updater's gate lets through once a day (or after a failure's back-off).
-  // Off with "Only by hand" and in a Flatpak.
+  // Disabled by the launch policy, a manual interval and Flatpak.
   void autoCheckForUpdates();
   // Open the latest release's page in the browser — the "Download" action.
   Q_INVOKABLE void openLatestRelease() const;
@@ -1529,7 +1620,7 @@ class AppController : public QObject {
   // and quits (heap starts again on the new version).
   Q_INVOKABLE void downloadUpdate();
   Q_INVOKABLE void cancelUpdateDownload();
-  Q_INVOKABLE void installUpdate();
+  Q_INVOKABLE void prepareExit(bool install);
 
   // ---- Tracker sync (HEAP-74/75) ----
   QVariantMap providerBadges() const;
@@ -1540,7 +1631,7 @@ class AppController : public QObject {
   // openTaskExternal so the scheme check is testable without a browser: the
   // value is tracker-supplied, and a Jira session with no site yields a bare
   // "/browse/KEY".
-  QUrl externalUrlFor(const QString& taskId) const;
+  Q_INVOKABLE QUrl externalUrlFor(const QString& taskId) const;
   // Open a mirrored task's issue in the default browser. False (with a toast)
   // when the task has no usable issue URL.
   Q_INVOKABLE bool openTaskExternal(const QString& taskId);
@@ -1549,7 +1640,7 @@ class AppController : public QObject {
   // ticketCommentsLoaded and is kept in a local cache (ticket-comments.json,
   // not state.json) so an opened ticket reads offline (dogfood 2026-10-19);
   // the count goes onto the card.
-  Q_INVOKABLE void fetchTicketComments(const QString& taskId);
+  Q_INVOKABLE void fetchTicketComments(const QString& taskId, int cursor = 0);
   // The comments last read for a ticket, from that cache: {comments:
   // [{author, body (markdown), createdAt, url}], total, fetchedAt}; empty
   // when never read. Server/DC wiki markup reads as markdown, like the
@@ -1579,6 +1670,31 @@ class AppController : public QObject {
   // not change); a failed read is not asked again for a few minutes.
   Q_INVOKABLE void fetchCiJobs(const QString& taskId);
   Q_INVOKABLE void fetchCiLog(const QString& taskId, const QString& jobId);
+  Q_INVOKABLE QVariantMap reviewTarget(const QString& taskId) const;
+  Q_INVOKABLE QVariantMap sentryTarget(const QString& taskId) const;
+  Q_INVOKABLE void fetchSentryEvent(const QString& taskId, const QString& targetKey);
+  Q_INVOKABLE QVariantList ticketSources(const QString& taskId) const;
+  Q_INVOKABLE QVariantMap ticketDraft(const QString& taskId, const QString& target) const;
+  Q_INVOKABLE void saveTicketDraft(const QString& taskId, const QString& target, const QVariantMap& input);
+  Q_INVOKABLE void ticketAction(const QString& taskId, const QString& target, const QString& action, const QVariantMap& input);
+  Q_INVOKABLE void searchJiraFormPeople(const QString& taskId,
+                                        const QString& address,
+                                        const QString& project,
+                                        const QString& issue,
+                                        const QString& field,
+                                        const QString& query,
+                                        const QString& request);
+  Q_INVOKABLE void fetchReviewPage(const QString& taskId, const QString& targetKey, int page);
+  Q_INVOKABLE QVariantList reviewConversations(const QString& taskId) const;
+  Q_INVOKABLE void fetchReviewHistory(
+      const QString& taskId, const QString& targetKey, const QString& thread, const QString& last, const QString& before);
+  Q_INVOKABLE QVariantMap reviewDraft(const QString& taskId, const QString& targetKey, const QString& threadId) const;
+  Q_INVOKABLE QVariantList reviewDraftsForTarget(const QString& taskId, const QString& targetKey) const;
+  Q_INVOKABLE void saveReviewDraft(
+      const QString& taskId, const QString& targetKey, const QString& threadId, const QString& head, const QString& body, int page = 0);
+  Q_INVOKABLE void publishReview(const QString& taskId, const QString& targetKey, const QVariantMap& request);
+  Q_INVOKABLE void ciCommand(
+      const QString& taskId, const QString& targetKey, const QString& runKey, const QString& action, const QString& jobId);
   // The CI of a task, the one reading the card, the document, its PR row and
   // "Ждут меня" all show (dogfood 2026-10-22): {state (success | failed |
   // running | canceled | unknown | ""), stale, staleState, url (the run, else
@@ -1586,6 +1702,7 @@ class AppController : public QObject {
   // (short), at, ago, ref ("!2342"), requestUrl, hasRef, source, and from
   // the jobs already read: jobsRead, total, done, failed, firstFailed}.
   Q_INVOKABLE QVariantMap ciOf(const QString& taskId) const;
+  Q_INVOKABLE QVariantList ciHistory(const QString& taskId) const;
   // A log line that says something failed (heap::ci::isErrorLine), for QML.
   Q_INVOKABLE bool isCiErrorLine(const QString& line) const;
 
@@ -1637,6 +1754,7 @@ class AppController : public QObject {
   // state.json, so QML reads/writes them through these instead of the settings
   // blob.
   Q_INVOKABLE QString integrationSecret(const QString& providerId, const QString& field) const;
+  Q_INVOKABLE void forgetIntegration(const QString& providerId);
   Q_INVOKABLE bool hasIntegrationSecret(const QString& providerId, const QString& field) const;
   Q_INVOKABLE void setIntegrationSecret(const QString& providerId, const QString& field, const QString& value);
 
@@ -1692,7 +1810,7 @@ class AppController : public QObject {
   // global hotkeys' capture window). Unlike notify(), it is shown while a heap
   // window has focus — the capture window has it — and in quiet hours, since
   // the user just asked for it. Clicking it opens `taskId` when there is one.
-  Q_INVOKABLE void notifyCapture(const QString& taskId, const QString& title, const QString& body);
+  Q_INVOKABLE void notifyCapture(const QString& taskId, const QString& title, const QString& body, const QVariantMap& note = QVariantMap());
 
   // An in-app toast from QML, for a view that refuses a key and says why.
   Q_INVOKABLE void showToast(const QString& message) {
@@ -1726,6 +1844,7 @@ class AppController : public QObject {
   // same text, through the usual quiet-hours rules. Kept in snoozes.json.
   void snoozeReminderAt(const QString& notificationId, int minutes, const QDateTime& now);
   // A button of an in-app reminder toast: the same as the OS one (APP-256).
+  Q_INVOKABLE QVariantList reminderOptions(const QString& notificationId) const;
   Q_INVOKABLE void reminderAction(const QString& notificationId, const QString& actionId);
   // "Remind me" on a task (APP-319): a moment ("15:00", "завтра 9:00",
   // "через 20 мин"), a lead before the task's own time ("за 15 мин", "15m"),
@@ -1745,7 +1864,7 @@ class AppController : public QObject {
   // stays. Returns whether `app` changed.
   static bool migrateGitWorkingLine(QJsonObject& app);
   // 0.8.1: every profile moves to the lowkey look of the design references
-  // once — the dark slot to "heap-ink", the light one to "heap-light". The
+  // once — the dark slot to "heap-ink", the light one to "porcelain". The
   // user's own themes stay in the list. Returns whether `app` changed.
   static bool migrateLowkeyTheme(QJsonObject& app);
   // lowkey -> Tabless (APP-283): a tracker bound to "lowkey-example" follows
@@ -1757,6 +1876,7 @@ class AppController : public QObject {
 
   // The tray menu as the OS shows it (R3-103): [{ id, text, hint, enabled }],
   // an empty id for a separator. For tests and capture harnesses.
+  Q_INVOKABLE bool trayAvailable() const;
   Q_INVOKABLE QVariantList trayMenuItems();
 
   // ---- Event ops ----
@@ -1765,7 +1885,11 @@ class AppController : public QObject {
   static QString mintEventId();
   Q_INVOKABLE QVariantMap newEventDraft(double startHour, const QDate& date) const;
   Q_INVOKABLE void saveEvent(const QVariantMap& draft);
+  // Existing local event only. A text autosave must never resubmit a clock
+  // read in a different time zone or turn an occurrence into a new series.
+  Q_INVOKABLE bool updateEventDetails(const QString& id, const QVariantMap& changes);
   Q_INVOKABLE void updateEvent(const QString& id, double start, double end, const QDate& date);
+  Q_INVOKABLE QVariantMap eventTaskTarget(const QString& address, const QString& profileId, bool stored) const;
   Q_INVOKABLE void deleteEvent(const QString& id);
 
   // ── Recurrence ──
@@ -1779,6 +1903,8 @@ class AppController : public QObject {
   // dates, plus `masterId` and `originalDate` on anything generated, so a click
   // can find the series again.
   Q_INVOKABLE QVariantList eventOccurrences(const QDate& from, const QDate& to) const;
+  // Source date is the repeat key, including for a moved occurrence.
+  Q_INVOKABLE QVariantMap resolveEventOccurrence(const QString& eventId, const QDate& sourceDate) const;
   // The Today screen's day (APP-260): {date, workday, workStart, workEnd,
   // fromHour, toHour, allDay[], blocks[], free[], load{meetings, tasks, free,
   // overWork} (minutes), facts{meetings, planned, dueToday}, inProgress[],
@@ -1792,29 +1918,59 @@ class AppController : public QObject {
   // Companion mini-panel, smart URL paste, Scratchpad, explicit local repo
   // discovery, Meeting notes, Deep links, and Personal Git sync.
   Q_INVOKABLE QVariantMap companionData() const;
+  Q_INVOKABLE void focusTaskAction(const QString& action, const QString& id, const QString& profileId, const QString& itemId = {});
   Q_INVOKABLE QVariantMap findTaskByExternalUrl(const QString& url) const;
   Q_INVOKABLE QString scratchpadNoteId();
-  Q_INVOKABLE QString scratchpadText() const;
-  Q_INVOKABLE void setScratchpadText(const QString& text);
-  Q_INVOKABLE QVariantMap discoverLocalRepos() const;
+  Q_INVOKABLE QVariantMap scratchpadDocument() const;
+  Q_INVOKABLE bool saveScratchpad(const QVariantMap& original, const QString& text);
+  Q_INVOKABLE bool usePinnedScratchpad(const QVariantMap& original);
+  QString scratchpadText() const;
+  void setScratchpadText(const QString& text);
+  Q_INVOKABLE void discoverLocalRepos();
   Q_INVOKABLE int addDiscoveredRepos(const QStringList& paths);
+  Q_INVOKABLE bool addLocalRepoFolder(const QUrl& folder);
   Q_INVOKABLE QString taskDeepLink(const QString& taskId) const;
-  Q_INVOKABLE QString noteDeepLink(const QString& noteId) const;
+  Q_INVOKABLE QString noteDeepLink(const QString& noteId, int line = -1) const;
   Q_INVOKABLE bool handleDeepLink(const QString& rawUri);
-  Q_INVOKABLE QString meetingNoteIdFor(const QString& eventId, const QString& title, const QDate& date) const;
+  // A local day can contain two parts of an overnight series. sourceDay
+  // is the ISO recurrence date in the calendar's own zone.
+  Q_INVOKABLE QString meetingNoteIdFor(const QString& eventId,
+                                       const QString& title,
+                                       const QDate& date,
+                                       const QString& sourceDay = {}) const;
+  // Only an unambiguous link recorded in this note's active workspace.
+  Q_INVOKABLE QVariantMap meetingForNote(const QString& noteId) const;
   Q_INVOKABLE QString meetingJoinUrl(const QString& eventId) const;
-  Q_INVOKABLE QString openOrCreateMeetingNote(const QString& eventId, const QDate& occurrenceDate = QDate());
+  // Personal alert for a subscribed event, separate from the feed and
+  // never published in an ICS, CalDAV or Outlook write.
+  Q_INVOKABLE int localCalendarAlarm(const QString& eventId, const QDate& sourceDate) const;
+  Q_INVOKABLE bool setLocalCalendarAlarm(const QString& eventId, const QDate& sourceDate, int minutes);
+  Q_INVOKABLE QString openOrCreateMeetingNote(const QString& eventId, const QDate& occurrenceDate = QDate(), const QString& sourceDay = {});
   Q_INVOKABLE int extractNoteActionItems(const QString& noteId);
+
+  // A single app undo entry owns both the inserted links and the task rows.
+  Q_INVOKABLE bool noteUpdateUsesAppHistory() const {
+    return m_noteAppHistory;
+  }
+
   Q_INVOKABLE QString expandSnippet(const QString& text) const;
-  Q_INVOKABLE QVariantMap importWorkspaceBackground(const QString& sourceUrlOrPath);
-  Q_INVOKABLE QVariantMap importWorkspaceAsset(const QString& sourceUrlOrPath);
+  Q_INVOKABLE bool workspaceFile(const QString& operation, const QString& source, const QString& layout = QString());
+  Q_INVOKABLE QString workspaceImageSource(const QString& address) const;
   Q_INVOKABLE void clearWorkspaceBackground();
+  Q_INVOKABLE QVariantMap widgetTaskPage(const QVariantMap& options, int offset = 0, int limit = 24) const;
+  Q_INVOKABLE QVariantMap workspacePinOwner(const QString& kind, const QString& id, const QString& profileId) const;
   Q_INVOKABLE QVariantList queryTasksForWidget(const QString& query, int limit = 24) const;
   Q_INVOKABLE QVariantMap gitSyncStatus() const;
   Q_INVOKABLE void setGitSyncRemote(const QString& remoteUrl);
   Q_INVOKABLE void setGitAutoSync(bool enabled);
+  Q_INVOKABLE void setGitSyncFiles(bool enabled);
+  Q_INVOKABLE void cancelPersonalGitSync();
+  Q_INVOKABLE void resolveGitSyncConflict(int index, bool useRemote);
+  Q_INVOKABLE bool renameGitSyncTask(const QString& proposal);
   Q_INVOKABLE QVariantMap testGitSyncRemote(const QString& remoteUrl = QString());
-  Q_INVOKABLE QVariantMap runPersonalGitSync();
+  Q_INVOKABLE void approveGitSync(const QString& scope, bool automatic);
+  Q_INVOKABLE QVariantMap runPersonalGitSync(bool interactive = true);
+  QVariantMap startPersonalGitSync(bool interactive, bool explicitAllProfiles);
   // Today's "Ближайшие": how many days after the shown day its deadlines
   // reach, from settings.calendar.deadlineHorizon, snapped to the choices.
   Q_INVOKABLE int deadlineHorizon() const;
@@ -1834,14 +1990,17 @@ class AppController : public QObject {
 
   // Scope is "this", "following" or "all" — the three answers every calendar
   // asks for when a repeating event is edited or deleted.
-  Q_INVOKABLE void saveOccurrence(const QVariantMap& draft, const QString& scope);
+  Q_INVOKABLE QString saveOccurrence(const QVariantMap& draft, const QString& scope);
+  Q_INVOKABLE QVariantMap calendarChangePreview(const QVariantMap& event, const QDate& day, double start, double end) const;
   Q_INVOKABLE void deleteOccurrence(const QString& masterId, const QDate& occurrenceDate, const QString& scope);
   // A drag or a resize on the grid, answered with the same scope the editor
   // asks for. `occurrence` is the map eventOccurrences handed the view.
   // `deltaHours` moves the whole event (a day is 24), so the piece of an
   // overnight event after midnight moves the event it belongs to, by as much
   // as it was dragged. A resize sets a single-day occurrence's own edges.
-  Q_INVOKABLE void moveOccurrence(const QVariantMap& occurrence, double deltaHours, const QString& scope);
+  // A move may produce a new override or split the series. Return the saved
+  // id for keyboard navigation, or an empty string on refusal.
+  Q_INVOKABLE QString moveOccurrence(const QVariantMap& occurrence, double deltaHours, const QString& scope);
   Q_INVOKABLE void resizeOccurrence(const QVariantMap& occurrence, double start, double end, const QString& scope);
   // The stored event as the editor reads it: every field, on the viewer's
   // clock, with the zone it is kept in as "tz" (and "srcTz"/"srcStart" when
@@ -1874,23 +2033,17 @@ class AppController : public QObject {
   // Import returns a summary rather than a bool: a file that brought in nine
   // events and skipped one is neither a success nor a failure, and the user
   // has to be told which. Keys: imported, updated, skipped, warnings.
-  Q_INVOKABLE QVariantMap importIcs(const QUrl& fileUrl);
-  Q_INVOKABLE bool exportIcsToFile(const QUrl& fileUrl) const;
+  Q_INVOKABLE QVariantMap importIcs(const QUrl& fileUrl, bool preview = false, const QString& expected = QString());
+  Q_INVOKABLE QVariantMap previewCalendarExport(const QVariantMap& options) const;
+  Q_INVOKABLE bool exportIcsToFile(const QUrl& fileUrl, const QVariantMap& options = {}) const;
   // "<install id>.heap": what qualifies this install's event ids as .ics UIDs,
   // so another heap's ev-2 is not taken for ours (TIME-25).
   QString icsUidDomain() const;
 
   // ── Calendar subscriptions (APP-118) ──
-  // A calendar heap reads from a link — Outlook's published ICS address, or
-  // Google's / iCloud's — and refreshes on its own. Read-only: its events are
-  // "sub:<id>:…" and every event write refuses them. The link is a secret
-  // (anyone holding it reads the calendar) and lives in the keychain; the
-  // list itself is settings.calendars.subscriptions [{ id, name, minutes }].
-  //
-  // Each entry: { id, name, minutes, events, lastSync (ISO, "" = never),
-  // error ("" = fine), busy, live, minMinutes }. `live` is the desktop
-  // Outlook telling heap about every change (the timer is then only a safety
-  // net); `minMinutes` the shortest cadence the kind allows.
+  // Mirror source events under sub:<id>:… and keep feed URLs outside state.
+  // Local event edits cannot overwrite a mirror. A separate capability and
+  // revision check protects each confirmed Outlook or CalDAV action.
   QVariantList calendarSubscriptions() const;
   // { ok, id } or { ok: false, error }. Fetches straight away.
   Q_INVOKABLE QVariantMap addCalendarSubscription(const QString& name, const QString& link, int minutes);
@@ -1915,20 +2068,20 @@ class AppController : public QObject {
   Q_INVOKABLE void dismissCertificate(const QString& host, const QString& sha256);
   Q_INVOKABLE void forgetTrustedCertificate(const QString& host, const QString& sha256);
 
-  // The Outlook installed on this computer, read over COM (Windows): the way
-  // in when an Exchange server will not publish a calendar as a link. Same
-  // read-only subscription, kind "outlook", no link.
+  // Classic Outlook on Windows runs COM operations on its worker thread.
   Q_INVOKABLE bool outlookDesktopAvailable() const;
   Q_INVOKABLE QVariantMap addOutlookDesktopCalendar(int minutes);
-  // A CalDAV server: Nextcloud, Radicale, SOGo, Zimbra… `address`
-  // is a calendar, a calendar home, a principal or the server's DAV root;
-  // every calendar with events under it is read. Same read-only
-  // subscription, kind "caldav"; the password goes to the keychain.
+  // CalDAV discovers event collections from a calendar, home, principal
+  // or DAV root. A password retry keeps the source and local alarms intact.
   Q_INVOKABLE QVariantMap
   addCalDavCalendar(const QString& name, const QString& address, const QString& user, const QString& password, int minutes);
+  Q_INVOKABLE bool retryCalDavPassword(const QString& id, const QString& address, const QString& user, const QString& password);
   // Drops the subscription, its link and the events it brought.
   Q_INVOKABLE void removeCalendarSubscription(const QString& id);
   Q_INVOKABLE void refreshCalendarSubscription(const QString& id);
+  Q_INVOKABLE QVariantMap calendarActions(const QString& eventId) const;
+  Q_INVOKABLE void setCalendarWriteEnabled(const QString& id, bool enabled);
+  Q_INVOKABLE bool submitCalendarAction(const QString& eventId, const QString& version, const QString& action, const QString& value);
   // A calendar's refresh interval, after it was added: 1 minute and up for
   // the Outlook on this computer, 5 and up for a link, a day at most.
   Q_INVOKABLE void setCalendarSubscriptionMinutes(const QString& id, int minutes);
@@ -1958,10 +2111,22 @@ class AppController : public QObject {
   // — when today has no room, the next working day's first window and what
   // is left of this evening (-1 when nothing fits before midnight).
   Q_INVOKABLE QVariantMap freeWindow(const QString& taskId, const QDate& date) const;
-  QVariantMap freeWindowAt(const QString& taskId, const QDate& date, const QDateTime& now) const;
+  QVariantMap freeWindowAt(
+      const QString& taskId, const QDate& date, const QDateTime& now, const QString& owner = {}, int minutes = 0) const;
+  Q_INVOKABLE bool acceptFreeWindow(const QVariantMap& offer, bool late);
   // Plans the task at `start` on `date` (the answer to "no room today").
   // Only "when" changes; one undo step with its toast.
   Q_INVOKABLE bool placeTaskAt(const QString& taskId, const QDate& date, double start);
+  // Today offers a concrete slice of an unplanned task, then rechecks the
+  // same profile, task and opening when the menu selection is made.
+  Q_INVOKABLE QVariantMap todaySlotChoices(const QDate& date,
+                                           double start,
+                                           double end,
+                                           bool allProfiles,
+                                           int limit = 50,
+                                           const QString& contains = {},
+                                           const QString& requestedId = {}) const;
+  Q_INVOKABLE bool placeIntoTodaySlot(const QVariantMap& choice);
   // Carrying leftovers on by hand (APP-248). `mode`: "tomorrow" (keeps the
   // time it had), "window" (the nearest free window from now on), "someday"
   // or "clear" (no "when"); the deadline is touched only by "clearDue", which
@@ -1981,8 +2146,7 @@ class AppController : public QObject {
   Q_INVOKABLE bool rescheduleTask(const QString& taskId, const QString& field, const QDateTime& when, bool hasTime);
   Q_INVOKABLE bool clearTaskDate(const QString& taskId, const QString& field);
   // A task's own block on the week grid, moved or stretched: the schedule
-  // goes to `date` at `startHour`, and the length becomes the estimate. One
-  // undo step.
+  // changes in one undo step. The estimate and the timer are independent.
   Q_INVOKABLE bool resizeTaskBlock(const QString& taskId, const QDate& date, double startHour, double endHour);
   // A "doing" column gets a focus block for a card that enters it and gives
   // the future ones back when the card leaves. In Progress always is.
@@ -1999,7 +2163,7 @@ class AppController : public QObject {
   // to] (A2-25), worked out from its rule and drawn faintly by Week and
   // Month: [{id, title, priority, date, day, hasTime, hour, recurrence}],
   // `day` the offset from `from`. Display only: nothing is created ahead.
-  Q_INVOKABLE QVariantList calendarRepeats(const QDate& from, const QDate& to) const;
+  Q_INVOKABLE QVariantList calendarRepeats(const QDate& from, const QDate& to, const QVariantMap& layers = {}) const;
   // A repeat said in words, as the editors' "Custom" row takes it (B7):
   // "every 3 weeks", "каждые 2 дня", "mon, wed", "пн, ср", "2 weeks". The
   // engine's token ("every:3:week"), or "" when the words are not a repeat.
@@ -2025,6 +2189,9 @@ class AppController : public QObject {
   // remindHasTime, when, overdue}]. `ago` is how long the reply has been
   // waited for ("2 ч"), `when` when to write ("завтра 15:00").
   Q_INVOKABLE QVariantList pingRows() const;
+  Q_INVOKABLE bool deferPing(const QString& personId, const QString& profileId);
+  Q_INVOKABLE bool setReplyOwed(const QString& personId, const QString& profileId, bool owed);
+  Q_INVOKABLE bool finishWriting(const QString& personId, const QString& profileId);
   QVariantList pingRowsAt(const QDateTime& now) const;
   // The sidebar's "Кому написать" people (dogfood 2026-10-22): the rows of
   // pingRows() plus the ones who replied in the last days (dimmed, last),
@@ -2050,6 +2217,10 @@ class AppController : public QObject {
   Q_INVOKABLE QString personIdForAuthor(const QString& login, const QString& email, const QString& name) const;
   // Opens the person's contact (PeopleDialog), as a ping notification does.
   Q_INVOKABLE void openPersonCard(const QString& id);
+  Q_INVOKABLE QVariantList mattermostTargets(const QString& personId) const;
+  Q_INVOKABLE void requestMattermost(const QString& personId, const QString& targetId, const QString& action, const QVariantMap& options);
+  Q_INVOKABLE void closeMattermost();
+  Q_INVOKABLE bool pinMattermostThread(const QString& personId, const QString& targetId, const QString& root, bool pin);
   // Finding someone by what was typed (heap::text::personMatchRank): the id,
   // a login derived from the name ("r.losev", "roman.losev"), or the name's
   // words in either script ("roman lo", "роман"). personMatchRank is the
@@ -2272,7 +2443,7 @@ class AppController : public QObject {
   Q_INVOKABLE void setProfileColor(const QString& id, const QString& color);
   Q_INVOKABLE void deleteProfile(const QString& id);
   Q_INVOKABLE QString duplicateProfile(const QString& id, const QString& newName);
-  Q_INVOKABLE QVariantMap profileById(const QString& id) const;
+  Q_INVOKABLE QVariantMap profileById(const QString& id, bool withColumns = false) const;
   // Moves tasks of the active profile to `profileId` (A5-14): history,
   // checklist, local layer and timer sessions with them; a local id the
   // target holds is renumbered and what pointed at it follows. A tracker card
@@ -2305,16 +2476,13 @@ class AppController : public QObject {
     return mintTaskId(prefix.trimmed().toUpper());
   }
 
-  // Profile JSON import / export (replaces the older Markdown export).
-  Q_INVOKABLE QString exportActiveProfileJson() const;
-  Q_INVOKABLE bool exportActiveProfileToFile(const QUrl& fileUrl) const;
+  // File operations run on the transfer worker. The JSON helper is for an in-memory copy.
+  ProfileTransfer* profileTransfer();
+  QString exportActiveProfileJson();
   // Render a Markdown summary of the active profile (tasks grouped by column,
   // people, notes) and put it on the clipboard. Bound to the profile.exportMd
   // shortcut (Ctrl+Shift+E).
   Q_INVOKABLE void copyActiveProfileMarkdownToClipboard();
-  // Weekly "what I shipped" report (HEAP-78): done tasks from the last 7 days
-  // with tracked time, copied to the clipboard as Markdown.
-  Q_INVOKABLE void copyWeeklyReportToClipboard();
   // The Monday recap (WEAK PECAP): last week's column moves, grouped by
   // from -> to. { weekStart, weekEnd ("yyyy-MM-dd", end exclusive),
   // groups: [{ from, fromName, fromColor, to, toName, toColor,
@@ -2329,7 +2497,7 @@ class AppController : public QObject {
   // last }] - each task's way through the columns in the week, inWork:
   // [{ id, key, title, statusName, category, since, timing, weekSeconds }]
   // - in progress now, the timer's task first } - the active profile's.
-  Q_INVOKABLE QVariantMap weekFacts(const QDate& day) const;
+  Q_INVOKABLE QVariantMap weekFacts(const QDate& day, bool includeUnassigned = false) const;
 
   // Every recorded move of the active profile, oldest first.
   QVector<StatusChange> statusLog() const {
@@ -2337,25 +2505,17 @@ class AppController : public QObject {
   }
 
   Q_INVOKABLE QString importProfileFromJson(const QString& jsonText, bool activate = true);
-  Q_INVOKABLE QString importProfileFromFile(const QUrl& fileUrl, bool activate = true);
-  // The import preview (N-Dlg-Log-Import, R3-080): what a profile export holds
-  // before anything is written — { file, name, version, tasks, notes, views,
-  // events, activeName } or { error }.
-  Q_INVOKABLE QVariantMap previewProfileImport(const QUrl& fileUrl);
-  // Merges an export into the active profile: what it has that the profile
-  // does not is added; an item whose id is already here is left as it is and
-  // named in the toast. Returns an error text, empty on success.
-  Q_INVOKABLE QString mergeProfileFromFile(const QUrl& fileUrl);
-
   Q_INVOKABLE QVariantList commandPaletteEntries() const;
   // Full text over every note and every doc page of every profile, one row per
   // section, in the palette's row shape: { kind: "note"|"docPage", label, sub,
   // body, profileId, noteId|pageId, line, color }. Every word of `query` must
   // appear; `limit` <= 0 means no limit.
   Q_INVOKABLE QVariantList searchFullText(const QString& query, int limit = 50, bool paletteSnapshot = false) const;
+  Q_INVOKABLE QVariantMap paletteTextPage(const QString& query, int offset, int limit) const;
   // Ids of the active profile's notes / doc pages whose title, folder or body
   // contain every word of `query` — what the list filters show.
   Q_INVOKABLE QStringList notesMatching(const QString& query) const;
+  Q_INVOKABLE QVariantList noteListRows(const QString& query) const;
   // "In other profiles: 6 in Personal" for a filter that finds nothing here;
   // "" when no other profile has a match either (A3-13).
   Q_INVOKABLE QString matchesElsewhere(const QString& text) const;
@@ -2386,7 +2546,9 @@ class AppController : public QObject {
   // notesChanged }], totals: { the same six }, missing: [{ kind ("task" |
   // "note" | "doc"), id, title, profileId, profileName, profileExists }],
   // changed: [same shape] }. "Removed" = in the snapshot, gone now.
-  Q_INVOKABLE QVariantMap previewSnapshot(const QString& name);
+  QVariantMap previewSnapshot(const QString& name, const QString& filter = QString());
+  Q_INVOKABLE int requestSnapshotPreview(const QString& name, const QString& filter);
+  Q_INVOKABLE void releaseSnapshotPreview(int ticket);
   // The whole state goes back to the snapshot. The state it replaces is
   // snapshotted first (tag "pre"), so a restore is itself restorable.
   Q_INVOKABLE bool restoreSnapshot(const QString& name);
@@ -2395,7 +2557,7 @@ class AppController : public QObject {
   // The snapshot's profile `profileId` comes back as a new profile, "<name>
   // (restored HH:MM)", beside the current one. Returns the new id, "" on failure.
   Q_INVOKABLE QString restoreSnapshotProfile(const QString& name, const QString& profileId);
-  // One task, note or doc page (`kind` "task" | "note" | "doc") from the
+  // One task, note or doc page (`kind` "task" | "note" | "doc" | "person" | "event") from the
   // snapshot's profile `profileId` goes back into that profile: re-inserted
   // when it is gone, overwritten when it is there. Switches to the profile
   // first; undoable.
@@ -2403,7 +2565,7 @@ class AppController : public QObject {
   // Writes the current state into history right now under `tag`. Returns the
   // file name, "" on failure.
   QString takeSnapshotNow(const QString& tag);
-  void snapshotBeforeChange(const QString& tag);
+  bool snapshotBeforeChange(const QString& tag);
   bool gitLinksBranches() const;
   QString historyDirPath() const;
 
@@ -2636,11 +2798,18 @@ class AppController : public QObject {
   }
 
   bool focusedBannerDismissed() const {
-    return m_dismissedBranches.contains(m_focusedBranch);
+    return m_dismissedBranches.contains(m_focusedRepo + QLatin1Char('\n') + m_focusedBranch);
   }
 
   Q_INVOKABLE void dismissGitBanner();
   Q_INVOKABLE void openFocusedTask();
+  Q_INVOKABLE void acceptGitBranchPrompt(const QString& token, bool startTimer);
+  Q_INVOKABLE bool selectGitRepo(const QString& repo);
+  Q_INVOKABLE QVariantList gitRepoChoices() const;
+  Q_INVOKABLE void showGitContext();
+  Q_INVOKABLE QVariantList gitTaskOptions(const QString& token, const QString& path, const QString& query, int limit = 80);
+  Q_INVOKABLE bool chooseGitTask(const QString& token, const QString& path, const QString& id, bool createBranch);
+
   // Task-id prefixes the branch matcher should recognise: the configured local
   // one, plus the project key of every mirrored issue in the profile.
   Q_INVOKABLE QStringList collectPrefixes() const;
@@ -2658,12 +2827,19 @@ class AppController : public QObject {
   // Create (and switch to) the task's branch from a task card. Honors the
   // configured integrations.github.branchTemplate; toasts the result.
   Q_INVOKABLE void createBranchForTask(const QString& taskId);
+  Q_INVOKABLE void inspectGitWorktree(const QString& token, const QString& path);
+  Q_INVOKABLE void confirmGitWork(const QString& token, const QString& path, const QString& name, bool allowChanges);
+  Q_INVOKABLE void cancelGitWork(const QString& token);
 
   // ---- CODEOWNERS and SSH dev-server repos (AppControllerCodeOwners.cpp) ----
   // Who owns what the task's open PR/MR changes: GitWatcher's report
   // ({found, location, requirements, toPing, prNumber, prUrl, …}), {} when
-  // nothing is known. Read only: Tabless never asks anyone for a review.
+  // nothing is known. Listing and refreshing are read-only.
   Q_INVOKABLE QVariantMap codeOwnersOf(const QString& taskId) const;
+  Q_INVOKABLE QVariantList codeOwnersReports(const QString& taskId) const;
+  Q_INVOKABLE QVariantMap ownerReviewTarget(const QString& taskId, const QString& url, const QString& head) const;
+  Q_INVOKABLE void requestOwnerReview(
+      const QString& taskId, const QString& key, const QString& url, const QString& head, const QString& handle);
   // "Кому написать" from CODEOWNERS: one row per owner still to ask on one
   // of my open PRs, [{handle, prNumber, prUrl, prTitle, taskId, key}].
   Q_INVOKABLE QVariantList codeOwnerPings() const;
@@ -2694,6 +2870,14 @@ class AppController : public QObject {
   // Bumped (once per event-loop turn) when a task's PR facts, a ticket or a
   // CODEOWNERS report changed: the cards read mrOf() again.
   Q_PROPERTY(int mrRevision READ mrRevision NOTIFY mrRevisionChanged)
+  // An unchanged result updates only the open CI panel and review inbox.
+  Q_PROPERTY(int reviewPollingRevision READ reviewPollingRevision NOTIFY reviewPollingChanged)
+
+  int reviewPollingRevision() const {
+    return m_reviewPollingRevision;
+  }
+
+  Q_INVOKABLE QVariantMap ciPolling(const QString& taskId) const;
 
   int mrRevision() const {
     return m_mrRevision;
@@ -2729,6 +2913,7 @@ class AppController : public QObject {
   // ago, url}] waiting on me, threads set aside left out), who, since, ago,
   // openUrl, ci (ciOf state), ciFailed (job names), ciAgo, taskId}].
   Q_INVOKABLE QVariantList mrWaitRows() const;
+  Q_INVOKABLE bool selectWaitReview(const QString& taskId, const QString& profile, const QString& scope, const QString& url);
   // The task's request: {count (threads waiting on me), ago} for the card.
   Q_INVOKABLE QVariantMap mrThreadsBrief(const QString& taskId) const;
   // The task document: [{wait (me|them), place (file:line or ""), who,
@@ -2741,8 +2926,8 @@ class AppController : public QObject {
   // counts nowhere until a new word arrives in it, then it is back by
   // itself. Kept with the state, never sent to the forge; one undo step and
   // an Undo toast each. `mrUrl` is the request's URL (a row's "mrUrl").
-  Q_INVOKABLE bool ignoreMrThread(const QString& mrUrl, const QString& threadId);
-  Q_INVOKABLE bool unignoreMrThread(const QString& mrUrl, const QString& threadId);
+  Q_INVOKABLE bool ignoreMrThread(const QString& mrUrl, const QString& threadId, const QVariantMap& origin = {});
+  Q_INVOKABLE bool unignoreMrThread(const QString& mrUrl, const QString& threadId, const QVariantMap& origin = {});
   // The reviewers of my own open requests (dogfood 2026-10-22), from the
   // forge's facts: asked and silent since -> "pinged" (жду ответа), a review
   // or a word after the ask -> "replied". [{key, handle, name, state, at,
@@ -2768,7 +2953,7 @@ class AppController : public QObject {
   Q_INVOKABLE bool returnMrWait(const QString& url);
   // "Отложить до завтра": hidden until tomorrow's workday start; local,
   // saved, one undo step with an Undo toast.
-  Q_INVOKABLE bool snoozeMrWait(const QString& url);
+  Q_INVOKABLE bool snoozeMrWait(const QString& url, const QVariantMap& origin = {});
   Q_INVOKABLE bool mrWaitSnoozed(const QString& url) const;
   // "Кому написать": the answer on row `key` (its time `at`) was read
   // (opened from the row): the row goes.
@@ -2801,18 +2986,25 @@ class AppController : public QObject {
   Q_INVOKABLE void setMrOpenForTest(const QString& url, bool open);
 
  signals:
+  void workspaceFileFinished(const QString& operation, const QVariantMap& result);
   void mrThreadsChanged();
   void codeOwnersChanged();
   void mrRevisionChanged();
+  void reviewPollingChanged();
   void remoteReposChanged();
+  void localReposFound(const QVariantList& choices);
+  void gitWorkRequested(const QVariantMap& request);
+  void gitTreeReviewed(const QString& token, const QString& path, const QVariantMap& tree);
   // `failure` is "" on success or a key: unreachable, auth, hostKey, noPath,
   // noGit, notRepo, timeout, noSsh, other. `branch` is what is checked out.
   void remoteRepoTested(const QString& entry, const QString& failure, const QString& detail, const QString& branch);
   void storageStateChanged();
+  void snapshotPreviewReady(int ticket, const QString& name, const QVariantMap& preview);
   void lastExitUncleanChanged();
   void keychainProblemChanged();
   void selectedDateChanged();
   void todayChanged();
+  void calendarTimeZoneChanged();
   void themeChanged();
   void densityChanged();
   void languageChanged();
@@ -2832,6 +3024,14 @@ class AppController : public QObject {
   // only in the text field at this point; it flushes on this signal, and they
   // land in the note they were typed into instead of the one being opened.
   void aboutToChangeActiveNote();
+  void attachmentPageReady(const QString& token, const QVariantMap& page);
+  void attachmentImportReady(const QString& request, const QVariantList& files);
+  void tableImportReady(const QString& request, const QVariantMap& result);
+  void attachmentCleanupChanged();
+  void vaultRequestReady(const QString& request, const QVariantMap& summary);
+  void notesExportReady(const QVariantMap& result);
+  void vaultFileReady(const QString& request, const QString& noteId, const QVariantMap& result);
+  void vaultFileChanged();
   // Asks every editor with a debounced write pending (notes, doc pages, the
   // docs catalogue) to write it now. Emitted before anything that reads the
   // whole profile — an export, a search — so it sees what is on screen.
@@ -2843,6 +3043,7 @@ class AppController : public QObject {
   void calendarSubscriptionsChanged();
   void statusesChanged();
   void pendingUndoChanged();
+  void settingsUndoChanged();
   void onboardingChanged();
   // Emitted after resetToFirstRun() rebuilds a fresh install — Main.qml re-opens
   // the Welcome dialog and surfaces a confirmation toast.
@@ -2856,6 +3057,7 @@ class AppController : public QObject {
   void shortcutHintRequested(const QString& shortcutId, const QString& sequence, const QString& label);
   void profilesChanged();
   void activeProfileChanged();
+  void timerStateChanged();
   void shortcutsChanged();
   void keymapSchemeChanged();
   void blockedStuckChanged();
@@ -2897,6 +3099,10 @@ class AppController : public QObject {
   void unseenTasksChanged();
   void syncNewTaskIdsChanged();
   void eventLogChanged();
+  void inboxChanged();
+  void worklogResult(
+      const QString& taskId, const QString& sessionId, const QString& address, const QVariantMap& preview, const QString& message);
+  void inboxNotificationResult(const QString& id, const QString& revision, const QVariantMap& preview, const QString& message);
   // Raised whenever the keychain contents change — on the async load at startup
   // and after every write. integrationSecret() is a plain Q_INVOKABLE (secrets
   // are not properties), so QML re-reads it by binding to this signal.
@@ -2905,10 +3111,24 @@ class AppController : public QObject {
   // reply for a ticket the user has since navigated away from can be dropped.
   // `error` is empty on success; an empty list with no error means no comments.
   void ticketCommentsLoaded(const QString& taskId, const QVariantList& comments, const QString& error);
+  void ticketCommentPageLoaded(const QString& taskId, int cursor, const QVariantMap& page, const QString& error);
+  void ticketActionFinished(const QString& taskId, const QString& target, const QVariantMap& reply, const QString& error);
+  void jiraFormPeopleFound(const QString& request, const QVariantList& users, const QString& error);
   // A picture of a tracker ticket's text arrived or failed (dogfood
   // 2026-10-20): trackerDescription reads differently now.
   void trackerImagesChanged();
   void ciJobsLoaded(const QString& taskId, const QVariantList& jobs, const QString& error);
+  void ciCommandFinished(const QString& taskId, const QString& targetKey, const QString& message, bool ok);
+  void reviewPageReady(const QString& taskId, const QString& targetKey, const QVariantMap& page, const QString& error);
+  void reviewHistoryReady(const QString& taskId,
+                          const QString& targetKey,
+                          const QString& thread,
+                          const QString& last,
+                          const QString& before,
+                          const QVariantMap& history,
+                          const QString& error);
+  void sentryEventReady(const QString& taskId, const QString& targetKey, const QVariantMap& event, const QString& error);
+  void reviewFinished(const QString& taskId, const QString& targetKey, const QString& message, bool ok);
   void ciLogLoaded(const QString& taskId, const QString& jobId, const QString& text, const QString& error);
   void updateStatusChanged();
   void integrationStatesChanged();
@@ -2931,12 +3151,18 @@ class AppController : public QObject {
   // `kind` is "taskBlock" or "remind" (APP-319): which buttons it has.
   void reminderToast(const QString& notificationId, const QString& message, const QString& kind);
   // A ping's notification asked to open the person (dogfood 2026-10-20).
-  void pingOpenRequested(const QString& personId);
+  void pingOpenRequested(const QString& personId, const QString& profileId = {});
+  void mattermostFinished(const QString& targetId, const QVariantMap& result);
   // "Next free window" found no room on `date` (APP-253): the toast says so
   // and offers the next working day's window and, when one is left, a time
   // this evening. Nothing is planned until the person picks.
-  void freeWindowMissing(
-      const QString& taskId, const QString& title, const QDate& date, const QDate& nextDate, double nextStart, double lateStart);
+  void freeWindowMissing(const QString& taskId,
+                         const QString& title,
+                         const QDate& date,
+                         const QDate& nextDate,
+                         double nextStart,
+                         double lateStart,
+                         const QVariantMap& offer);
   // A status change did not reach the tracker. The UI offers a retry.
   void trackerPushFailed(const QString& taskId, const QString& message);
   // An edit of a ticket's content ended (owner item 16). `field` as asked:
@@ -2961,7 +3187,9 @@ class AppController : public QObject {
   // names the issue, its status in the tracker now and the target; answering
   // it calls confirmTrackerPush (APP-204).
   // A move of a card whose tracker is written to, held until the user says
-  // send or keep it here (trackerAskBeforeWrite).
+  // send or keep it here. Jira chooses its transition by ID below.
+  void jiraTransitionReady(const QString& taskId, const QString& address, const QVariantMap& form);
+  void jiraTransitionFinished(const QString& taskId, const QString& address, const QString& error);
   void trackerWriteAsk(const QString& taskId,
                        const QString& key,
                        const QString& title,
@@ -2980,7 +3208,10 @@ class AppController : public QObject {
   void trackerReadOnlyMove(const QString& taskId, const QString& message, const QString& url);
   // The one-time "heap no longer changes the status in …" notice (APP-243).
   void trackerWriteNotice(const QString& message);
+  void trackerProfileNotice(const QString& providerId, const QString& message);
+  void trackerSettingsRequested(const QString& providerId, const QString& row);
   void focusedGitChanged();
+  void gitContextRequested(const QVariantMap& context);
   void showWhoseMoveChanged();
   void coachMarkChanged();
   void hintsModeChanged();
@@ -2988,32 +3219,39 @@ class AppController : public QObject {
   // `profileId` is the profile the task lives in; the window switches there
   // only once the editor's unsaved edits are settled (PRES-1).
   void openTaskRequested(const QString& id, const QString& profileId);
+  void ciInboxRequested(const QString& profileId, const QString& id, const QString& revision);
   // A card's menu asked for "Move to profile…" (A5-14): the window opens
   // its picker for these tasks.
   void moveToProfileRequested(const QStringList& ids);
   // "Open" on a meeting / standup reminder: the calendar at `date`, and the
   // event's editor when `eventId` names a stored event (APP-155).
-  void openEventRequested(const QString& eventId, const QDate& date);
+  void openEventRequested(const QString& eventId, const QDate& date, const QDate& sourceDay = QDate());
+  void meetingNoteProfileRequested(const QString& eventId, const QDate& date, const QString& profileId, const QString& sourceDay);
   void selectedTaskIdsChanged();
   // Raised by the OS-level global hotkeys (Quick-capture from anywhere). QML
   // brings the window forward and opens the matching capture popup.
   void trayQuitRequested();
   void updateInstallRequested();
+  void exitPrepared(bool ready, bool unsaved);
   void quickCaptureRequested();
   void quickCaptureNotesRequested();
   void companionRequested();
   void devToolsRequested();
   void retroRequested();
-  void branchTodosReady(const QString& taskId, const QVariantList& todos);
+  void branchTodosReady(const QString& taskId, const QVariantList& todos, const QString& message, bool error);
   void contextBreadcrumbPromptRequested(const QString& taskId);
   void contextBreadcrumbChanged(const QString& taskId);
   void openNoteRequested(const QString& noteId);
   void terminalLogSaved(const QString& message, const QString& profileId, const QString& noteId);
   void openTerminalLogRequested(const QString& profileId, const QString& noteId);
+  void quickNoteSaved(const QString& message, const QString& profileId, const QString& noteId, int line);
+  void openQuickNoteRequested(const QString& profileId, const QString& noteId, int line);
+  void openKnowledgeMatchRequested(const QVariantMap& hit);
   void deepLinkCaptureRequested(const QString& text);
   void deepLinkShowWindowRequested();
   void gitSyncChanged();
-  void gitBranchSwitchPrompt(const QString& taskId, const QString& key, const QString& branch);
+  void gitSyncReviewRequested(const QVariantMap& preview, bool automatic);
+  void gitBranchSwitchPrompt(const QString& taskId, const QString& key, const QString& branch, const QString& token, const QString& column);
   // Raised when the user asks to restore the window from the tray (tray click
   // or the tray menu's "Show" entry). QML un-hides and activates the window.
   void showWindowRequested();
@@ -3031,6 +3269,7 @@ class AppController : public QObject {
   void runAutomation();
 
  private:
+  bool m_workspaceFileBusy = false;
   // settings.calendar.timeFormat == "12h".
   bool twelveHourClock() const;
   // `base` if no task holds it, else "base-2", "base-3", … Two pulled issues
@@ -3058,18 +3297,28 @@ class AppController : public QObject {
   // memory, like the "PR #n" it feeds; by issue task id.
   struct FoldedReview {
     QJsonObject details;
+    QString title;
+    QString issueAddress;
     QString externalId;
     QString url;
     QString provider;
     QString cardId;  // its own archived card, if it ever had one
     QString project;
+    QString scope;
     QDateTime createdAt;
     QDateTime updatedAt;
     QDateTime seenAt;  // the pull that saw it; invalid = from a saved card
     int link = 0;      // linkedIssueKey's strength
+    bool selected = false;  // the user opened this exact request in this session
   };
 
   QHash<QString, FoldedReview> m_foldedReviews;
+  using LinkedReviews = QHash<QString, FoldedReview>;  // by MR URL
+  using IssueReviews = QHash<QString, LinkedReviews>;  // by local Jira task id
+  FoldedReview linkedReview(const Task& issue, const QString& url) const;
+  bool storeReviewLinks(const IssueReviews& links, const QString& provider = {}, bool complete = false, const QSet<QString>& seen = {});
+  bool selectReviewLink(const QString& taskId, const QString& provider, const QString& scope, const QString& subject, bool focus);
+  static void keepReviewRun(FoldedReview& next, const FoldedReview& previous);
 
   // The request a task's MR facts come from (mrOf, ciOf, the CI fetches):
   // the task itself when it is one, else the MR folded into it — the last
@@ -3081,12 +3330,30 @@ class AppController : public QObject {
     QString provider;
     QString externalId;
     QString project;
+    QString scope;
     QString url;
     QDateTime since;
     QDateTime seenAt;
   };
 
   ReviewSource reviewSourceOf(const QString& taskId) const;
+  int reviewDraftsAt(const QString& taskId, const ReviewSource& src, QVariantList* rows = nullptr) const;
+  heap::integrations::RestIssueProvider* reviewProvider(const QString& providerId) const;
+  heap::integrations::ExternalTask reviewTask(const ReviewSource& src) const;
+  void applyReviewCiUpdate(const QString& providerId, const heap::integrations::ExternalTask& review, bool checkedCi = true);
+  QVariantMap reviewWaitCi(const QString& taskId, const QString& url) const;
+  QSet<QString> m_ciActions;
+  QSet<QString> m_ciRetrySent;
+  QSet<QString> m_ciRetryNeedsRead;
+  QString ciRetryAddress(const ReviewSource& src) const;
+  QSet<QString> m_reviewActions;
+  QSet<QString> m_ticketActions;
+  QVariantMap ticketSource(const QString& taskId, const QString& target) const;
+  void replaceTicketDraft(const QString& taskId, const QString& address, const QJsonObject& draft);
+  void saveBeforeTrackerWrite(const std::function<void(bool)>& ready);
+  void resetCiReads();
+  bool canReadCi(const QString& taskId, const QString& key) const;
+  quint64 m_ciEpoch = 0;
 
   // Jobs and logs of CI runs already read (fetchCiJobs / fetchCiLog), by
   // provider + request + run (job). In memory.
@@ -3116,6 +3383,7 @@ class AppController : public QObject {
   QVariantList m_statuses;
   QDate m_today;
   QDate m_selectedDate;
+  QString m_calendarZoneId;
   QString m_theme = "dark";
   QString m_density = "comfy";
   QString m_language = "en";
@@ -3131,20 +3399,21 @@ class AppController : public QObject {
   QString m_docsState;
   QString m_notesState;
   NoteModel m_notes;
+  std::unique_ptr<heap::notes::ReadCache> m_noteReadCache;
+  std::unique_ptr<heap::notes::ReadCache> m_taskReadCache;
   QString m_activeNoteId;
   // The note the last bare newNote() made; left untouched, it is dropped when
   // another note opens, and a second "+" opens it again (IDIOT-KNOW-14).
   QString m_freshNoteId;
+  bool m_noteAppHistory = false;
+  QString createScratchpadNote(const QString& text, bool recovered);
+  QString storeTextNote(const QString& title, const QString& text, bool asScratchpad);
   bool freshNoteUntouched() const;
   // Opened notes, the latest first; not saved (Ctrl+Tab).
   QStringList m_noteMru;
   void touchNoteMru(const QString& id);
-  // setActiveNoteId was called from another screen: Notes opens that note.
-  bool m_noteOpenRequested = false;
   // An empty note, opened; `chain`: quick notes in the next hour go on in it.
   QString makeBlankNote(bool chain);
-  // What going to Notes opens on: the empty note, made unless it is open.
-  QString startFreshNote();
   // Leaving Notes: the open note's typing flushed, and an empty new note
   // dropped for the note opened before it.
   void leaveFreshNote();
@@ -3154,15 +3423,18 @@ class AppController : public QObject {
   // Keeps `notesState` and the active note's body the same thing. Called on
   // every edit and every switch; silent when there is no active note.
   void syncActiveNoteBody();
+  void refreshNoteLinks(const QVector<Note>& before,
+                        const QString& mergeSource = {},
+                        const QString& mergeTarget = {},
+                        const QSet<QString>& replacedBodies = {});
   // After undo/redo touched the notes: the open note may be gone, or be back
   // with a different body. Keeps `notesState` pointing at a note that exists.
   void reconcileActiveNote();
+  void remapDocumentTasks(const QHash<QString, QString>& ids);
 
-  // Who asked for a status write (APP-243/APP-204). Auto = a move, an undo, a
-  // kept conflict or the queue: needs the tracker's switch on. Explicit = the
-  // card's own "send": allowed with the switch off. Both are checked against
-  // the tracker first. Confirmed = "send anyway" after the dialog: no check.
-  enum class PushMode : std::uint8_t { Auto, Explicit, Confirmed };
+  // Only Explicit (a reviewed move) and Confirmed (outside the filter)
+  // can publish. Both recheck the issue, workspace and destination.
+  enum class PushMode : std::uint8_t { Auto, Retry, Explicit, Confirmed };
   // Tell a mirrored card's tracker about its status. No-op for local tasks.
   void pushStatusToTracker(const QString& taskId, const QString& status, PushMode mode = PushMode::Auto);
   // The answer to the fresh check that comes before every write.
@@ -3183,7 +3455,13 @@ class AppController : public QObject {
     QString taskId;
     QString status;
     PushMode mode = PushMode::Auto;
+    QString address;
+    quint64 undoRevision = 0;
   };
+
+  // A move, its undo and its redo can have the same provider address.
+  // An old confirmation cannot authorize a later visit to that status.
+  QHash<QString, quint64> m_statusUndoRevisions;
 
   // pushKey → the write waiting on its check.
   QHash<QString, PendingCheck> m_pendingChecks;
@@ -3195,6 +3473,24 @@ class AppController : public QObject {
   bool m_themeLowkeyDone = false;
   // Drop the not-yet-started focus blocks planned for a task that is finished.
   void dropFutureFocusBlocks(const QString& taskId);
+
+  struct TaskEventChanges {
+    QStringList remove;
+    QStringList detach;
+    bool operator==(const TaskEventChanges&) const = default;
+  };
+
+  TaskEventChanges taskEventChanges(const QSet<QString>& taskIds) const;
+  void releaseTaskEvents(const QSet<QString>& taskIds);
+
+  struct TaskDeletion {
+    QString key;
+    QString profile;
+    QVector<Task> tasks;
+    TaskEventChanges events;
+  };
+
+  TaskDeletion m_taskDeletion;
   void onTaskPushed(const QString& providerId,
                     const QString& externalId,
                     const QString& project,
@@ -3205,7 +3501,9 @@ class AppController : public QObject {
   // when it is not known): in a cross-project pull the number alone is ambiguous.
   static QString pushKey(const QString& providerId, const QString& project, const QString& externalId);
   // pushKey → task id, for pushes still in flight.
-  QHash<QString, QString> m_pendingPushes;
+  QHash<QString, PendingCheck> m_pendingPushes;
+  QHash<QString, QJsonObject> m_jiraTransitions;
+  void prepareJiraTransition(const PendingCheck& check);
   // Non-zero while a bulk move runs moveTask per card: one toast for the lot.
   int m_bulkMoveDepth = 0;
   // toggleDone() says "Done: X" itself; the move's own "X → Done" would be a
@@ -3223,13 +3521,14 @@ class AppController : public QObject {
   bool m_soundMuted = false;
   int m_soundPending = -1;
   void completionSoundOnMove_(const QString& fromStatus, const QString& toStatus);
-  bool stopTimersInOtherProfiles_(const QString& onlyId = {});
+  bool stopTimersInOtherProfiles_(const QString& onlyId = {}, const QString& profileId = {});
   // Plays `cue` (a heap::platform::SoundCue) if the Sound settings, quiet
   // hours (judged at `at`, the wall clock when invalid), focus mode and the
   // system allow it.
   void playSound_(int cue, const QDateTime& at = QDateTime());
   // The meeting chimes due at `now` (APP-178): one melody per tick at most.
   void meetingChimesAt(const QDateTime& now);
+  QVector<CalEvent> reminderOccurrences(const QDate& day) const;
   // Providers whose next tasksFetched answers a quiet follow-up pull.
   QSet<QString> m_settlePulls;
 
@@ -3238,9 +3537,25 @@ class AppController : public QObject {
   struct PendingSyncReport {
     MergeStats stats;
     bool settlePull = false;
+    QString profileId;
   };
 
   QHash<QString, PendingSyncReport> m_pendingLookups;
+
+  struct WorklogCheck {
+    QString task;
+    QString session;
+    QString address;
+    QString running;
+    QString consent;
+    QJsonObject request;
+    QJsonObject preview;
+  };
+
+  WorklogCheck m_worklog;
+  QJsonObject worklogRequest(const QString& task, const QString& session, const QString& address, bool write) const;
+  void keepWorklogs(const QString& task, const QString& session, const QJsonArray& history);
+  void cancelWorklog();
 
   // `notesState` must always belong to a note. Text that arrives with no note
   // open — typed into an empty editor, or captured with Ctrl+Shift+N — becomes
@@ -3252,34 +3567,50 @@ class AppController : public QObject {
   // callers write the body next and that is the one change the editor sees.
   QString createActiveNote(const QString& title);
   // ---- Attachments (AppControllerAttachments.cpp) ----
-  // Every attachment id something still points at: any profile's tasks,
-  // descriptions, notes and doc pages, the open editor text, and the undo
-  // history — so a file detached a minute ago survives a cleanup and Ctrl+Z
-  // still finds it.
-  QSet<QString> referencedAttachmentIds() const;
+  struct AttachmentReview;
+  struct AttachmentScan;
+  std::shared_ptr<const AttachmentReview> m_attachmentReview;
+  QVariantMap m_attachmentCleanup;
+  void startAttachmentScan(const std::shared_ptr<const AttachmentReview>& approved, int attempt);
+  void finishAttachmentScan(const std::shared_ptr<AttachmentScan>& scan);
   // Every attachment a note, doc page, description or the Docs catalogue has
   // linked to since the app started. A text editor's own undo history is out
   // of reach from here, and Ctrl+Z in it can bring back a link the text no
   // longer holds, so the cleanup leaves these alone until the next start
   // (KNOW-3). Fed from the models' signals by trackAttachmentRefsInText().
   QSet<QString> m_attachmentsLinkedThisSession;
+  bool m_attachmentImportBusy = false;
+  bool m_terminalCaptureBusy = false;
+  QList<std::function<void()>> m_pendingTerminalCaptures;
+  struct AttachmentSession;
+  QString recordIncident(const QString& title,
+                         const QString& folder,
+                         const QString& taskId,
+                         const QString& sourceLink,
+                         const QString& symptom,
+                         const QString& cause,
+                         const QString& fix);
+  QHash<QString, std::shared_ptr<AttachmentSession>> m_attachmentSessions;
+  void publishAttachmentResult(const QVariantList& files, const QStringList& warnings, bool intoText);
+  int attachPreparedFiles(const QString& taskId, const QVariantList& added);
   void trackAttachmentRefsInText();
-  // The ids one profile uses, for its export.
-  QStringList profileAttachmentIds(const Profile& p) const;
-  // The export's "attachments" array, or an empty one (and *omittedBytes set)
-  // when the files would push the export past the cap.
-  QJsonArray attachmentsForExport(const Profile& p, qint64* omittedBytes, int* omittedCount) const;
-  // Writes an import's files into the store. Returns old id → new id for every
-  // file whose content did not match its id (it is stored under the right one
-  // and the references are rewritten).
-  QHash<QString, QString> importAttachmentBlobs(const QJsonArray& blobs, QStringList* problems);
+  friend class ProfileTransfer;
+  ProfileTransfer* m_profileTransfer = nullptr;
+  void reportProfileFiles(int overLimit, qint64 omittedBytes, int missing);
+  QString addImportedProfile(Profile imported, QVector<CalEvent> importedEvents, bool activate);
+  QString mergeImportedProfile(Profile imported, QVector<CalEvent> importedEvents);
   // A string of the attachments feature, in the UI language.
   QString attText(const char* key) const;
   void toastAddFailure(const QString& name, int error);
 
-  // Reads a vault folder and decides what importing it would do (see
-  // heap::notes::planImport); the summary is what import and preview return.
-  QVariantMap planNotesImport(const QUrl& folderUrl, QVector<heap::notes::VaultPlanItem>* plan) const;
+  std::shared_ptr<heap::notes::VaultWork> vaultSnapshot(const QUrl& folderUrl, const QString& relocatedFrom);
+  std::shared_ptr<heap::notes::VaultWork> m_vaultRequest;
+  bool m_vaultExportActive = false;
+  friend class heap::notes::VaultLinks;
+  void initVaultLinks();
+  heap::notes::VaultLinks* m_vaultLinks = nullptr;
+  QString runVaultRequest(bool commit, bool checklistTasks);
+  QVariantMap applyVaultImport(const heap::notes::VaultWork& work, bool checklistTasks);
   // Tells the contact importer about imported contacts that a docs change
   // removed (dismiss) or brought back (restore).
   void syncDismissedContacts(const QString& beforeJson, const QString& afterJson);
@@ -3287,8 +3618,6 @@ class AppController : public QObject {
   QVariantList fullTextEntries(const Profile& p) const;
   heap::i18n::Catalog m_i18n;
   heap::search::FullTextIndex m_fullTextIndex;
-  mutable QString m_retroCacheKey;
-  mutable QVariantMap m_retroCacheValue;
   bool m_appActive = true;
   bool m_keyboardNavigation = true;
   QString m_appSettingsJson;
@@ -3347,6 +3676,7 @@ class AppController : public QObject {
   Profile buildExampleProfile(QVector<CalEvent>* events) const;
 
   // Shortcuts
+  QSet<QString> m_shortcutChoices;  // deliberate assignments, including keys the user removed
   QVariantList m_shortcuts;  // [{id,label,labelEn,description,defaultSequence,sequence}]
   // A fresh install starts on the classic keymap; a settings file written
   // before the choice existed was on Vim (load sets it).
@@ -3370,6 +3700,9 @@ class AppController : public QObject {
 
   // Automation
   QTimer* m_automationTimer = nullptr;
+  // Every delivery and queue flush in a single automation pass uses its
+  // original timestamp, even if the wall clock changes during the pass.
+  QDateTime m_automationNow;
   std::unique_ptr<heap::notify::NotificationCenter> m_notifier;
   void onNotifierAction(const QString& notificationId, const QString& actionId);
   void onNotifierActivated(const QString& notificationId);
@@ -3381,7 +3714,13 @@ class AppController : public QObject {
     Task task;
   };
 
-  ReminderTask reminderTask(const QString& ref) const;
+  ReminderTask reminderTask(const QString& route) const;
+  bool planNextWindow(
+      const ReminderTask& target, const QDate& date, const QString& reminderRef, const QVariantMap& offer = {}, bool late = false);
+  bool currentTaskSignal(const QString& kind, const QString& ref) const;
+  std::pair<QString, Person> reminderPerson(const QString& ref) const;
+  void markReminderWritten(const QString& ref);
+  static Person finishedWriting(Person person, const QVector<WaitingOn>& links, const QDateTime& now);
   QSet<QString> m_blockedStuckIds;
   // Reminders already delivered, by key (see src/cal/Reminders.h), with when.
   // Persisted to reminders.json so a restart does not announce them again.
@@ -3393,6 +3732,7 @@ class AppController : public QObject {
     QString body;
     QString kind;
     QString taskId;
+    QString routeId{};
   };
 
   QVector<HeldNotification> m_heldNotifications;
@@ -3400,6 +3740,9 @@ class AppController : public QObject {
   // from since launch.
   QHash<QString, heap::ci::Seen> m_ciSeen;
   bool m_ciSeenLoaded = false;
+  bool m_ciSeenWritable = true;
+  void loadCiSeen(const QDateTime& now);
+  QString ciSeenPrefix(const QString& providerId) const;
   QSet<QString> m_ciSourcesHeard;
   QString ciSeenFilePath() const;
   // A folded review's archived card takes the pull's CI, so the issue's
@@ -3462,12 +3805,23 @@ class AppController : public QObject {
   // saveEvent's second half: normalizes the span, checks the rule and stores.
   // Series edits build a CalEvent themselves and come in here.
   void storeEvent(CalEvent e);
+  void commitEvent(CalEvent e);
+  QString splitEditedSeries(
+      const CalEvent& master, CalEvent tail, const QDate& original, const QString& draftRule, const QStringList& following);
+  void moveSeriesNotes(const CalEvent& master,
+                       const CalEvent& target,
+                       const QDate& from,
+                       const std::function<QDate(const QDate&)>& destination);
   bool inQuietHours(const QDateTime& when) const;
   static double nextQuarterHour(const QDateTime& when);
   // What is taken on `date` (APP-253): meetings and task blocks of the
   // active profile, each as hours on the day; `exceptTaskId`'s own block and
   // its focus blocks left out, so moving a task does not collide with itself.
-  QVector<QPair<double, double>> busySpans(const QDate& date, const QString& exceptTaskId, const QDateTime& now) const;
+  bool commitTaskBlock(int row, const QDateTime& at, int minutes);
+  QVector<QPair<double, double>> busySpans(const QDate& date,
+                                           const QString& exceptTaskId,
+                                           const QDateTime& now,
+                                           const QString& owner = {}) const;
   // The lunch break in hours (APP-319), {-1, -1} while it is off.
   std::pair<double, double> lunchSpan() const;
   void scheduleFocusBlockFor(const QString& taskId);
@@ -3489,9 +3843,10 @@ class AppController : public QObject {
   // Keeps a task's scheduledAt on the focus block it came from: moved with
   // it, cleared when it is deleted (after == nullptr).
   void followFocusBlock(const CalEvent& before, const CalEvent* after);
+  void updateOtherProfileTask(int profile, int index, Task task);
   // The reverse of followFocusBlock: a schedule moved from a view takes the
   // focus block it came from along (APP-249).
-  void moveLinkedFocusBlocks(const QString& taskId, const QDateTime& was, const QDateTime& now);
+  void moveLinkedFocusBlocks(const QString& taskId, const QDateTime& was, const QDateTime& now, int minutes = 0, const QString& owner = {});
 
   // Persistence
   QTimer* m_saveTimer = nullptr;
@@ -3510,10 +3865,15 @@ class AppController : public QObject {
   bool replaceStateFile(const QByteArray& bytes);
   // The time machine's parsed snapshot: one at a time, kept while the dialog
   // looks at it so a restore does not inflate it again.
+  struct SnapshotReview;
+  void startSnapshotPreview();
+  bool reviewStillApplies(const QString& name, const QString& kind = {}, const QString& profileId = {}, const QString& itemId = {});
+  std::shared_ptr<SnapshotReview> m_snapshotReview;
+  int m_snapshotTicket = 0;
+  bool m_readingSnapshot = false;
+  QString m_snapshotQueuedName;
+  QString m_snapshotQueuedQuery;
   bool loadSnapshot(const QString& name, QString* error);
-  QString m_snapName;
-  QVector<Profile> m_snapProfiles;
-  QVector<CalEvent> m_snapEvents;
   // When the newest rotational backup on disk was taken; invalid when none.
   QDateTime newestBackupTime() const;
   // Crash/corruption recovery for loadStateOnStart(): find the newest backup
@@ -3563,6 +3923,12 @@ class AppController : public QObject {
   qint64 m_lastBlockedEditToastMs = 0;
   std::unique_ptr<heap::storage::AsyncSaver> m_saver;
   quint64 m_saveGeneration = 0;
+  enum class ExitStage { Idle, Preparing, Verifying, Saving, SavingForUpdate };
+  ExitStage m_exitStage = ExitStage::Idle;
+  void installUpdate();
+  void beginExitSave(bool install);
+  void finishExitSave(const heap::storage::SaveOutcome& outcome);
+  void reportExitResult(bool ready, bool unsaved = false);
   QTimer* m_saveRetryTimer = nullptr;
   QTimer* m_storageRetryTimer = nullptr;
   int m_saveRetryStep = 0;
@@ -3581,17 +3947,26 @@ class AppController : public QObject {
   QString m_gitSyncLastError;
   QVariantList m_gitSyncConflicts;
   bool m_gitSyncRunning = false;
+  struct PersonalSyncJob;
+  std::shared_ptr<PersonalSyncJob> m_personalSync;
+  std::shared_ptr<PersonalSyncJob> m_syncTest;
+  void personalSyncSaved(const heap::storage::SaveOutcome& outcome);
+  void finishPersonalSync(const std::shared_ptr<PersonalSyncJob>& job);
+  int m_gitFilesSkipped = 0;
   QTimer* m_gitAutoSyncTimer = nullptr;
   // Next number to mint per task id prefix, across every profile (TASKS-1/31).
   QHash<QString, int> m_taskSeq;
   static inline bool s_headless = false;
   // What resetSettingsToDefaults() replaced, for its Undo.
   QString m_settingsBeforeReset;
+  QString m_settingsAfterReset;
+  quint64 m_settingsResetSerial = 0;
   // The id newTaskDraft & co. hand out for `stem`: past the persisted counter
   // and past every id any profile holds under it.
   QString mintTaskId(const QString& stem) const;
   // Records that `id` was taken, so it is never handed out again.
   void noteTaskIdUsed(const QString& id);
+  void rekeyTask(Task& task, const QString& originalId, bool retainAlias);
   // Gives every task of `p` (a profile about to be added) whose id another
   // profile already holds a fresh one, and points the references inside `p`
   // — links, #KEY-1 mentions — and `events`' task links at it. Returns
@@ -3600,7 +3975,7 @@ class AppController : public QObject {
   // Adds `events` (another profile's, or a snapshot's) to the pool as
   // `profileId`'s own: each gets a fresh id, and an override follows its
   // series to the copy's (PLAT-10, TM-1).
-  void addEventsAsCopies(const QVector<CalEvent>& events, const QString& profileId);
+  int addProfileEvents(Profile& target, const Profile& source, const QVector<CalEvent>& events, QStringList* kept = nullptr);
   static bool isSampleEvent(const CalEvent& e);
   int statusIndexOf(const QString& id) const;
   // Whether another column (not `exceptId`) already carries `name`, ignoring case.
@@ -3621,6 +3996,9 @@ class AppController : public QObject {
   // rather than each mutator describing itself, which is why bulk move and
   // bulk archive are undoable now without either of them knowing about undo.
   heap::undo::UndoStack m_undo;
+  heap::undo::WorktreeChanges m_pendingWorktrees;
+  QHash<QString, heap::undo::Edits<Task>> m_pendingFocusEdits;
+  QHash<QString, QPair<QJsonObject, QJsonObject>> m_pendingMeetingLinks;
   int m_undoScopeDepth = 0;
   quint64 m_undoSerialCounter = 0;
   quint64 m_openUndoSerial = 0;  // serial of the outermost scope being recorded
@@ -3672,6 +4050,7 @@ class AppController : public QObject {
     QVector<::Task> m_tasks;
     QVector<::CalEvent> m_events;
     QVector<::Person> m_people;
+    QVector<WaitingOn> m_waits;
     QVector<::DocPage> m_docPages;
     QVector<::Note> m_notes;
     QVariantList m_statuses;
@@ -3689,7 +4068,10 @@ class AppController : public QObject {
 
   // Applies one recorded entry in either direction and refreshes what the UI
   // derives from the models.
-  void applyUndoEntry(const heap::undo::Entry& entry, bool backward);
+  bool applyUndoEntry(const heap::undo::Entry& entry, bool backward);
+  bool undoCurrent(quint64 expectedSerial);
+  bool replayWorktrees(const heap::undo::Entry& entry, bool backward);
+  bool applyCapturedRows(const heap::undo::Entry& entry, bool backward);
   // Hands the open note's unsaved keystrokes to it before an undo or redo.
   void flushNotesForUndo();
   // Drops the undo history of the workspace being left; a profile removal
@@ -3702,7 +4084,6 @@ class AppController : public QObject {
   void parkWorkspaceUndo(const QString& profileId);
   // Is `key` some task's id or a tracker card's key in this workspace?
   bool ticketKeyTaken(const QString& key) const;
-  QString taskIdForKey(const QString& key) const;
   void restoreWorkspaceUndo(const QString& profileId);
   // Runs a recorded move between profiles back (backward) or again, and
   // rewrites the entry to say where the tasks are now. False when either
@@ -3733,6 +4114,7 @@ class AppController : public QObject {
   } m_selectionFilter;
 
   // Drops selected ids m_selectionFilter hides; emits when it dropped any.
+  bool canSelectForEdit_();
   void pruneSelectionToFilter_();
   // The one predicate the filter bar counts and the selection prune share.
   bool passesFilter_(int row, const heap::query::TaskQuery& q, const QStringList& priorities, bool showArchived, bool hideDone) const;
@@ -3748,7 +4130,10 @@ class AppController : public QObject {
   QString m_updateStatus;                                // a tr_() key, "" before the first check
   QString m_updateStatusArg;
   QString m_latestReleaseUrl;
+  QString m_availableVersion;
+  std::function<bool(QString&)> m_startInstall;
   int m_packageKind = 0;            // a heap::update::PackageKind, read once at startup
+  const bool m_manualUpdatesOnly = qEnvironmentVariableIntValue("TABLESS_NO_UPDATE_CHECK") == 1;
   bool m_updatesFromStore = false;  // running in a Flatpak, read once at startup
   QTimer* m_updateTimer = nullptr;  // hourly; the updater's gate decides
   QString m_updatePhase;
@@ -3767,6 +4152,10 @@ class AppController : public QObject {
   // Directory providers live apart from m_syncProviders: they have none of the
   // IntegrationProvider verbs. Keyed by provider id; only Mattermost for now.
   QHash<QString, heap::integrations::MattermostClient*> m_directoryClients;
+  // Only an address and version, never a copy of the user's chat.
+  QVariantMap m_mattermostView;
+  QString m_mattermostPending;
+  quint64 m_mattermostGeneration = 0;
   QHash<QString, QString> m_directoryConfigHash;
   // Access tokens for the trackers, kept in the OS keychain (HEAP-74/75).
   heap::integrations::SecretStore* m_secretStore = nullptr;
@@ -3807,7 +4196,8 @@ class AppController : public QObject {
  private:
   QTimer* m_liveTimer = nullptr;
   QHash<QString, heap::integrations::live::ProbeState> m_liveProbe;
-  QSet<QString> m_postingComments;
+  QHash<QString, quint64> m_postingComments;
+  bool matchesCommentAddress(const Task& task) const;
   // The keys of the status-history lookup in flight, per tracker.
   QHash<QString, QStringList> m_statusTimesAsked;
   // A history lookup asks about this many issues a sync (Jira's own cap).
@@ -3826,6 +4216,17 @@ class AppController : public QObject {
   void applyIntegrationSettings();
   // Merge a provider's non-secret settings with its keychain secrets.
   QVariantMap integrationConfig(const QString& providerId) const;
+  QString checkedIntegrationSettings(const QString& settings);
+  QString trackerCredentialField(const QString& providerId, const QString& field) const;
+  QString trackerConnectionLabel(const QString& providerId) const;
+  QHash<QString, QJsonObject> m_switchingConnections;
+  QSet<QString> m_loadingTrackerConnections;
+  // Only a failed read offers to reopen the selected account signed out.
+  QHash<QString, QPair<QString, QString>> m_unavailableTrackerConnections;  // provider -> profile, connection
+  void revokeTrackerWrites(const QString& providerId);
+  QHash<QString, quint64> m_accessEpoch;
+  QHash<QString, QObject*> m_browserSignIns;
+  void invalidateTrackerAccess(const QString& providerId);
   // Write one non-secret integration field into the settings blob and persist.
   void setIntegrationField(const QString& providerId, const QString& field, const QVariant& value);
   // The user's status → column choices for this provider, as StatusMap wants
@@ -3864,7 +4265,12 @@ class AppController : public QObject {
   // on every settings write, and dropping the client mid-fetch would silently
   // abandon a request already in flight.
   heap::integrations::MattermostClient* directoryClient(const QString& providerId);
-  void fetchDirectory(const QString& providerId, bool rebindProfile = false);
+  bool trackerInWorkspace(const QString& providerId) const;
+  bool trackerLiveHere(const QString& providerId) const;
+  bool bindTrackerHere(const QString& providerId);
+  void noteSkippedProfiles(const QStringList& providers);
+  QString trackerProfileName(const QString& id) const;
+  void fetchDirectory(const QString& providerId, bool byHand = false);
   // Drop a directory client safely. Never `delete`: this can run from inside
   // the client's own reply handler.
   void retireDirectoryClient(const QString& providerId);
@@ -3873,6 +4279,8 @@ class AppController : public QObject {
   // and would drop any key it does not know.
   QStringList dismissedContacts(const QString& providerId) const;
   QStringList dismissedTasks(const QString& providerId) const;
+  void setExternalTaskDismissed(const Task& task, bool hidden);
+  static QString dismissalKey(const QString& id, const QString& url);
   // Create the Person behind an imported contact, or return the id of the one
   // already there. Never edits an existing Person: those are the user's notes
   // about someone, not a mirror of the directory.
@@ -3929,9 +4337,14 @@ class AppController : public QObject {
     // CalDAV: the calendars found under the address, so a refresh skips
     // discovery. Empty until the first read, and after a failed one.
     QList<QUrl> davCalendars;
+    // Live, local capability. Never synced, restored or sent to QML.
+    QHash<QString, QVariantMap> targets;
+    QString version;
+    QString authorizedProfile;
+    bool writing = false;
   };
 
-  void fetchCalDavSubscription(const QString& id, const QVariantMap& settings);
+  bool fetchCalDavSubscription(const QString& id, const QVariantMap& settings, const QString& replacementPassword = {});
   // Settings → Calendar: my addresses, and whether declined
   // meetings are dropped. A change reads every calendar again.
   QStringList calendarSelfAddresses(const QString& davUser = QString()) const;
@@ -3939,9 +4352,13 @@ class AppController : public QObject {
   QString m_calReadKey;
   QNetworkAccessManager* m_calNam = nullptr;
   QTimer* m_calTimer = nullptr;
-  // The worker reading the desktop Outlook; waited for on exit.
+  // One worker for desktop Outlook. Its COM session never touches the UI.
   QThread* m_outlookThread = nullptr;
   QHash<QString, CalSubState> m_calSubState;
+  // Only successful read times and coverage are kept alongside the snapshot.
+  // Permissions, target versions and failure messages stay in memory.
+  QJsonObject m_calendarReads;
+  void calendarReadSucceeded(const QString& id, const QDateTime& from = {}, const QDateTime& until = {});
   QSet<QString> m_calSubSecretsLoaded;
   // The desktop Outlook's change events (dogfood 2026-10-19): the watch
   // thread while an Outlook subscription exists, whether it is attached, and
@@ -3989,16 +4406,49 @@ class AppController : public QObject {
   QHash<QString, int> m_syncInFlight;
   int m_syncStartSerial = 0;
   void setSyncInFlight(const QString& providerId, bool inFlight);
-  QSet<QString> m_unseenTaskIds;
   int m_unseenRevision = 0;
   // `is:new`: the cards of the latest sync that brought any. A sync run
   // (Sync now, one card's sync, an auto-sync tick) starts a new set; the
   // pulls inside it, a Jira follow-up included, add to it.
-  QStringList m_syncNewIds;
+  struct ProfileNews {
+    QSet<QString> unseen;
+    QStringList latest;
+    int serial = -1;
+  };
+
+  QHash<QString, ProfileNews> m_profileNews;
   int m_syncRunSerial = 0;
-  int m_syncNewSerial = -1;
+  void logForProfile(const QString& profile,
+                     const QString& kind,
+                     const QString& message,
+                     const QStringList& taskIds,
+                     const QString& route,
+                     double serial = 0);
   void noteSyncAdded(const QStringList& ids, bool markUnseen);
   heap::notify::EventLog m_eventLog;
+  heap::notify::ActionInbox m_inbox;
+  QVariantList m_inboxItems;
+  int m_inboxUnread = 0;
+  QString m_inboxError;
+  bool m_inboxChanged = false;
+  bool m_inboxRefreshPending = false;
+  bool m_inboxWritable = false;
+  QTimer m_inboxFlush;
+  QTimer m_inboxWake;
+  QThreadPool m_inboxWriter;
+  QJsonObject m_inboxPreview;
+  QString m_inboxConsent;
+  QString m_inboxRequest;
+  QString m_inboxRequestId;
+  QString m_inboxRequestRevision;
+  void cancelInboxNotification();
+  void initInbox();
+  void scheduleInboxSave();
+  void saveInbox();
+  void updateInbox();
+  QString inboxCi(const heap::ci::Observation& observation, const heap::ci::Seen& latest, const QDateTime& now);
+  void inboxTicket(const Task& task, const QString& kind, const QString& revision);
+  void inboxWrite(const Task& task, bool failed);
   // Set while a toast that was already logged with more to it (the tasks or
   // the place it is about) goes out, so the plain toast hook skips it.
   bool m_eventLogMuted = false;
@@ -4021,6 +4471,7 @@ class AppController : public QObject {
   // What a pull under the card's current settings is scoped to. See
   // heap::integrations::scopeFingerprint.
   QString scopeFingerprintFor(const QString& providerId) const;
+  bool trackerMatchesScope(const QString& providerId, const QString& scope) const;
   // Integration setting "reviewMovable" (APP-242, off by default): merge /
   // pull request cards may be moved between columns, locally only.
   bool reviewCardsMovable(const QString& providerId) const;
@@ -4051,19 +4502,23 @@ class AppController : public QObject {
   // Asks the provider for any not fetched yet.
   QString withTrackerImages(const Task& t, const QString& markdown) const;
   // Where one picture of a ticket stands; starts its fetch when it is due.
-  heap::integrations::TrackerImageState trackerImageState(const QString& provider, const heap::integrations::TrackerAttachment& f) const;
+  heap::integrations::TrackerImageState trackerImageState(const Task& task, const heap::integrations::TrackerAttachment& f) const;
   // Now, for the throttled tracker reads (setFetchClockForTest).
   QDateTime fetchNow() const;
   std::function<QDateTime()> m_fetchClock;
   // `avatar`: attachmentId is a comment author's picture address
-  // (IntegrationProvider::fetchAvatar), kept under trackerAvatarKey.
-  void fetchTrackerImage(
-      const QString& providerId, const QString& attachmentId, const QString& name, const QString& mime, bool avatar = false);
+  // (IntegrationProvider::fetchAvatar), scoped like the ticket's files.
+  void fetchTrackerImage(const QString& taskId,
+                         const QString& key,
+                         const QString& attachmentId,
+                         const QString& name,
+                         const QString& mime,
+                         bool avatar = false);
   // A comment author's picture as "attachments/<id>" once stored, else
   // empty (the initials are drawn); starts its one fetch when it is due.
-  QString trackerAvatar(const QString& provider, const QString& url) const;
-  static QString trackerAvatarKey(const QString& provider, const QString& url);
-  // provider + newline + attachment id → attachments-store id, kept in
+  QString trackerAvatar(const Task& task, const QString& url) const;
+  static QString trackerAssetKey(const QString& profile, const Task& task, const QString& id, bool avatar = false);
+  // Address of one file in a profile, source and issue → attachment id kept in
   // tracker-images.json; failures and fetches in flight are per session.
   mutable QHash<QString, QString> m_trackerImageIds;
   mutable bool m_trackerImagesLoaded = false;
@@ -4076,6 +4531,8 @@ class AppController : public QObject {
   // was, for the rollback; `shown` what the card shows meanwhile.
   struct PendingTrackerEdit {
     QString providerId;
+    QString address;
+    quint64 serial = 0;
     QString taskId;
     QString field;  // as the UI named it
     heap::integrations::ContentEdit edit;
@@ -4096,13 +4553,23 @@ class AppController : public QObject {
   // Assignee searches: what was found (a minute), what failed (back-off).
   heap::integrations::FetchBackoff m_assigneeSearchBackoff;
   QHash<QString, QVariantList> m_assigneeSearchFound;
-  QHash<QString, QString> m_assigneeSearches;  // provider\nissue\nquery → task
+  QString assigneeSearchKey(const QString& providerId, const QString& externalId, const QString& query) const;
+
+  struct AssigneeRequest {
+    QString task;
+    quint64 serial = 0;
+  };
+
+  QHash<QString, AssigneeRequest> m_assigneeSearches;
+  quint64 m_trackerEditSerial = 0;
+  quint64 m_trackerEditsBeforeProfileChange = 0;
   // A provider rebuilt or gone with edits or searches on their way: those
   // answers will not come, so they end now (the card goes back).
-  void abandonTrackerEdits(const QString& providerId);
+  void abandonTrackerEdits(const QString& providerId, quint64 through);
   // disabledTrackers as last told to QML.
   QStringList m_disabledTrackers;
   void sendTrackerEdit(PendingTrackerEdit pending);
+  QVector<Task> committedTrackerTasks() const;
   void onContentEdited(const QString& providerId, const heap::integrations::ContentEditResult& result);
   void finishTrackerEdit(
       const QString& taskId, const QString& field, const QString& outcome, const QString& message, const QVariantMap& detail = {});
@@ -4121,22 +4588,42 @@ class AppController : public QObject {
   mutable bool m_commentCacheLoaded = false;
   QString commentCachePath() const;
   void loadCommentCache() const;
-  void storeTicketComments(const Task& t, const QVector<heap::integrations::ExternalComment>& comments, int total);
+  QHash<QString, quint64> m_commentReads;
+  quint64 m_commentSequence = 0;
+  void storeTicketComments(const Task& t, const QJsonObject& page);
+  QVariantMap renderTicketComments(const Task& t, const QJsonObject& entry) const;
   // ticket-comments.json, written debounced by storeTicketComments.
   void writeCommentCache();
   QTimer* m_commentCacheSaveTimer = nullptr;
-  static QString commentCacheKey(const Task& t);
+  QString commentCacheKey(const Task& t) const;
   static QString workflowTransitionsKey(const QString& providerId, const QString& project, const QString& issueType, const QString& status);
   // The built-in key `normalized` would collide with if action `id` took it;
   // empty when none. See kBuiltinKeys.
   static QString builtinShortcutOwner(const QString& id, const QString& normalized);
   QString m_focusedTaskId, m_focusedBranch, m_focusedRepo;
   QVariantMap m_focusedRepoState;
-  QSet<QString> m_dismissedBranches;  // in-memory only; per branch name
+  QSet<QString> m_dismissedBranches;
+  QVariantMap m_gitPrompt;
+  QVariantMap m_gitReview;
+  QVariantMap m_gitChoice;
+  QString m_preferredGitTree;
+  QString gitTaskForTree(const QString& repo, const QString& branch) const;
+  void offerGitContext(const QString& repo, const QString& id = {}, const QString& status = {});
+  bool offerReviewLink(const Task& task, const QString& status);
+
+  QHash<QString, QVariantMap> m_pendingBranches;
+  QHash<QString, QVariantMap> m_todoScans;
+  void scanReviewedTodos(const QVariantMap& request, const QString& base, bool includeUntracked);
+  bool validTodoScan(const QVariantMap& request) const;
+  QString knownTaskRepo(const Task& task) const;
+  void requestGitWork(const Task& task, const QString& name);
+  void finishBranchCreation(const QString& repo, const QString& name, bool ok, const QString& error);
   // CODEOWNERS reports by repo + '\n' + branch, each with its "taskId".
   QHash<QString, QVariantMap> m_codeOwners;
   QSet<QString> m_dismissedOwnerPings;  // prUrl + '|' + handle, in memory
   int m_mrRevision = 0;
+  int m_reviewPollingRevision = 0;
+  void notifyReviewPolling();
   bool m_mrBumpQueued = false;
   void bumpMrRevision();
   void wireMrRevision();
@@ -4172,6 +4659,8 @@ class AppController : public QObject {
   // into a Jira issue or not), and the watch that reads their threads.
   struct ThreadMr {
     QString provider;  // "gitlab" | "github"
+    QString profileId;
+    QString scope;
     QString url;
     QString project;
     QString title;
@@ -4182,17 +4671,24 @@ class AppController : public QObject {
     int number = 0;
     int notes = -1;
     bool open = false;
+    bool requestedFromMe = false;  // GitHub search omitted the list of reviewers
     QString me;  // tests only: my login, when no forge is connected
+    QString owner;  // stable across role filters, local to this connection
   };
 
   QHash<QString, ThreadMr> m_threadMrs;
+  void inboxWaits(const ThreadMr& mr, const heap::git::MrWaits& waits, const QString& taskId, const QDateTime& now);
+  void settleInboxReview(const ThreadMr& mr);
   heap::git::MrThreadWatch* m_threadWatch = nullptr;
   QSet<QString> m_threadLoginAsked;        // apiBase: /user asked once this launch
   QHash<QString, QString> m_threadLogins;  // provider → my login there (last sync)
   int m_mrThreadsRev = 0;
   QString m_lastOpenedThreadUrl;
   QString m_lastOpenedExternalLink;
-  // Threads set aside: threadIgnoreKey(mrUrl, id) -> {note, at}. A root key
+  QString threadPreferenceKey(const QString& url) const;
+  bool ownsLegacyThreadMark(const QString& url) const;
+  bool threadActionCurrent(const QString& url, const QVariantMap& origin) const;
+  // Threads set aside: threadIgnoreKey(preference key, id) -> {note, at}. A root key
   // of the state with no schema rung, as taskHistory: absent means none.
   QJsonObject m_threadIgnores;
   void setThreadIgnores(const QJsonObject& next);
@@ -4207,10 +4703,11 @@ class AppController : public QObject {
   QDateTime m_waitsClock;  // tests only
   QTimer* m_waitsLeaveTimer = nullptr;
   QDateTime waitsNow() const;
+  void scheduleWaitsExpiry();
   QJsonObject waitsDayJson() const;
   void setWaitSnoozes(const QJsonObject& next);
   // Judges every request on the list or seen waiting before.
-  QHash<QString, heap::waits::Observation> observeWaits() const;
+  QHash<QString, heap::waits::Observation> observeWaits();
   // A sync landed (`logGone`) or a local change did: what went is noted.
   void reconcileWaits(bool logGone);
   QHash<QString, heap::git::ThreadIgnore> threadIgnoresOf(const QString& mrUrl) const;
@@ -4221,6 +4718,8 @@ class AppController : public QObject {
   void noteThreadMrs(const QString& providerId, const QVector<heap::integrations::ExternalTask>& issues, bool complete);
   // Hands the open ones to the watch (which reads only what moved).
   void syncMrThreads();
+  void refreshReviewScope();
+  bool waitInScope(const heap::waits::Row& row) const;
   QString threadMeFor(const ThreadMr& mr) const;
   // Whether `mr` waits on me: false when it cannot be judged (closed, who I
   // am unknown, its threads not read); `out` gets the verdict then.
@@ -4262,26 +4761,45 @@ class AppController : public QObject {
   Q_PROPERTY(QVariantMap devTools READ devToolsSettings NOTIFY appSettingsJsonChanged)
   QVariantMap devToolsSettings() const;
   Q_INVOKABLE void setDevToolSetting(const QString& key, const QVariant& value);
-  Q_INVOKABLE QVariantList evaluateDevUtils(const QString& input) const;
+  Q_INVOKABLE QVariantList evaluateDevUtils(const QString& input, bool window = false) const;
   Q_INVOKABLE QVariantMap periodRetrospective(const QString& preset,
                                               const QString& fromIso = QString(),
                                               const QString& toIso = QString(),
                                               bool allProfiles = false) const;
   Q_INVOKABLE QString saveBragDocumentNote(const QString& title, const QString& markdown);
-  Q_INVOKABLE QVariantList searchErrorMemory(const QString& text, const QString& excludeTaskId = QString(), int limit = 5);
+  Q_INVOKABLE QVariantList searchErrorMemory(const QString& text,
+                                             const QString& excludeTaskId = QString(),
+                                             int limit = 5,
+                                             const QString& profile = QString(),
+                                             bool allowLiteral = false);
+  Q_INVOKABLE QString requestErrorMemory(const QString& text,
+                                         const QString& excludeTaskId,
+                                         int offset,
+                                         int limit,
+                                         bool allowLiteral,
+                                         bool hintMode,
+                                         const QString& profile = {});
+  Q_INVOKABLE void cancelErrorMemory(const QString& request);
+  QVariantMap errorMemoryPage(
+      const QString& text, const QString& excludeTaskId, int offset, int limit, const QString& profile, bool allowLiteral);
   Q_INVOKABLE QString savePostMortemNote(const QString& taskId,
                                          const QString& symptom = QString(),
                                          const QString& cause = QString(),
-                                         const QString& fix = QString());
+                                         const QString& fix = QString(),
+                                         const QString& sourceId = QString(),
+                                         int sourceOffset = -1);
+  Q_INVOKABLE QString incidentPreview(const QString& body) const;
   Q_INVOKABLE bool appendTaskDebugLog(const QString& taskId, const QString& message);
+  int appendDebugLogAndGetLine(const QString& taskId, const QString& message);
   Q_INVOKABLE QString taskCycleTimeLabel(const QString& taskId) const;
   Q_INVOKABLE int effectiveWipLimit(const QString& statusId) const;
   // Priority 2 (OFF by default in settings.devTools)
-  Q_INVOKABLE QVariantMap contextBreadcrumb(const QString& taskId) const;
+  Q_INVOKABLE QVariantMap contextBreadcrumb(const QString& taskId, const QString& profileId = {}) const;
   Q_INVOKABLE void saveContextBreadcrumb(const QString& taskId, const QString& note);
   Q_INVOKABLE QVariantMap deepWorkSummary(const QDate& date = QDate()) const;
   Q_INVOKABLE bool protectFocusBlock(const QDate& date, double startHour, double endHour, const QString& taskId = QString());
   Q_INVOKABLE void scanBranchTodos(const QString& taskId);
+  Q_INVOKABLE bool addBranchTodo(const QString& taskId, const QString& token, const QString& item);
   // The lunch break (APP-319) for the calendar's band: {start, end} in hours,
   // empty while it is off. Set under settings.calendar.lunchOn/Start/End.
   Q_PROPERTY(QVariantMap lunch READ lunch NOTIFY appSettingsJsonChanged)
@@ -4302,6 +4820,7 @@ class AppController : public QObject {
   // one reminder.
   Q_INVOKABLE void setWaitingOn(const QString& taskId, const QString& personId);
   Q_INVOKABLE void clearWaitingOn(const QString& taskId);
+  Q_INVOKABLE bool answerWaitingOn(const QString& personId, const QString& taskId, const QString& profileId, const QDateTime& since);
 
   // "You've seen this before" (APP-159): when `text` looks like an error or a
   // stack trace, the note, doc page or task (any profile) that already
@@ -4369,41 +4888,59 @@ class AppController : public QObject {
   QVector<heap::safety::DayTask> dayTasks() const;
 
  signals:
+  void errorMemoryReady(const QString& request, const QVariantMap& page);
   // A safety-net notice for the in-app toast. `taskIds` are the tasks its
   // "Show" opens the board on (may be empty).
-  void safetyNotice(const QString& kind, const QString& title, const QString& body, const QStringList& taskIds);
+  void safetyNotice(
+      const QString& kind, const QString& title, const QString& body, const QStringList& taskIds, const QString& profileId = {});
   // Bring the board up narrowed to these tasks (a notice was clicked).
-  void safetyOpenTasksRequested(const QStringList& taskIds);
+  void safetyOpenTasksRequested(const QStringList& taskIds, const QString& profileId, const QString& kind);
   void waitingOnChanged();
   void immersionChanged();
   // Focus mode ended after `minutes`, holding back `held` notifications.
   void immersionEnded(int held, int minutes);
 
  private:
+  std::shared_ptr<heap::safety::ErrorLookup> memoryLookup(
+      const QString& text, const QString& excludeTaskId, int offset, int limit, bool allowLiteral, bool hintMode);
+  void runNextMemoryLookup();
+  QList<std::shared_ptr<heap::safety::ErrorLookup>> m_memoryQueue;
+  std::shared_ptr<heap::safety::ErrorLookup> m_runningLookup;
   QVariantMap safetySettings() const;
   // Delivers a safety-net notice: held during quiet hours like any other,
   // an OS notification when the window is in the background, the in-app
   // toast (safetyNotice) always.
-  void safetyNotify(const QString& kind, const QString& title, const QString& body, const QStringList& taskIds, const QDateTime& now);
+  void safetyNotify(const QString& kind,
+                    const QString& title,
+                    const QString& body,
+                    const QStringList& taskIds,
+                    const QDateTime& now,
+                    const QString& profileId = {});
   void finishEndOfDay(const QDateTime& now, const heap::safety::RepoDirt& dirt);
   void onWorkingTreeChecked(const QString& repo, int changedFiles, int stashes, bool ok);
   // An end-of-day check waiting for git's answer about m_eodPendingRepo.
   QDateTime m_eodPendingAt;
   QString m_eodPendingRepo;
+  QString m_eodPendingProfile;
   // Task id → the newest commit naming it, from the watcher's log.
   QHash<QString, QDateTime> m_lastCommitAt;
   // The active profile's waiting-on links (the others' are in m_profiles).
   QVector<WaitingOn> m_waitingOn;
   // A person's state went from `before` to their current one: a reply ends
   // every wait on them; a deleted person's waits go with them.
+  bool chooseWaitingQuestion(const QString& personId);
   void personStateMoved(const QString& personId, const QString& before);
   // Focus mode (APP-160).
   QDateTime m_immersionStartedAt;
   QString m_immersionTaskId;
+  QString m_immersionProfileId;
   bool m_immersionStartedTimer = false;
   QVector<HeldNotification> m_immersionHeld;
   // Task id → its recent commits ({sha, subject, at}) from the watcher.
   QHash<QString, QVariantList> m_taskCommits;
+  QHash<QString, QVariantMap> m_gitCommitReports;
+  QSet<QString> m_gitHistoryTasks;
+  void rebuildGitCommits();
   // Holds `n` when focus mode says so; true when it did.
   bool holdForImmersion(const HeldNotification& n);
 };

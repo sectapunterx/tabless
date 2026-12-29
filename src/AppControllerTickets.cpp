@@ -1,0 +1,614 @@
+#include "AppController.h"
+
+#include "integrations/IntegrationProvider.h"
+#include "integrations/JiraProvider.h"
+#include "integrations/RestIssueProvider.h"
+#include "integrations/TicketForm.h"
+#include "integrations/TrackerConnections.h"
+#include "net/FeatureGate.h"
+#include "storage/AsyncSaver.h"
+
+#include <QJsonDocument>
+#include <QTimer>
+
+#include <memory>
+
+namespace {
+namespace tickets = heap::integrations::tickets;
+
+QString addressOf(const QJsonArray& address) {
+  return QString::fromUtf8(QJsonDocument(address).toJson(QJsonDocument::Compact));
+}
+
+QJsonObject draftOf(const QVariantMap& input) {
+  QJsonObject draft;
+  for(const char* key : {"project", "title", "body", "type", "parent", "values"}) {
+    const auto name = QLatin1String(key);
+    if(input.contains(name)) {
+      draft.insert(name, QJsonValue::fromVariant(input.value(name)));
+    }
+  }
+  return draft;
+}
+}  // namespace
+
+QString AppController::trackerStatusKey(const QString& taskId) const {
+  const auto row = m_tasks.indexOfId(taskId);
+  if(row < 0) {
+    return {};
+  }
+  const auto& t = m_tasks.items().at(row);
+  if(t.externalProvider.isEmpty() || t.externalId.isEmpty() || isReviewItem(t)) {
+    return {};
+  }
+  return addressOf(QJsonArray{activeProfileId(),
+                              QString::number(m_ciEpoch),
+                              QString::number(m_statusUndoRevisions.value(taskId)),
+                              taskId,
+                              t.externalProvider,
+                              t.externalMeta.scope,
+                              t.externalMeta.project,
+                              t.externalMeta.issueType,
+                              t.externalUrl,
+                              t.externalId,
+                              t.externalMeta.status,
+                              t.status});
+}
+
+void AppController::prepareJiraTransition(const PendingCheck& check) {
+  const auto row = m_tasks.indexOfId(check.taskId);
+  if(row < 0 || trackerStatusKey(check.taskId) != check.address) {
+    return;
+  }
+  const auto task = m_tasks.items().at(row);
+  const auto id = task.externalId;
+  const auto key = pushKey(task.externalProvider, task.externalMeta.project, id);
+  markPushHeld(task.id, task.status, {});
+  for(const auto& provider : m_syncProviders) {
+    auto* jira = qobject_cast<heap::integrations::JiraProvider*>(provider.get());
+    if(!jira || task.externalUrl != jira->ticketSite() + QStringLiteral("/browse/") + id) {
+      continue;
+    }
+    m_pendingChecks.insert(key, check);
+    jira->transitionForm(id, task.status, [this, task, check, key](const QJsonObject& form, const QString& error) {
+      if(m_pendingChecks.value(key).address != check.address) {
+        return;
+      }
+      m_pendingChecks.remove(key);
+      if(trackerStatusKey(task.id) != check.address || !trackerWriteEnabled(task.externalProvider)) {
+        return;
+      }
+      if(!error.isEmpty()) {
+        const auto reason = error.startsWith(QStringLiteral("transition.")) ? tr_(error) : providerReason(error);
+        markPushHeld(task.id, task.status, reason);
+        emit trackerPushFailed(task.id, tr_("sync.pushFailed").arg(task.externalId, reason));
+        return;
+      }
+      auto offer = form;
+      offer.insert(QStringLiteral("address"), check.address);
+      offer.insert(QStringLiteral("from"), task.externalMeta.status);
+      offer.insert(QStringLiteral("title"), task.title);
+      offer.insert(QStringLiteral("url"), task.externalUrl);
+      m_jiraTransitions.insert(task.id, offer);
+      emit jiraTransitionReady(task.id, check.address, offer.toVariantMap());
+    });
+    return;
+  }
+  markPushHeld(task.id, task.status, tr_("ticketForm.changed"));
+}
+
+void AppController::submitJiraTransition(const QString& taskId, const QString& address, const QString& id, const QVariantMap& values) {
+  auto request = m_jiraTransitions.value(taskId);
+  const auto row = m_tasks.indexOfId(taskId);
+  const auto current = [this, taskId, address]() {
+    const auto& gate = heap::net::FeatureGate::instance();
+    const auto jira = QStringLiteral("jira");
+    const auto owner = integrationConfig(jira).value(QStringLiteral("profileId")).toString();
+    return !address.isEmpty() && trackerStatusKey(taskId) == address && trackerWriteEnabled(jira) && trackerEnabled(jira) &&
+           (owner.isEmpty() || owner == activeProfileId()) && !gate.isPaused(heap::net::features::sync(jira)) &&
+           !gate.isPaused(heap::net::features::edit(jira));
+  };
+  if(row < 0 || !current() || tickets::text(request, "address") != address) {
+    emit jiraTransitionFinished(taskId, address, tr_("ticketForm.changed"));
+    return;
+  }
+  const Task task = m_tasks.items().at(row);
+  const auto key = pushKey(task.externalProvider, task.externalMeta.project, task.externalId);
+  if(m_pendingPushes.contains(key)) {
+    return;
+  }
+  if(task.externalProvider != QLatin1String("jira") || task.externalMeta.unsyncedStatus != task.status || id.isEmpty()) {
+    emit jiraTransitionFinished(taskId, address, tr_("ticketForm.changed"));
+    return;
+  }
+  request.insert(QStringLiteral("id"), id);
+  request.insert(QStringLiteral("values"), QJsonObject::fromVariantMap(values));
+  const auto done = [this, task, address, current, key](const QJsonObject& result, const QString& error) {
+    if(m_pendingPushes.value(key).address != address) {
+      return;
+    }
+    if(!error.isEmpty() || !current()) {
+      m_pendingPushes.remove(key);
+      QString message;
+      if(error.isEmpty()) {
+        message = tr_("transition.unknown");
+      } else if(error.startsWith(QStringLiteral("transition.")) || error.startsWith(QStringLiteral("ticketForm."))) {
+        message = tr_(error);
+      } else {
+        message = providerReason(error);
+      }
+      if(current()) {
+        markPushHeld(task.id, task.status, message);
+      }
+      emit jiraTransitionFinished(task.id, address, message);
+      return;
+    }
+    m_jiraTransitions.remove(task.id);
+    onTaskPushed(task.externalProvider, task.externalId, task.externalMeta.project, true, {}, tickets::text(result, "status"));
+    emit jiraTransitionFinished(task.id, address, {});
+    emit toast(tr_("transition.confirmed").arg(task.externalId, tickets::text(result, "status")));
+  };
+  m_pendingPushes.insert(key, PendingCheck{task.id, task.status, PushMode::Explicit, address, m_statusUndoRevisions.value(task.id)});
+  m_tasks.setPushRuntime(task.id, true, {});
+  ensureFreshToken(
+      task.externalProvider,
+      [this, request, current, done]() {
+        if(current()) {
+          for(const auto& provider : m_syncProviders) {
+            if(auto* jira = qobject_cast<heap::integrations::JiraProvider*>(provider.get())) {
+              jira->submitTransition(request, current, done);
+              return;
+            }
+          }
+        }
+        done({}, tickets::changed());
+      },
+      [done]() {
+        done({}, tickets::changed());
+      });
+}
+
+QVariantMap AppController::sentryTarget(const QString& taskId) const {
+  const auto row = m_tasks.indexOfId(taskId);
+  if(row < 0) {
+    return {};
+  }
+  const auto& t = m_tasks.items().at(row);
+  const auto& id = t.externalProvider;
+  if(id != QLatin1String("sentry") || t.externalId.isEmpty()) {
+    return {};
+  }
+  const auto cfg = integrationConfig(id);
+  const auto& metadata = t.externalMeta;
+  const auto group = metadata.details.value(QStringLiteral("sentry")).toObject();
+  const auto projectId = tickets::text(group, "projectId");
+  const auto seen = metadata.updatedAt.toString(Qt::ISODateWithMs);
+  const auto key = addressOf(QJsonArray{activeProfileId(),
+                                        QString::number(m_ciEpoch),
+                                        taskId,
+                                        metadata.scope,
+                                        metadata.project,
+                                        projectId,
+                                        t.externalUrl,
+                                        t.externalId,
+                                        seen,
+                                        tickets::text(group, "count")});
+  const bool matches = !projectId.isEmpty() && !metadata.project.isEmpty() && metadata.scope == scopeFingerprintFor(id) &&
+                       metadata.project == cfg.value(QStringLiteral("project")).toString() &&
+                       cfg.value(QStringLiteral("profileId")).toString() == activeProfileId();
+  const auto* provider = reviewProvider(id);
+  const bool enabled = matches && provider && provider->isConfigured() && trackerEnabled(id) &&
+                       cfg.value(QStringLiteral("connected")).toBool() &&
+                       !heap::net::FeatureGate::instance().isPaused(heap::net::features::sync(id));
+  auto target = group.toVariantMap();
+  target.insert(QStringLiteral("groupId"), t.externalId);
+  target.insert(QStringLiteral("project"), metadata.project);
+  target.insert(QStringLiteral("seen"), seen);
+  target.insert(QStringLiteral("key"), key);
+  target.insert(QStringLiteral("enabled"), enabled);
+  target.insert(QStringLiteral("busy"), m_ticketActions.contains(key));
+  return target;
+}
+
+void AppController::fetchSentryEvent(const QString& taskId, const QString& targetKey) {
+  const auto current = [this, taskId, targetKey] {
+    const auto now = sentryTarget(taskId);
+    return !targetKey.isEmpty() && now.value(QStringLiteral("enabled")).toBool() &&
+           now.value(QStringLiteral("key")).toString() == targetKey;
+  };
+  if(m_ticketActions.contains(targetKey)) {
+    return;
+  }
+  if(!current()) {
+    emit sentryEventReady(taskId, targetKey, {}, tr_("sentry.mismatch"));
+    return;
+  }
+  m_ticketActions.insert(targetKey);
+  bumpMrRevision();
+  const auto done = [this, current, taskId, targetKey](const QJsonValue& value, const QString& error) {
+    if(!m_ticketActions.remove(targetKey)) {
+      return;
+    }
+    bumpMrRevision();
+    if(!current() || !error.isEmpty()) {
+      const auto message = !current() || error == QLatin1String("sentry.mismatch") ? tr_("sentry.mismatch") : providerReason(error);
+      emit sentryEventReady(taskId, targetKey, {}, message);
+      return;
+    }
+    auto event = value.toObject().toVariantMap();
+    event.insert(QStringLiteral("checked"), QDateTime::currentDateTime().toString(Qt::ISODate));
+    emit sentryEventReady(taskId, targetKey, event, {});
+  };
+  ensureFreshToken(
+      QStringLiteral("sentry"),
+      [this, current, done, taskId]() {
+        if(current()) {
+          const auto source = sentryTarget(taskId);
+          reviewProvider(QStringLiteral("sentry"))
+              ->sentryEvent(source.value(QStringLiteral("groupId")).toString(), source.value(QStringLiteral("projectId")).toString(), done);
+          return;
+        }
+        done({}, QStringLiteral("sentry.mismatch"));
+      },
+      [done]() {
+        done({}, QStringLiteral("not configured"));
+      });
+}
+
+QVariantList AppController::ticketSources(const QString& taskId) const {
+  QVariantList result;
+  const auto row = m_tasks.indexOfId(taskId);
+  if(row < 0) {
+    return result;
+  }
+  const auto& task = m_tasks.items().at(row);
+  const auto& gate = heap::net::FeatureGate::instance();
+  for(const auto& provider : m_syncProviders) {
+    const auto site = provider->ticketSite();
+    if(site.isEmpty() || provider->retired()) {
+      continue;
+    }
+    const auto id = provider->id();
+    const auto cfg = integrationConfig(id);
+    const auto owner = cfg.value(QStringLiteral("profileId")).toString();
+    if(!trackerEnabled(id) || !cfg.value(QStringLiteral("connected")).toBool() || (!owner.isEmpty() && owner != activeProfileId()) ||
+       gate.isPaused(heap::net::features::sync(id))) {
+      continue;
+    }
+    const auto scope = scopeFingerprintFor(id);
+    const auto pull = addressOf(QJsonArray{activeProfileId(), id, site, scope});
+    auto address = addressOf(QJsonArray{activeProfileId(), id, site, heap::integrations::connections::accountScope(id, cfg, scope)});
+    // Keep an existing legacy receipt accessible under its exact scope.
+    if(!task.local.issueDrafts.contains(address) && task.local.issueDrafts.contains(pull)) {
+      address = pull;
+    }
+    const auto key = addressOf(QJsonArray{pull, QString::number(m_ciEpoch), taskId, task.externalUrl});
+    const auto write = provider->issueCreationEnabled() && cfg.value(QStringLiteral("writeCreate")).toBool() &&
+                       !gate.isPaused(heap::net::features::edit(id));
+    QString project = cfg.value(id == QLatin1String("gitlab") ? QStringLiteral("projectId") : QStringLiteral("repo")).toString();
+    if(!project.contains(QChar('/'))) {
+      project.clear();
+    }
+    QString parent;
+    if(task.externalProvider == id && task.externalMeta.scope == scope) {
+      project = task.externalMeta.project;
+      if(id == QLatin1String("jira")) {
+        parent = task.externalId;
+      }
+    }
+    result.append(QVariantMap{{QStringLiteral("provider"), id},
+                              {QStringLiteral("name"), provider->displayName()},
+                              {QStringLiteral("account"), trackerConnectionLabel(id)},
+                              {QStringLiteral("site"), site},
+                              {QStringLiteral("project"), project},
+                              {QStringLiteral("parent"), parent},
+                              {QStringLiteral("address"), address},
+                              {QStringLiteral("key"), key},
+                              {QStringLiteral("write"), write},
+                              {QStringLiteral("busy"), m_ticketActions.contains(key)}});
+  }
+  return result;
+}
+
+QVariantMap AppController::ticketSource(const QString& taskId, const QString& target) const {
+  for(const auto& value : ticketSources(taskId)) {
+    const auto item = value.toMap();
+    if(!target.isEmpty() && item.value(QStringLiteral("key")).toString() == target) {
+      return item;
+    }
+  }
+  return {};
+}
+
+QVariantMap AppController::ticketDraft(const QString& taskId, const QString& target) const {
+  const auto address = ticketSource(taskId, target).value(QStringLiteral("address")).toString();
+  const auto row = m_tasks.indexOfId(taskId);
+  if(address.isEmpty() || row < 0) {
+    return {};
+  }
+  return m_tasks.items().at(row).local.issueDrafts.value(address).toObject().toVariantMap();
+}
+
+void AppController::replaceTicketDraft(const QString& taskId, const QString& address, const QJsonObject& draft) {
+  const auto row = m_tasks.indexOfId(taskId);
+  if(row < 0 || address.isEmpty()) {
+    return;
+  }
+  auto task = m_tasks.items().at(row);
+  if(task.local.issueDrafts.value(address).toObject() == draft) {
+    return;
+  }
+  if(draft.isEmpty()) {
+    task.local.issueDrafts.remove(address);
+  } else {
+    task.local.issueDrafts.insert(address, draft);
+  }
+  m_tasks.upsert(task);
+  scheduleSave();
+}
+
+void AppController::saveTicketDraft(const QString& taskId, const QString& target, const QVariantMap& input) {
+  if(m_ticketActions.contains(target) || ticketDraft(taskId, target).value(QStringLiteral("pending")).toBool()) {
+    return;
+  }
+  const auto address = ticketSource(taskId, target).value(QStringLiteral("address")).toString();
+  replaceTicketDraft(taskId, address, input.isEmpty() ? QJsonObject{} : draftOf(input));
+}
+
+void AppController::searchJiraFormPeople(const QString& taskId,
+                                         const QString& address,
+                                         const QString& project,
+                                         const QString& issue,
+                                         const QString& field,
+                                         const QString& query,
+                                         const QString& request) {
+  const auto current = [this, taskId, address, project, issue] {
+    if(address.isEmpty() || taskId.isEmpty()) {
+      return false;
+    }
+    const auto id = QStringLiteral("jira");
+    if(issue.isEmpty()) {
+      const auto source = ticketSource(taskId, address);
+      return source.value(QStringLiteral("provider")).toString() == id && source.value(QStringLiteral("write")).toBool() &&
+             tickets::jiraKey(project, project + QStringLiteral("-1"));
+    }
+    const auto transition = m_jiraTransitions.value(taskId);
+    const auto& gate = heap::net::FeatureGate::instance();
+    return project.isEmpty() && tickets::text(transition, "address") == address && tickets::text(transition, "issue") == issue &&
+           trackerStatusKey(taskId) == address && trackerWriteEnabled(id) && trackerEnabled(id) &&
+           !gate.isPaused(heap::net::features::sync(id)) && !gate.isPaused(heap::net::features::edit(id));
+  };
+  const auto done = [this, current, request](const QVariantList& users, const QString& error) {
+    if(!current() || error == tickets::changed()) {
+      emit jiraFormPeopleFound(request, {}, tr_("ticketForm.changed"));
+      return;
+    }
+    if(!error.isEmpty()) {
+      emit jiraFormPeopleFound(request, {}, providerReason(error));
+      return;
+    }
+    QVariantList list;
+    for(const auto& item : users) {
+      const auto user = item.toMap();
+      list.append(QVariantMap{{QStringLiteral("id"), user.value(QStringLiteral("id"))},
+                              {QStringLiteral("name"), user.value(QStringLiteral("name"))}});
+    }
+    emit jiraFormPeopleFound(request, list, {});
+  };
+  if(request.isEmpty() || field.isEmpty() || query.trimmed().size() < 2 || query.size() > 128 || !current()) {
+    done({}, tickets::changed());
+    return;
+  }
+  ensureFreshToken(
+      QStringLiteral("jira"),
+      [this, current, project, issue, field, query, done] {
+        if(current()) {
+          for(const auto& provider : m_syncProviders) {
+            if(auto* jira = qobject_cast<heap::integrations::JiraProvider*>(provider.get())) {
+              jira->searchTicketUsers(project, issue, field == QLatin1String("assignee"), query, done);
+              return;
+            }
+          }
+        }
+        done({}, tickets::changed());
+      },
+      [done] {
+        done({}, QStringLiteral("token refresh failed"));
+      });
+}
+
+void AppController::saveBeforeTrackerWrite(const std::function<void(bool)>& ready) {
+  // AsyncSaver can collapse a pending snapshot into a newer generation.
+  // Only release the request after a confirmed save containing its lock.
+  // Its caller checks the exact draft or interval again before dispatch.
+  const auto generation = m_saveGeneration + 1;
+  auto connection = std::make_shared<QMetaObject::Connection>();
+  *connection = connect(m_saver.get(),
+                        &heap::storage::AsyncSaver::finished,
+                        this,
+                        [this, connection, generation, ready](const heap::storage::SaveOutcome& outcome) {
+                          if(outcome.generation < generation || !*connection) {
+                            return;
+                          }
+                          disconnect(*connection);
+                          *connection = {};
+                          QTimer::singleShot(0, this, [ready, ok = outcome.ok] {
+                            ready(ok);
+                          });
+                        });
+  saveStateNow();
+  if(m_saveGeneration < generation) {
+    disconnect(*connection);
+    *connection = {};
+    ready(false);
+  }
+}
+
+void AppController::ticketAction(const QString& taskId, const QString& target, const QString& action, const QVariantMap& input) {
+  const auto source = ticketSource(taskId, target);
+  const bool form = action == QLatin1String("form");
+  const bool create = action == QLatin1String("create");
+  const bool verify = action == QLatin1String("verify");
+  const bool find = action == QLatin1String("find");
+  const bool lookup = action == QLatin1String("lookup");
+  const auto previous = ticketDraft(taskId, target);
+  const auto pending = previous.value(QStringLiteral("pending")).toBool();
+  const auto address = source.value(QStringLiteral("address")).toString();
+  const auto providerId = source.value(QStringLiteral("provider")).toString();
+  const auto key = input.value(QStringLiteral("lookup")).toString().trimmed();
+  const auto receipt = previous.value(QStringLiteral("receipt")).toString();
+  const auto fail = [this, taskId, target](const QString& error) {
+    const auto message =
+        error.startsWith(QStringLiteral("ticketForm.")) || error.startsWith(QStringLiteral("ci.")) ? tr_(error) : providerReason(error);
+    emit ticketActionFinished(taskId, target, {}, message);
+  };
+  if(source.isEmpty() || m_ticketActions.contains(target) || !(form || create || verify || lookup || find) ||
+     ((form || create) && !source.value(QStringLiteral("write")).toBool()) || pending != (verify || find) ||
+     ((lookup || verify) && key.isEmpty()) || (!receipt.isEmpty() && (find || key != receipt)) ||
+     (create && (input.value(QStringLiteral("stamp")).toString().isEmpty() || draftOf(input) != draftOf(previous)))) {
+    fail(tickets::changed());
+    return;
+  }
+  auto payload = QJsonObject::fromVariantMap(pending ? previous : input);
+  if(lookup || verify) {
+    payload.insert(QStringLiteral("lookup"), key);
+  }
+  if(find) {
+    payload.remove(QStringLiteral("lookup"));
+  }
+  m_ticketActions.insert(target);
+  if(create) {
+    // Persist the uncertainty before dispatch. A profile change, disconnect
+    // or lost reply cannot turn an unresolved creation into a fresh draft.
+    auto lock = draftOf(input);
+    lock.insert(QStringLiteral("pending"), true);
+    replaceTicketDraft(taskId, address, lock);
+  }
+  const auto current = [this, target, taskId, create, form, input]() {
+    const auto now = ticketSource(taskId, target);
+    if(create) {
+      const auto draft = ticketDraft(taskId, target);
+      if(!draft.value(QStringLiteral("pending")).toBool() || draftOf(draft) != draftOf(input)) {
+        return false;
+      }
+    }
+    return m_ticketActions.contains(target) && !now.isEmpty() && (!(create || form) || now.value(QStringLiteral("write")).toBool());
+  };
+  const auto prepared = [this, current, taskId, target, fail](const QJsonObject& result, const QString& error) {
+    const bool valid = current();
+    if(!m_ticketActions.remove(target)) {
+      return;
+    }
+    if(!valid || !error.isEmpty()) {
+      fail(error.isEmpty() ? tickets::changed() : error);
+      return;
+    }
+    emit ticketActionFinished(taskId, target, result.toVariantMap(), {});
+  };
+  const auto done = [this, current, taskId, target, address, create, verify, find, providerId, input, fail, previous](
+                        const heap::integrations::ExternalTask& issue, const QString& returned, const QString& error) {
+    const bool valid = current();
+    if(!m_ticketActions.remove(target)) {
+      return;
+    }
+    if(!valid) {
+      fail(create ? tickets::unknown() : tickets::changed());
+      return;
+    }
+    if(!error.isEmpty()) {
+      if(create) {
+        auto draft = draftOf(input);
+        if(error == tickets::unknown()) {
+          draft.insert(QStringLiteral("pending"), true);
+          draft.insert(QStringLiteral("receipt"), returned);
+        }
+        replaceTicketDraft(taskId, address, draft);
+      } else if(find && error == QLatin1String("ticketForm.notFound")) {
+        replaceTicketDraft(taskId, address, draftOf(previous));
+      }
+      fail(error);
+      return;
+    }
+    if(find) {
+      emit ticketActionFinished(taskId, target, {{QStringLiteral("candidate"), returned}}, {});
+      return;
+    }
+    if(issue.providerId != providerId || issue.externalId != returned || issue.url.isEmpty() ||
+       (verify && issue.title.trimmed() != previous.value(QStringLiteral("title")).toString().trimmed())) {
+      fail(create ? tickets::unknown() : tickets::changed());
+      return;
+    }
+    mergeExternalTasks(providerId, providerId + QChar('-'), {issue}, false);
+    QString linked;
+    for(const auto& t : m_tasks.items()) {
+      if(t.externalProvider == providerId && t.externalUrl == issue.url && t.externalId == returned &&
+         trackerMatchesScope(providerId, t.externalMeta.scope)) {
+        linked = t.id;
+        break;
+      }
+    }
+    if(linked.isEmpty() || (linked != taskId && !addRelatedLink(taskId, linked))) {
+      if(create || verify) {
+        auto draft = draftOf(create ? input : previous);
+        draft.insert(QStringLiteral("pending"), true);
+        draft.insert(QStringLiteral("receipt"), returned);
+        replaceTicketDraft(taskId, address, draft);
+      }
+      fail(QStringLiteral("ticketForm.linkFailed"));
+      return;
+    }
+    if(create || verify) {
+      replaceTicketDraft(taskId, address, {});
+    }
+    emit ticketActionFinished(taskId,
+                              target,
+                              {{QStringLiteral("linked"), linked},
+                               {QStringLiteral("url"), issue.url},
+                               {QStringLiteral("title"), issue.title},
+                               {QStringLiteral("key"), returned}},
+                              {});
+  };
+  const auto stop = [form, prepared, done]() {
+    if(form) {
+      prepared({}, tickets::changed());
+    } else {
+      done({}, {}, tickets::changed());
+    }
+  };
+  const auto dispatch = [this, providerId, current, payload, form, create, prepared, done, stop](bool saved) {
+    if(!saved) {
+      done({}, {}, QStringLiteral("ticketForm.storage"));
+      return;
+    }
+    if(!current()) {
+      stop();
+      return;
+    }
+    ensureFreshToken(
+        providerId,
+        [this, providerId, current, payload, form, create, prepared, done, stop]() {
+          if(current()) {
+            for(const auto& provider : m_syncProviders) {
+              if(provider->id() != providerId) {
+                continue;
+              }
+              if(form) {
+                provider->ticketForm(payload, prepared);
+              } else if(create) {
+                provider->createTicket(payload, current, done);
+              } else {
+                provider->lookupTicket(payload, done);
+              }
+              return;
+            }
+          }
+          stop();
+        },
+        stop);
+  };
+  if(create) {
+    saveBeforeTrackerWrite(dispatch);
+  } else {
+    dispatch(true);
+  }
+}

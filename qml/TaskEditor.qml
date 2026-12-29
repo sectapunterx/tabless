@@ -40,7 +40,7 @@ Popup {
     // Shown when opened via Ctrl+N inside the app: lets the user switch back
     // to Quick Capture while keeping what they typed.
     property bool canSwitchToQuick: false
-    signal switchToQuickRequested(string text, string statusId, string pickedProfileId)
+    signal switchToQuickRequested(string text, string statusId, string pickedProfileId, var options)
     // The "seen this before" hint under the description was clicked (APP-159).
     signal seenBeforeActivated(var hit)
     // Ctrl+click on a note, a task, a tag in the drawn description.
@@ -68,6 +68,8 @@ Popup {
     // the stored task at once (each its own undo step, like a drag on the
     // board); a new one keeps them here until Create.
     property var _attachments: []
+    property int _fileOwner: 0
+    AttachmentImport { id: draftImport }
 
     function _refreshAttachments() {
         if (!root.isNew && root._originalId.length > 0)
@@ -79,17 +81,20 @@ Popup {
         const list = [];
         for (let i = 0; i < urls.length; ++i) list.push(urls[i]);
         if (!root.isNew && root._originalId.length > 0) {
-            const n = AppController.attachFilesToTask(root._originalId, list);
+            const n = AppController.attachFilesToTask(root._originalId, list, true);
             root._refreshAttachments();
             return n;
         }
-        const added = AppController.importAttachments(list);
-        const next = root._attachments.slice();
-        for (let j = 0; j < added.length; ++j) {
-            if (!next.some(a => a.id === added[j].id)) next.push(added[j]);
-        }
-        root._attachments = next;
-        return added.length;
+        const owner = root._fileOwner;
+        return draftImport.read(list, false, false, added => {
+            if (owner !== root._fileOwner) return false;
+            const next = root._attachments.slice();
+            for (let j = 0; j < added.length; ++j) {
+                if (!next.some(a => a.id === added[j].id)) next.push(added[j]);
+            }
+            root._attachments = next;
+            return true;
+        });
     }
     function removeAttachment(attachmentId) {
         if (!root.isNew && root._originalId.length > 0) {
@@ -104,7 +109,20 @@ Popup {
     // when the clipboard holds nothing to attach, so the paste stays a paste.
     function pasteAttachment(field) {
         if (!AppController.clipboardHasAttachment()) return false;
-        const added = AppController.importClipboardAttachments();
+        const files = AppController.clipboardAttachmentUrls();
+        if (files.length > 0) {
+            const owner = root._fileOwner, text = field.text;
+            const start = field.selectionStart, end = field.selectionEnd;
+            draftImport.read(files, true, false, added => {
+                if (owner !== root._fileOwner || !field || field.text !== text) return false;
+                field.select(start, end);
+                return root._insertPastedFiles(field, added);
+            });
+            return true;
+        }
+        return root._insertPastedFiles(field, AppController.importClipboardAttachments());
+    }
+    function _insertPastedFiles(field: var, added: var): bool {
         if (added.length === 0) return true;
         const refs = added.map(a => a.ref).join("\n\n");
         field.remove(field.selectionStart, field.selectionEnd);
@@ -172,6 +190,11 @@ Popup {
         return rows;
     }
     readonly property string _targetProfileId: root._titleProfileId || root._pickedProfileId || root._profileId
+    TaskColumns {
+        id: workflow
+        profileId: root._targetProfileId
+        watching: root.visible
+    }
     readonly property string _targetProfileName: {
         const p = AppController.profileById(root._targetProfileId);
         return p && p.name ? p.name : "";
@@ -187,6 +210,14 @@ Popup {
             return p.profileId || "";
         }
         return "";
+    }
+    function _chooseProfile(id) {
+        const raw = titleField.text;
+        const read = AppController.captureParse(raw, new Date(), []);
+        if (read.profileStart >= 0 && (read.profileAmbiguous || read.profileId !== id))
+            titleField.remove(read.profileStart, read.profileEnd);
+        root._pickedProfileId = id;
+        root._refreshTitleChips();
     }
     function _backToOwnProfile() {
         if (root._profileId && AppController.activeProfileId !== root._profileId)
@@ -264,7 +295,7 @@ Popup {
             priBox.currentIndex = Math.max(0, ["P0", "P1", "P2", "P3"].indexOf(t.remotePriority));
         if (fields.indexOf("status") >= 0) {
             const at = root.statusList().indexOf(String(t.remoteColumn || ""));
-            if (at >= 0) statusBox.currentIndex = at;
+            if (at >= 0) workflow.choose(workflow.ids[at]);
         }
         AppController.resolveTrackerConflict(root._originalId, true);
         root._conflictResolved = true;
@@ -274,7 +305,8 @@ Popup {
     // controller says this task gained an event; never written from here.
     property bool historyOpen: false
     property int _historyRev: 0
-    readonly property var _history: (root._historyRev, root._originalId ? AppController.taskHistory(root._originalId) : [])
+    readonly property var _history: root._originalId && root._historyRev >= 0
+        ? AppController.taskHistory(root._originalId) : []
     // The list as the fold shows it: worked out here, so the delegates only
     // read their own row.
     readonly property var _historyRows: root._history.map(e => ({ when: root._historyWhen(e.at), text: root._historyText(e) }))
@@ -322,7 +354,8 @@ Popup {
         }
     }
 
-    function showFor(initialDraft, initialProfileId) {
+    function showFor(initialDraft: var, initialProfileId: var, options: var) {
+        root._fileOwner++;
         // Never carry one ticket's comments over to the next.
         _comments = [];
         _commentsError = "";
@@ -341,12 +374,11 @@ Popup {
         _profileId = AppController.activeProfileId;
         _pickedProfileId = initialProfileId || "";
         _titleProfileId = "";
-        // New tasks: leave idField empty with a TODO hint — real id is
+        // New tasks: leave idField empty. The final id is
         // assigned on save. Edit: pre-fill with existing id (editable).
         idField.text = isNew ? "" : (draft.id || "");
         titleField.text = draft.title || "";
         descField.text = draft.desc || "";
-        statusBox.currentIndex = Math.max(0, statusList().indexOf(draft.status));
         priBox.currentIndex = Math.max(0, ["P0", "P1", "P2", "P3"].indexOf(draft.priority || "P2"));
         _priorityPicked = false;
         branchField.text = draft.branch || "";
@@ -366,8 +398,20 @@ Popup {
         _error = "";
         discardPrompt.close();
         remind.reset();
-        _baseline = _snapshot();
+        remind.rejected = options && options.rejected || [];
+        if (options) {
+            remind.refresh();
+            remind.dismissed = !!options.dismissed;
+            remind.restoreChoice(options.choice || "");
+            if (options.priority) {
+                priBox.currentIndex = Math.max(0, ["P0", "P1", "P2", "P3"].indexOf(options.priority));
+                root._priorityPicked = true;
+            }
+        }
         _refreshTitleChips();
+        const initialStatus = root._targetProfileId === root._profileId ? draft.status : "";
+        workflow.reset(options && options.status || initialStatus || "");
+        _baseline = _snapshot();
         open();
         // Keyboard-first: Ctrl+N and type. Nothing had focus, so whatever was
         // typed before reaching for the mouse went nowhere and the task was
@@ -387,15 +431,17 @@ Popup {
         const head = titleField.text.trim();
         const body = descField.text.trim();
         const carry = body.length > 0 ? (head + "\n" + body) : titleField.text;
-        const st = statusList()[statusBox.currentIndex] || "todo";
+        const st = workflow.selected;
         const prof = root._pickedProfileId;
+        const options = {choice: remind.choosing ? remind.choiceKey() : "", rejected: remind.rejected,
+                         dismissed: remind.dismissed, branch: branchField.text,
+                         priority: root._priorityPicked ? priBox.currentText : ""};
         root.close();
-        root.switchToQuickRequested(carry, st, prof);
+        root.switchToQuickRequested(carry, st, prof, options);
     }
 
     function _selectedStatusCategory() {
-        const sts = AppController.statuses || [];
-        const st = sts[statusBox.currentIndex];
+        const st = workflow.columns[statusBox.currentIndex];
         return st && st.category ? String(st.category) : "todo";
     }
 
@@ -414,7 +460,7 @@ Popup {
 
     // Everything the user can change, as one comparable string.
     function _snapshot() {
-        return JSON.stringify([idField.text, titleField.text, descField.text, statusBox.currentIndex,
+        return JSON.stringify([idField.text, titleField.text, descField.text, workflow.owner, workflow.selected,
                                priBox.currentIndex, branchField.text, deadlineField.text, scheduledField.text, sameTime.checked,
                                labelsField.text, estimateField.text, somedayBox.checked, recurBox.currentIndex,
                                // An existing task's files are saved as they are attached.
@@ -450,17 +496,11 @@ Popup {
     }
 
     function statusList() {
-        const out = [];
-        const sts = AppController.statuses;
-        for (let i = 0; i < sts.length; i++) out.push(sts[i].id);
-        return out;
+        return workflow.ids;
     }
 
     function statusNames() {
-        const out = [];
-        const sts = AppController.statuses;
-        for (let i = 0; i < sts.length; i++) out.push(sts[i].name);
-        return out;
+        return workflow.names;
     }
 
     function formatDate(d) {
@@ -624,24 +664,24 @@ Popup {
     function _readTitle(raw) {
         if (!root.isNew || !raw || String(raw).trim().length === 0) return ({});
         const now = new Date();
-        let p = AppController.captureParse(raw, now, []);
+        let p = AppController.captureParse(raw, now, remind.rejected, root._pickedProfileId);
         const schedTyped = scheduledField.text.trim().length > 0;
         const dueTyped = deadlineField.text.trim().length > 0;
         const estTyped = (parseInt(estimateField.text || "0") || 0) > 0;
         const recurTyped = recurBox.currentIndex > 0;
-        const rejected = [];
+        const rejected = remind.rejected.slice();
         const spans = p.spans || [];
         for (let i = 0; i < spans.length; ++i) {
             const k = spans[i].kind;
             if ((k === "when" && (schedTyped || (recurTyped && p.recurrence))) || (k === "due" && dueTyped)
                 || (k === "estimate" && estTyped)
                 // The editor sets no reminder of its own: "напомни в 15:00"
-                // is a reminder to self (ReminderCapture) or, after Tab,
+                // is a reminder to self (ReminderCapture) or, after a type change,
                 // words in the title — never silently cut out.
                 || k === "remind")
                 rejected.push(spans[i].text);
         }
-        if (rejected.length > 0) p = AppController.captureParse(raw, now, rejected);
+        if (rejected.length > 0) p = AppController.captureParse(raw, now, rejected, root._pickedProfileId);
         return p;
     }
 
@@ -746,6 +786,21 @@ Popup {
         }
         // "напомни мне …" in a new task's title (dogfood 2026-10-22).
         if (root.isNew) {
+            const read = root._readTitle(titleField.text);
+            if (read.profileAmbiguous) {
+                root._error = I18n.t("capture.ambiguousProfile");
+                titleField.forceActiveFocus();
+                return false;
+            }
+            // Enter can beat the title preview. Bind the column to the
+            // parsed destination before stripping the +Profile token.
+            root._titleProfileId = String(read.profileId || "");
+            workflow.refresh();
+            if (!workflow.selected) {
+                root._error = I18n.t("column.pick");
+                statusBox.forceActiveFocus(Qt.TabFocusReason);
+                return false;
+            }
             remind.refresh();
             if (remind.active) return root._commitReminder();
         }
@@ -762,8 +817,11 @@ Popup {
         // A new task goes to the profile picked for it ("+Name" in the
         // title wins), and the "+Name" leaves the title.
         if (root.isNew) {
-            const named = root._cutTitleProfile();
-            root._profileId = named || root._pickedProfileId || root._profileId;
+            const target = root._targetProfileId;
+            root._cutTitleProfile();
+            root._profileId = target;
+            root._pickedProfileId = target;
+            root._titleProfileId = "";
         }
         // New tasks: if user left idField blank, fall back to the
         // auto-generated id captured in the draft. Edit: take the
@@ -808,7 +866,7 @@ Popup {
                       : inlineDesc)
                   : descField.text,
             priority: parsed.priority || priBox.currentText,
-            status: root.statusList()[statusBox.currentIndex],
+            status: workflow.selected,
             scheduledAt: scheduledAt,
             dueAt: dueAt,
             dueHasTime: dueHasTime,
@@ -846,10 +904,20 @@ Popup {
             titleField.forceActiveFocus();
             return false;
         }
+        if (!remind.confirmPreview()) {
+            root._error = I18n.t(remind.info.expired ? "self.expired" : "self.checkTime");
+            return false;
+        }
+        const target = root._targetProfileId;
+        if (target !== AppController.activeProfileId) AppController.activeProfileId = target;
+        if (AppController.activeProfileId !== target) {
+            root._error = I18n.t("editor.err.refused");
+            return false;
+        }
         const d = remind.draft();
         root._profileId = String(d._targetProfileId || root._pickedProfileId || root._profileId);
         d._profileId = root._profileId;
-        d.status = root.statusList()[statusBox.currentIndex];
+        d.status = workflow.selected;
         if (descField.text.trim().length > 0)
             d.desc = d.desc ? descField.text.trim() + "\n" + d.desc : descField.text;
         if (root._priorityPicked) d.priority = priBox.currentText;
@@ -870,17 +938,8 @@ Popup {
         return true;
     }
 
-    function _saveDraft(d, cleanedTitle, handleNames) {
-        // A refused save (id taken, review without a branch) keeps the editor
-        // open on the draft; closing it threw the user's edits away. The
-        // controller's toast says why.
-        if (!AppController.saveTask(d)) {
-            root._error = I18n.t("editor.err.refused");
-            return false;
-        }
-        if (root.isNew && root._newChecklist.length > 0 && d.id) {
-            AppController.setTaskChecklistText(d.id, root._newChecklist.map(s => "- [ ] " + s).join("\n"));
-        }
+    function _saveDraft(d: var, cleanedTitle: string, handleNames: var): bool {
+        let meeting = null;
         // The parsed clock time now lives on the task itself, so a
         // focus block is no longer needed to keep it. A "sync" still
         // means a meeting, and a meeting is a calendar event.
@@ -909,10 +968,19 @@ Popup {
                 ev.taskId    = d.id;
                 ev.date      = dt;
                 ev.attendees = handleNames.join(", ");
-                AppController.saveEvent(ev);
+                meeting = ev;
             }
             // The calendar stays on the day the user was looking at: jumping
             // it to the task's date on save was a surprise, not a feature.
+        }
+        // Only a task and meeting created together can be removed as
+        // one. A refused save leaves the draft in this editor.
+        if (!(meeting ? AppController.saveCapturedTask(d, meeting) : AppController.saveTask(d))) {
+            root._error = I18n.t("editor.err.refused");
+            return false;
+        }
+        if (root.isNew && root._newChecklist.length > 0 && d.id) {
+            AppController.setTaskChecklistText(d.id, root._newChecklist.map(s => "- [ ] " + s).join("\n"));
         }
         return true;
     }
@@ -1191,7 +1259,7 @@ Popup {
                             if (!item) return;
                             item.marked = Qt.binding(() => id === root._targetProfileId);
                             item.triggered.connect(() => {
-                                root._pickedProfileId = id;
+                                root._chooseProfile(id);
                                 Qt.callLater(() => titleField.forceActiveFocus());
                             });
                         }
@@ -1391,7 +1459,7 @@ Popup {
                                 return;
                             }
                         }
-                        // A reminder to self: Tab makes it an ordinary task, ↓
+                        // A reminder to self: ↓
                         // steps into the times (ReminderCapture).
                         if (root.isNew && remind.handleKey(event)) return;
                         if (DesktopKeys.atEdge(titleField, event)) return;
@@ -1519,6 +1587,11 @@ Popup {
                                             }
                                         }
                                         model: root.statusNames()
+                                        displayText: currentIndex < 0 ? I18n.t("column.pick") : currentText
+                                        Binding on currentIndex {
+                                            value: workflow.ids.indexOf(workflow.selected)
+                                        }
+                                        onActivated: index => workflow.choose(workflow.ids[index])
                                     }
                                 }
                             }
@@ -2147,47 +2220,12 @@ Popup {
                     }
                 }
 
-                // ── Waiting on a reply (APP-158): who this task waits on ──
-                // Only for a saved task, and only once the heads-up is on in
-                // Settings → Safety net. Applies at once, like the timer.
-                RowLayout {
-                    id: waitingRow
-                    objectName: "te-waiting"
-                    readonly property var link: AppController.waitingOn[root._originalId]
-                    visible: !root.isNew && root._originalId.length > 0
-                             && !!(AppController.safety && AppController.safety.waitingOn)
+                WaitingQuestion {
+                    taskId: root.isNew ? "" : root._originalId
+                    profileId: root._profileId
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                    spacing: Theme.spSm
-                    FieldLabel { text: I18n.t("waiting.label") }
-                    Text {
-                        objectName: "te-waiting-who"
-                        Layout.fillWidth: true
-                        text: waitingRow.link
-                              ? I18n.t("waiting.since").arg(waitingRow.link.name).arg(waitingRow.link.days)
-                              : I18n.t("waiting.none")
-                        textFormat: Text.PlainText
-                        color: waitingRow.link ? Theme.text : Theme.textDim
-                        font.pixelSize: Theme.fsSm
-                        elide: Text.ElideRight
-                    }
-                    PillButton {
-                        objectName: "te-waiting-pick"
-                        text: waitingRow.link ? I18n.t("waiting.change") : I18n.t("waiting.pick")
-                        onClicked: waitingPicker.open_()
-                    }
-                    PillButton {
-                        objectName: "te-waiting-clear"
-                        visible: !!waitingRow.link
-                        text: I18n.t("waiting.clear")
-                        onClicked: AppController.clearWaitingOn(root._originalId)
-                    }
-                    PersonPicker {
-                        id: waitingPicker
-                        pickOnly: true
-                        title: I18n.t("waiting.pickTitle")
-                        onPersonPicked: (personId) => AppController.setWaitingOn(root._originalId, personId)
-                    }
+                    Layout.leftMargin: Theme.inset
+                    Layout.rightMargin: Theme.inset
                 }
 
                 // ── Details: everything that is not needed to pick the task up ──
@@ -2276,7 +2314,7 @@ Popup {
                         objectName: "te-id"
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
-                        // New tasks: TODO placeholder — final id is generated on save.
+                        // Leave the field blank for automatic assignment.
                         // Edit: pre-filled with the current id (still editable).
                         placeholderText: root.isNew ? I18n.t("editor.ph.ticketId")
                                                     : I18n.t("editor.ph.ticketIdEdit")
@@ -2312,7 +2350,7 @@ Popup {
                         }
                         SegChip {
                             objectName: "te-branch-current"
-                            visible: AppController.focusedBranch.length > 0 && branchField.text.length === 0
+                            visible: AppController.focusedBranch.length > 0 && AppController.focusedBranch !== "(detached HEAD)" && branchField.text.length === 0
                             iconName: "branch"
                             text: I18n.t("editor.branch.useCurrent").arg(AppController.focusedBranch)
                             onClicked: branchField.text = AppController.focusedBranch
@@ -2456,7 +2494,7 @@ Popup {
                             // that in the status box immediately; saveTask enforces it too.
                             onCheckedChanged: if (checked) {
                                 const bi = root.statusList().indexOf("backlog");
-                                if (bi >= 0) statusBox.currentIndex = bi;
+                                if (bi >= 0) workflow.choose("backlog");
                             }
                             ToolTip.visible: hovered || visualFocus
                             ToolTip.delay: 400
@@ -2889,6 +2927,7 @@ Popup {
     // markup shown only on the line being edited. It replaced Text / Preview.
     MdLivePreview {
         editor: descField
+        flickable: descScroll.contentItem as Flickable
         headingScale: 1.3
         onInternalLinkActivated: (kind, target) => root.descLinkActivated(kind, target)
     }

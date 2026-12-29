@@ -15,6 +15,204 @@ TestCase {
 
     Item { id: host; anchors.fill: parent }
 
+    SignalSpy { id: settings; target: AppController; signalName: "trackerSettingsRequested" }
+
+    function test_draft_opens_comment_permissions_in_the_right_connection() {
+        const view = createTemporaryQmlObject('import TodoCpp; TaskCommentDraft { width: 440; providerId: "gitlab"; taskId: "unknown" }', host);
+        view._open = true;
+        const button = findChild(view, "task-doc-draft-settings");
+        tryCompare(button, "visible", true);
+        compare(findChild(view, "task-doc-draft-copy").visible, false);
+        settings.clear();
+        button.clicked();
+        compare(settings.count, 1);
+        compare(settings.signalArguments[0][0], "gitlab");
+        compare(settings.signalArguments[0][1], "int-write-comments-gitlab");
+    }
+
+    function test_ticket_keyboard_command_stops_at_confirmation_and_preserves_the_body() {
+        const view = createTemporaryQmlObject("import TodoCpp; TicketDialog {}", host);
+        view.source = {write: true, key: "offline"};
+        view.creating = true;
+        view.form = {stamp: "form", fields: []};
+        const title = findChild(view, "ticket-title");
+        const body = findChild(view, "ticket-body");
+        const confirm = findChild(view, "ticket-confirm");
+        title.text = "Sample";
+        body.text = "one\ntwo";
+        view.open();
+        tryCompare(view, "opened", true);
+        body.forceActiveFocus();
+        body.cursorPosition = 4;
+        keyClick(Qt.Key_Down);
+        compare(body.cursorPosition, body.length);
+        keyClick(Qt.Key_Return);
+        compare(body.text, "one\ntwo\n");
+        verify(!confirm.visible);
+        verify(view.ready);
+        keyClick(Qt.Key_Return, Qt.ControlModifier);
+        tryCompare(confirm, "opened", true);
+        compare(view.submitted.body, "one\ntwo\n");
+        compare(view.action, "");
+        keyClick(Qt.Key_Escape);
+        tryCompare(confirm, "visible", false);
+        compare(body.text, "one\ntwo\n");
+        verify(view.visible && !view.busy);
+        view.close();
+    }
+
+    function test_ticket_and_review_confirm_the_full_plain_text_with_actions_in_view() {
+        const body = "first line\n" + "stack <tag> & code\n".repeat(90) + "LAST LINE";
+        for (const kind of ["review", "ticket"]) {
+            const view = createTemporaryQmlObject("import TodoCpp; " +
+                (kind === "review" ? "ReviewDialog" : "TicketDialog") + " {}", host);
+            view.open();
+            tryCompare(view, "opened", true);
+            if (kind === "review") view.pending = { action: "comment", head: "abc", body: body };
+            else view.submitted = { title: "Test", body: body };
+            const confirm = findChild(view, kind + "-confirm");
+            verify(!!confirm);
+            confirm.open();
+            tryCompare(confirm, "opened", true);
+            const scroll = findChild(confirm, "small-dialog-scroll");
+            const text = findChild(confirm, "small-dialog-fact");
+            const send = findChild(confirm, kind + "-confirm-send");
+            verify(text.readOnly && text.selectByMouse && text.text.includes(body));
+            tryVerify(() => scroll.height > 0 && scroll.contentHeight > scroll.height);
+            const y = send.mapToItem(confirm.contentItem, 0, send.height).y;
+            verify(y > 0 && y <= confirm.height && confirm.height <= host.height);
+            keyClick(Qt.Key_PageDown);
+            tryVerify(() => scroll.contentY > 0);
+            compare(send.mapToItem(confirm.contentItem, 0, send.height).y, y);
+            keyClick(Qt.Key_Escape);
+            tryCompare(confirm, "visible", false);
+            verify(view.visible);
+            view.close();
+            tryCompare(view, "visible", false);
+        }
+    }
+
+    function test_offline_review_drafts_keep_the_removed_line_and_cancel_deletion_first() {
+        const view = createTemporaryQmlObject("import TodoCpp; ReviewDialog {}", host);
+        const row = {thread:'line:["old/path.cpp","LEFT",37]', head:"old-sha", path:"old/path.cpp",
+                     side:"LEFT", line:37, body:"The rebase removed this line.\n<example>"};
+        view.localOnly = true;
+        view.draftsOpen = true;
+        view.draftRows = [row];
+        view.open();
+        tryCompare(view, "opened", true);
+        const choices = findChild(view, "review-drafts-list");
+        const preview = findChild(view, "review-draft-preview");
+        const remove = findChild(view, "review-draft-delete");
+        const prompt = findChild(view, "review-discard-draft");
+        tryCompare(choices, "count", 1);
+        choices.currentIndex = 0;
+        verify(choices.currentText.includes("old/path.cpp:37"));
+        compare(preview.text, row.body);
+        verify(preview.readOnly);
+        verify(!view.canSend && !view.canReuse && !view.original);
+        remove.clicked();
+        tryCompare(prompt, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(prompt, "visible", false);
+        verify(view.visible && view.draftsOpen);
+        compare(preview.text, row.body);
+        choices.forceActiveFocus();
+        keyClick(Qt.Key_Escape);
+        tryCompare(view, "visible", false);
+        compare(view.draftRows.length, 0);
+    }
+
+    function test_ci_tab_preserves_the_line_and_draft_without_a_write() {
+        const view = createTemporaryQmlObject('import TodoCpp; ReviewDialog {}', host);
+        verify(!!view);
+        view.version = { head: "abc", files: [{path:"src/app.cpp",patch:"@@ -1 +1 @@\n-old\n+new"}] };
+        view.selection = { path: "src/app.cpp", side: "RIGHT", line: 1 };
+        view.threadId = "line-draft";
+        const draft = findChild(view.contentItem,"review-draft");
+        verify(!!draft);
+        draft.text = "Please cover this case";
+        view.showSection("ci");
+        compare(view.ciOpen, true);
+        compare(view.canSend, false);
+        view.showSection("files");
+        compare(view.ciOpen, false);
+        compare(view.threadId, "line-draft");
+        compare(view.selection.path, "src/app.cpp");
+        compare(view.selection.line, 1);
+        compare(draft.text, "Please cover this case");
+    }
+
+    function test_fresh_run_replaces_log_even_on_same_task_and_same_outcome() {
+        const previous = AppController.activeProfileId;
+        const profile = { id: "ci-projects-" + Date.now(), name: "CI", color: "#589dce",
+                          statuses: [{id:"todo",name:"To do",color:"#808080"}, {id:"done",name:"Done",color:"#2ad179"}] };
+        function review(project) {
+            return { id: project, title: project, status: "todo", externalId: "!8", externalProvider: "gitlab",
+                     externalUrl: "https://git.invalid/" + project + "/api/-/merge_requests/8",
+                     externalMeta: { project: project + "/api", issueType: "mr",
+                         remoteDetails: {kind:"mr", state:"opened", mine:true, headSha:"abc1234", ciSha:"abc1234",
+                                         ciHead:"abc1234", pipeline:"failed", ciRef:"113"} } };
+        }
+        profile.tasks = [review("one"), review("two")];
+        compare(AppController.importProfileFromJson(JSON.stringify({profile:profile}), true), "");
+        const imported = AppController.activeProfileId;
+        verify(imported !== previous);
+        try {
+            // Profile import must reissue ids already used by another workspace.
+            const tasks = AppController.tasks;
+            const ids = {};
+            for (let i = 0; i < tasks.rowCount(); ++i) {
+                const index = tasks.index(i, 0);
+                ids[tasks.data(index, tasks.roleOf("title"))] = tasks.data(index, tasks.roleOf("id"));
+            }
+            verify(!!ids.one && !!ids.two && ids.one !== ids.two);
+            compare(AppController.ciOf(ids.one).state, "failed");
+            compare(AppController.ciOf(ids.two).state, "failed");
+            const p = createTemporaryQmlObject('import TodoCpp; TaskCiPanel { width: 360 }', host);
+            p.taskId = ids.one;
+            tryCompare(p, "ciState", "failed");
+            verify(p.cached);
+            compare(findChild(p, "task-ci-polling").text, I18n.t("ci.offlineReading"));
+            verify(p.runKey.length > 0);
+            verify(p.runKey !== AppController.ciOf(ids.two).key);
+            const pop = createTemporaryQmlObject('import TodoCpp; CiPopover {}', host);
+            const anchor = createTemporaryQmlObject('import QtQuick; Item { width: 200; height: 80 }', host);
+            pop.openAt(anchor, ids.one);
+            tryCompare(pop, "opened", true);
+            const first = p.runKey;
+            compare(pop.runKey, first);
+            AppController.ciJobsLoaded(ids.one, [{id:"55",name:"test",hasLog:true}], "");
+            p.logJob = "55";
+            AppController.ciLogLoaded(ids.one, "55", "ERROR old attempt", "");
+            compare(p.logText, "ERROR old attempt");
+            const target = profile.tasks[0].externalUrl;
+            AppController.setGitInfoForTest(ids.one, {prUrl:target, prState:"open", prNumber:8,
+                                             prChecks:"failing", prChecksHead:"bca", prHeadSha:"bca", prSeenAt:new Date()});
+            // A watcher update must reach both open surfaces without navigation
+            // or an artificial refresh of the surrounding task document.
+            // This git observation names the new head but has no GitLab run
+            // id. It must not reuse a log address from the previous head.
+            tryVerify(() => p.runKey !== first && p.ci.sha === "bca");
+            tryCompare(pop, "runKey", p.runKey);
+            compare(pop.ci.sha, "bca");
+            tryCompare(p, "logText", "");
+            compare(p.ciState, "failed");
+            compare(p.jobs.length, 0);
+            AppController.ciLogLoaded(ids.one, "55", "ERROR late reply", "");
+            compare(p.logText, "");
+            AppController.setGitInfoForTest(ids.one, {prUrl:target, prState:"open", prNumber:8,
+                prChecks:"passing", prChecksHead:"bca", prHeadSha:"bca", prSeenAt:new Date()});
+            tryCompare(p, "ciState", "success");
+            tryCompare(pop, "ciState", "success");
+            pop.close();
+        } finally {
+            AppController.activeProfileId = previous;
+            AppController.deleteProfile(imported);
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_hidden_without_a_pipeline_and_fills_from_signals() {
         const p = createTemporaryQmlObject('import TodoCpp; TaskCiPanel { width: 360 }', host);
         verify(p !== null);

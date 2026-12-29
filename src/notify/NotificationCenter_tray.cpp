@@ -3,11 +3,14 @@
 #include "platform/BuildInfo.h"
 
 #include <QAction>
+#include <QApplication>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QMenu>
+#include <QStandardPaths>
 #include <QStyleHints>
 #include <QSystemTrayIcon>
+#include <QTimer>
 #include <QVariantMap>
 
 namespace heap::notify {
@@ -42,7 +45,8 @@ class TrayBackend : public NotificationCenter {
   Q_OBJECT
  public:
   explicit TrayBackend(QObject* parent) : NotificationCenter(parent) {
-    if(!QSystemTrayIcon::isSystemTrayAvailable()) {
+    if(QStandardPaths::isTestModeEnabled() || !qobject_cast<QApplication*>(QCoreApplication::instance()) ||
+       !QSystemTrayIcon::isSystemTrayAvailable()) {
       return;
     }
     m_tray = new QSystemTrayIcon(trayIcon(), this);
@@ -65,10 +69,13 @@ class TrayBackend : public NotificationCenter {
     m_tray->show();
     // Single left-click toggles the compact Companion mini-panel; double-click
     // restores the full window.
+    m_click.setSingleShot(true);
+    connect(&m_click, &QTimer::timeout, this, &NotificationCenter::companionRequested);
     connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
       if(reason == QSystemTrayIcon::Trigger) {
-        emit companionRequested();
+        m_click.start(QGuiApplication::styleHints()->mouseDoubleClickInterval());
       } else if(reason == QSystemTrayIcon::DoubleClick) {
+        m_click.stop();
         emit showWindowRequested();
       }
     });
@@ -81,6 +88,10 @@ class TrayBackend : public NotificationCenter {
 
   ~TrayBackend() override {
     delete m_menu;
+  }
+
+  bool trayAvailable() const override {
+    return m_tray && m_tray->isVisible() && QSystemTrayIcon::isSystemTrayAvailable();
   }
 
   void setTrayMenu(const QString& header, const QVector<TrayItem>& items) override {
@@ -126,9 +137,11 @@ class TrayBackend : public NotificationCenter {
     m_tray->showMessage(n.title, n.body, QSystemTrayIcon::Information, ms);
   }
 
-  void dismiss(const QString& /*id*/) override {
-    // Shell_NotifyIcon balloons time out on their own — no API to dismiss
-    // a specific one. Intentionally no-op.
+  void dismiss(const QString& id) override {
+    // An expired balloon must never activate a dismissed reminder.
+    if(m_lastId == id) {
+      m_lastId.clear();
+    }
   }
 
   bool supportsActions() const override {
@@ -136,6 +149,7 @@ class TrayBackend : public NotificationCenter {
   }
 
  private:
+  QTimer m_click;
   QSystemTrayIcon* m_tray{};
   QMenu* m_menu{};
   QString m_lastId;

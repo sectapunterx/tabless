@@ -23,6 +23,11 @@ struct RetroInput {
   QString activeProfileId;
   QString preset;  // "quarter" | "half" | "year" | "all"
   bool ru = false;
+  QDateTime now;
+  QVector<int> workDays;
+  int startHour = 9;
+  int endHour = 18;
+  int blockMinutes = 90;
 };
 
 struct RetroTaskItem {
@@ -32,6 +37,7 @@ struct RetroTaskItem {
   QString priority;
   QString issueType;
   QString externalUrl;
+  QString profileId;
   QString profileName;
   QDate closedDate;
   int trackedSeconds = 0;
@@ -44,6 +50,7 @@ struct RetroDay {
   QDate date;
   int closedCount = 0;
   int trackedMinutes = 0;
+  bool recorded = false;
   int level = 0;  // 0..4
 };
 
@@ -77,8 +84,13 @@ struct RetroReport {
   int longestStreak = 0;
   int busiestWeekday = 0;  // 1..7 (Qt::DayOfWeek), 0 if none
 
-  int focusSeconds = 0;
-  int meetingSeconds = 0;
+  QString scope;
+  QVariantList details;
+  qint64 focusSeconds = 0;  // Dated sessions, independent of status
+  qint64 plannedSeconds = 0;
+  qint64 undatedSeconds = 0;
+  int recordedWorkdays = 0;
+  qint64 meetingSeconds = 0;
   int meetingCount = 0;
   int zeroMeetingWorkdays = 0;
   int avgDeepWindowMinutes = 0;

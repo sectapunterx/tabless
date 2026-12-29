@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Controls
@@ -40,7 +41,7 @@ Popup {
     signal openFullRequested(var draft)
     // Mode switcher: flip Ctrl+N from quick capture to the full task form,
     // carrying over typed text, chosen column, and target profile.
-    signal switchToFullRequested(string text, string statusId, string pickedProfileId)
+    signal switchToFullRequested(string text, string statusId, string pickedProfileId, var options)
     // "APP-101 is already there — open it?"
     signal openTaskRequested(string id)
 
@@ -51,7 +52,12 @@ Popup {
     // input only.
     property var _rejected: []
     // The column the task goes to (APP-266 chip "Column").
-    property string _status: "todo"
+    readonly property string _status: workflow.selected
+    TaskColumns {
+        id: workflow
+        profileId: root._askLines ? (root._pickedProfileId || root._origin) : root._targetId
+        watching: root.visible && !root._submitting
+    }
     // The profile picked in the header's "in … v" menu: where the task goes,
     // the app switching there only on submit, as the Ctrl N editor does. Esc
     // leaves the app where it was (F1-new-7).
@@ -75,54 +81,119 @@ Popup {
     property string _lastAdded: ""
     // Enter with nothing but a date ("tomorrow") used to do nothing at all.
     property string _hint: ""
-    // What was typed when the input closed without making anything (Esc, a
-    // click beside it): back on the next open, as in the note capture
-    // (IDIOT-SHELL-3).
-    property string _draft: ""
+    property string _origin: ""
+    property bool _submitting: false
+    property bool _pinnedDraft: false
+    property var widgetRequest: null
+    property var _otherDrafts: []
+    property var _openOptions: null
+    property var _batchRows: []
+    property date _batchAt: new Date()
+    readonly property int _batchCursor: {
+        if (!root._askLines) return -1;
+        const lines = inputField.text.split("\n");
+        const line = inputField.text.slice(0, inputField.cursorPosition).split("\n").length - 1;
+        if (!lines[line] || !lines[line].trim()) return -1;
+        return lines.slice(0, line).filter(s => s.trim().length > 0).length;
+    }
+    property string _contactMode: ""
+    property string savedPersonId: ""
+    readonly property string _targetId: String(root._parsed.profileId || root._pickedProfileId || root._origin || AppController.activeProfileId)
+    readonly property bool _canPing: root._meta.handles.length > 0 && !root._parsed.recurrence && !meetingBox.checked
+        && root._classifyKind(root._parsed.cleanInput || "") === "contact" && !root._preview.due
+    readonly property bool _asPing: root._canPing && (root._contactMode === "contact"
+        || (!root._contactMode && !root._preview.ok && !remind.active && !remind.dismissed))
+    function _draftOptions() {
+        return {text: inputField.text, picked: root._pickedProfileId, status: root._status, rejected: root._rejected,
+                dismissed: remind.dismissed, choice: remind.choosing ? remind.choiceKey() : "",
+                meeting: meetingBox.checked, priority: root._overridePriority, pasted: root._pastedLines,
+                bookings: root._askLines ? root._batchRows.map(row => ({profileId: row.profileId, book: row.book})) : [],
+                branch: root.linkBranch ? root._branch : "", contact: root._contactMode};
+    }
+    function _persist() {
+        if (!root._origin || root._submitting) return;
+        if (root.widgetRequest) {
+            const options = root._draftOptions();
+            options.review = true;
+            if (Workspace.saveWidgetReview(root.widgetRequest, options))
+                root.widgetRequest.text = options.text;
+        } else if (!root._pinnedDraft) {
+            AppController.saveCaptureDraft(root._origin, root._draftOptions());
+        }
+    }
+    function _refused(message) {
+        root._hint = message || I18n.t("editor.err.refused");
+        inputField.forceActiveFocus();
+        return false;
+    }
+    function _pickProfile(id) {
+        const batch = root._pastedLines && root._lineCount() > 1;
+        if (!batch) {
+            root._refreshPreview();
+            // The profile menu supersedes a typed +Name. Remove just this
+            // token before parsing again so the old target cannot win on Enter.
+            const p = root._parsed;
+            if (p.profileStart >= 0 && (p.profileAmbiguous || p.profileId !== id)) {
+                inputField.remove(p.profileStart, p.profileEnd);
+            }
+        }
+        root._pickedProfileId = id === root._origin ? "" : id;
+        root._refreshPreview();
+        if (root._askLines) root._prepareBatch();
+    }
+    function _useTarget() {
+        if (root._parsed.profileAmbiguous) return root._refused(I18n.t("capture.ambiguousProfile"));
+        if (!root._targetId || !AppController.profileById(root._targetId).id) return root._refused();
+        const status = root._status;
+        workflow.refresh();
+        if (status !== root._status) return root._refused(I18n.t("capture.reviewChanges"));
+        AppController.activeProfileId = root._targetId;
+        return AppController.activeProfileId === root._targetId || root._refused();
+    }
+    function _openTask(id) {
+        root._persist();
+        root._submitting = true;
+        try {
+            if (!root._useTarget() || !AppController.taskById(id).id) return root._refused();
+            root.close();
+            root.openTaskRequested(id);
+        } finally { root._submitting = false; }
+    }
+    function _remindExisting(match) {
+        root._submitting = true;
+        try {
+            remind.refresh();
+            if (!remind.active || !remind.confirmPreview()) return root._refused(I18n.t(remind.info.expired ? "self.expired" : "self.checkTime"));
+            if (root._targetId !== match.profileId || !root._useTarget()) return root._refused();
+            const d = remind.draft();
+            if (!remind._valid(d.remindAt) || !AppController.addCapturedReminder(match, d.remindAt)) return root._refused();
+            root._finish({title: remind.summaryText(d), body: match.title, taskId: match.id});
+        } finally { root._submitting = false; }
+    }
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() {
+            if (!root.visible || root._submitting || !root._origin || root._origin === AppController.activeProfileId) return;
+            root.close();
+        }
+        function onFlushEditorsRequested() { if (root.opened) root._persist(); }
+    }
     // A title longer than this keeps its first part; the rest becomes the
     // description (IDIOT-SHELL-16).
     readonly property int maxTitleLength: 200
 
-    // Single source of truth lives in heap::text::extractMeta (C++) and is
-    // unit-tested. QML just forwards.
-    // A ticket key another task already holds cannot be the new task's id
-    // (newQuickTaskDraft falls back to the prefix), so it stays in the title:
-    // "APP-101 follow up with QA" used to lose its only link to the ticket
-    // (TASKS-22, audit 2026-09-30).
-    function _extractMeta(raw) {
-        const meta = AppController.extractTaskMeta(raw || "");
-        if (meta.ticketKey && AppController.taskById(meta.ticketKey).id)
-            return AppController.extractTaskMeta(raw || "", true);
-        return meta;
-    }
-
+    // A name alone is not an address. Preserve unresolved and ambiguous
+    // handles literally, including in meeting attendees.
     function _resolvePeopleNames(handles) {
-        if (!handles || handles.length === 0) return [];
-        const out = [];
-        const known = AppController.people;
-        for (let i = 0; i < handles.length; ++i) {
-            const h = handles[i];
-            const p = AppController.personById(h);
-            if (p && p.id) { out.push(p.name || p.id); continue; }
-            let matched = false;
-            for (let j = 0; j < known.rowCount(); ++j) {
-                const idx = known.index(j, 0);
-                const id  = String(known.data(idx, Qt.UserRole + 1) || "");
-                const nm  = String(known.data(idx, Qt.UserRole + 2) || "");
-                const firstWord = nm.split(/\s+/)[0] || "";
-                if (id.toLowerCase() === h.toLowerCase()
-                    || firstWord.toLowerCase() === h.toLowerCase()) {
-                    out.push(nm || id);
-                    matched = true;
-                    break;
-                }
-            }
-            // "@r.losev" for Роман Лосев: a login made of one person's name.
-            const byLogin = matched ? "" : AppController.personIdForHandle(h);
-            if (byLogin) out.push(AppController.personById(byLogin).name || byLogin);
-            else if (!matched) out.push("@" + h);
+        const resolved = [];
+        for (const handle of handles || []) {
+            const id = AppController.personIdForHandle(handle);
+            if (resolved.some(x => id ? x.id === id : x.handle === handle)) continue;
+            const person = id ? AppController.personById(id) : null;
+            resolved.push({id, handle, name: person && person.id ? person.name : ""});
         }
-        return out;
+        return resolved.map(x => !x.name ? "@" + x.handle
+            : resolved.some(y => x !== y && y.name === x.name) ? x.name + " @" + x.handle : x.name);
     }
 
     property string _urlMatchId: ""
@@ -140,15 +211,14 @@ Popup {
         }
     }
 
-    function _refreshPreview() {
+    function _refreshPreview(reference) {
         const raw = inputField.text;
-        root._checkUrlMatch(raw);
-        const meta = _extractMeta(raw);
-        _meta = meta;
-        // When and the deadline apart (APP-245): "в пн, до пт" is two dates.
-        let p = AppController.captureParse(raw, new Date(), root._rejected);
+        const now = reference || new Date();
+        let p = AppController.captureParse(raw, now, root._rejected, root._pickedProfileId || root._origin);
+        root._checkUrlMatch((p.profileId || root._pickedProfileId || root._origin) === AppController.activeProfileId ? raw : "");
+        _meta = AppController.extractTaskMeta(p.cleanInput || "", !!p.ticketTaken);
         // "напомни мне …" (dogfood 2026-10-22): read now, its phrase marked.
-        remind.refresh();
+        remind.refresh(now);
         if (remind.active) {
             p = Object.assign({}, p);
             p.marks = (p.marks || []).concat([{ start: remind.info.phraseStart, end: remind.info.phraseEnd, kind: "remind" }]);
@@ -157,7 +227,7 @@ Popup {
         const when = p.when && p.when.getTime && !isNaN(p.when.getTime()) ? p.when : null;
         const due = p.due && p.due.getTime && !isNaN(p.due.getTime()) ? p.due : null;
         _preview = {
-            ok: when !== null || due !== null,
+            ok: when !== null || due !== null, raw: raw, target: root._targetId,
             // The meeting / focus block goes at "when"; a deadline alone books nothing.
             start: when, hasTime: when !== null && p.whenHasTime,
             end: p.whenEnd,
@@ -177,36 +247,6 @@ Popup {
     // Forwards to heap::text::classifyKind (C++, unit-tested).
     function _classifyKind(text) {
         return AppController.classifyTaskKind(text || "");
-    }
-
-    // Resolve @handles to existing Person rows. Returns ids of matches only
-    // (unknown handles are dropped — no task fallback for unresolved targets).
-    function _resolvePeopleIds(handles) {
-        if (!handles || handles.length === 0) return [];
-        const out = [];
-        const known = AppController.people;
-        for (let i = 0; i < handles.length; ++i) {
-            const h = handles[i];
-            const p = AppController.personById(h);
-            if (p && p.id) { out.push(p.id); continue; }
-            let matched = false;
-            for (let j = 0; j < known.rowCount(); ++j) {
-                const idx = known.index(j, 0);
-                const id  = String(known.data(idx, Qt.UserRole + 1) || "");
-                const nm  = String(known.data(idx, Qt.UserRole + 2) || "");
-                const firstWord = nm.split(/\s+/)[0] || "";
-                if (id.toLowerCase() === h.toLowerCase()
-                    || firstWord.toLowerCase() === h.toLowerCase()) {
-                    out.push(id);
-                    matched = true;
-                    break;
-                }
-            }
-            // "@r.losev" for Роман Лосев: a login made of one person's name.
-            const byLogin = matched ? "" : AppController.personIdForHandle(h);
-            if (byLogin) out.push(byLogin);
-        }
-        return out;
     }
 
     // "Tomorrow, Thu 1 Oct, 15:00" — the day named the way people say it when
@@ -233,34 +273,13 @@ Popup {
     // "из ветки fix/APP-105 — связать?" (R3-097): the checked-out branch,
     // offered as the new task's branch; a click takes it, a second drops it.
     property bool linkBranch: false
-    readonly property string _branch: AppController.focusedBranch
+    readonly property string _branch: AppController.focusedBranch === "(detached HEAD)" ? "" : AppController.focusedBranch
     function _cap(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
 
-    function _recurLabel(r) {
-        const keys = {
-            "every:day": "daily", "every:week": "weekly", "every:weekday": "weekdays",
-            "every:mon": "everyMon", "every:tue": "everyTue", "every:wed": "everyWed",
-            "every:thu": "everyThu", "every:fri": "everyFri", "every:sat": "everySat",
-            "every:sun": "everySun", "every:month": "monthly"
-        };
-        // "раз в 2 недели", "по пн, ср" (B7).
-        const interval = TaskDates.intervalText(r);
-        if (interval.length > 0) return interval;
-        const monthly = /^every:month:(\d+)$/.exec(String(r || ""));
-        if (monthly) {
-            const l = I18n.t("editor.recur.monthlyOn").arg(monthly[1]);
-            return l.charAt(0).toLowerCase() + l.slice(1);
-        }
-        // Mid-sentence: "Повтор: по будням", not "Повтор: По будням".
-        const label = keys[r] ? I18n.t("editor.recur." + keys[r]) : r;
-        return label.charAt(0).toLowerCase() + label.slice(1);
-    }
+    function _recurLabel(r) { return TaskDates.recurrenceText(r); }
 
     function _statusName(id) {
-        const sts = AppController.statuses;
-        for (let i = 0; i < sts.length; ++i)
-            if (sts[i].id === id) return sts[i].name;
-        return id;
+        return workflow.nameOf(id);
     }
 
     // The confirmation for what a capture made, written to be read in a
@@ -268,7 +287,7 @@ Popup {
     // gives the title in quotes and then only the things that were set.
     //   kind  "task" | "focus" | "meeting" | "untimedMeeting"
     //   ev    the booked event, for a meeting
-    function _summary(kind, draft, ev) {
+    function _summary(kind: string, draft: var, ev: var): var {
         const lines = [I18n.t("quick.quote").arg(draft.title)];
         const plan = Object.assign({}, draft);  // when: plan.scheduledAt
         let title;
@@ -304,16 +323,42 @@ Popup {
     }
 
     function _finish(summary) {
+        const owner = root._origin;
+        if (summary && !summary.batch) summary.title = root._targetName + " · " + summary.title;
+        if (root.widgetRequest) {
+            Workspace.finishWidgetCapture(root.widgetRequest);
+            root.widgetRequest = null;
+        } else if (!root._pinnedDraft) {
+            AppController.saveCaptureDraft(root._origin, {});
+        }
         inputField.clear();
+        root._origin = AppController.activeProfileId;
+        root._rejected = [];
+        root._contactMode = "";
+        root._pastedLines = false;
+        root._askLines = false;
+        root._batchRows = [];
+        root.linkBranch = false;
+        meetingBox.checked = false;
+        remind.reset();
         root._overridePriority = "";
         root._hint = "";
         if (root.keepOpen) {
+            // Adding in a different profile must not overwrite that
+            // profile's parked capture when the next line closes.
+            if (owner === AppController.activeProfileId && !root._pinnedDraft)
+                root._openStatus = root._status;
+            root._loadInput();
             root._lastAdded = summary ? summary.title + " — " + String(summary.body || "").split("\n")[0] : "";
             inputField.forceActiveFocus();
         } else {
             root.close();
         }
-        if (summary) root.captured(summary.title, summary.body, summary.taskId || "");
+        if (summary) {
+            root.savedPersonId = summary.personId || "";
+            root.captured(summary.title, summary.body, summary.taskId || "");
+            root.savedPersonId = "";
+        }
     }
 
     // Enter (and Ctrl+Enter) adds and closes; Ctrl+Shift+Enter adds and stays
@@ -325,16 +370,23 @@ Popup {
     }
 
     function _submit() {
+        if (root._submitting) return;
+        root._submitting = true;
+        try { root._saveCurrent(); } finally { root._submitting = false; }
+    }
+    function _saveCurrent() {
         // Recompute from the CURRENT text before reading anything. _meta/_title/
         // _preview are otherwise only refreshed on an 80ms debounce, so hitting
         // Enter right after typing (or after the mention popup rewrote the field)
         // submits stale values: the "// comment" tail is dropped, and the parsed
         // time/handles can lag a keystroke behind. Refreshing here makes submit a
         // pure function of what is on screen.
+        const shown = root._preview;
         _refreshPreview();
         // Several pasted lines: one question, then the answer decides.
         if (root._pastedLines && root._lineCount() > 1) {
             root._askLines = true;
+            root._prepareBatch();
             return;
         }
         if (inputField.text.trim().length === 0) {
@@ -342,8 +394,22 @@ Popup {
             root._hint = I18n.t("quick.hint.empty");
             return;
         }
+        if (shown.raw === inputField.text) {
+            if (shown.target !== root._targetId) return root._refused(I18n.t("capture.reviewChanges"));
+            const next = root._preview;
+            if (!remind.active && (remind.differentMoment(shown.start, next.start)
+                    || remind.differentMoment(shown.end, next.end) || remind.differentMoment(shown.due, next.due)
+                    || remind.differentMoment(shown.remind, next.remind)
+                    || shown.whenPast !== next.whenPast || shown.duePast !== next.duePast))
+                return root._refused(I18n.t("self.checkTime"));
+        }
         // A reminder to self: the line without its phrase, flagged.
-        if (remind.active) {
+        if (remind.active && !remind.confirmPreview())
+            return root._refused(I18n.t(remind.info.expired ? "self.expired" : "self.checkTime"));
+        if (!root._asPing && !root._status && !root._parsed.profileAmbiguous)
+            return root._refused(I18n.t(remind.active ? "capture.noOpenColumn" : "column.pick"));
+        if (remind.active && !root._asPing) {
+            if (!root._useTarget()) return;
             root._submitReminder();
             return;
         }
@@ -353,64 +419,33 @@ Popup {
             return;
         }
 
-        // ── Contact-ping path ──
-        // "написать @viktor про релиз" routes to PeopleList (bottom-right),
-        // not the Kanban. Each ping is a NEW Person row (duplicates are
-        // allowed: different requests for the same contact are different
-        // pings). Resolved handles inherit the existing person's name /
-        // role / color; unresolved handles get a "@handle" placeholder.
-        // A ping with a date ("написать @viktor завтра") is a task on that
-        // day: as a person's ask it lost the date and showed only on Today
-        // (dogfood 2026-10-16).
-        const kindEarly = _classifyKind(inputField.text);
-        if (kindEarly === "contact" && _meta && _meta.handles
-            && _meta.handles.length > 0 && !(_preview && _preview.ok))
-        {
-            // Question text = title with @handles stripped (verb stays so
-            // the action reads naturally in the contact card).
-            const question = String(_meta.title || "")
-                .replace(/(^|[\s,;(])@[A-Za-zА-Яа-яЁё0-9_.\-]+/g, "$1")
-                .replace(/\s+/g, " ").trim();
-            const palette = Theme.swatches;
-            const who = [];
-            for (let i = 0; i < _meta.handles.length; ++i) {
-                const h = _meta.handles[i];
-                const existing = AppController.personById(h) || {};
-                const draft = AppController.newPersonDraft();
-                draft._isNew = true;
-                draft.id     = "";   // savePerson re-slugs from the name
-                draft.name   = existing.name && String(existing.name).length > 0
-                                ? existing.name
-                                : "@" + h;
-                draft.role   = existing.role     || "";
-                draft.color  = existing.color    || palette[i % palette.length];
-                draft.question = question;
-                draft.state  = "todo";
-                AppController.savePerson(draft);
-                who.push(draft.name);
-            }
-            root._finish({
-                title: I18n.t("quick.done.ping").arg(who.join(", ")),
-                body: question.length > 0 ? I18n.t("quick.quote").arg(question) : ""
-            });
+        if (!root._useTarget()) return;
+        if (root._asPing) {
+            const row = {raw: inputField.text, profileId: root._targetId, valid: true, kind: "contact", rejected: root._rejected,
+                         asReminder: remind.active, choice: remind.choiceKey()};
+            const who = root._resolvePeopleNames(root._meta.handles).join(", ");
+            const result = AppController.saveCaptureBatch([row], remind.reference, root._status, I18n.t("capture.undo.many"));
+            if (!result.saved) return root._refused();
+            const person = result.items[0];
+            const moment = person.at;
+            const at = remind._valid(moment) ? " · " + root._when(moment, remind.active || root._preview.hasTime) : "";
+            root._finish({title: I18n.t("quick.done.ping").arg(who) + at, body: root._title, personId: person.id});
             return;
         }
 
-        // QuickCapture tasks: the "To Do" column, with the id of the ticket the
+        // QuickCapture tasks: the chosen column, with the id of the ticket the
         // text names ("LTE-2398 …") or the profile prefix.
         // Title, "// description", priority, #labels, the parsed date (clock
         // time included, HEAP-115) and recurrence (HEAP-77): built in C++, the
         // same draft `heap add` saves from the command line (APP-173).
-        const draft = root._capTitle(AppController.quickTaskDraft(inputField.text, new Date(), root._rejected));
+        const draft = root._capTitle(AppController.quickTaskDraft(inputField.text, remind.reference, root._rejected));
         draft.status = root._status;
         if (root._overridePriority.length > 0) draft.priority = root._overridePriority;
         if (root.linkBranch && root._branch.length > 0) draft.branch = root._branch;
-        // Before the undo group: the step is recorded in the profile it lands in.
-        root._goToTarget(draft);
         // A meeting is a task and its calendar event: one undo step for both.
         AppController.beginUndoGroup(I18n.t("quick.undo").arg(draft.id));
         try {
-            root._submitTask(draft, kindEarly);
+            root._submitTask(draft);
         } finally {
             AppController.endUndoGroup();
         }
@@ -426,78 +461,36 @@ Popup {
         const draft = root._capTitle(remind.draft());
         draft.status = root._status;
         if (root.linkBranch && root._branch.length > 0) draft.branch = root._branch;
-        root._goToTarget(draft);
         AppController.beginUndoGroup(I18n.t("quick.undo").arg(draft.id));
         try {
-            AppController.saveTask(draft);
+            if (!AppController.saveTask(draft)) return root._refused();
         } finally {
             AppController.endUndoGroup();
         }
         root._finish({ title: remind.summaryText(draft), body: I18n.t("quick.quote").arg(draft.title), taskId: draft.id });
     }
 
-    // "+Side project" in the line (A5-21): the task goes to that profile,
-    // the way the "в … ▾" menu above sends it — the app goes there first.
-    function _goToTarget(draft) {
-        const target = String(draft._targetProfileId || root._pickedProfileId || "");
-        if (target.length > 0 && target !== AppController.activeProfileId)
-            AppController.activeProfileId = target;
-    }
     // The profile the header names: the one the line names, else the app's.
-    readonly property string _targetName: (root._parsed && root._parsed.profileName)
+    readonly property string _targetName: (!root._askLines && root._parsed && root._parsed.profileName)
                                           ? root._parsed.profileName
                                           : (AppController.profileById(root._pickedProfileId || AppController.activeProfileId).name || "")
 
-    function _submitTask(draft, kindEarly) {
-        AppController.saveTask(draft);
+    function _submitTask(draft) {
 
         // A calendar meeting only when asked for, with the box "Also a
         // meeting" (APP-266): the time is already on the task itself and
         // shows on the day; the words "созвон"/"sync" no longer book one.
         const noTime = !(_preview && _preview.start && _preview.hasTime);
-        const kind = kindEarly;
         if (noTime || !meetingBox.checked) {
+            if (!AppController.saveCapturedTask(draft, {})) return root._refused();
             root._finish(root._summary("task", draft, null));
             return;
         }
 
-        const d         = _preview.start;
-        const startHour = d.getHours() + d.getMinutes() / 60.0;
-        {
-            // Honour parsed range "12:00-13:00", else default 30 min.
-            let endHour = startHour + 0.5;
-            const pe = _preview.end;
-            if (pe && pe.getTime && pe.getTime() > 0) {
-                const eh = pe.getHours() + pe.getMinutes() / 60.0;
-                if (eh > startHour) endHour = eh;
-            }
-            const attendees = _resolvePeopleNames(_meta.handles).join(", ");
-            const ev = AppController.newEventDraft(startHour, d);
-            // Standup, 1:1, team sync — or, for a call or a meeting that is
-            // none of those, an untyped one-off.
-            ev.type      = AppController.meetingType(inputField.text);
-            ev.title     = _title.substring(0, 40);
-            ev.end       = endHour;
-            ev.taskId    = draft.id;
-            ev.date      = d;
-            ev.attendees = attendees;
-            // "15:00 EST", "в 19:00 по Москве": the meeting is kept in that
-            // zone and follows its clocks; the task keeps the local time
-            // only (A6-7).
-            ev.tz        = root._parsed && root._parsed.whenTz ? String(root._parsed.whenTz) : "";
-            // "Team sync every 2 weeks on mon 15:00" + Also a meeting: the
-            // meeting repeats like its task, not once (F1-new-4).
-            ev.rrule     = EventRule.fromChrono(draft.recurrence || "");
-            // The "// comment" tail rides along onto the meeting itself, not
-            // just the linked task — it lands in the event's free-form context
-            // so the note shows up on the calendar block too.
-            if (_meta && _meta.desc && _meta.desc.length > 0) {
-                ev.context = _meta.desc;
-            }
-            AppController.saveEvent(ev);
-            AppController.selectedDate = d;
-            root._finish(root._summary("meeting", draft, ev));
-        }
+        const event = AppController.captureMeetingDraft(draft, root._parsed, EventRule.fromChrono(draft.recurrence || ""));
+        if (!event.id || !AppController.saveCapturedTask(draft, event)) return root._refused();
+        AppController.selectedDate = event.date;
+        root._finish(root._summary("meeting", draft, event));
     }
 
     // A pasted wall of text is not a title: the first part stays, the rest
@@ -507,9 +500,7 @@ Popup {
         if (t.length <= root.maxTitleLength) return draft;
         const rest = t.substring(root.maxTitleLength).trim();
         draft.title = t.substring(0, root.maxTitleLength).trim();
-        draft.desc = rest + (draft.desc ? "
-
-" + draft.desc : "");
+        draft.desc = rest + (draft.desc ? "\n\n" + draft.desc : "");
         return draft;
     }
 
@@ -517,32 +508,93 @@ Popup {
     function _lineCount() {
         return inputField.text.split("\n").filter(l => l.trim().length > 0).length;
     }
-    // "N tasks": each line its own task, read the same way.
+    function _prepareBatch(reference) {
+        root._batchAt = reference || new Date();
+        const previous = root._batchRows;
+        const boards = new Map();
+        root._batchRows = inputField.text.split("\n").filter(l => l.trim().length > 0).map((raw, index) => {
+            const fallback = root._pickedProfileId || root._origin;
+            const p = AppController.captureParse(raw, root._batchAt, [], fallback);
+            const profileId = p.profileId || fallback;
+            if (!boards.has(profileId)) boards.set(profileId, AppController.profileById(profileId, true));
+            const profile = boards.get(profileId);
+            const r = AppController.reminderCapture(raw, root._batchAt, []);
+            const ping = !r.found && root._classifyKind(p.cleanInput) === "contact"
+                && AppController.extractTaskMeta(p.cleanInput).handles.length && !remind._valid(p.when) && !remind._valid(p.due);
+            const kind = r.found ? "reminder" : ping ? "contact" : "task";
+            // A +Profile on a line can redirect it to a board with different
+            // meanings for the same column ids, including Done.
+            const column = ping ? "" : profileId === workflow.owner && profileId === fallback
+                         ? workflow.selected : String(profile.defaultStatus || "");
+            const destination = (profile.statuses || []).find(s => s.id === column);
+            const choice = r.found && r.options.length ? r.options[0].key : "";
+            const title = String(r.found ? r.title : p.title).trim();
+            const valid = !!profile.id && !p.profileAmbiguous && title.length > 0 && !r.expired && (ping || !!destination);
+            const at = r.found ? (r.timed ? r.at : r.options[0].at) : p.when;
+            const time = r.found ? remind.whenText(at)
+                : remind._valid(p.when) ? root._when(p.when, p.whenHasTime) : "";
+            const deadline = !r.found && remind._valid(p.due)
+                             ? I18n.t("capture.due") + " " + root._when(p.due, p.dueHasTime) : "";
+            const rule = EventRule.fromChrono(p.recurrence || "");
+            const canBook = valid && kind === "task" && !!p.whenHasTime && (!p.recurrence || !!rule);
+            const was = previous[index];
+            const book = canBook && (was && was.raw === raw && was.profileId === profileId
+                                        ? !!was.book : index === 0 && meetingBox.checked);
+            const label = [profile.name || "?", destination && destination.name, I18n.t(p.profileAmbiguous ? "capture.ambiguousProfile"
+                           : r.expired ? "self.expired" : !ping && profile.id && !destination ? "capture.noOpenColumn"
+                : valid ? "capture.row." + kind : "capture.row.invalid"),
+                           time, deadline, title || raw].filter(Boolean).join(" · ");
+            return {raw, valid, profileId, column, kind, choice, label, canBook, book, rule,
+                    at, due: p.due, end: p.whenEnd, reminder: p.remind,
+                    past: r.found ? !!r.past : !!p.whenPast || !!p.duePast};
+        });
+    }
     function _submitEachLine() {
-        const lines = inputField.text.split("\n").filter(l => l.trim().length > 0);
-        // All of them go where the header says: the first line's "+Name".
-        let named = "";
-        for (const line of lines) {
-            named = AppController.captureParse(line, new Date(), []).profileId || "";
-            if (named) break;
-        }
-        root._goToTarget({ _targetProfileId: named });
-        AppController.beginUndoGroup(I18n.t("capture.undo.many").arg(lines.length));
-        let last = "";
+        if (root._submitting) return;
+        const shown = root._batchRows;
+        root._prepareBatch();
+        if (shown.length && (shown.length !== root._batchRows.length || shown.some((a, i) => {
+            const b = root._batchRows[i];
+            return a.raw !== b.raw || a.profileId !== b.profileId || a.column !== b.column || a.valid !== b.valid || a.kind !== b.kind
+                    || a.choice !== b.choice || a.book !== b.book || a.past !== b.past
+                    || remind.differentMoment(a.at, b.at) || remind.differentMoment(a.end, b.end)
+                    || remind.differentMoment(a.due, b.due) || remind.differentMoment(a.reminder, b.reminder);
+        }))) return root._refused(I18n.t("capture.reviewChanges"));
+        root._submitting = true;
         try {
-            for (const line of lines) {
-                const d = root._capTitle(AppController.quickTaskDraft(line, new Date()));
-                if (String(d.title).length === 0) continue;
-                d.status = root._status;
-                AppController.saveTask(d);
-                last = d.id;
-            }
+            const result = AppController.saveCaptureBatch(root._batchRows, root._batchAt, root._status, I18n.t("capture.undo.many"));
+            if (!result.remaining) return root._refused();
+            const meetings = result.items.filter(x => x.kind === "meeting").length;
+            const summary = {title: I18n.t("capture.done.many").arg(result.items.length)
+                                  + (meetings > 0 ? " · " + I18n.t("capture.done.booked").arg(meetings) : ""),
+                             body: "", taskId: result.last, batch: true};
+            root._askLines = false;
+            root._batchRows = [];
+            if (result.remaining.length) {
+                meetingBox.checked = false;
+                inputField.text = result.remaining.join("\n");
+                root._pastedLines = result.remaining.length > 1;
+                if (result.saved > 0) root.captured(summary.title, "", result.last);
+                root._refused(I18n.t("capture.failedRows").arg(result.saved).arg(result.remaining.length));
+                inputField.cursorPosition = inputField.length;
+            } else root._finish(summary);
         } finally {
-            AppController.endUndoGroup();
+            root._submitting = false;
+            if (root.visible) root._persist();
         }
-        root._pastedLines = false;
-        root._askLines = false;
-        root._finish({ title: I18n.t("capture.done.many").arg(lines.length), body: "", taskId: last });
+    }
+    function _toggleBatchMeeting() {
+        const index = root._batchCursor;
+        const row = root._batchRows[index];
+        if (!row || !row.canBook) {
+            root._hint = I18n.t("capture.meeting.needTime");
+            return;
+        }
+        const rows = root._batchRows.slice();
+        rows[index] = Object.assign({}, row, {book: !row.book});
+        root._batchRows = rows;
+        root._hint = "";
+        previewRows.positionViewAtIndex(index, ListView.Contain);
     }
     // "One with a description": the first line is the task, the rest its text.
     function _submitAsOne() {
@@ -585,38 +637,47 @@ Popup {
         root._openText = text || "";
         root.open();
     }
-    function openWithCarry(text, statusId, pickedProfileId) {
-        root._draft = "";
+    function openWithCarry(text, statusId, pickedProfileId, options) {
         root._openText = text || "";
         root._openStatus = statusId || "";
         root._openProfileId = pickedProfileId || "";
+        root._openOptions = options || null;
         root.open();
     }
     function _requestSwitchToFull() {
-        const text = inputField.text;
-        const st = root._status;
-        const prof = root._pickedProfileId;
+        root._refreshPreview();
+        if (root._parsed.profileAmbiguous) return root._refused(I18n.t("capture.ambiguousProfile"));
+        const options = root._draftOptions();
         inputField.text = "";
-        root._draft = "";
         root.close();
-        root.switchToFullRequested(text, st, prof);
+        root.switchToFullRequested(options.text, options.status, options.picked, options);
     }
-    // Kept unless the close made something: _finish clears the field first.
-    onAboutToHide: root._draft = inputField.text.trim().length > 0 ? inputField.text : ""
-    onOpened: {
-        const draft = root._draft;
-        root._draft = "";
+    onAboutToHide: {
+        at.dismiss();
+        root._persist();
+        root.widgetRequest = null;
+    }
+    onOpened: root._loadInput()
+    function _loadInput() {
+        root._origin = AppController.activeProfileId;
+        root._otherDrafts = AppController.captureDraftProfiles().filter(id => id !== root._origin);
+        const saved = AppController.captureDraftFor(root._origin);
+        root._pinnedDraft = !!root.widgetRequest || (!!saved.text && _openText.length > 0 && saved.text !== _openText);
+        const draft = root._openOptions || (_openText.length ? {} : saved);
+        root._openOptions = null;
         inputField.text = "";
         _preview = {ok: false};
         _parsed = ({});
-        _rejected = [];
-        _status = _openStatus.length > 0 ? _openStatus : "todo";
+        _rejected = draft.rejected || [];
+        const preferred = _openStatus || draft.status || "";
         _openStatus = "";
-        _pickedProfileId = _openProfileId;
+        _pickedProfileId = _openProfileId || draft.picked || "";
         _openProfileId = "";
-        _overridePriority = "";
+        _overridePriority = draft.priority || "";
+        _contactMode = draft.contact || "";
         _pastedLines = false;
         _askLines = false;
+        _batchRows = [];
         _prevNewlines = 0;
         meetingBox.checked = false;
         remind.reset();
@@ -626,12 +687,26 @@ Popup {
         keepOpen = false;
         linkBranch = false;
         at.dismiss();
-        if (_openText.length > 0) {
-            inputField.text = _openText;
-            inputField.cursorPosition = inputField.length;
-        } else if (draft.length > 0) {
-            inputField.text = draft;
-            inputField.cursorPosition = inputField.length;
+        inputField.text = _openText || draft.text || "";
+        inputField.cursorPosition = inputField.length;
+        root._pastedLines = !!draft.pasted;
+        root.linkBranch = !!draft.branch && draft.branch === root._branch;
+        meetingBox.checked = !!draft.meeting;
+        root._refreshPreview();
+        workflow.reset(preferred);
+        remind.dismissed = !!draft.dismissed;
+        remind.restoreChoice(draft.choice || "");
+        if (root._pastedLines && draft.bookings && draft.bookings.length > 1
+                && draft.bookings.length === root._lineCount()) {
+            root._askLines = true;
+            workflow.reset(preferred);
+            root._prepareBatch();
+            root._batchRows = root._batchRows.map((row, i) => {
+                const choice = draft.bookings[i];
+                const same = !!choice && choice.profileId === row.profileId;
+                if (!same || (choice.book && !row.canBook)) root._hint = I18n.t("capture.reviewChanges");
+                return Object.assign({}, row, {book: same && !!choice.book && row.canBook});
+            });
         }
         _openText = "";
         inputField.forceActiveFocus();
@@ -820,17 +895,19 @@ Popup {
                         delegate: AppMenuItem {
                             id: profItem
                             required property var modelData
-                            text: profItem.modelData.name
+                            text: profItem.modelData.name + (AppController.profiles.filter(
+                                      p => p.name.trim().toLowerCase() === profItem.modelData.name.trim().toLowerCase()
+                                  ).length > 1 ? " · " + profItem.modelData.id : "")
                             onTriggered: Qt.callLater(() => inputField.forceActiveFocus())
                         }
                         // The pick and its mark are wired here, in the file's
                         // scope, not inside the delegate (qmllint unqualified).
                         onObjectAdded: (idx, obj) => {
                             profileMenu.insertItem(idx, obj);
-                            obj.marked = Qt.binding(() => obj.modelData.id === (root._pickedProfileId || AppController.activeProfileId));
-                            obj.triggered.connect(() => {
-                                root._pickedProfileId = obj.modelData.id === AppController.activeProfileId ? "" : obj.modelData.id;
-                            });
+                            obj.marked = Qt.binding(() => root._askLines
+                                ? obj.modelData.id === (root._pickedProfileId || root._origin)
+                                : !root._parsed.profileAmbiguous && obj.modelData.id === root._targetId);
+                            obj.triggered.connect(() => root._pickProfile(obj.modelData.id));
                         }
                         onObjectRemoved: (idx, obj) => profileMenu.removeItem(obj)
                     }
@@ -913,6 +990,11 @@ Popup {
                     // mouse-only and Tab leaves for the document (A2-14).
                     if (e.key === Qt.Key_M && (e.modifiers & Qt.ControlModifier) && !(e.modifiers & Qt.ShiftModifier)) {
                         e.accepted = true;
+                        if (e.isAutoRepeat) return;
+                        if (root._askLines) {
+                            root._toggleBatchMeeting();
+                            return;
+                        }
                         root._refreshPreview();
                         if (meetingBox.visible) meetingBox.checked = !meetingBox.checked;
                         else root._hint = I18n.t("capture.meeting.needTime");
@@ -965,7 +1047,7 @@ Popup {
                             return;
                         }
                     }
-                    // A reminder to self: Tab makes it an ordinary task, ↓
+                    // A reminder to self: ↓
                     // steps into the times, which then take 1 2 3 and Enter.
                     if (!root._askLines && remind.handleKey(e)) return;
                     if (DesktopKeys.atEdge(inputField, e)) return;
@@ -993,7 +1075,7 @@ Popup {
                         return;
                     }
                     // Ctrl+Tab: switch to the standard task form keeping the text.
-                    if (e.key === Qt.Key_Tab && (e.modifiers & Qt.ControlModifier) && !root.standalone) {
+                    if (e.key === Qt.Key_Tab && (e.modifiers & Qt.ControlModifier)) {
                         e.accepted = true;
                         at.dismiss();
                         root._requestSwitchToFull();
@@ -1003,12 +1085,18 @@ Popup {
                     // app it leaves the field, as from a one-line one.
                     // Not while the "N lines" question waits for its answer:
                     // Tab made one task of them behind it (IDIOT-SHELL-6).
-                    if (e.key === Qt.Key_Tab && !root.standalone && !root._askLines && inputField.text.trim().length > 0) {
+                    if (e.key === Qt.Key_Tab && !root.standalone && !root._askLines && !remind.info.found && inputField.text.trim().length > 0) {
                         e.accepted = true;
                         root._refreshPreview();
+                        if (remind.info.found) {
+                            const next = inputField.nextItemInFocusChain(true);
+                            if (next) next.forceActiveFocus(Qt.TabFocusReason);
+                            return;
+                        }
+                        root._submitting = true;
+                        try { if (!root._useTarget()) return; } finally { root._submitting = false; }
                         const draft = AppController.quickTaskDraft(inputField.text, new Date(), root._rejected);
                         draft.status = root._status;
-                        root._goToTarget(draft);
                         inputField.clear();  // it goes on in the document, not as a draft
                         root.close();
                         root.openFullRequested(draft);
@@ -1032,13 +1120,22 @@ Popup {
 
         ReminderCapture {
             id: remind
+            visible: !!remind.info.found && !root._askLines
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
             text: inputField.text
             rejected: root._rejected
+            forContact: root._asPing
             onSubmitRequested: root._submitFromKey(false)
             // "as an ordinary task": "напомни в 15:00" stays words too, not
             // the task's own reminder (APP-319).
-            onDismissedChanged: if (remind.dismissed) root.rejectSpan("remind")
+            onDismissedChanged: {
+                if (remind.dismissed) {
+                    root._contactMode = "task";
+                    root.rejectSpan("remind");
+                }
+                else if (remind.info.found) root._refreshPreview();
+                if (root.opened) inputField.forceActiveFocus();
+            }
         }
 
         Timer {
@@ -1074,7 +1171,7 @@ Popup {
             id: qcChips
             objectName: "qc-chips"
             // A reminder says what it read itself (ReminderCapture).
-            visible: !remind.active
+            visible: !remind.active && !root._askLines
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
             spacing: Theme.spSm
             CoachMarkHost {
@@ -1226,18 +1323,21 @@ Popup {
                 objectName: "qc-column"
                 small: false
                 key: I18n.t("capture.column")
-                value: root._statusName(root._status)
+                value: root._status ? root._statusName(root._status) : I18n.t("column.pick")
                 onClicked: columnMenu.popup(columnChip, 0, columnChip.height + Theme.spXs)
                 AppMenu {
                     id: columnMenu
                     Instantiator {
-                        model: AppController.statuses
+                        model: workflow.columns
                         delegate: AppMenuItem {
                             id: colRow
                             required property var modelData
                             text: colRow.modelData.name
                             marked: colRow.modelData.id === root._status
-                            onTriggered: root._status = colRow.modelData.id
+                            onTriggered: {
+                                workflow.choose(colRow.modelData.id);
+                                root._hint = "";
+                            }
                         }
                         onObjectAdded: (idx, obj) => columnMenu.insertItem(idx, obj)
                         onObjectRemoved: (idx, obj) => columnMenu.removeItem(obj)
@@ -1262,31 +1362,103 @@ Popup {
                 id: urlMatchCA
                 label: parent.text
                 onActivated: {
-                    const id = root._urlMatchId;
-                    root.close();
-                    root.openTaskRequested(id);
+                    root._openTask(root._urlMatchId);
                 }
             }
         }
 
-        // A key another task holds stays in the title; offer that task.
-        Text {
-            objectName: "qc-ticket-taken"
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
-            visible: !!(root._parsed && root._parsed.ticketTaken)
-            textFormat: Text.PlainText
-            text: visible ? I18n.t("capture.ticketTaken").arg(root._parsed.ticketKey) : ""
-            color: Theme.textMuted
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
-            font.underline: ticketCA.hovered
-            ClickArea {
-                id: ticketCA
-                label: parent.text
-                onActivated: {
-                    const id = root._parsed.ticketTakenId || root._parsed.ticketKey;
-                    root.close();
-                    root.openTaskRequested(id);
+        Repeater {
+            model: root._askLines ? [] : root._parsed.ticketMatches || []
+            delegate: RowLayout {
+                id: ticketRow
+                required property var modelData
+                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
+                Text {
+                    objectName: "qc-ticket-taken"
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: [I18n.t("capture.ticketTaken").arg(root._parsed.ticketKey), ticketRow.modelData.provider,
+                           ticketRow.modelData.url || ticketRow.modelData.id, ticketRow.modelData.title].filter(Boolean).join(" · ")
+                    elide: Text.ElideRight
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    font.underline: ticketCA.hovered
+                    ClickArea {
+                        id: ticketCA
+                        label: parent.text
+                        tip: parent.text
+                        onActivated: root._openTask(ticketRow.modelData.id)
+                    }
+                }
+                PillButton {
+                    objectName: "qc-remind-existing"
+                    visible: remind.active && remind.choiceKey() !== "none"
+                    small: true
+                    text: I18n.t("capture.remindExisting").arg(root._parsed.ticketKey)
+                    onClicked: root._remindExisting(ticketRow.modelData)
+                }
+            }
+        }
+        PillButton {
+            objectName: "qc-contact-mode"
+            Layout.leftMargin: Theme.inset
+            visible: root._canPing && !root._askLines
+            text: I18n.t(remind.active ? (root._asPing ? "capture.contactReminder" : "capture.reminderContact")
+                                          : (root._asPing ? "capture.peopleInstead" : "capture.taskInstead")).arg(root._targetName)
+            onClicked: {
+                root._contactMode = root._asPing ? "task" : "contact";
+                inputField.forceActiveFocus();
+            }
+        }
+        PillButton {
+            objectName: "qc-resume"
+            Layout.leftMargin: Theme.inset
+            visible: root._otherDrafts.length > 0 && inputField.length === 0
+            text: visible ? I18n.t("capture.resume").arg(AppController.profileById(root._otherDrafts[0]).name) : ""
+            onClicked: {
+                const id = root._otherDrafts[0];
+                root.close();
+                AppController.activeProfileId = id;
+                Qt.callLater(() => root.open());
+            }
+        }
+        ListView {
+            id: previewRows
+            objectName: "qc-preview-lines"
+            visible: root._askLines
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+            Layout.preferredHeight: Math.min(Theme.px(112), Theme.px(32) * count)
+            clip: true
+            model: root._batchRows
+            currentIndex: root._batchCursor
+            ScrollBar.vertical: ScrollBar {}
+            delegate: RowLayout {
+                id: previewLine
+                required property var modelData
+                required property int index
+                width: ListView.view.width
+                height: Theme.px(32)
+                spacing: Theme.spXs
+                Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: previewLine.modelData.label
+                    elide: Text.ElideRight
+                    color: previewLine.modelData.valid ? Theme.text : Theme.accentStrong
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    ToolTip.visible: labelHover.hovered && truncated
+                    ToolTip.text: text
+                    HoverHandler { id: labelHover }
+                }
+                CheckBox {
+                    objectName: "qc-line-meeting-" + previewLine.index
+                    visible: !!previewLine.modelData.canBook
+                    text: I18n.t("capture.meetingKey") + (previewLine.index === root._batchCursor ? " · Ctrl+M" : "")
+                    checked: !!previewLine.modelData.book
+                    onToggled: root._batchRows[previewLine.index].book = checked
                 }
             }
         }
@@ -1308,7 +1480,7 @@ Popup {
             }
             PillButton {
                 objectName: "qc-lines-many"
-                text: I18n.t("capture.lines.many").arg(root._lineCount())
+                text: I18n.t("capture.lines.many").arg(root._batchRows.filter(row => row.valid).length)
                 onClicked: root._submitEachLine()
             }
             PillButton {

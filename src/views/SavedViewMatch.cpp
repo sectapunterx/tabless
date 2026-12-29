@@ -25,7 +25,7 @@ bool accepts(const CompiledView& c, const Task& t, const QString& haystack) {
   if(c.hideDone && c.query.isDone(t)) {
     return false;
   }
-  if(!c.priorities.isEmpty() && !c.priorities.contains(heap::local::effectivePriority(t))) {
+  if(!c.priorities.isEmpty() && !c.priorities.contains(heap::local::effectivePriority(t), Qt::CaseInsensitive)) {
     return false;
   }
   if(!heap::query::textMatches(haystack, c.freeText)) {

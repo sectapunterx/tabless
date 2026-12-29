@@ -8,89 +8,82 @@
 #include <QStringList>
 #include <QVector>
 
-#include <cstddef>
 #include <functional>
+#include <memory>
 
 namespace heap::integrations {
 
-// Stores integration access tokens in the OS keychain (Windows Credential
-// Manager / macOS Keychain / libsecret) via QtKeychain, keeping them out of
-// state.json and its backups/exports. When QtKeychain is unavailable at build
-// time — or no secret service exists at runtime — it degrades to a private
-// `secrets.json` in the app data dir so the feature still works headless.
-//
-// An in-memory cache backs the synchronous value()/has() getters; the keychain
-// reads that fill it are asynchronous (see load()).
+// The adapter never receives a state file path. Production uses QtKeychain,
+// tests can exercise locked stores and late completions entirely in memory.
+class CredentialBackend {
+ public:
+  using Read = std::function<void(const QString& value, const QString& error)>;
+  using Done = std::function<void(const QString& error)>;
+  virtual ~CredentialBackend() = default;
+  virtual void read(const QString& service, const QString& key, const Read& done) = 0;
+  virtual void write(const QString& service, const QString& key, const QString& value, const Done& done) = 0;
+  virtual void erase(const QString& service, const QString& key, const Done& done) = 0;
+};
+
+// A synchronous in-memory cache backed by asynchronous OS keychain jobs.
+// A redirected data directory, a test profile or a build without a backend
+// never creates a credentials file and never touches the user's keychain.
 class SecretStore : public QObject {
   Q_OBJECT
 
  public:
   explicit SecretStore(QObject* parent = nullptr);
+  SecretStore(std::unique_ptr<CredentialBackend> backend, QObject* parent);
 
   QString value(const QString& providerId, const QString& field) const;
   bool has(const QString& providerId, const QString& field) const;
-
   void setValue(const QString& providerId, const QString& field, const QString& value);
   void remove(const QString& providerId, const QString& field);
-
-  // Populate the cache for the given (providerId, field) pairs, then invoke
-  // `done`. Keychain reads are async; the fallback resolves immediately.
   void load(const QVector<QPair<QString, QString>>& keys, const std::function<void()>& done);
-
-  // True when tokens live in the OS keychain; false when using the file
-  // fallback — no QtKeychain at build time, or a run that must not touch the
-  // user's real secrets (redirected data dir, Qt test mode).
   bool usingKeychain() const {
-    return m_keychain;
+    return m_backend != nullptr;
   }
 
-  // Split a value into parts of at most `maxBytes` UTF-8 bytes each (keychain
-  // backends cap the blob size). A value that already fits comes back whole.
   static QStringList chunkValue(const QString& value, int maxBytes);
-
-  // How a value is written to / read from the fallback file. On Windows the
-  // value is wrapped with DPAPI ("dpapi:" + base64); elsewhere it passes
-  // through, and the file is owner-only. Reading accepts plaintext written by
-  // an older build.
-  static QString protectForFile(const QString& plain);
+  // Read only. Before 0.14.1 an isolated build or a user who opted out of
+  // the keychain could have a plaintext or Windows DPAPI file.
   static QString unprotectFromFile(const QString& stored);
 
-  // The keychain refused to store a provider's sign-in (R2-040). The user
-  // chooses: keep that provider's tokens in secrets.json in the data folder
-  // (DPAPI-wrapped on Windows) from now on, or try the keychain again.
-  void keepInFile(const QString& providerId);
-  void retryKeychain(const QString& providerId);
-
-  bool keptInFile(const QString& providerId) const {
-    return m_fileProviders.contains(providerId);
+  void retryKeychain(const QString& providerId) {
+    retryProviders({providerId});
   }
 
+  void retryProviders(const QStringList& providerIds);
+
  signals:
-  // One per provider until the next retry: the value is only in memory and
-  // would be gone after a restart.
   void keychainWriteFailed(const QString& providerId, const QString& error);
+  void keychainReadFailed(const QString& providerId, const QString& error);
+  void credentialsReloaded();
+  void keychainRecovered(const QString& providerId);
 
  private:
+  using Read = CredentialBackend::Read;
   static QString cacheKey(const QString& providerId, const QString& field);
-  QString fallbackPath() const;
-  void loadFallbackFile();
-  void writeFallbackFile() const;
-  // Keychain builds only (defined under HEAP_USE_KEYCHAIN).
-  void writeKeychain(const QString& key, const QString& value);
-  // Reads one value (all its parts, if it was split) from `service`; `done`
-  // gets the text, empty when there is none.
-  void readKeychainValue(const QString& service, const QString& cache, const std::function<void(const QString&)>& done);
-  void readLegacyKeychainValue(std::size_t index, const QString& cache, const std::function<void(const QString&)>& done);
-  void deleteKeychain(const QString& key);
-
-  QHash<QString, QString> m_cache;
-  QHash<QString, int> m_chunkCounts;  // cache key → number of "#n" parts in the keychain
-  bool m_keychain = false;
-  // Keychain builds: providers whose tokens live in the file by the user's
-  // choice, and providers already reported as failing.
-  QSet<QString> m_fileProviders;
-  QSet<QString> m_failedReported;
   static QString providerOf(const QString& key);
+  static QString fallbackPath();
+  bool discardLegacyEntry(const QString& key);
+  void store(const QString& key);
+  void recoveredIfComplete(const QString& key);
+  void finishWrite(const QString& key, quint64 revision, const QString& error);
+  void readChain(int legacyIndex, const QString& key, const Read& done);
+  void readValue(const QString& service, const QString& key, const Read& done);
+  void removeChunks(const QString& service, const QString& prefix, int count);
+  void forget(const QString& key, quint64 revision);
+
+  std::unique_ptr<CredentialBackend> m_backend;
+  QHash<QString, QString> m_cache;
+  QHash<QString, QString> m_legacyEntries;
+  QHash<QString, quint64> m_revision;
+  QHash<QString, QPair<QString, int>> m_chunks;
+  QSet<QString> m_writing;
+  QSet<QString> m_failedWrites;
+  QSet<QString> m_failedReads;
+  QSet<QString> m_failedReported;
 };
 
 }  // namespace heap::integrations

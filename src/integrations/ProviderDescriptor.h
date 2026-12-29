@@ -209,8 +209,7 @@ struct RetryRecipe {
 };
 
 // A read-only list of merge / pull requests pulled after the issues (APP-242):
-// the ones of one role ("author", "assignee", "reviewer"). Only ever GET —
-// nothing is written back for a review item, in any mode. Paths expand like
+// the ones of one role ("author", "assignee", "reviewer"). Paths expand like
 // the list path, plus {since} (ISO time) / {sinceDate} (yyyy-MM-dd) for the
 // "recently closed" window and {me} for the signed-in login (selfUserPath).
 struct ReviewList {
@@ -218,6 +217,7 @@ struct ReviewList {
   QString path;      // with the scope key set (a repo / project)
   QString selfPath;  // with it blank: across everything the user can see
   bool needsLogin = false;
+  bool previousReview = false;  // reviewed-by is history, not a pending request
 };
 
 // The single source of truth for one tracker integration: its UI card, its
@@ -242,6 +242,7 @@ struct ProviderDescriptor {
   QStringList manualRequiredKeys;
 
   bool bespoke = false;
+  bool archiveOnly = false;  // existing cards and credential removal only
   ProviderKind kind = ProviderKind::Tracker;
   // Inputs for signing in with a password, rendered apart from uiFields and
   // never persisted anywhere — see AppController::connectWithCredentials.

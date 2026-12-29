@@ -1,3 +1,4 @@
+#include "markdown/MdParser.h"
 #include "storage/Attachments.h"
 
 #include <QCryptographicHash>
@@ -9,6 +10,8 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopeGuard>
+#include <QSet>
 #include <QThread>
 #include <QUrl>
 #include <QUuid>
@@ -17,6 +20,39 @@
 #include <algorithm>
 
 namespace heap::attachments {
+
+void collectTextRefs(const QString& text, QSet<QString>* ids) {
+  for(const QString& id : refsIn(text)) {
+    ids->insert(id);
+  }
+}
+
+void collectTaskRefs(const Task& t, QSet<QString>* ids) {
+  for(const Attachment& a : t.attachments) {
+    if(isValidId(a.id)) {
+      ids->insert(a.id);
+    }
+  }
+  collectTextRefs(t.desc, ids);
+  collectTextRefs(t.local.notes, ids);
+  for(const auto& draft : heap::local::draftTexts(t.local)) {
+    collectTextRefs(draft, ids);
+  }
+}
+
+void collectProfileRefs(const Profile& p, QSet<QString>* ids) {
+  for(const Task& t : p.tasks) {
+    collectTaskRefs(t, ids);
+  }
+  for(const Note& n : p.notes) {
+    collectTextRefs(n.body, ids);
+  }
+  for(const DocPage& d : p.docPages) {
+    collectTextRefs(d.body, ids);
+  }
+  collectTextRefs(p.notesState, ids);
+  collectTextRefs(p.docsState, ids);
+}
 
 namespace {
 
@@ -32,12 +68,50 @@ const QRegularExpression& refPattern() {
   return re;
 }
 
-// `[label](target "title")` and `![label](<target>)`. Good enough for the
-// links a person writes; md4c is not needed to find a path.
+// `[label](target "title")` and `![label](<target>)`. A candidate is safe
+// to rewrite only when md4c found a real link at that exact position.
 const QRegularExpression& linkPattern() {
   static const QRegularExpression re(
-      QStringLiteral("(!?)\\[((?:\\\\.|[^\\]\\\\\\n])*)\\]\\(\\s*(<[^>\\n]+>|[^)\\s]+)((?:\\s+\"[^\"\\n]*\")?\\s*)\\)"));
+      QStringLiteral("(!?)\\[((?:\\\\.|[^\\[\\]\\\\\\n])*)\\]\\(\\s*(<[^>\\n]+>|[^)\\s]+)((?:\\s+\"[^\"\\n]*\")?\\s*)\\)"));
   return re;
+}
+
+QSet<qsizetype> linkTargets(const QString& markdown) {
+  const md::MdSourceMap src(markdown);
+  const auto ast = md::parse(src);
+  QSet<qsizetype> offsets;
+  for(const auto& item : ast.inlines) {
+    if(item.hrefByteOffset >= 0) {
+      offsets.insert(src.byteToUtf16(item.hrefByteOffset));
+    }
+  }
+  return offsets;
+}
+
+bool hasTarget(const QSet<qsizetype>& offsets, const QRegularExpressionMatch& m) {
+  return offsets.contains(m.capturedStart(3) + (m.captured(3).startsWith(QLatin1Char('<')) ? 1 : 0));
+}
+
+// Only an explicit one-based source position is a log bookmark. Keep the
+// fragment separate from the byte-addressed file id across Vault round trips.
+QString logBookmark(const QString& target) {
+  if(!target.contains(QLatin1Char('#'))) {
+    return {};
+  }
+  static const QRegularExpression bookmark(QStringLiteral("#L[1-9][0-9]{0,8}C[1-9][0-9]{0,8}$"));
+  return bookmark.match(target).captured(0);
+}
+
+QString linkedId(const QString& target) {
+  const auto prefix = static_cast<qsizetype>(qstrlen(kRefPrefix));
+  return target.mid(prefix, target.size() - prefix - logBookmark(target).size());
+}
+
+QString linkLabel(QString label) {
+  label.replace(QStringLiteral("\\]"), QStringLiteral("]"));
+  label.replace(QStringLiteral("\\["), QStringLiteral("["));
+  label.replace(QStringLiteral("\\\\"), QStringLiteral("\\"));
+  return label;
 }
 
 constexpr qint64 kChunk = 1 << 20;
@@ -190,6 +264,63 @@ QStringList refsIn(const QString& markdown) {
   return out;
 }
 
+QStringList linkedFilesIn(const QString& markdown) {
+  QStringList files;
+  if(!markdown.contains(QLatin1String(kRefPrefix))) {
+    return files;
+  }
+  const auto ast = md::parse(markdown);
+  for(const auto& item : ast.inlines) {
+    if((item.type != md::InlineType::Link && item.type != md::InlineType::Image) || !item.href.startsWith(QLatin1String(kRefPrefix))) {
+      continue;
+    }
+    const auto id = linkedId(item.href);
+    if(isValidId(id) && !files.contains(id)) {
+      files.append(id);
+    }
+  }
+  return files;
+}
+
+QVector<InlineFileLink> inlineFileLinks(const QString& markdown) {
+  QVector<InlineFileLink> links;
+  if(!markdown.contains(QLatin1String(kRefPrefix))) {
+    return links;
+  }
+  const auto targets = linkTargets(markdown);
+  auto it = linkPattern().globalMatch(markdown);
+  while(it.hasNext()) {
+    const auto m = it.next();
+    if(!hasTarget(targets, m)) {
+      continue;
+    }
+    auto target = m.captured(3);
+    if(target.startsWith(QLatin1Char('<'))) {
+      target = target.mid(1, target.size() - 2);
+    }
+    if(!target.startsWith(QLatin1String(kRefPrefix))) {
+      continue;
+    }
+    const auto id = linkedId(target);
+    if(!isValidId(id)) {
+      continue;
+    }
+    auto start = m.capturedStart();
+    if(!m.captured(1).isEmpty()) {
+      // In \![label](file) the escaped "!" is part of the preceding text.
+      auto left = start;
+      while(left > 0 && markdown.at(left - 1) == QLatin1Char('\\')) {
+        --left;
+      }
+      if((start - left) % 2) {
+        ++start;
+      }
+    }
+    links.append({id, linkLabel(m.captured(2)), start, m.capturedEnd()});
+  }
+  return links;
+}
+
 QHash<QString, QString> refLabelsIn(const QString& markdown) {
   QHash<QString, QString> out;
   for(const QString& id : refsIn(markdown)) {
@@ -208,14 +339,10 @@ QHash<QString, QString> refLabelsIn(const QString& markdown) {
     if(!target.startsWith(QLatin1String(kRefPrefix))) {
       continue;
     }
-    const QString id = target.mid(static_cast<int>(qstrlen(kRefPrefix)));
+    const QString id = linkedId(target);
     auto slot = out.find(id);
     if(slot != out.end() && slot->isEmpty()) {
-      QString label = m.captured(2);
-      label.replace(QStringLiteral("\\]"), QStringLiteral("]"));
-      label.replace(QStringLiteral("\\["), QStringLiteral("["));
-      label.replace(QStringLiteral("\\\\"), QStringLiteral("\\"));
-      *slot = label;
+      *slot = linkLabel(m.captured(2));
     }
   }
   return out;
@@ -247,16 +374,20 @@ QString prefixRefLinks(const QString& markdown, const QString& prefix) {
   if(prefix.isEmpty() || !markdown.contains(QLatin1String(kRefPrefix))) {
     return markdown;
   }
+  const auto targets = linkTargets(markdown);
   QString out;
   out.reserve(markdown.size());
   qsizetype last = 0;
   auto it = linkPattern().globalMatch(markdown);
   while(it.hasNext()) {
     const QRegularExpressionMatch m = it.next();
+    if(!hasTarget(targets, m)) {
+      continue;
+    }
     const QString target = m.captured(3);
     const bool angled = target.startsWith(QLatin1Char('<'));
     const QString bare = angled ? target.mid(1, target.size() - 2) : target;
-    if(!bare.startsWith(QLatin1String(kRefPrefix)) || !isValidId(bare.mid(static_cast<int>(qstrlen(kRefPrefix))))) {
+    if(!bare.startsWith(QLatin1String(kRefPrefix)) || !isValidId(linkedId(bare))) {
       continue;
     }
     const qsizetype at = m.capturedStart(3) + (angled ? 1 : 0);
@@ -304,11 +435,44 @@ void remapProfile(Profile& p, const QHash<QString, QString>& idMap) {
   if(idMap.isEmpty()) {
     return;
   }
+  // Rewrite only draft payloads. Keys can contain URLs, and the revision
+  // and receipt are the proof used to recover an interrupted request.
+  const auto rewrite = [&](QJsonObject& fields, const QString& key) {
+    const auto value = fields.value(key);
+    if(value.isString()) {
+      fields.insert(key, remapRefs(value.toString(), idMap));
+    }
+  };
+  const auto drafts = [&](QJsonObject& rows, const QStringList& fields, bool custom) {
+    for(auto it = rows.begin(); it != rows.end(); ++it) {
+      if(!it.value().isObject()) {
+        continue;
+      }
+      auto item = it.value().toObject();
+      for(const auto& field : fields) {
+        rewrite(item, field);
+      }
+      if(custom && item.value(QStringLiteral("values")).isObject()) {
+        auto values = item.value(QStringLiteral("values")).toObject();
+        const auto keys = values.keys();
+        for(const auto& key : keys) {
+          rewrite(values, key);
+        }
+        item.insert(QStringLiteral("values"), values);
+      }
+      it.value() = item;
+    }
+  };
   for(Task& t : p.tasks) {
     for(Attachment& a : t.attachments) {
       a.id = idMap.value(a.id, a.id);
     }
     t.desc = remapRefs(t.desc, idMap);
+    t.local.notes = remapRefs(t.local.notes, idMap);
+    t.local.commentDraft = remapRefs(t.local.commentDraft, idMap);
+    drafts(t.local.trackerDrafts, {QStringLiteral("value")}, false);
+    drafts(t.local.reviewDrafts, {QStringLiteral("body")}, false);
+    drafts(t.local.issueDrafts, {QStringLiteral("title"), QStringLiteral("body")}, true);
   }
   for(Note& n : p.notes) {
     n.body = remapRefs(n.body, idMap);
@@ -426,20 +590,40 @@ AddResult Store::commitTemp(const QString& tempPath, const QByteArray& sha, cons
   r.attachment.size = size;
   r.attachment.mime = mime;
   const QString dest = pathFor(r.attachment.id);
-  if(contains(r.attachment.id) && QFileInfo(dest).size() == size) {
-    // Same bytes, same name: already here. The id is a hash of the content, so
-    // the file on disk is this file.
+  const QFileInfo target(dest);
+  if(isLinkLike(target) || (target.exists() && !target.isFile())) {
     QFile::remove(tempPath);
-    r.deduplicated = true;
+    r.error = AddResult::WriteFailed;
     return r;
   }
-  // A file under the id that is not the right size is damage (a copy cut
-  // short); the fresh bytes replace it.
-  if(QFileInfo::exists(dest)) {
-    QFile::setPermissions(dest, QFile::ReadOwner | QFile::WriteOwner);
-    QFile::remove(dest);
+  if(target.exists() && target.size() == size) {
+    QFile existing(dest);
+    QCryptographicHash check(QCryptographicHash::Sha256);
+    if(!existing.open(QIODevice::ReadOnly) || !check.addData(&existing)) {
+      QFile::remove(tempPath);
+      r.error = AddResult::Unreadable;
+      return r;
+    }
+    if(check.result() == sha) {
+      QFile::remove(tempPath);
+      r.deduplicated = true;
+      return r;
+    }
+  }
+  // The old file may have been edited outside Tabless, even without
+  // changing its length. Preserve it until the replacement is in place.
+  const QString damaged = target.exists() ? m_dir + QStringLiteral("/.damaged-") + QUuid::createUuid().toString(QUuid::Id128) +
+                                                QLatin1Char('-') + r.attachment.id
+                                          : QString();
+  if(!damaged.isEmpty() && !QFile::rename(dest, damaged)) {
+    QFile::remove(tempPath);
+    r.error = AddResult::WriteFailed;
+    return r;
   }
   if(!moveIntoPlace(tempPath, dest)) {
+    if(!damaged.isEmpty()) {
+      QFile::rename(damaged, dest);
+    }
     QFile::remove(tempPath);
     r.error = AddResult::WriteFailed;
     return r;
@@ -450,7 +634,7 @@ AddResult Store::commitTemp(const QString& tempPath, const QByteArray& sha, cons
   return r;
 }
 
-AddResult Store::addFile(const QString& path, const QString& displayName, qint64 maxBytes) const {
+AddResult Store::addFile(const QString& path, const QString& displayName, qint64 maxBytes, const QString& expectedId) const {
   AddResult r;
   const QFileInfo fi(path);
   const QString name = displayName.isEmpty() ? fi.fileName() : displayName;
@@ -525,6 +709,11 @@ AddResult Store::addFile(const QString& path, const QString& displayName, qint64
     return r;
   }
   tmp.close();
+  if(!expectedId.isEmpty() && idFor(hash.result(), name) != expectedId) {
+    QFile::remove(tempPath);
+    r.error = AddResult::Unreadable;
+    return r;
+  }
   return commitTemp(tempPath, hash.result(), name, mimeFor(name, head), total);
 }
 
@@ -569,7 +758,7 @@ QStringList Store::ids() const {
 
 bool Store::remove(const QString& id) const {
   const QString p = pathFor(id);
-  if(p.isEmpty() || !QFileInfo::exists(p)) {
+  if(!contains(id)) {
     return false;
   }
   QFile::setPermissions(p, QFile::ReadOwner | QFile::WriteOwner);
@@ -655,10 +844,99 @@ bool hashFile(const QString& path, qint64 maxBytes, QByteArray* sha, QByteArray*
     hash.addData(chunk);
   }
   *sha = hash.result();
-  return *size <= maxBytes;
+  return f.error() == QFileDevice::NoError && *size <= maxBytes;
 }
 
 }  // namespace
+
+// Never overwrite an existing user file with a name that happens to match a
+// store ID. An earlier export can be reused only if the bytes still match.
+bool exportVaultAttachment(const Store& store, const QDir& root, const QString& id) {
+  const QString dir = QStringLiteral("attachments");
+  const QFileInfo folder(root.filePath(dir));
+  if(!store.contains(id) || folder.isSymLink() || folder.isJunction() || !root.mkpath(dir)) {
+    return false;
+  }
+  const QString path = root.filePath(dir + QLatin1Char('/') + id);
+  const QFileInfo target(path);
+  if(target.isSymLink() || target.isJunction()) {
+    return false;
+  }
+  if(target.exists()) {
+    QFile existing(path);
+    if(!target.isFile() || target.size() != QFileInfo(store.pathFor(id)).size() || !existing.open(QIODevice::ReadOnly)) {
+      return false;
+    }
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    return hash.addData(&existing) && heap::attachments::idFor(hash.result(), id) == id;
+  }
+  QFile source(store.pathFor(id));
+  const QString temp = root.filePath(dir + QStringLiteral("/.export-") + QUuid::createUuid().toString(QUuid::Id128));
+  QFile staged(temp);
+  if(!source.open(QIODevice::ReadOnly) || !staged.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+    return false;
+  }
+  auto cleanup = qScopeGuard([&] {
+    staged.close();
+    QFile::remove(temp);
+  });
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  while(!source.atEnd()) {
+    const auto bytes = source.read(kChunk);
+    if(bytes.isEmpty() || staged.write(bytes) != bytes.size()) {
+      return false;
+    }
+    hash.addData(bytes);
+  }
+  if(source.error() != QFile::NoError || idFor(hash.result(), id) != id || !staged.flush()) {
+    return false;
+  }
+  staged.close();
+  if(!QFile::rename(temp, path)) {
+    return false;
+  }
+  cleanup.dismiss();
+  return true;
+}
+
+QString restoreVaultRefs(const QString& markdown, const QHash<QString, QStringList>& originals) {
+  if(originals.isEmpty() || !markdown.contains(QLatin1String(kRefPrefix))) {
+    return markdown;
+  }
+  const auto targets = linkTargets(markdown);
+  QHash<QString, int> used;
+  QString restored;
+  qsizetype last = 0;
+  auto it = linkPattern().globalMatch(markdown);
+  while(it.hasNext()) {
+    const auto m = it.next();
+    if(!hasTarget(targets, m)) {
+      continue;
+    }
+    const QString target = m.captured(3);
+    if(!target.startsWith(QLatin1String(kRefPrefix))) {
+      continue;
+    }
+    const QString id = linkedId(target);
+    const auto found = originals.constFind(id);
+    if(found == originals.cend() || found->isEmpty()) {
+      continue;
+    }
+    const qsizetype index = std::min<qsizetype>(used[id]++, found->size() - 1);
+    restored += QStringView(markdown).mid(last, m.capturedStart(3) - last);
+    auto original = found->at(index);
+    const bool angled = original.startsWith(QLatin1Char('<'));
+    if(angled) {
+      original = original.mid(1, original.size() - 2);
+    }
+    original.chop(logBookmark(original).size());
+    original += logBookmark(target);
+    restored += angled ? QLatin1Char('<') + original + QLatin1Char('>') : original;
+    last = m.capturedEnd(3);
+  }
+  restored += QStringView(markdown).mid(last);
+  return restored;
+}
 
 VaultRefResult importVaultRefs(
     const QString& markdown, const QDir& vaultRoot, const QString& noteRelativePath, const Store* store, bool ru) {
@@ -676,11 +954,15 @@ VaultRefResult importVaultRefs(
     noteDir.clear();
   }
   QHash<QString, QString> done;  // resolved path → id
+  const auto targets = linkTargets(markdown);
   QString rebuilt;
   qsizetype last = 0;
   auto it = linkPattern().globalMatch(markdown);
   while(it.hasNext()) {
     const QRegularExpressionMatch m = it.next();
+    if(!hasTarget(targets, m)) {
+      continue;
+    }
     QString target = m.captured(3);
     const bool angled = target.startsWith(QLatin1Char('<'));
     if(angled) {
@@ -688,6 +970,13 @@ VaultRefResult importVaultRefs(
     }
     const QString real = resolveInVault(target, vaultRoot, rootCanonical, noteDir);
     if(real.isEmpty()) {
+      const auto path = target.left(target.size() - logBookmark(target).size());
+      const QString cleaned = QDir::cleanPath(QDir::fromNativeSeparators(path));
+      const QString fileName = QFileInfo(cleaned).fileName();
+      if((cleaned.startsWith(QLatin1String(kRefPrefix)) || cleaned.contains(QLatin1String("/attachments/"))) && isValidId(fileName) &&
+         !cleaned.contains(QLatin1Char(':'))) {
+        out.warnings << errorText(AddResult::NotFound, noteRelativePath + QStringLiteral(" · ") + fileName, ru);
+      }
       continue;
     }
     QString id = done.value(real);
@@ -730,8 +1019,10 @@ VaultRefResult importVaultRefs(
       id = a.id;
       done.insert(real, id);
       out.attachments.append(a);
+      out.sources.append(real);
     }
-    const QString newTarget = QString::fromLatin1(kRefPrefix) + id;
+    out.originals[id].append(m.captured(3));
+    const QString newTarget = QString::fromLatin1(kRefPrefix) + id + logBookmark(target);
     if(newTarget == target) {
       continue;
     }

@@ -18,6 +18,10 @@ AppMenu {
     // What the field is, for the context line; none when empty.
     property string context: ""
     property string attachmentId: ""
+    property bool canReport: false
+    property bool canShareReport: false
+    signal reportRequested()
+    signal previewReportRequested()
     // The field reads "[[" as the start of a link to a task or a note.
     property bool taskLink: false
     // Paste goes to the host as pasteRequested() (a note pastes a file as a
@@ -98,6 +102,20 @@ AppMenu {
         }
     }
     AppMenuItem {
+        objectName: "text-edit-report"
+        visible: menu.canReport && menu._hasSelection
+        height: visible ? implicitHeight : 0
+        text: I18n.t("notes.incident.create")
+        onTriggered: menu.reportRequested()
+    }
+    AppMenuItem {
+        objectName: "text-edit-share-report"
+        visible: menu.canShareReport
+        height: visible ? implicitHeight : 0
+        text: I18n.t("notes.incident.preview")
+        onTriggered: menu.previewReportRequested()
+    }
+    AppMenuItem {
         objectName: "text-edit-copy-all"
         text: I18n.t("textmenu.copyAll")
         visible: !menu._editable && !menu._secret
@@ -153,7 +171,7 @@ AppMenu {
         visible: menu._inTable
         height: visible ? implicitHeight : 0
         text: I18n.t("notes.table.rowAbove")
-        keyText: AppController.shortcutText("notes.table.rowAbove")
+        keyText: I18n.shortcut("notes.table.rowAbove")
         danger: false
         onTriggered: menu.tableAction("rowAbove")
     }
@@ -162,7 +180,7 @@ AppMenu {
         visible: menu._inTable
         height: visible ? implicitHeight : 0
         text: I18n.t("notes.table.rowBelow")
-        keyText: AppController.shortcutText("notes.table.rowBelow")
+        keyText: I18n.shortcut("notes.table.rowBelow")
         danger: false
         onTriggered: menu.tableAction("rowBelow")
     }
@@ -171,7 +189,7 @@ AppMenu {
         visible: menu._inTable
         height: visible ? implicitHeight : 0
         text: I18n.t("notes.table.columnLeft")
-        keyText: AppController.shortcutText("notes.table.columnLeft")
+        keyText: I18n.shortcut("notes.table.columnLeft")
         danger: false
         onTriggered: menu.tableAction("columnLeft")
     }
@@ -180,7 +198,7 @@ AppMenu {
         visible: menu._inTable
         height: visible ? implicitHeight : 0
         text: I18n.t("notes.table.columnRight")
-        keyText: AppController.shortcutText("notes.table.columnRight")
+        keyText: I18n.shortcut("notes.table.columnRight")
         danger: false
         onTriggered: menu.tableAction("columnRight")
     }
@@ -189,7 +207,7 @@ AppMenu {
         visible: menu._inTable
         height: visible ? implicitHeight : 0
         text: I18n.t("notes.table.deleteRow")
-        keyText: AppController.shortcutText("notes.table.deleteRow")
+        keyText: I18n.shortcut("notes.table.deleteRow")
         danger: true
         onTriggered: menu.tableAction("deleteRow")
     }
@@ -198,7 +216,7 @@ AppMenu {
         visible: menu._inTable
         height: visible ? implicitHeight : 0
         text: I18n.t("notes.table.deleteColumn")
-        keyText: AppController.shortcutText("notes.table.deleteColumn")
+        keyText: I18n.shortcut("notes.table.deleteColumn")
         danger: true
         onTriggered: menu.tableAction("deleteColumn")
     }

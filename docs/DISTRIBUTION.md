@@ -1,102 +1,64 @@
-# Distribution channels
+# Getting Tabless 0.14.1
 
-Every build of Tabless ships from [GitHub Releases](https://github.com/sectapunterx/tabless/releases).
-Package-manager manifests reuse those same release assets. This doc tracks each
-free channel, the manifest that feeds it, and the exact steps to submit/update.
+Use the [latest stable release](https://github.com/sectapunterx/tabless/releases/latest).
+Check that GitHub marks `v0.14.1` as **Latest** before looking for the filenames
+below. A tag can be visible as a pre-release while the full checks are running.
+If the latest tag is different, use the files and checksums for that tag.
 
-| Channel | Manifest | Status | Submission |
-|---------|----------|--------|------------|
-| **Scoop** (Windows) | [`bucket/tabless.json`](../bucket/tabless.json) | ✅ live in this repo | none — this repo *is* the bucket |
-| **winget** (Windows) | [`packaging/winget/`](../packaging/winget/) | ⏳ submitted: [microsoft/winget-pkgs#453436](https://github.com/microsoft/winget-pkgs/pull/453436) | PR to `microsoft/winget-pkgs` |
-| **Flathub** (Linux) | [`packaging/flatpak/`](../packaging/flatpak/) | ✅ built + linted in CI, PR from the next tag | PR to `flathub/flathub` |
-| **Homebrew tap** (macOS) | [`packaging/homebrew/`](../packaging/homebrew/) | ✅ live: [`sectapunterx/homebrew-tabless`](https://github.com/sectapunterx/homebrew-tabless) | push the bumped cask to the tap on each release |
+## Stable packages
 
-Other channels (AUR, Snap, Chocolatey, Homebrew) are not set up yet — they need
-external accounts. See "Not yet done" below.
+| System | Release file | Installation |
+| --- | --- | --- |
+| Windows x64 | `tabless-v0.14.1-windows-setup.exe` | Choose the current user for a personal install. The default all-users install needs administrator rights. |
+| Windows x64, portable | `tabless-v0.14.1-windows-portable.zip` | Extract the entire ZIP into its own writable folder and start `tabless.exe`. Use `tabless-cli.exe` in a terminal. |
+| macOS 12+ on Apple silicon | `tabless-v0.14.1-macos.dmg` | Drag `Tabless.app` to Applications and eject the disk image. The build targets arm64. |
+| Linux x86_64 | `tabless-v0.14.1-linux-x86_64.AppImage` | Allow execution in the file properties and run the AppImage. It includes Qt. |
 
----
+The Windows binaries are unsigned. The macOS app has an ad hoc signature and
+lacks Apple notarization. On a managed computer, use an approved package.
+If installation is blocked, stop and ask IT for an approved build.
 
-## Scoop — works now
+Download `SHA256SUMS` from the same release. Compare the hash of the file
+you downloaded with the line matching its **exact filename**. Discard a
+mismatched download.
 
-This repository is a Scoop bucket (`bucket/tabless.json`; `bucket/lowkey.json`
-and `bucket/heap.json` are the same manifest under the old names, so an app
-installed as `lowkey` or `heap` before a rename keeps updating). Users install with:
+| System | Example for one download |
+| --- | --- |
+| Windows PowerShell | `Get-FileHash -Algorithm SHA256 .\tabless-v0.14.1-windows-setup.exe` |
+| macOS | `shasum -a 256 tabless-v0.14.1-macos.dmg` |
+| Linux | `sha256sum tabless-v0.14.1-linux-x86_64.AppImage` |
 
-```powershell
-scoop bucket add tabless https://github.com/sectapunterx/tabless
-scoop install tabless
-```
+The release also includes a software bill of materials,
+`tabless-v0.14.1-sbom.spdx.json`. See [release verification](PACKAGING.md#release-verification)
+for build provenance and [in-app updates](PACKAGING.md#in-app-updates) for
+upgrading a copy you already use. The portable ZIP keeps program files together.
+[Your data](DATA.md#where-your-data-lives) lives in the same per-user location
+as an installed copy by default.
 
-The manifest installs Tabless 0.10.0 (`tabless-v0.10.0-windows-portable.zip`) with
-`tabless` and `tabless-cli` on PATH. Its `post_install` deletes `tabless-portable.txt`
-from the unpacked folder: Scoop owns the updates of that folder, and with the marker
-the in-app updater would overwrite it. The app then points to the release page
-instead. `autoupdate` rewrites the URL and hash but never `bin`, so a rename of the
-executable is a hand edit of all three files.
+## Package-manager recipes
 
-`checkver: github` + `autoupdate` mean the manifest tracks the latest GitHub
-release automatically; on a new release update `version`/`url`/`hash` in all three files (or run
-`scoop update`/`checkver -u` from a Scoop clone).
+The release workflow publishes the four desktop packages above. Updating a
+recipe here and publishing it to a package manager are separate steps.
+**The Scoop bucket in this repository still points to 0.10.0.** Use the
+Windows setup or portable ZIP for 0.14.1.
 
-To also get into the shared **Extras** bucket (more discoverable), open a PR to
-[`ScoopInstaller/Extras`](https://github.com/ScoopInstaller/Extras) with a copy
-of `bucket/tabless.json`.
+| Recipe in this repository | Checked-in version | Maintenance before distribution |
+| --- | --- | --- |
+| [Scoop](../bucket/tabless.json) | 0.10.0 | Update the ZIP URL and hash in the Tabless manifest. Test the desktop app, the CLI and removal of the portable marker. |
+| [WinGet](../packaging/winget/) | 0.10.0 | Set `PackageVersion` in all three manifests. Update the setup URL and SHA-256 for both user and machine scope. |
+| [Homebrew cask](../packaging/homebrew/README.md) | 0.10.0 | Verify the DMG and update the cask in the separate tap. |
+| [Flatpak](../packaging/flatpak/) | Source tag `v0.14.1` | Update the metainfo and pin the release tag and commit in the downstream submission. Flathub publication is separate. |
 
-## winget — submitted
+Scoop's `checkver` and `autoupdate` fields help maintainers prepare a new
+manifest. They do not publish one. For WinGet, run
+`winget validate --manifest packaging\winget` and submit the versioned
+manifests to [winget-pkgs](https://github.com/microsoft/winget-pkgs).
 
-Manifests live in `packaging/winget/` (schema 1.12.0, what winget-pkgs asks for):
-`sectapunterx.Tabless.yaml`, `.installer.yaml`, `.locale.en-US.yaml` (package
-identifier `sectapunterx.Tabless`, moniker `tabless`).
+The [Flatpak workflow](../.github/workflows/flatpak.yml) tests the local
+checkout in place of the tagged source on packaging changes or manual runs.
+It builds against KDE 6.11 with QtKeychain, tests startup offscreen, on X11
+and on Wayland, and lints the manifest and repository. It does not publish
+a Flatpak to the stable release. A Flatpak installation gets updates through
+its package manager.
 
-1. Validate + test locally (Windows):
-   ```powershell
-   winget validate --manifest packaging\winget
-   winget install --manifest packaging\winget   # optional smoke install
-   ```
-2. Submit — easiest with wingetcreate:
-   ```powershell
-   winget install Microsoft.WingetCreate
-   wingetcreate submit --token <gh-token> packaging\winget
-   ```
-   or manually fork [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs),
-   copy the three files to
-   `manifests/s/sectapunterx/Tabless/<version>/`, and open a PR.
-3. On each release, bump `PackageVersion` + `InstallerUrl` + `InstallerSha256`
-   (`sha256sum tabless-<ver>-windows-setup.exe`) and repeat. `wingetcreate update`
-   automates this.
-
-> The installer is currently **unsigned**; winget's automated validation still
-> accepts it, but signing (see [PACKAGING.md](PACKAGING.md)) is recommended.
-
-## Flathub — ready, submitted from the next release tag
-
-Files in `packaging/flatpak/`: manifest `io.github.sectapunterx.tabless.yaml`,
-`io.github.sectapunterx.tabless.metainfo.xml`, `io.github.sectapunterx.tabless.desktop`
-(app id `io.github.sectapunterx.tabless`). The manifest builds a release tag against the
-KDE 6.11 runtime, with QtKeychain built as its own module.
-
-Inside a Flatpak Tabless makes no update check and offers no download or feature build:
-Flathub forbids it, and the software centre updates the app. Settings → About says so.
-
-- **CI:** `.github/workflows/flatpak.yml` builds the manifest from the checkout on every
-  PR that touches `packaging/flatpak/`, runs `tabless --smoke` in it (offscreen, X11 and
-  Wayland), and runs `flatpak-builder-lint` on the manifest and the built repo, as
-  Flathub's own CI does.
-- **At each release:** put the release on top of `<releases>` in the metainfo before
-  tagging, then set the manifest's `tag:` and `commit:` to the new tag.
-- **Submit (once):** fork [`flathub/flathub`](https://github.com/flathub/flathub), branch
-  off `new-pr`, add the manifest (with `tag` + `commit` of a released tag), open a PR. On
-  approval you get `flathub/io.github.sectapunterx.tabless`; bump `tag`/`commit` there for
-  each release.
-
----
-
-## Not yet done (need external accounts)
-
-| Channel | What's needed |
-|---------|---------------|
-| **Homebrew Cask** (official) | PR to `homebrew/homebrew-cask` — needs notarization and has a notability bar; the own tap above covers it until then |
-| **AUR** (Arch) | AUR account + SSH key; push a `PKGBUILD` |
-| **Snap Store** | Snapcraft account; `snapcraft.yaml` + `snapcraft upload` |
-| **Chocolatey** | community account + API key; `.nuspec` + `choco push` |
-| **Microsoft Store** | $19 one-time dev account + MSIX packaging (removes SmartScreen entirely) |
+For a local build, see [Building Tabless](BUILDING.md).

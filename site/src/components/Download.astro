@@ -1,14 +1,11 @@
 ---
-// The download page, one per language: every file of the latest release with its size (from the
-// GitHub Releases API at build time, src/data/releases.fallback.json when it is unreachable),
-// Scoop, the AppImage, building from source, and what happens to data from lowkey and heap.
 import Page from '../layouts/Page.astro';
 import { copy, type Lang } from '../data/i18n';
 import { getLatestRelease } from '../lib/github';
-import { assetsByOS, formatDate, megabytes, primaryAssets, versionOf } from '../lib/releases';
+import { formatDate, megabytes, versionOf } from '../lib/releases';
 import { OS_LABEL } from '../lib/os';
-import { GITHUB_URL, RELEASES_URL, REPO } from '../lib/site';
-import { scoopVersion } from '../lib/scoop';
+import { GITHUB_URL, RELEASES_URL, LATEST_URL, TOUR_VERSION } from '../lib/site';
+import { canUseScoop } from '../lib/scoop';
 
 interface Props {
   lang: Lang;
@@ -16,41 +13,40 @@ interface Props {
 const { lang } = Astro.props;
 const t = copy[lang];
 const d = t.dl;
-
 const latest = await getLatestRelease();
-const byOS = assetsByOS(latest);
 const order = ['windows', 'macos', 'linux'] as const;
-const image = byOS.linux[0]?.name ?? 'tabless-*-linux-x86_64.AppImage';
-const checkout = REPO.split('/')[1];
-// Scoop only while the bucket installs this very release (src/lib/scoop.ts)
-const ways = [
-  ...(scoopVersion() === versionOf(latest.tag) ? [{ h: d.scoopH, p: d.scoopP, code: `scoop bucket add tabless ${GITHUB_URL}\nscoop install tabless` }] : []),
-  { h: d.appimageH, p: d.appimageP, code: `chmod +x ${image}\n./${image}` },
-  { h: d.sourceH, p: d.sourceP, code: `git clone ${GITHUB_URL}.git\ncmake -S ${checkout} -B build -DCMAKE_BUILD_TYPE=Release\ncmake --build build -j` },
-];
+const checks = {
+  windows: 'Get-FileHash -Algorithm SHA256 .\\',
+  macos: 'shasum -a 256 ',
+  linux: 'sha256sum ',
+};
+const setup = latest && canUseScoop(latest) ? `scoop bucket add tabless ${GITHUB_URL}\nscoop install tabless` : null;
 ---
 
-<Page
-  lang={lang}
-  path="download/"
-  title={d.title}
-  description={d.description.replace('{v}', versionOf(latest.tag))}
-  downloadHref={RELEASES_URL + '/latest'}
-  primary={JSON.stringify(primaryAssets(latest))}
->
-  <section class="dlp" data-name={t.download}>
-    <p class="kicker">{d.kicker.replace('{v}', versionOf(latest.tag)).replace('{date}', formatDate(latest.date, lang))}</p>
+<Page lang={lang} path="download/" breadcrumb={t.download} title={d.title} description={d.description}>
+  <section class="dlp" data-name={t.download} data-release-status={latest ? 'complete' : 'unavailable'}>
+    <p class="kicker">{latest ? d.kicker.replace('{v}', versionOf(latest.tag)).replace('{date}', formatDate(latest.date, lang)) : d.stable}</p>
     <h1 class="h2">{d.h}</h1>
-    <p class="lede">{d.p}</p>
+    <p class="lede">{latest ? d.p : d.fallback} <a href={LATEST_URL}>{d.latest}</a></p>
     <p class="mobile-note muted" data-mobile-note hidden>{d.mobile}</p>
+    {latest && (
+      <p class="files-note">
+        <a href={latest.url}>{d.notesLink}</a> · <a href={latest.sums.url}>SHA256SUMS</a>
+        {latest.sbom && <> · <a href={latest.sbom.url}>{d.sbom}</a></>}
+      </p>
+    )}
 
+    {latest?.tag === 'v' + TOUR_VERSION && (
+      <p class="upgrade"><strong>{t.changes.upgrade}</strong> {t.changes.save}</p>
+    )}
     <div class="os-cols">
-      {
-        order.map((os) => (
-          <div class="os-col" data-os={os}>
-            <h2>{OS_LABEL[os]}</h2>
+      {order.map((os) => (
+        <div class="os-col" data-os={os}>
+          <h2>{OS_LABEL[os]}</h2>
+          <p class="muted os-note">{d.notes[os]}</p>
+          {latest && (
             <ul class="files" data-files>
-              {byOS[os].map((a) => (
+              {latest.packages[os].map((a) => (
                 <li>
                   <a href={a.url} title={a.name}>
                     <span class="f-kind">{t.kinds[a.kind]}</span>
@@ -60,33 +56,43 @@ const ways = [
                 </li>
               ))}
             </ul>
-            <p class="muted os-note">{d.notes[os]}</p>
-          </div>
-        ))
-      }
-    </div>
-
-    <div class="ways" data-ways>
-      {
-        ways.map((w) => (
-          <div class="way">
-            <div class="scoop">
-              <div class="scoop-bar mono">
-                <span>{w.h}</span>
-                <button type="button" class="copy" data-copy={w.code} data-done={t.get.copied}>{t.get.copy}</button>
-              </div>
-              <pre class="mono">{w.code}</pre>
-            </div>
-            <p class="muted">{w.p}</p>
-          </div>
-        ))
-      }
+          )}
+          {latest && (
+            <details class="file-check">
+              <summary>{d.verify}</summary>
+              <p class="muted">{os === 'windows' ? d.shell : d.terminal}</p>
+              {latest.packages[os].map((a) => (
+                <div class="scoop">
+                  <div class="scoop-bar mono">
+                    <span>{t.kinds[a.kind]}</span>
+                    <button type="button" class="copy" data-copy={checks[os] + a.name} data-done={t.get.copied}>{t.get.copy}</button>
+                  </div>
+                  <pre class="mono">{checks[os] + a.name}</pre>
+                </div>
+              ))}
+              <p class="muted">{d.compare}</p>
+            </details>
+          )}
+        </div>
+      ))}
     </div>
 
     <div class="trio">
       {d.facts.map(([h, p]) => <div class="tcard"><h3>{h}</h3><p>{p}</p></div>)}
     </div>
+    <p class="muted os-note">{d.offline} <code>--no-update-check</code></p>
 
-    <p class="files-note"><a href={RELEASES_URL}>{d.all}</a></p>
+    {setup && (
+      <div class="scoop">
+        <div class="scoop-bar mono">
+          <span>Scoop · Windows</span>
+          <button type="button" class="copy" data-copy={setup} data-done={t.get.copied}>{t.get.copy}</button>
+        </div>
+        <pre class="mono">{setup}</pre>
+      </div>
+    )}
+    <p class="files-note">
+      <a href={GITHUB_URL + '/blob/master/docs/BUILDING.md'}>{d.sourceH}</a> · <a href={RELEASES_URL}>{d.all}</a>
+    </p>
   </section>
 </Page>

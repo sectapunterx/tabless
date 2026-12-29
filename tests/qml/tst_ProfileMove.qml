@@ -47,6 +47,45 @@ TestCase {
         AppController.clearPendingUndo();
     }
 
+    function test_json_transfer_keyboard_cancel_and_apply() {
+        const profile = AppController.createProfile("Transfer " + Date.now(), "");
+        verify(profile.length > 0);
+        tc.made.push(profile);
+        tc.mk("Profile file probe");
+        const path = String(AppController.dataDir).replace(/\\/g, "/");
+        const url = "file://" + (path.startsWith("/") ? "" : "/") + path + "/profile-transfer-probe.json";
+        const transfer = AppController.profileTransfer;
+        verify(transfer.exportFile(url));
+        tryCompare(transfer, "busy", false, 10000);
+        const dlg = createTemporaryQmlObject("import TodoCpp; ProfileImportDialog {}", tc.win.contentItem);
+        verify(dlg !== null);
+        dlg.openFor(url);
+        tryCompare(dlg, "opened", true);
+        tryCompare(dlg, "reading", false);
+        verify(dlg.canApply, JSON.stringify(dlg.preview));
+        compare(dlg.preview.tasks, 1);
+        const choices = findChild(dlg.contentItem, "profile-import-choices");
+        tryVerify(() => choices.activeFocus);
+        keyClick(Qt.Key_Down);
+        compare(dlg.choice, "merge");
+        keyClick(Qt.Key_Escape);
+        tryCompare(dlg, "visible", false);
+        verify(!transfer.apply(true));
+        compare(AppController.activeProfileId, profile);
+
+        dlg.openFor(url);
+        tryCompare(dlg, "opened", true);
+        tryVerify(() => dlg.canApply && choices.activeFocus);
+        compare(dlg.choice, "new");
+        keyClick(Qt.Key_Return);
+        tryCompare(dlg, "visible", false, 10000);
+        const imported = AppController.activeProfileId;
+        verify(imported !== profile);
+        tc.made.push(imported);
+        compare(AppController.tasks.rowCount(), 1);
+        verify(!transfer.busy);
+    }
+
     function mk(title) {
         const d = AppController.newTaskDraft("todo");
         d._isNew = true;
@@ -71,6 +110,96 @@ TestCase {
         const found = !!AppController.taskById(taskId).id;
         AppController.activeProfileId = keep;
         return found;
+    }
+
+    // The profile signal precedes layout of the new Today view. The
+    // confirmation also needs its first frame after reopening in Russian.
+    // Wait for the rendered target, then verify the actual pointer click.
+    function clickVisibleButton(button) {
+        tryVerify(() => button && button.visible && button.enabled && button.width > 0 && button.height > 0);
+        waitForPolish(button.parent);
+        waitForRendering(button, 350);
+        waitForPolish(button.parent);
+        tryVerify(() => {
+            const p = button.mapToItem(tc.win.contentItem, button.width / 2, button.height / 2);
+            return p.x > 0 && p.y > 0 && p.x < tc.win.width && p.y < tc.win.height;
+        });
+        let clicks = 0;
+        function countClick() { ++clicks; }
+        button.clicked.connect(countClick);
+        mouseClick(button, button.width / 2, button.height / 2);
+        button.clicked.disconnect(countClick);
+        compare(clicks, 1);
+    }
+
+    function test_example_exit_returns_to_the_origin_and_removal_always_asks() {
+        const origin = tc.other("Example origin");
+        const before = AppController.selectedDate;
+        const dialog = findChild(tc.win, "remove-example-dialog");
+        verify(dialog !== null);
+        try {
+            AppController.activeProfileId = origin;
+            const day = new Date(2026, 8, 24);
+            AppController.selectedDate = day;
+            tc.win.openExample();
+            tryCompare(AppController, "activeProfileId", "tabless-example");
+            verify(AppController.hasExample());
+            const leave = findChild(tc.win, "today-leave-example");
+            clickVisibleButton(leave);
+            tryCompare(AppController, "activeProfileId", origin);
+            compare(AppController.selectedDate.toDateString(), day.toDateString());
+            verify(AppController.hasExample(), "leaving must preserve the example");
+
+            tc.win.openExample();
+            tryCompare(AppController, "activeProfileId", "tabless-example");
+            tc.win.removeExample();
+            tryVerify(() => dialog.opened, 3000, "an apparently untouched sample still needs confirmation");
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !dialog.opened);
+            verify(AppController.hasExample());
+            const task = tc.mk("My changes in the example");
+            tc.win.removeExample();
+            tryVerify(() => dialog.opened);
+            clickVisibleButton(findChild(dialog, "remove-example-confirm"));
+            tryVerify(() => !AppController.hasExample());
+            AppController.undo();
+            tryCompare(AppController, "activeProfileId", "tabless-example");
+            compare(AppController.taskById(task).title, "My changes in the example");
+        } finally {
+            if (dialog.opened) dialog.close();
+            if (AppController.hasExample()) AppController.removeExample();
+            AppController.selectedDate = before;
+        }
+    }
+
+    function test_workspace_filters_survive_quick_switch_and_settings_reload() {
+        const original = tc.win.searchText;
+        const b = other("qa");
+        const filter = 'source:jira AND (priority:p0 OR remote:"On Hold") is:open';
+        tc.win.searchText = filter;
+        tc.win.boardSortMode = "due-desc";
+        tc.win.prioritiesFilter = { P0: true, P1: true };
+        tc.win.setListGroupBy("flat");
+        // Switch before either debounce timer can fire.
+        AppController.activeProfileId = b;
+        compare(tc.win.searchText, "is:open");
+        compare(tc.win.boardSortMode, "manual");
+        compare(tc.win.listGroupBy, "tickets");
+        tc.win.searchText = "source:local p2";
+        tc.win.setListGroupBy("status");
+        AppController.activeProfileId = tc.pA;
+        compare(tc.win.searchText, filter);
+        compare(tc.win.listGroupBy, "flat");
+        verify(tc.win.prioritiesFilter.P0 && tc.win.prioritiesFilter.P1);
+        compare(tc.win.boardSortMode, "due-desc");
+        tc.win._restoreFilters();
+        compare(tc.win.searchText, filter);
+        AppController.activeProfileId = b;
+        compare(tc.win.searchText, "source:local p2");
+        compare(tc.win.listGroupBy, "status");
+        AppController.activeProfileId = tc.pA;
+        tc.win.searchText = original;
+        tc.win._flushFilters();
     }
 
     function test_picker_moves_and_one_undo_from_the_target_brings_it_back() {
@@ -165,6 +294,131 @@ TestCase {
         AppController.deleteTask(id);
     }
 
+    function distinctBoard() {
+        const p = tc.other("Mobile");
+        AppController.activeProfileId = p;
+        AppController.setStatusCategory("todo", "done");
+        AppController.setStatusCategory("prog", "todo");
+        AppController.renameStatus("prog", "Ready on mobile");
+        AppController.moveStatus("prog", 0);
+        compare(AppController.defaultTaskStatus(), "prog");
+        AppController.activeProfileId = tc.pA;
+        compare(AppController.defaultTaskStatus(), "todo");
+        return p;
+    }
+
+    function test_profile_pick_previews_the_destination_column_and_reports_the_saved_one() {
+        const p = tc.distinctBoard();
+        const qc = createTemporaryQmlObject("import TodoCpp; QuickCapturePopup {}", tc.win.contentItem);
+        qc.open();
+        tryVerify(() => qc.opened);
+        const field = findChild(qc, "qc-input");
+        const chip = findChild(qc, "qc-column");
+        field.text = "Follow up with QA";
+        qc._pickProfile(p);
+        compare(qc._status, "prog");
+        compare(chip.value, "Ready on mobile");
+        compare(AppController.activeProfileId, tc.pA);
+        let receipt = null;
+        qc.captured.connect((title, body, id) => { receipt = {title, id}; });
+        qc._submit();
+        verify(receipt);
+        verify(receipt.title.includes("Ready on mobile"), receipt.title);
+        compare(AppController.activeProfileId, p);
+        compare(AppController.taskById(receipt.id).status, "prog");
+    }
+
+    function test_switching_profile_in_full_editor_keeps_the_chosen_column_by_id() {
+        const p = tc.distinctBoard();
+        tc.win.newTaskFull("");
+        const ed = findChild(tc.win, "task-editor");
+        tryVerify(() => ed.opened);
+        const title = findChild(ed, "te-title");
+        const box = findChild(ed, "te-status");
+        title.text = "Fix login +" + tc.nameOf(p);
+        ed._refreshTitleChips();
+        tryCompare(box, "currentText", "Ready on mobile");
+        compare(AppController.activeProfileId, tc.pA);
+        ed._chooseProfile(tc.pA);
+        compare(title.text.trim(), "Fix login");
+        compare(ed._targetProfileId, tc.pA);
+        ed._chooseProfile(p);
+        tryCompare(box, "currentText", "Ready on mobile");
+        const picked = ed.statusList().indexOf("review");
+        verify(picked >= 0);
+        box.currentIndex = picked;
+        box.activated(picked);
+        const id = ed.draft.id;
+        verify(ed._save(), ed._error);
+        compare(AppController.activeProfileId, p);
+        compare(AppController.taskById(id).status, "review");
+        compare(AppController.taskById(id).title, "Fix login");
+    }
+
+    function test_closed_only_board_needs_an_explicit_destination() {
+        const p = tc.other("Archive");
+        AppController.activeProfileId = p;
+        for (const id of AppController.statuses.map(s => s.id)) AppController.setStatusCategory(id, "done");
+        compare(AppController.defaultTaskStatus(), "");
+        const draft = AppController.newTaskDraft("");
+        draft.title = "Incident notes";
+        const ed = createTemporaryQmlObject("import TodoCpp; TaskEditor {}", tc.win.contentItem);
+        ed.showFor(draft);
+        tryVerify(() => ed.opened);
+        const box = findChild(ed, "te-status");
+        compare(box.currentIndex, -1);
+        compare(box.displayText, I18n.t("column.pick"));
+        verify(!ed._save());
+        verify(ed.opened);
+        compare(ed._error, I18n.t("column.pick"));
+        compare(AppController.tasks.rowCount(), 0);
+        const done = ed.statusList().indexOf("done");
+        verify(done >= 0);
+        box.currentIndex = done;
+        box.activated(done);
+        verify(ed._save(), ed._error);
+        compare(AppController.taskById(draft.id).status, "done");
+
+        const qc = createTemporaryQmlObject("import TodoCpp; QuickCapturePopup {}", tc.win.contentItem);
+        qc.open();
+        tryVerify(() => qc.opened);
+        const field = findChild(qc, "qc-input");
+        field.text = "Follow up";
+        qc._submit();
+        verify(qc.opened);
+        compare(field.text, "Follow up");
+        compare(qc._hint, I18n.t("column.pick"));
+        compare(AppController.tasks.rowCount(), 1);
+        qc.close();
+    }
+
+    function test_a_mixed_paste_does_not_close_a_task_on_another_board() {
+        const p = tc.distinctBoard();
+        const qc = createTemporaryQmlObject("import TodoCpp; QuickCapturePopup {}", tc.win.contentItem);
+        qc.open();
+        tryVerify(() => qc.opened);
+        const field = findChild(qc, "qc-input");
+        field.text = "Review API\nVerify client +" + tc.nameOf(p);
+        qc._pastedLines = true;
+        qc._submit();
+        compare(qc._batchRows.length, 2);
+        compare(qc._batchRows[0].column, "todo");
+        compare(qc._batchRows[1].column, "prog");
+        verify(qc._batchRows[1].label.includes("Ready on mobile"));
+        qc._submitEachLine();
+        tryVerify(() => !qc.opened);
+        compare(AppController.activeProfileId, tc.pA);
+        const last = AppController.tasks.rowCount() - 1;
+        const id = String(AppController.tasks.data(AppController.tasks.index(last, 0), Qt.UserRole + 1));
+        compare(AppController.taskById(id).title, "Review API");
+        compare(AppController.taskById(id).status, "todo");
+        AppController.activeProfileId = p;
+        const other = String(AppController.tasks.data(AppController.tasks.index(0, 0), Qt.UserRole + 1));
+        compare(AppController.taskById(other).status, "prog");
+        AppController.activeProfileId = tc.pA;
+        AppController.deleteTask(id);
+    }
+
     function test_quick_capture_plus_name_saves_into_that_profile() {
         const pB = tc.other("Side project");
         const title = "sigil capture " + Date.now();
@@ -199,8 +453,11 @@ TestCase {
         tryVerify(() => input && input.visible);
         const qc = findChild(tc.win, "quick-capture-popup");
         verify(qc, "no capture popup");
-        // What the menu item does on a pick.
-        qc._pickedProfileId = pB;
+        // The menu pick must replace a typed destination, including when
+        // the picker is used before the 80 ms preview has caught up.
+        input.text = "+" + tc.nameOf(tc.pA);
+        qc._pickProfile(pB);
+        compare(input.text, "");
         compare(qc._targetName, tc.nameOf(pB), "the header names the picked profile");
         compare(AppController.activeProfileId, tc.pA, "a pick alone switched the app");
         keyClick(Qt.Key_Escape);
@@ -210,10 +467,12 @@ TestCase {
         tc.win.runCommand("quick-capture");
         tryVerify(() => input.visible);
         compare(qc._pickedProfileId, "", "the pick outlived its capture");
-        qc._pickedProfileId = pB;
         const title = "picked capture " + Date.now();
         input.forceActiveFocus();
-        input.text = title;
+        input.text = title + " +" + tc.nameOf(tc.pA);
+        qc._pickProfile(pB);
+        compare(input.text.trim(), title);
+        compare(qc._targetId, pB);
         input.cursorPosition = input.text.length;
         keyClick(Qt.Key_Return);
         tryCompare(AppController, "activeProfileId", pB);
@@ -297,8 +556,10 @@ TestCase {
         compare(rows[0].profileName, tc.nameOf(pB));
         verify(today._sub("task", rows[0]).indexOf(tc.nameOf(pB)) >= 0, "the row names its profile");
         // Read-only here: the task keys do not reach it.
-        today.cursorVisible = true;
-        today.cursorKey = "task:" + d.id;
+        const otherRow = today._items().findIndex(it => it.kind === "task" && it.id === d.id && it.block.profileId === pB);
+        verify(otherRow >= 0);
+        today._placeIdx(otherRow);
+        compare(today._cursorItem().block.profileId, pB);
         compare(today.cursorTaskId, "");
         compare(today._actionCardId(), "");
         // Enter opens it in its own profile.

@@ -24,6 +24,9 @@ Item {
     // Optional enclosing Flickable: when given, decorations are windowed to
     // the visible viewport (+ overscan) rather than built for the whole note.
     property Flickable flickable: null
+    // A block editor positions its TextArea above the list, so its y
+    // already includes the scroll offset.
+    property Item viewport: flickable
     property bool rich: true
     // Read-only text (the tracker's): all of it drawn, boxes not clickable.
     property bool readOnly: false
@@ -62,13 +65,10 @@ Item {
     // would rebuild the overlays twice for a single scroll step.
     readonly property int _band: 384
     readonly property int _overscan: 128
-    readonly property bool _windowed: root.flickable !== null && root.flickable.height > 0 && root.editor.lineCount > 250
-    readonly property real _rawTop: root._windowed ? Math.max(0, root.flickable.contentY - root.editor.y) : 0
+    readonly property bool _windowed: root.viewport !== null && root.viewport.height > 0
+    readonly property real _rawTop: root._windowed ? Math.max(0, (root.flickable ? root.flickable.contentY : 0) - root.editor.y) : 0
     readonly property real _winTop: Math.max(0, Math.floor((root._rawTop - root._overscan) / root._band) * root._band)
-    // The highlighter already checks blockCount. Pass a real viewport even
-    // during paste, before TextArea has updated its lineCount.
-    readonly property real _winHeight: root.flickable && root.flickable.height > 0
-        ? root.flickable.height + root._band + 2 * root._overscan : 0
+    readonly property real _winHeight: root._windowed ? root.viewport.height + root._band + 2 * root._overscan : 0
     // contentsChange fires before Qt has laid out a paste. Hit-testing from
     // that signal forces a layout of the unfinished document. Coalesce the
     // text, layout and scrollbar changes before querying the final viewport.
@@ -260,12 +260,8 @@ Item {
             root.internalLinkActivated(kind, target);
             return;
         }
-        const att = /^attachments\/([0-9a-f]{32}(?:\.[a-z0-9]{1,12})?)$/.exec(link);
-        if (att) {
-            if (/\.(png|jpe?g|gif|webp|bmp)$/.test(att[1])) root.openImage(link);
-            else attOpener.open(att[1], att[1]);
-            return;
-        }
+        if (/^attachments\/[0-9a-f]{32}\.(png|jpe?g|gif|webp|bmp)$/.test(link) && root.openImage(link)) return;
+        if (attOpener.openLink(link)) return;
         linkConfirm.openLink(link);
     }
 
@@ -312,7 +308,7 @@ Item {
     // the editor does not hold the keyboard, nor ever in read-only text.
     MdHighlighter {
         id: hl
-        onDocumentRevisionChanged: Qt.callLater(root._refreshDecorations)
+        onDocumentRevisionChanged: if (root.rich) Qt.callLater(root._refreshDecorations)
         headingScale: root.headingScale
         livePreview: root.rich
         monoFamily: Theme.fontMono
@@ -337,6 +333,7 @@ Item {
             codeBg:        Theme.codeBg,
             mention:       root.quiet ? Theme.text : Theme.mention,
             ticket:        Theme.ticket,
+            wiki:          root.quiet ? Theme.text : Theme.mdTicket,
             tag:           Theme.tag,
             // Formulas in the theme's own colour, as code is.
             math:          Theme.accent,

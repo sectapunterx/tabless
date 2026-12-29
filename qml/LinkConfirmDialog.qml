@@ -21,6 +21,10 @@ QQC.Dialog {
     // Opens mailto directly, asks about the rest.
     function openLink(url) {
         if (!url) return;
+        if (/^tabless:\/\//i.test(url)) {
+            if (!AppController.handleDeepLink(String(url))) AppController.showToast(I18n.t("deepLink.invalid"));
+            return;
+        }
         // heap:// is followed by the view before it gets here; mail opens
         // straight away, through the app's one external opener.
         if (/^mailto:/i.test(url)) {

@@ -100,8 +100,13 @@ QVector<MdSection> searchSections(const QString& markdown, int bodyCap) {
   const QVector<MdHeading> headings = outline(src, ast);
 
   const auto capped = [bodyCap](QString text) {
+    // The full index needs actual newlines to reveal the matched line, even
+    // after fenced code, an empty paragraph, or a Setext heading.
+    if(bodyCap <= 0) {
+      return text;
+    }
     text = text.simplified();
-    if(bodyCap > 0 && text.size() > bodyCap) {
+    if(text.size() > bodyCap) {
       text.truncate(bodyCap);
     }
     return text;
@@ -114,7 +119,7 @@ QVector<MdSection> searchSections(const QString& markdown, int bodyCap) {
   const int firstHeadingLine = headings.isEmpty() ? src.lineCount() : headings.first().line;
   if(firstHeadingLine > 0) {
     const QString preamble = capped(src.textForLines(0, firstHeadingLine - 1));
-    if(!preamble.isEmpty()) {
+    if(!preamble.trimmed().isEmpty()) {
       sections.append(MdSection{QString(), preamble, 0});
     }
   }
@@ -142,7 +147,7 @@ QVector<MdSection> searchSections(const QString& markdown, int bodyCap) {
       last = std::min(last, headings.at(h + 1).line - 1);
     }
     const QString own = last >= heading.sectionFirstLine ? src.textForLines(heading.sectionFirstLine, last) : QString();
-    sections.append(MdSection{path.join(QStringLiteral(" · ")), capped(own), heading.line});
+    sections.append(MdSection{path.join(QStringLiteral(" · ")), capped(own), heading.line, heading.sectionFirstLine});
   }
   return sections;
 }

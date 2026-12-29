@@ -63,6 +63,7 @@ class TaskFilterProxy : public QSortFilterProxyModel {
 
  public:
   explicit TaskFilterProxy(QObject* parent = nullptr);
+  void setSourceModel(QAbstractItemModel* source) override;
 
   QString status() const {
     return m_status;
@@ -158,6 +159,8 @@ class TaskFilterProxy : public QSortFilterProxyModel {
   void refilter();
 
   bool m_refiltering = false;
+  bool m_blockRefreshPending = false;
+  QList<QMetaObject::Connection> m_blockConnections;
   QString m_status;
   bool m_showArchived = false;
   bool m_archivedOnly = false;

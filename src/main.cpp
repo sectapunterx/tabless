@@ -23,6 +23,9 @@
 #include "platform/SingleInstance.h"
 #include "platform/Sound.h"
 #include "storage/StateIO.h"
+#ifdef Q_OS_MACOS
+#include "update/UpdateInstall.h"
+#endif
 
 #include <QApplication>
 #include <QCommandLineOption>
@@ -50,6 +53,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
+#include <utility>
 
 #ifdef Q_OS_MACOS
 #include "platform/MacWindow.h"
@@ -80,6 +84,7 @@ struct CliOptions {
   QString notifyUri;
   QString deepLinkUri;
   QString openTask;  // `heap open <id>` started this window on that task
+  QString openTaskProfile;
   bool perfLog = false;
 };
 
@@ -116,10 +121,14 @@ CliOptions parseCommandLine(const QStringList& args) {
   parser.addOption(viewOption);
 
   const QCommandLineOption dataDirOption(QStringLiteral("data-dir"),
-                                         QStringLiteral("Keep state.json, backups, logs and secrets in <dir> instead of the "
-                                                        "platform default. Also settable with HEAP_DATA_DIR."),
+                                         QStringLiteral("Keep local data in <dir> and new credentials in memory for this session. "
+                                                        "Also settable with HEAP_DATA_DIR."),
                                          QStringLiteral("dir"));
   parser.addOption(dataDirOption);
+  const QCommandLineOption noUpdateCheck(
+      QStringLiteral("no-update-check"),
+      QStringLiteral("Skip automatic update checks for this run. Also settable with TABLESS_NO_UPDATE_CHECK=1."));
+  parser.addOption(noUpdateCheck);
 
   const QCommandLineOption smokeOption(
       QStringLiteral("smoke"),
@@ -142,6 +151,9 @@ CliOptions parseCommandLine(const QStringList& args) {
   QCommandLineOption openTaskOption(QString::fromLatin1(heap::cli::kOpenTaskOption), QString(), QStringLiteral("id"));
   openTaskOption.setFlags(QCommandLineOption::HiddenFromHelp);
   parser.addOption(openTaskOption);
+  QCommandLineOption openTaskProfileOption(QString::fromLatin1(heap::cli::kOpenProfileOption), QString(), QStringLiteral("profile"));
+  openTaskProfileOption.setFlags(QCommandLineOption::HiddenFromHelp);
+  parser.addOption(openTaskProfileOption);
   const QCommandLineOption perfLogOption(QStringLiteral("perf-log"),
                                          QStringLiteral("Log startup and capture timings to the log (perf: ... lines). "
                                                         "Also settable with HEAP_PERF_LOG=1."));
@@ -186,9 +198,13 @@ CliOptions parseCommandLine(const QStringList& args) {
   opts.dataDirSet = parser.isSet(dataDirOption);
   opts.dataDir = parser.value(dataDirOption);
   opts.smoke = parser.isSet(smokeOption);
+  if(opts.smoke || parser.isSet(noUpdateCheck)) {
+    qputenv("TABLESS_NO_UPDATE_CHECK", "1");
+  }
   opts.capture = parser.isSet(captureOption);
   opts.minimized = parser.isSet(minimizedOption);
   opts.openTask = parser.value(openTaskOption).trimmed();
+  opts.openTaskProfile = parser.value(openTaskProfileOption).trimmed();
   opts.perfLog = parser.isSet(perfLogOption);
   if(parser.isSet(viewOption) && !heap::views::isKnown(opts.initialView)) {
     usageError(parser,
@@ -285,6 +301,11 @@ int main(int argc, char* argv[]) {
     return heap::cli::run(argc, argv);
   }
 
+#ifdef Q_OS_MACOS
+  if(const int result = heap::update::runMacUpgradeIfRequested(argc, argv); result >= 0) {
+    return result;
+  }
+#endif
   heap::perf::markProcessStart();
   QApplication app(argc, argv);
   // lowkey since 0.8.0 (APP-280); a 0.7.x data folder moves over below.
@@ -574,44 +595,61 @@ int main(int argc, char* argv[]) {
     heap::platform::registerDeepLinkScheme(QCoreApplication::applicationFilePath());
   }
 
-  // `heap add|done|now|…` run while this window is open (APP-173): applied to
+  // `tabless add|done|now|…` run while this window is open (APP-173): applied to
   // the live models, so the change shows at once, undoes and saves as any
   // other. Set before exec(), so no request can arrive ahead of it.
-  instance.setRequestHandler([&engine](const QByteArray& line) -> QByteArray {
+  instance.setRequestHandler([&engine](const QByteArray& line, heap::platform::SingleInstance::Reply reply) {
     const std::optional<heap::cli::Request> request = heap::cli::decodeRequest(line);
+    const auto finish = [reply = std::move(reply)](const heap::cli::Response& response) {
+      reply(heap::cli::encodeResponse(response));
+    };
     if(!request) {
-      return heap::cli::encodeResponse(
-          {heap::cli::kExitUsage, QString(), QStringLiteral("tabless: the window did not understand the request\n")});
+      finish({heap::cli::kExitUsage, QString(), QStringLiteral("tabless: the window did not understand the request\n")});
+      return;
     }
     auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController");
     if(controller == nullptr) {
-      return heap::cli::encodeResponse({heap::cli::kExitData, QString(), QStringLiteral("tabless: the window is not ready\n")});
+      finish({heap::cli::kExitData, QString(), QStringLiteral("tabless: the window is not ready\n")});
+      return;
     }
     // A window that cannot save (a newer or damaged file, a read-only
     // folder) must not answer "Added": nothing would reach the disk (DATA-2).
     const bool writes = heap::cli::changesData(request->verb);
     if(writes && controller->storageState() != QLatin1String("ok")) {
-      return heap::cli::encodeResponse(
-          {heap::cli::kExitData, QString(), QStringLiteral("tabless: nothing changed: %1\n").arg(controller->storageMessage())});
+      finish({heap::cli::kExitData, QString(), QStringLiteral("tabless: nothing changed: %1\n").arg(controller->storageMessage())});
+      return;
+    }
+    if(request->stdinLog) {
+      heap::cli::executeTerminalCapture(*controller, *request, QDateTime::currentDateTime(), finish);
+      return;
+    }
+    if(request->verb == heap::cli::Verb::Seen) {
+      heap::cli::executeSeen(*controller, *request, finish);
+      return;
+    }
+    if(request->verb == heap::cli::Verb::Sync && request->profile.isEmpty()) {
+      heap::cli::executeSync(*controller, *request, finish);
+      return;
     }
     heap::cli::Response response = heap::cli::execute(*controller, *request, QDateTime::currentDateTime());
-    if(writes) {
+    if(writes && !request->queryNoteTarget) {
       controller->flushSave();
       if(controller->storageState() != QLatin1String("ok")) {
         response.exitCode = heap::cli::kExitData;
         response.err += QStringLiteral("tabless: the change was not saved: %1\n").arg(controller->storageMessage());
       }
     }
-    return heap::cli::encodeResponse(response);
+    finish(response);
   });
 
-  // Started by `heap open <id>` with no window open: show that task.
+  // Started by `tabless open <id>` with no window open: show that task.
   if(!cli.openTask.isEmpty()) {
-    QTimer::singleShot(0, &app, [&engine, id = cli.openTask]() {
+    QTimer::singleShot(0, &app, [&engine, id = cli.openTask, profile = cli.openTaskProfile]() {
       if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
         heap::cli::Request request;
         request.verb = heap::cli::Verb::Open;
         request.taskId = id;
+        request.profile = profile;
         heap::cli::execute(*controller, request, QDateTime::currentDateTime());
       }
     });

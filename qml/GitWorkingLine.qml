@@ -14,6 +14,9 @@ Item {
 
     property string taskId: ""
     property string branch: ""
+    property string repo: ""
+    property string sha: ""
+    property bool stale: false
     // The focused repo's PR ({ number, state, draft, url, checks }) or null.
     property var pr: null
     signal openTask()
@@ -56,18 +59,32 @@ Item {
         anchors.fill: parent
         anchors.leftMargin: Theme.spXs
         anchors.rightMargin: Theme.spXs
-        spacing: Theme.spXl
+        spacing: Theme.spMd
 
         Text {
             textFormat: Text.PlainText
-            text: I18n.t("topbar.git.workingOn")
-            color: Theme.textMuted
+            objectName: "git-working-line-repo"
+            Layout.maximumWidth: root.width * 0.28
+            elide: Text.ElideMiddle
+            text: root.repo ? (root.stale ? "⚠  " : "") + root.repo.split(/[\\/]/).pop() + "  ▾" : I18n.t("topbar.git.workingOn")
+            color: root.stale ? Theme.warning : repoCA.hovered ? Theme.accentStrong : Theme.textMuted
+            ClickArea {
+                id: repoCA
+                objectName: "topbar-git-context"
+                enabled: !!root.repo
+                label: I18n.t("git.context.title")
+                tip: root.repo + "\n" + I18n.t("git.context.title")
+                onActivated: AppController.showGitContext()
+            }
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsXs
         }
         Text {
             objectName: "git-working-line-task"
             textFormat: Text.PlainText
+            visible: !!root.taskId
+            Layout.maximumWidth: root.width * 0.19
+            elide: Text.ElideMiddle
             text: root.taskId
             color: taskCA.hovered ? Theme.accentStrong : Theme.text
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -83,11 +100,17 @@ Item {
         }
         Text {
             objectName: "git-working-line-branch"
-            visible: root.branch.length > 0 && root.branch !== "(detached HEAD)"
+            visible: root.branch.length > 0
             Layout.fillWidth: true
             Layout.maximumWidth: implicitWidth
             textFormat: Text.PlainText
-            text: root.branch
+            text: root.branch === "(detached HEAD)" ? "HEAD · " + root.sha.slice(0, 10) : root.branch
+            ClickArea {
+                enabled: !!root.repo
+                label: I18n.t("git.context.title")
+                tip: root.branch + (root.sha ? " · " + root.sha.slice(0, 12) : "")
+                onActivated: AppController.showGitContext()
+            }
             elide: Text.ElideMiddle
             color: Theme.textMuted
             font.family: Theme.fontMono
@@ -95,6 +118,8 @@ Item {
         }
         Text {
             objectName: "git-working-line-pr"
+            Layout.maximumWidth: root.width * 0.30
+            elide: Text.ElideRight
             visible: root.prText.length > 0
             textFormat: Text.PlainText
             text: root.prText

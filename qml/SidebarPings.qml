@@ -33,6 +33,8 @@ ColumnLayout {
     // The popover owns its heading and visibility. Its list is independent
     // of the saved fold state of the inline block.
     property bool inPopover: false
+    property bool onlyTodo: false
+    property bool showMove: true
 
     // Rebuilt when people change.
     property int _rev: 0
@@ -93,7 +95,7 @@ ColumnLayout {
                          reason: r.state === "replied" ? r.ref : I18n.t("pings.review").arg(r.ref), data: r };
             (r.state === "replied" ? replied : pinged).push(it);
         }
-        return todo.concat(pinged, replied);
+        return root.onlyTodo ? todo.filter(entry => entry.kind === "person" && !entry.data.future) : todo.concat(pinged, replied);
     }
     readonly property bool hasAny: root.items.length > 0
     visible: root.inPopover || root.hasAny
@@ -123,19 +125,13 @@ ColumnLayout {
     Timer {
         interval: 60 * 1000
         // A scheduled ask can become due while the popover is closed.
-        running: (root.visible || root.inPopover) && AppController.appActive
+        running: root.visible && AppController.appActive
         repeat: true
         onTriggered: root._rev++
     }
 
-    // Folded or not, kept with the other settings of the window.
-    property bool open: {
-        if (root.inPopover) return true;
-        const s = AppController.appSettings;
-        // Folded until opened (dogfood 2026-10-23 #11): one line with
-        // its count; opening it is remembered.
-        return !!(s && s.sidebarPingsOpen === true);
-    }
+    // Popovers always show the list. The sidebar remembers its last choice.
+    property bool open: root.inPopover || AppController.appSettings.sidebarPingsOpen === true
     // "AS" for "Anton S.", "K" for "kirill": the avatar's letters.
     function initials(name) {
         const words = String(name || "").replace(/^@+/, "").trim().split(/[\s._\/-]+/).filter(w => w.length > 0);
@@ -247,7 +243,7 @@ ColumnLayout {
             readonly property bool active: rowCA.hovered || rowCA.keyboardFocused || moveButton.hovered || moveButton.visualFocus
             // An answer is done with: the whole row steps back.
             opacity: row.replied && !row.active ? 0.45 : 1
-            readonly property string sub: I18n.t("pings.st." + row.st)
+            readonly property string sub: I18n.t(row.person && row.d.replyOwed ? "people.owe" : "pings.st." + row.st)
                                           + (row.modelData.reason.length > 0 ? " · " + row.modelData.reason : "")
             function primary() {
                 if (row.person) {
@@ -462,10 +458,10 @@ ColumnLayout {
                 PillButton {
                     id: moveButton
                     objectName: "sidebar-ping-action"
-                    visible: root.inPopover && row.person
+                    visible: root.inPopover && row.person && root.showMove
                     small: true
                     text: {
-                        if (row.st === "todo") return I18n.t("today.wrote");
+                        if (row.st === "todo") return I18n.t(row.d.replyOwed ? "people.answered" : "today.wrote");
                         const back = I18n.t("waits.gone.back");
                         return back.charAt(0).toUpperCase() + back.slice(1);
                     }

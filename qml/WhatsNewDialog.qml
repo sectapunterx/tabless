@@ -5,10 +5,8 @@ import QtQuick.Controls
 import TodoCpp
 import "WhatsNew.js" as WhatsNew
 
-// "What's new in 0.8.x" (X/N-Ntf-OS, R2-054): once after an update to a new
-// release line, then from Settings → About. The text is the line's own
-// notes (WhatsNew.js), facts only. The controller knows the line the data
-// last ran with (settings.lastRunVersion); a fresh install shows nothing.
+// Show the current tour after a major or minor upgrade, or from Settings.
+// A fresh profile starts directly with onboarding.
 Popup {
     PopupArrival { popup: root }
     id: root
@@ -18,11 +16,9 @@ Popup {
     padding: 0
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
-    width: Math.min(460, (parent ? parent.width : 460) - 2 * Theme.sp2xl)
-    // Never taller than the window: the sections scroll between the title and
-    // Got it, which stays on screen (0.9.4: eight sections ran it off a short
-    // window).
-    height: Math.min(implicitHeight, (parent ? parent.height : implicitHeight) - 2 * Theme.sp2xl)
+    width: Theme.popupWidth(Theme.px(510), Overlay.overlay)
+    // Scroll the text between the title and the action, even in a short window.
+    height: Theme.popupHeight(Math.min(implicitHeight, Theme.px(610)), Overlay.overlay)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     Overlay.modal: ModalScrim {}
     background: ModalSurface {}
@@ -46,12 +42,13 @@ Popup {
         root.open();
         return true;
     }
-    onOpened: okBtn.forceActiveFocus(Qt.TabFocusReason)
+    onOpened: {
+        notesFlick.contentY = 0;
+        okBtn.forceActiveFocus(Qt.TabFocusReason);
+    }
 
     contentItem: ColumnLayout {
         spacing: 0
-        // The version and when it came out, date and time (dogfood
-        // 2026-10-23 #13, WhatsNew.dc.html).
         RowLayout {
             Layout.fillWidth: true
             Layout.topMargin: Theme.inset
@@ -126,6 +123,7 @@ Popup {
                     Text {
                         Layout.fillWidth: true
                         textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
                         text: sec.modelData.title[root.lang]
                         color: Theme.text
                         font.family: Theme.fontUi
@@ -143,31 +141,6 @@ Popup {
                     }
                 }
             }
-            Text {
-                visible: !!(root.notes && root.notes.moved)
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.sp2xl
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                textFormat: Text.PlainText
-                text: I18n.t("whatsnew.moved")
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-            }
-            Text {
-                objectName: "whats-new-moved"
-                visible: !!(root.notes && root.notes.moved)
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.spSm
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                textFormat: Text.PlainText
-                text: root.notes && root.notes.moved ? root.notes.moved[root.lang] : ""
-                color: Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsMd
-                lineHeight: 1.4
-                wrapMode: Text.Wrap
-            }
             }
         }
         RowLayout {
@@ -183,6 +156,19 @@ Popup {
                 primary: true
                 // Filled in bold, outlined in quiet (a-28, N-Ntf-OS).
                 solid: Style.fills
+                Keys.onPressed: event => {
+                    let y = notesFlick.contentY;
+                    const bottom = Math.max(0, notesFlick.contentHeight - notesFlick.height);
+                    if (event.key === Qt.Key_PageDown) y += notesFlick.height * 0.9;
+                    else if (event.key === Qt.Key_PageUp) y -= notesFlick.height * 0.9;
+                    else if (event.key === Qt.Key_Down) y += Theme.px(36);
+                    else if (event.key === Qt.Key_Up) y -= Theme.px(36);
+                    else if (event.key === Qt.Key_End) y = bottom;
+                    else if (event.key === Qt.Key_Home) y = 0;
+                    else return;
+                    notesFlick.contentY = Math.min(bottom, Math.max(0, y));
+                    event.accepted = true;
+                }
                 Keys.onReturnPressed: root.close()
                 Keys.onEnterPressed: root.close()
                 onClicked: root.close()

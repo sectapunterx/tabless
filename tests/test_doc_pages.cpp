@@ -163,6 +163,27 @@ TEST_F(DocPageTest, MovingSomethingThatIsNotThereDoesNothing) {
   EXPECT_EQ(count(), 1);
 }
 
+TEST_F(DocPageTest, OrphansAreRejectedAndAnEditAndMoveShareOneUndo) {
+  const QString parent = app_->newDocPage(QStringLiteral("Top"));
+  const QString loose = app_->newDocPage(QStringLiteral("Loose"));
+  const QString missing = QStringLiteral("missing");
+  EXPECT_TRUE(app_->newDocPage(QStringLiteral("Invisible"), missing).isEmpty());
+  app_->moveDocPage(loose, missing, {});
+  EXPECT_TRUE(parentOf(loose).isEmpty());
+  app_->beginUndoGroup(QStringLiteral("Move"));
+  app_->moveDocPage(loose, parent, {});
+  app_->renameDocPage(loose, QStringLiteral("Updated"));
+  app_->endUndoGroup();
+  EXPECT_EQ(app_->docPageBody(loose), QStringLiteral("# Updated\n\n"));
+  EXPECT_EQ(parentOf(loose), parent);
+  app_->undo();
+  EXPECT_TRUE(parentOf(loose).isEmpty());
+  EXPECT_EQ(app_->docPageBody(loose), QStringLiteral("# Loose\n\n"));
+  app_->setDocPageBody(loose, QStringLiteral("# Loose heading\r\n\r\nbody"));
+  app_->renameDocPage(loose, QStringLiteral("Edited"));
+  EXPECT_EQ(app_->docPageBody(loose), QStringLiteral("# Loose heading\r\n\r\nbody"));
+}
+
 // ── Deleting ──
 
 TEST_F(DocPageTest, DeletingAPageRemovesIt) {

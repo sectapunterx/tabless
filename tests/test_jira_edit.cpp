@@ -9,6 +9,7 @@
 #include "integrations/JiraProvider.h"
 #include "integrations/SmartChecklist.h"
 #include "integrations/SmartChecklistEdit.h"
+#include "integrations/TicketForm.h"
 #include "markdown/JiraWiki.h"
 
 #include <QCoreApplication>
@@ -309,7 +310,10 @@ class JiraEditNetwork : public ::testing::Test {
     }
   }
 
-  static ContentEditResult run(JiraProvider& p, const ContentEdit& e) {
+  static ContentEditResult run(
+      JiraProvider& p, const ContentEdit& e, const JiraProvider::TicketCurrent& current = [] {
+        return true;
+      }) {
     ContentEditResult out;
     bool done = false;
     // Scoped to this call: the lambda holds this frame's locals, and the
@@ -320,17 +324,287 @@ class JiraEditNetwork : public ::testing::Test {
           out = r;
           done = true;
         });
-    p.editContent(e);
+    p.editContent(e, current);
     EXPECT_TRUE(heap::testing::waitFor(done)) << "contentEdited never arrived";
     QObject::disconnect(c);
     return out;
   }
 };
 
+TEST(JiraTicketFields, CorporateFieldsKeepApiTypesAndRejectStaleIdsOrLocalTimes) {
+  namespace form = heap::integrations::tickets;
+  const auto metadata = QJsonDocument::fromJson(R"({
+    "customfield_10":{"name":"Outcome","required":true,"schema":{"type":"string","custom":"acme:textarea"}},
+    "customfield_11":{"name":"Release","required":true,"schema":{"type":"datetime"}},
+    "customfield_12":{"name":"Reviewers","required":true,"schema":{"type":"array","items":"user"}},
+    "customfield_13":{"name":"Region","required":true,"schema":{"type":"option-with-child"},
+      "allowedValues":[{"id":"100","value":"EMEA","children":[{"id":"120","value":"EU"},{"id":"130","value":"UK","disabled":true}]}]},
+    "assignee":{"required":true,"schema":{"type":"user"},
+      "allowedValues":[{"accountId":"A","name":"ann","displayName":"Ann"},{"accountId":"B","name":"bob","active":false}]},
+    "priority":{"schema":{"type":"priority"},"allowedValues":[{"id":"1","name":"Highest"}]}
+  })")
+                            .object();
+  for(const bool server : {false, true}) {
+    const auto fields = form::fields(metadata, true, server);
+    ASSERT_EQ(fields.size(), 6);
+    auto values = QJsonDocument::fromJson(R"({
+      "customfield_10":"QA notes","customfield_11":"2026-03-15T17:00:00+05:30",
+      "customfield_12":"1,2","customfield_13":"100/120","priority":"1"
+    })")
+                      .object();
+    const auto id = server ? QStringLiteral("ann") : QStringLiteral("A");
+    const auto identity = server ? QStringLiteral("name") : QStringLiteral("accountId");
+    values.insert(QStringLiteral("assignee"), id);
+    QJsonObject payload;
+    ASSERT_TRUE(form::fillFields(payload, fields, values, server));
+    EXPECT_EQ(payload.value(QStringLiteral("assignee")).toObject().value(identity).toString(), id);
+    EXPECT_EQ(payload.value(QStringLiteral("customfield_10")).isObject(), !server);
+    EXPECT_EQ(form::text(payload, "customfield_11"), QStringLiteral("2026-03-15T17:00:00.000+0530"));
+    EXPECT_EQ(payload.value(QStringLiteral("customfield_12")).toArray().last().toObject().value(identity).toString(), QStringLiteral("2"));
+    EXPECT_EQ(form::text(payload.value(QStringLiteral("customfield_13")).toObject().value(QStringLiteral("child")).toObject(), "id"),
+              QStringLiteral("120"));
+    EXPECT_EQ(form::text(payload.value(QStringLiteral("priority")).toObject(), "id"), QStringLiteral("1"));
+    const auto refused = [&](const QString& name, const QString& bad) {
+      auto input = values;
+      input.insert(name, bad);
+      QJsonObject output;
+      EXPECT_FALSE(form::fillFields(output, fields, input, server));
+    };
+    refused(QStringLiteral("assignee"), server ? QStringLiteral("bob") : QStringLiteral("B"));
+    refused(QStringLiteral("customfield_13"), QStringLiteral("100/130"));
+    refused(QStringLiteral("customfield_12"), QStringLiteral("a,a"));
+    refused(QStringLiteral("customfield_11"), QStringLiteral("2026-03-15T17:00:00"));
+  }
+}
+
+TEST_F(JiraEditNetwork, AccountSearchUsesTheExactIssueOrProjectAndApiIdentity) {
+  for(const auto deployment : {JiraDeployment::Server, JiraDeployment::Cloud}) {
+    const bool dc = deployment == JiraDeployment::Server;
+    FakeHttpServer server;
+    const auto api = dc ? QByteArrayLiteral("GET /rest/api/2") : QByteArrayLiteral("GET /rest/api/3");
+    const auto assignable = api + "/user/assignable/search";
+    const auto general = api + "/user/search";
+    const auto data =
+        QByteArrayLiteral(R"([{"accountId":"A","name":"ann","displayName":"Ann"},{"accountId":"OLD","name":"disabled","active":false}])");
+    server.route(assignable, {200, data, {}});
+    server.route(general, {200, data, {}});
+    JiraProvider provider;
+    provider.setConfig(server.base(), dc ? QString() : QStringLiteral("me@example.com"), QStringLiteral("tok"), {});
+    provider.setDeployment(deployment);
+    const auto lookup = [&](const QString& project, const QString& issue, bool assign) {
+      bool finished = false;
+      provider.searchTicketUsers(project, issue, assign, QStringLiteral("Ann+qa"), [&](const QVariantList& list, const QString& error) {
+        finished = true;
+        EXPECT_TRUE(error.isEmpty()) << error.toStdString();
+        ASSERT_EQ(list.size(), 1);
+        EXPECT_EQ(list.first().toMap().value(QStringLiteral("id")).toString(), dc ? QStringLiteral("ann") : QStringLiteral("A"));
+      });
+      ASSERT_TRUE(heap::testing::waitFor(finished));
+    };
+    lookup(QStringLiteral("HT"), {}, true);
+    const auto projectQuery = server.lastRequest(assignable).query;
+    EXPECT_TRUE(projectQuery.contains("project=HT"));
+    EXPECT_FALSE(projectQuery.contains("issueKey="));
+    EXPECT_TRUE(projectQuery.contains(dc ? "username=Ann%2Bqa" : "query=Ann%2Bqa")) << projectQuery.toStdString();
+    lookup({}, QStringLiteral("HT-7"), true);
+    const auto issueQuery = server.lastRequest(assignable).query;
+    EXPECT_TRUE(issueQuery.contains("issueKey=HT-7"));
+    EXPECT_FALSE(issueQuery.contains("project="));
+    lookup(QStringLiteral("HT"), {}, false);
+    EXPECT_EQ(server.seen().count(general), 1);
+    EXPECT_FALSE(server.lastRequest(general).query.contains("project="));
+    EXPECT_EQ(server.seen().size(), 3);
+  }
+}
+
+TEST_F(JiraEditNetwork, ServerSubtaskRequiresAnAvailableParentRequiredFieldsAndVerifiedKey) {
+  FakeHttpServer server;
+  const QByteArray meta = "GET /rest/api/2/issue/createmeta/DC/issuetypes";
+  server.route(meta, {200, R"({"values":[{"id":"7","name":"Subtask","subtask":true}],"total":1})", {}});
+  server.route(
+      meta + "/7",
+      {200,
+       R"({"values":[{"fieldId":"summary","required":true},{"fieldId":"customfield_2","name":"Tier","required":true,"allowedValues":[{"id":"1","value":"First"}],"schema":{"type":"option"}}],"total":2})",
+       {}});
+  server.route(
+      "GET /rest/api/2/issue/DC-1",
+      {200, R"({"key":"DC-1","id":"10001","fields":{"project":{"key":"DC"},"summary":"Parent","issuetype":{"subtask":false}}})", {}});
+  server.route("POST /rest/api/2/issue", {201, R"({"key":"DC-8","id":"10008"})", {}});
+  server.route("GET /rest/api/2/issue/DC-8",
+               {200, R"({"key":"DC-8","fields":{"project":{"key":"DC"},"summary":"New issue","parent":{"key":"DC-1"}}})", {}});
+  JiraProvider p;
+  p.setConfig(server.base(), {}, QStringLiteral("pat"), {});
+  p.setDeployment(JiraDeployment::Server);
+  QJsonObject input = QJsonDocument::fromJson(R"({"project":"DC","type":"7","title":"New issue","parent":"DC-1"})").object();
+  QString error;
+  QJsonObject form;
+  bool finished = false;
+  const auto load = [&] {
+    finished = false;
+    p.ticketForm(input, [&](const QJsonObject& value, const QString& failure) {
+      form = value;
+      error = failure;
+      finished = true;
+    });
+    ASSERT_TRUE(heap::testing::waitFor(finished));
+  };
+  load();
+  EXPECT_FALSE(error.isEmpty());
+  EXPECT_TRUE(server.seen().isEmpty());
+  p.setIssueCreationEnabled(true);
+  input.insert(QStringLiteral("parent"), QStringLiteral("OTHER-2"));
+  load();
+  EXPECT_FALSE(error.isEmpty());
+  input.insert(QStringLiteral("parent"), QStringLiteral("DC-1"));
+  load();
+  ASSERT_TRUE(error.isEmpty()) << error.toStdString();
+  EXPECT_EQ(form.value(QStringLiteral("parentTitle")).toString(), QStringLiteral("Parent"));
+  input.insert(QStringLiteral("stamp"), form.value(QStringLiteral("stamp")));
+  heap::integrations::ExternalTask created;
+  const auto send = [&](bool revoke) {
+    finished = false;
+    int calls = 0;
+    p.createTicket(
+        input,
+        [&] {
+          return !revoke || ++calls == 1;
+        },
+        [&](const heap::integrations::ExternalTask& issue, const QString&, const QString& e) {
+          created = issue;
+          error = e;
+          finished = true;
+        });
+    ASSERT_TRUE(heap::testing::waitFor(finished));
+  };
+  send(false);
+  EXPECT_FALSE(error.isEmpty()) << "missing required field";
+  input.insert(QStringLiteral("values"), QJsonObject{{QStringLiteral("customfield_2"), QStringLiteral("1")}});
+  send(true);
+  EXPECT_FALSE(error.isEmpty());
+  EXPECT_EQ(server.seen().count("POST /rest/api/2/issue"), 0);
+  send(false);
+  EXPECT_TRUE(error.isEmpty()) << error.toStdString();
+  EXPECT_EQ(created.externalId, QStringLiteral("DC-8"));
+  EXPECT_EQ(server.seen().count("POST /rest/api/2/issue"), 1);
+  const auto payload =
+      QJsonDocument::fromJson(server.lastRequest("POST /rest/api/2/issue").body).object().value(QStringLiteral("fields")).toObject();
+  EXPECT_EQ(payload.value(QStringLiteral("parent")).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("10001"));
+  EXPECT_EQ(payload.value(QStringLiteral("customfield_2")).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("1"));
+}
+
+TEST_F(JiraEditNetwork, CloudCreateDoesNotRetryAnUnconfirmedWrite) {
+  FakeHttpServer server;
+  const QByteArray meta = "GET /rest/api/3/issue/createmeta/HT/issuetypes";
+  server.route(meta, {200, R"({"issueTypes":[{"id":"9","name":"Task"}],"total":1})", {}});
+  server.route(meta + "/9", {200, R"({"fields":[{"key":"summary","required":true},{"key":"description"}],"total":2})", {}});
+  server.route("POST /rest/api/3/issue", {503, "{}", {}});
+  JiraProvider p;
+  p.setConfig(server.base(), QStringLiteral("me@example.com"), QStringLiteral("tok"), {});
+  p.setDeployment(JiraDeployment::Cloud);
+  p.setIssueCreationEnabled(true);
+  QJsonObject input = QJsonDocument::fromJson(R"({"project":"HT","type":"9","title":"New issue","body":"Description"})").object();
+  bool finished = false;
+  p.ticketForm(input, [&](const QJsonObject& form, const QString& error) {
+    EXPECT_TRUE(error.isEmpty());
+    input.insert(QStringLiteral("stamp"), form.value(QStringLiteral("stamp")));
+    p.createTicket(
+        input,
+        [] {
+          return true;
+        },
+        [&](const heap::integrations::ExternalTask&, const QString&, const QString& e) {
+          EXPECT_EQ(e, QStringLiteral("ticketForm.unknown"));
+          finished = true;
+        });
+  });
+  ASSERT_TRUE(heap::testing::waitFor(finished));
+  EXPECT_EQ(server.seen().count("POST /rest/api/3/issue"), 1);
+  const auto fields =
+      QJsonDocument::fromJson(server.lastRequest("POST /rest/api/3/issue").body).object().value(QStringLiteral("fields")).toObject();
+  EXPECT_EQ(fields.value(QStringLiteral("description")).toObject().value(QStringLiteral("type")).toString(), QStringLiteral("doc"));
+}
+
+TEST_F(JiraEditNetwork, SameNamedTransitionsUseTheSelectedWorkflowAndRequiredResolution) {
+  FakeHttpServer server;
+  const QByteArray path = "GET /rest/api/3/issue/HT-5";
+  const QByteArray post = "POST /rest/api/3/issue/HT-5/transitions";
+  const QByteArray open = R"({"key":"HT-5","fields":{"status":{"name":"To Do","id":"11"}}})";
+  const QByteArray closed = R"({"key":"HT-5","fields":{"status":{"name":"Done","id":"27"}}})";
+  server.routeSequence(path, {{200, open, {}}, {200, open, {}}, {200, closed, {}}});
+  server.route(path + "/transitions",
+               {200,
+                R"({"transitions":[
+       {"id":"21","name":"Skip","to":{"name":"Done","id":"27"}},
+       {"id":"23","name":"Complete","to":{"name":"Done","id":"27"},"fields":{"resolution":{"name":"Resolution","required":true,"allowedValues":[{"id":"7","name":"Fixed"}]}}}
+  ]})",
+                {}});
+  server.route(post, {204, "", {}});
+  JiraProvider provider;
+  provider.setConfig(server.base(), QStringLiteral("me@example.com"), QStringLiteral("tok"), {});
+  provider.setDeployment(JiraDeployment::Cloud);
+  QJsonObject request;
+  QString error;
+  bool finished = false;
+  const auto done = [&](const QJsonObject& form, const QString& failure) {
+    if(form.contains(QStringLiteral("stamp"))) {
+      request = form;
+    }
+    error = failure;
+    finished = true;
+  };
+  provider.transitionForm(QStringLiteral("HT-5"), QStringLiteral("done"), done);
+  ASSERT_TRUE(heap::testing::waitFor(finished));
+  EXPECT_EQ(request.value(QStringLiteral("choices")).toArray().size(), 2);
+  EXPECT_TRUE(server.lastRequest(path + "/transitions").query.contains("expand=transitions.fields"));
+  request.insert(QStringLiteral("from"), QStringLiteral("To Do"));
+  request.insert(QStringLiteral("id"), QStringLiteral("23"));
+  finished = false;
+  provider.submitTransition(
+      request,
+      [] {
+        return true;
+      },
+      done);
+  ASSERT_TRUE(heap::testing::waitFor(finished));
+  EXPECT_FALSE(error.isEmpty());
+  EXPECT_EQ(server.seen().count(post), 0);
+  request.insert(QStringLiteral("values"), QJsonObject{{QStringLiteral("resolution"), QStringLiteral("7")}});
+  finished = false;
+  provider.submitTransition(
+      request,
+      [] {
+        return true;
+      },
+      done);
+  ASSERT_TRUE(heap::testing::waitFor(finished));
+  EXPECT_TRUE(error.isEmpty()) << error.toStdString();
+  EXPECT_EQ(server.seen().count(post), 1);
+  const auto payload = QJsonDocument::fromJson(server.lastRequest(post).body).object();
+  EXPECT_EQ(payload.value(QStringLiteral("transition")).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("23"));
+  EXPECT_EQ(payload.value(QStringLiteral("fields"))
+                .toObject()
+                .value(QStringLiteral("resolution"))
+                .toObject()
+                .value(QStringLiteral("id"))
+                .toString(),
+            QStringLiteral("7"));
+  finished = false;
+  provider.submitTransition(
+      request,
+      [] {
+        return true;
+      },
+      done);
+  ASSERT_TRUE(heap::testing::waitFor(finished));
+  EXPECT_FALSE(error.isEmpty()) << "the status changed since confirmation";
+  EXPECT_EQ(server.seen().count(post), 1);
+}
+
 TEST_F(JiraEditNetwork, CloudSummaryAndAssignee) {
   FakeHttpServer server;
-  server.route("GET /rest/api/3/issue/HT-5",
-               {.status = 200, .body = R"({"key":"HT-5","fields":{"summary":"five","assignee":{"displayName":"Ann"}}})"});
+  server.route(
+      "GET /rest/api/3/issue/HT-5",
+      {.status = 200, .body = R"({"key":"HT-5","fields":{"project":{"key":"HT"},"summary":"five","assignee":{"displayName":"Ann"}}})"});
   server.route("PUT /rest/api/3/issue/HT-5", {.status = 204, .body = ""});
   JiraProvider p;
   p.setConfig(server.base(), QStringLiteral("me@example.com"), QStringLiteral("tok"), QString());
@@ -379,7 +653,7 @@ TEST_F(JiraEditNetwork, ServerWikiDescriptionNameAssigneeChecklistField) {
       "GET /rest/api/2/issue/DC-1",
       {.status = 200,
        .body =
-           R"({"key":"DC-1","fields":{"summary":"s","description":"h2. Plan\n\nOld.","assignee":{"displayName":"Ann"},"customfield_10500":"# Do\n- one\nfree text\n- two"}})"});
+           R"({"key":"DC-1","fields":{"project":{"key":"DC"},"summary":"s","description":"h2. Plan\n\nOld.","assignee":{"displayName":"Ann"},"customfield_10500":"# Do\n- one\nfree text\n- two"}})"});
   server.route("PUT /rest/api/2/issue/DC-1", {.status = 204, .body = ""});
   JiraProvider p;
   p.setConfig(server.base(), QString(), QStringLiteral("pat"), QString());
@@ -430,6 +704,52 @@ TEST_F(JiraEditNetwork, ServerWikiDescriptionNameAssigneeChecklistField) {
   EXPECT_EQ(r.remoteChecklist.size(), 3);
   // The read before it asked for the field, and no property (none on DC).
   EXPECT_TRUE(server.lastRequest("GET /rest/api/2/issue/DC-1").query.contains("customfield_10500"));
+}
+
+class JiraSummaryWrite : public JiraEditNetwork {
+ protected:
+  void SetUp() override {
+    JiraEditNetwork::SetUp();
+    provider.setConfig(server.base(), "me@example.invalid", "synthetic", {});
+    provider.setDeployment(JiraDeployment::Cloud);
+    edit.externalId = "HT-5";
+    edit.project = "HT";
+    edit.field = "summary";
+    edit.base = "five";
+    edit.value = "six";
+    server.route(get, {.status = 200, .body = R"({"key":"HT-5","fields":{"project":{"key":"HT"},"summary":"five"}})"});
+  }
+
+  FakeHttpServer server;
+  JiraProvider provider;
+  ContentEdit edit;
+  const QByteArray get = "GET /rest/api/3/issue/HT-5";
+  const QByteArray put = "PUT /rest/api/3/issue/HT-5";
+};
+
+TEST_F(JiraSummaryWrite, RejectsChangedIssueOrProjectBeforeWriting) {
+  server.route(get, {.status = 200, .body = R"({"key":"HT-6","fields":{"project":{"key":"HT"},"summary":"five"}})"});
+  EXPECT_EQ(run(provider, edit).outcome, "error");
+  server.route(get, {.status = 200, .body = R"({"key":"HT-5","fields":{"project":{"key":"OTHER"},"summary":"five"}})"});
+  EXPECT_EQ(run(provider, edit).outcome, "error");
+  EXPECT_EQ(server.seen().count(get), 2);
+  EXPECT_EQ(server.seen().count(put), 0);
+}
+
+TEST_F(JiraSummaryWrite, RechecksWritePermissionAfterReadingTheIssue) {
+  const auto accessRevoked = run(provider, edit, [this] {
+    return !server.seen().contains(get);
+  });
+  EXPECT_EQ(server.seen().count(get), 1);
+  EXPECT_EQ(accessRevoked.outcome, "error");
+  EXPECT_EQ(accessRevoked.error, "ticketForm.changed");
+  EXPECT_EQ(server.seen().count(put), 0);
+}
+
+TEST_F(JiraSummaryWrite, AnSsoLoginPageDoesNotConfirmAnEdit) {
+  server.route(put, {.status = 200, .body = "<html>SSO</html>"});
+  EXPECT_EQ(run(provider, edit).outcome, "error");
+  EXPECT_EQ(server.seen().count(put), 1);
 }
 
 TEST_F(JiraEditNetwork, ReadFailureNothingWritten) {

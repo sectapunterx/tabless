@@ -63,6 +63,11 @@ QStringList closingReferences(const QString& body);
 QString linkedIssueKey(
     const QString& sourceBranch, const QString& title, const QString& body, const QSet<QString>& knownKeys, int* strength = nullptr);
 
+// A qualified Jira link takes precedence over a bare key, even if that
+// key appeared first in the branch. Conflicting hosts are ambiguous.
+QString jiraAddress(const QString& text);
+QString linkedIssueAddress(const QString& branch, const QString& title, const QString& body, const QSet<QString>& known, int* strength);
+
 // ── Paging and backoff (pure; the walk itself lives in RestIssueProvider) ──
 
 // The `rel="next"` URL out of an RFC 5988 `Link` header, or empty when there is

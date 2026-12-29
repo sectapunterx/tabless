@@ -9,7 +9,8 @@
 namespace heap::git {
 
 QString ghPrJsonFields() {
-  return QStringLiteral("state,number,url,title,isDraft,statusCheckRollup,author,reviewDecision,reviewRequests,mergeable,baseRefName");
+  return QStringLiteral(
+      "state,number,url,title,isDraft,statusCheckRollup,author,reviewDecision,reviewRequests,mergeable,baseRefName,headRefOid");
 }
 
 // Handles both CheckRun nodes (status QUEUED/IN_PROGRESS/COMPLETED +
@@ -434,6 +435,7 @@ PrChecks parseGhPrChecks(const QByteArray& raw) {
   int total = 0;
   int done = 0;
   int failed = 0;
+  int passed = 0;
   for(const QJsonValue& v : doc.array()) {
     const QJsonObject o = v.toObject();
     const QString name = o.value(QStringLiteral("name")).toString();
@@ -442,6 +444,9 @@ PrChecks parseGhPrChecks(const QByteArray& raw) {
     }
     const QString state = o.value(QStringLiteral("state")).toString().toUpper();
     ++total;
+    if(state == QLatin1String("SUCCESS")) {
+      ++passed;
+    }
     if(!checkPending(state)) {
       ++done;
     }
@@ -461,7 +466,10 @@ PrChecks parseGhPrChecks(const QByteArray& raw) {
                                 {QStringLiteral("hasLog"), false},
                                 {QStringLiteral("state"), state.toLower()}});
   }
-  out.counts = QVariantMap{{QStringLiteral("total"), total}, {QStringLiteral("done"), done}, {QStringLiteral("failed"), failed}};
+  out.counts = QVariantMap{{QStringLiteral("total"), total},
+                           {QStringLiteral("done"), done},
+                           {QStringLiteral("failed"), failed},
+                           {QStringLiteral("passed"), passed}};
   return out;
 }
 

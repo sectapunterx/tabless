@@ -85,9 +85,10 @@ BareEstimate bareEstimate(const QString& text, const heap::chrono::ChronoParser&
   static const QStringList kSizeWords = {
       QStringLiteral("оценка"), QStringLiteral("оценкой"), QStringLiteral("est"), QStringLiteral("estimate"), QStringLiteral("estimated")};
   static const QRegularExpression kRe(
-      QStringLiteral(R"((?<![\p{L}\d~:.,])(?:(за|на|for)\s+)?)"
-                     R"((?:(\d+(?:[.,]\d+)?)(?:(h|ч)|\s*(час|часа|часов|hours?|hrs?)(?!\p{L}))(?:\s*(\d+)\s*(?:m|м|мин)(?!\p{L}))?)"
-                     R"(|(\d+)(?:(m|м)|\s*(мин|минут|минуты|минута|min|mins|minutes)(?!\p{L}))|(полчаса))(?![\p{L}\d]))"),
+      QStringLiteral(
+          R"((?<![\p{L}\d~:.,])(?:(за|на|for)\s+)?)"
+          R"((?:(\d+(?:[.,]\d+)?)\s*(?:(h|ч)(?!\p{L})|(час|часа|часов|hours?|hrs?)(?!\p{L}))(?:\s*(?:(?:и|and)\s+)?(\d+)\s*(?:m|м|мин|минут[ыау]?|mins?|minutes?)(?!\p{L}))?)"
+          R"(|(\d+)(?:(m|м)|\s*(мин|минут|минуты|минута|min|mins|minutes)(?!\p{L}))|(полчаса))(?![\p{L}\d]))"),
       QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
   static const QStringList kMomentBefore = {
       QStringLiteral("через"), QStringLiteral("in"),   QStringLiteral("в"),     QStringLiteral("во"),     QStringLiteral("к"),
@@ -375,10 +376,11 @@ ProfileSigil findProfileSigil(const QString& text, const QStringList& names) {
       continue;
     }
     int best = -1;
+    bool ambiguous = false;
     qsizetype bestLen = 0;
     for(int i = 0; i < names.size(); ++i) {
       const QString name = names.at(i).trimmed();
-      if(name.isEmpty() || name.size() <= bestLen || at + 1 + name.size() > lineEnd) {
+      if(name.isEmpty() || name.size() < bestLen || at + 1 + name.size() > lineEnd) {
         continue;
       }
       if(QStringView(text).mid(at + 1, name.size()).compare(name, Qt::CaseInsensitive) != 0) {
@@ -388,11 +390,13 @@ ProfileSigil findProfileSigil(const QString& text, const QStringList& names) {
       if(after < text.size() && isWordChar(text.at(after))) {
         continue;
       }
+      ambiguous = name.size() == bestLen;
       best = i;
       bestLen = name.size();
     }
     if(best >= 0) {
-      out.index = best;
+      out.ambiguous = ambiguous;
+      out.index = ambiguous ? -1 : best;
       out.start = static_cast<int>(at);
       out.end = static_cast<int>(at + 1 + bestLen);
       out.text = text.mid(at, 1 + bestLen);

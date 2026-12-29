@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import TodoCpp
-import "Mention.js" as Mention
 
 // Reusable autocomplete dropdown that floats above a target
 // TextField/TextArea at the caret. Supports two triggers:
@@ -23,6 +22,7 @@ import "Mention.js" as Mention
 Popup {
     PopupArrival { popup: ac; dialog: false }
     id: ac
+    objectName: "mention-autocomplete"
 
     property Item target: null
     property int maxRows: 8
@@ -165,8 +165,16 @@ Popup {
         return out;
     }
 
+    // The popup is parented to the window overlay, outside its field's
+    // dialog. Never carry the previous suggestions into another document.
+    Connections {
+        target: ac.target
+        function onVisibleChanged() { if (!ac.target || !ac.target.visible) ac.dismiss(); }
+        function onEnabledChanged() { if (!ac.target || !ac.target.enabled) ac.dismiss(); }
+    }
+
     function refresh() {
-        if (!target) {
+        if (!target || !target.visible || !target.enabled) {
             _suggestions = [];
             return;
         }
@@ -229,6 +237,7 @@ Popup {
     function dismiss() {
         _suggestions = [];
         _trigger = "";
+        navigated = false;
     }
 
     function _reposition() {

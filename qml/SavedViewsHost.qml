@@ -9,6 +9,7 @@
 // it.
 import QtQuick
 import TodoCpp
+import "QueryWords.js" as QueryWords
 
 Item {
     id: root
@@ -52,18 +53,7 @@ Item {
     // A clause said twice is said once: a view was stored as "is:open
     // priority:p1 priority:p1" (PERSONA-17). Words and OR queries stay as
     // typed.
-    function uniqueClauses(q) {
-        const toks = String(q || "").match(/"[^"]*"|\S+/g) || [];
-        if (toks.indexOf("OR") >= 0 || toks.indexOf("|") >= 0) return String(q || "");
-        const seen = {};
-        return toks.filter(t => {
-            if (t.indexOf(":") <= 0) return true;
-            const k = t.toLowerCase();
-            if (seen[k]) return false;
-            seen[k] = true;
-            return true;
-        }).join(" ");
-    }
+    function uniqueClauses(q) { return QueryWords.uniqueClauses(q); }
 
     readonly property bool modified: {
         if (!root.activeView || !root.host) return false;
@@ -178,12 +168,13 @@ Item {
     }
     // Ctrl S in the command line saves what it says, not the filter on
     // screen, and leaves that filter alone, saved or cancelled (A3-15).
-    function openSaveQuery(query) {
+    function openSaveQuery(query, includeArchived) {
         const s = root.currentState();
         s.query = String(query || "").trim();
         s.priorities = [];
         nameDialog.targetId = "";
         nameDialog.paletteQuery = true;
+        nameDialog.includeArchived = !!includeArchived;
         nameDialog.openFor("save", root.suggestName(s), s.query, AppController.savedViews.length + 1);
     }
     function openRename(id) {
@@ -222,6 +213,7 @@ Item {
         // Opened from the command line: the view is its query alone and the
         // filters on screen stay as they are.
         property bool paletteQuery: false
+        property bool includeArchived: false
         onNamed: (name) => {
             if (nameDialog.mode === "rename") {
                 AppController.renameSavedView(nameDialog.targetId, name);
@@ -240,7 +232,7 @@ Item {
             st.query = nameDialog.query.trim();
             if (nameDialog.paletteQuery) {
                 st.priorities = [];
-                st.archived = false;
+                st.archived = nameDialog.includeArchived;
                 st.showDone = false;
                 AppController.saveView(name, st);
                 return;

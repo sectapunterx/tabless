@@ -14,7 +14,6 @@ Rectangle {
     id: card
     objectName: "tc-card"
     property var task         // QVariantMap-like with id,title,desc,priority,status,deadline,branch,archived,blockedStuck
-    property string scheduled
     property string taskId: task ? task.id : ""
     readonly property string returnKey: "task:" + card.taskId
     readonly property bool _isStuck: !!(card.task && card.task.blockedStuck === true)
@@ -45,13 +44,8 @@ Rectangle {
     readonly property var _badge: card._isTicket
         ? (AppController.providerBadges[card._ticket.provider] || ({}))
         : ({})
-    // heap changes this tracker's status when the card moves (APP-243; off
-    // unless the user turned it on in Settings → Integrations).
-    readonly property bool _writeOn: card._isTicket
-        && AppController.trackerWriteProviders.indexOf(card._ticket.provider) >= 0
-    // Outside the filter or gone while writes are on: the tracker is
-    // read-only for this card, so its status does not move (APP-204).
-    readonly property bool _statusLocked: card._writeOn && (!!card._ticket.outOfScope || !!card._ticket.gone)
+    readonly property bool _writeOn: IntegrationActivity.canPublishStatus(card._ticket)
+    readonly property bool _statusLocked: IntegrationActivity.columnLock(card._ticket).length > 0
     // Read by the views so a bare "O" can open whichever card is under the
     // cursor when nothing is selected.
     readonly property bool hovered: hoverArea.containsMouse || cardHoverHandler.hovered
@@ -116,19 +110,19 @@ Rectangle {
         if (dlg) dlg.showFor(fresh && fresh.id ? fresh : card.task);
     }
 
-    // When the work is planned, for a task that has a scheduledAt of its own
-    // worth showing: no deadline, a different day, or a clock time. Before,
-    // a task with only a schedule looked undated (TASKS-12).
+    // The card follows the task's plan, including when another profile
+    // has a block for an identically named task on the selected calendar day.
+    readonly property bool _sameDates: {
+        const t = card.task;
+        if (!t || !t.scheduledAt || !t.deadline) return false;
+        const timed = t.dueHasTime !== undefined ? t.dueHasTime : t.hasTime;
+        return TaskDates.sameSlot(timed ? t.dueAt : t.deadline, timed, t.scheduledAt, t.scheduledHasTime);
+    }
     function _schedLabel(noClock) {
-        if (card.scheduled && card.scheduled.length > 0) return card.scheduled;
         const t = card.task;
         if (!t || !t.scheduledAt || !t.scheduledAt.getTime || isNaN(t.scheduledAt.getTime())) return "";
-        const s = t.scheduledAt;
-        const dl = t.deadline;
-        const sameDay = dl && dl.getTime && !isNaN(dl.getTime())
-            && dl.getFullYear() === s.getFullYear() && dl.getMonth() === s.getMonth() && dl.getDate() === s.getDate();
-        if (sameDay && !t.scheduledHasTime) return "";
-        return TaskDates.cardText(s, !!t.scheduledHasTime && !noClock, AppController.today);
+        if ((card._done || card._isArchived) && TaskDates.daysFrom(t.scheduledAt, AppController.today) < 0) return "";
+        return TaskDates.cardText(t.scheduledAt, !!t.scheduledHasTime && !noClock, AppController.today, true);
     }
 
     signal rangeSelectRequested(string anchorId)
@@ -142,16 +136,11 @@ Rectangle {
     property int _timerTick: 0
     Timer {
         interval: 1000; repeat: true
-        running: card.visible && !!(card.task && card.task.isTiming === true)
+        running: card.visible && card._timing && Workspace.cardField("timer")
                  && AppController.appActive
                  && (!card.Window.window || (card.Window.window.visible && card.Window.window.visibility !== Window.Minimized))
+        triggeredOnStart: true
         onTriggered: card._timerTick++
-    }
-    function _fmtElapsed(s) {
-        const secs = Math.max(0, Math.floor(Number(s) || 0));
-        const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), sec = secs % 60;
-        const p2 = (n) => (n < 10 ? "0" : "") + n;
-        return h > 0 ? h + ":" + p2(m) + ":" + p2(sec) : m + ":" + p2(sec);
     }
     function _recurLabel(r) {
         return TaskDates.repeatText(r);
@@ -460,8 +449,8 @@ Rectangle {
     readonly property var _cl: (card.task && card.task.checklist) ? card.task.checklist : ({})
     readonly property bool _timing: !!(card.task && card.task.isTiming)
     readonly property int _tracked: card.task ? (card.task.trackedSeconds || 0) : 0
-    readonly property var _waiting: (AppController.safety && AppController.safety.waitingOn)
-        ? AppController.waitingOn[card.taskId] : undefined
+    readonly property var _waiting: card.task && card.task.profileId && card.task.profileId !== AppController.activeProfileId
+        ? undefined : AppController.waitingOn[card.taskId]
     // From each fact's own condition, not from the children's `visible`:
     // that reads false while the row is hidden, so a card given its task
     // after creation never showed its facts.
@@ -481,8 +470,8 @@ Rectangle {
     // ciOf: the failed job's name, n/m, an old push's word. Only under the
     // cursor or with the popover open.
     readonly property var _ciMore: card._ciDot.length > 0 && card.taskId.length > 0
-        && (card.detailsOpen || (ciPopLoader.item !== null && ciPopLoader.item.visible))
-        ? (AppController.mrRevision, AppController.ciOf(card.taskId)) : ({})
+        && (card.detailsOpen || (ciPopLoader.item !== null && ciPopLoader.item.visible)) && AppController.mrRevision >= 0
+        ? AppController.ciOf(card.taskId) : ({})
     readonly property string _ciChipText: {
         const d = card._ciDot, c = card._ciMore;
         const word = (s) => s === "failed" ? "CI" + (String(c.firstFailed || "").length > 0 ? " · " + c.firstFailed : "")
@@ -772,7 +761,8 @@ Rectangle {
                      || progressRow.shown
             Icon {
                 visible: dueBox.visible || schedBox.visible
-                name: "calendar"
+                objectName: "tc-date-icon"
+                name: dueBox.visible ? "flag" : "calendar"
                 size: Theme.fsSm
                 color: dueBox.visible ? dueT.color : Theme.textDim
             }
@@ -839,16 +829,21 @@ Rectangle {
                     if (overdue) return I18n.t("task.due.overdueShort").arg(-days);
                     return TaskDates.cardText(card.task.deadline, false, AppController.today);
                 }
-                TextMetrics { id: dueFull; font: dueT.font; text: dueT.dlText }
+                readonly property string caption: !dlText.length || overdue ? dlText
+                    : I18n.t(card._sameDates ? "list.sameDate" : "list.due").arg(dlText)
+                TextMetrics { id: dueFull; font: dueT.font; text: dueT.caption }
                 TextMetrics { id: dueShort; font: dueT.font; text: dueT.shortText }
                 // While a column resizes the layout can still report the
                 // previous width. Never keep a clock wider than the card.
                 readonly property real available: Math.min(dueBox.width, card.width - 2 * Theme.spLg - Theme.fsSm - Theme.spSm)
                 textFormat: Text.PlainText
-                text: available >= dueFull.advanceWidth ? dlText
-                    : overdue && available >= dueShort.advanceWidth ? shortText
+                text: available >= dueFull.advanceWidth ? caption
+                    : available >= dueShort.advanceWidth ? shortText
                     : bareText
-                Accessible.name: dlText
+                Accessible.name: caption
+                QQC.ToolTip.visible: dueHover.hovered && (truncated || text !== caption)
+                QQC.ToolTip.text: caption
+                HoverHandler { id: dueHover }
                 // Never under the card edge: the Russian overdue text ran past
                 // it with the number cut off (EYES-2).
                 elide: Text.ElideRight
@@ -873,12 +868,19 @@ Rectangle {
                     id: schedT
                     objectName: "tc-scheduled"
                     width: schedBox.width
-                    readonly property string label: (AppController.today, I18n.lang, card._schedLabel())
+                    readonly property string label: card._schedLabel()
                     // Without the clock when the line is short of room (b-20).
-                    readonly property string bare: (AppController.today, I18n.lang, card._schedLabel(true))
-                    TextMetrics { id: schedFull; font: schedT.font; text: schedT.label }
+                    readonly property string bare: card._schedLabel(true)
+                    readonly property string caption: label.length ? I18n.t("list.plan").arg(label) : ""
+                    TextMetrics { id: schedFull; font: schedT.font; text: schedT.caption }
+                    TextMetrics { id: schedShort; font: schedT.font; text: schedT.label }
                     textFormat: Text.PlainText
-                    text: schedBox.width <= 0 || schedBox.width >= schedFull.advanceWidth ? label : bare
+                    text: schedBox.width <= 0 || schedBox.width >= schedFull.advanceWidth ? caption
+                        : schedBox.width >= schedShort.advanceWidth ? label : bare
+                    Accessible.name: caption
+                    QQC.ToolTip.visible: planHover.hovered && (truncated || text !== caption)
+                    QQC.ToolTip.text: caption
+                    HoverHandler { id: planHover }
                     elide: Text.ElideRight
                     color: Theme.textDim
                     font.family: Theme.fontUi
@@ -894,8 +896,7 @@ Rectangle {
                 visible: Workspace.cardField("timer") && card._timing
                 textFormat: Text.PlainText
                 text: {
-                    card._timerTick;  // re-evaluate each tick while running
-                    return card.task && card._timing ? "● " + card._fmtElapsed(AppController.elapsedSecondsFor(card.task.id)) : "";
+                    return card._timerTick >= 0 && card.task && card._timing ? "● " + I18n.fmtElapsed(AppController.elapsedSecondsFor(card.task.id)) : "";
                 }
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -1091,10 +1092,10 @@ Rectangle {
                     Text {
                         id: schedMore
                         objectName: "tc-scheduled-more"
-                        readonly property string label: dueT.visible ? schedT.label : ""
+                        readonly property string label: dueT.visible && !card._sameDates ? schedT.caption : ""
                         visible: label.length > 0 && card.detailsOpen
                         textFormat: Text.PlainText
-                        text: "▸ " + label
+                        text: label
                         color: Theme.textMuted
                         font.family: Theme.fontUi
                         font.features: Theme.tabularNums
@@ -1106,6 +1107,11 @@ Rectangle {
                     Text {
                         objectName: "tc-waiting"
                         visible: card._waiting !== undefined && card.detailsOpen
+                        ClickArea {
+                            label: card._waiting ? I18n.t("waiting.since").arg(card._waiting.name).arg(card._waiting.days) : ""
+                            tip: label
+                            onActivated: if (card._waiting) AppController.openPersonCard(card._waiting.personId)
+                        }
                         text: card._waiting ? I18n.t("waiting.chip.card").arg(card._waiting.days) : ""
                         textFormat: Text.PlainText
                         color: Theme.warning
@@ -1206,7 +1212,8 @@ Rectangle {
                             objectName: "tc-ci-open"
                             id: ciCA
                             label: card._ciDot.length > 0 ? I18n.t(card._ciDot === "canceled" ? "ci.state.canceled" : "mr.ci." + card._ciDot) : ""
-                            tip: I18n.t("ci.chip.tip").arg((AppController.shortcuts, AppController.shortcutText("board.ciPopover")))
+                            readonly property string shortcut: card._ciDot.length > 0 ? I18n.shortcut("board.ciPopover") : ""
+                            tip: ciCA.shortcut ? I18n.t("ci.chip.tip").arg(ciCA.shortcut) : I18n.t("ci.chip.open")
                             activeFocusOnTab: false
                             onActivated: card.openCi()
                         }
@@ -1245,8 +1252,8 @@ Rectangle {
                     // under the cursor, from what was already read.
                     Text {
                         objectName: "tc-mr-threads"
-                        readonly property var brief: card.detailsOpen && mrDots.visible
-                            ? (AppController.mrThreadsRevision, AppController.mrThreadsBrief(card.taskId)) : ({})
+                        readonly property var brief: card.detailsOpen && mrDots.visible && AppController.mrThreadsRevision >= 0
+                            ? AppController.mrThreadsBrief(card.taskId) : ({})
                         visible: (brief.count || 0) > 0
                         text: visible ? I18n.count(brief.count, "waits.card")
                                         + (String(brief.ago || "").length > 0 ? " · " + brief.ago : "") : ""
@@ -1264,8 +1271,7 @@ Rectangle {
                     // list (task.pingReviewers), whichever it is bound to.
                     Text {
                         objectName: "tc-mr-ping-hint"
-                        readonly property string key: card._mrWaiting.length > 0
-                            ? (AppController.shortcuts, AppController.shortcutText("task.pingReviewers")) : ""
+                        readonly property string key: card._mrWaiting.length > 0 ? I18n.shortcut("task.pingReviewers") : ""
                         visible: mrWho.visible && card._mrWaiting.length > 0 && key.length > 0
                         text: I18n.t("mr.pingHint").arg(key)
                         textFormat: Text.PlainText
@@ -1311,7 +1317,7 @@ Rectangle {
                         objectName: "tc-tracked"
                         visible: !card._timing && card._tracked > 0 && card.detailsOpen
                         textFormat: Text.PlainText
-                        text: "⧗ " + card._fmtElapsed(card._tracked)
+                        text: "⧗ " + I18n.fmtElapsed(card._tracked)
                         color: Theme.textDim
                         font.family: Theme.fontUi
                         font.features: Theme.tabularNums
@@ -1452,7 +1458,7 @@ Rectangle {
         if (!card.taskId || !urls || urls.length === 0) return 0;
         const list = [];
         for (let i = 0; i < urls.length; ++i) list.push(urls[i]);
-        return AppController.attachFilesToTask(card.taskId, list);
+        return AppController.attachFilesToTask(card.taskId, list, true);
     }
     DropArea {
         objectName: "tc-file-drop"
@@ -1657,7 +1663,7 @@ Rectangle {
             spotlight: true
             title: I18n.t("coach.ciRed.title")
             body: I18n.t("coach.ciRed.body")
-            keys: AppController.shortcuts.length >= 0 ? AppController.shortcutText("board.ciPopover") : ""
+            keys: I18n.shortcut("board.ciPopover")
             keysCaption: I18n.t("coach.ciRed.caption")
             secondaryText: I18n.t("coach.later")
             onSecondaryClicked: {

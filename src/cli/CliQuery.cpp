@@ -62,10 +62,22 @@ QString unusableState() {
   return QStringLiteral("%1 is damaged (%2); open Tabless to recover it").arg(QDir::toNativeSeparators(path), reason);
 }
 
-std::optional<Response> askWindow(const QByteArray& requestLine) {
-  const std::optional<QByteArray> reply = heap::platform::SingleInstance::request(heap::paths::dataDir(), requestLine, kRequestTimeoutMs);
+std::optional<Response> askWindow(const QByteArray& requestLine, bool waitForSync) {
+  bool dispatched = false;
+  const std::optional<QByteArray> reply =
+      heap::platform::SingleInstance::request(heap::paths::dataDir(), requestLine, waitForSync ? 240000 : kRequestTimeoutMs, &dispatched);
   if(!reply) {
+    // The window might already have committed a mutation. Retrying through
+    // another socket or a new headless controller would replay it.
+    if(dispatched) {
+      return Response{
+          kExitData, {}, QStringLiteral("tabless: sent to the window but no confirmation received. Check Tabless before retrying.\n")};
+    }
     return std::nullopt;
+  }
+  if(reply->isEmpty()) {
+    return Response{
+        kExitData, QString(), QStringLiteral("tabless: connection lost while waiting for the result. Check the window before retrying.\n")};
   }
   if(const std::optional<Response> r = decodeResponse(*reply)) {
     return r;
@@ -95,7 +107,7 @@ std::optional<int> runQuery(Request request) {
   if(request.verb == Verb::Now || request.verb == Verb::Status) {
     // Read where the command runs: the window's own working directory is
     // somewhere else.
-    request.branch = branchAt(QDir::currentPath());
+    request.branch = branchAt(QDir::currentPath(), &request.worktree);
   }
   // The window's live models when it is open, else state.json.
   if(const std::optional<Response> r = askWindow(encodeRequest(request))) {

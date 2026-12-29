@@ -20,27 +20,112 @@ function fieldName(key) {
 }
 
 function quote(value) {
-    return /\s/.test(value) ? '"' + value + '"' : value;
+    return /[\s()]/.test(value) ? '"' + value + '"' : value;
 }
 
-// Find the entire token under the caret (including a quoted value on the
-// right). Clicking a suggestion must not overwrite the rest of the query.
+// An explicit operator or a group is edited as one expression. Moving just
+// the last clause into a chip would change which branch it belongs to.
+function hasLogic(text) {
+    return tokens(text).some(w => isOr(w) || w === "AND" || w === "И" || /^-?\(/.test(w) || /\)$/.test(w));
+}
+
+// The folded Done column is a board convenience only in the default view.
+// Stripping is:open inside arbitrary expressions changes what OR means.
+function boardQuery(text) {
+    return /^is:open$/i.test(String(text).trim()) ? "" : text;
+}
+
+function asksArchived(text) {
+    return expressionTokens(text).some(w => /^is:(?:[^,]+,)*archived(?:,|$)/i.test(w));
+}
+
+// Split brackets only at clause boundaries, never inside a quoted value,
+// a function name or a link.
+function expressionTokens(text) {
+    const words = tokens(text), out = [];
+    let depth = 0;
+    for (let word of words) {
+        while (/^-?\(/.test(word)) {
+            const n = word.startsWith("-") ? 2 : 1;
+            out.push(word.slice(0, n));
+            word = word.slice(n);
+            ++depth;
+        }
+        let close = 0;
+        const rest = word.replace(/"[^"]*"?/g, "");
+        const unmatched = (rest.match(/\)/g) || []).length - (rest.match(/\(/g) || []).length;
+        while (word.endsWith(")") && close < unmatched && depth) {
+            --depth;
+            ++close;
+            word = word.slice(0, -1);
+        }
+        if (word) out.push(word);
+        while (close-- > 0) out.push(")");
+    }
+    return out;
+}
+
+function joinExpression(words) {
+    let result = "", last = "";
+    for (const w of words) {
+        if (result && last !== "(" && last !== "-(" && w !== ")") result += " ";
+        result += w;
+        last = w;
+    }
+    return result;
+}
+
+// Presets apply to the top-level alternatives. Everything between brackets
+// stays a single term, including nested ORs, even while typing.
+function branches(text) {
+    const parts = [[]], group = [];
+    let depth = 0;
+    for (const word of expressionTokens(text)) {
+        if (word === "(" || word === "-(") ++depth;
+        if (depth > 0) {
+            group.push(word);
+            if (word === ")" && --depth === 0) {
+                parts[parts.length - 1].push(joinExpression(group));
+                group.length = 0;
+            }
+        } else if (isOr(word)) parts.push([]);
+        else parts[parts.length - 1].push(word);
+    }
+    if (group.length) parts[parts.length - 1].push(joinExpression(group));
+    return parts;
+}
+
+function uniqueClauses(text) {
+    if (hasLogic(text)) return String(text || "");
+    const seen = new Set();
+    return tokens(text).filter(word => {
+        if (!/^-?[a-zа-яё]+:(?!\/\/)/i.test(word)) return true;
+        const key = word.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    }).join(" ");
+}
+
 function context(text, caret, catalog) {
     let start = 0, quoted = false;
     for (let i = 0; i <= text.length; i++) {
-        if (text[i] === '"') quoted = !quoted;
-        if (i !== text.length && (quoted || !/\s/.test(text[i]))) continue;
+        const c = text[i];
+        if (c === '"') quoted = !quoted;
+        if (i !== text.length && (quoted || !/[\s()]/.test(c))) continue;
         if (i >= caret) {
             const left = text.slice(0, caret);
-            // Jira users type status = "On Hold". Replace the complete
-            // expression, including the operator, when accepting a suggestion.
-            const eq = /(?:^|\s)(-?(?:status|статус)\s*=\s*("[^"]*"?|[^\s"]*))$/i.exec(left);
-            if (eq && left.slice(0, -eq[1].length).split('"').length % 2 === 1)
+            // Replacing a value in the middle must preserve the other branches.
+            const eq = /(?:^|[\s(])(-?(?:status|статус)\s*=\s*("[^"]*"?|[^":()]*))$/i.exec(left);
+            if (eq && left.slice(0, -eq[1].length).split('"').length % 2 === 1 &&
+                    (!/\s/.test(eq[2]) || eq[2].startsWith('"') ||
+                     statusNames(catalog, "remote").some(s => s.name.toLowerCase().startsWith(eq[2].toLowerCase()))))
                 return {start: caret - eq[1].length, end: i,
                         word: (eq[1].startsWith("-") ? "-" : "") + "remote:" + eq[2]};
-            const match = /(?:^|\s)(-?(status|remote|статус|трекер):([^":\s]+ [^":]*))$/i.exec(left);
+            const match = /(?:^|[\s(])(-?(status|remote|статус|трекер)(?::\s*|\s+)([^":()]*))$/i.exec(left);
             if (match && statusNames(catalog, fieldName(match[2])).some(s => s.name.toLowerCase().startsWith(match[3].toLowerCase())))
-                start = caret - match[1].length;
+                return {start: caret - match[1].length, end: i,
+                        word: (match[1].startsWith("-") ? "-" : "") + fieldName(match[2]) + ":" + match[3]};
             return {start: start, end: i, word: text.slice(start, caret)};
         }
         start = i + 1;
@@ -53,17 +138,43 @@ function statusNames(catalog, field) {
     return local.concat((catalog.remote || []).map(s => ({name: s, field: "remote"})));
 }
 
+// At "status = In " the space is part of "In Review". A tracker accepts
+// arbitrary status names, so syntax validation alone cannot decide this.
+// Explicit quotes and accepting a suggestion still finish a shorter name.
+function awaitingStatusWord(text, catalog) {
+    if (!/\s$/.test(text)) return false;
+    const word = context(text, text.length, catalog).word;
+    const match = /^-?(status|remote|статус|трекер):\s*([^",]+?)\s+$/i.exec(word);
+    if (!match) return false;
+    const prefix = match[2].trim().toLowerCase() + " ";
+    return statusNames(catalog, fieldName(match[1])).some(s => s.name.toLowerCase().startsWith(prefix));
+}
+
 // Keep free text untouched unless the whole phrase is a known status.
 // Prefer a local column when a tracker uses exactly the same label.
 function completeStatuses(text, catalog) {
-    if (!/(?:^|\s)-?(?:status|remote|статус|трекер)(?::|\s*=)/i.test(text)) return text;
-    const words = tokens(text), result = [];
+    if (!/(?:^|[\s(])-?(?:status|remote|статус|трекер)(?::|=|\s)/i.test(text)) return text;
+    const words = expressionTokens(text), result = [];
     for (let n = 0; n < words.length; n++) {
         let value = words[n];
         const eq = /^(-?)(?:status|статус)(?:=(.*))?$/i.exec(value);
         if (eq && (eq[2] !== undefined || (words[n + 1] || "").startsWith("="))) {
             const rhs = eq[2] !== undefined ? eq[2] : words[++n].slice(1);
             value = eq[1] + "remote:" + (rhs || (words[n + 1] ? words[++n] : ""));
+        }
+        // "status On Hold" and "status: On Hold" are convenient when the
+        // exact name exists. Never reinterpret ordinary words as statuses.
+        const bare = /^(-?)(status|remote|статус|трекер):?$/i.exec(value);
+        if (bare && words[n + 1]) {
+            const field = fieldName(bare[2]);
+            const names = statusNames(catalog, field).sort((a, b) => b.name.length - a.name.length);
+            for (const st of names) {
+                const count = words[n + 1].startsWith('"') ? 1 : st.name.split(/\s+/).length;
+                if (words.slice(n + 1, n + 1 + count).join(" ").replace(/"/g, "").toLowerCase() !== st.name.toLowerCase()) continue;
+                value = bare[1] + st.field + ":" + quote(st.name);
+                n += count;
+                break;
+            }
         }
         const m = /^(-?)(status|remote|статус|трекер):(.+)$/i.exec(value);
         if (m && !m[3].includes(",") && (!m[3].startsWith('"') || m[3].endsWith('"'))) {
@@ -84,7 +195,7 @@ function completeStatuses(text, catalog) {
         }
         result.push(value);
     }
-    return result.join(" ") + (/\s$/.test(text) ? " " : "");
+    return joinExpression(result) + (/\s$/.test(text) ? " " : "");
 }
 
 function offers(ctx, catalog, canJoin) {
@@ -146,11 +257,17 @@ function offers(ctx, catalog, canJoin) {
     if (Object.prototype.hasOwnProperty.call(values, field)) {
         for (const value of values[field]) offerValue(field, clause(field + ":" + value).value, value);
     }
+    // A mistyped value should leave useful corrections under the caret.
+    if (!items.length && field && prefix && (Object.prototype.hasOwnProperty.call(values, field) ||
+            ["source", "tag", "remote", "status"].includes(field))) {
+        return offers({word: neg + field + ":"}, catalog, false).slice(0, 12).map(row =>
+            Object.assign({}, row, {correction: true}));
+    }
     return items;
 }
 
 function fieldLabel(id) {
-    const names = {status:"status", remote:"remote", priority:"priority", tag:"label", due:"due", source:"source",
+    const names = {id:"id", status:"status", remote:"remote", priority:"priority", tag:"label", due:"due", source:"source",
                    is:"is", mention:"mention", scheduled:"when", has:"has"};
     return I18n.t("query.key." + (Object.prototype.hasOwnProperty.call(names, id) ? names[id] : "other"));
 }
@@ -176,6 +293,12 @@ function clause(raw) {
     const key = fieldLabel(asStatus ? "status" : k);
     let value = v;
     if (notDone) value = I18n.t("query.notDone");
+    else if (k === "id") {
+        const parts = v.split(",");
+        try { value = parts.slice(0, 3).map(code => decodeURIComponent(code)).join(", "); }
+        catch (error) { value = parts.slice(0, 3).join(", "); }
+        if (parts.length > 3) value += "  +" + (parts.length - 3);
+    }
     else if (k === "is") value = I18n.t("query.is." + lv);
     else if (k === "priority") value = lv === "none" ? I18n.t("list.group.noPriority") : v.toUpperCase().split(",").join(", ");
     else if (k === "has") value = I18n.t("query.has." + lv);

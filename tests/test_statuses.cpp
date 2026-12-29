@@ -508,11 +508,20 @@ TEST_F(StatusTest, ThePrefixRenameCarriesTheLinksAndIsOneUndo) {
   Task ext = makeTask(QStringLiteral("APP-9"), QStringLiteral("todo"));
   ext.externalProvider = QStringLiteral("jira");
   app_->tasks()->upsert(ext);
+  const QString n = app_->newNote(QStringLiteral("Runbook"));
+  const QString d = app_->newDocPage(QStringLiteral("Runbook"));
+  const QString original = QStringLiteral("#APP-1 [[APP-2|ship]]\n\n~~~\n[[APP-3]]\n~~~");
+  app_->setNoteBody(n, original);
+  app_->setDocPageBody(d, original);
 
   EXPECT_EQ(app_->renameTaskIdPrefix(QStringLiteral("APP"), QStringLiteral("WEB")), 3);
+  const QString updated = QStringLiteral("#WEB-1 [[WEB-2|ship]]\n\n~~~\n[[APP-3]]\n~~~");
+  EXPECT_EQ(app_->noteBody(n), updated);
+  EXPECT_EQ(app_->docPageBody(d), updated);
   const int row = app_->tasks()->indexOfId(QStringLiteral("WEB-1"));
   ASSERT_GE(row, 0);
   const Task& w = app_->tasks()->items().at(row);
+  EXPECT_TRUE(matchesTaskAddress(w, QStringLiteral("APP-1")));
   ASSERT_EQ(w.links.size(), 1);
   EXPECT_EQ(w.links.first().targetId, QStringLiteral("WEB-2"));
   EXPECT_EQ(w.local.checklist.first().cardId, QStringLiteral("WEB-3"));
@@ -522,6 +531,24 @@ TEST_F(StatusTest, ThePrefixRenameCarriesTheLinksAndIsOneUndo) {
   EXPECT_GE(app_->tasks()->indexOfId(QStringLiteral("APP-1")), 0);
   EXPECT_GE(app_->tasks()->indexOfId(QStringLiteral("APP-3")), 0);
   EXPECT_LT(app_->tasks()->indexOfId(QStringLiteral("WEB-1")), 0);
+  EXPECT_EQ(app_->noteBody(n), original);
+  EXPECT_EQ(app_->docPageBody(d), original);
+}
+
+TEST_F(StatusTest, DeepLinksFollowRenamesButRefuseAReissuedKey) {
+  app_->tasks()->upsert(makeTask(QStringLiteral("OLD-5"), QStringLiteral("todo")));
+  const QString link = app_->taskDeepLink(QStringLiteral("OLD-5"));
+  ASSERT_EQ(app_->renameTaskIdPrefix(QStringLiteral("OLD"), QStringLiteral("NEXT")), 1);
+  QStringList opened;
+  const auto connection = QObject::connect(app_.get(), &AppController::openTaskRequested, [&opened](const QString& id, const QString&) {
+    opened << id;
+  });
+  EXPECT_TRUE(app_->handleDeepLink(link));
+  EXPECT_EQ(opened, QStringList{QStringLiteral("NEXT-5")});
+  app_->tasks()->upsert(makeTask(QStringLiteral("OLD-5"), QStringLiteral("todo")));
+  EXPECT_TRUE(app_->handleDeepLink(link));
+  EXPECT_EQ(opened.size(), 1);
+  QObject::disconnect(connection);
 }
 
 TEST_F(StatusTest, AMonthlyTaskOnThe31stKeepsTheMonthEnd) {

@@ -511,6 +511,26 @@ TEST(MdHighlighterRich, TheTextReadsAtTheSheetsLeading) {
 
 // a-04: a list item's text starts on a column; its wrapped lines start under
 // that column (a hanging indent), drawn or shown as source.
+TEST(MdHighlighterRich, MarkerWidthsFollowTheFontWhileTheSameDocumentRemainsOpen) {
+  Rich r(QStringLiteral("  - [ ] `first`\n  - [ ] `second`\n"));
+  const auto line = QStringLiteral("  - [ ] item");
+  auto font = r.m_doc.defaultFont();
+  for(const int size : {15, 24, 11, 15}) {
+    font.setPixelSize(size);
+    r.m_doc.setDefaultFont(font);
+    r.m_hl.rehighlight();
+    r.settle();
+    const QFontMetricsF metrics(font);
+    const auto item = r.m_hl.listIndent(line);
+    ASSERT_TRUE(item.ok);
+    const auto natural = metrics.horizontalAdvance(QStringLiteral("- [ ] "));
+    EXPECT_NEAR(item.indent, 20.0 + qMax(24.0, natural), 0.01);
+    EXPECT_NEAR(item.leadSpacing, 20.0 - metrics.horizontalAdvance(QStringLiteral("  ")), 0.01);
+    EXPECT_NEAR(item.prefixSpacing, qMax(0.0, 24.0 - natural), 0.01);
+    EXPECT_NEAR(r.formatAt(1, 8).fontLetterSpacing(), 5.0 - metrics.horizontalAdvance(QStringLiteral("`")), 0.01);
+  }
+}
+
 TEST(MdHighlighterRich, AListItemHangsItsWrappedLines) {
   Rich r(QStringLiteral("- one\n  - two\n- [ ] box\nplain\n"));
   const QTextBlockFormat item = r.block(0);
@@ -952,7 +972,20 @@ TEST(MdHighlighterLive, ViewportDecorationsSlicesLargeNotesAndIncludesMatchedTab
   smallRich.m_doc.setTextWidth(640);
   (void)smallRich.m_doc.documentLayout()->documentSize();
   EXPECT_EQ(smallRich.m_hl.viewportDecorations(0, 500).size(), heap::md::MdHighlighter::decorations(small).size())
-      << "notes up to 250 lines return full decorations without slicing";
+      << "notes fitting the viewport return full decorations without slicing";
+
+  const QString dense = QStringLiteral("- [ ] **deploy** `check` [link](https://example.invalid)\n").repeated(240);
+  Rich denseRich(dense);
+  denseRich.m_doc.setTextWidth(640);
+  const qreal height = denseRich.m_doc.documentLayout()->documentSize().height();
+  ASSERT_GT(height, 500);
+  const QVariantList first = denseRich.m_hl.viewportDecorations(0, 500);
+  const QVariantList last = denseRich.m_hl.viewportDecorations(height - 500, 500);
+  ASSERT_FALSE(first.isEmpty());
+  ASSERT_FALSE(last.isEmpty());
+  EXPECT_LT(first.size(), 200);
+  EXPECT_LT(last.size(), 200);
+  EXPECT_GT(last.front().toMap().value("start").toInt(), first.back().toMap().value("start").toInt());
 
   QString big;
   big.reserve(64 * 1024);

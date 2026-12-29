@@ -15,6 +15,14 @@ QQC.Dialog {
     PopupArrival { popup: root }
 
     property string attId: ""
+    property var _openPrompt: null
+    Component { id: prompt; AttachmentOpenDialog {} }
+    function openOutside() {
+        const id = root.attId;
+        if (!id || AppController.openAttachment(id, false, true) !== "confirm") return;
+        if (!root._openPrompt) root._openPrompt = prompt.createObject(root);
+        root._openPrompt.ask(id, fileTitle.text || id);
+    }
     property var preview: ({})
     property int sheetIndex: 0
     // The cell picked to be read in full: "" for none.
@@ -27,17 +35,182 @@ QQC.Dialog {
 
     // The name the file was attached under; the stored one is its hash.
     property string displayName: ""
-    function show(id, name) {
+    property string session: ""
+    property bool reading: false
+    property bool goToEnd: false
+    property int cellRow: -1
+    property int cellColumn: -1
+    property int cellPart: 0
+    property int cellParts: 1
+    property var arrivingCell: null
+    readonly property int page: Number(root.preview.page || 0)
+    readonly property int pages: Number(root.preview.pages || 1)
+    readonly property int columnPage: Number(root.preview.columnPage || 0)
+    readonly property int columnPages: Number(root.preview.columnPages || 1)
+
+    function release() {
+        if (root._openPrompt) root._openPrompt.close();
+        cellMenu.close();
+        if (root.session) AppController.closeAttachmentSession(root.session);
+        root.session = "";
+        root.reading = false;
+        root.goToEnd = false;
+        root.arrivingCell = null;
+        fileFind.dismiss();
+    }
+    function show(id, name, options) {
+        root.release();
         root.images = [];
         root._fetch = ({});
         root.attId = id;
         root.displayName = String(name || "");
         root.sheetIndex = 0;
         root.cellText = "";
-        root.preview = AppController.attachmentPreview(id);
-        if (root.preview.kind === "image") root.images = [{ attId: String(id), name: root.displayName }];
+        root.preview = ({});
+        root.reading = true;
+        root.session = AppController.openAttachmentSession(id, options || {});
         root._resetZoom();
         root.open();
+    }
+    function request(options) {
+        if (!root.session) return;
+        cellMenu.close();
+        root.reading = true;
+        AppController.requestAttachmentPage(root.session, options);
+    }
+    function go(page, column, sheet) {
+        if (root.reading || !root.session) return;
+        fileFind.dismiss();
+        root.request({ page, columnPage: column, sheet });
+    }
+    function moveCell(row, col) {
+        if (root.reading) return;
+        let page = root.page, column = root.columnPage;
+        if (row < 0 && page > 0) { page--; row = Number.MAX_SAFE_INTEGER; }
+        else if (row >= root.rows.length && page + 1 < root.pages) { page++; row = 1; }
+        if (col < 0 && column > 0) { column--; col = Number.MAX_SAFE_INTEGER; }
+        else if (col >= root.sheet.columns && column + 1 < root.columnPages) { column++; col = 0; }
+        if (page === root.page && column === root.columnPage) {
+            root.selectCell(row, col, 0);
+        } else {
+            root.arrivingCell = { row, col };
+            root.go(page, column, root.sheetIndex);
+        }
+    }
+    function selectCell(row, col, part) {
+        if (!root.isTable || !root.rows.length || !root.sheet.columns || !root.session) return;
+        root.cellRow = Math.max(0, Math.min(row, root.rows.length - 1));
+        root.cellColumn = Math.max(0, Math.min(col, root.sheet.columns - 1));
+        grid.currentIndex = root.cellRow;
+        grid.positionViewAtIndex(root.cellRow, ListView.Contain);
+        let x = 0;
+        for (let i = 0; i < root.cellColumn; ++i) x += gridBox.widths[i];
+        const w = gridBox.widths[root.cellColumn] || 0;
+        if (x < grid.contentX || x + w > grid.contentX + grid.width)
+            grid.contentX = Math.min(x, Math.max(0, x + w - grid.width));
+        const selected = root.preview.focusCell && row === root.preview.focusRow && col === root.preview.focusColumn
+            && part === root.preview.focusPart;
+        const cell = selected ? root.preview.focusCell : AppController.attachmentCell(root.session, root.sheetIndex,
+            root.cellRow > 0 ? root.cellRow + root.preview.rowBase : 0,
+            root.cellColumn + root.preview.firstColumn, part || 0);
+        root.cellText = cell.text || "";
+        root.cellPart = cell.part || 0;
+        root.cellParts = cell.parts || 1;
+        const start = cell.matchStart ?? -1;
+        cellArea.deselect();
+        if (start >= 0) cellArea.select(start, start + cell.matchLength);
+        const page = root.preview;
+        Qt.callLater(() => {
+            if (page !== root.preview || root.cellRow !== row || root.cellColumn !== col || root.cellPart !== part) return;
+            const flick = cellScroll.contentItem as Flickable;
+            if (!flick) return;
+            flick.contentY = start < 0 ? 0 : Math.max(0, Math.min(flick.contentHeight - flick.height,
+                cellArea.positionToRectangle(start).y - flick.height / 2));
+        });
+    }
+    function copyCell() {
+        if (!root.isTable || root.cellRow < 0 || !root.session || !root.cellText) return;
+        AppController.attachmentCell(root.session, root.sheetIndex,
+            root.cellRow > 0 ? root.cellRow + root.preview.rowBase : 0, root.cellColumn + root.preview.firstColumn, 0, true);
+        AppController.showToast(I18n.t("viewer.copied"));
+    }
+    function openCellMenu(x: real, y: real): void {
+        if (root.reading || !root.isTable || !root.rows.length || !root.sheet.columns) return;
+        grid.forceActiveFocus(Qt.OtherFocusReason);
+        if (root.cellRow < 0) root.selectCell(0, 0, 0);
+        if (x < 0 || y < 0) {
+            x = Theme.spMd - grid.contentX;
+            for (let i = 0; i < root.cellColumn; ++i) x += gridBox.widths[i];
+            y = (root.cellRow + 1) * Theme.rowH - grid.contentY;
+        }
+        cellMenu.popup(grid, Math.max(0, Math.min(grid.width, x)), Math.max(0, Math.min(grid.height, y)));
+    }
+    function focusPage() {
+        if (root.preview.kind === "text") {
+            const source = Number(root.preview.sourceOffset ?? -1);
+            textView.cursorPosition = source >= 0 ? source : (root.goToEnd ? textView.length : 0);
+            textView.forceActiveFocus();
+            const flick = fileScroll.contentItem as Flickable;
+            if (flick) flick.contentY = root.goToEnd ? Math.max(0, flick.contentHeight - flick.height) : 0;
+            if (source >= 0) Qt.callLater(root.revealSource);
+        } else if (root.isTable) {
+            grid.forceActiveFocus();
+        } else {
+            body.forceActiveFocus();
+        }
+        root.goToEnd = false;
+    }
+    function revealSource() {
+        const at = Number(root.preview.sourceOffset ?? -1);
+        if (!root.opened || at < 0 || textView.cursorPosition !== at) return;
+        const end = textView.text.indexOf("\n", at);
+        const to = Math.min(end < 0 ? textView.length : end, at + 150);
+        // Put the caret at the start, even in a long, wrapped log record.
+        textView.select(to, at);
+        const flick = fileScroll.contentItem as Flickable;
+        if (flick) flick.contentY = Math.max(0, Math.min(textView.y + textView.positionToRectangle(at).y - flick.height / 3,
+                                                       Math.max(0, flick.contentHeight - flick.height)));
+    }
+    function createIncident() {
+        const at = Number(root.preview.offset || 0) + textView.selectionStart;
+        const symptom = textView.text.substring(textView.selectionStart, textView.selectionEnd);
+        if (!AppController.saveAttachmentIncident(root.session, root.displayName, at, symptom)) {
+            AppController.showToast(I18n.t("notes.incident.stale"));
+            return;
+        }
+        root.close();
+    }
+    Connections {
+        target: AppController
+        enabled: root.session.length > 0
+        function onActiveProfileChanged() { root.close(); }
+        function onAttachmentPageReady(token: string, page: var) { root.receivePage(token, page); }
+    }
+    function receivePage(token: string, page: var): void {
+        if (token !== root.session) return;
+        root.reading = false;
+        if (page.query !== undefined && (!fileFind.visible || page.query !== fileFind.query || page.sensitive !== fileFind.caseSensitive))
+            return;
+        root.cellText = "";
+        root.cellRow = -1;
+        root.cellColumn = -1;
+        root.preview = page;
+        if (page.sourceOffset === -1) AppController.showToast(I18n.t("notes.incident.moved"));
+        root.sheetIndex = Number(page.sheetIndex || 0);
+        if (page.kind === "image") root.images = [{ attId: root.attId, name: root.displayName }];
+        if (root.isTable) {
+            grid.contentX = 0;
+            grid.contentY = 0;
+            if (page.focusRow >= 0) root.selectCell(page.focusRow, page.focusColumn, page.focusPart || 0);
+            else if (root.arrivingCell) root.selectCell(root.arrivingCell.row, root.arrivingCell.col, 0);
+            root.arrivingCell = null;
+        }
+        if (page.query !== undefined) {
+            fileFind.present(page.search || {});
+            Qt.callLater(() => { if (fileFind.visible) fileFind._reveal(); });
+        } else if (root.opened) {
+            root.focusPage();
+        }
     }
 
     // ── pictures (dogfood 2026-10-21) ──
@@ -70,6 +243,7 @@ QQC.Dialog {
     readonly property real scaleNow: root.fit ? root.fitScale : root.zoom
 
     function showImages(list, index) {
+        root.release();
         root.images = list || [];
         if (root.images.length === 0) return;
         root.imageIndex = Math.max(0, Math.min(Number(index) || 0, root.images.length - 1));
@@ -152,19 +326,19 @@ QQC.Dialog {
         }
         event.accepted = true;
     }
-    onOpened: {
-        if (root.preview.kind === "text") {
-            textView.cursorPosition = 0;
-            textView.forceActiveFocus();
-        } else body.forceActiveFocus();
-    }
+    onOpened: root.focusPage()
+    onAboutToHide: root.release()
     onClosed: {
-        fileFind.dismiss();
         root.images = [];
         root._fetch = ({});
+        root.preview = ({});
+        root.cellText = "";
     }
 
     modal: true
+    // The search bar stays open when the user clicks a result, the grid,
+    // or a toolbar button. Escape dismisses it before the modal itself.
+    closePolicy: QQC.Popup.CloseOnPressOutside | (fileFind.visible ? 0 : QQC.Popup.CloseOnEscape)
     QQC.Overlay.modal: ModalScrim {}
     parent: QQC.Overlay.overlay
     anchors.centerIn: parent
@@ -174,6 +348,10 @@ QQC.Dialog {
     background: ModalSurface {}
 
     header: RowLayout {
+        Keys.onEscapePressed: event => {
+            if (fileFind.visible) fileFind.close();
+            else event.accepted = false;
+        }
         spacing: Theme.spMd
         Item { Layout.preferredWidth: Theme.inset - Theme.spMd }
         Text {
@@ -183,6 +361,7 @@ QQC.Dialog {
                 attachmentId: root.attId
                 fileName: fileTitle.text
                 external: true
+                onOpenRequested: root.openOutside()
             }
             Layout.fillWidth: true
             Layout.topMargin: Theme.inset
@@ -229,11 +408,18 @@ QQC.Dialog {
             onClicked: root.toggleFit()
         }
         PillButton {
+            objectName: "file-viewer-find"
+            Layout.topMargin: Theme.inset
+            visible: root.preview.kind === "text" || root.isTable
+            text: I18n.t("viewer.find")
+            onClicked: fileFind.open()
+        }
+        PillButton {
             objectName: "file-viewer-outside"
             Layout.topMargin: Theme.inset
             text: I18n.t("viewer.openOutside")
             enabled: root.attId.length > 0
-            onClicked: AppController.openAttachmentExternally(root.attId)
+            onClicked: root.openOutside()
         }
         PillButton {
             objectName: "file-viewer-close"
@@ -248,31 +434,54 @@ QQC.Dialog {
         id: body
         spacing: Theme.spMd
         focus: true
-        Keys.onPressed: (event) => root.imageKey(event)
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Escape && fileFind.visible) {
+                fileFind.close();
+                event.accepted = true;
+            } else root.imageKey(event);
+        }
         // A popup is not a window item on all Qt backends. Scope the
         // fallback shortcut to the visible content, e.g. for toolbar focus.
         Shortcut {
             sequences: [StandardKey.Find]
-            enabled: root.opened && root.preview.kind === "text"
+            enabled: root.opened && (root.preview.kind === "text" || root.isTable)
             onActivated: fileFind.open()
+        }
+        Shortcut {
+            sequence: "Ctrl+PgDown"
+            enabled: root.opened && !root.reading && root.page + 1 < root.pages
+            onActivated: root.go(root.page + 1, root.columnPage, root.sheetIndex)
+        }
+        Shortcut {
+            sequence: "Ctrl+PgUp"
+            enabled: root.opened && !root.reading && root.page > 0
+            onActivated: root.go(root.page - 1, root.columnPage, root.sheetIndex)
+        }
+        QQC.ProgressBar {
+            Layout.fillWidth: true
+            visible: root.reading
+            indeterminate: root.reading
         }
 
         // Sheets of a workbook.
-        Flow {
+        ListView {
             Layout.fillWidth: true
+            Layout.preferredHeight: Theme.rowH
             visible: root.isTable && root.sheets.length > 1
             spacing: Theme.spXs
-            Repeater {
-                model: root.sheets
-                delegate: PillButton {
-                    required property var modelData
-                    required property int index
-                    objectName: "file-viewer-sheet-" + index
-                    small: true
-                    selected: index === root.sheetIndex
-                    text: String(modelData.name || "")
-                    onClicked: { root.sheetIndex = index; root.cellText = ""; }
-                }
+            orientation: ListView.Horizontal
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: root.sheets
+            currentIndex: root.sheetIndex
+            delegate: PillButton {
+                required property var modelData
+                required property int index
+                objectName: "file-viewer-sheet-" + index
+                small: true
+                selected: index === root.sheetIndex
+                text: String(modelData.name || "")
+                onClicked: root.go(0, 0, index)
             }
         }
 
@@ -326,6 +535,7 @@ QQC.Dialog {
                         attachmentId: root.attId
                         fileName: fileTitle.text
                         external: true
+                        onOpenRequested: root.openOutside()
                     }
                     anchors.fill: parent
                     acceptedButtons: Qt.NoButton
@@ -431,6 +641,43 @@ QQC.Dialog {
                 anchors.margins: 1
                 clip: true
                 model: root.rows
+                keyNavigationEnabled: false
+                AttachmentMenu {
+                    id: cellMenu
+                    objectName: "file-cell-menu"
+                    attachmentId: root.attId
+                    fileName: fileTitle.text
+                    external: true
+                    onOpenRequested: root.openOutside()
+                    AppMenuSeparator {}
+                    AppMenuItem {
+                        objectName: "file-cell-menu-copy"
+                        text: I18n.t("viewer.copyCell")
+                        keyText: AppController.keyText("Ctrl+C")
+                        enabled: root.cellText.length > 0
+                        onTriggered: root.copyCell()
+                    }
+                }
+                Keys.onPressed: event => {
+                    let r = Math.max(0, root.cellRow), c = Math.max(0, root.cellColumn);
+                    if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))) {
+                        if (!event.isAutoRepeat) root.openCellMenu(-1, -1);
+                    } else if (event.matches(StandardKey.Copy)) {
+                        root.copyCell();
+                    } else if (event.matches(StandardKey.Find)) {
+                        fileFind.open();
+                    } else if (event.modifiers === Qt.NoModifier) {
+                        if (event.key === Qt.Key_Left) c--;
+                        else if (event.key === Qt.Key_Right) c++;
+                        else if (event.key === Qt.Key_Up) r--;
+                        else if (event.key === Qt.Key_Down) r++;
+                        else if (event.key === Qt.Key_Home) c = 0;
+                        else if (event.key === Qt.Key_End) c = root.sheet.columns - 1;
+                        else return;
+                        root.moveCell(r, c);
+                    } else return;
+                    event.accepted = true;
+                }
                 contentWidth: Math.max(width, gridBox.total)
                 flickableDirection: Flickable.HorizontalAndVerticalFlick
                 boundsBehavior: Flickable.StopAtBounds
@@ -449,8 +696,9 @@ QQC.Dialog {
                             required property int index
                             width: gridBox.widths[index] || Theme.px(60)
                             height: Theme.rowH
-                            color: rowItem.head ? Theme.panel : (rowItem.index % 2 === 0 ? Theme.bg : Theme.panel2)
-                            border.color: Theme.border
+                            readonly property bool chosen: rowItem.index === root.cellRow && index === root.cellColumn
+                            color: chosen ? Theme.accentSoft : rowItem.head ? Theme.panel : (rowItem.index % 2 === 0 ? Theme.bg : Theme.panel2)
+                            border.color: chosen ? Theme.focusRing : Theme.border
                             border.width: 1
                             Text {
                                 anchors.fill: parent
@@ -468,11 +716,55 @@ QQC.Dialog {
                             MouseArea {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root.cellText = String(cellBox.modelData)
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                onClicked: mouse => {
+                                    if (root.reading) return;
+                                    grid.forceActiveFocus();
+                                    root.selectCell(rowItem.index, cellBox.index, 0);
+                                    if (mouse.button === Qt.RightButton || (Qt.platform.os === "osx" && (mouse.modifiers & Qt.MetaModifier))) {
+                                        const at = cellBox.mapToItem(grid, mouse.x, mouse.y);
+                                        root.openCellMenu(at.x, at.y);
+                                    }
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+
+        RowLayout {
+            visible: root.isTable && root.cellText.length > 0
+            Layout.fillWidth: true
+            Text {
+                Layout.fillWidth: true
+                color: Theme.textDim
+                font.pixelSize: Theme.fsXs
+                text: I18n.t("viewer.cell")
+                    .arg((root.cellRow > 0 ? Number(root.preview.rowBase || 0) : 0) + root.cellRow + 1)
+                    .arg(root.cellColumn + Number(root.preview.firstColumn || 0) + 1)
+            }
+            PillButton {
+                visible: root.cellParts > 1
+                text: "‹"
+                enabled: root.cellPart > 0
+                onClicked: root.selectCell(root.cellRow, root.cellColumn, root.cellPart - 1)
+            }
+            Text {
+                visible: root.cellParts > 1
+                text: I18n.t("viewer.count").arg(root.cellPart + 1).arg(root.cellParts)
+                color: Theme.textDim
+                font.pixelSize: Theme.fsXs
+            }
+            PillButton {
+                visible: root.cellParts > 1
+                text: "›"
+                enabled: root.cellPart + 1 < root.cellParts
+                onClicked: root.selectCell(root.cellRow, root.cellColumn, root.cellPart + 1)
+            }
+            PillButton {
+                text: I18n.t("viewer.copyCell")
+                onClicked: root.copyCell()
             }
         }
 
@@ -487,12 +779,14 @@ QQC.Dialog {
             border.width: 1
             radius: Theme.radiusMd
             QQC.ScrollView {
+                id: cellScroll
                 anchors.fill: parent
                 anchors.margins: Theme.spSm
                 QQC.TextArea {
                     id: cellArea
+                    persistentSelection: true
                     Keys.onPressed: (event) => { DesktopKeys.atEdge(cellArea, event); }
-                    QQC.ContextMenu.menu: TextEditMenu { editor: cellArea }
+                    QQC.ContextMenu.menu: TextEditMenu { editor: cellArea; attachmentId: root.attId }
                     readOnly: true
                     selectByMouse: true
                     wrapMode: TextEdit.Wrap
@@ -508,6 +802,7 @@ QQC.Dialog {
 
         // ── a text or a log ──
         Rectangle {
+            id: textBox
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: root.preview.kind === "text"
@@ -528,10 +823,23 @@ QQC.Dialog {
                         if (event.matches(StandardKey.Find)) {
                             event.accepted = true;
                             fileFind.open();
+                        } else if (event.matches(StandardKey.MoveToStartOfDocument) && root.page > 0) {
+                            event.accepted = true;
+                            root.go(0, 0, 0);
+                        } else if (event.matches(StandardKey.MoveToEndOfDocument) && root.page + 1 < root.pages) {
+                            event.accepted = true;
+                            root.goToEnd = true;
+                            root.go(root.pages - 1, 0, 0);
                         } else DesktopKeys.atEdge(textView, event);
                     }
                     objectName: "file-viewer-text"
-                    QQC.ContextMenu.menu: TextEditMenu { editor: textView; attachmentId: root.attId }
+                    persistentSelection: true
+                    QQC.ContextMenu.menu: TextEditMenu {
+                        editor: textView
+                        attachmentId: root.attId
+                        canReport: !root.reading && !root.preview.sourceChanged && AppController.devTools.errorMemory !== false
+                        onReportRequested: root.createIncident()
+                    }
                     readOnly: true
                     selectByMouse: true
                     wrapMode: TextEdit.Wrap
@@ -551,6 +859,14 @@ QQC.Dialog {
             NoteFindBar {
                 id: fileFind
                 objectName: "file-find-bar"
+                parent: root.isTable ? gridBox : textBox
+                placeholder: I18n.t(root.isTable ? "viewer.findCells" : "viewer.find")
+                externalSearch: root.session.length > 0
+                virtualRows: root.isTable
+                onReturnToMatch: grid.forceActiveFocus()
+                onSearchRequested: (query, sensitive, anchor, ordinal) => {
+                    root.request({ query, sensitive, anchor, ordinal, sheet: root.sheetIndex, page: root.page, columnPage: root.columnPage });
+                }
                 anchors.top: parent.top
                 anchors.right: parent.right
                 anchors.margins: Theme.spMd
@@ -559,16 +875,70 @@ QQC.Dialog {
             }
         }
 
-        Text {
+        RowLayout {
             Layout.fillWidth: true
-            visible: root.preview.truncated === true || root.isTable
-            text: root.isTable
-                  ? (root.rows.length < (root.sheet.total || 0)
-                     ? I18n.t("viewer.rowsCut").arg(root.rows.length).arg(root.sheet.total)
-                     : I18n.t("viewer.rows").arg(Math.max(0, root.rows.length - 1)))
-                  : I18n.t("viewer.textCut")
-            color: Theme.textDim
-            font.pixelSize: Theme.fsXs
+            visible: root.pages > 1 || root.isTable
+            spacing: Theme.spXs
+            Text {
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                text: root.isTable
+                    ? I18n.t("viewer.range").arg(root.rows.length > 1 ? Number(root.preview.rowBase || 0) + 2 : 1)
+                        .arg(Number(root.preview.rowBase || 0) + root.rows.length).arg(root.sheet.total || 0)
+                        .arg(Number(root.preview.firstColumn || 0) + 1)
+                        .arg(Number(root.preview.firstColumn || 0) + Number(root.sheet.columns || 0))
+                        .arg(root.preview.columnCount || 0)
+                    : I18n.t("viewer.lines").arg(root.preview.firstLine || 1).arg(root.preview.lastLine || 1).arg(root.preview.lineCount || 1)
+                color: Theme.textDim
+                font.pixelSize: Theme.fsXs
+            }
+            PillButton {
+                visible: root.columnPages > 1
+                enabled: !root.reading && root.columnPage > 0
+                text: "←"
+                Accessible.name: I18n.t("viewer.prevColumns")
+                onClicked: root.go(root.page, root.columnPage - 1, root.sheetIndex)
+            }
+            PillButton {
+                visible: root.columnPages > 1
+                enabled: !root.reading && root.columnPage + 1 < root.columnPages
+                text: "→"
+                Accessible.name: I18n.t("viewer.nextColumns")
+                onClicked: root.go(root.page, root.columnPage + 1, root.sheetIndex)
+            }
+            PillButton {
+                objectName: "file-page-prev"
+                visible: root.pages > 1
+                enabled: !root.reading && root.page > 0
+                text: "‹"
+                Accessible.name: I18n.t("viewer.prevPage")
+                onClicked: root.go(root.page - 1, root.columnPage, root.sheetIndex)
+            }
+            QQC.SpinBox {
+                objectName: "file-page-number"
+                visible: root.pages > 1
+                enabled: !root.reading
+                from: 1
+                to: root.pages
+                value: root.page + 1
+                editable: true
+                Accessible.name: I18n.t("viewer.page")
+                onValueModified: root.go(value - 1, root.columnPage, root.sheetIndex)
+            }
+            Text {
+                visible: root.pages > 1
+                text: "/ " + root.pages
+                color: Theme.textMuted
+                font.pixelSize: Theme.fsXs
+            }
+            PillButton {
+                objectName: "file-page-next"
+                visible: root.pages > 1
+                enabled: !root.reading && root.page + 1 < root.pages
+                text: "›"
+                Accessible.name: I18n.t("viewer.nextPage")
+                onClicked: root.go(root.page + 1, root.columnPage, root.sheetIndex)
+            }
         }
     }
 }

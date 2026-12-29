@@ -104,6 +104,28 @@ TestCase {
         AppController.deleteTask(id);
     }
 
+    function test_find_reaches_the_last_result_beyond_five_thousand_and_wraps() {
+        const viewer = make('import TodoCpp; FileViewerDialog {}');
+        viewer.preview = { kind: "text", text: "İ → " + "go ".repeat(5120) + "GO", language: "" };
+        viewer.open();
+        tryCompare(viewer, "opened", true);
+        const area = findChild(viewer.contentItem, "file-viewer-text");
+        const bar = findChild(viewer.contentItem, "file-find-bar");
+        area.cursorPosition = 0;
+        area.forceActiveFocus();
+        keyClick(Qt.Key_F, Qt.ControlModifier);
+        const field = findChild(bar, "note-find-field");
+        tryCompare(field, "activeFocus", true);
+        field.text = "go";
+        tryCompare(bar, "totalMatches", 5121);
+        compare(bar.ordinal, 0);
+        keyClick(Qt.Key_Return, Qt.ShiftModifier);
+        compare(bar.ordinal, 5120);
+        keyClick(Qt.Key_Escape);
+        tryCompare(area, "selectedText", "GO");
+        viewer.close();
+    }
+
     function test_log_find_and_visual_caret_boundaries() {
         const viewer = make('import TodoCpp; FileViewerDialog {}');
         viewer.preview = { kind: "text", text: "first line\nsecond line\nlast line", language: "log" };
@@ -135,6 +157,32 @@ TestCase {
         verify(viewer.opened);
         tryCompare(area, "activeFocus", true);
         viewer.close();
+    }
+
+    function test_trace_previews_locally_and_escape_cancels_only_the_outside_open() {
+        const files = AppController.importAttachments([Qt.resolvedUrl("../fixtures/attachments/build.trace")]);
+        compare(files.length, 1);
+        const file = files[0];
+        compare(AppController.openAttachment(file.id), "view");
+        const viewer = make('import TodoCpp; FileViewerDialog {}');
+        viewer.show(file.id, file.name, {});
+        tryCompare(viewer, "opened", true);
+        tryVerify(() => !viewer.reading);
+        compare(viewer.preview.language, "log");
+        verify(viewer.preview.text.includes("ERROR compiler"));
+        const outside = findChild(viewer.header, "file-viewer-outside");
+        verify(outside && outside.visible);
+        outside.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        tryVerify(() => viewer._openPrompt && viewer._openPrompt.opened);
+        compare(viewer._openPrompt.attId, file.id);
+        keyClick(Qt.Key_Escape);
+        tryCompare(viewer._openPrompt, "visible", false);
+        verify(viewer.opened);
+        viewer.openOutside();
+        tryCompare(viewer._openPrompt, "opened", true);
+        viewer.close();
+        tryCompare(viewer._openPrompt, "visible", false);
     }
 
     function test_editor_script_asks_before_opening() {
@@ -266,6 +314,24 @@ TestCase {
         AppController.notesState = "";
     }
 
+    function test_detaching_repeated_links_keeps_code_and_undo_restores_both_at_once() {
+        AppController.notesState = "";
+        const nv = make('import TodoCpp; NotesView { anchors.fill: parent }');
+        tryVerify(() => nv._loadedOnce);
+        const editor = findChild(nv, "notesEditor");
+        const id = "0123456789abcdef0123456789abcdef.log";
+        const sample = "~~~log\n[example](attachments/" + id + ")\n~~~\n\n";
+        const ref = "[trace](attachments/" + id + "#L17C4)";
+        const before = sample + ref + "\nkeep " + ref + "\nnext";
+        editor.text = before;
+        compare(nv.removeAttachmentRefs(id), 2);
+        compare(editor.text, sample + "keep \nnext");
+        compare(nv._noteAttachments.length, 0);
+        editor.undo();
+        compare(editor.text, before);
+        AppController.notesState = "";
+    }
+
     // 2026-09-30 audit, KNOW-3: the cleanup between the chip's Remove and the
     // editor's Ctrl+Z used to delete the file the restored link points at.
     function test_notes_cleanup_spares_a_link_the_editor_can_undo() {
@@ -280,7 +346,15 @@ TestCase {
         compare(nv.removeAttachmentRefs(id), 1);
         AppController.clearPendingUndo();
 
-        AppController.cleanUpUnusedAttachments();
+        verify(AppController.scanUnusedAttachments());
+        tryVerify(() => !AppController.attachmentCleanup.busy);
+        verify(!AppController.attachmentCleanup.error);
+        const approval = AppController.attachmentCleanup.review;
+        if (approval) {
+            verify(AppController.cleanUpUnusedAttachments(approval));
+            tryVerify(() => !AppController.attachmentCleanup.busy);
+            verify(!AppController.attachmentCleanup.error);
+        }
         verify(String(AppController.attachmentUrl(id)).length > 0, "the file is still there");
         editor.forceActiveFocus();
         keyClick(Qt.Key_Z, Qt.ControlModifier);
@@ -341,7 +415,12 @@ TestCase {
         verify(AppController.attachmentUrl(stored[0].id).toString().length > 0, "a double-click deleted the files");
         wait(650);
         btn.activated();
+        tryVerify(() => !AppController.attachmentCleanup.busy, 5000);
+        verify(!AppController.attachmentCleanup.error);
         compare(String(AppController.attachmentUrl(stored[0].id)), "", "the second press deletes");
-        compare(AppController.unusedAttachments().count, 0);
+        verify(AppController.attachmentCleanup.removed > 0);
+        verify(AppController.scanUnusedAttachments());
+        tryVerify(() => !AppController.attachmentCleanup.busy, 5000);
+        compare(AppController.attachmentCleanup.count, 0);
     }
 }

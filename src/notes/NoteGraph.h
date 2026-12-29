@@ -2,9 +2,13 @@
 
 #include "Models.h"
 
+#include "notes/NoteLinks.h"
+
 #include <QRegularExpression>
 #include <QString>
 #include <QVector>
+
+#include <optional>
 
 // Links between notes.
 //
@@ -23,7 +27,7 @@
 namespace heap::notes {
 
 struct LinkTarget {
-  enum Kind { Missing, NoteRef, HeadingRef };
+  enum Kind { Missing, NoteRef, HeadingRef, Ambiguous };
 
   Kind kind = Missing;
   // The note to open, for NoteRef.
@@ -31,6 +35,7 @@ struct LinkTarget {
   // The heading text, for HeadingRef — the caller already has the document and
   // can find the offset with NoteLinks::headingOffset().
   QString heading;
+  QStringList candidates{};
 };
 
 // One note linking to another.
@@ -42,13 +47,6 @@ struct Backlink {
 };
 
 namespace detail {
-
-// [[Target]], the same shape NoteLinks reads. Non-greedy so `[[a]] and [[b]]`
-// is two links rather than one running between them.
-inline const QRegularExpression& wikiLinkRe() {
-  static const QRegularExpression re(QStringLiteral(R"(\[\[([^\]\[]+)\]\])"));
-  return re;
-}
 
 inline QString normalise(const QString& s) {
   return s.trimmed().toLower();
@@ -143,9 +141,8 @@ inline QString escapeLinkName(const QString& title) {
 inline QStringList linkTargetsIn(const QString& markdown) {
   QStringList out;
   QSet<QString> seen;
-  auto it = detail::wikiLinkRe().globalMatch(markdown);
-  while(it.hasNext()) {
-    const QString target = it.next().captured(1).trimmed();
+  for(const WikiSpan& span : wikiSpans(markdown)) {
+    const QString target = markdown.mid(span.start, span.length).trimmed();
     if(target.isEmpty()) {
       continue;
     }
@@ -214,6 +211,32 @@ inline QStringList headingsOf(const QString& body) {
   return out;
 }
 
+// Batch queries need the addressed note, never the offset of a heading.
+// Retain duplicate names in catalogue order so a click and a backlink
+// always use the same ambiguity rules.
+struct BacklinkIndex {
+  QHash<QString, QVector<int>> names;
+  QHash<QString, int> byId;
+
+  explicit BacklinkIndex(const QVector<Note>& notes) {
+    for(int i = 0; i < notes.size(); ++i) {
+      const auto& n = notes.at(i);
+      byId.insert(n.id, i);
+      const auto add = [&](const QString& name) {
+        auto& candidates = names[detail::normalise(name)];
+        if(candidates.isEmpty() || candidates.last() != i) {
+          candidates.append(i);
+        }
+      };
+      add(n.title);
+      add(QStringLiteral("id:") + n.id);
+      if(!n.folder.isEmpty()) {
+        add(n.folder + QLatin1Char('/') + n.title);
+      }
+    }
+  }
+};
+
 // What `target` points at, given every note there is.
 //
 // `fromNoteId` is the note the link was written in: a bare heading only
@@ -221,9 +244,12 @@ inline QStringList headingsOf(const QString& body) {
 // jump to a section of an unrelated one. "[[Other#Risks]]" names the note, so
 // that one crosses.
 //
-// Two notes may share a title (an import can bring in both). The one in the
-// linking note's own folder wins, then the first — the same answer every time.
-inline LinkTarget resolveLink(const QString& target, const QVector<Note>& notes, const QString& fromNoteId) {
+// Exact paths and explicit IDs are supported. A duplicate title can be
+// resolved within its own source/folder; otherwise the user chooses.
+inline LinkTarget resolveLink(const QString& target,
+                              const QVector<Note>& notes,
+                              const QString& fromNoteId,
+                              const BacklinkIndex* index = nullptr) {
   const QString name = detail::normalise(noteNameOf(target));
   const QString headingPart = headingPartOf(target);
   if(name.isEmpty() && headingPart.isEmpty()) {
@@ -231,10 +257,17 @@ inline LinkTarget resolveLink(const QString& target, const QVector<Note>& notes,
   }
 
   const Note* from = nullptr;
-  for(const Note& n : notes) {
-    if(n.id == fromNoteId) {
-      from = &n;
-      break;
+  if(index != nullptr) {
+    const int row = index->byId.value(fromNoteId, -1);
+    if(row >= 0) {
+      from = &notes.at(row);
+    }
+  } else {
+    for(const Note& n : notes) {
+      if(n.id == fromNoteId) {
+        from = &n;
+        break;
+      }
     }
   }
 
@@ -258,20 +291,45 @@ inline LinkTarget resolveLink(const QString& target, const QVector<Note>& notes,
       continue;
     }
     const Note* hit = nullptr;
-    for(const Note& n : notes) {
-      if(detail::normalise(n.title) != wanted) {
-        continue;
+    QStringList candidates;
+    int best = -1;
+    const auto consider = [&](const Note& n) {
+      const bool idMatch = split.name == QStringLiteral("id:") + n.id;
+      const bool matchesPath =
+          !n.folder.isEmpty() && wanted.contains(QLatin1Char('/')) && detail::normalise(n.folder + QLatin1Char('/') + n.title) == wanted;
+      if(!idMatch && !matchesPath && detail::normalise(n.title) != wanted) {
+        return;
       }
-      if(hit == nullptr) {
-        hit = &n;
+      int rank = idMatch ? 10 : (matchesPath ? 4 : 0);
+      if(from != nullptr && !from->vaultSource.isEmpty() && n.vaultSource == from->vaultSource) {
+        rank += 2;
       }
       if(from != nullptr && n.folder == from->folder) {
+        ++rank;
+      }
+      if(rank > best) {
+        candidates.clear();
         hit = &n;
-        break;
+        best = rank;
+      }
+      if(rank == best) {
+        candidates.append(n.id);
+      }
+    };
+    if(index) {
+      for(int row : index->names.value(wanted)) {
+        consider(notes.at(row));
+      }
+    } else {
+      for(const Note& n : notes) {
+        consider(n);
       }
     }
+    if(candidates.size() > 1) {
+      return {LinkTarget::Ambiguous, {}, split.heading, candidates};
+    }
     if(hit != nullptr) {
-      if(!split.heading.isEmpty()) {
+      if(index == nullptr && !split.heading.isEmpty()) {
         const QString h = headingIn(*hit, split.heading);
         if(!h.isEmpty()) {
           return {LinkTarget::HeadingRef, hit->id, h};
@@ -284,7 +342,7 @@ inline LinkTarget resolveLink(const QString& target, const QVector<Note>& notes,
   // Failing that, a heading in the note the link was written in — the whole
   // target for [[Risks]] (and for [[C# notes]]), the part after '#' for
   // [[#Risks]].
-  if(from != nullptr) {
+  if(index == nullptr && from != nullptr) {
     const QString whole = detail::unescapeLink(target).trimmed();
     if(!whole.isEmpty()) {
       const QString h = headingIn(*from, whole);
@@ -309,7 +367,7 @@ inline LinkTarget resolveLink(const QString& target, const QVector<Note>& notes,
 // A note does not count as linking to itself: the backlinks panel exists to
 // answer "what else refers to this", and listing the note you are reading is
 // noise. [[Title#heading]] and [[Title|label]] are links to the note too.
-inline QVector<Backlink> backlinksTo(const QString& noteId, const QVector<Note>& notes) {
+inline QVector<Backlink> backlinksTo(const QString& noteId, const QVector<Note>& notes, ReadCache* cache = nullptr) {
   QVector<Backlink> out;
   QString title;
   for(const Note& n : notes) {
@@ -321,110 +379,119 @@ inline QVector<Backlink> backlinksTo(const QString& noteId, const QVector<Note>&
   if(title.trimmed().isEmpty()) {
     return out;
   }
-  const QString needle = detail::normalise(title);
-  QSet<QString> titles;
-  for(const Note& n : notes) {
-    titles.insert(detail::normalise(n.title));
-  }
-  // Read the way resolveLink() reads a target: the first reading that is some
-  // note's title is the note it names.
-  const auto namesIt = [&](const QString& inner) {
-    for(const detail::NameSplit& split : detail::nameSplits(inner)) {
-      const QString name = detail::normalise(split.name);
-      if(!name.isEmpty() && titles.contains(name)) {
-        return name == needle;
-      }
-    }
-    return false;
-  };
-
+  std::optional<BacklinkIndex> index;
   for(const Note& n : notes) {
     if(n.id == noteId) {
       continue;
     }
-    // Cheap reject before splitting a long body into lines.
-    if(!n.body.contains(QStringLiteral("[["))) {
-      continue;
-    }
-    const QStringList lines = n.body.split(QLatin1Char('\n'));
-    for(int i = 0; i < lines.size(); ++i) {
-      auto it = detail::wikiLinkRe().globalMatch(lines.at(i));
-      while(it.hasNext()) {
-        if(namesIt(it.next().captured(1))) {
-          out.append({n.id, n.title, i + 1, lines.at(i).trimmed()});
-          break;  // one entry per line, however many times it is named there
-        }
+    int previous = -1;
+    const auto spans = cache ? cache->links(n.id, n.body) : wikiSpans(n.body);
+    for(const WikiSpan& span : spans) {
+      if(span.line == previous) {
+        continue;
       }
+      const QString inner = n.body.mid(span.start, span.length);
+      if(!index) {
+        index.emplace(notes);
+      }
+      const auto target = resolveLink(inner, notes, n.id, &*index);
+      if(target.noteId != noteId) {
+        continue;
+      }
+      previous = span.line;
+      const qsizetype start = n.body.lastIndexOf(QLatin1Char('\n'), span.start) + 1;
+      const qsizetype end = n.body.indexOf(QLatin1Char('\n'), span.start);
+      out.append({n.id, n.title, span.line + 1, n.body.mid(start, end < 0 ? -1 : end - start).trimmed()});
     }
   }
   return out;
 }
 
-// Rewrite every link to the note called `oldTitle` so it names `newTitle`,
-// keeping any "#heading" and "|label". Returns the new body, or the same one
-// when nothing changed. A rename used to leave every link to the note broken.
-//
-// `accept`, when given, sees each link target that names `oldTitle` and says
-// whether it is rewritten — see the overload below for why that matters.
-template<typename Accept>
-inline QString retargetLinks(const QString& body, const QString& oldTitle, const QString& newTitle, Accept accept) {
-  if(!body.contains(QStringLiteral("[["))) {
-    return body;
+// Resolve against the catalogue before a change, then verify every replacement
+// against the new catalogue. A move can change the meaning of a link at BOTH
+// ends (the addressed note and the folder of the writer). The two indexes are
+// shared for the entire edit, including links on tasks and in Docs.
+class NoteAddressChange {
+ public:
+  NoteAddressChange(const QVector<Note>& before,
+                    const QVector<Note>& after,
+                    const QString& mergedFrom = {},
+                    const QString& mergedInto = {}) :
+      m_before(before), m_after(after), m_old(before), m_new(after), m_from(mergedFrom), m_into(mergedInto) {
   }
-  const QString needle = detail::normalise(oldTitle);
-  QString out;
-  qsizetype last = 0;
-  auto it = detail::wikiLinkRe().globalMatch(body);
-  bool changed = false;
-  while(it.hasNext()) {
-    const auto m = it.next();
-    const QString inner = m.captured(1);
-    qsizetype cut = -1;
-    for(const detail::NameSplit& split : detail::nameSplits(inner)) {
-      if(detail::normalise(split.name) == needle) {
-        cut = split.nameEnd;
+
+  QString rewrite(const QString& body, const QString& author = {}) const {
+    if(!body.contains(QStringLiteral("[["))) {
+      return body;
+    }
+    const QString destination = redirect(author);
+    QString changed;
+    qsizetype start = 0;
+    for(const WikiSpan& span : wikiSpans(body)) {
+      const QString inner = body.mid(span.start, span.length);
+      const QString prevId = resolveLink(inner, m_before, author, &m_old).noteId;
+      if(prevId.isEmpty()) {
+        continue;  // Ambiguous before the edit: there is no safe target to infer.
+      }
+      const QString id = redirect(prevId);
+      const int row = m_new.byId.value(id, -1);
+      if(row < 0) {
+        continue;
+      }
+      const Note& prev = m_before.at(m_old.byId.value(prevId));
+      const Note& next = m_after.at(row);
+      const auto works = [&](const QString& candidate) {
+        return resolveLink(candidate, m_after, destination, &m_new).noteId == id;
+      };
+      if(prev.title == next.title && works(inner)) {
+        continue;
+      }
+      QString replacement;
+      for(const auto& split : detail::nameSplits(inner)) {
+        const QString name = detail::normalise(split.name);
+        const bool path = !prev.folder.isEmpty() && name == detail::normalise(prev.folder + QLatin1Char('/') + prev.title);
+        const bool byId = split.name == QStringLiteral("id:") + prev.id;
+        if(!path && !byId && name != detail::normalise(prev.title)) {
+          continue;
+        }
+        const QString suffix = inner.mid(split.nameEnd);
+        if(!byId) {
+          const QString shortName = escapeLinkName(next.title) + suffix;
+          const QString fullName = escapeLinkName(next.folder) + QLatin1Char('/') + shortName;
+          if(path && !next.folder.isEmpty() && works(fullName)) {
+            replacement = fullName;
+          } else if(works(shortName)) {
+            replacement = shortName;
+          } else if(!next.folder.isEmpty() && works(fullName)) {
+            replacement = fullName;
+          }
+        }
+        if(replacement.isEmpty()) {
+          replacement = QStringLiteral("id:") + id + suffix;
+          if(!byId && detail::unescapedAt(suffix, QLatin1Char('|')).isEmpty()) {
+            replacement += QLatin1Char('|') + escapeLinkName(next.title);
+          }
+        }
         break;
       }
+      if(!replacement.isEmpty() && replacement != inner) {
+        changed += body.mid(start, span.start - start);
+        changed += replacement;
+        start = span.start + span.length;
+      }
     }
-    if(cut < 0 || !accept(inner)) {
-      continue;
-    }
-    // Keep whatever followed the name: "#heading", "|label". The new name is
-    // escaped, so a rename to "Topic #1" leaves a link that still finds it.
-    out += body.mid(last, m.capturedStart(1) - last);
-    out += escapeLinkName(newTitle) + inner.mid(cut);
-    last = m.capturedEnd(1);
-    changed = true;
+    return start == 0 ? body : changed + body.mid(start);
   }
-  if(!changed) {
-    return body;
+
+ private:
+  QString redirect(const QString& id) const {
+    return !m_from.isEmpty() && id == m_from ? m_into : id;
   }
-  out += body.mid(last);
-  return out;
-}
 
-inline QString retargetLinks(const QString& body, const QString& oldTitle, const QString& newTitle) {
-  return retargetLinks(body, oldTitle, newTitle, [](const QString&) {
-    return true;
-  });
-}
-
-// Rewrite, in note `fromNoteId`, only the links that resolve to `renamedId`
-// (resolved against `notes` as they were before the rename). Two notes can
-// share a title in different folders; matching by title alone made renaming
-// teamA/Meeting repoint teamB's [[Meeting]] links at teamA's note (KNOW-7,
-// audit 2026-09-30).
-inline QString retargetLinksTo(const QString& body,
-                               const QString& fromNoteId,
-                               const QVector<Note>& notes,
-                               const QString& renamedId,
-                               const QString& oldTitle,
-                               const QString& newTitle) {
-  return retargetLinks(body, oldTitle, newTitle, [&](const QString& inner) {
-    const LinkTarget t = resolveLink(inner, notes, fromNoteId);
-    return t.kind != LinkTarget::Missing && t.noteId == renamedId;
-  });
-}
+  QVector<Note> m_before, m_after;
+  BacklinkIndex m_old, m_new;
+  QString m_from, m_into;
+};
 
 // Targets in `markdown` that no note and no heading answers to.
 //

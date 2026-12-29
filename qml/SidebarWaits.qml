@@ -41,6 +41,8 @@ ColumnLayout {
     property bool showAll: false
     // The flyout supplies its own heading and scrolls the complete list.
     property bool inPopover: false
+    property bool expandable: !inPopover
+    property bool showAge: true
     onVisibleChanged: {
         if (!root.inPopover) return;
         if (root.visible) root._rev++;
@@ -74,6 +76,20 @@ ColumnLayout {
         onTriggered: root._rev++
     }
     readonly property var rows: root._rev >= 0 ? AppController.mrWaitRows() : []
+    readonly property var duplicates: {
+        const refs = {};
+        for (const r of root.rows) {
+            refs[r.ref] = (refs[r.ref] || 0) + 1;
+            const key = r.ref + "/" + r.project;
+            refs[key] = (refs[key] || 0) + 1;
+        }
+        return refs;
+    }
+    function source(r) {
+        if (root.duplicates[r.ref] < 2) return "";
+        if (r.project && root.duplicates[r.ref + "/" + r.project] === 1) return r.project;
+        return String(r.url || "").replace(/^https?:\/\//i, "").replace(/\/(?:-\/merge_requests|pull)\/\d+\/?$/, "");
+    }
     // What went today ("ушло N"), and the last sync that landed.
     readonly property var gone: root._rev >= 0 ? AppController.mrWaitsGoneToday() : []
     readonly property var syncedAt: root._rev >= 0 ? AppController.mrWaitsSyncedAt() : null
@@ -83,8 +99,8 @@ ColumnLayout {
     readonly property int liveCount: root.rows.filter(r => !r.leaving).length
     readonly property bool hasAny: root.rows.length > 0 || root.gone.length > 0
     readonly property var shownRows: root.inPopover && !root.visible ? []
-                                    : root.inPopover || root.showAll || root.rows.length <= root.limit ? root.rows : root.rows.slice(0, root.limit)
-    visible: root.hasAny
+                                    : !root.expandable || root.showAll || root.rows.length <= root.limit ? root.rows : root.rows.slice(0, root.limit)
+    visible: root.inPopover || root.hasAny
 
     // "CI · ответить в 3 тредах · просят твоё ревью" without the ✕ (drawn
     // apart) and without the age (on the title's line).
@@ -99,12 +115,27 @@ ColumnLayout {
     }
     function hasCard(r) { return String(r.taskId || "").length > 0; }
     function firstThread(r) { return r.threads && r.threads.length > 0 ? r.threads[0] : null; }
+    property var viewer: null
+    Component { id: viewerComponent; ReviewDialog {} }
+    function selectReview(r) {
+        return root.hasCard(r) && (!r.scope || AppController.selectWaitReview(r.taskId, r.profileId, r.scope, r.url));
+    }
     function openThread(r) {
         const t = root.firstThread(r);
+        if (!root.rows.some(row => row.profileId === r.profileId && row.scope === r.scope
+                            && row.url === r.url && row.taskId === r.taskId)) return;
+        const selected = root.selectReview(r);
+        if (!selected && r.scope && root.hasCard(r)) return;
+        const target = selected ? AppController.reviewTarget(r.taskId) : {};
+        if (target.connected && target.open && target.url === r.url) {
+            if (!root.viewer) root.viewer = viewerComponent.createObject(root);
+            root.viewer.start(r.taskId, t ? t.id : "");
+            return;
+        }
         AppController.openMrThread(String(t ? t.url : (r.openUrl || r.url || "")));
     }
     function openCard(r) {
-        if (root.hasCard(r)) root.taskRequested(r.taskId);
+        if (root.selectReview(r)) root.taskRequested(r.taskId);
     }
     // Enter: the task here; a request with no card opens its thread.
     function openRow(r) {
@@ -115,21 +146,23 @@ ColumnLayout {
         const t = root.firstThread(r);
         if (!t) return false;
         if (keepFocus) root._focusAfter = index;
-        AppController.ignoreMrThread(String(r.url || ""), String(t.id || ""));
+        const ok = AppController.ignoreMrThread(String(r.url || ""), String(t.id || ""), {
+            url: r.url, profileId: r.profileId, provider: r.provider, scope: r.scope, id: t.id, last: t.last
+        });
         if (keepFocus) Qt.callLater(root._settleFocus);
-        return true;
+        return ok;
     }
     // "Отложить до завтра": off the list until tomorrow's workday; Undo
     // (the toast, Ctrl+Z) brings it back.
     function snoozeRow(r, index, keepFocus) {
         if (r.leaving) return false;
         if (keepFocus) root._focusAfter = index;
-        const ok = AppController.snoozeMrWait(String(r.url || ""));
+        const ok = AppController.snoozeMrWait(String(r.url || ""), r);
         if (keepFocus) Qt.callLater(root._settleFocus);
         return ok;
     }
     function openCi(r, anchor) {
-        if (r.ci !== "failed" || !root.hasCard(r)) return false;
+        if (r.ci !== "failed" || !root.selectReview(r)) return false;
         ciLoader.active = true;
         (ciLoader.item as CiPopover).openAt(anchor, r.taskId);
         return true;
@@ -162,11 +195,26 @@ ColumnLayout {
     property Item _detailAnchor: null
     // Rows under the pointer or the keyboard right now.
     property int _activeRows: 0
+    // Prefer the side of the list facing the workspace. On a narrow screen
+    // use the space below or above the row, leaving the action under the pointer.
+    function previewPosition(anchor: Item, w: real, h: real): var {
+        if (!anchor || !anchor.Window.window || w <= 0 || h <= 0) return null;
+        const p = anchor.mapToItem(null, 0, 0);
+        const margin = Theme.spSm;
+        const x = root.cardX - anchor.mapToItem(root, 0, 0).x;
+        const right = anchor.Window.width - margin - p.x - w;
+        const left = margin - p.x;
+        if (x >= left && x <= right) return Qt.point(x, 0);
+        if (anchor.width + margin <= right) return Qt.point(anchor.width + margin, 0);
+        if (-w - margin >= left) return Qt.point(-w - margin, 0);
+        const within = Math.max(left, Math.min(0, right));
+        if (p.y + anchor.height + h + 2 * margin <= anchor.Window.height)
+            return Qt.point(within, anchor.height + margin);
+        if (p.y - h >= 2 * margin) return Qt.point(within, -h - margin);
+        return null;
+    }
     function rowActive(index: int, anchor: Item, byKeyboard: bool) {
         root._detailAnchor = anchor;
-        detail.parent = anchor;
-        detail.x = root.cardX - anchor.mapToItem(root, 0, 0).x;
-        detail.y = 0;
         closeTimer.stop();
         if (byKeyboard) {
             openTimer.stop();
@@ -196,8 +244,10 @@ ColumnLayout {
 
     WaitDetailCard {
         id: detail
+        parent: root._detailAnchor || root
         row: root.detailRow
-        visible: root.detailRow !== null && root.visible
+        placement: row ? root.previewPosition(root._detailAnchor, width, height) : null
+        visible: root.visible && !!placement
     }
 
     // The row's menu (right button, the menu key).
@@ -230,7 +280,7 @@ ColumnLayout {
             visible: rowMenu.ci
             height: visible ? implicitHeight : 0
             text: I18n.t("waits.menu.ci")
-            keyText: AppController.shortcuts.length >= 0 ? AppController.shortcutText("board.ciPopover") : ""
+            keyText: I18n.shortcut("board.ciPopover")
             onTriggered: root.openCi(rowMenu.target, rowMenu.anchor)
         }
         AppMenuSeparator { visible: rowMenu.thread; height: visible ? implicitHeight : 0 }
@@ -247,7 +297,7 @@ ColumnLayout {
             visible: rowMenu.snoozable
             height: visible ? implicitHeight : 0
             text: I18n.t("waits.menu.snooze")
-            keyText: AppController.shortcuts.length >= 0 ? AppController.shortcutText("task.schedule") : ""
+            keyText: I18n.shortcut("task.schedule")
             onTriggered: root.snoozeRow(rowMenu.target, rowMenu.targetIndex, false)
         }
     }
@@ -256,6 +306,18 @@ ColumnLayout {
         rowMenu.targetIndex = index;
         rowMenu.anchor = anchor;
         rowMenu.popup(anchor, x, y);
+    }
+
+    Text {
+        objectName: "sidebar-waits-empty"
+        visible: root.inPopover && root.rows.length === 0
+        Layout.fillWidth: true
+        Layout.margins: Theme.spMd
+        text: I18n.t("sidebar.waitsEmpty")
+        wrapMode: Text.Wrap
+        color: Theme.textDim
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
     }
 
     // "Ждут меня   5"
@@ -302,9 +364,10 @@ ColumnLayout {
             radius: Theme.radiusSm
             color: row.active ? Theme.surfaceCardHover : "transparent"
             readonly property bool active: rowCA.hovered || rowCA.keyboardFocused
-            readonly property string sub: root.reasonText(row.modelData)
+            readonly property string source: root.source(row.modelData)
+            readonly property string sub: (row.source ? row.source + " · " : "") + root.reasonText(row.modelData)
             // Narrow, the age moves onto this line: the title's is hidden.
-            readonly property string line: root.narrow && String(row.modelData.ago || "").length > 0 && !row.leaving
+            readonly property string line: root.showAge && root.narrow && String(row.modelData.ago || "").length > 0 && !row.leaving
                                            ? (row.sub.length > 0 ? row.sub + " · " : "") + row.modelData.ago : row.sub
             // The request's CI failed: "✕ CI · 1 тред · 5 дн", the ✕ the
             // only colour (dogfood 2026-10-22).
@@ -328,7 +391,7 @@ ColumnLayout {
             ClickArea {
                 id: rowCA
                 objectName: "sidebar-wait-open"
-                label: row.modelData.ref + " " + row.modelData.title
+                label: row.source + " " + row.modelData.ref + " " + row.modelData.title
                 tip: row.sub
                 showTip: false
                 acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
@@ -421,7 +484,7 @@ ColumnLayout {
                     }
                     Text {
                         objectName: "sidebar-wait-age"
-                        visible: text.length > 0
+                        visible: root.showAge && text.length > 0
                         text: String(row.modelData.ago || "")
                         textFormat: Text.PlainText
                         color: Theme.textDim
@@ -483,7 +546,7 @@ ColumnLayout {
     Text {
         id: moreText
         objectName: "sidebar-waits-more"
-        visible: !root.inPopover && root.rows.length > root.limit
+        visible: root.expandable && root.rows.length > root.limit
         Layout.leftMargin: Theme.spMd
         Layout.topMargin: Theme.sp2xs
         textFormat: Text.PlainText

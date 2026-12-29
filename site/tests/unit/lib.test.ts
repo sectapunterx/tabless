@@ -16,5 +16,8 @@ describe('detectOS', () => {
 
   it('gives up on unknown agents', () => {
     expect(detectOS('curl/8.9')).toBeNull();
+    expect(detectOS('Mozilla/5.0 (X11; CrOS x86_64)', 'Linux')).toBeNull();
+    expect(detectOS('Mozilla/5.0 (X11; FreeBSD amd64)')).toBeNull();
+    expect(detectOS('anything', 'Darwin')).toBeNull();
   });
 });

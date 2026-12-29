@@ -1,9 +1,11 @@
 #include "NotificationCenter.h"
 
 #include <QHash>
+#include <QSet>
 #include <QtDBus/QDBusConnection>
-#include <QtDBus/QDBusInterface>
-#include <QtDBus/QDBusReply>
+#include <QtDBus/QDBusMessage>
+#include <QtDBus/QDBusPendingCallWatcher>
+#include <QtDBus/QDBusPendingReply>
 
 namespace heap::notify {
 
@@ -17,13 +19,7 @@ namespace {
 class LinuxDBusBackend : public NotificationCenter {
   Q_OBJECT
  public:
-  explicit LinuxDBusBackend(QObject* parent) :
-      NotificationCenter(parent),
-      m_iface(QStringLiteral("org.freedesktop.Notifications"),
-              QStringLiteral("/org/freedesktop/Notifications"),
-              QStringLiteral("org.freedesktop.Notifications"),
-              QDBusConnection::sessionBus(),
-              this) {
+  explicit LinuxDBusBackend(QObject* parent) : NotificationCenter(parent) {
     auto bus = QDBusConnection::sessionBus();
     bus.connect(QStringLiteral("org.freedesktop.Notifications"),
                 QStringLiteral("/org/freedesktop/Notifications"),
@@ -44,6 +40,13 @@ class LinuxDBusBackend : public NotificationCenter {
   }
 
   void post(const Notification& n) override {
+    if(m_pending.contains(n.id)) {
+      // Replacements share a daemon ID. Dispatch in order and coalesce the
+      // intermediate states while the desktop is busy (e.g. during resume).
+      m_next.insert(n.id, n);
+      return;
+    }
+    m_pending.insert(n.id);
     QStringList actions;
     // Add "default" so plain body-clicks invoke our `activated` signal.
     actions << QStringLiteral("default") << QStringLiteral("Open");
@@ -55,36 +58,51 @@ class LinuxDBusBackend : public NotificationCenter {
       hints[QStringLiteral("category")] = n.category;
     }
     // Suppress system bell for non-critical pings.
-    hints[QStringLiteral("urgency")] = static_cast<uint>(1);  // 0 low, 1 normal, 2 critical
+    hints[QStringLiteral("urgency")] = QVariant::fromValue(static_cast<uchar>(1));
 
     const uint replaceId = m_idMap.value(n.id, 0u);
     const QString iconPath = n.iconPath.isEmpty() ? QStringLiteral("dialog-information") : n.iconPath;
     const int expireMs = n.durationSec > 0 ? n.durationSec * 1000 : -1;
 
-    const QDBusReply<uint> reply =
-        m_iface.call(QStringLiteral("Notify"), QStringLiteral("Tabless"), replaceId, iconPath, n.title, n.body, actions, hints, expireMs);
-
-    if(reply.isValid()) {
-      const uint dbusId = reply.value();
-      // Drop any stale dbus→ourId mapping for the replaced toast.
-      for(auto it = m_dbusMap.begin(); it != m_dbusMap.end();) {
-        if(it.value() == n.id) {
-          it = m_dbusMap.erase(it);
+    auto request = message(QStringLiteral("Notify"));
+    request << QStringLiteral("Tabless") << replaceId << iconPath << n.title << n.body << actions << hints << expireMs;
+    auto* watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(request, 5000), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, n](QDBusPendingCallWatcher* finished) {
+      const QDBusPendingReply<uint> reply = *finished;
+      finished->deleteLater();
+      m_pending.remove(n.id);
+      const bool cancelled = m_cancelled.remove(n.id);
+      if(!reply.isError() && reply.value()) {
+        const uint dbusId = reply.value();
+        const uint old = m_idMap.take(n.id);
+        m_dbusMap.remove(old);
+        if(cancelled) {
+          closeNotification(dbusId);
         } else {
-          ++it;
+          m_dbusMap.insert(dbusId, n.id);
+          m_idMap.insert(n.id, dbusId);
         }
+      } else if(!cancelled && !m_next.contains(n.id) && m_fallback) {
+        m_fallback->post(n);
       }
-      m_dbusMap.insert(dbusId, n.id);
-      m_idMap.insert(n.id, dbusId);
-    }
+      if(m_next.contains(n.id)) {
+        post(m_next.take(n.id));
+      }
+    });
   }
 
   void dismiss(const QString& id) override {
-    const uint dbusId = m_idMap.value(id, 0u);
-    if(dbusId == 0u) {
-      return;
+    m_next.remove(id);
+    if(m_pending.contains(id)) {
+      m_cancelled.insert(id);
     }
-    m_iface.call(QStringLiteral("CloseNotification"), dbusId);
+    if(const uint dbusId = m_idMap.take(id)) {
+      m_dbusMap.remove(dbusId);
+      closeNotification(dbusId);
+    }
+    if(m_fallback) {
+      m_fallback->dismiss(id);
+    }
   }
 
  private slots:
@@ -111,7 +129,22 @@ class LinuxDBusBackend : public NotificationCenter {
   }
 
  private:
-  QDBusInterface m_iface;
+  static QDBusMessage message(const QString& method) {
+    return QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.Notifications"),
+                                          QStringLiteral("/org/freedesktop/Notifications"),
+                                          QStringLiteral("org.freedesktop.Notifications"),
+                                          method);
+  }
+
+  static void closeNotification(uint dbusId) {
+    auto request = message(QStringLiteral("CloseNotification"));
+    request << dbusId;
+    QDBusConnection::sessionBus().send(request);
+  }
+
+  QSet<QString> m_pending;
+  QSet<QString> m_cancelled;
+  QHash<QString, Notification> m_next;
   QHash<uint, QString> m_dbusMap;  // dbusId → ourId
   QHash<QString, uint> m_idMap;    // ourId  → dbusId
 };
@@ -122,9 +155,8 @@ std::unique_ptr<NotificationCenter> createLinuxDBus(QObject* parent) {
   if(!QDBusConnection::sessionBus().isConnected()) {
     return nullptr;
   }
-  // The actual `org.freedesktop.Notifications` service is owned by the
-  // user's notification daemon (notify-osd, mako, dunst …). If nothing is
-  // listening, sending will silently no-op but still succeed — fine.
+  // A connected bus does not imply a running notification daemon. A failed
+  // asynchronous Notify call falls back to the desktop tray when available.
   return std::make_unique<LinuxDBusBackend>(parent);
 }
 

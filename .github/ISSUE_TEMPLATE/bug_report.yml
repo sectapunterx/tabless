@@ -14,7 +14,7 @@ body:
       description: What you did, what you expected, and what you saw instead.
       placeholder: |
         Pressed Ctrl+Shift+Space in another app and typed "fix login 15:00".
-        Expected the task at 15:00 today; it landed in the undated tray.
+        Expected the task at 15:00 today. It appeared without a start time.
     validations:
       required: true
   - type: textarea
@@ -29,7 +29,7 @@ body:
     attributes:
       label: Version
       description: Settings → About.
-      placeholder: "0.8.6"
+      placeholder: "Version and build channel, if shown"
     validations:
       required: true
   - type: dropdown
@@ -53,5 +53,5 @@ body:
     attributes:
       label: Log
       description: |
-        `logs/tabless.log` in the data folder (Settings → About shows where it is). Check it for anything private before pasting.
+        Use Settings → About → Logs to find `tabless.log`. Share only relevant lines. Remove private names, paths, server addresses and tokens.
       render: text

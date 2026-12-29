@@ -5,9 +5,11 @@
 #include "board/ColumnCategory.h"
 #include "cal/EventClamp.h"
 #include "cal/Occurrences.h"
+#include "cal/OutlookDesktop.h"
 #include "cal/Reminders.h"
 #include "local/Effective.h"
 #include "notify/NotificationCenter.h"
+#include "people/PingTime.h"
 #include "platform/Autostart.h"
 #include "platform/BuildInfo.h"
 #include "platform/Paths.h"
@@ -19,6 +21,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+
+#include <algorithm>
 
 QVariantMap AppController::autostartState() const {
   namespace as = heap::platform::autostart;
@@ -63,6 +67,10 @@ bool isAppointment(const QString& kind) {
 
 }  // namespace
 
+bool AppController::trayAvailable() const {
+  return m_notifier && m_notifier->trayAvailable();
+}
+
 void AppController::refreshTray() {
   if(!m_notifier) {
     return;
@@ -99,6 +107,9 @@ QVariantList AppController::trayItemsAt(const QDateTime& now, QString* tooltip) 
     if(title.size() > 22) {
       title = title.left(21).trimmed() + QChar(0x2026);
     }
+    if(!timer.value("profile").toString().isEmpty()) {
+      title.prepend(timer.value("profile").toString() + QStringLiteral(" · "));
+    }
     timerText = title + QStringLiteral("  ") + timerText;
   }
   // The next meeting today, as a line of facts.
@@ -108,7 +119,7 @@ QVariantList AppController::trayItemsAt(const QDateTime& now, QString* tooltip) 
     const double h = now.time().hour() + (now.time().minute() / 60.0);
     double best = 25;
     for(const CalEvent& e : heap::cal::expandedEvents(m_events.items(), today, today)) {
-      if(!e.allDay && e.date == today && e.start > h && e.start < best) {
+      if(heap::cal::isMeeting(e) && e.date == today && e.end > h && e.start < best) {
         best = e.start;
         next = heap::text::formatTime(heap::cal::hourToTime(e.start), twelveHourClock()) + QLatin1Char(' ') +
                (e.title.isEmpty() ? tr_(QStringLiteral("event.newDefault")) : e.title);
@@ -167,9 +178,10 @@ void AppController::onTrayItem(const QString& id) {
   } else if(id == QLatin1String("note")) {
     onGlobalHotkey(HotkeyQuickCaptureNotes);
   } else if(id == QLatin1String("stopTimer")) {
-    const QString taskId = runningTimer().value(QStringLiteral("id")).toString();
+    const auto timer = runningTimer();
+    const QString taskId = timer.value(QStringLiteral("id")).toString();
     if(!taskId.isEmpty()) {
-      stopTaskTimer(taskId);
+      stopTaskTimer(taskId, timer.value(QStringLiteral("profileId")).toString());
     }
   } else if(id == QLatin1String("dnd")) {
     // The same "do not disturb for an hour" Settings and the app use; a
@@ -182,9 +194,96 @@ void AppController::onTrayItem(const QString& id) {
   refreshTray();
 }
 
+namespace {
+// A moved override and its original key refer to the same appointment.
+// A one-off keeps its reminder when the organizer changes the date.
+QString alarmKey(const QString& eventId, const QDate& sourceDate) {
+  return sourceDate.toString(Qt::ISODate) + QLatin1Char('/') + eventId;
+}
+}  // namespace
+
+int AppController::localCalendarAlarm(const QString& eventId, const QDate& sourceDate) const {
+  const int row = m_events.indexOfId(eventId);
+  if(row < 0 || !isSubscriptionEvent(eventId)) {
+    return CalEvent::kReminderDefault;
+  }
+  const auto& stored = m_events.items().at(row);
+  const auto address = stored.masterId.isEmpty() ? eventId : stored.masterId;
+  const auto date = stored.masterId.isEmpty() && stored.rrule.isEmpty() ? QDate() : sourceDate;
+  const auto snapshot = m_calendarReads.value(heap::cal::subscriptionOfEventId(eventId)).toObject();
+  return snapshot.value("alarms").toObject().value(alarmKey(address, date)).toInt(CalEvent::kReminderDefault);
+}
+
+bool AppController::setLocalCalendarAlarm(const QString& eventId, const QDate& sourceDate, int minutes) {
+  const auto source = heap::cal::subscriptionOfEventId(eventId);
+  if(source.isEmpty() || minutes < CalEvent::kReminderOff || minutes > 1440) {
+    return false;
+  }
+  const auto item = resolveEventOccurrence(eventId, sourceDate);
+  if(item.value("id").toString() != eventId || item.value("allDay").toBool() || item.value("response").toString() == "declined") {
+    emit toast(tr_("remind.stale"), QStringLiteral("warning"));
+    return false;
+  }
+  const auto master = item.value("masterId").toString();
+  const auto key = alarmKey(master.isEmpty() ? eventId : master, master.isEmpty() ? QDate() : sourceDate);
+  auto snapshot = m_calendarReads.value(source).toObject();
+  auto alarms = snapshot.value("alarms").toObject();
+  if(minutes == CalEvent::kReminderDefault) {
+    alarms.remove(key);
+  } else {
+    alarms[key] = minutes;
+  }
+  if(alarms.isEmpty()) {
+    snapshot.remove("alarms");
+  } else {
+    snapshot["alarms"] = alarms;
+  }
+  if(snapshot.isEmpty()) {
+    m_calendarReads.remove(source);
+  } else {
+    m_calendarReads[source] = snapshot;
+  }
+  scheduleSave();
+  return true;
+}
+
+QVector<CalEvent> AppController::reminderOccurrences(const QDate& day) const {
+  auto rows = heap::cal::expandedEvents(m_events.items(), day.addDays(-1), day.addDays(1));
+  if(!m_calendarReads.isEmpty()) {
+    for(auto& row : rows) {
+      if(!heap::cal::isSubscriptionEventId(row.id)) {
+        continue;
+      }
+      const int local = localCalendarAlarm(row.id, row.originalDate);
+      if(local != CalEvent::kReminderDefault) {
+        row.reminderMinutes = local;
+      }
+    }
+  }
+  return rows;
+}
+
 QString AppController::meetingJoinUrl(const QString& eventId) const {
   const int row = m_events.indexOfId(eventId);
-  return row >= 0 ? m_events.items().at(row).url.trimmed() : QString();
+  return row >= 0 ? heap::cal::meetingLink(m_events.items().at(row)) : QString();
+}
+
+QVariantList AppController::reminderOptions(const QString& notificationId) const {
+  const auto [kind, ref] = heap::notify::parseRoutingId(notificationId);
+  if(ref.isEmpty()) {
+    return {};
+  }
+  const bool join = kind == "meeting" && !meetingJoinUrl(heap::notify::parseMeetingRef(ref).id).isEmpty();
+  QVariantList out;
+  // Clicking the body of a system notification opens the meeting. In the
+  // window that needs an explicit Open button alongside Join.
+  if(join) {
+    out.append(QVariantMap{{"id", "open"}, {"label", tr_("notify.action.open")}});
+  }
+  for(const auto& option : reminderActions(kind, join)) {
+    out.append(QVariantMap{{"id", option.id}, {"label", option.label}});
+  }
+  return out;
 }
 
 QVector<heap::notify::NotificationAction> AppController::reminderActions(const QString& kind, bool canJoin) const {
@@ -283,9 +382,21 @@ void AppController::snoozeReminderAt(const QString& notificationId, int minutes,
   }
   ShownReminder shown = m_shownReminders.value(notificationId);
   // Shown before a restart: the words are gone, the task's title is not.
-  if(shown.title.isEmpty() && kind == QStringLiteral("ping")) {
-    const int row = m_people.indexOfId(heap::notify::parseTaskRef(ref).second);
-    shown.title = tr_(QStringLiteral("ping.notifyTitle")).arg(row >= 0 ? m_people.items().at(row).name : QString());
+  if(shown.title.isEmpty() && kind == QStringLiteral("meeting")) {
+    const auto target = heap::notify::parseMeetingRef(ref);
+    if(!currentTaskSignal(kind, ref)) {
+      return;
+    }
+    shown.title = eventById(target.id).value("title").toString();
+    shown.body = dateTimeLabel(target.start, "weekdayDay");
+    shown.kind = kind;
+  } else if(shown.title.isEmpty() && kind == QStringLiteral("ping")) {
+    const auto [profile, person] = reminderPerson(ref);
+    if(profile.isEmpty()) {
+      return;
+    }
+    shown.title = tr_(QStringLiteral("ping.notifyTitle")).arg(person.name);
+    shown.body = person.question;
     shown.kind = kind;
   } else if(shown.title.isEmpty()) {
     shown.title = tr_(QStringLiteral("notify.reminderTitle"));
@@ -306,7 +417,18 @@ void AppController::snoozeReminderAt(const QString& notificationId, int minutes,
 }
 
 void AppController::fireDueSnoozes(const QDateTime& now) {
-  const QVector<heap::notify::SnoozedReminder> due = heap::notify::takeDueSnoozes(m_snoozed, now);
+  auto due = heap::notify::takeDueSnoozes(m_snoozed, now);
+  if(!due.isEmpty() && inQuietHours(now)) {
+    // Keep an explicit snooze durable until it may actually fire. Sending it
+    // to the transient quiet queue would lose it on a restart overnight.
+    due.removeIf([this](const heap::notify::SnoozedReminder& s) {
+      if(isAppointment(heap::notify::parseRoutingId(s.id).first)) {
+        return false;
+      }
+      m_snoozed.append(s);
+      return true;
+    });
+  }
   if(due.isEmpty()) {
     return;
   }
@@ -326,16 +448,14 @@ void AppController::fireDueSnoozes(const QDateTime& now) {
   for(const heap::notify::SnoozedReminder& s : due) {
     const auto [kind, ref] = heap::notify::parseRoutingId(s.id);
     if(kind == QStringLiteral("ping")) {
-      // Still to write, in this workspace: written, deleted or another
-      // profile's ask has nothing left to say.
-      const auto [profileId, personId] = heap::notify::parseTaskRef(ref);
-      const int row = profileId == m_activeProfileId ? m_people.indexOfId(personId) : -1;
-      if(row >= 0 && m_people.items().at(row).state == QLatin1String("todo")) {
-        notifyTaskAt(ref, s.title, s.body, kind, now);
-      }
+      notifyTaskAt(ref, s.title, s.body, kind, now);
       continue;
     }
     if(isAppointment(kind) || kind == QStringLiteral("test")) {
+      if((kind == "meeting" && !settingsMap().value("notifications").toMap().value("meetingReminders", true).toBool()) ||
+         !currentTaskSignal(kind, ref)) {
+        continue;
+      }
       emit notification(s.title, s.body, s.kind, s.id);
     } else if(stillOpen(ref)) {
       notifyTaskAt(ref, s.title, s.body, kind, now);
@@ -345,6 +465,49 @@ void AppController::fireDueSnoozes(const QDateTime& now) {
 
 void AppController::openReminder(const QString& notificationId) {
   const auto [kind, ref] = heap::notify::parseRoutingId(notificationId);
+  if(kind == "ci" || kind == "ciPassed") {
+    if(!ref.startsWith("v2.")) {
+      // Older notifications named a task, which may stand for several MRs.
+      const auto profile = heap::notify::parseTaskRef(ref).first;
+      if(!profile.isEmpty() && profileIndexOf(profile) >= 0) {
+        emit ciInboxRequested(profile, {}, {});
+      } else {
+        emit showWindowRequested();
+      }
+      return;
+    }
+    const auto route = QJsonDocument::fromJson(QByteArray::fromBase64(ref.mid(3).toLatin1(), QByteArray::Base64UrlEncoding)).array();
+    const auto profile = route.size() == 3 ? route.at(0).toString() : QString();
+    const auto id = route.size() == 3 ? route.at(1).toString() : QString();
+    const auto revision = route.size() == 3 ? route.at(2).toString() : QString();
+    const auto item = m_inbox.rows().value(id);
+    if(profile.isEmpty() || profileIndexOf(profile) < 0 || id.isEmpty() != revision.isEmpty() ||
+       (!id.isEmpty() && (item.value("kind") != QLatin1String("ci") || item.value("profile") != profile ||
+                          item.value("revision") != revision || item.value("settled").toBool()))) {
+      emit showWindowRequested();
+      emit toast(tr_("remind.stale"), QStringLiteral("warning"));
+      return;
+    }
+    // Main settles unsaved edits before switching profiles. Revalidate the
+    // same revision there once the requested profile is active.
+    emit ciInboxRequested(profile, id, revision);
+    return;
+  }
+  if(kind == QLatin1String("quickNote")) {
+    const auto [profileId, location] = heap::notify::parseTaskRef(ref);
+    const qsizetype slash = location.lastIndexOf(QLatin1Char('/'));
+    bool ok = false;
+    const int line = location.mid(slash + 1).toInt(&ok);
+    if(!profileId.isEmpty() && slash > 0 && ok && line >= 0) {
+      emit openQuickNoteRequested(profileId, location.left(slash), line);
+    }
+    return;
+  }
+  if(!currentTaskSignal(kind, ref)) {
+    emit showWindowRequested();
+    emit toast(tr_("remind.stale"), QStringLiteral("warning"));
+    return;
+  }
   if(kind == QLatin1String("terminalLog")) {
     const auto [profileId, noteId] = heap::notify::parseTaskRef(ref);
     emit openTerminalLogRequested(profileId, noteId);
@@ -352,10 +515,43 @@ void AppController::openReminder(const QString& notificationId) {
   }
   if(kind == QStringLiteral("ping")) {
     emit showWindowRequested();
-    emit pingOpenRequested(heap::notify::parseTaskRef(ref).second);
+    const auto [profile, person] = reminderPerson(ref);
+    if(profile.isEmpty()) {
+      emit toast(tr_("person.staleQuestion"));
+    } else {
+      emit pingOpenRequested(person.id, profile);
+    }
     return;
   }
   if(isAppointment(kind)) {
+    if(kind == QLatin1String("meeting")) {
+      const auto target = heap::notify::parseMeetingRef(ref);
+      if(target.sourceDay.isValid()) {
+        const auto item = resolveEventOccurrence(target.id, target.sourceDay);
+        if(item.isEmpty()) {
+          emit showWindowRequested();
+          emit toast(tr_("remind.stale"), QStringLiteral("warning"));
+        } else {
+          emit openEventRequested(item.value("id").toString(), item.value("date").toDate(), target.sourceDay);
+        }
+        return;
+      }
+    }
+    if(kind == QLatin1String("standup")) {
+      const auto [address, stamp] = heap::notify::splitOccurrence(ref);
+      if(!stamp.isEmpty()) {
+        const auto owner = heap::notify::parseTaskRef(address).first;
+        const auto day = QDateTime::fromMSecsSinceEpoch(stamp.toLongLong()).date();
+        if(day != today()) {
+          emit toast(tr_("remind.stale"), QStringLiteral("warning"));
+        } else if(safetySettings().value("standupDraft").toBool()) {
+          emit safetyOpenTasksRequested({}, owner, kind);
+        } else {
+          emit openEventRequested({}, day);
+        }
+        return;
+      }
+    }
     const QDate date = m_shownReminders.value(notificationId).date;
     emit openEventRequested(kind == QStringLiteral("meeting") ? ref : QString(), date.isValid() ? date : today());
     return;
@@ -372,7 +568,146 @@ void AppController::openReminder(const QString& notificationId) {
   }
 }
 
-AppController::ReminderTask AppController::reminderTask(const QString& ref) const {
+std::pair<QString, Person> AppController::reminderPerson(const QString& ref) const {
+  const auto [address, stamp] = heap::notify::splitOccurrence(ref);
+  const auto [owner, id] = heap::notify::parseTaskRef(address);
+  std::pair<QString, Person> found;
+  for(const Profile& profile : m_profiles) {
+    if(!owner.isEmpty() && profile.id != owner) {
+      continue;
+    }
+    const auto& people = profile.id == m_activeProfileId ? m_people.items() : profile.people;
+    const auto it = std::ranges::find(people, id, &Person::id);
+    if(it != people.cend()) {
+      if(!found.first.isEmpty()) {
+        return {};  // Unscoped legacy route with two possible recipients.
+      }
+      found = {profile.id, *it};
+    }
+  }
+  const auto& p = found.second;
+  if(p.state != QLatin1String("todo") || !p.remindAt.isValid() || !p.remindHasTime ||
+     (!stamp.isEmpty() && stamp != heap::people::questionStamp(p.remindAt, p.extra.value("askGeneration").toString()))) {
+    return {};
+  }
+  return found;
+}
+
+void AppController::markReminderWritten(const QString& ref) {
+  const auto [owner, person] = reminderPerson(ref);
+  if(owner.isEmpty()) {
+    return;
+  }
+  if(owner == m_activeProfileId) {
+    setPersonState(person.id, QStringLiteral("pinged"));
+    return;
+  }
+  // Another profile's toast must not swap the workspace under an open editor.
+  auto& profile = m_profiles[profileIndexOf(owner)];
+  auto it = std::ranges::find(profile.people, person.id, &Person::id);
+  if(it == profile.people.end()) {
+    return;
+  }
+  const int row = static_cast<int>(it - profile.people.begin());
+  const auto now = QDateTime::currentDateTime();
+  const bool owed = person.extra.value("replyOwed").toBool();
+  if(owed) {
+    *it = finishedWriting(person, profile.waitingOn, now);
+  } else {
+    it->state = QStringLiteral("pinged");
+    it->stateAt = now;
+    it->remindAt = {};
+    it->remindHasTime = false;
+  }
+  heap::undo::Entry undo;
+  undo.serial = ++m_undoSerialCounter;
+  undo.label = tr_("person.stateUndone").arg(person.name);
+  undo.at = now;
+  undo.people.append({person.id, row, row, true, true, person, *it});
+  m_parkedUndo[owner].push(std::move(undo));
+  scheduleSave();
+  emit toast(profile.name + QStringLiteral(" · ") + tr_(owed ? "person.written" : "person.pinged").arg(person.name));
+}
+
+bool AppController::currentTaskSignal(const QString& kind, const QString& ref) const {
+  if(kind == QLatin1String("meeting")) {
+    const auto target = heap::notify::parseMeetingRef(ref);
+    if(!target.sourceDay.isValid()) {
+      return !target.id.isEmpty();
+    }
+    if(!settingsMap().value("notifications").toMap().value("meetingReminders", true).toBool()) {
+      return false;
+    }
+    const auto item = resolveEventOccurrence(target.id, target.sourceDay);
+    if(item.value("id").toString() != target.id || item.value("response").toString() == "declined" || item.value("allDay").toBool() ||
+       heap::notify::meetingLinkTag(item.value("joinUrl").toString()) != target.linkTag) {
+      return false;
+    }
+    const auto start = QDateTime(item.value("date").toDate(), heap::cal::hourToTime(item.value("start").toDouble()));
+    const int local = localCalendarAlarm(target.id, target.sourceDay);
+    const int lead = local == CalEvent::kReminderDefault ? item.value("reminderMinutes").toInt() : local;
+    return start == target.start && lead != CalEvent::kReminderOff;
+  }
+  if(kind == QLatin1String("ping")) {
+    return !reminderPerson(ref).first.isEmpty();
+  }
+  if(kind != "deadline" && kind != "taskBlock" && kind != "remind" && kind != "selfRemind" && kind != "standup") {
+    return true;
+  }
+  const auto [address, stamp] = heap::notify::splitOccurrence(ref);
+  if(stamp.isEmpty()) {
+    return true;  // legacy payload
+  }
+  if(kind == QLatin1String("standup")) {
+    const auto [owner, id] = heap::notify::parseTaskRef(address);
+    const auto when = QDateTime::fromMSecsSinceEpoch(stamp.toLongLong());
+    const auto settings = settingsMap();
+    return id == "standup" && profileIndexOf(owner) >= 0 && isWorkDay(when.date()) &&
+           settings.value("notifications").toMap().value("standupReminder", true).toBool() &&
+           heap::cal::clockTime(settings.value("calendar").toMap().value("standupTime", "10:00").toString()) == when.time();
+  }
+  const auto target = reminderTask(address);
+  const int p = profileIndexOf(target.profileId);
+  if(p < 0 || target.task.archived) {
+    return false;
+  }
+  const auto& statuses = target.profileId == m_activeProfileId ? m_statuses : m_profiles.at(p).statuses;
+  const auto& t = target.task;
+  if(heap::board::doneColumnIds(statuses).contains(t.status)) {
+    return false;
+  }
+  QDateTime when;
+  if(kind == QLatin1String("remind") || kind == QLatin1String("selfRemind")) {
+    if(t.local.reminder != (kind == QLatin1String("selfRemind"))) {
+      return false;
+    }
+    when = heap::cal::taskReminderFireAt(t.local.remindAt,
+                                         t.local.remindLead,
+                                         t.scheduledAt,
+                                         t.scheduledHasTime,
+                                         heap::local::effectiveDueAt(t),
+                                         heap::local::effectiveDueHasTime(t));
+  } else if(kind == QLatin1String("taskBlock")) {
+    if(!settingsMap().value("notifications").toMap().value("taskBlockReminders", false).toBool() || !t.scheduledHasTime) {
+      return false;
+    }
+    when = t.scheduledAt;
+  } else if(kind == QLatin1String("deadline")) {
+    if(!settingsMap().value("notifications").toMap().value("deadlineReminders", true).toBool()) {
+      return false;
+    }
+    when = heap::local::effectiveDueAt(t);
+    if(when.isValid() && !heap::local::effectiveDueHasTime(t)) {
+      when.setTime(QTime(23, 59));
+    }
+  } else {
+    return true;
+  }
+  return when.isValid() && QString::number(when.toMSecsSinceEpoch()) == stamp;
+}
+
+AppController::ReminderTask AppController::reminderTask(const QString& route) const {
+  const auto ref = heap::notify::splitOccurrence(route).first;
   const auto inProfile = [this](const QString& profileId, const QString& taskId) -> ReminderTask {
     if(profileId == m_activeProfileId) {
       const int row = m_tasks.indexOfId(taskId);
@@ -395,21 +730,22 @@ AppController::ReminderTask AppController::reminderTask(const QString& ref) cons
   // The profile it names, and no other: a namesake elsewhere is another task
   // (PRES-2).
   const auto [profileId, taskId] = heap::notify::parseTaskRef(ref);
-  if(!profileId.isEmpty() && profileIndexOf(profileId) >= 0) {
+  if(!profileId.isEmpty()) {
     return inProfile(profileId, taskId);
   }
-  // A ref from before profiles were named: the active profile first.
-  if(ReminderTask r = inProfile(m_activeProfileId, ref); !r.profileId.isEmpty()) {
-    return r;
-  }
+  // A legacy notification without a profile may only address one task.
+  ReminderTask found;
   for(const Profile& p : m_profiles) {
-    if(p.id != m_activeProfileId) {
-      if(ReminderTask r = inProfile(p.id, ref); !r.profileId.isEmpty()) {
-        return r;
-      }
+    auto candidate = inProfile(p.id, ref);
+    if(candidate.profileId.isEmpty()) {
+      continue;
     }
+    if(!found.profileId.isEmpty()) {
+      return {};
+    }
+    found = std::move(candidate);
   }
-  return {};
+  return found;
 }
 
 QString AppController::snoozesFilePath() const {
@@ -423,6 +759,7 @@ void AppController::loadSnoozes() {
     return;
   }
   const QJsonArray arr = QJsonDocument::fromJson(f.readAll()).array();
+  QHash<QString, qsizetype> rowByRoute;
   for(const auto& v : arr) {
     const QJsonObject o = v.toObject();
     heap::notify::SnoozedReminder s;
@@ -430,9 +767,17 @@ void AppController::loadSnoozes() {
     s.title = o.value(QStringLiteral("title")).toString();
     s.body = o.value(QStringLiteral("body")).toString();
     s.kind = o.value(QStringLiteral("kind")).toString();
-    s.fireAt = QDateTime::fromString(o.value(QStringLiteral("fireAt")).toString(), Qt::ISODate);
+    // Legacy timestamps without an offset remain local. New ones represent
+    // the same instant across a DST repeat, a restart or a time-zone move.
+    s.fireAt = QDateTime::fromString(o.value(QStringLiteral("fireAt")).toString(), Qt::ISODate).toLocalTime();
     if(!s.id.isEmpty() && s.fireAt.isValid()) {
-      m_snoozed.append(s);
+      const auto i = rowByRoute.value(s.id, -1);
+      if(i < 0) {
+        rowByRoute.insert(s.id, m_snoozed.size());
+        m_snoozed.append(s);
+      } else {
+        m_snoozed[i] = s;
+      }
     }
   }
 }
@@ -444,7 +789,7 @@ void AppController::saveSnoozes() const {
                            {QStringLiteral("title"), s.title},
                            {QStringLiteral("body"), s.body},
                            {QStringLiteral("kind"), s.kind},
-                           {QStringLiteral("fireAt"), s.fireAt.toString(Qt::ISODate)}});
+                           {QStringLiteral("fireAt"), s.fireAt.toUTC().toString(Qt::ISODateWithMs)}});
   }
   QDir().mkpath(heap::paths::dataDir());
   QSaveFile f(snoozesFilePath());
@@ -485,6 +830,12 @@ bool AppController::setTaskReminderAt(const QString& taskId, const QString& text
       }
       at = r.value(QStringLiteral("start")).toDateTime();
     }
+  }
+  const auto fire = heap::cal::taskReminderFireAt(
+      at, lead, t.scheduledAt, t.scheduledHasTime, heap::local::effectiveDueAt(t), heap::local::effectiveDueHasTime(t));
+  if(fire.isValid() && fire.secsTo(now) > heap::cal::kTaskReminderLateHours * 3600LL) {
+    emit toast(tr_("remind.expired"), QStringLiteral("warning"));
+    return false;
   }
   if(t.local.remindAt == at && t.local.remindLead == lead) {
     return true;

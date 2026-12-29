@@ -63,6 +63,30 @@ TestCase {
         return "";
     }
 
+    function test_live_debug_entry_stays_in_personal_notes_on_a_read_only_ticket() {
+        const id = importTicket();
+        const description = AppController.taskById(id).desc;
+        AppController.setTaskLocalNotes(id, "seen");
+        const doc = make();
+        doc.open(id);
+        const body = findChild(doc, "task-doc-body");
+        body.focusEditor();
+        tryVerify(() => body.editor.activeFocus);
+        body.editor.cursorPosition = body.editor.length;
+        keyClick("1");
+        verify(AppController.appendTaskDebugLog(id, "worker finished"));
+        compare(body.editor.cursorPosition, 5);
+        keyClick("2");
+        doc.close();
+        const saved = AppController.taskLocalNotes(id);
+        verify(saved.startsWith("seen12\n\n## Debug Log"), saved);
+        compare(saved.split("worker finished").length, 2);
+        compare(AppController.taskById(id).desc, description);
+        doc.open(id);
+        compare(body.editor.text, saved);
+        doc.close();
+    }
+
     // A1-29, A3-10: the crumb reads PLAT-101, and the folded document still
     // says it is a Jira card whose changes stay here.
     function test_a_ticket_is_named_by_its_key_and_says_it_stays_local() {

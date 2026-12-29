@@ -31,16 +31,14 @@
 // either a Start-menu shortcut carries (the installer's) or that is registered
 // under HKCU\Software\Classes\AppUserModelId (what makes the portable zip and
 // a dev build work too). Clicks come back by protocol activation: each button
-// and the toast itself start a heap://notify URI, which the shell hands to
-// heap.exe, which forwards it to the running heap (SingleInstance). That works
-// from the Action Center and after heap was closed, which the in-process
+// and the toast itself start a tabless://notify URI, which the shell hands to
+// tabless.exe. SingleInstance forwards it to an open window. That works
+// from the Action Center and after Tabless was closed, which the in-process
 // Activated event does not.
 //
 // Anything failing on the way — no WinRT (Windows 7/8), a refused toast — and
 // the notification goes out as the old tray balloon instead.
 namespace heap::notify {
-
-std::unique_ptr<NotificationCenter> createTrayFallback(QObject* parent);
 
 namespace {
 
@@ -83,17 +81,17 @@ class HString {
   HSTRING m_h = nullptr;
 };
 
-// The user's own heap owns the registrations; a throwaway run (--data-dir)
+// The user's own Tabless owns the registrations. A throwaway run (--data-dir)
 // or a channel build only fills in what is missing, so it never repoints the
 // real one at itself.
 bool mayOverwriteRegistration() {
   return !heap::paths::dataDirOverridden() && !heap::brand::isChannelBuild();
 }
 
-// tabless://… → `"tabless.exe" "%1"`, so toast clicks reach Tabless. Per
-// user, no admin. lowkey:// and heap:// are pointed here too: a toast of an
-// older install may still sit in the Action Center after the upgrade.
-void registerUriScheme(const QString& scheme) {
+// Register only the current protocol. The parser can still read older
+// notification links without claiming extra protocols on new computers.
+void registerUriScheme() {
+  const QString scheme = QLatin1String(kUriScheme);
   QSettings cls(QStringLiteral(R"(HKEY_CURRENT_USER\Software\Classes\)") + scheme, QSettings::NativeFormat);
   const QString command =
       QStringLiteral("\"%1\" \"%2\"").arg(QDir::toNativeSeparators(QCoreApplication::applicationFilePath()), QStringLiteral("%1"));
@@ -140,23 +138,7 @@ QString ensureToastIcon() {
 
 class WinToastBackend : public NotificationCenter {
  public:
-  explicit WinToastBackend(QObject* parent) : NotificationCenter(parent), m_tray(createTrayFallback(this)) {
-    // The tray icon stays: it is heap's presence while the window is hidden,
-    // and the balloon is the fallback when a toast cannot be shown.
-    connect(m_tray.get(), &NotificationCenter::showWindowRequested, this, &NotificationCenter::showWindowRequested);
-    connect(m_tray.get(), &NotificationCenter::quitRequested, this, &NotificationCenter::quitRequested);
-    connect(m_tray.get(), &NotificationCenter::activated, this, &NotificationCenter::activated);
-    connect(m_tray.get(), &NotificationCenter::trayMenuAboutToShow, this, &NotificationCenter::trayMenuAboutToShow);
-    connect(m_tray.get(), &NotificationCenter::trayItemTriggered, this, &NotificationCenter::trayItemTriggered);
-  }
-
-  // The tray's menu and tooltip live on the tray fallback this backend keeps.
-  void setTrayMenu(const QString& header, const QVector<TrayItem>& items) override {
-    m_tray->setTrayMenu(header, items);
-  }
-
-  void setTrayToolTip(const QString& text) override {
-    m_tray->setTrayToolTip(text);
+  explicit WinToastBackend(QObject* parent) : NotificationCenter(parent) {
   }
 
   // False when WinRT toasts are not available here.
@@ -170,10 +152,7 @@ class WinToastBackend : public NotificationCenter {
     SetCurrentProcessExplicitAppUserModelID(kAppId);
     m_logo = ensureToastIcon();
     registerAppId(m_logo);
-    registerUriScheme(QLatin1String(kUriScheme));
-    for(const char* old : kLegacyUriSchemes) {
-      registerUriScheme(QLatin1String(old));
-    }
+    registerUriScheme();
 
     ComPtr<wun::IToastNotificationManagerStatics> manager;
     if(FAILED(
@@ -193,7 +172,7 @@ class WinToastBackend : public NotificationCenter {
   void post(const Notification& n) override {
     if(!showToast(n)) {
       qWarning("notify: toast failed, showing a tray balloon instead");
-      m_tray->post(n);
+      m_fallback->post(n);
     }
   }
 
@@ -235,7 +214,6 @@ class WinToastBackend : public NotificationCenter {
     return true;
   }
 
-  std::unique_ptr<NotificationCenter> m_tray;
   ComPtr<wun::IToastNotifier> m_notifier;
   ComPtr<wun::IToastNotificationFactory> m_factory;
   QHash<QString, ComPtr<wun::IToastNotification>> m_shown;

@@ -88,6 +88,100 @@ TestCase {
         compare(items.map(i => i.level), [1, 2, 3]);
     }
 
+    function test_plan_text_and_pending_step_stay_with_their_own_card() {
+        const first = mkTask("original plan");
+        const second = mkTask("second plan");
+        AppController.setTaskChecklistText(first, "- first");
+        AppController.setTaskChecklistText(second, "- second");
+        const doc = make();
+        doc.open(first);
+        tryVerify(() => !!doc._plan);
+        doc._plan.startText();
+        const editor = findChild(doc, "cl-text");
+        tryVerify(() => editor.activeFocus);
+        editor.text = "- revised";
+        doc.openOther(second);
+        compare(AppController.taskChecklistText(first), "- revised");
+        compare(AppController.taskChecklistText(second), "- second");
+        verify(!doc._plan.textMode);
+        doc.startPlan();
+        const add = findChild(doc, "cl-add");
+        tryVerify(() => add.activeFocus);
+        add.text = "pending second step";
+        doc.openOther(first);
+        compare(findChild(doc, "cl-add").text, "");
+        compare(AppController.taskChecklist(second).length, 1);
+        doc.close();
+        doc.open(second);
+        tryVerify(() => findChild(doc, "cl-add").text === "pending second step");
+        findChild(doc, "cl-add").submit();
+        compare(AppController.taskChecklistText(second), "- second\n- pending second step");
+        compare(AppController.taskInput(second, "step").value, "");
+    }
+
+    function test_editing_one_step_survives_a_refresh_and_preserves_a_competing_edit() {
+        const id = mkTask("edit a single step");
+        AppController.setTaskChecklistText(id, "- first\n- second");
+        const doc = make();
+        doc.open(id);
+        tryVerify(() => !!itemRow(doc, 0));
+        const step = AppController.taskChecklist(id)[0].id;
+        itemRow(doc, 0).forceActiveFocus();
+        keyClick(Qt.Key_F2);
+        const field = findChild(itemRow(doc, 0), "cl-edit");
+        tryVerify(() => field.activeFocus);
+        field.text = "mine";
+        AppController.setTaskCommentDraft(id, "unrelated");
+        compare(field.text, "mine");
+        verify(field.activeFocus);
+        AppController.editChecklistItem(id, step, "remote");
+        compare(field.text, "mine");
+        doc.flush();
+        compare(AppController.taskChecklistText(id), "- remote\n- second");
+        const choice = findChild(doc, "task-doc-plan-recovery");
+        tryCompare(choice, "visible", true);
+        compare(choice.inputState.other, "- mine\n- second");
+        findChild(doc, "task-doc-plan-recovery-use").clicked();
+        compare(AppController.taskChecklistText(id), "- mine\n- second");
+        compare(AppController.taskChecklist(id)[0].id, step);
+    }
+
+    function test_plan_changes_while_open_keep_both_versions_until_a_choice() {
+        const id = mkTask("competing plan");
+        AppController.setTaskChecklistText(id, "- first");
+        const doc = make();
+        doc.open(id);
+        tryVerify(() => !!doc._plan);
+        doc._plan.startText();
+        const editor = findChild(doc, "cl-text");
+        tryVerify(() => editor.activeFocus);
+        editor.text = "- local";
+        AppController.setTaskChecklistText(id, "- updated");
+        doc.flush();
+        compare(AppController.taskChecklistText(id), "- updated");
+        const recovery = findChild(doc, "task-doc-plan-recovery");
+        tryCompare(recovery, "visible", true);
+        compare(recovery.inputState.other, "- local");
+        findChild(doc, "task-doc-plan-recovery-use").clicked();
+        tryCompare(recovery, "visible", false);
+        compare(AppController.taskChecklistText(id), "- local");
+    }
+
+    function test_a_pending_link_belongs_to_the_original_task() {
+        const first = mkTask("link source");
+        const second = mkTask("different owner");
+        const doc = make();
+        doc.open(first);
+        doc.startLink("related");
+        const field = findChild(doc, "task-doc-link-field");
+        field.text = "https://gitlab.example/a/-/merge_requests/17";
+        doc.openOther(second);
+        tryVerify(() => !field.visible && !field.activeFocus);
+        compare(field.text, "");
+        field.accepted();
+        compare(AppController.taskRelations(second).length, 0);
+    }
+
     function test_link_by_search() {
         const a = mkTask("link probe alpha");
         const b = mkTask("zebrafish target");
@@ -140,6 +234,33 @@ TestCase {
         tryVerify(() => AppController.taskById(b).localTags.length === 1, 1000);
         compare(AppController.taskById(b).localTags[0].id, "after-release");
         compare(AppController.compileSearch("#after-release").ids.length, 2);
+    }
+
+    function test_empty_journal_allows_a_year_boundary_and_rejects_normalised_clock_errors() {
+        const id = mkTask("Cross-year work");
+        const journal = createTemporaryQmlObject('import TodoCpp; TaskSessions { width: 420 }', host);
+        journal.taskId = id;
+        const add = findChild(journal, "task-doc-session-add");
+        tryVerify(() => add.visible && add.width > 0);
+        waitForPolish(journal);
+        mouseClick(add);
+        tryCompare(journal, "_editId", "new");
+        verify(!journal._save("2026-02-31 08:00-10:00", "new"));
+        verify(!journal._save("25:10-27:40", "new"));
+        verify(!journal._save("13:10pm-01:40pm", "new"));
+        verify(!journal._save("00:10am-1:20am", "new"));
+        verify(!journal._save("23:55-23:55", "new"));
+        verify(journal._save("2026-12-31 23:45-00:15", "new"));
+        journal.rev++;
+        compare(journal.sessions.length, 1);
+        const entry = journal.sessions[0];
+        compare(journal._span(entry), "2026-12-31 23:45–2027-01-01 00:15");
+        compare(journal._labelSpan(entry), I18n.fmtDateTime(entry.start, "dayMonthYear") + "–"
+            + I18n.fmtDateTime(entry.end, "dayMonthYear"));
+        verify(journal._save("11:45pm-12:05 AM", entry.id));
+        journal.rev++;
+        compare(journal._span(journal.sessions[0]), "2026-12-31 23:45–2027-01-01 00:05");
+        compare(journal.sessions[0].seconds, 1200);
     }
 
     function test_session_added_by_hand() {

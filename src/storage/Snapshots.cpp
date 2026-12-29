@@ -180,18 +180,21 @@ QJsonObject summarize(const QJsonObject& stateRoot) {
   int tasks = 0;
   int notes = 0;
   int docs = 0;
+  int people = 0;
   const QJsonArray profiles = stateRoot.value(QStringLiteral("profiles")).toArray();
   for(const auto& v : profiles) {
     const QJsonObject p = v.toObject();
     tasks += static_cast<int>(p.value(QStringLiteral("tasks")).toArray().size());
     notes += static_cast<int>(p.value(QStringLiteral("notes")).toArray().size());
     docs += static_cast<int>(p.value(QStringLiteral("docPages")).toArray().size());
+    people += static_cast<int>(p.value(QStringLiteral("people")).toArray().size());
   }
   return QJsonObject{{QStringLiteral("schema"), stateRoot.value(QStringLiteral("schemaVersion")).toInt()},
                      {QStringLiteral("profiles"), static_cast<int>(profiles.size())},
                      {QStringLiteral("tasks"), tasks},
                      {QStringLiteral("notes"), notes},
                      {QStringLiteral("docs"), docs},
+                     {QStringLiteral("people"), people},
                      {QStringLiteral("events"), static_cast<int>(stateRoot.value(QStringLiteral("events")).toArray().size())}};
 }
 
@@ -245,7 +248,7 @@ QByteArray read(const QString& path, QString* error) {
   QByteArray state;
   if(!decode(f.readAll(), &state)) {
     if(error) {
-      *error = QStringLiteral("not a heap snapshot, or damaged");
+      *error = QStringLiteral("The file is damaged or is not a Tabless snapshot");
     }
     return {};
   }

@@ -28,13 +28,16 @@ ColumnLayout {
     property bool _loading: false
     property string _error: ""
     property bool _all: false
-    readonly property var _comments: root._cached.comments || []
+    property var _history: []
+    property int _next: -1
+    readonly property int older: root._next < 0 ? Number(root._cached.older || 0) : root._next
+    readonly property var _comments: (root._cached.comments || []).slice().concat(root._history)
     readonly property int _total: Math.max(Number(root._cached.total || 0), root._comments.length)
     readonly property var _shownComments: root._all ? root._comments : root._comments.slice(0, root.foldAt)
 
     // Nothing read yet and the read failed (offline, not connected): nothing
     // to show, and no error over every ticket of a tracker signed out of.
-    readonly property bool hasAny: root.taskId.length > 0 && (root._comments.length > 0 || root._loading)
+    readonly property bool hasAny: root.taskId.length > 0 && (root._comments.length > 0 || root._loading || root.older > 0)
     // Folded by a block header above: not drawn, still read and counted.
     property bool folded: false
     visible: root.hasAny && !root.folded
@@ -55,22 +58,40 @@ ColumnLayout {
         root._error = "";
         AppController.fetchTicketComments(root.taskId);
     }
-    onTaskIdChanged: {
+    function resetPage() {
         root._all = false;
+        root._history = [];
+        root._next = -1;
         root._error = "";
         root._loading = false;
         root.reload();
         root.refresh();
     }
+    onTaskIdChanged: root.resetPage()
     onActiveChanged: root.refresh()
 
     Connections {
         target: AppController
+        function onActiveProfileChanged() { root.resetPage(); }
         function onTicketCommentsLoaded(taskId, comments, error) {
             if (taskId !== root.taskId) return;
             root._loading = false;
             root._error = error || "";
+            if (!error) {
+                root._history = [];
+                root._next = -1;
+            }
             root.reload();
+        }
+        function onTicketCommentPageLoaded(taskId: string, cursor: int, page: var, error: string) {
+            if (taskId !== root.taskId || cursor !== root.older) return;
+            root._loading = false;
+            root._error = error || "";
+            if (error) return;
+            const key = c => JSON.stringify([c.url, c.author, c.createdAt, c.body]);
+            const known = new Set(root._comments.map(key));
+            root._history = root._history.concat((page.comments || []).filter(c => !known.has(key(c))));
+            root._next = Number(page.older || 0);
         }
         // A comment's picture arrived (or failed): drawn again.
         function onTrackerImagesChanged() {
@@ -201,18 +222,6 @@ ColumnLayout {
             font.pixelSize: Theme.fsSm
         }
     }
-    // Why nothing here goes back to the tracker, said once and quietly.
-    Text {
-        Layout.fillWidth: true
-        visible: root.showHead
-        textFormat: Text.PlainText
-        text: I18n.t("taskdoc.comments.readOnly")
-        elide: Text.ElideRight
-        color: Theme.textDim
-        font.family: Theme.fontUi
-        font.pixelSize: Theme.fsXs
-    }
-
     // Reading, or why the last read failed, with when the shown ones were read.
     Text {
         objectName: "task-doc-comments-status"
@@ -587,7 +596,19 @@ ColumnLayout {
             onActivated: root._all = !root._all
         }
     }
-    // Only the newest are kept; the tracker has the rest.
+    PillButton {
+        objectName: "task-doc-comments-older"
+        visible: root.older > 0 && (root._all || root._comments.length <= root.foldAt)
+        enabled: !root._loading
+        small: true
+        text: I18n.t("taskdoc.comments.older")
+        onClicked: {
+            root._all = true;
+            root._loading = true;
+            root._error = "";
+            AppController.fetchTicketComments(root.taskId, root.older);
+        }
+    }
     Text {
         visible: root._all && root._total > root._comments.length
         textFormat: Text.PlainText

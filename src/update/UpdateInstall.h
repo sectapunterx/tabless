@@ -4,19 +4,21 @@
 
 #include <QString>
 
+#include <functional>
+
 // Putting a downloaded, checksum-verified update in place (APP-125).
 //
-// Windows: heap copies heap-updater.exe to its work folder and starts it; it
-//   waits for heap to quit, runs the new installer silently (setup) or unpacks
-//   the zip over the folder (portable), and starts heap again.
-// macOS / Linux: a running program's files can be replaced there, so heap
-//   swaps heap.app (from the dmg) or the AppImage itself, then leaves a shell
-//   waiting for it to quit to start the new one.
+// Windows: Tabless copies tabless-updater.exe to its work folder and starts it. It
+//   waits for Tabless to quit, runs the installer silently (setup) or unpacks
+//   the zip over the folder (portable), and starts Tabless again.
+// macOS: a detached copy of this process prepares and swaps the bundles
+//   after exit. The new GUI confirms its launch before the old copy is removed.
+// Linux: replace the AppImage and restart it after the process quits.
 //
-// Either way the caller quits right after startInstall() returns true.
+// The caller quits right after InstallPlan::start returns true.
 namespace heap::update {
 
-// The running copy of heap, as detectPackageKind() needs it.
+// The running copy of Tabless, as detectPackageKind() needs it.
 PackageEnv currentPackageEnv();
 
 // Where downloads and the outcome file live: <cache>/update, this user's own
@@ -26,13 +28,22 @@ PackageEnv currentPackageEnv();
 // the machine could make it first and swap the AppImage after the check.
 QString updateWorkDir();
 
-// Start installing `package`, whose SHA-256 was checked against SHA256SUMS
-// and came to `sha256` (hex). The installing side checks it again on the file
-// it installs: the Windows helper on the handle it keeps the file locked
-// with, the AppImage on the copy it renames into place, the dmg right before
-// it is mounted. Returns false, and why, if nothing was started; heap keeps
-// running then.
-bool startInstall(PackageKind kind, const QString& package, const QString& sha256, QString& error);
+// Preparing and verifying hundreds of MiB runs on a worker before the final
+// workspace save. Only call start on a successful save. Discarding the plan
+// releases any private staging area.
+struct InstallPlan {
+  std::function<bool(QString&)> start;
+  QString error;
+  bool mismatch = false;
+};
+
+InstallPlan prepareInstall(PackageKind kind, const QString& package, const QString& sha256, const QString& appImage);
+
+#ifdef Q_OS_MACOS
+// Called before the single-instance lock. A regular start records its
+// bundle identity and returns -1. No command-line update entry point.
+int runMacUpgradeIfRequested(int& argc, char** argv);
+#endif
 
 // What the install a previous run started came to. Read once: the outcome
 // file is removed, so the next start does not report it again.
@@ -43,6 +54,11 @@ struct InstallOutcome {
 };
 
 InstallOutcome takeInstallOutcome();
+
+#ifdef Q_OS_WIN
+// Only the redirector from the official 0.13.10 portable ZIP is eligible.
+bool retirePortableLauncher(const QString& appDir);
+#endif
 
 // Parse an outcome file's text ("ok" / "error\n<why>"). Pure — unit-tested.
 InstallOutcome parseInstallOutcome(const QByteArray& text);

@@ -1,4 +1,4 @@
-# md4c — vendored CommonMark parser. See README.heap.md for provenance.
+# md4c — vendored CommonMark parser. See README.md for provenance.
 #
 # Built as a static library so no new DLL enters the Windows portable bundle and
 # no package has to be discovered on any platform.

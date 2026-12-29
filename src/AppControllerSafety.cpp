@@ -12,17 +12,18 @@
 #include "cal/Reminders.h"
 #include "git/GitWatcher.h"
 #include "local/Effective.h"
+#include "local/SessionLog.h"
 #include "notify/NotificationCenter.h"
 #include "people/PingTime.h"
-#include "safety/ErrorSignature.h"
 #include "safety/Immersion.h"
 #include "safety/SafetyText.h"
-#include "safety/Standup.h"
+#include "safety/StandupInputs.h"
 #include "text/LocaleFormat.h"
 
 #include <QApplication>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 
@@ -48,23 +49,28 @@ void AppController::setSafetySetting(const QString& key, const QVariant& value) 
   setAppSettingsJson(QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
 }
 
-void AppController::safetyNotify(
-    const QString& kind, const QString& title, const QString& body, const QStringList& taskIds, const QDateTime& now) {
-  // Focus mode and quiet hours hold it like any other notification; it
-  // arrives later, as a plain one.
-  if(holdForImmersion({.title = title, .body = body, .kind = kind, .taskId = QString()})) {
+void AppController::safetyNotify(const QString& kind,
+                                 const QString& title,
+                                 const QString& body,
+                                 const QStringList& taskIds,
+                                 const QDateTime& now,
+                                 const QString& profileId) {
+  // Evaluate optional advice again after a quiet period. A frozen text in
+  // the notification queue could outlive both its task and its setting.
+  if(immersion() || inQuietHours(now)) {
     return;
   }
-  if(inQuietHours(now)) {
-    holdNotification({.title = title, .body = body, .kind = kind, .taskId = QString()});
-    return;
-  }
+  const auto owner = profileId.isEmpty() ? m_activeProfileId : profileId;
+  const auto caption = owner == m_activeProfileId ? title : profileById(owner).value("name").toString() + QStringLiteral(" · ") + title;
   const QVariantMap notif = settingsMap().value(QStringLiteral("notifications")).toMap();
   const bool appActive = QGuiApplication::applicationState() == Qt::ApplicationActive;
   if(notif.value(QStringLiteral("desktopNotif"), true).toBool() && m_notifier && !appActive) {
     heap::notify::Notification n;
-    n.id = heap::notify::routingId(kind, taskIds.isEmpty() ? QStringLiteral("-") : taskIds.join(QLatin1Char(',')));
-    n.title = title;
+    const auto payload = QJsonDocument(QJsonObject{{"profile", owner}, {"tasks", QJsonArray::fromStringList(taskIds)}})
+                             .toJson(QJsonDocument::Compact)
+                             .toBase64(QByteArray::Base64UrlEncoding);
+    n.id = heap::notify::routingId(kind, QStringLiteral("v2.") + QString::fromLatin1(payload));
+    n.title = caption;
     n.body = body;
     n.iconPath = QStringLiteral(":/brand/tabless/tabless-icon.svg");
     n.category = kind;
@@ -73,7 +79,7 @@ void AppController::safetyNotify(
   if(notif.value(QStringLiteral("soundOnPing"), false).toBool()) {
     QApplication::beep();
   }
-  emit safetyNotice(kind, title, body, taskIds);
+  emit safetyNotice(kind, caption, body, taskIds, owner);
 }
 
 // ── APP-157: end of day ──
@@ -87,8 +93,9 @@ EndOfDayFacts AppController::endOfDayFacts() const {
     if(t.archived || !isDoingStatus(t.status)) {
       continue;
     }
-    f.inProgress.append(
-        {.taskId = t.id, .lastActivity = heap::safety::newest({t.statusChangedAt, t.timerStartedAt, m_lastCommitAt.value(t.id)})});
+    f.inProgress.append({.taskId = t.id,
+                         .lastActivity = heap::safety::newest(
+                             {t.statusChangedAt, t.timerStartedAt, m_lastCommitAt.value(heap::notify::taskRef(m_activeProfileId, t.id))})});
   }
   // A timer left running in another workspace runs all the same.
   for(const Profile& p : m_profiles) {
@@ -106,7 +113,11 @@ EndOfDayFacts AppController::endOfDayFacts() const {
 
 void AppController::checkEndOfDayAt(const QDateTime& now) {
   const QVariantMap s = safetySettings();
-  if(!s.value(QStringLiteral("endOfDay"), false).toBool()) {
+  if(!s.value(QStringLiteral("endOfDay"), false).toBool() || immersion() || inQuietHours(now) ||
+     (m_eodPendingAt.isValid() && m_eodPendingProfile != m_activeProfileId)) {
+    m_eodPendingAt = {};
+    m_eodPendingRepo.clear();
+    m_eodPendingProfile.clear();
     return;
   }
   if(m_eodPendingAt.isValid()) {
@@ -119,17 +130,17 @@ void AppController::checkEndOfDayAt(const QDateTime& now) {
     }
     return;
   }
-  const QString key = QStringLiteral("eod:") + now.date().toString(Qt::ISODate);
+  const QString key = m_activeProfileId + QStringLiteral("/eod:") + now.date().toString(Qt::ISODate);
   const QDate lastFired = reminderSent(key) ? now.date() : QDate();
   const QTime at = heap::cal::clockTime(s.value(QStringLiteral("endOfDayTime"), QStringLiteral("18:00")).toString());
   if(!heap::safety::shouldFireToday(lastFired, now, at.isValid() ? at : QTime(18, 0))) {
     return;
   }
-  markReminderSent(key, now);
   // The repository of the task the current branch is for, when there is one.
   if(m_gitWatcher && !m_focusedRepo.isEmpty() && !m_focusedTaskId.isEmpty()) {
     m_eodPendingAt = now;
     m_eodPendingRepo = m_focusedRepo;
+    m_eodPendingProfile = m_activeProfileId;
     m_gitWatcher->checkWorkingTree(m_focusedRepo);
     return;
   }
@@ -142,6 +153,9 @@ void AppController::onWorkingTreeChecked(const QString& repo, int changedFiles, 
   }
   const QDateTime at = std::exchange(m_eodPendingAt, {});
   m_eodPendingRepo.clear();
+  if(std::exchange(m_eodPendingProfile, {}) != m_activeProfileId) {
+    return;
+  }
   RepoDirt dirt;
   if(ok) {
     dirt.repo = QFileInfo(repo).fileName();
@@ -153,6 +167,10 @@ void AppController::onWorkingTreeChecked(const QString& repo, int changedFiles, 
 
 void AppController::finishEndOfDay(const QDateTime& now, const RepoDirt& dirt) {
   const QVariantMap s = safetySettings();
+  if(!s.value("endOfDay", false).toBool() || immersion() || inQuietHours(now)) {
+    return;
+  }
+  markReminderSent(m_activeProfileId + QStringLiteral("/eod:") + now.date().toString(Qt::ISODate), now);
   EndOfDayFacts facts = endOfDayFacts();
   facts.dirt = dirt;
   heap::safety::EndOfDaySettings settings;
@@ -212,19 +230,20 @@ QVariantMap AppController::endOfDaySummary() const {
 QVariantMap AppController::endOfDaySummaryAt(const QDateTime& now) const {
   const heap::safety::DaySummary s = heap::safety::daySummary(dayTasks(), now);
   QHash<QString, const Task*> byId;
-  for(const Task& t : m_tasks.items()) {
-    byId.insert(t.id, &t);
-  }
-  for(const Profile& p : m_profiles) {
-    if(p.id != m_activeProfileId) {
-      for(const Task& t : p.tasks) {
-        if(!byId.contains(t.id)) {
-          byId.insert(t.id, &t);
-        }
+  QVariantList timers;
+  for(const auto& profile : m_profiles) {
+    const auto& tasks = profile.id == m_activeProfileId ? m_tasks.items() : profile.tasks;
+    for(const auto& t : tasks) {
+      if(profile.id == m_activeProfileId) {
+        byId.insert(t.id, &t);
+      }
+      if(t.timerStartedAt.isValid()) {
+        timers << QVariantMap{
+            {"id", t.id}, {"title", t.title}, {"since", t.timerStartedAt}, {"profile", profile.name}, {"profileId", profile.id}};
       }
     }
   }
-  const auto rows = [&byId](const QStringList& ids, bool withSince) {
+  const auto rows = [&byId](const QStringList& ids) {
     QVariantList out;
     for(const QString& id : ids) {
       const Task* t = byId.value(id);
@@ -232,62 +251,28 @@ QVariantMap AppController::endOfDaySummaryAt(const QDateTime& now) const {
         continue;
       }
       QVariantMap m{{QStringLiteral("id"), t->id}, {QStringLiteral("title"), t->title}};
-      if(withSince) {
-        m.insert(QStringLiteral("since"), t->timerStartedAt);
-      }
       out << m;
     }
     return out;
   };
+  const auto journal = heap::local::sessions::journal(m_tasks.items(), now, now.date());
+  QVariantList overlaps;
+  for(const auto& interval : journal.intervals) {
+    if(interval.overlaps) {
+      overlaps.append(QVariantMap{{"id", interval.taskId},
+                                  {"sessionId", interval.sessionId},
+                                  {"title", interval.title},
+                                  {"start", interval.start},
+                                  {"end", interval.end}});
+    }
+  }
   return {{QStringLiteral("date"), now.date()},
-          {QStringLiteral("closed"), rows(s.closedTaskIds, false)},
-          {QStringLiteral("carryOver"), rows(s.carryOverTaskIds, false)},
-          {QStringLiteral("timers"), rows(s.timerTaskIds, true)}};
-}
-
-// ── APP-159: you've seen this before ──
-
-QVariantMap AppController::seenBefore(const QString& text, const QString& excludeTaskId) {
-  if(!safetySettings().value(QStringLiteral("seenBefore"), false).toBool()) {
-    return {};
-  }
-  // A pasted log can be long; the headline is near the top.
-  constexpr qsizetype kMaxChars = 20000;
-  const heap::safety::ErrorSignature sig = heap::safety::signatureOf(text.left(kMaxChars));
-  if(sig.isEmpty()) {
-    return {};
-  }
-  // The profiles hold the active one's rows only as of the last save; push
-  // them across first, the way the palette's search does.
-  snapshotActiveProfile();
-  QVector<heap::safety::SeenCandidate> candidates;
-  for(const Profile& p : m_profiles) {
-    for(const Note& n : p.notes) {
-      candidates.append(
-          {.kind = QStringLiteral("note"), .id = n.id, .title = n.title, .profileId = p.id, .when = n.updated, .text = n.body});
-    }
-    for(const DocPage& d : p.docPages) {
-      candidates.append(
-          {.kind = QStringLiteral("docPage"), .id = d.id, .title = d.title, .profileId = p.id, .when = d.updated, .text = d.body});
-    }
-    for(const Task& t : p.tasks) {
-      if(t.id == excludeTaskId) {
-        continue;
-      }
-      candidates.append(
-          {.kind = QStringLiteral("task"), .id = t.id, .title = t.title, .profileId = p.id, .when = t.statusChangedAt, .text = t.desc});
-    }
-  }
-  const qsizetype best = heap::safety::bestSeenMatch(sig, candidates);
-  if(best < 0) {
-    return {};
-  }
-  const heap::safety::SeenCandidate& c = candidates.at(best);
-  return {{QStringLiteral("kind"), c.kind},
-          {QStringLiteral("id"), c.id},
-          {QStringLiteral("title"), c.title.isEmpty() ? c.id : c.title},
-          {QStringLiteral("profileId"), c.profileId},
-          {QStringLiteral("date"), c.when.isValid() ? QVariant(c.when.date()) : QVariant()}};
+          {QStringLiteral("trackedSeconds"), journal.logged},
+          {QStringLiteral("elapsedSeconds"), journal.elapsed},
+          {QStringLiteral("overlaps"), overlaps},
+          {QStringLiteral("closed"), rows(s.closedTaskIds)},
+          {QStringLiteral("carryOver"), rows(s.carryOverTaskIds)},
+          {QStringLiteral("timers"), timers}};
 }
 
 // ── APP-158: waiting on a reply ──
@@ -314,6 +299,13 @@ void AppController::setWaitingOn(const QString& taskId, const QString& personId)
   if(m_tasks.indexOfId(taskId) < 0 || m_people.indexOfId(personId) < 0) {
     return;
   }
+  const UndoScope scope(this, tr_("person.linkUndone"));
+  const Person& person = m_people.items().at(m_people.indexOfId(personId));
+  if(person.state == QLatin1String("idle") || person.state == QLatin1String("replied") ||
+     (person.state == QLatin1String("todo") && person.question.isEmpty() && !person.remindAt.isValid() &&
+      !person.extra.value("replyOwed").toBool())) {
+    m_people.setState(personId, QStringLiteral("pinged"));
+  }
   const WaitingOn link{.taskId = taskId, .personId = personId, .since = QDateTime::currentDateTime(), .remindedAt = {}};
   bool replaced = false;
   for(WaitingOn& w : m_waitingOn) {
@@ -330,6 +322,7 @@ void AppController::setWaitingOn(const QString& taskId, const QString& personId)
 }
 
 void AppController::clearWaitingOn(const QString& taskId) {
+  const UndoScope scope(this, tr_("person.linkUndone"));
   const qsizetype removed = m_waitingOn.removeIf([&taskId](const WaitingOn& w) {
     return w.taskId == taskId;
   });
@@ -339,29 +332,80 @@ void AppController::clearWaitingOn(const QString& taskId) {
   }
 }
 
+bool AppController::chooseWaitingQuestion(const QString& personId) {
+  if(std::ranges::count(m_waitingOn, personId, &WaitingOn::personId) <= 1) {
+    return false;
+  }
+  emit pingOpenRequested(personId);
+  emit toast(tr_("person.chooseQuestion"));
+  return true;
+}
+
+bool AppController::answerWaitingOn(const QString& personId, const QString& taskId, const QString& profileId, const QDateTime& since) {
+  const int row = m_people.indexOfId(personId);
+  const int taskRow = m_tasks.indexOfId(taskId);
+  const auto it = std::ranges::find(std::as_const(m_waitingOn), taskId, &WaitingOn::taskId);
+  if(profileId != m_activeProfileId || row < 0 || taskRow < 0 || it == m_waitingOn.cend() || it->personId != personId ||
+     it->since != since) {
+    emit toast(tr_("person.staleQuestion"));
+    return false;
+  }
+  const bool standalone = m_undoScopeDepth == 0;
+  Person person = m_people.items().at(row);
+  const Task& task = m_tasks.items().at(taskRow);
+  const UndoScope scope(this, tr_("person.linkUndone"));
+  const auto now = QDateTime::currentDateTime();
+  auto history = person.extra.value("questionHistory").toArray();
+  history.prepend(QJsonObject{{"taskId", taskId},
+                              {"title", task.title},
+                              {"since", since.toString(Qt::ISODateWithMs)},
+                              {"state", "replied"},
+                              {"at", now.toString(Qt::ISODateWithMs)}});
+  person.extra.insert("questionHistory", history);
+  m_waitingOn.removeAt(it - m_waitingOn.cbegin());
+  // A separate reminder to write is independent of the reply on a task.
+  if(person.state == QLatin1String("pinged") && std::ranges::find(m_waitingOn, personId, &WaitingOn::personId) == m_waitingOn.end()) {
+    person.state = QStringLiteral("replied");
+    person.stateAt = now;
+  }
+  m_people.upsert(person);
+  emit waitingOnChanged();
+  if(standalone) {
+    emit undoableToast(tr_("person.replied").arg(person.name), 6);
+  }
+  scheduleSave();
+  return true;
+}
+
 void AppController::personStateMoved(const QString& personId, const QString& before) {
   const int row = m_people.indexOfId(personId);
-  if(row >= 0 && !heap::safety::replyEndsWaiting(before, m_people.items().at(row).state)) {
+  if(row >= 0) {
+    if(heap::safety::replyEndsWaiting(before, m_people.items().at(row).state)) {
+      const auto it = std::ranges::find(m_waitingOn, personId, &WaitingOn::personId);
+      if(it != m_waitingOn.end() && !chooseWaitingQuestion(personId)) {
+        const WaitingOn question = *it;
+        answerWaitingOn(personId, question.taskId, m_activeProfileId, question.since);
+      }
+    }
     return;
   }
-  const qsizetype removed = m_waitingOn.removeIf([&personId](const WaitingOn& w) {
-    return w.personId == personId;
-  });
-  if(removed > 0) {
+  if(m_waitingOn.removeIf([&personId](const WaitingOn& w) {
+       return w.personId == personId;
+     }) > 0) {
     emit waitingOnChanged();
-    scheduleSave();
   }
 }
 
 void AppController::checkWaitingAt(const QDateTime& now) {
   const QVariantMap s = safetySettings();
-  if(!s.value(QStringLiteral("waitingOn"), false).toBool()) {
+  if(!s.value(QStringLiteral("waitingOn"), false).toBool() || inQuietHours(now) || immersion()) {
     return;
   }
   const int days = qMax(1, s.value(QStringLiteral("waitingDays"), 2).toInt());
   // One profile's links against that profile's tasks and people; the active
   // one's live in the models, the others' in m_profiles (PLAT-9).
-  const auto remind = [&](QVector<WaitingOn>& links,
+  const auto remind = [&](const QString& profileId,
+                          QVector<WaitingOn>& links,
                           const QVector<Task>& tasks,
                           const QVector<Person>& people,
                           const QVariantList& statuses) {
@@ -378,7 +422,8 @@ void AppController::checkWaitingAt(const QDateTime& now) {
         return p.id == w.personId;
       });
       // Finished or archived work is not waiting on anyone any more.
-      if(task == tasks.cend() || person == people.cend() || task->archived || doneIds.contains(task->status)) {
+      if(task == tasks.cend() || person == people.cend() || task->archived || task->someday || task->scheduledAt.date() > now.date() ||
+         doneIds.contains(task->status)) {
         continue;
       }
       w.remindedAt = now;
@@ -392,17 +437,18 @@ void AppController::checkWaitingAt(const QDateTime& now) {
           tr_(QStringLiteral("safety.waiting.body"))
               .arg(person->name, QString::number(ago), heap::safety::plural(ago, tr_(QStringLiteral("safety.dayForms"))), task->title),
           {task->id},
-          now);
+          now,
+          profileId);
     }
     return changed;
   };
-  bool changed = remind(m_waitingOn, m_tasks.items(), m_people.items(), m_statuses);
+  bool changed = remind(m_activeProfileId, m_waitingOn, m_tasks.items(), m_people.items(), m_statuses);
   if(changed) {
     emit waitingOnChanged();
   }
   for(Profile& p : m_profiles) {
     if(p.id != m_activeProfileId) {
-      changed = remind(p.waitingOn, p.tasks, p.people, p.statuses) || changed;
+      changed = remind(p.id, p.waitingOn, p.tasks, p.people, p.statuses) || changed;
     }
   }
   if(changed) {
@@ -412,49 +458,100 @@ void AppController::checkWaitingAt(const QDateTime& now) {
 
 // ── "Кому написать" in time (dogfood 2026-10-20) ──
 
-void AppController::checkPingsAt(const QDateTime& now) {
-  // This workspace's asks: the sidebar lists them, and "open" opens them
-  // here. Another profile's come when it is the active one again (late,
-  // within two days).
-  const bool ru = m_language == QStringLiteral("ru");
-  if(!inQuietHours(now)) {
-    for(const Person& p : m_people.items()) {
-      const heap::people::PingCall call = heap::people::pingReminder(p.id, p.state, p.remindAt, p.remindHasTime, now);
-      if(!call.due || reminderSent(call.key)) {
-        continue;
-      }
-      markReminderSent(call.key, now);
-      const QString at = heap::text::formatTime(p.remindAt.time(), twelveHourClock());
-      const QString when = call.late ? tr_(QStringLiteral("notify.remindLate")).arg(at) : tr_(QStringLiteral("notify.remindBody")).arg(at);
-      const QString question = p.question.trimmed();
-      notifyTaskAt(heap::notify::taskRef(m_activeProfileId, p.id),
-                   tr_(QStringLiteral("ping.notifyTitle")).arg(p.name),
-                   question.isEmpty() ? when : question + QStringLiteral(" · ") + when,
-                   QStringLiteral("ping"),
-                   now);
-    }
+bool AppController::setReplyOwed(const QString& personId, const QString& profileId, bool owed) {
+  const int row = m_people.indexOfId(personId);
+  if(row < 0 || profileId != m_activeProfileId) {
+    return false;
   }
-  // One soft nudge for a reply waited on too long, under the same switch as
-  // a task's (APP-158) and after the same number of days.
-  const QVariantMap s = safetySettings();
-  if(!s.value(QStringLiteral("waitingOn"), false).toBool()) {
+  auto person = m_people.items().at(row);
+  if(person.state != QLatin1String("todo") || owed == person.extra.value("replyOwed").toBool()) {
+    return false;
+  }
+  const UndoScope scope(this, tr_("person.stateUndone").arg(person.name));
+  if(owed) {
+    person.extra.insert("replyOwed", true);
+  } else {
+    person.extra.remove("replyOwed");
+  }
+  m_people.upsert(person);
+  scheduleSave();
+  emit undoableToast(tr_(owed ? "person.owe" : "person.backToTodo").arg(person.name), 6);
+  return true;
+}
+
+Person AppController::finishedWriting(Person person, const QVector<WaitingOn>& links, const QDateTime& now) {
+  auto history = person.extra.value("questionHistory").toArray();
+  history.prepend(QJsonObject{{"title", person.question}, {"state", "written"}, {"at", now.toString(Qt::ISODateWithMs)}});
+  person.extra.insert("questionHistory", history);
+  person.extra.remove("replyOwed");
+  person.question.clear();
+  person.stateAt = now;
+  person.remindAt = {};
+  person.remindHasTime = false;
+  // Answering someone is independent of the answers I still need from them.
+  person.state =
+      std::ranges::find(links, person.id, &WaitingOn::personId) != links.cend() ? QStringLiteral("pinged") : QStringLiteral("idle");
+  return person;
+}
+
+bool AppController::finishWriting(const QString& personId, const QString& profileId) {
+  const int row = m_people.indexOfId(personId);
+  if(row < 0 || profileId != m_activeProfileId || m_people.items().at(row).state != QLatin1String("todo")) {
+    return false;
+  }
+  const auto person = m_people.items().at(row);
+  const UndoScope scope(this, tr_("person.stateUndone").arg(person.name));
+  m_people.upsert(finishedWriting(person, m_waitingOn, QDateTime::currentDateTime()));
+  scheduleSave();
+  emit undoableToast(tr_("person.written").arg(person.name), 6);
+  return true;
+}
+
+void AppController::checkPingsAt(const QDateTime& now) {
+  if(inQuietHours(now)) {
     return;
   }
-  const int days = qMax(1, s.value(QStringLiteral("waitingDays"), 2).toInt());
-  for(const Person& p : m_people.items()) {
-    if(!heap::people::waitingNudgeDue(p.state, p.stateAt, now, days)) {
-      continue;
+  const bool ru = m_language == QStringLiteral("ru");
+  const QVariantMap safety = safetySettings();
+  const bool nudges = safety.value(QStringLiteral("waitingOn"), false).toBool() && !immersion();
+  const int days = qMax(1, safety.value(QStringLiteral("waitingDays"), 2).toInt());
+  for(const Profile& profile : std::as_const(m_profiles)) {
+    const bool active = profile.id == m_activeProfileId;
+    const auto& people = active ? m_people.items() : profile.people;
+    const auto& links = active ? std::as_const(m_waitingOn) : profile.waitingOn;
+    for(const Person& p : people) {
+      if(p.state == QLatin1String("todo") && p.remindHasTime && p.remindAt.isValid()) {
+        const auto address = heap::notify::taskRef(profile.id, p.id);
+        const auto generation = p.extra.value("askGeneration").toString();
+        const auto call = heap::people::pingReminder(address, p.state, p.remindAt, p.remindHasTime, now);
+        const auto key = generation.isEmpty() ? call.key : call.key + QLatin1Char('.') + generation;
+        if(!call.due || reminderSent(key)) {
+          continue;
+        }
+        const QString at = heap::text::formatTime(p.remindAt.time(), twelveHourClock());
+        const QString when = call.late ? tr_("notify.remindLate").arg(at) : tr_("notify.remindBody").arg(at);
+        const QString question = p.question.trimmed();
+        const QString ref = address + QStringLiteral("/@") + heap::people::questionStamp(p.remindAt, generation);
+        notifyTaskAt(ref,
+                     profile.name + QStringLiteral(" · ") + tr_("ping.notifyTitle").arg(p.name),
+                     question.isEmpty() ? when : question + QStringLiteral(" · ") + when,
+                     QStringLiteral("ping"),
+                     now);
+      } else if(nudges && heap::people::waitingNudgeDue(p.state, p.stateAt, now, days) &&
+                std::ranges::find(links, p.id, &WaitingOn::personId) == links.cend()) {
+        // A linked question already has its own nudge and route to the task.
+        const QString key = heap::people::waitingNudgeKey(heap::notify::taskRef(profile.id, p.id), p.stateAt);
+        if(!reminderSent(key)) {
+          markReminderSent(key, now);
+          safetyNotify(QStringLiteral("waiting"),
+                       tr_("ping.nudgeTitle"),
+                       tr_("ping.nudgeBody").arg(p.name, heap::people::agoShort(p.stateAt, now, ru)),
+                       {},
+                       now,
+                       profile.id);
+        }
+      }
     }
-    const QString key = heap::people::waitingNudgeKey(p.id, p.stateAt);
-    if(reminderSent(key)) {
-      continue;
-    }
-    markReminderSent(key, now);
-    safetyNotify(QStringLiteral("waiting"),
-                 tr_(QStringLiteral("ping.nudgeTitle")),
-                 tr_(QStringLiteral("ping.nudgeBody")).arg(p.name, heap::people::agoShort(p.stateAt, now, ru)),
-                 {},
-                 now);
   }
 }
 
@@ -467,7 +564,7 @@ bool AppController::holdForImmersion(const HeldNotification& n) {
   }
   // One of each is enough, and a long session keeps the newest.
   for(const HeldNotification& h : m_immersionHeld) {
-    if(h.title == n.title && h.body == n.body && h.kind == n.kind && h.taskId == n.taskId) {
+    if(h.title == n.title && h.body == n.body && h.kind == n.kind && h.taskId == n.taskId && h.routeId == n.routeId) {
       return true;
     }
   }
@@ -491,14 +588,22 @@ void AppController::startImmersion(const QString& preferredTaskId) {
     taskId = preferredTaskId;
   } else if(m_selectedTaskIdsList.size() == 1 && m_tasks.indexOfId(m_selectedTaskIdsList.constFirst()) >= 0) {
     taskId = m_selectedTaskIdsList.constFirst();
-  } else if(!m_focusedTaskId.isEmpty() && m_tasks.indexOfId(m_focusedTaskId) >= 0) {
+  }
+  m_immersionProfileId = m_activeProfileId;
+  const auto timer = runningTimer();
+  if(taskId.isEmpty() && !timer.isEmpty()) {
+    taskId = timer.value("id").toString();
+    m_immersionProfileId = timer.value("profileId").toString();
+  } else if(taskId.isEmpty() && !m_focusedTaskId.isEmpty() && m_tasks.indexOfId(m_focusedTaskId) >= 0) {
     taskId = m_focusedTaskId;
   }
-  m_immersionHeld.clear();
+  // The user may have started a second session before opening the first
+  // session's digest. Keep it until they explicitly request delivery.
   m_immersionStartedAt = QDateTime::currentDateTime();
   m_immersionTaskId = taskId;
   m_immersionStartedTimer = false;
-  if(!taskId.isEmpty() && !m_tasks.items().at(m_tasks.indexOfId(taskId)).timerStartedAt.isValid()) {
+  if(!taskId.isEmpty() && m_immersionProfileId == m_activeProfileId &&
+     !m_tasks.items().at(m_tasks.indexOfId(taskId)).timerStartedAt.isValid()) {
     startTaskTimer(taskId);
     m_immersionStartedTimer = true;
   }
@@ -512,13 +617,14 @@ void AppController::stopImmersion() {
   const int minutes = heap::safety::immersionMinutes(m_immersionStartedAt.secsTo(QDateTime::currentDateTime()));
   // Only the timer focus mode started; one the user had running stays on.
   if(m_immersionStartedTimer) {
-    const int row = m_tasks.indexOfId(m_immersionTaskId);
-    if(row >= 0 && m_tasks.items().at(row).timerStartedAt.isValid()) {
-      stopTaskTimer(m_immersionTaskId);
+    const auto timer = runningTimer();
+    if(timer.value("profileId").toString() == m_immersionProfileId && timer.value("id").toString() == m_immersionTaskId) {
+      stopTaskTimer(m_immersionTaskId, m_immersionProfileId);
     }
   }
   m_immersionStartedAt = {};
   m_immersionTaskId.clear();
+  m_immersionProfileId.clear();
   m_immersionStartedTimer = false;
   emit immersionChanged();
   emit immersionEnded(static_cast<int>(m_immersionHeld.size()), minutes);
@@ -533,11 +639,18 @@ void AppController::toggleImmersion(const QString& preferredTaskId) {
 }
 
 int AppController::releaseImmersionHeld() {
+  // A previous session's actionable toast can still be on screen.
+  if(immersion() || m_immersionHeld.isEmpty()) {
+    return 0;
+  }
   const QVector<HeldNotification> held = std::exchange(m_immersionHeld, {});
+  emit immersionChanged();
   const QDateTime now = QDateTime::currentDateTime();
   for(const HeldNotification& h : held) {
     if(h.taskId.isEmpty()) {
-      emit notification(h.title, h.body, h.kind);
+      if(h.routeId.isEmpty() || currentTaskSignal(h.kind, heap::notify::parseRoutingId(h.routeId).second)) {
+        emit notification(h.title, h.body, h.kind, h.routeId);
+      }
     } else {
       notifyTaskAt(h.taskId, h.title, h.body, h.kind, now);
     }
@@ -552,40 +665,28 @@ QString AppController::standupDraft() {
 }
 
 QString AppController::standupDraftFor(const QDate& today) {
-  heap::safety::StandupFacts f;
-  f.today = today;
-  f.previousDay = heap::safety::previousWorkDay(today, [this](const QDate& d) {
-    return isWorkDay(d);
-  });
-  for(const QVariant& v : m_statuses) {
-    const QVariantMap m = v.toMap();
-    f.statusNames.insert(m.value(QStringLiteral("id")).toString(), m.value(QStringLiteral("name")).toString());
-  }
-  for(const Task& t : m_tasks.items()) {
-    f.tasks.append({.id = t.id,
-                    .title = t.title,
-                    .status = t.status,
-                    .doing = isDoingStatus(t.status),
-                    .blocked = statusCategory(t.status) == QLatin1String("blocked"),
-                    .done = statusCategory(t.status) == QLatin1String("done"),
-                    .archived = t.archived,
-                    .scheduledAt = t.scheduledAt,
-                    .timerStartedAt = t.timerStartedAt});
-    for(const QVariant& c : m_taskCommits.value(t.id)) {
-      const QVariantMap cm = c.toMap();
-      f.commits.append(
-          {.taskId = t.id, .subject = cm.value(QStringLiteral("subject")).toString(), .at = cm.value(QStringLiteral("at")).toDateTime()});
+  const auto days = settingsMap().value(QStringLiteral("calendar")).toMap().value(QStringLiteral("workDays")).toList();
+  auto f = heap::safety::standupInputs(m_tasks.items(), m_statuses, m_statusLog, m_events.items(), m_activeProfileId, today, days);
+  // Branch matching gives us a short task key. Avoid attributing it to a
+  // different workspace when that same key is in multiple profiles.
+  QSet<QString> otherIds;
+  for(const auto& p : m_profiles) {
+    if(p.id != m_activeProfileId) {
+      for(const auto& task : p.tasks) {
+        otherIds.insert(task.id);
+      }
     }
   }
-  for(const StatusChange& c : m_statusLog) {
-    f.moves.append({.taskId = c.taskId, .from = c.from, .to = c.to, .at = c.at});
-  }
-  // Meetings, not the user's own focus blocks.
-  for(const CalEvent& e : heap::cal::expandedEvents(m_events.items(), f.previousDay, today)) {
-    if(e.type == QLatin1String("focus")) {
+  for(const auto& t : f.tasks) {
+    if(otherIds.contains(t.id)) {
       continue;
     }
-    f.meetings.append({.title = e.title, .date = e.date, .start = e.start, .allDay = e.allDay});
+    for(const auto& c : m_taskCommits.value(heap::notify::taskRef(m_activeProfileId, t.id))) {
+      const auto cm = c.toMap();
+      f.commits.append({.taskId = t.id,
+                        .subject = cm.value(QStringLiteral("subject")).toString(),
+                        .at = cm.value(QStringLiteral("at")).toDateTime().toLocalTime()});
+    }
   }
   return heap::safety::buildStandup(f, m_language == QStringLiteral("ru"));
 }

@@ -9,6 +9,7 @@
 #include <QList>
 #include <QObject>
 #include <QPair>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
@@ -68,15 +69,19 @@ QString forgeHostOf(const QString& urlOrHost);
 // GitHub host is an Enterprise server with /api/v3.
 QString forgeApiBase(bool glab, const QString& webBase);
 bool forgeHostMatches(const ForgeAuth& auth, const QString& repoHost);
+bool forgeMatchesWebUrl(const ForgeAuth& auth, const QString& webUrl);
+// Project relative to a configured installation, including hosted subpaths.
+QString forgeProjectAt(const ForgeAuth& auth, const QString& webUrl, const QString& webProject);
 // GitHub's GraphQL endpoint for a REST API base: "https://api.github.com" →
 // ".../graphql"; an Enterprise "https://h/api/v3" → "https://h/api/graphql".
 QString forgeGraphqlUrl(const QString& apiBase);
-// Which of `auths` may answer for a repository whose origin names `repoHost`:
-// the ones on that host; when none is, the host may be an ssh alias
-// (`git@gitlab:group/app.git`, a HostName that is not the web host), so every
-// one of them is a candidate to try — except for github.com and gitlab.com,
-// which are nobody's alias. Indices into `auths`, the likelier first.
+// A project name is private. Only the matching host can be asked about it.
+// SSH aliases need an explicit HostName mapping before calling this.
 QList<int> forgeAuthCandidates(const QList<ForgeAuth>& auths, const QString& repoHost);
+
+// Saved accounts are intentionally absent from integrationConfig(). Consult
+// their non-secret host names as well before considering a CLI fallback.
+QSet<QString> inactiveForgeHosts(const QString& providerId, const QVariantMap& config, bool inWorkspace, const QList<ForgeAuth>& active);
 
 // A PR / MR web URL taken apart: https://host/group/app/-/merge_requests/7,
 // https://github.com/o/r/pull/12.
@@ -208,8 +213,6 @@ class ForgeApi : public QObject {
 
   // Who the token belongs to. `login` empty when it could not be read.
   void fetchLogin(const ForgeAuth& auth, const std::function<void(const QString& login, int status)>& done);
-  // Whether this integration knows the project ("group/app", "o/r").
-  void probeProject(const ForgeAuth& auth, const QString& project, const std::function<void(bool known, int status)>& done);
   // The PR / MR whose source branch is `branch`: the open one, else the
   // latest in any state (so a merged one shows as merged). An empty PrInfo
   // with a 2xx status is "no PR".

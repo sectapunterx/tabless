@@ -28,8 +28,9 @@ bool isLogLanguage(const QString& language);
 
 // Inspect only a bounded sample on paste. Files named .log skip detection.
 bool looksLikeLog(const QString& text);
-// Empty for unsafe input (binary data or nested Markdown fences).
-QString logMarkdown(QString text);
+// Binary data has no preview. Pasting Markdown keeps its fences unchanged.
+// A literal file or debug entry can contain fences, so use a longer delimiter.
+QString logMarkdown(QString text, bool literal = false);
 
 // The spans of one line, left to right, not overlapping.
 QList<LogSpan> logSpans(const QString& line);

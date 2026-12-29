@@ -7,15 +7,15 @@
 #include <QList>
 #include <QString>
 #include <QUrl>
+#include <QVariantMap>
 #include <QVector>
 
 #include <cstdint>
 
 // Meetings from a CalDAV server: Nextcloud, Radicale, SOGo, Zimbra,
 // Baïkal, Apple Calendar Server — the calendars of a closed network that has
-// no Exchange and publishes no .ics link. Read-only, the same as a calendar by
-// link: the server is the truth, and its events land as subscription events
-// ("sub:<id>:<uid>") that every write path refuses.
+// no Exchange and publishes no .ics link. Changes require an explicit
+// grant and an independent version-checked request.
 //
 // The way in, RFC 4791 / RFC 6764 without the DNS part:
 //   1. PROPFIND Depth 0 on the address the user gave: a calendar itself, a
@@ -41,6 +41,15 @@ struct Response {
   QString principal;     // current-user-principal href
   QString home;          // calendar-home-set href
   QString calendarData;  // the iCalendar text of a calendar-query result
+  QUrl resource;
+  QString owner;
+  QString etag;
+  QString outbox;
+  QStringList addresses;
+  bool writeContent = false;
+  bool autoSchedule = false;
+  bool sendReply = false;
+  bool sendInvite = false;
 };
 
 struct Multistatus {
@@ -86,7 +95,17 @@ QList<QUrl> calendarsIn(const QUrl& home, const Multistatus& answer);
 // resource or malformed calendar rejects the whole read; never a partial mirror.
 IcsImport importCalendarData(const QVector<Response>& responses,
                              const QTimeZone& display = QTimeZone::systemTimeZone(),
-                             const QStringList& self = {});
+                             const QStringList& self = {},
+                             QHash<QString, QVariantMap>* targets = nullptr,
+                             const QString& user = {});
+
+// Write authority belongs to one exact resource, never merely to its UID.
+// These maps live in memory only and never go to the GUI or the state file.
+bool strongEtag(const QString& tag);
+bool calendarMember(const QUrl& collection, const QUrl& resource);
+QVariantMap changeTarget(const Response& resource, const QString& user);
+QByteArray changedCalendar(const QByteArray& original, const QVariantMap& target, const QString& action, const QDateTime& localStart);
+bool verifyChange(const QByteArray& received, const QVariantMap& target, const QString& action, const QDateTime& localStart);
 
 // Whether credentials may be sent to `url`: https, or plain http to this
 // computer. A password over plain http to another host is refused.

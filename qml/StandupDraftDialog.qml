@@ -23,15 +23,33 @@ Popup {
     width: Math.min(Theme.px(620), parent ? parent.width - 2 * Theme.spLg : Theme.px(620))
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
+    property string owner: ""
+    property string heading: ""
+    property bool weekly: false
+    property string noteTitle: ""
+    signal noteCreated(string id)
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { if (root.visible) root.close(); }
+    }
     function showNow() {
-        draftField.text = AppController.standupDraft();
+        root.showReport(I18n.t("standup.title"), AppController.standupDraft(), AppController.activeProfileId, false);
+    }
+    function showReport(title, markdown, profile, weekly = true, noteTitle = "") {
+        if (!profile || profile !== AppController.activeProfileId) return;
+        root.owner = profile;
+        root.heading = title + " · " + (AppController.profileById(profile).name || "");
+        root.weekly = weekly;
+        root.noteTitle = noteTitle;
+        draftField.text = markdown;
         draftField.cursorPosition = 0;
         draftScroll.contentItem.contentY = 0;
         root.open();
     }
     function copy() {
+        if (!root.owner || root.owner !== AppController.activeProfileId || !draftField.text.trim()) return;
         AppController.copyToClipboard(draftField.text);
-        AppController.toast(I18n.t("standup.copied"));
+        AppController.toast(I18n.t(root.noteTitle ? "settings.theme.copied" : (root.weekly ? "recap.copied" : "standup.copied")));
         root.close();
     }
 
@@ -44,7 +62,8 @@ Popup {
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: I18n.t("standup.title")
+            text: root.heading
+            elide: Text.ElideRight
             color: Theme.text
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsLg
@@ -55,7 +74,8 @@ Popup {
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: I18n.t("standup.note")
+            text: root.noteTitle ? I18n.t("retro.noteTarget").arg(AppController.profileById(root.owner).name || root.owner)
+                                 : I18n.t(root.weekly ? "recap.draft" : "standup.note")
             color: Theme.textMuted
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsMd
@@ -106,11 +126,26 @@ Popup {
             PillButton {
                 id: copyBtn
                 objectName: "standup-draft-copy"
-                text: I18n.t("standup.copy")
+                text: I18n.t(root.noteTitle ? "retro.copyBrag" : (root.weekly ? "recap.copyMarkdown" : "standup.copy"))
+                enabled: draftField.text.trim().length > 0 && root.owner === AppController.activeProfileId
                 primary: true
                 // Filled in bold, as the other dialogs' main button (b-08).
                 solid: Style.fills
                 onClicked: root.copy()
+            }
+            PillButton {
+                objectName: "retro-save-note"
+                text: I18n.t("retro.saveNote")
+                visible: root.noteTitle.length > 0
+                enabled: copyBtn.enabled && visible
+                onClicked: {
+                    if (!enabled) return;
+                    const id = AppController.saveBragDocumentNote(root.noteTitle, draftField.text);
+                    if (id) {
+                        root.close();
+                        root.noteCreated(id);
+                    }
+                }
             }
             PillButton {
                 objectName: "standup-draft-close"

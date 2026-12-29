@@ -29,8 +29,11 @@ inline int trackerEstimateMinutes(const Task& t) {
   return 0;
 }
 
-// The minutes to plan a task with: its own estimate, else the tracker's.
+// An explicit reservation wins over an estimate, including a tracker estimate.
 inline int planMinutes(const Task& t) {
+  if(t.scheduledMinutes > 0) {
+    return t.scheduledMinutes;
+  }
   return t.estimateMinutes > 0 ? t.estimateMinutes : trackerEstimateMinutes(t);
 }
 

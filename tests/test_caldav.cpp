@@ -295,6 +295,9 @@ TEST(CalDavClient, DiscoversThenReadsAndRefreshesWithoutDiscovery) {
   const QUrl root(server.base() + QStringLiteral("/remote.php/dav/"));
   const FetchResult r = run(client, root, QStringLiteral("me"), QStringLiteral("pw"));
   ASSERT_TRUE(r.ok) << r.error.toStdString();
+  ASSERT_GE(server.requests().size(), 2);
+  EXPECT_TRUE(server.requests().constFirst().headers.value("authorization").isEmpty());
+  EXPECT_EQ(server.requests().at(1).body, server.requests().constFirst().body);
   ASSERT_EQ(r.calendars.size(), 1);
   EXPECT_EQ(importCalendarData(r.results).events.size(), 1);
   EXPECT_EQ(server.lastRequest("PROPFIND /remote.php/dav/").headers.value("authorization"),
@@ -322,6 +325,8 @@ TEST(CalDavClient, AWrongPasswordSaysSo) {
   const FetchResult r = run(client, QUrl(server.base() + QStringLiteral("/dav/")), QStringLiteral("me"), QStringLiteral("wrong"));
   EXPECT_FALSE(r.ok);
   EXPECT_EQ(r.error, QStringLiteral("auth"));
+  EXPECT_EQ(server.requests().size(), 2);
+  EXPECT_TRUE(server.requests().constFirst().headers.value("authorization").isEmpty());
 }
 
 TEST(CalDavClient, AWebPageIsNotCalDav) {
@@ -406,6 +411,169 @@ TEST(CalDavClient, APasswordNeverFollowsARedirectToAnotherOrigin) {
   for(const FakeHttpServer::Request& r : other.requests()) {
     EXPECT_TRUE(r.headers.value("authorization").isEmpty()) << "credentials sent to " << r.key().toStdString();
   }
+}
+
+namespace {
+const QByteArray kAppointment =
+    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:u1\r\n"
+    "DTSTART:20270108T080000Z\r\nDTEND:20270108T090000Z\r\nSEQUENCE:2\r\nSUMMARY:Sync\r\n"
+    "X-SOURCE:preserve\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+    "END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+Response writable() {
+  Response r;
+  r.etag = "\"v1\"";
+  r.resource = QUrl("https://calendar.test/work/event.ics");
+  r.writeContent = true;
+  r.calendarData = QString::fromUtf8(kAppointment);
+  return r;
+}
+}  // namespace
+
+TEST(CalDav, RequiresStrongEntityTagAndExplicitMemberPrivileges) {
+  const QByteArray xml = R"(<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+    <d:response><d:href>/work/event.ics</d:href>
+    <d:propstat><d:prop>
+      <d:getetag>"v7"</d:getetag>
+      <d:current-user-privilege-set><d:privilege><d:write-content/></d:privilege></d:current-user-privilege-set>
+      <c:calendar-user-address-set><d:href>mailto:ME@corp.test</d:href></c:calendar-user-address-set>
+    </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+    <d:propstat><d:prop><d:current-user-privilege-set><d:privilege><c:schedule-send-reply/></d:privilege>
+    </d:current-user-privilege-set></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>
+    </d:response></d:multistatus>)";
+  const auto data = parseMultistatus(xml);
+  ASSERT_EQ(data.responses.size(), 1);
+  const auto r = data.responses.first();
+  EXPECT_TRUE(r.writeContent);
+  EXPECT_FALSE(r.sendReply);
+  EXPECT_EQ(r.addresses, QStringList{"me@corp.test"});
+  EXPECT_TRUE(strongEtag(r.etag));
+  EXPECT_FALSE(strongEtag("W/\"v7\""));
+  EXPECT_FALSE(strongEtag("*"));
+  EXPECT_FALSE(strongEtag("\"v7\"\r\n"));
+  const QUrl cal("https://calendar.test/work/");
+  EXPECT_TRUE(calendarMember(cal, resolve(cal, r.href)));
+  EXPECT_FALSE(calendarMember(cal, resolve(cal, "/personal/event.ics")));
+  EXPECT_FALSE(calendarMember(cal, resolve(cal, "https://other.test/work/event.ics")));
+}
+
+TEST(CalDav, MovePreservesDurationAlarmAndExtensionAndMustBeReadBack) {
+  const auto r = writable();
+  const auto target = changeTarget(r, "worker");
+  EXPECT_EQ(target.value("actions").toStringList(), QStringList{"move"});
+  const QDateTime start(QDate(2027, 1, 8), QTime(13, 30), QTimeZone::UTC);
+  const auto changed = changedCalendar(kAppointment, target, "move", start);
+  EXPECT_TRUE(changed.contains("DTEND:20270108T143000Z"));
+  EXPECT_TRUE(changed.contains("SEQUENCE:3"));
+  EXPECT_TRUE(changed.contains("X-SOURCE:preserve"));
+  EXPECT_TRUE(changed.contains("TRIGGER:-PT15M"));
+  EXPECT_FALSE(verifyChange(kAppointment, target, "move", start));
+  EXPECT_TRUE(verifyChange(changed, target, "move", start));
+  EXPECT_TRUE(changedCalendar(QByteArray(kAppointment).replace("UID:u1", "UID:u2"), target, "move", start).isEmpty());
+}
+
+TEST(CalDav, ReplyRequiresServerSchedulingAndOneExactGuest) {
+  auto r = writable();
+  const auto invitation =
+      QByteArray(kAppointment)
+          .replace("SUMMARY:Sync",
+                   "ORGANIZER:mailto:host@corp.test\r\nATTENDEE;CN=\"Alex; B\";RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:me@corp.test\r\n"
+                   "ATTENDEE;CN=Alex;PARTSTAT=DECLINED:mailto:other@corp.test\r\nSUMMARY:Sync");
+  r.calendarData = QString::fromUtf8(invitation);
+  r.addresses = {"me@corp.test"};
+  EXPECT_TRUE(changeTarget(r, "worker").value("actions").toStringList().isEmpty());
+  r.autoSchedule = true;
+  EXPECT_TRUE(changeTarget(r, "worker").value("actions").toStringList().isEmpty());
+  r.sendReply = true;
+  const auto target = changeTarget(r, "worker");
+  EXPECT_TRUE(target.value("actions").toStringList().contains("accepted"));
+  EXPECT_FALSE(target.value("actions").toStringList().contains("move"));
+  const auto reply = changedCalendar(invitation, target, "accepted", {});
+  EXPECT_TRUE(reply.contains("ATTENDEE;CN=\"Alex; B\";PARTSTAT=ACCEPTED:mailto:me@corp.test"));
+  EXPECT_TRUE(reply.contains("ATTENDEE;CN=Alex;PARTSTAT=DECLINED:mailto:other@corp.test"));
+  EXPECT_TRUE(verifyChange(reply, target, "accepted", {}));
+  EXPECT_FALSE(verifyChange(invitation, target, "accepted", {}));
+  r.addresses << "other@corp.test";
+  EXPECT_TRUE(changeTarget(r, "worker").value("actions").toStringList().isEmpty());
+}
+
+TEST(CalDavClient, MoveRequiresFreshGetAndIfMatchAndReadback) {
+  for(int mode = 0; mode < 4; ++mode) {
+    heap::net::Network::instance().resetForTests();
+    FakeHttpServer server;
+    auto r = writable();
+    r.resource = QUrl(server.base() + "/work/event.ics");
+    const auto target = changeTarget(r, "worker");
+    const QDateTime start(QDate(2027, 1, 8), QTime(13, 30), QTimeZone::UTC);
+    const auto changed = changedCalendar(kAppointment, target, "move", start);
+    server.routeSequence("GET /work/event.ics",
+                         {{200, kAppointment, {{"ETag", mode == 1 ? "\"v3\"" : "\"v1\""}}},
+                          {200, mode == 3 ? kAppointment : changed, {{"ETag", "\"v2\""}}}});
+    server.route("PUT /work/event.ics", {mode == 2 ? 412 : 204, {}, {}});
+    CalDavClient client;
+    QSignalSpy spy(&client, &CalDavClient::finished);
+    client.submit(QUrl(server.base()), "worker", "synthetic", target, "move", start);
+    ASSERT_TRUE(spy.wait(10000));
+    const auto result = spy.first().first().value<FetchResult>();
+    EXPECT_EQ(result.ok, mode == 0);
+    if(mode == 1 || mode == 2) {
+      EXPECT_EQ(result.error, "conflict");
+    }
+    if(mode == 3) {
+      EXPECT_EQ(result.error, "unconfirmed");
+    }
+    const auto put = server.lastRequest("PUT /work/event.ics");
+    if(mode == 1) {
+      EXPECT_TRUE(put.method.isEmpty());
+    } else {
+      EXPECT_EQ(put.headers.value("if-match"), QByteArray("\"v1\""));
+      EXPECT_TRUE(put.body.contains("DTSTART:20270108T133000Z"));
+    }
+    EXPECT_EQ(server.requests().size(), mode == 1 ? 1 : mode == 2 ? 2 : 3);
+  }
+}
+
+TEST(CalDavClient, DiscoversAddressAndSchedulingPrivilegeOnTheAuthenticatedOutbox) {
+  heap::net::Network::instance().resetForTests();
+  FakeHttpServer server;
+  const QByteArray report = QByteArray(R"(<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+    <d:response><d:href>/work/event.ics</d:href><d:propstat><d:prop>
+    <d:owner><d:href>/me/</d:href></d:owner>
+    <d:current-user-principal><d:href>/me/</d:href></d:current-user-principal>
+    <d:current-user-privilege-set><d:privilege><d:write-content/></d:privilege></d:current-user-privilege-set>
+    <d:getetag>"v7"</d:getetag>
+    <c:calendar-data>)") + kAppointment +
+                            R"(</c:calendar-data></d:prop>
+    <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>)";
+  server.route("REPORT /work/", {207, report, {}});
+  server.route("OPTIONS /work/", {200, {}, {{"DAV", "calendar-access, calendar-auto-schedule"}}});
+  server.route("PROPFIND /me/",
+               {207,
+                R"(<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+    <d:response><d:href>/me/</d:href><d:propstat><d:prop>
+    <c:calendar-user-address-set><d:href>mailto:worker@example.test</d:href></c:calendar-user-address-set>
+    <c:schedule-outbox-URL><d:href>/outbox/</d:href></c:schedule-outbox-URL>
+    </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>)",
+                {}});
+  server.route("PROPFIND /outbox/",
+               {207,
+                R"(<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+    <d:response><d:href>/outbox/</d:href><d:propstat><d:prop>
+    <d:current-user-privilege-set><d:privilege><c:schedule-send-reply/></d:privilege></d:current-user-privilege-set>
+    </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>)",
+                {}});
+  CalDavClient client;
+  QSignalSpy spy(&client, &CalDavClient::finished);
+  const QUrl url(server.base() + "/work/");
+  client.fetch(url, "worker", "synthetic", QDateTime::currentDateTime(), QDateTime::currentDateTime().addDays(1), {url}, true);
+  ASSERT_TRUE(spy.wait(10000));
+  const auto reply = spy.first().first().value<FetchResult>();
+  ASSERT_TRUE(reply.ok);
+  ASSERT_EQ(reply.results.size(), 1);
+  EXPECT_TRUE(reply.results.first().autoSchedule);
+  EXPECT_TRUE(reply.results.first().sendReply);
+  EXPECT_FALSE(reply.results.first().sendInvite);
+  EXPECT_EQ(reply.results.first().addresses, QStringList{"worker@example.test"});
 }
 
 int main(int argc, char** argv) {

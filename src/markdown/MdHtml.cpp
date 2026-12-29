@@ -25,7 +25,8 @@ const QRegularExpression& decorationRx() {
                      "|(\\[\\^([^\\]\\s]+)\\])"                              // 3,4: [^footnote]
                      "|(?<![A-Za-z0-9_])(#([A-Z][A-Z0-9]*-\\d+))"            // 5,6: #TICKET-123
                      "|(?<![\\p{L}\\p{N}_])(#([\\p{L}][\\p{L}\\p{N}_/-]*))"  // 7,8: #tag
-                     "|(?<![\\p{L}\\p{N}_])(@([\\p{L}\\p{N}_.-]+))"));       // 9,10: @mention, any script
+                     "|(?<![\\p{L}\\p{N}_])(@([\\p{L}\\p{N}_.-]+))"          // 9,10: @mention, any script
+                     "|(\\btabless://[^\\s)\\]>]+)"));                       // 11: a local address
   return rx;
 }
 
@@ -105,6 +106,10 @@ QString decorate(const QString& text, const MdHtmlOptions& options) {
       }
     } else if(match.capturedStart(9) >= 0) {
       out += internalLink(QStringLiteral("person"), match.captured(10), escapeHtml(match.captured(9)), options.palette.mention);
+    } else if(match.capturedStart(11) >= 0) {
+      const auto link = escapeHtml(match.captured(11));
+      out += QStringLiteral("<a href=\"%1\" style=\"color:%2;text-decoration:underline;\">%1</a>")
+                 .arg(link, colorOr(options.palette.link, QStringLiteral("inherit")));
     }
     last = match.capturedEnd();
   }
@@ -511,7 +516,9 @@ bool isWebSource(const QString& source) {
 bool isSafeLink(const QString& url) {
   const QString lower = url.trimmed().toLower();
   return lower.startsWith(QStringLiteral("http://")) || lower.startsWith(QStringLiteral("https://")) ||
-         lower.startsWith(QStringLiteral("mailto:")) || lower.startsWith(QStringLiteral("heap://"));
+         lower.startsWith(QStringLiteral("mailto:")) || lower.startsWith(QStringLiteral("heap://")) ||
+         lower.startsWith(QStringLiteral("tabless://task/")) || lower.startsWith(QStringLiteral("tabless://note/")) ||
+         lower.startsWith(QStringLiteral("tabless://doc/"));
 }
 
 }  // namespace heap::md

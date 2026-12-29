@@ -86,7 +86,10 @@ QString buildStandup(const StandupFacts& facts, bool ru) {
     }
   }
   for(const StandupTask& t : facts.tasks) {
-    if(t.timerStartedAt.isValid() && t.timerStartedAt.date() == facts.previousDay) {
+    if(t.closed == facts.previousDay && !act.contains(t.id)) {
+      touch(t.id, t.closed.startOfDay()).to = t.status;
+    }
+    if(t.worked || (t.timerStartedAt.isValid() && t.timerStartedAt.date() == facts.previousDay)) {
       touch(t.id, t.timerStartedAt).timer = true;
     }
   }
@@ -99,7 +102,9 @@ QString buildStandup(const StandupFacts& facts, bool ru) {
     const Activity& a = act[id];
     QStringList facts2;
     // A task that went somewhere and came back did not move.
-    if(!a.from.isEmpty() && a.from != a.to) {
+    if(a.from.isEmpty() && !a.to.isEmpty()) {
+      facts2 << statusName(a.to);
+    } else if(!a.from.isEmpty() && a.from != a.to) {
       facts2 << statusName(a.from) + QStringLiteral(" → ") + statusName(a.to);
     }
     if(a.commits > 0) {
@@ -125,11 +130,9 @@ QString buildStandup(const StandupFacts& facts, bool ru) {
   // ── Today: what is in progress or planned for today, and today's meetings ──
   QStringList today;
   for(const StandupTask& t : facts.tasks) {
-    if(t.archived || t.done || t.blocked) {
-      continue;
-    }
-    const bool planned = t.scheduledAt.isValid() && t.scheduledAt.date() == facts.today;
-    if(t.doing || planned) {
+    if(t.done && t.closed == facts.today && !t.archived) {
+      today << taskLine(&t, t.id) + QStringLiteral(" (") + statusName(t.status) + QLatin1Char(')');
+    } else if(activeToday(t, facts.today)) {
       today << taskLine(&t, t.id);
     }
   }
@@ -154,9 +157,11 @@ QString buildStandup(const StandupFacts& facts, bool ru) {
     }
   }
 
-  return section(text(QStringLiteral("safety.standup.yesterday"), ru), yesterday) + QStringLiteral("\n\n") +
-         section(text(QStringLiteral("safety.standup.today"), ru), today) + QStringLiteral("\n\n") +
-         section(text(QStringLiteral("safety.standup.blockers"), ru), blockers);
+  // "Yesterday" would be misleading on a Monday or after a day off.
+  const QString previous = facts.previousDay.daysTo(facts.today) == 1 ? text(QStringLiteral("safety.standup.yesterday"), ru)
+                                                                      : facts.previousDay.toString(Qt::ISODate) + QLatin1Char(':');
+  return section(previous, yesterday) + QStringLiteral("\n\n") + section(text(QStringLiteral("safety.standup.today"), ru), today) +
+         QStringLiteral("\n\n") + section(text(QStringLiteral("safety.standup.blockers"), ru), blockers);
 }
 
 }  // namespace heap::safety

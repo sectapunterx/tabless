@@ -6,7 +6,7 @@ import TodoCpp
 
 // "Without a date" (APP-264): the tasks with no plan and no deadline, beside
 // the calendar that has the days and hours for them. Drag one onto an hour or
-// a day, or pick it and click the slot (or press S for the next free window).
+// a day, or pick it and click the slot (or use the schedule shortcut).
 // The same rule as "is:undated" in the list and the count on Today, narrowed
 // by the section's query. Empty, it is not there at all.
 Rectangle {
@@ -14,6 +14,7 @@ Rectangle {
     objectName: "undated-tray"
 
     property string searchText: ""
+    property var prioritiesFilter: ({})
     // Narrow beside a tight grid: slimmer margins, the hint left out, so
     // the rows keep their titles (F2-REG-2..4 left it under 180px).
     property bool compact: false
@@ -37,7 +38,9 @@ Rectangle {
     }
     // The revision is read in the expression itself: an unused local that
     // only reads it is dropped by the compiler, and with it the dependency.
-    readonly property var items: taskTick.rev >= 0 ? AppController.undatedTasks(root.searchText) : []
+    readonly property var queried: taskTick.rev >= 0 ? AppController.undatedTasks(root.searchText) : []
+    readonly property var items: Object.keys(root.prioritiesFilter).some(k => root.prioritiesFilter[k])
+        ? root.queried.filter(t => root.prioritiesFilter[t.priority]) : root.queried
     readonly property int count: root.items.length
     // A long tray gets its own find field (100+ tasks are a scroll otherwise).
     readonly property bool findable: root.count > 12
@@ -64,14 +67,6 @@ Rectangle {
     function rowItem(id: string): Item {
         const i = root.shown.findIndex(t => t.id === id);
         return i >= 0 ? list.itemAtIndex(i) : null;
-    }
-
-    // S on the picked task: the next free window of the selected day (APP-253).
-    function scheduleArmed() {
-        if (!root.armedId) return false;
-        AppController.scheduleTaskAtNextFreeSlot(root.armedId, AppController.selectedDate);
-        root.armedId = "";
-        return true;
     }
 
     // Quiet (Q-Calendar, R2-011): no divider, no hint, the title in grey
@@ -122,7 +117,7 @@ Rectangle {
             visible: !root.plain && !root.compact
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: I18n.t("tray.hint")
+            text: I18n.keyHint("task.schedule", "tray.hint", "tray.hint.drag")
             color: Theme.textDim
             font.pixelSize: Theme.fsXs
             wrapMode: Text.Wrap
@@ -197,8 +192,8 @@ Rectangle {
                         elide: Text.ElideRight
                     }
                 }
-                // The keyboard's way in: Return picks it, S asks when (the
-                // schedule field), O opens it.
+                // The focused row owns both single keys and rebound chords.
+                // No other calendar cursor should handle the same press.
                 ClickArea {
                     id: rowKey
                     objectName: "undated-key-" + row.modelData.id
@@ -206,39 +201,33 @@ Rectangle {
                     showTip: false
                     acceptedButtons: Qt.NoButton
                     onActivated: root.armedId = row.armed ? "" : row.modelData.id
-                    Keys.onPressed: (event) => {
-                        const km = (id) => AppController.keyMatches(id, event.key, event.modifiers, event.text, event.nativeScanCode);
-                        // The keymap's keys first (s / Ctrl+Shift+S asks when,
-                        // i / F2 opens), so they follow the scheme and a rebinding.
-                        if (km("task.schedule")) {
-                            root.scheduleRequested(row.modelData.id);
-                            event.accepted = true;
-                            return;
-                        }
-                        if (km("task.rename")) {
-                            root.taskOpened(row.modelData.id);
-                            event.accepted = true;
-                            return;
-                        }
+                    readonly property var claimedKeys: ["task.schedule", "task.rename", "board.cursorDown", "board.cursorUp"]
+                    function runClaimed(id: string): bool {
+                        if (id === "task.schedule") root.scheduleRequested(row.modelData.id);
+                        else if (id === "task.rename") root.taskOpened(row.modelData.id);
+                        else if (id === "board.cursorDown") root.focusRow(row.index + 1);
+                        else if (id === "board.cursorUp") root.focusRow(row.index - 1);
+                        else return false;
+                        return true;
+                    }
+                    function actionFor(event) {
                         const plain = event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier;
-                        // At either end it stays put rather than move the grid.
-                        if ((plain && event.key === Qt.Key_Down) || km("board.cursorDown")) {
-                            root.focusRow(row.index + 1);
-                            event.accepted = true;
-                        } else if ((plain && event.key === Qt.Key_Up) || km("board.cursorUp")) {
-                            root.focusRow(row.index - 1);
-                            event.accepted = true;
-                        } else if (event.modifiers !== Qt.NoModifier || AppController.keymapScheme !== "vim") {
-                            return;
-                        } else if (event.key === Qt.Key_S) {
-                            // The "when" field, as s everywhere else: the
-                            // first free hour was taken without asking (A1-19).
-                            root.scheduleRequested(row.modelData.id);
-                            event.accepted = true;
-                        } else if (event.key === Qt.Key_O) {
-                            root.taskOpened(row.modelData.id);
-                            event.accepted = true;
+                        if (plain && event.key === Qt.Key_Down) return "board.cursorDown";
+                        if (plain && event.key === Qt.Key_Up) return "board.cursorUp";
+                        for (const id of rowKey.claimedKeys) {
+                            if (AppController.keyMatches(id, event.key, event.modifiers, event.text, event.nativeScanCode)) return id;
                         }
+                        if (plain && AppController.keymapScheme === "vim" && event.key === Qt.Key_O) return "task.rename";
+                        return "";
+                    }
+                    Keys.onShortcutOverride: event => {
+                        if (rowKey.actionFor(event)) event.accepted = true;
+                    }
+                    Keys.onPressed: event => {
+                        const action = rowKey.actionFor(event);
+                        if (!action) return;
+                        event.accepted = true;
+                        if (!event.isAutoRepeat || action.startsWith("board.cursor")) rowKey.runClaimed(action);
                     }
                 }
                 // A click picks it (and a second one lets go), a double click
@@ -258,8 +247,14 @@ Rectangle {
                         ghost.y = p.y - ghost.height / 2;
                     }
                     onReleased: if (ghost.Drag.active) ghost.Drag.drop()
-                    onClicked: root.armedId = row.armed ? "" : row.modelData.id
-                    onDoubleClicked: root.taskOpened(row.modelData.id)
+                    onClicked: {
+                        rowKey.forceActiveFocus(Qt.MouseFocusReason);
+                        rowKey.activated();
+                    }
+                    onDoubleClicked: {
+                        root.armedId = "";
+                        root.taskOpened(row.modelData.id);
+                    }
                     Binding {
                         target: root
                         property: "_dragging"

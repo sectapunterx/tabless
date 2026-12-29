@@ -24,6 +24,9 @@ QChar guessSeparator(const QString& text);
 // from the text, anything else none (QChar()).
 QChar separatorForLanguage(const QString& language, const QString& text);
 
+// Plain value displayed in a pipe table, before escaping its separators.
+QString markdownCellValue(QString value);
+
 // The rows as a markdown table, the first row its header, every row padded
 // to the widest. A "|" is escaped and a line break becomes a space, so a cell
 // stays one cell. At most `maxRows` rows after the header (0: all) and

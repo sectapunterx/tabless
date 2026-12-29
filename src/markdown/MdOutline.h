@@ -52,7 +52,8 @@ QVector<MdWikiRef> wikiRefs(const MdSourceMap& src, const MdAst& ast);
 struct MdSection {
   QString title;  // heading path, e.g. "Release · Windows"
   QString body;   // the section's text, markup stripped
-  int line = 0;   // 0-based line to jump to
+  int line = 0;   // 0-based heading line
+  int bodyLine = 0;  // 0-based first source line of the body, including blank lines
 };
 
 // Split a document into sections for search.

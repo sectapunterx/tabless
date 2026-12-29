@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <utility>
 
 namespace heap::md {
 
@@ -122,6 +123,13 @@ QChar separatorForLanguage(const QString& language, const QString& text) {
   return {};
 }
 
+QString markdownCellValue(QString value) {
+  value.replace(QLatin1String("\r\n"), QLatin1String(" "));
+  value.replace(QLatin1Char('\n'), QLatin1Char(' '));
+  value.replace(QLatin1Char('\r'), QLatin1Char(' '));
+  return value.trimmed();
+}
+
 QString markdownTable(const QList<QStringList>& rows, int maxRows, int maxCellChars) {
   if(rows.isEmpty()) {
     return {};
@@ -131,10 +139,7 @@ QString markdownTable(const QList<QStringList>& rows, int maxRows, int maxCellCh
     columns = std::max(columns, r.size());
   }
   const auto cell = [maxCellChars](QString s) {
-    s.replace(QLatin1String("\r\n"), QLatin1String(" "));
-    s.replace(QLatin1Char('\n'), QLatin1Char(' '));
-    s.replace(QLatin1Char('\r'), QLatin1Char(' '));
-    s = s.trimmed();
+    s = markdownCellValue(std::move(s));
     if(maxCellChars > 0 && s.size() > maxCellChars) {
       s = s.left(maxCellChars).trimmed() + QChar(0x2026);
     }

@@ -224,7 +224,7 @@ TestCase {
         const saved = AppController.appSettingsJson;
         const savedTheme = AppController.theme;
         const fails = [];
-        for (const t of [{ id: "heap-ink", base: "dark" }, { id: "heap-light", base: "light" }]) {
+        for (const t of [{ id: "heap-ink", base: "dark" }, { id: "porcelain", base: "light" }]) {
             AppController.theme = t.base;
             AppController.appSettingsJson = JSON.stringify({ appearance: { darkPreset: t.id, lightPreset: t.id } });
             const card = make(mr({ pipeline: "running", mergeStatus: "not_approved" }));

@@ -8,13 +8,16 @@
 #include "integrations/TrackerFields.h"
 
 #include <QByteArray>
+#include <QJsonArray>
 #include <QList>
 #include <QPair>
+#include <QSet>
 #include <QString>
 #include <QVariantMap>
 #include <QVector>
 
 #include <functional>
+#include <memory>
 
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -34,10 +37,19 @@ class RestIssueProvider : public IntegrationProvider {
   explicit RestIssueProvider(ProviderDescriptor desc, QObject* parent = nullptr);
   ~RestIssueProvider() override;
 
+  void requestCodeOwner(const ExternalTask& review,
+                        const QString& handle,
+                        const std::function<bool()>& current,
+                        const std::function<void(const QJsonValue&, const QString&)>& done);
+
   // Config keys correspond to the descriptor's uiFields (non-secret from
   // settings, secret from the keychain). Values are trimmed.
   void setConfig(const QVariantMap& cfg);
   bool isConfigured() const;
+  QString ticketSite() const override;
+  void ticketForm(const QJsonObject& input, const FormResult& done) override;
+  void createTicket(const QJsonObject& input, const TicketCurrent& current, const TicketResult& done) override;
+  void lookupTicket(const QJsonObject& input, const TicketResult& done) override;
 
   QString id() const override {
     return m_desc.id;
@@ -49,19 +61,65 @@ class RestIssueProvider : public IntegrationProvider {
 
   void testConnection() override;
   void pullTasks() override;
+
+  bool canLookUpIssues() const override {
+    return id() == QLatin1String("redmine");
+  }
+
+  void lookUpIssues(const QStringList& externalIds) override;
   bool canProbeChanges() const override;
   void probeChanges(int withinMinutes) override;
+  void probeReview();
   void pushStatusChange(const QString& externalId, const QString& newStatus, const QString& project) override;
-  void fetchComments(const QString& externalId, const QString& project) override;
-  void postComment(const QString& externalId, const QString& project, const QString& body, const CommentResult& done) override;
+  void fetchComments(const QString& externalId, const QString& project, int cursor, const CommentsResult& done) override;
+  bool matchesCommentTarget(const ExternalTask& task) const;
+  void postComment(const QString& externalId,
+                   const QString& project,
+                   const QString& body,
+                   const TicketCurrent& current,
+                   const CommentResult& done) override;
   // GET issuePathTemplate. In a repo/project filter the issue is in it when
   // it still lives there; under "assigned to me" when the signed-in user is
   // one of its assignees (selfUserPath, asked once per provider).
   void checkIssue(const QString& externalId, const QString& project) override;
   void fetchCiJobs(const QString& externalId, const QString& project, const QString& ref) override;
   void fetchCiLog(const QString& externalId, const QString& project, const QString& jobId) override;
+  using CiResult = std::function<void(const ExternalTask&, const QString&)>;
+  using Current = std::function<bool()>;
+  // One explicit read (also the preflight of a retry). A watch reserves
+  // existing probe slots; it never creates another poller.
+  void refreshReviewCi(const ExternalTask& review, bool watch, const CiResult& done);
+  void noteReviewMetadata(const ExternalTask& review);
+  void retryCiJob(const ExternalTask& review, const QVariantMap& job, const Current& stillCurrent, const CiResult& done);
+  bool watchingCi(const QString& url) const;
+  QDateTime throttledUntil() const;
+  QVariantMap reviewPolling(const QString& url, const QString& head) const;
+  void stopWatchingCi();
+  bool matchesReview(const ExternalTask& review) const;
+  // The actual list filters for this connection, empty when switched off.
+  QStringList reviewRoles() const;
+  using JsonResult = std::function<void(const QJsonValue&, const QString&)>;
+  // GitHub notifications group all comments on a PR or issue in one
+  // notification thread. This is separate from resolving a code discussion.
+  void githubNotification(const QString& subject, const Current& stillCurrent, const JsonResult& done, int page = 1);
+  void readGithubNotification(const QString& subject, const QJsonObject& preview, const Current& stillCurrent, const JsonResult& done);
+  void sentryEvent(const QString& groupId, const QString& projectId, const JsonResult& done);
+  void reviewPage(const ExternalTask& review, int page, const JsonResult& done);
+  void reviewHistory(const ExternalTask& review, const QString& thread, const QString& last, const QString& before, const JsonResult& done);
+  void checkReviewReply(
+      const ExternalTask& review, const QString& thread, const QJsonObject& attempt, const Current& stillCurrent, const JsonResult& done);
+  void submitReview(const ExternalTask& review,
+                    const QJsonObject& draft,
+                    const Current& stillCurrent,
+                    const JsonResult& done,
+                    const Current& beforeWrite = {});
+
+ signals:
+  void reviewPollingChanged();
+  void reviewListChanged();
 
  private:
+  void lookUpRedmine(const QStringList& ids, int start, const QVector<ExternalTask>& found, const QStringList& missing);
   // The signed-in user's login, fetched once. `done(login, httpStatus, error)`.
   void withSelfLogin(const std::function<void(const QString&, int, const QString&)>& done);
   QString m_selfLogin;
@@ -94,7 +152,8 @@ class RestIssueProvider : public IntegrationProvider {
     bool active = false;
     // The merge / pull request lists walked after the issues (APP-242).
     bool review = false;
-    QStringList reviewQueue;  // full URLs still to walk
+    QList<QPair<QString, QString>> reviewQueue;  // full URL and role that selected it
+    QString reviewRole;
     int reviewPage = 0;       // pages of the current list
     QString issuesTruncated;  // why the issue walk stopped early, if it did
     QString reviewError;      // the first review list that failed
@@ -104,9 +163,6 @@ class RestIssueProvider : public IntegrationProvider {
     QVector<int> ciQueue;
   };
 
-  // The roles whose merge / pull requests this pull also brings (APP-242);
-  // empty when the provider has none or they are switched off.
-  QStringList reviewRoles() const;
   // After the issue walk: queue the review lists and walk them.
   void startReviews(const QStringList& roles);
   void queueReviews(const QStringList& roles, const QString& me);
@@ -115,22 +171,63 @@ class RestIssueProvider : public IntegrationProvider {
   // Emit issues and review items together.
   void finishAll();
   void emitAll(const QVector<ExternalTask>& tasks);
+  void probeReviewList();
   // The CI of the next queued open merge / pull request, then the rest.
   void nextCi();
-  QString gitlabReviewUrl(const ExternalTask& task) const;
-  void probeReview();
+  void readReviewCi(ExternalTask task, const CiResult& done);
+  void rememberReviewCi(const ExternalTask& review, bool watch);
+  void recordReviewPoll(const QString& url, const ExternalTask& task, const QString& error, qint64 elapsedMs);
+  qint64 recordServerDelay(QNetworkReply* reply);
+  void forgeRequest(const QString& path, const QByteArray& verb, const QJsonObject& body, const QString& feature, const JsonResult& done);
+  using PageResult = std::function<void(const QJsonValue&, const QString&, const QNetworkReply*)>;
+  void forgePage(const QString& path, const QByteArray& verb, const QJsonObject& body, const QString& feature, const PageResult& done);
+
+  struct JobPages {
+    QJsonArray rows;
+    QSet<QString> ids;
+    int total = -1;
+    int page = 1;
+  };
+
+  void ciJobsPage(const QString& project, const QString& ref, const JsonResult& done, const std::shared_ptr<JobPages>& previous = {});
+  QString repositoryPath(const QString& project) const;
+  QString reviewPath(const ExternalTask& review) const;
+  void reviewVersion(const ExternalTask& review, const JsonResult& done);
+  void reviewThread(const ExternalTask& review, const QString& thread, const JsonResult& done);
+  QString m_priorityReview;
+  QDateTime m_priorityUntil;
+  QString m_priorityRun;
+  bool m_explicitRead = false;
+  QDateTime m_forgeRetryAt;
+
+  // Session-only diagnostics. Polling an unchanged MR is not a new event
+  // and must not rewrite a task or the notification history.
+  struct ReviewPoll {
+    QDateTime checked;
+    QString head;
+    QString error;
+    qint64 intervalSecs = -1;
+    qint64 elapsedMs = -1;
+    bool queued = false;
+  };
+
+  QHash<QString, ReviewPoll> m_reviewPolls;
   QVector<ExternalTask> m_liveReviews;
+  QHash<QString, QHash<QString, QDateTime>> m_openByRole;
+  quint64 m_roleTurn = 0;
+  bool m_roleInFlight = false;
+  QDateTime m_roleRetryAt;
+  int m_roleFailures = 0;
   quint64 m_reviewGeneration = 0;
   quint64 m_reviewTurn = 0;
   bool m_reviewInFlight = false;
   QByteArray m_probeETag;
   QDateTime m_probeNewest;
-  void storeCi(
-      int index, const QString& state, const QString& url, const QString& ref, const QString& at, const QString& sha, const QString& head);
   // A GET whose answer may be a redirect to another host (a GitHub log is
   // served from blob storage): web links only, without the credentials after
   // the first request. A rejected redirect passes nullptr to done.
-  void getFollowing(const QString& url, const std::function<void(QNetworkReply*)>& done, int redirects = 0);
+  using LogResult = std::function<void(QNetworkReply*, const QByteArray&)>;
+  void getFollowing(const QString& url, const LogResult& done, int redirects = 0);
 
   // Fetch m_pull.url, retrying it on 429/5xx, and hand the body to onPage().
   void fetchPage();

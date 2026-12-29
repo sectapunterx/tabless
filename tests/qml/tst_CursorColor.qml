@@ -32,8 +32,6 @@ TestCase {
         AppController.appSettingsJson = JSON.stringify(s);
     }
 
-    // The logo's lavender, what no pick means since 0.8.0.
-    function lavender() { return Theme.dark ? "#b1a7f0" : "#5a4fb3"; }
 
     function surfaces() {
         return [String(Theme.bg), String(Theme.panel), String(Theme.panel2), String(Theme.panel3)];
@@ -51,12 +49,33 @@ TestCase {
         return null;
     }
 
-    function test_default_is_lavender() {
+    function test_default_follows_the_palette() {
         setCursorColor(undefined);
-        compare(Theme.cursorColorPick, tc.lavender());
-        // No pick is the logo's lavender, on any theme (0.8.0).
-        verify(Qt.colorEqual(Theme.focusRing, Presets.ensureContrast(tc.lavender(), surfaces(), 3.0)),
-               "no pick is not lavender: " + Theme.focusRing);
+        compare(Theme.cursorColorPick, String(Theme.accent));
+        // Use the same colour as the theme swatch in Settings.
+        verify(Qt.colorEqual(Theme.focusRing, Presets.ensureContrast(String(Theme.accent), surfaces(), 3.0)),
+               "wrong default focus colour: " + Theme.focusRing);
+    }
+
+    function test_changing_between_dark_and_light_presets_follows_the_accent_but_preserves_a_manual_colour() {
+        const old = AppController.theme;
+        try {
+            for (const t of Presets.PRESETS) {
+                AppController.theme = t.base;
+                AppController.appSettingsJson = JSON.stringify({appearance: {
+                    darkPreset: t.id, lightPreset: t.id, contrast: "normal" }});
+                compare(Theme.activePresetId, t.id);
+                compare(Theme.accentTone, "theme");
+                compare(Theme.cursorColorPick, String(Theme.accent));
+                setCursorColor("#cf8271");
+                compare(Theme.accentTone, "custom");
+                compare(Theme.cursorColorPick, "#cf8271");
+                setCursorColor(undefined);
+                compare(Theme.cursorColorPick, String(Theme.accent));
+            }
+        } finally {
+            AppController.theme = old;
+        }
     }
 
     function test_a_pick_recolours_every_ring() {
@@ -90,7 +109,7 @@ TestCase {
         setCursorColor(undefined);
         const accent = String(Theme.focusRing);
         setCursorColor("red");
-        compare(Theme.cursorColorPick, tc.lavender());
+        compare(Theme.cursorColorPick, String(Theme.accent));
         verify(Qt.colorEqual(Theme.focusRing, accent));
     }
 
@@ -140,7 +159,7 @@ TestCase {
         compare(JSON.parse(AppController.appSettingsJson).appearance.cursorColor, Theme.swatches[2]);
 
         row.selected("");
-        compare(Theme.cursorColorPick, tc.lavender());
+        compare(Theme.cursorColorPick, String(Theme.accent));
         tryVerify(() => accentDot.picked, 1000);
     }
 }

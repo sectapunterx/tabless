@@ -59,33 +59,41 @@ inline QUrl subscriptionFetchUrl(const QString& link) {
 inline QVector<CalEvent> subscriptionEvents(const IcsImport& parsed, const QString& subId) {
   const QString prefix = subscriptionPrefix(subId);
   QVector<CalEvent> out;
+  QHash<QString, qsizetype> masters;
   out.reserve(parsed.events.size());
   for(CalEvent e : parsed.events) {
     e.id = prefix + e.id;
     if(!e.masterId.isEmpty()) {
       e.masterId = prefix + e.masterId;
+    } else {
+      masters.insert(e.id, out.size());
     }
     e.profileId.clear();
     e.taskId.clear();
     out.append(e);
   }
   for(const IcsImport::Cancelled& c : parsed.cancelled) {
-    for(CalEvent& e : out) {
-      if(e.id == prefix + c.masterId && e.masterId.isEmpty() && !e.exdates.contains(c.date)) {
-        e.exdates.append(c.date);
-      }
+    const auto index = masters.value(prefix + c.masterId, -1);
+    if(index < 0) {
+      continue;
+    }
+    CalEvent& e = out[index];
+    const auto host = detail::calAddress(detail::parseLine(e.invitation.value("organizer").toString()).value);
+    const auto sender = detail::calAddress(detail::parseLine(c.organizer).value);
+    if(c.sequence < e.invitation.value("sequence").toInt(-1) || (!host.isEmpty() && !sender.isEmpty() && host != sender)) {
+      continue;
+    }
+    if(!c.date.isValid()) {
+      masters.remove(e.id);
+    } else if(!e.exdates.contains(c.date)) {
+      e.exdates.append(c.date);
     }
   }
-  // Overrides whose series the feed does not carry would float on their own
-  // and outlive a cancelled series; the feed is the whole truth, so they go.
-  QSet<QString> ids;
-  for(const CalEvent& e : out) {
-    ids.insert(e.id);
-  }
+  // An override cannot outlive a cancelled or absent master in a feed.
   QVector<CalEvent> kept;
   kept.reserve(out.size());
   for(const CalEvent& e : out) {
-    if(e.masterId.isEmpty() || ids.contains(e.masterId)) {
+    if(masters.contains(e.masterId.isEmpty() ? e.id : e.masterId)) {
       kept.append(e);
     }
   }

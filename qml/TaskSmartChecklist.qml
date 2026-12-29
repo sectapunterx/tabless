@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
 // A Jira ticket's Smart Checklist (dogfood 2026-10-22 #6): the items under
@@ -27,6 +26,7 @@ ColumnLayout {
     // [{text, state: todo|done|progress|skipped|header, details?, level?,
     //   statusName?, category?}]
     property var items: []
+    property string taskId: ""
     // The head line ("Чек-лист · Smart Checklist  2 из 4"); off when a
     // block header above says it.
     property bool showHead: true
@@ -41,6 +41,7 @@ ColumnLayout {
     signal statusPicked(int index, string name)
     signal textEdited(int index, string text)
     signal itemAdded(string text)
+    signal editInvalidated()
 
     // The index (in `items`) of the item whose text is being edited, -1.
     property int editingIndex: -1
@@ -49,9 +50,37 @@ ColumnLayout {
     // back from the controller rebuilds the rows).
     property int _focusIndex: -1
     readonly property alias statusMenu: statusMenu
+    // Jira addresses a checklist item by index. Only the list that was
+    // visible when editing started can give that index its meaning.
+    property string _origin: ""
+    function revision(): string {
+        return JSON.stringify([root.taskId, AppController.trackerEditPreview(root.taskId, "checklist").key, root.items]);
+    }
+    function resetEditor() {
+        root._origin = "";
+        root._focusIndex = -1;
+        root.editingIndex = -1;
+        root.adding = false;
+        addField.text = "";
+        statusMenu.itemIndex = -1;
+        statusMenu.close();
+        root.expanded = false;
+    }
+    function currentEdit(): bool {
+        if (root.editable && root._origin === root.revision()) return true;
+        root.resetEditor();
+        root.editInvalidated();
+        return false;
+    }
+    onItemsChanged: {
+        if (!root._long) root.expanded = false;
+        if (root._origin && (root.editingIndex >= 0 || root.adding || statusMenu.visible))
+            root.currentEdit();
+    }
 
     function openStatusMenu(index: int, anchor: Item) {
-        if (!root.editable || root.statuses.length === 0) return;
+        if (!root.editable || !root.items[index] || root.statuses.length === 0) return;
+        root._origin = root.revision();
         statusMenu.itemIndex = index;
         statusMenu.current = root.labelOf(root.items[index]);
         statusMenu.popup(anchor, 0, anchor.height + Theme.spXs);
@@ -61,12 +90,14 @@ ColumnLayout {
         statusMenu.currentIndex = Math.max(0, at);
     }
     function startEdit(index) {
-        if (!root.editable) return;
+        if (!root.editable || !root.items[index]) return;
+        root._origin = root.revision();
         root.adding = false;
         root.editingIndex = index;
     }
     function startAdd() {
         if (!root.editable) return;
+        root._origin = root.revision();
         root.editingIndex = -1;
         root.expanded = true;
         // "+ пункт" hides under the field: the keyboard off it first.
@@ -137,7 +168,6 @@ ColumnLayout {
     readonly property int hiddenCount: root._long && !root.expanded
                                        ? root.totalCount - root._shown.filter(i => i && i.state !== "header").length : 0
     readonly property bool closedHidden: root._long && !root.expanded && root.closedCount > 0
-    onItemsChanged: if (!root._long) root.expanded = false
 
     visible: root.totalCount > 0
     spacing: 0
@@ -196,7 +226,7 @@ ColumnLayout {
         Accessible.role: root.editable ? Accessible.ListItem : Accessible.NoRole
         Accessible.name: root.labelOf(row.item) + " · " + String(row.item.text || "")
         Component.onCompleted: if (root.editable && root._focusIndex === row.srcIndex && !row.header)
-                                   Qt.callLater(row.forceActiveFocus)
+                                   Qt.callLater(() => { if (row && root._focusIndex === row.srcIndex) row.forceActiveFocus(); })
         onActiveFocusChanged: if (activeFocus) root._focusIndex = row.srcIndex
 
         function step(dy) {
@@ -325,14 +355,15 @@ ColumnLayout {
                     background: Rectangle { radius: Theme.radiusSm; color: Theme.panel2; border.color: Theme.focusRing; border.width: 1 }
                     property bool _done: false
                     function finish(commit) {
-                        if (itemField._done) return;
+                        if (itemField._done || !row.editing || (commit && !root.currentEdit())) return;
                         itemField._done = true;
                         const text = itemField.text.trim();
                         root.editingIndex = -1;
                         if (commit && text.length > 0 && text !== String(row.item.text || "")) root.textEdited(row.srcIndex, text);
                         row.forceActiveFocus();
                     }
-                    onActiveFocusChanged: if (!activeFocus && row.editing) itemField.finish(true)
+                    // Enter requests confirmation. Moving focus to another
+                    // control or another ticket must never request a write.
                     Keys.onReturnPressed: (e) => { itemField.finish(true); e.accepted = true; }
                     Keys.onEnterPressed: (e) => { itemField.finish(true); e.accepted = true; }
                     // Esc leaves the edit and nothing is sent; the next Esc
@@ -427,21 +458,20 @@ ColumnLayout {
             placeholderTextColor: Theme.textDim
             background: Rectangle { radius: Theme.radiusSm; color: Theme.panel2; border.color: Theme.focusRing; border.width: 1 }
             function finish(commit) {
-                if (!root.adding) return;
+                if (!root.adding || (commit && !root.currentEdit())) return;
                 const text = addField.text.trim();
                 root.adding = false;
                 addField.text = "";
                 if (commit && text.length > 0) root.itemAdded(text);
                 addCA.forceActiveFocus();
             }
-            onActiveFocusChanged: if (!activeFocus && root.adding) addField.finish(true)
             Keys.onReturnPressed: (e) => { addField.finish(true); e.accepted = true; }
             Keys.onEnterPressed: (e) => { addField.finish(true); e.accepted = true; }
             // Esc leaves the new item unsent; the next Esc is the document's.
             Keys.onEscapePressed: (e) => { addField.finish(false); e.accepted = true; }
         }
     }
-    onAddingChanged: if (root.adding) Qt.callLater(addField.forceActiveFocus)
+    onAddingChanged: if (root.adding) Qt.callLater(() => { if (root.adding) addField.forceActiveFocus(); })
 
     // The project's statuses (Pick-Edit): their names, digits 1–9 pick.
     AppMenu {
@@ -459,7 +489,8 @@ ColumnLayout {
                 text: String(stItem.modelData.name || "")
                 number: stItem.index < 9 ? stItem.index + 1 : 0
                 marked: stItem.text === statusMenu.current
-                onTriggered: if (statusMenu.itemIndex >= 0) root.statusPicked(statusMenu.itemIndex, stItem.text)
+                onTriggered: if (statusMenu.itemIndex >= 0 && root.currentEdit())
+                                 root.statusPicked(statusMenu.itemIndex, stItem.text)
             }
             onObjectAdded: (i, o) => statusMenu.insertItem(i, o)
             onObjectRemoved: (i, o) => statusMenu.removeItem(o)
@@ -467,7 +498,8 @@ ColumnLayout {
         // The keyboard back on the row it came from.
         onClosed: if (statusMenu.itemIndex >= 0) {
             const at = statusMenu.itemIndex;
-            Qt.callLater(() => { if (root) root.focusItem(at); });
+            const origin = root._origin;
+            Qt.callLater(() => { if (root && origin === root._origin && origin === root.revision()) root.focusItem(at); });
         }
     }
 }

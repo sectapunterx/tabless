@@ -9,6 +9,7 @@
 
 #include "cal/IcsCodec.h"
 #include "cal/IcsSubscription.h"
+#include "cal/IcsTransfer.h"
 #include "cal/MeetingChimes.h"
 #include "cal/Occurrences.h"
 #include "cal/OutlookDesktop.h"
@@ -233,6 +234,27 @@ TEST(Ics, ARecurrenceIdBecomesAnOverride) {
 }
 
 // ── Structure and robustness ──
+
+TEST(Ics, InvitationsRetainAddressesRolesAndRevisionAcrossExport) {
+  const CalEvent e =
+      one(QStringLiteral("UID:series@example.invalid\r\nDTSTART:20260921T100000\r\nSUMMARY:Review\r\n"
+                         "SEQUENCE:5\r\nTRANSP:TRANSPARENT\r\nURL:https://docs.example.invalid/spec\r\n"
+                         "CONFERENCE;FEATURE=VIDEO:https://meet.example.invalid/session\r\n"
+                         "ORGANIZER:mailto:owner@example.invalid\r\n"
+                         "ATTENDEE;CN=\"Pilot, Marina\";PARTSTAT=ACCEPTED:mailto:m@example.invalid\r\n"
+                         "ATTENDEE;CN=Alex;ROLE=OPT-PARTICIPANT:mailto:a@example.invalid\r\n"
+                         "ATTENDEE;CN=Alex;PARTSTAT=TENTATIVE:mailto:b@example.invalid"));
+  const auto copy = parseIcs(toIcs({e}), QTimeZone::systemTimeZone(), {}, {QStringLiteral("m@example.invalid")});
+  ASSERT_EQ(copy.events.size(), 1);
+  const CalEvent& back = copy.events.first();
+  EXPECT_EQ(back.invitation, e.invitation);
+  EXPECT_EQ(back.response, QStringLiteral("accepted"));
+  EXPECT_EQ(back.invitation.value("sequence").toInt(), 5);
+  EXPECT_EQ(back.invitation.value("guests").toArray().size(), 3);
+  EXPECT_EQ(back.conferenceUrl, QStringLiteral("https://meet.example.invalid/session"));
+  EXPECT_EQ(back.url, QStringLiteral("https://docs.example.invalid/spec"));
+  EXPECT_EQ(back.transparency, QStringLiteral("TRANSPARENT"));
+}
 
 TEST(Ics, ACancelledEventIsSkipped) {
   const IcsImport in = parseIcs(wrap(QStringLiteral("UID:a\r\nDTSTART:20260921T100000\r\nSTATUS:CANCELLED\r\nSUMMARY:x")));
@@ -649,6 +671,15 @@ TEST(Ics, AnUnsupportedRuleSaysWhichPart) {
 
 // ── Export details (audit TIME-18, TIME-19) ──
 
+TEST(Ics, AChatLoginIsNotAnEmailAddress) {
+  CalEvent e = timed();
+  e.attendees = QStringLiteral("@backend, Support <alias>, qa@example.invalid");
+  const auto doc = toIcs({e}, kMsk, QDateTime(QDate(2026, 9, 1), QTime(8, 0), QTimeZone::utc()));
+  EXPECT_FALSE(doc.contains(QStringLiteral("mailto:@backend")));
+  EXPECT_TRUE(doc.contains(QStringLiteral("ATTENDEE:mailto:qa@example.invalid")));
+  EXPECT_EQ(parseIcs(doc, kMsk).events.value(0).attendees, e.attendees);
+}
+
 TEST(Ics, ExportCarriesTheStampZoneAndEverythingHeapKnows) {
   CalEvent e = timed();
   e.type = QStringLiteral("focus");
@@ -762,6 +793,31 @@ TEST(Ics, AMovedOccurrenceIsNamedByItsOriginalStart) {
   ov.end = 17.0;
   const QString doc = toIcs({m, ov}, kMsk);
   EXPECT_TRUE(doc.contains(QStringLiteral("RECURRENCE-ID;TZID=Europe/Moscow:20260928T140000"))) << doc.toStdString();
+}
+
+TEST(Ics, ADayViewFindsTheSameOccurrenceAcrossTheDateLineInBothDirections) {
+  const QTimeZone east = QTimeZone::fromSecondsAheadOfUtc(14 * 3600);
+  const QTimeZone west = QTimeZone::fromSecondsAheadOfUtc(-11 * 3600);
+  CalEvent e = timed();
+  e.rrule = "FREQ=WEEKLY";
+  e.tz = QString::fromUtf8(east.id());
+  e.start = 0.5;
+  e.end = 0.75;
+  const auto earlier = e.date.addDays(-2);
+  const auto seenWest = heap::cal::expandEvents({e}, earlier, earlier, nullptr, west);
+  ASSERT_EQ(seenWest.size(), 1);
+  EXPECT_EQ(seenWest.front().occurrenceDate, e.date);
+  EXPECT_DOUBLE_EQ(seenWest.front().event.start, 23.5);
+  e.tz = QString::fromUtf8(west.id());
+  e.start = 23.25;
+  e.end = 23.75;
+  const auto later = e.date.addDays(2);
+  const auto seenEast = heap::cal::expandEvents({e}, later, later, nullptr, east);
+  ASSERT_EQ(seenEast.size(), 1);
+  EXPECT_EQ(seenEast.front().occurrenceDate, e.date);
+  EXPECT_DOUBLE_EQ(seenEast.front().event.start, 0.25);
+  e.exdates = {e.date};
+  EXPECT_TRUE(heap::cal::expandEvents({e}, later, later, nullptr, east).isEmpty());
 }
 
 TEST(Ics, AMidnightEndIsTheNextDay) {
@@ -911,6 +967,32 @@ TEST(OutlookDesktop, OccurrencesBecomeReadOnlyMeetings) {
   EXPECT_TRUE(evs.at(1).allDay);
   EXPECT_EQ(evs.at(1).date, QDate(2026, 10, 9));
   EXPECT_EQ(evs.at(1).endDate, QDate(2026, 10, 10));
+}
+
+TEST(OutlookDesktop, ShowAsIsIndependentOfTheInvitationResponse) {
+  heap::cal::OutlookItem item;
+  item.key = QStringLiteral("G1");
+  item.start = QDateTime(QDate(2031, 6, 2), QTime(10, 0));
+  item.end = item.start.addSecs(3600);
+  item.responseStatus = 3;
+  const auto read = [&](int status) {
+    item.busyStatus = status;
+    return heap::cal::outlookEvents({item}, QStringLiteral("office")).value(0);
+  };
+  for(const int status : {0, 4}) {
+    const auto event = read(status);
+    EXPECT_EQ(event.transparency, QStringLiteral("TRANSPARENT"));
+    EXPECT_EQ(event.response, QStringLiteral("accepted"));
+  }
+  for(const int status : {1, 2, 3}) {
+    const auto event = read(status);
+    EXPECT_EQ(event.transparency, QStringLiteral("OPAQUE"));
+    EXPECT_EQ(event.response, QStringLiteral("accepted"));
+  }
+  EXPECT_TRUE(read(-1).transparency.isEmpty());
+  EXPECT_TRUE(read(99).transparency.isEmpty());
+  item.responseStatus = 4;
+  EXPECT_EQ(read(2).response, QStringLiteral("declined"));
 }
 
 // A meeting that runs to midnight ends on its own day, not on a zero-length
@@ -1076,4 +1158,187 @@ TEST(IcsResponse, ADeclinedMeetingNeverRings) {
   EXPECT_TRUE(heap::cal::dueMeetingReminders({e}, now, 10).isEmpty());
   e.response = QStringLiteral("tentative");
   EXPECT_FALSE(heap::cal::dueMeetingReminders({e}, now, 10).isEmpty()) << "a maybe still reminds";
+}
+
+TEST(IcsChanges, AReplyAndAnInvalidOccurrenceNeverOverwriteTheSeries) {
+  const auto original = parseIcs(wrap("UID:trunk\r\nSEQUENCE:2\r\nSUMMARY:Platform\r\nDTSTART:20361006T100000\r\nRRULE:FREQ=WEEKLY"));
+  ASSERT_EQ(original.events.size(), 1);
+  const auto apply = [&](const QString& method, const QString& body) {
+    const auto doc = parseIcs("BEGIN:VCALENDAR\r\nMETHOD:" + method +
+                              "\r\nBEGIN:VEVENT\r\nUID:trunk\r\nSEQUENCE:3\r\nSUMMARY:Changed\r\n"
+                              "DTSTART:20361013T150000\r\n" +
+                              body + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+    EXPECT_FALSE(doc.snapshotComplete);
+    return heap::cal::planIcsImport(doc, original.events, {}, "test", "stale %1", "ambiguous %1", "detached %1");
+  };
+  for(const QString& selector : QStringList{"RECURRENCE-ID:bogus",
+                                            "RECURRENCE-ID:20361013T290000",
+                                            "RECURRENCE-ID:20361013T100000\r\nRECURRENCE-ID:20361020T100000",
+                                            "RECURRENCE-ID;RANGE=THISANDFUTURE:20361013T100000",
+                                            "RECURRENCE-ID;TZID=Unknown/Area:20361013T100000"}) {
+    for(const QString& method : QStringList{"CANCEL", "REQUEST"}) {
+      const auto plan = apply(method, selector);
+      EXPECT_EQ(plan.events, original.events);
+      EXPECT_EQ(plan.imported + plan.updated, 0);
+      EXPECT_EQ(plan.skipped, 1);
+    }
+  }
+  for(const QString& method : QStringList{"COUNTER", "REPLY"}) {
+    const auto plan = apply(method, "ATTENDEE;PARTSTAT=DECLINED:mailto:guest@example.invalid");
+    EXPECT_EQ(plan.events, original.events);
+    EXPECT_EQ(plan.skipped, 1);
+  }
+  const auto single = apply("CANCEL", "RECURRENCE-ID:20361013T100000");
+  ASSERT_EQ(single.events.size(), 1);
+  EXPECT_EQ(single.events.first().exdates, QList<QDate>{QDate(2036, 10, 13)});
+  EXPECT_FALSE(single.events.first().invitation.value("cancelled").toBool());
+  const auto all = apply("CANCEL", "");
+  ASSERT_EQ(all.events.size(), 1);
+  EXPECT_TRUE(all.events.first().invitation.value("cancelled").toBool());
+}
+
+TEST(IcsChanges, ACompleteFeedCanCancelTheMasterWithoutLeavingOrphanedMoves) {
+  const auto feed = [](int revision) {
+    return heap::cal::subscriptionEvents(
+        parseIcs(QStringLiteral("BEGIN:VCALENDAR\r\nMETHOD:PUBLISH\r\nBEGIN:VEVENT\r\nUID:m\r\nSEQUENCE:2\r\nDTSTART:20361006T100000\r\n"
+                                "RRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:m\r\nRECURRENCE-ID:20361013T100000\r\n"
+                                "DTSTART:20361013T150000\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:m\r\nSEQUENCE:%1\r\nSTATUS:CANCELLED\r\n"
+                                "END:VEVENT\r\nEND:VCALENDAR\r\n")
+                     .arg(revision)),
+        "group");
+  };
+  EXPECT_EQ(feed(1).size(), 2);
+  EXPECT_TRUE(feed(3).isEmpty());
+}
+
+TEST(IcsChanges, ConflictingRowsNeverWinByFileOrder) {
+  const auto event = [](QString title, int sequence) {
+    return QString(
+               "BEGIN:VEVENT\r\nUID:one\r\nSUMMARY:%1\r\nSEQUENCE:%2\r\nDTSTART:20270501T100000\r\n"
+               "DTEND:20270501T103000\r\nEND:VEVENT\r\n")
+        .arg(title)
+        .arg(sequence);
+  };
+  const auto plan = [](const QString& rows) {
+    const auto parsed = heap::cal::parseIcs("BEGIN:VCALENDAR\r\n" + rows + "END:VCALENDAR\r\n");
+    return heap::cal::planIcsImport(parsed, {}, "team", "test", "stale %1", "ambiguous %1", "detached %1");
+  };
+  const auto first = event("First", 1);
+  const auto other = event("Other", 1);
+  for(const auto& rows : {first + other, other + first}) {
+    const auto conflict = plan(rows);
+    EXPECT_EQ(conflict.imported, 0);
+    EXPECT_EQ(conflict.skipped, 2);
+    EXPECT_TRUE(conflict.events.isEmpty());
+    EXPECT_FALSE(conflict.warnings.isEmpty());
+  }
+  EXPECT_EQ(plan(first + first).imported, 1);
+  const auto latest = event("Latest", 2);
+  for(const auto& rows : {first + latest, latest + first}) {
+    const auto updated = plan(rows);
+    ASSERT_EQ(updated.events.size(), 1);
+    EXPECT_EQ(updated.events.first().title, "Latest");
+  }
+}
+
+TEST(IcsChanges, AChangedRoomInAnUpdatedInvitationWinsOverTheOldConference) {
+  const auto parsed = [](const QString& fields) {
+    return heap::cal::parseIcs(
+        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:room\r\nSUMMARY:Release\r\n"
+        "DTSTART:20270501T100000\r\nDTEND:20270501T103000\r\n" +
+        fields + "END:VEVENT\r\nEND:VCALENDAR\r\n");
+  };
+  const auto original = parsed(
+      "SEQUENCE:1\r\nCONFERENCE:https://example.invalid/old\r\n"
+      "URL:https://meet.example.invalid/older\r\n");
+  const auto replacement = parsed("SEQUENCE:2\r\nDESCRIPTION:Join https://meet.example.invalid/new\r\n");
+  const auto plan = heap::cal::planIcsImport(replacement, original.events, {}, "test", "stale %1", "ambiguous %1", "detached %1");
+  ASSERT_EQ(plan.updated, 1);
+  ASSERT_EQ(plan.changes.size(), 1);
+  EXPECT_TRUE(plan.changes.first().second.contains("room"));
+  EXPECT_EQ(heap::cal::meetingLink(plan.events.first()), "https://meet.example.invalid/new");
+  EXPECT_FALSE(heap::cal::toIcs(plan.events).contains("example.invalid/old"));
+}
+
+TEST(IcsChanges, DetachedCancellationUsesMasterClockAndPreviousOrganizer) {
+  const QTimeZone local = QTimeZone::fromSecondsAheadOfUtc(4 * 3600);
+  const auto original = heap::cal::parseIcs(
+      "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:u1\r\nSUMMARY:call\r\n"
+      "ORGANIZER:mailto:host@example.invalid\r\nDTSTART:20270501T230000Z\r\nDTEND:20270501T233000Z\r\n"
+      "RRULE:FREQ=DAILY;COUNT=4\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+      local);
+  ASSERT_EQ(original.events.size(), 1);
+  const QString cancelled =
+      "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:u1\r\nORGANIZER:mailto:%1@example.invalid\r\n"
+      "RECURRENCE-ID:20270502T230000Z\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+  auto plan = [&](const QString& host) {
+    return heap::cal::planIcsImport(
+        heap::cal::parseIcs(cancelled.arg(host), local), original.events, {}, "test", "stale %1", "ambiguous %1", "detached %1");
+  };
+  EXPECT_EQ(plan("stranger").updated, 0);
+  const auto result = plan("host");
+  ASSERT_EQ(result.updated, 1);
+  EXPECT_EQ(result.events.at(0).exdates, QList<QDate>{QDate(2027, 5, 2)});
+}
+
+TEST(MeetingLinks, ConferenceBeforeCallBeforeAgenda) {
+  CalEvent event;
+  event.invitation["uid"] = "organizer@example.invalid";
+  event.url = "https://docs.example.invalid/spec";
+  event.notes = "Schedule https://docs.example.invalid/agenda";
+  EXPECT_TRUE(heap::cal::meetingLink(event).isEmpty());
+  event.notes += " Join https://teams.microsoft.com/l/meetup-join/test";
+  EXPECT_EQ(heap::cal::meetingLink(event), "https://teams.microsoft.com/l/meetup-join/test");
+  event.conferenceUrl = "https://company.example.invalid/custom/conf-2";
+  EXPECT_EQ(heap::cal::meetingLink(event), event.conferenceUrl);
+  event.conferenceUrl = "file:///example";
+  EXPECT_NE(heap::cal::meetingLink(event), event.conferenceUrl);
+}
+
+TEST(OutlookActions, RequireACompleteVersionedTargetAndRespectRole) {
+  const QDateTime start(QDate(2026, 12, 21), QTime(13, 30));
+  QVariantMap t{{"store", "store1"},
+                {"folder", "calendar"},
+                {"entry", "eid"},
+                {"global", "gid"},
+                {"account", "worker"},
+                {"recurrence", 2},
+                {"modified", start.addDays(-1)},
+                {"start", start},
+                {"end", start.addSecs(3600)},
+                {"organizer", "Host"},
+                {"status", 3},
+                {"response", 5}};
+  const QStringList rsvp{"accepted", "tentative", "declined"};
+  EXPECT_EQ(heap::cal::outlookAllowedActions(t), rsvp);
+  auto alarm = t;
+  alarm["outlookReminder"] = CalEvent::kReminderOff;
+  EXPECT_TRUE(heap::cal::outlookAllowedActions(alarm).contains("alarm"));
+  EXPECT_TRUE(heap::cal::validOutlookAlarm(alarm, 15));
+  EXPECT_FALSE(heap::cal::validOutlookAlarm(alarm, CalEvent::kReminderOff));
+  EXPECT_FALSE(heap::cal::validOutlookAlarm(alarm, -1));
+  EXPECT_FALSE(heap::cal::validOutlookAlarm(alarm, 1441));
+  alarm["outlookReminder"] = 15;
+  EXPECT_TRUE(heap::cal::validOutlookAlarm(alarm, CalEvent::kReminderOff));
+  alarm["recurrence"] = 1;
+  EXPECT_TRUE(heap::cal::outlookAllowedActions(alarm).isEmpty()) << "a series master is never a single occurrence";
+  alarm["recurrence"] = 3;
+  alarm["allDay"] = true;
+  EXPECT_FALSE(heap::cal::outlookAllowedActions(alarm).contains("alarm"));
+  for(const char* missing : {"store", "folder", "account", "entry", "global", "modified", "recurrence", "start", "organizer"}) {
+    QVariantMap invalid = t;
+    invalid.remove(missing);
+    EXPECT_TRUE(heap::cal::outlookAllowedActions(invalid).isEmpty()) << missing;
+  }
+  t["response"] = 3;
+  EXPECT_FALSE(heap::cal::outlookAllowedActions(t).contains("accepted"));
+  t["status"] = 1;
+  EXPECT_TRUE(heap::cal::outlookAllowedActions(t).isEmpty());
+  t["response"] = 1;
+  EXPECT_EQ(heap::cal::outlookAllowedActions(t), (QStringList{"move", "cancel"}));
+  t["recurrence"] = 1;
+  EXPECT_TRUE(heap::cal::outlookAllowedActions(t).isEmpty());
+  t["recurrence"] = 0;
+  t["allDay"] = true;
+  EXPECT_EQ(heap::cal::outlookAllowedActions(t), QStringList{"cancel"});
 }

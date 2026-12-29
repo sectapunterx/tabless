@@ -3,6 +3,8 @@
 #include "FieldCount.h"
 #include "Models.h"
 
+#include "undo/JsonFields.h"
+
 #include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
@@ -13,6 +15,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
+#include <QVariantMap>
 #include <QVector>
 
 #include <algorithm>
@@ -79,6 +82,37 @@ Edits<T> diff(const QVector<T>& before, const QVector<T>& after, IdFn idOf) {
     }
   }
   return out;
+}
+
+// Waits live in a profile vector, not a row model. Never replace the vector
+// wholesale: a later reminder for a different question must remain delivered.
+inline bool rebaseWaits(QVector<WaitingOn>& current, const Edits<WaitingOn>& edits, bool backward) {
+  QVector<WaitingOn> result = current;
+  for(const auto& edit : edits) {
+    const auto& from = backward ? edit.after : edit.before;
+    const bool present = backward ? edit.existsAfter : edit.existedBefore;
+    auto it = std::ranges::find(result, edit.id, &WaitingOn::taskId);
+    if(present != (it != result.end()) || (present && (it->personId != from.personId || it->since != from.since))) {
+      return false;
+    }
+    const bool keep = backward ? edit.existedBefore : edit.existsAfter;
+    if(present && !keep) {
+      result.erase(it);
+    } else if(present) {
+      const auto delivered = it->remindedAt;
+      *it = backward ? edit.before : edit.after;
+      if(it->since == from.since && delivered.isValid()) {
+        it->remindedAt = delivered;
+      }
+    }
+  }
+  for(const auto& edit : edits) {
+    if((backward ? edit.existedBefore : edit.existsAfter) && !(backward ? edit.existsAfter : edit.existedBefore)) {
+      result.insert(qMin<qsizetype>(result.size(), backward ? edit.rowBefore : edit.rowAfter), backward ? edit.before : edit.after);
+    }
+  }
+  current = result;
+  return true;
 }
 
 namespace detail {
@@ -231,7 +265,7 @@ inline QString rebaseTextEdit(const QString& current, const QString& from, const
 // `to`, on top of the note as it is now. `ok` is false when one of them has
 // been changed again since.
 inline ::Note mergeNoteEdit(const ::Note& current, const ::Note& from, const ::Note& to, bool* ok) {
-  static_assert(heap::meta::fieldCount<::Note>() == 10, "Note gained or lost a field: teach mergeNoteEdit about it.");
+  static_assert(heap::meta::fieldCount<::Note>() == 11, "Note gained or lost a field: teach mergeNoteEdit about it.");
   ::Note out = current;
   bool clean = true;
   const auto field = [&](auto member) {
@@ -245,7 +279,12 @@ inline ::Note mergeNoteEdit(const ::Note& current, const ::Note& from, const ::N
   field(&::Note::pinned);
   field(&::Note::created);
   field(&::Note::vaultPath);
-  field(&::Note::vaultHash);
+  // Undoing a pull restores the text, not the file on disk. Rolling back its
+  // last acknowledged version as well would let the next poll undo the undo.
+  if(from.vaultPath.isEmpty() || from.vaultPath != to.vaultPath || from.vaultSource != to.vaultSource) {
+    field(&::Note::vaultHash);
+  }
+  field(&::Note::vaultSource);
   field(&::Note::frontmatter);
   bool bodyClean = true;
   out.body = rebaseTextEdit(current.body, from.body, to.body, &bodyClean);
@@ -307,7 +346,18 @@ inline ::Person mergePersonEdit(const ::Person& current, const ::Person& from, c
   field(&::Person::color);
   field(&::Person::remindAt);
   field(&::Person::remindHasTime);
-  field(&::Person::extra);
+  // Answer history, chat references and directory data change independently.
+  QStringList keys = from.extra.keys() + to.extra.keys();
+  keys.removeDuplicates();
+  for(const QString& key : keys) {
+    if(from.extra.value(key) != to.extra.value(key)) {
+      if(current.extra.value(key) != from.extra.value(key)) {
+        clean = false;
+        continue;
+      }
+      out.extra.insert(key, to.extra.value(key));
+    }
+  }
   // The state's time travels with the state; it never makes an edit dirty.
   if(!(from.state == to.state)) {
     out.stateAt = to.stateAt;
@@ -372,15 +422,22 @@ void refreshLeaving(const Model& model, Edits<T>& edits, bool backward) {
 // untouchedSince for the merged collections: the fields the entry changed
 // still say what it left them saying.
 template<class Model, class T>
-bool mergeableSince(const Model& model, const Edits<T>& edits) {
+bool mergeableSince(const Model& model, const Edits<T>& edits, bool backward = true) {
   for(const Edit<T>& e : edits) {
     const int row = model.indexOfId(e.id);
-    if((row >= 0) != e.existsAfter) {
+    if((row >= 0) != (backward ? e.existsAfter : e.existedBefore)) {
       return false;
     }
-    if(row >= 0 && e.existedBefore) {
+    if(row >= 0) {
+      const auto& from = backward ? e.after : e.before;
+      if(model.items().at(row) == from) {
+        continue;
+      }
+      if(!(backward ? e.existedBefore : e.existsAfter)) {
+        return false;
+      }
       bool ok = true;
-      mergeEdit(model.items().at(row), e.after, e.before, &ok);
+      mergeEdit(model.items().at(row), from, backward ? e.before : e.after, &ok);
       if(!ok) {
         return false;
       }
@@ -395,6 +452,11 @@ bool mergeableSince(const Model& model, const Edits<T>& edits) {
 inline QString docsContactKey(const QJsonObject& contact) {
   const QString ext = contact.value(QStringLiteral("mmId")).toString();
   if(!ext.isEmpty()) {
+    if(!contact.value("mmHost").toString().isEmpty()) {
+      return QStringLiteral("mm2:") +
+             QString::fromUtf8(QJsonDocument(QJsonArray{contact.value("source"), contact.value("mmHost"), contact.value("mmOwner"), ext})
+                                   .toJson(QJsonDocument::Compact));
+    }
     return QStringLiteral("mm:") + ext;
   }
   QString handle = contact.value(QStringLiteral("mattermost")).toString().trimmed();
@@ -498,7 +560,7 @@ inline QJsonArray rebaseJsonArray(
 }
 
 inline QJsonValue rebaseJson(const QJsonValue& current, const QJsonValue& from, const QJsonValue& to, bool* clean, const QString& field) {
-  if(from == to) {
+  if(from == to || current == to) {
     return current;
   }
   if(current == from) {
@@ -519,6 +581,10 @@ inline QJsonValue rebaseJson(const QJsonValue& current, const QJsonValue& from, 
         continue;
       }
       if(!t.contains(k)) {
+        if(out.contains(k) && out.value(k) != f.value(k)) {
+          *clean = false;
+          continue;
+        }
         out.remove(k);
       } else {
         out.insert(k, rebaseJson(out.value(k), f.value(k), t.value(k), clean, k));
@@ -541,7 +607,7 @@ inline QJsonValue rebaseJson(const QJsonValue& current, const QJsonValue& from, 
 // back by id into the blob as it is now, and redoing it takes it out by id,
 // rather than swapping the whole blob for the copy taken at the time. Falls
 // back to the recorded copy when a side is not JSON (a blob never saved).
-inline QString rebaseDocsState(const QString& current, const QString& from, const QString& to, bool* ok) {
+inline QString rebaseJsonState(const QString& current, const QString& from, const QString& to, bool* ok) {
   if(ok != nullptr) {
     *ok = true;
   }
@@ -636,6 +702,16 @@ inline QVariantList revertStatusesOnly(const QVariantList& current, const QVaria
   return out;
 }
 
+// Branch picks have a machine-local half. Keep only the keys changed by
+// this action in the session's undo entry. Never put a checkout path in
+// a task, a synchronised profile or an exported snapshot.
+struct WorktreeChanges {
+  QString owner;
+  QVariantMap before;
+  QVariantMap after;
+  QHash<QString, QString> tickets;
+};
+
 // One undoable operation.
 struct Entry {
   QString label;  // what the toast says, already translated
@@ -651,8 +727,14 @@ struct Entry {
   // 2026-10-30). Kept for the session only, like the stack.
   QDateTime at;
   Edits<Task> tasks;
+  // The calendar is shared. A focus block can belong to a hidden workspace.
+  QHash<QString, Edits<Task>> otherFocusEdits;
+  // Calendar series splits and shifts change note addresses in each
+  // workspace that kept minutes. Bodies remain ordinary, editable notes.
+  QHash<QString, QPair<QJsonObject, QJsonObject>> meetingLinks;
   Edits<CalEvent> events;
   Edits<Person> people;
+  Edits<WaitingOn> waits;
   // Docs pages are a tree, and deleting one takes its whole subtree — which is
   // the operation most in need of an undo, and the one that would otherwise
   // leave the stack silently unable to put it back.
@@ -683,11 +765,13 @@ struct Entry {
   bool waitSnoozesTouched = false;
   QJsonObject waitSnoozesBefore;
   QJsonObject waitSnoozesAfter;
+  WorktreeChanges worktrees;
   // A deleted profile is not a diff: restoring it swaps the whole workspace,
   // including which tasks the models hold. Such an entry stands alone — see
   // UndoStack::pushProfileRemoval.
   bool profileRemoved = false;
   ::Profile profile;
+  QJsonObject quickNotes;
   int profileRow = -1;
   // Events the deletion detached from the profile (profileId cleared), so the
   // undo can hand them back (PLAT-14).
@@ -696,6 +780,12 @@ struct Entry {
   // either: the tasks leave one workspace for another. The entry sits on
   // both profiles' stacks under one serial, so u in either takes it back
   // (AppController::applyProfileMove_), and it says where everything is now.
+  // A capture batch can target several profiles in one explicit operation.
+  // Keep the created rows only; undo must never revert unrelated edits.
+  QHash<QString, QVector<Task>> capturedTasks;
+  QHash<QString, QVector<Person>> capturedPeople;
+  QVector<CalEvent> capturedEvents;  // always paired with capturedTasks
+
   bool profileMove = false;
   QString moveFrom;
   QString moveTo;
@@ -706,8 +796,10 @@ struct Entry {
   QHash<QString, QString> moveStatusAfter;   // id in moveTo -> the column it got
 
   bool isEmpty() const {
-    return !profileRemoved && !profileMove && !statusesTouched && !docsStateTouched && !savedViewsTouched && !threadIgnoresTouched &&
-           !waitSnoozesTouched && tasks.isEmpty() && events.isEmpty() && people.isEmpty() && docPages.isEmpty() && notes.isEmpty();
+    return otherFocusEdits.isEmpty() && meetingLinks.isEmpty() && worktrees.after.isEmpty() && waits.isEmpty() && capturedTasks.isEmpty() &&
+           capturedPeople.isEmpty() && capturedEvents.isEmpty() && !profileRemoved && !profileMove && !statusesTouched &&
+           !docsStateTouched && !savedViewsTouched && !threadIgnoresTouched && !waitSnoozesTouched && tasks.isEmpty() && events.isEmpty() &&
+           people.isEmpty() && docPages.isEmpty() && notes.isEmpty();
   }
 };
 
@@ -880,6 +972,10 @@ class UndoStack {
       out.append(&m_entries.at(i));
     }
     return out;
+  }
+
+  bool sharesEntries(const UndoStack& other) const {
+    return m_entries.isSharedWith(other.m_entries);
   }
 
   // Every entry, undoable and redoable alike. Read-only: for callers that

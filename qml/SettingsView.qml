@@ -16,6 +16,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs as Native
 import TodoCpp
 import "SettingsIndex.js" as Idx
 import "KeyRules.js" as KeyRules
@@ -25,6 +26,7 @@ import "SettingsPlace.js" as Place
 
 Item {
     id: root
+    property var settingsBus: null
 
     // ── Sections (left nav) ───────────────────────────────────────────
     readonly property var allSections: Idx.SECTIONS.map((s) => ({
@@ -56,6 +58,17 @@ Item {
     property string activeSection: "general"
     // The tracker open in Трекеры; "" = the first connected one.
     property string pickedTracker: ""
+    property int _secretsRev: 0
+    readonly property bool _hasArchivedAccess: {
+        const c = (root.settings.integrations || {}).bitbucket || {};
+        return c.connected === true || !!(c.heldSecrets || []).length
+            || (root._secretsRev >= 0 && AppController.hasIntegrationSecret("bitbucket", "token"));
+    }
+    readonly property var visibleProviders: Idx.visibleProviders(AppController.integrationCatalog(), _hasArchivedAccess)
+    Connections {
+        target: AppController
+        function onIntegrationSecretsChanged() { root._secretsRev++ }
+    }
 
     // ── Page metrics ──────────────────────────────────────────────────
     // The quiet style (no fills) draws the page with more air and lighter
@@ -115,7 +128,7 @@ Item {
     // 2026-10-20: opening Settings was slow); kept up to date from then on.
     property bool _indexWanted: false
     readonly property var searchIndex: _indexWanted || searching
-        ? Idx.build(I18n, I18n.lang, AppController.integrationCatalog(), AppController.shortcuts) : []
+        ? Idx.build(I18n, I18n.lang, root.visibleProviders, AppController.shortcuts) : []
     readonly property var searchMatches: Idx.groupedSearch(searchIndex, searchText, sections)
     readonly property var searchCounts: Idx.counts(searchMatches)
     readonly property bool searching: Idx.norm(searchText).length > 0
@@ -234,8 +247,15 @@ Item {
     function _persistNow() {
         if (!_loadedOnce || _reloading) return;
         _persisting = true;
-        AppController.appSettingsJson = JSON.stringify(settings);
+        const proposed = JSON.stringify(settings);
+        AppController.appSettingsJson = proposed;
         _persisting = false;
+        // A server or project change also revokes grants. Do not write a
+        // stale copy of them back with the next unrelated preference.
+        if (AppController.appSettingsJson !== proposed) root._loadFromController();
+    }
+    function hasWriteAccess(conf) {
+        return Object.keys(conf || {}).some(k => k.startsWith("write") && conf[k] === true);
     }
     function set(group, key, value) {
         const g = Object.assign({}, settings[group]);
@@ -265,45 +285,12 @@ Item {
     Component.onCompleted: {
         _loadFromController();
         _loadedOnce = true;
-        _startLoading();
+        _loadThrough(activeSection);
     }
 
-    // ── Opening fast (dogfood 2026-10-20) ─────────────────────────────
-    // A section's rows are built when they are needed: the page on screen at
-    // once, for the first frame; the rest right after, in the background
-    // (one section per tick of backgroundBuild), so a switch is instant a
-    // moment later. A jump, a search or a reveal builds what it needs on the
-    // spot.
-    //
-    // Not asynchronous Loaders: on Qt 6.9 (the Linux and macOS builds) a
-    // section still incubating when Settings was left, searched or closed
-    // corrupted the heap - a crash then, or on quit ("corrupted
-    // double-linked list"). Each section is built whole in one go instead.
-    function _startLoading() {
-        const b = _blockFor(activeSection);
-        if (b) b.load();
-        backgroundBuild.start();
-    }
-    Timer {
-        id: backgroundBuild
-        interval: 30
-        repeat: true
-        onTriggered: {
-            const list = root._blocks();
-            for (let i = 0; i < list.length; i++) {
-                if (!list[i].loaded) {
-                    list[i].load();
-                    return;
-                }
-            }
-            stop();
-        }
-    }
-    // Every section built now (a search, a test).
-    function loadAllSections() {
-        const list = _blocks();
-        for (let i = 0; i < list.length; i++) list[i].load();
-    }
+    // Materialize a section on its first visit. Search uses the catalog and
+    // needs no forms. Keep visited editors alive until Settings closes.
+    // Incubating a Loader on close could corrupt the heap on Qt 6.9.
     function _loadThrough(id) {
         const b = _blockFor(id);
         if (b) b.load();
@@ -314,6 +301,7 @@ Item {
     // Esc on the list (or in an empty search): leave Settings for where the
     // person came from (dogfood 2026-10-22 #4). Main does the going back.
     signal leaveRequested()
+    signal actionRequested(string id)
     onVisibleChanged: {
         if (visible) root.returnToPlace();
         else root.rememberPlace();
@@ -518,6 +506,10 @@ Item {
                         onTextChanged: root.searchText = text
                         // Enter goes straight to the first result.
                         onAccepted: root._openFirstMatch()
+                        Keys.onPressed: event => {
+                            if (event.isAutoRepeat && (event.key === Qt.Key_Enter || event.key === Qt.Key_Return))
+                                event.accepted = true;
+                        }
                         Keys.onDownPressed: root._focusNav(root.searching ? -1 : 0)
                         // Esc clears the search; on an empty box it goes on
                         // to whatever Esc does around it.
@@ -814,9 +806,9 @@ Item {
                     ScrollBar.vertical: ThinScrollBar { cue: true }
                     activeFocusOnTab: activeFocus || count > 0
                     Accessible.name: I18n.t("settings.search.heading")
-                    Keys.onReturnPressed: root._openResult(currentIndex)
-                    Keys.onEnterPressed: root._openResult(currentIndex)
-                    Keys.onSpacePressed: root._openResult(currentIndex)
+                    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) root._openResult(currentIndex); }
+                    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) root._openResult(currentIndex); }
+                    Keys.onSpacePressed: event => { if (!event.isAutoRepeat) root._openResult(currentIndex); }
                     Keys.onLeftPressed: root._focusNav(root.resultScope ? root._navTabIndex : -1)
                     delegate: Column {
                         id: hit
@@ -1049,6 +1041,7 @@ Item {
     onActiveSectionChanged: {
         Qt.callLater(root._revealNavActive);
         _scrollToSection(activeSection);
+        if (searching || _markedSection) Qt.callLater(root._applySearchMarks);
     }
     function _scrollToSection(id) {
         if (!_blockFor(id)) return;
@@ -1150,6 +1143,8 @@ Item {
         if (entry.key === "settings.cal.workHours")
             return AppController.eventHourLabel(AppController.workdayStart) + " – "
                  + AppController.eventHourLabel(AppController.workdayEnd);
+        const section = _blockFor(entry.section);
+        if (!section || !section.loaded) return "";
         const row = _findSettingItem(entry, true);
         if (!row || !_isRow(row)) return "";
         if (row.options) {
@@ -1163,16 +1158,29 @@ Item {
 
     function revealItem(item) {
         if (!item) return false;
+        if (item.kind === "action") {
+            if (["profile.open", "workspace.customize", "app.report"].indexOf(item.command) < 0) return false;
+            _cancelReveal();
+            root.actionRequested(item.command);
+            return true;
+        }
         _indexWanted = true;
+        const entry = _indexEntry(item);
+        // Select the provider before constructing the section. Otherwise a
+        // deep link to GitLab also opens the first configured account.
+        if (item.section === "integrations") {
+            if (entry.provider) pickedTracker = entry.provider;
+            else if (entry.objectName && entry.objectName.startsWith("int-card-"))
+                pickedTracker = entry.objectName.slice("int-card-".length);
+            else if (entry.key === "settings.trk.wiki") pickedTracker = "jira";
+        }
         if (!openSection(item.section)) return false;
         if (item.kind === "section") {
             enterPage();
             return true;
         }
-        const entry = _indexEntry(item);
-        if (entry.objectName && entry.objectName.startsWith("int-card-"))
-            pickedTracker = entry.objectName.slice("int-card-".length);
-        _reveal = { entry: entry, lastY: -1, steady: 0, ticks: 0 };
+        const target = item.focusName ? { section: item.section, objectName: item.focusName } : entry;
+        _reveal = { entry: target, lastY: -1, steady: 0, ticks: 0 };
         revealSettle.restart();
         return true;
     }
@@ -1191,7 +1199,13 @@ Item {
         r.ticks++;
         const target = r.block ? _blockFor(r.block) : _revealTarget(r.entry);
         if (!target) {
-            if (r.ticks > 120) { _reveal = null; revealSettle.stop(); }
+            if (r.ticks > 120) {
+                _cancelReveal();
+                if (root.visible && r.entry && r.entry.section === activeSection) {
+                    focusNavActive();
+                    AppController.showToast(I18n.t("settings.jump.unavailable"));
+                }
+            }
             return;
         }
         const y = _scrollYFor(target);
@@ -1231,6 +1245,7 @@ Item {
             for (let i = 0; i < kids.length; i++) {
                 const k = kids[i];
                 if (!k) continue;
+                if (k.objectName.startsWith("int-slot-") && !k.chosen) continue;
                 if (_isRow(k) && k.label === text) return k;
                 if (_isGroup(k) && k.title === text) return k;
                 // Reading the search result's own text while resolving its
@@ -1249,6 +1264,12 @@ Item {
 
     function _revealTarget(entry) {
         let target = _findSettingItem(entry);
+        // Restore a provider's form before measuring it. The field can be
+        // inside manual settings even if OAuth is available in this build.
+        if (target && entry.provider && typeof target.searchField === "function") {
+            if (!target.visible) return null;
+            target = target.searchField(entry.fieldKey || "") || target;
+        }
         // A row in the fold: the fold opens for it, and stays open once a
         // search that opened it is cleared.
         for (let p = target; p; p = p.parent)
@@ -1260,9 +1281,15 @@ Item {
     function _revealNow(entry) {
         const target = _revealTarget(entry);
         if (!target) return;
-        let f = target.activeFocusOnTab ? target : target.nextItemInFocusChain(true);
-        if (f && _isRow(target) && f !== target && !_isInside(f, target)) f = null;
-        if (f) f.forceActiveFocus(Qt.TabFocusReason);
+        // A provider card's first button may start OAuth, change accounts
+        // or forget a connection. A hidden row can likewise resolve to a
+        // group containing unrelated actions. Focus the container instead.
+        const neutral = _isGroup(target) || (entry.provider && target.objectName === entry.objectName)
+            || ["settings.data.wipe", "settings.keys.resetAll", "att.cleanup.title"].indexOf(entry.key) >= 0;
+        let f = neutral || target.activeFocusOnTab ? target : target.nextItemInFocusChain(true);
+        if (f && f !== target && !_isInside(f, target)) f = null;
+        if (f && f.visible && f.enabled) f.forceActiveFocus(Qt.TabFocusReason);
+        else target.forceActiveFocus(Qt.TabFocusReason);
         _applySearchMarks();
         if (typeof target.pulseArrival === "function") {
             target.pulseArrival();
@@ -1282,15 +1309,22 @@ Item {
     }
 
     // Highlight the matching rows and dim the others while a search is on.
+    property string _markedSection: ""
     function _applySearchMarks() {
         const q = Idx.norm(root.searchText);
-        const list = _blocks();
+        const current = q ? activeSection : "";
+        if (!current && !_markedSection) return;
+        const list = [];
+        if (_markedSection && _markedSection !== current) list.push(_blockFor(_markedSection));
+        if (current) list.push(_blockFor(current));
+        _markedSection = current;
         for (let b = 0; b < list.length; b++) {
             const block = list[b];
+            if (!block || !block.loaded) continue;
             const titles = {};
             let any = false;
             for (let i = 0; i < searchMatches.length; i++) {
-                if (searchMatches[i].section !== block.sectionId) continue;
+                if (block.sectionId !== current || searchMatches[i].section !== current) continue;
                 titles[searchMatches[i].title] = true;
                 any = true;
             }
@@ -1318,9 +1352,7 @@ Item {
         resultScope = "";
         Qt.callLater(root._applySearchMarks);
     }
-    // A search reads every section's rows: the ones not built yet are built
-    // now, at once.
-    onSearchingChanged: if (searching) { root._indexWanted = true; root.loadAllSections(); }
+    onSearchingChanged: if (searching) _indexWanted = true
     readonly property int _navTabIndex: {
         let first = -1;
         // Over every section: the list's rows, then Help and About under it
@@ -1471,7 +1503,7 @@ Item {
                 blockShift.y = 0;
             }
         }
-        transform: Translate { id: blockShift; y: 0 }
+        transform: Translate { id: blockShift }
         ParallelAnimation {
             id: blockEnter
             NumberAnimation { target: block; property: "opacity"; from: 0; to: 1; duration: Theme.durPop; easing.type: Theme.easeEnter }
@@ -1531,14 +1563,13 @@ Item {
                 objectName: "settings-block-loader-" + block.sectionId
                 anchors.fill: parent
                 active: false
-                // Built in one go (see _startLoading), never incubated.
+                // Built in one go (see _loadThrough), never incubated.
                 asynchronous: false
-                onLoaded: Qt.callLater(root._applySearchMarks)
                 sourceComponent: root._pageFor(block.sectionId)
             }
         }
         readonly property bool loaded: blockLoader.status === Loader.Ready
-        // Built before this returns (see _startLoading).
+        // Built before this returns (see _loadThrough).
         function load() {
             blockLoader.active = true;
         }
@@ -1664,6 +1695,8 @@ Item {
         signal picked(var value)
         function _valueAt(i) {
             const o = vm.options[i];
+            // During a list shrink a delegate can outlive its option for a binding pass.
+            if (o === undefined || o === null) return undefined;
             return typeof o === "string" ? o : o.value;
         }
         function _labelAt(i) {
@@ -1746,11 +1779,12 @@ Item {
                 delegate: AppMenuItem {
                     id: vmItem
                     required property int index
-                    objectName: vm.name.length > 0 ? vm.name + "-" + String(vm._valueAt(vmItem.index)) : ""
+                    readonly property var choice: vm._valueAt(vmItem.index)
+                    objectName: vm.name.length > 0 && vmItem.choice !== undefined ? vm.name + "-" + String(vmItem.choice) : ""
                     text: vm._labelAt(vmItem.index)
                     checkable: true
                     checked: vmItem.index === vm.current
-                    onTriggered: vm.picked(vm._valueAt(vmItem.index))
+                    onTriggered: if (vmItem.choice !== undefined) vm.picked(vmItem.choice)
                 }
                 // In index order whatever order they arrive in.
                 onObjectAdded: (index, object) => {
@@ -2200,6 +2234,17 @@ Item {
         }
     }
 
+    // The configuration form and the one-time login form use the same
+    // descriptor, including masking and accessible field names.
+    component ProviderField: SettingsTextRow {
+        required property var modelData
+        readonly property string fieldKey: modelData.key
+        label: modelData.label + (modelData.required ? " *" : "")
+        placeholder: modelData.placeholder
+        mono: !!modelData.mono
+        secret: !!modelData.secret
+        alwaysMasked: !!modelData.secret
+    }
     // How long a done task stays on the board (Основное, Задачи).
     component ArchiveCombo: ValueMenu {
         id: archCombo
@@ -2315,14 +2360,14 @@ Item {
             }
             // The connected trackers, in catalogue order: name and state.
             readonly property var trackers: {
-                const cat = AppController.integrationCatalog();
+                const cat = root.visibleProviders;
                 const conf = root.settings.integrations || {};
                 const out = [];
                 for (let i = 0; i < cat.length; i++) {
                     const c = conf[cat[i].id] || {};
                     if (c.connected !== true) continue;
                     out.push({ id: String(cat[i].id), name: String(cat[i].name),
-                               state: I18n.t(c.writeStatus === true ? "settings.trk.state.write" : "settings.trk.state.read") });
+                               state: I18n.t(root.hasWriteAccess(c) ? "settings.trk.state.write" : "settings.trk.state.read") });
                 }
                 return out;
             }
@@ -2468,10 +2513,10 @@ Item {
             SettingsGroup {
                 objectName: "settings-general-system"
                 title: I18n.t("settings.general.system")
-                visible: Qt.platform.os === "windows" || Qt.platform.os === "osx" || !!genStartAtLoginRow._os.supported
+                visible: AppController.trayAvailable() || !!genStartAtLoginRow._os.supported
                 SegRow {
                     objectName: "settings-general-close-to-tray"
-                    visible: Qt.platform.os === "windows" || Qt.platform.os === "osx"
+                    visible: AppController.trayAvailable()
                     label: I18n.t("settings.system.closeToTray")
                     hint: I18n.t("settings.system.closeToTray.hint")
                     readonly property var _pref: root.settings.system ? root.settings.system.closeToTray : undefined
@@ -2559,21 +2604,19 @@ Item {
                     ]
                     onSelected: (value) => AppController.theme = value
                 }
-                // The colour of the cursor and of what is picked; Lavender is
-                // the theme's own accent (owner: Lavender / Ink / Graphite +
-                // "Your own").
+                // Named overrides and custom swatches survive changes of theme.
                 SegRow {
                     objectName: "settings-accent"
                     label: I18n.t("settings.appearance.accent")
                     hint: I18n.t("settings.appearance.accent.hint")
                     value: Theme.accentTone
                     options: [
-                        ({value: "lavender", label: I18n.t("settings.appearance.accent.lavender")}),
+                        ({value: "theme", label: I18n.t("settings.appearance.cursorColor.accent")}),
                         ({value: "ink", label: I18n.t("settings.appearance.accent.ink")}),
                         ({value: "graphite", label: I18n.t("settings.appearance.accent.graphite")})
                     ].concat(Theme.accentTone === "custom"
                              ? [({value: "custom", label: I18n.t("settings.appearance.accent.custom")})] : [])
-                    onSelected: (value) => { if (value !== "custom") root.set("appearance", "cursorColor", value === "lavender" ? "" : value); }
+                    onSelected: (value) => { if (value !== "custom") root.set("appearance", "cursorColor", value === "theme" ? "" : value); }
                 }
                 SegRow {
                     objectName: "settings-density"
@@ -2715,11 +2758,11 @@ Item {
             SettingsGroup {
                 objectName: "settings-window-group"
                 title: I18n.t("settings.appearance.group.window")
-                visible: Qt.platform.os === "windows" || Qt.platform.os === "osx" || !!startAtLoginRow._os.supported
+                visible: AppController.trayAvailable() || !!startAtLoginRow._os.supported
                 // Only where there is a tray to close into.
                 SegRow {
                     objectName: "settings-close-to-tray"
-                    visible: Qt.platform.os === "windows" || Qt.platform.os === "osx"
+                    visible: AppController.trayAvailable()
                     label: I18n.t("settings.system.closeToTray")
                     hint: I18n.t("settings.system.closeToTray.hint")
                     readonly property var _pref: root.settings.system ? root.settings.system.closeToTray : undefined
@@ -2823,9 +2866,9 @@ Item {
                               ? I18n.t("settings.appearance.scale.system")
                               : I18n.t("settings.appearance.scale.hint"))
                               + " " + I18n.t("settings.appearance.scale.default").arg(Math.round(AppController.defaultUiScale(Theme.scaleSteps) * 100))
-                              + " " + I18n.t("settings.appearance.scale.keys")
-                                  .arg(AppController.keyText(AppController.shortcutFor("zoom.in")))
-                                  .arg(AppController.keyText(AppController.shortcutFor("zoom.out")))
+                            + (I18n.shortcut("zoom.in") && I18n.shortcut("zoom.out")
+                               ? " " + I18n.t("settings.appearance.scale.keys").arg(I18n.shortcut("zoom.in")).arg(I18n.shortcut("zoom.out"))
+                               : "")
                         value: String(Math.round(Theme.scale * 100))
                         options: Theme.scaleSteps.map((s) => ({ value: String(Math.round(s * 100)), label: Math.round(s * 100) + "%" }))
                         onSelected: (value) => root.set("appearance", "uiScale", Number(value) / 100)
@@ -3160,7 +3203,8 @@ Item {
                     // A letter, then letters and digits (SHELL-10). Upper case.
                     validator: RegularExpressionValidator { regularExpression: /^([A-Za-z][A-Za-z0-9]{0,15})?$/ }
                     upperCase: true
-                    status: (AppController.statusCounts, I18n.t("settings.tasks.idPrefix.hint").arg(AppController.nextTaskIdFor((root.settings.tasks && root.settings.tasks.idPrefix) || "TASK")))
+                        status: AppController.statusCounts ? I18n.t("settings.tasks.idPrefix.hint")
+                            .arg(AppController.nextTaskIdFor((root.settings.tasks && root.settings.tasks.idPrefix) || "TASK")) : ""
                     value: (root.settings.tasks && root.settings.tasks.idPrefix) || ""
                     onCommitted: (text) => {
                         const next = (text || "").toUpperCase().trim();
@@ -3176,10 +3220,14 @@ Item {
                     label: I18n.t("settings.tasks.defaultColumn")
                     hint: I18n.t("settings.tasks.defaultColumn.hint")
                     ValueMenu {
+                        id: defaultColumnMenu
                         name: "settings-default-column"
                         accessibleName: I18n.t("settings.tasks.defaultColumn")
-                        options: AppController.statuses.map((s) => ({ value: String(s.id), label: String(s.name), keepCase: true }))
-                        value: (root.settings.tasks && root.settings.tasks.defaultStatus) || "todo"
+                        options: AppController.statuses.filter(s => AppController.statusCategory(s.id) !== "done")
+                            .map(s => ({ value: String(s.id), label: String(s.name), keepCase: true }))
+                        value: defaultColumnMenu.options.length > 0
+                            ? AppController.defaultTaskStatus((root.settings.tasks && root.settings.tasks.defaultStatus) || "")
+                            : ""
                         onPicked: (v) => root.set("tasks", "defaultStatus", v)
                     }
                 }
@@ -3365,8 +3413,7 @@ Item {
             SettingsGroup {
                 objectName: "settings-cal-subs"
                 title: I18n.t("settings.cal.group.subs")
-                // ICS links (APP-118): the list in a line, adding and
-                // removing in the card it opens.
+                // Source management also covers CalDAV and desktop Outlook.
                 ActRow {
                     id: icsRow
                     objectName: "settings-ics"
@@ -3382,19 +3429,45 @@ Item {
                         return parts.join(" · ");
                     }
                     actions: (calRoot.subs || []).length > 0
-                        ? [ ({ value: "add", label: "+ " + I18n.t("settings.cal.ics.add") }), ({ value: "refresh", label: I18n.t("settings.cal.ics.refresh") }) ]
+                        ? [ ({ value: "add", label: I18n.t("settings.cal.manage") }), ({ value: "refresh", label: I18n.t("settings.cal.ics.refresh") }) ]
                         : [ ({ value: "add", label: "+ " + I18n.t("settings.cal.ics.add") }) ]
                     onTriggered: (v) => {
                         if (v === "refresh") {
                             for (let i = 0; i < calRoot.subs.length; i++) AppController.refreshCalendarSubscription(calRoot.subs[i].id);
                         } else {
-                            icsPopup.openUnder(icsRow);
+                            icsPopup.open();
                         }
                     }
-                    EditPopup {
+                    Popup {
                         id: icsPopup
-                        width: Math.min(Theme.px(560), (Overlay.overlay ? Overlay.overlay.width : 560) - 2 * Theme.sp2xl)
-                        CalendarSubscriptionsCard { Layout.fillWidth: true }
+                        objectName: "calendar-source-popup"
+                        parent: Overlay.overlay
+                        anchors.centerIn: parent
+                        modal: true
+                        focus: true
+                        padding: Theme.inset
+                        width: Math.min(Theme.px(860), (parent ? parent.width : 860) - 2 * Theme.spMd)
+                        height: Math.min(sourceCard.implicitHeight + 2 * padding, (parent ? parent.height : 600) - 2 * Theme.spMd)
+                        background: PopupSurface {}
+                        contentItem: Flickable {
+                            id: sourceScroll
+                            clip: true
+                            contentWidth: Math.max(width, Theme.px(730))
+                            contentHeight: sourceCard.height
+                            boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: ScrollBar {}
+                            ScrollBar.horizontal: ScrollBar {}
+                            CalendarSubscriptionsCard {
+                                id: sourceCard
+                                width: sourceScroll.contentWidth
+                                height: implicitHeight
+                            }
+                        }
+                        onOpened: {
+                            sourceScroll.contentX = 0;
+                            sourceScroll.contentY = 0;
+                        }
+                        onClosed: sourceCard.clearCredentials()
                     }
                 }
                 // My answer to an invitation: read from the calendar by
@@ -3728,7 +3801,7 @@ Item {
                 SegRow {
                     objectName: "settings-safety-immersion"
                     label: I18n.t("settings.safety.immersion")
-                    hint: I18n.t("settings.safety.immersion.hint").arg(AppController.shortcutText("focus.immersion"))
+                    hint: I18n.keyHint("focus.immersion", "settings.safety.immersion.hint", "settings.safety.immersion.noKey")
                     value: AppController.safety.immersion === true ? "on" : "off"
                     options: [ ({ value: "on", label: I18n.t("settings.on") }), ({ value: "off", label: I18n.t("settings.off") }) ]
                     onSelected: (value) => AppController.setSafetySetting("immersion", value === "on")
@@ -3810,7 +3883,7 @@ Item {
                 SwitchRow {
                     objectName: "settings-dev-utils"
                     label: I18n.t("settings.dev.utils")
-                    hint: I18n.t("settings.dev.utils.hint").arg(AppController.shortcutText("devtools.open"))
+                    hint: I18n.keyHint("devtools.open", "settings.dev.utils.hint", "settings.dev.utils.noKey")
                     checked: AppController.devTools.devUtils !== false
                     onToggled: (checked) => AppController.setDevToolSetting("devUtils", checked)
                 }
@@ -3881,11 +3954,33 @@ Item {
         id: sectionShortcuts
         ColumnLayout {
             id: keysRoot
+            objectName: "shortcut-editor"
             spacing: root.groupGap
             property string query: ""
             // The action recording now, "" when none; what it has heard; who
             // holds that key already.
             property string capturingId: ""
+            property bool resetting: false
+            property Item recordingRow: null
+            function checkFocus() {
+                if (!keysRoot.capturing) return;
+                for (let p = keysRoot.Window.activeFocusItem; p; p = p.parent)
+                    if (p === keysRoot.recordingRow) return;
+                keysRoot.cancel();
+            }
+            Connections {
+                target: keysRoot.Window.window
+                enabled: keysRoot.capturing
+                function onActiveFocusItemChanged() { Qt.callLater(keysRoot.checkFocus); }
+            }
+            TapHandler {
+                enabled: keysRoot.capturing
+                parent: root
+                onTapped: point => {
+                    const row = keysRoot.recordingRow;
+                    if (row && !row.contains(row.mapFromItem(root, point.position))) keysRoot.cancel();
+                }
+            }
             property string candidate: ""
             property string conflictId: ""
             property bool conflictBuiltin: false
@@ -3894,50 +3989,38 @@ Item {
             property string soft: ""
             readonly property bool capturing: capturingId.length > 0
             onCapturingChanged: {
-                if (typeof settingsBus !== "undefined" && settingsBus.setKeyCapture) settingsBus.setKeyCapture(keysRoot.capturing);
+                if (root.settingsBus && root.settingsBus.setKeyCapture) root.settingsBus.setKeyCapture(keysRoot.capturing);
             }
-            Component.onDestruction: if (keysRoot.capturing && typeof settingsBus !== "undefined" && settingsBus.setKeyCapture) settingsBus.setKeyCapture(false)
-            // Settings is kept when another view opens: a key being recorded
-            // stops then, or every global key stayed dead behind it.
+            Component.onDestruction: if (keysRoot.capturing && root.settingsBus && root.settingsBus.setKeyCapture) root.settingsBus.setKeyCapture(false)
+            onVisibleChanged: if (!visible && keysRoot.capturing) keysRoot.cancel()
+            onQueryChanged: if (keysRoot.capturing) keysRoot.cancel()
             Connections {
-                target: root
-                function onVisibleChanged() { if (!root.visible && keysRoot.capturing) keysRoot.cancel(); }
+                target: AppController
+                function onShortcutsChanged() { if (keysRoot.capturing) keysRoot.cancel(); }
             }
 
-            // One row per action name: the catalogue keeps a few actions
-            // twice (an alternative key), and the list read them twice.
+            // The search index and the editor use the same bindings. A row
+            // owns every key for one action, including unbound alternatives.
+            readonly property var catalog: KeyRules.shortcutRows(AppController.shortcuts)
             readonly property var rows: {
-                const list = AppController.shortcuts;
-                const seen = {};
-                const out = [];
                 const q = Idx.norm(keysRoot.query);
-                for (let i = 0; i < list.length; i++) {
-                    const a = list[i];
-                    const name = String(a.label || a.id);
-                    if (seen[name]) continue;
-                    // The old Docs / Notes ids open Knowledge like its own
-                    // key does (R4-077): listed only while they hold a key.
-                    if ((a.id === "view.docs" || a.id === "view.notes") && !String(a.sequence || "").length) continue;
-                    seen[name] = true;
-                    // By the name in either language, what it does, or the
-                    // key itself — "ctrl k", "g b", "del", "п и" (dogfood 2026-10-19).
-                    if (q.length > 0 && !Idx.textMatches(q, name, a.labelEn) && !Idx.textMatches(q, a.description, "")
-                            && String(AppController.keyText(a.sequence)).toLowerCase().indexOf(q) < 0
-                            && !KeyRules.keyQueryMatches(keysRoot.query, keysRoot._seqsOf(name))) continue;
-                    out.push(a);
+                const chords = KeyRules.queryChords(keysRoot.query);
+                let group = "";
+                const result = [];
+                for (const row of keysRoot.catalog) {
+                    if (q.length > 0 && !Idx.textMatches(q, row.label, row.labelEn)
+                            && !Idx.textMatches(q, row.description, "")
+                            && !(chords ? KeyRules.containsChords(chords, row.keys)
+                                        : row.keys.some(s => String(AppController.keyText(s)).toLowerCase().indexOf(q) >= 0)))
+                        continue;
+                    result.push(Object.assign({first: row.group !== group}, row));
+                    group = row.group;
                 }
-                return out;
+                return result;
             }
-            // Every key of the actions called `name` (an action and its second keys).
-            function _seqsOf(name) {
-                const list = AppController.shortcuts;
-                const out = [];
-                for (let i = 0; i < list.length; i++)
-                    if (String(list[i].label || list[i].id) === name && String(list[i].sequence || "").length > 0)
-                        out.push(list[i].sequence);
-                return out;
-            }
-            function start(id) {
+            function start(id, row) {
+                if (row) keysRoot.recordingRow = row;
+                keysRoot.resetting = false;
                 keysRoot.capturingId = id;
                 keysRoot.candidate = "";
                 keysRoot.conflictId = "";
@@ -3945,12 +4028,23 @@ Item {
                 keysRoot.reserved = "";
                 keysRoot.soft = "";
             }
-            function cancel() { keysRoot.capturingId = ""; keysRoot.candidate = ""; keysRoot.conflictId = ""; keysRoot.reserved = ""; keysRoot.soft = ""; }
+            function cancel() {
+                keysRoot.capturingId = "";
+                keysRoot.recordingRow = null;
+                keysRoot.candidate = "";
+                keysRoot.resetting = false;
+                keysRoot.conflictId = "";
+                keysRoot.conflictBuiltin = false;
+                keysRoot.reserved = "";
+                keysRoot.soft = "";
+            }
             function commit() {
                 const id = keysRoot.capturingId;
                 const seq = keysRoot.candidate;
+                const reset = keysRoot.resetting;
                 keysRoot.cancel();
-                if (id.length > 0) AppController.setShortcut(id, seq);
+                if (reset) AppController.resetShortcut(id);
+                else if (id.length > 0) AppController.setShortcut(id, seq);
                 keysRoot.refocus(id);
             }
             // A changed key rebuilds the list, and focus fell to nowhere: the
@@ -3961,6 +4055,7 @@ Item {
                 Qt.callLater(function () {
                     const chip = keysRoot._chip(keysRoot, "hotkey-chip-" + id);
                     if (chip) chip.forceActiveFocus(Qt.TabFocusReason);
+                    else if (keysSearch.visible) keysSearch.forceActiveFocus(Qt.TabFocusReason);
                 });
             }
             function _chip(item, name) {
@@ -3977,22 +4072,23 @@ Item {
             // old key; a conflict waits for the box below.
             readonly property bool pending: keysRoot.conflictId.length > 0 || keysRoot.reserved.length > 0 || keysRoot.soft.length > 0
             readonly property bool canReplace: keysRoot.reserved.length === 0 && !keysRoot.conflictBuiltin
+            // Plain letters can start a two-stroke shortcut such as G, B.
+            // Enter keeps a single letter. A second stroke has no typing deadline.
+            readonly property bool waitingForNext: /^(?:Shift\+)?[A-Z0-9]$/.test(keysRoot.candidate)
             function hear(event) {
+                if (event.isAutoRepeat) return;
+                const plain = !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier));
                 if (event.key === Qt.Key_Escape) { keysRoot.cancel(); return; }
-                // The box asks "Replace?": Enter answers it, as offered —
-                // it was recorded as the new key instead (IDIOT-SHELL-11).
-                const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
-                if (keysRoot.pending && enter && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier))) {
-                    if (keysRoot.canReplace) keysRoot.commit();
+                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && plain) {
+                    if (!keysRoot.candidate.length) keysRoot.cancel();
+                    else if (keysRoot.canReplace) keysRoot.commit();
                     return;
                 }
-                // Backspace clears what was heard, as in the Hotkeys panel; only
-                // Delete takes the key off (IDIOT-SHELL-11).
-                if (event.key === Qt.Key_Backspace) {
-                    keysRoot.candidate = ""; keysRoot.conflictId = ""; keysRoot.reserved = ""; keysRoot.soft = "";
+                if (event.key === Qt.Key_Backspace && plain) {
+                    keysRoot.start(keysRoot.capturingId);
                     return;
                 }
-                if (event.key === Qt.Key_Delete) {
+                if (event.key === Qt.Key_Delete && plain) {
                     const id = keysRoot.capturingId;
                     keysRoot.cancel();
                     AppController.setShortcut(id, "");
@@ -4003,14 +4099,20 @@ Item {
                         || event.key === Qt.Key_Meta || event.key === Qt.Key_AltGr) return;
                 const chord = AppController.keyChord(event.key, event.modifiers, event.text, event.nativeScanCode);
                 if (!chord) return;
-                keysRoot.candidate = chord;
-                keysRoot.reserved = AppController.reservedShortcutReason(chord);
-                keysRoot.soft = keysRoot.reserved.length > 0 ? "" : AppController.commonShortcutWarning(keysRoot.capturingId, chord);
-                keysRoot.conflictId = AppController.findShortcutConflict(keysRoot.capturingId, chord);
+                const seq = keysRoot.waitingForNext && KeyRules.isRouterSequence(chord)
+                    ? keysRoot.candidate + ", " + chord : chord;
+                keysRoot.propose(seq, false);
+            }
+            function propose(seq, reset) {
+                keysRoot.resetting = reset;
+                keysRoot.candidate = seq;
+                keysRoot.reserved = AppController.reservedShortcutReason(seq);
+                keysRoot.soft = reset || keysRoot.reserved.length > 0 ? "" : AppController.commonShortcutWarning(keysRoot.capturingId, seq);
+                keysRoot.conflictId = AppController.findShortcutConflict(keysRoot.capturingId, seq);
                 keysRoot.conflictBuiltin = keysRoot.conflictId.length > 0
-                    && (AppController.builtinShortcutConflict(keysRoot.capturingId, chord).length > 0
-                        || AppController.prefixShortcutConflict(keysRoot.capturingId, chord).length > 0);
-                if (!keysRoot.pending) keysRoot.commit();
+                    && (AppController.builtinShortcutConflict(keysRoot.capturingId, seq).length > 0
+                        || AppController.prefixShortcutConflict(keysRoot.capturingId, seq).length > 0);
+                if (!keysRoot.pending && (reset || !keysRoot.waitingForNext)) keysRoot.commit();
             }
 
             // Two keymaps (dogfood 2026-10-19): Classic is a new install's,
@@ -4066,173 +4168,233 @@ Item {
                         required property var modelData
                         Layout.fillWidth: true
                         spacing: 0
+                        signal chooseConflict()
+                        readonly property bool recording: keysRoot.recordingRow === keyItem && keysRoot.capturing
+                        // Reveal only the part that moved beyond the viewport, including
+                        // conflict choices that appear underneath the active shortcut.
+                        function reveal() {
+                            if (!keyItem.visible) return;
+                            const top = keyRow.mapToItem(bodyScroll.contentItem, 0, 0).y - Theme.spMd;
+                            const bottom = keyItem.mapToItem(bodyScroll.contentItem, 0, keyItem.height).y + Theme.spMd;
+                            if (top < bodyScroll.contentY || bottom > bodyScroll.contentY + bodyScroll.height) {
+                                scrollAnim.stop();
+                                const y = top < bodyScroll.contentY ? top : Math.min(top, bottom - bodyScroll.height);
+                                bodyScroll.contentY = Math.max(0, Math.min(y, bodyScroll.contentHeight - bodyScroll.height));
+                            }
+                        }
+                        onHeightChanged: if (keyItem.recording) Qt.callLater(keyItem.reveal)
+                        Text {
+                            visible: keyItem.modelData.first
+                            Layout.fillWidth: true
+                            Layout.topMargin: Theme.spLg
+                            color: Theme.textDim
+                            font.pixelSize: Theme.fsSm
+                            font.weight: Theme.fwTitle
+                            textFormat: Text.PlainText
+                            text: I18n.t("hotkeys.group." + keyItem.modelData.group)
+                        }
                         SettingsRow {
                             id: keyRow
-                            readonly property var modelData: keyItem.modelData
-                            readonly property string aid: String(keyRow.modelData.id)
-                            readonly property bool rec: keysRoot.capturingId === keyRow.aid
-                            readonly property bool changed: String(keyRow.modelData.sequence) !== String(keyRow.modelData.defaultSequence)
-                            objectName: "settings-key-" + keyRow.aid
-                            label: keyRow.modelData.label
-                            Text {
-                                visible: keyRow.rec
-                                textFormat: Text.PlainText
-                                text: I18n.t("settings.keys.recordHint")
-                                color: Theme.textDim
-                                font.pixelSize: Theme.fsXs
-                            }
-                            Text {
-                                visible: !keyRow.rec && keyRow.changed
-                                textFormat: Text.PlainText
-                                text: I18n.t("settings.keys.changed")
-                                color: Theme.textDim
-                                font.pixelSize: Theme.fsXs
-                            }
-                            Rectangle {
-                                id: keyCap
-                                Layout.preferredWidth: Theme.px(96)
-                                Layout.preferredHeight: Theme.px(28)
-                                radius: Theme.radiusMd
-                                // N/X-Set-StyleKeys: a dim hairline cap with dim key
-                                // text (R4-086); an unbound action is a dashed cap
-                                // with "—" (R4-087). Recording and focus stay bright.
-                                readonly property bool unbound: !keyRow.rec && String(keyRow.modelData.sequence).length === 0
-                                color: keyRow.changed && !keyRow.rec && !root.quiet ? Theme.borderStrong : "transparent"
-                                border.width: keyCap.unbound && !capFocus.activeFocus ? 0 : 1
-                                border.color: keyRow.rec ? Theme.text : (capFocus.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong)
-                                DashedRect {
-                                    anchors.fill: parent
-                                    visible: keyCap.unbound && !capFocus.activeFocus
-                                    radius: keyCap.radius
-                                    strokeColor: Theme.borderStrong
-                                }
-                                Text {
-                                    anchors.centerIn: parent
-                                    textFormat: Text.PlainText
-                                    text: keyRow.rec ? (keysRoot.candidate.length > 0 ? AppController.keyText(keysRoot.candidate) : I18n.t("settings.keys.press"))
-                                         : (String(keyRow.modelData.sequence).length > 0 ? AppController.keyText(keyRow.modelData.sequence) : "—")
-                                    color: keyRow.rec || keyRow.changed ? Theme.text : (keyCap.unbound ? Theme.textDim : Theme.textMuted)
-                                    font.family: keyRow.rec && keysRoot.candidate.length === 0 ? Theme.fontUi : Theme.fontMono
-                                    font.pixelSize: Theme.fsSm
-                                    font.weight: keyRow.changed || keyRow.rec ? Theme.fwHeading : Theme.fwBody
-                                }
-                                // Tab lands here; Enter or Space starts recording, and
-                                // while recording every key is heard.
-                                Item {
-                                    id: capFocus
-                                    objectName: "hotkey-chip-" + keyRow.aid
-                                    anchors.fill: parent
-                                    activeFocusOnTab: true
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: keyRow.label
-                                    Keys.onPressed: (event) => {
-                                        if (!keyRow.rec) {
-                                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                                                keysRoot.start(keyRow.aid);
-                                                event.accepted = true;
+                            objectName: "settings-key-" + keyItem.modelData.id
+                            label: keyItem.modelData.label
+                            GridLayout {
+                                columns: keyRow.width > Theme.px(400) ? 2 : 1
+                                columnSpacing: Theme.spSm
+                                rowSpacing: Theme.spXs
+                                Repeater {
+                                    model: keyItem.modelData.bindings
+                                    delegate: RowLayout {
+                                        id: binding
+                                        required property var modelData
+                                        required property int index
+                                        readonly property string aid: String(binding.modelData.id)
+                                        readonly property bool rec: keysRoot.capturingId === binding.aid
+                                        readonly property bool changed: String(binding.modelData.sequence) !== String(binding.modelData.defaultSequence)
+                                        readonly property string currentKey: String(binding.modelData.sequence || "")
+                                        readonly property string title: binding.index === 0 ? keyRow.label
+                                            : I18n.t("settings.keys.alternative").arg(keyRow.label)
+                                        spacing: Theme.spXs
+                                        Layout.alignment: Qt.AlignRight
+                                        Rectangle {
+                                            id: keyCap
+                                            Layout.preferredWidth: Math.max(Theme.px(72), Math.min(Theme.px(164), capText.implicitWidth + 2 * Theme.spLg))
+                                            Layout.preferredHeight: Theme.px(28)
+                                            radius: Theme.radiusMd
+                                            readonly property bool unbound: !binding.rec && binding.currentKey.length === 0
+                                            color: binding.rec ? Theme.accentSoft : capMouse.containsMouse ? Theme.panel3 : "transparent"
+                                            border.width: keyCap.unbound && !capFocus.activeFocus ? 0 : 1
+                                            border.color: binding.rec ? Theme.accent : (capFocus.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong)
+                                            DashedRect {
+                                                anchors.fill: parent
+                                                visible: keyCap.unbound && !capFocus.activeFocus
+                                                radius: keyCap.radius
+                                                strokeColor: Theme.borderStrong
                                             }
-                                            return;
+                                            Text {
+                                                id: capText
+                                                anchors.centerIn: parent
+                                                width: Math.max(0, keyCap.width - 2 * Theme.spSm)
+                                                horizontalAlignment: Text.AlignHCenter
+                                                elide: Text.ElideMiddle
+                                                textFormat: Text.PlainText
+                                                text: binding.rec ? (keysRoot.candidate.length ? AppController.keyText(keysRoot.candidate) : I18n.t("settings.keys.press"))
+                                                    : binding.currentKey.length ? AppController.keyText(binding.currentKey) : "—"
+                                                color: binding.rec || binding.changed ? Theme.text : (keyCap.unbound ? Theme.textDim : Theme.textMuted)
+                                                font.family: binding.rec && !keysRoot.candidate.length ? Theme.fontUi : Theme.fontMono
+                                                font.pixelSize: Theme.fsSm
+                                                font.weight: binding.changed || binding.rec ? Theme.fwHeading : Theme.fwBody
+                                            }
+                                            Item {
+                                                id: capFocus
+                                                objectName: "hotkey-chip-" + binding.aid
+                                                anchors.fill: parent
+                                                activeFocusOnTab: true
+                                                Accessible.role: Accessible.Button
+                                                Accessible.name: binding.title
+                                                Accessible.description: keyCap.unbound ? I18n.t("common.notSet") : capText.text
+                                                Accessible.onPressAction: capFocus.activate()
+                                                function activate() {
+                                                    capFocus.forceActiveFocus();
+                                                    if (binding.rec) keysRoot.cancel();
+                                                    else keysRoot.start(binding.aid, keyItem);
+                                                }
+                                                Keys.onShortcutOverride: event => { if (binding.rec) event.accepted = true; }
+                                                Keys.onPressed: event => {
+                                                    if (!binding.rec) {
+                                                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                                            if (!event.isAutoRepeat) keysRoot.start(binding.aid, keyItem);
+                                                            event.accepted = true;
+                                                        }
+                                                        return;
+                                                    }
+                                                    if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+                                                        if (keysRoot.pending && conflict.item) {
+                                                            keyItem.chooseConflict();
+                                                            event.accepted = true;
+                                                        } else {
+                                                            keysRoot.cancel();
+                                                            event.accepted = false;
+                                                        }
+                                                        return;
+                                                    }
+                                                    keysRoot.hear(event);
+                                                    event.accepted = true;
+                                                }
+                                                onActiveFocusChanged: if (activeFocus) Qt.callLater(keyItem.reveal)
+                                            }
+                                            MouseArea {
+                                                id: capMouse
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                hoverEnabled: true
+                                                onClicked: capFocus.activate()
+                                            }
+                                            ToolTip.visible: !binding.rec && capMouse.containsMouse
+                                            ToolTip.delay: 600
+                                            ToolTip.text: binding.title + " · " + (keyCap.unbound ? I18n.t("hotkeys.edit") : capText.text)
                                         }
-                                        // Tab reaches the box's buttons while it asks
-                                        // (IDIOT-SHELL-11).
-                                        if (keysRoot.pending && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
-                                            (keysRoot.canReplace ? replaceBtn : otherBtn).forceActiveFocus(Qt.TabFocusReason);
-                                            event.accepted = true;
-                                            return;
+                                        Text {
+                                            visible: binding.changed && !binding.rec
+                                            Layout.preferredWidth: Theme.px(24)
+                                            Layout.preferredHeight: Theme.px(28)
+                                            textFormat: Text.PlainText
+                                            text: "↺"
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            color: resetMA.hovered ? Theme.text : Theme.textDim
+                                            font.pixelSize: Theme.fsMd
+                                            ClickArea {
+                                                id: resetMA
+                                                objectName: "hotkeys-reset-" + binding.aid
+                                                label: I18n.t("settings.keys.reset").arg(String(binding.modelData.defaultSequence).length
+                                                    ? AppController.keyText(binding.modelData.defaultSequence) : I18n.t("common.notSet"))
+                                                onActivated: {
+                                                    capFocus.forceActiveFocus(Qt.TabFocusReason);
+                                                    keysRoot.start(binding.aid, keyItem);
+                                                    keysRoot.propose(String(binding.modelData.defaultSequence), true);
+                                                }
+                                            }
                                         }
-                                        keysRoot.hear(event);
-                                        event.accepted = true;
-                                    }
-                                    // Leaving the row stops the recording: it stayed
-                                    // armed with every global key dead (IDIOT-SHELL-10).
-                                    // The box under the row is part of it.
-                                    onActiveFocusChanged: if (!activeFocus && keyRow.rec) Qt.callLater(function () {
-                                        for (let p = capFocus.Window.activeFocusItem; p; p = p.parent)
-                                            if (p === keyItem) return;
-                                        if (keyRow.rec) keysRoot.cancel();
-                                    })
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        capFocus.forceActiveFocus();
-                                        if (keyRow.rec) keysRoot.cancel(); else keysRoot.start(keyRow.aid);
                                     }
                                 }
                             }
-                            // "вернуть g x": back to the catalogue's own key.
-                            Text {
-                                visible: keyRow.changed && !keyRow.rec
-                                Layout.preferredWidth: Theme.px(64)
-                                textFormat: Text.PlainText
-                                text: I18n.t("settings.keys.reset").arg(String(keyRow.modelData.defaultSequence).length > 0
-                                                                         ? AppController.keyText(keyRow.modelData.defaultSequence) : "—")
-                                color: resetMA.hovered ? Theme.text : Theme.textDim
-                                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                                font.pixelSize: Theme.fsXs
-                                elide: Text.ElideRight
-                                ClickArea {
-                                    id: resetMA
-                                    objectName: "hotkeys-reset-" + keyRow.aid
-                                    label: I18n.t("hotkeys.reset")
-                                    onActivated: {
-                                        const id = keyRow.aid;
-                                        AppController.resetShortcut(id);
-                                        keysRoot.refocus(id);
-                                    }
-                                }
-                            }
-                            Item { visible: !(keyRow.changed && !keyRow.rec); Layout.preferredWidth: Theme.px(64) }
                         }
-                        // The key heard is someone else's: replace it there, or pick another.
-                        Rectangle {
-                            objectName: "settings-keys-conflict"
-                            visible: keyRow.rec && keysRoot.pending
+                        Text {
+                            visible: keyItem.recording
+                            Layout.fillWidth: true
+                            Layout.bottomMargin: Theme.spSm
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            text: keysRoot.waitingForNext ? I18n.t("settings.keys.nextKey") : I18n.t("settings.keys.recordHint")
+                            color: Theme.textDim
+                            font.pixelSize: Theme.fsXs
+                        }
+                        Loader {
+                            id: conflict
+                            active: keyItem.recording && keysRoot.pending
+                            visible: active
                             Layout.fillWidth: true
                             Layout.topMargin: Theme.spSm
                             Layout.bottomMargin: Theme.spLg
-                            implicitHeight: conflictCol.implicitHeight + 2 * Theme.spXl
-                            radius: Theme.radiusLg
-                            color: "transparent"
-                            border.color: Theme.fieldBorder
-                            border.width: 1
-                            ColumnLayout {
-                                id: conflictCol
-                                anchors.left: parent.left; anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.margins: Theme.spXl
-                                spacing: Theme.spLg
-                                Text {
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.WordWrap
-                                    textFormat: Text.StyledText
-                                    color: Theme.textMuted
-                                    font.pixelSize: Theme.fsSm
-                                    text: keysRoot.reserved.length > 0 ? keysRoot.reserved
-                                        : keysRoot.soft.length > 0 && keysRoot.conflictId.length === 0 ? keysRoot.soft
-                                        : keysRoot.conflictBuiltin
-                                          ? I18n.t("hotkeys.conflict.builtin").arg(AppController.shortcutLabel(keysRoot.conflictId))
-                                          : I18n.t("settings.keys.conflict").arg(AppController.keyText(keysRoot.candidate)).arg(AppController.shortcutLabel(keysRoot.conflictId))
-                                }
-                                RowLayout {
-                                    spacing: Theme.spMd
-                                    PillButton {
-                                        id: replaceBtn
-                                        objectName: "settings-keys-replace"
-                                        visible: keysRoot.reserved.length === 0 && !keysRoot.conflictBuiltin
-                                        text: keysRoot.soft.length > 0 && keysRoot.conflictId.length === 0
-                                              ? I18n.t("settings.keys.takeAnyway") : I18n.t("settings.keys.replace")
-                                        primary: true
-                                        onClicked: keysRoot.commit()
+                            sourceComponent: Rectangle {
+                                objectName: "settings-keys-conflict"
+                                Connections {
+                                    target: keyItem
+                                    function onChooseConflict() {
+                                        (keysRoot.canReplace ? replaceBtn : otherBtn).forceActiveFocus(Qt.TabFocusReason);
                                     }
-                                    PillButton {
-                                        id: otherBtn
-                                        objectName: "settings-keys-other"
-                                        text: I18n.t("settings.keys.other")
-                                        onClicked: {
-                                            keysRoot.candidate = ""; keysRoot.conflictId = ""; keysRoot.reserved = ""; keysRoot.soft = "";
-                                            capFocus.forceActiveFocus();  // and listen again
+                                }
+                                Keys.onEscapePressed: {
+                                    keysRoot.refocus(keysRoot.capturingId);
+                                    keysRoot.cancel();
+                                }
+                                implicitHeight: conflictCol.implicitHeight + 2 * Theme.spXl
+                                radius: Theme.radiusLg
+                                color: "transparent"
+                                border.color: Theme.fieldBorder
+                                border.width: 1
+                                ColumnLayout {
+                                    id: conflictCol
+                                    anchors.left: parent.left; anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.margins: Theme.spXl
+                                    spacing: Theme.spLg
+                                    Text {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
+                                        color: Theme.textMuted
+                                        font.pixelSize: Theme.fsSm
+                                        text: keysRoot.reserved.length > 0 ? keysRoot.reserved
+                                            : keysRoot.soft.length > 0 && keysRoot.conflictId.length === 0 ? keysRoot.soft
+                                            : keysRoot.conflictBuiltin
+                                              ? I18n.t("hotkeys.conflict.builtin").arg(AppController.shortcutLabel(keysRoot.conflictId))
+                                              : I18n.t("settings.keys.conflict").arg(AppController.keyText(keysRoot.candidate)).arg(AppController.shortcutLabel(keysRoot.conflictId))
+                                    }
+                                GridLayout {
+                                    Layout.fillWidth: true
+                                    columns: width < replaceBtn.implicitWidth + otherBtn.implicitWidth + Theme.spMd ? 1 : 2
+                                    columnSpacing: Theme.spMd
+                                    rowSpacing: Theme.spSm
+                                        PillButton {
+                                            id: replaceBtn
+                                            objectName: "settings-keys-replace"
+                                            visible: keysRoot.reserved.length === 0 && !keysRoot.conflictBuiltin
+                                            text: keysRoot.soft.length > 0 && keysRoot.conflictId.length === 0
+                                                  ? I18n.t("settings.keys.takeAnyway") : I18n.t("settings.keys.replace")
+                                            primary: true
+                                            onClicked: keysRoot.commit()
+                                        }
+                                        PillButton {
+                                            id: otherBtn
+                                            objectName: "settings-keys-other"
+                                            text: I18n.t("settings.keys.other")
+                                            onClicked: {
+                                        const id = keysRoot.capturingId;
+                                        const chip = keysRoot._chip(keysRoot.recordingRow, "hotkey-chip-" + id);
+                                        if (chip) chip.forceActiveFocus(Qt.TabFocusReason);
+                                        keysRoot.start(id);
+                                            }
                                         }
                                     }
                                 }
@@ -4257,9 +4419,7 @@ Item {
                     checked: !(root.settings.shortcuts && root.settings.shortcuts.mouseHints === false)
                     onToggled: (checked) => root.set("shortcuts", "mouseHints", checked)
                 }
-                // Every custom binding at once: the same two-step as the
-                // Hotkeys panel's reset-all, it went on one click
-                // (IDIOT-SHELL-13).
+                // Never reset the entire keymap on one press or a double click.
                 ActRow {
                     id: keysResetAll
                     objectName: "settings-keys-reset-all"
@@ -4294,10 +4454,27 @@ Item {
             id: intSection
             spacing: 0
 
-            readonly property var catalog: AppController.integrationCatalog()
+            readonly property var catalog: root.visibleProviders
+            readonly property var primary: catalog.filter(p => !Idx.otherProvider(p.id))
+            readonly property var others: catalog.filter(p => Idx.otherProvider(p.id))
+            property bool showOthers: false
+            onCurrentChanged: {
+                if (current.length && Idx.otherProvider(current)) showOthers = true;
+                if (root.searching) Qt.callLater(root._applySearchMarks);
+            }
+            function step(fromId, delta) {
+                const shown = showOthers ? catalog : primary;
+                const currentIndex = shown.findIndex(p => p.id === fromId);
+                const next = shown[(currentIndex + shown.length + delta) % shown.length];
+                if (!next) return;
+                root.pickedTracker = next.id;
+                const button = root._findChildByName(intSection, "int-list-" + next.id + "-click");
+                if (button) button.forceActiveFocus(Qt.TabFocusReason);
+            }
             // The picked tracker: the first connected one, else the first.
             readonly property string current: {
-                if (root.pickedTracker.length > 0) return root.pickedTracker;
+                if (root.pickedTracker.length && catalog.some(p => p.id === root.pickedTracker))
+                        return root.pickedTracker;
                 for (let i = 0; i < intSection.catalog.length; i++) {
                     const c = (root.settings.integrations || {})[intSection.catalog[i].id] || {};
                     if (c.connected === true) return intSection.catalog[i].id;
@@ -4310,7 +4487,7 @@ Item {
             Timer { interval: 60000; running: intSection.visible && AppController.appActive; repeat: true; onTriggered: intSection._tick++ }
             readonly property var health: {
                 const out = {};
-                const rows = (intSection._tick, intSection.secretsRev, AppController.integrationHealth());
+                const rows = intSection._tick >= 0 && intSection.connectionsRev >= 0 ? AppController.integrationHealth() : [];
                 for (let i = 0; i < rows.length; i++) out[rows[i].id] = rows[i];
                 return out;
             }
@@ -4319,19 +4496,13 @@ Item {
             property string dcProvider: ""
             property string dcCode: ""
             property string dcUri: ""
-            // Bumped on every keychain change: secrets are read through an
-            // invokable, so the bindings reference this counter.
-            property int secretsRev: 0
-            property int statusMapRev: 0
-            Connections {
-                target: AppController
-                function onAppSettingsJsonChanged() { intSection.statusMapRev++; }
-            }
+            // Invokables have no NOTIFY signal. Keep one revision for everything
+            // that can change the set of connections, including an unlocked
+            // keychain. Qt's AOT compiler can drop unused comma expressions.
+            property int configRev: 0
+            readonly property int connectionsRev: intSection.configRev + root._secretsRev
             // A sign-in that still needs a scope field: id → empty labels.
             property var pendingFields: ({})
-            // Bumped after every credential sign-in; the login fields bind to
-            // it so a finished attempt never leaves a password on screen.
-            property int loginRev: 0
             Connections {
                 target: AppController
                 function onOauthDeviceCode(provider, code, uri) {
@@ -4339,12 +4510,35 @@ Item {
                     intSection.dcCode = code
                     intSection.dcUri = uri
                 }
-                function onIntegrationSecretsChanged() { intSection.secretsRev++ }
-                function onIntegrationLoginFinished(provider, ok) { intSection.loginRev++ }
+                function onActiveProfileChanged() { intSection.configRev++ }
+                function onAppSettingsJsonChanged() { intSection.configRev++ }
+                function onIntegrationActionFinished() { intSection._tick++ }
                 function onIntegrationNeedsFields(provider, labels) {
                     const next = Object.assign({}, intSection.pendingFields)
                     next[provider] = labels
                     intSection.pendingFields = next
+                }
+            }
+
+            RowLayout {
+                objectName: "int-keychain-problems"
+                readonly property var problem: AppController.keychainProblem
+                visible: !!problem && !!problem.name && !!problem.dismissed
+                Layout.fillWidth: true
+                spacing: Theme.spMd
+                Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: I18n.t(AppController.keychainProblem.reading ? "keychain.readTitle" : "keychain.title")
+                                .arg(AppController.keychainProblem.name || "")
+                    color: Theme.warning
+                    font.pixelSize: Theme.fsSm
+                }
+                PillButton {
+                    objectName: "int-keychain-retry"
+                    text: I18n.t("keychain.retry")
+                    onClicked: AppController.retryKeychain()
                 }
             }
 
@@ -4356,8 +4550,7 @@ Item {
                 Layout.bottomMargin: Theme.spLg
                 wrapMode: Text.WordWrap
                 textFormat: Text.PlainText
-                text: I18n.t(Qt.platform.os === "windows" ? "settings.integrations.secretsFileWin"
-                                                          : "settings.integrations.secretsFile")
+                text: I18n.t("settings.integrations.sessionOnly")
                 color: Theme.textDim
                 font.pixelSize: Theme.fsSm
             }
@@ -4377,83 +4570,136 @@ Item {
                     Layout.alignment: Qt.AlignTop
                     spacing: 0
                     Repeater {
-                        model: intSection.catalog
-                        delegate: Item {
-                            id: trk
-                            required property var modelData
-                            readonly property string tid: String(trk.modelData.id)
-                            readonly property var conf: (root.settings.integrations && root.settings.integrations[trk.tid]) || ({})
-                            readonly property bool isConn: trk.conf.connected === true
-                            readonly property var h: intSection.health[trk.tid] || ({})
-                            readonly property bool failing: trk.isConn && (trk.h.failing === true || trk.h.offline === true)
-                            readonly property bool sel: intSection.current === trk.tid
-                            objectName: "int-list-" + trk.tid
-                            Layout.fillWidth: true
-                            implicitHeight: Theme.px(34)
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: Theme.spMd
-                                spacing: Theme.spMd
-                                // The state as a dot: filled when connected
-                                // (red when the sign-in fails), a ring when not.
-                                Rectangle {
-                                    Layout.preferredWidth: Theme.px(6); Layout.preferredHeight: Theme.px(6)
-                                    radius: width / 2
-                                    color: !trk.isConn ? "transparent"
-                                         : trk.failing ? (root.quiet ? "transparent" : Theme.danger)
-                                         : (root.quiet ? Theme.textMuted : Theme.success)
-                                    border.width: 1
-                                    border.color: !trk.isConn ? Theme.textDim
-                                                : trk.failing ? (root.quiet ? Theme.text : Theme.danger)
-                                                : (root.quiet ? Theme.textMuted : Theme.success)
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    textFormat: Text.PlainText
-                                    text: trk.modelData.name
-                                    color: trk.sel ? Theme.text : Theme.textMuted
-                                    font.pixelSize: Theme.fsMd
-                                    font.weight: trk.sel && !root.quiet ? Theme.fwTitle : Theme.fwBody
-                                    elide: Text.ElideRight
-                                    CursorBar {
-                                        shown: trk.sel
-                                        anchors.left: parent.left
-                                        anchors.top: parent.bottom
-                                        anchors.topMargin: Theme.sp2xs
-                                    }
-                                }
-                                Text {
-                                    visible: trk.isConn
-                                    textFormat: Text.PlainText
-                                    text: AppController.disabledTrackers.indexOf(trk.tid) >= 0 ? I18n.t("settings.trk.state.off")
-                                        : trk.failing ? I18n.t(trk.h.offline ? "settings.trk.state.offline" : "settings.trk.state.failing")
-                                        : (trk.conf.writeStatus === true ? I18n.t("settings.trk.state.write") : I18n.t("settings.trk.state.read"))
-                                    color: trk.failing && !root.quiet ? Theme.danger : Theme.textDim
-                                    font.pixelSize: Theme.fsXs
+                        model: intSection.primary
+                        delegate: TrackerChoice {}
+                    }
+                    Item {
+                        objectName: "int-more"
+                        visible: intSection.others.length > 0
+                        Layout.fillWidth: true
+                        Layout.topMargin: Theme.spSm
+                        implicitHeight: Math.max(Theme.px(36), moreLabel.implicitHeight + 2 * Theme.spSm)
+                        Text {
+                            id: moreLabel
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.leftMargin: Theme.spMd
+                            anchors.right: parent.right
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fsSm
+                            text: (intSection.showOthers ? "▾ " : "▸ ") + I18n.t("settings.trk.others")
+                        }
+                        ClickArea {
+                            objectName: "int-more-click"
+                            label: I18n.t("settings.trk.others")
+                            checkable: true
+                            checked: intSection.showOthers
+                            onActivated: intSection.showOthers = !intSection.showOthers
+                            Keys.onRightPressed: intSection.showOthers = true
+                            Keys.onLeftPressed: intSection.showOthers = false
+                        }
+                    }
+                    Repeater {
+                        model: intSection.others
+                        delegate: TrackerChoice { visible: intSection.showOthers }
+                    }
+                    component TrackerChoice: Item {
+                        id: trk
+                        required property var modelData
+                        readonly property string tid: String(trk.modelData.id)
+                        readonly property var conf: (root.settings.integrations && root.settings.integrations[trk.tid]) || ({})
+                        readonly property bool isConn: trk.conf.connected === true
+                        readonly property var h: intSection.health[trk.tid] || ({})
+                        readonly property bool failing: trk.isConn && (trk.h.failing === true || trk.h.offline === true)
+                        readonly property bool sel: intSection.current === trk.tid
+                        objectName: "int-list-" + trk.tid
+                        Layout.fillWidth: true
+                        implicitHeight: Theme.px(34)
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.spMd
+                            spacing: Theme.spMd
+                            // The state as a dot: filled when connected
+                            // (red when the sign-in fails), a ring when not.
+                            Rectangle {
+                                Layout.preferredWidth: Theme.px(6); Layout.preferredHeight: Theme.px(6)
+                                radius: width / 2
+                                color: !trk.isConn ? "transparent"
+                                     : trk.failing ? (root.quiet ? "transparent" : Theme.danger)
+                                     : (root.quiet ? Theme.textMuted : Theme.success)
+                                border.width: 1
+                                border.color: !trk.isConn ? Theme.textDim
+                                            : trk.failing ? (root.quiet ? Theme.text : Theme.danger)
+                                            : (root.quiet ? Theme.textMuted : Theme.success)
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: trk.modelData.name
+                                color: trk.sel ? Theme.text : Theme.textMuted
+                                font.pixelSize: Theme.fsMd
+                                font.weight: trk.sel && !root.quiet ? Theme.fwTitle : Theme.fwBody
+                                elide: Text.ElideRight
+                                CursorBar {
+                                    shown: trk.sel
+                                    anchors.left: parent.left
+                                    anchors.top: parent.bottom
+                                    anchors.topMargin: Theme.sp2xs
                                 }
                             }
-                            ClickArea {
-                                objectName: "int-list-" + trk.tid + "-click"
-                                label: trk.modelData.name
-                                showTip: false
-                                role: Accessible.PageTab
-                                checkable: true
-                                checked: trk.sel
-                                onActivated: root.pickedTracker = trk.tid
+                            Text {
+                                visible: trk.isConn
+                                textFormat: Text.PlainText
+                                text: AppController.disabledTrackers.indexOf(trk.tid) >= 0 ? I18n.t("settings.trk.state.off")
+                                    : trk.failing ? I18n.t(trk.h.offline ? "settings.trk.state.offline" : "settings.trk.state.failing")
+                                    : (root.hasWriteAccess(trk.conf) ? I18n.t("settings.trk.state.write") : I18n.t("settings.trk.state.read"))
+                                color: trk.failing && !root.quiet ? Theme.danger : Theme.textDim
+                                font.pixelSize: Theme.fsXs
                             }
+                        }
+                        ClickArea {
+                            objectName: "int-list-" + trk.tid + "-click"
+                            label: trk.modelData.name
+                            showTip: false
+                            role: Accessible.PageTab
+                            checkable: true
+                            checked: trk.sel
+                            activeFocusOnTab: trk.sel || activeFocus
+                                    || (intSection.showOthers && !Idx.otherProvider(intSection.current)
+                                        && intSection.others.length > 0 && trk.tid === intSection.others[0].id)
+                                    || (!intSection.showOthers && Idx.otherProvider(intSection.current)
+                                        && trk.tid === intSection.primary[0].id)
+                            onActivated: root.pickedTracker = trk.tid
+                            Keys.onDownPressed: intSection.step(trk.tid, 1)
+                            Keys.onUpPressed: intSection.step(trk.tid, -1)
                         }
                     }
                 }
 
-                // The picked tracker. Every card is built (the dialogs and the
-                // fields keep their state); only the picked one shows.
+                // One form per visited provider. Preserve partially entered
+                // fields across switches without building unused providers.
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignTop
                     spacing: 0
                     Repeater {
                         model: intSection.catalog
-                        delegate: ColumnLayout {
+                        delegate: Loader {
+                            id: cardHost
+                            required property var modelData
+                            objectName: "int-slot-" + cardHost.modelData.id
+                            readonly property bool chosen: intSection.current === String(cardHost.modelData.id)
+                            Layout.fillWidth: true
+                            visible: chosen
+                            active: false
+                            asynchronous: false
+                            Component.onCompleted: if (chosen) active = true
+                            onChosenChanged: if (chosen) active = true
+                            sourceComponent: ProviderCard { modelData: cardHost.modelData }
+                        }
+                        component ProviderCard: ColumnLayout {
                             id: intCard
                             required property var modelData
                             readonly property string intKey: String(intCard.modelData.id)
@@ -4465,7 +4711,7 @@ Item {
                             // Switched off (dogfood 2026-10-23 #7): nothing syncs or
                             // writes, the sign-in and the cards stay.
                             readonly property bool trackerOff: AppController.disabledTrackers.indexOf(intCard.intKey) >= 0
-                            readonly property bool isConn: intCard.conf.connected === true
+                            readonly property bool isConn: !intCard.archiveOnly && intCard.conf.connected === true
                             readonly property var liveState: AppController.integrationStates[intCard.intKey] || ({})
                             readonly property bool offline: !!intCard.liveState.offline
                             readonly property int outOfScope: intCard.liveState.outOfScope || 0
@@ -4506,6 +4752,20 @@ Item {
                             readonly property bool canOneClick: intCard.modelData.oauthReady === true
                                 || (intCard.isOAuth && intCard.conf.clientId !== undefined && String(intCard.conf.clientId).length > 0)
                             property bool advanced: false
+                            readonly property bool archiveOnly: modelData.archiveOnly === true
+                            readonly property var serverField: (modelData.fields || []).find(f => f.key === "baseUrl" || f.key === "host")
+                            function searchField(key) {
+                                if (archiveOnly) return null;
+                                if (!key && serverField && !isConn) key = serverField.key;
+                                if (!key) return null;
+                                if (isConn && filterField && key === filterField.key) return filterRow;
+                                if (isConn || canOneClick) advanced = true;
+                                for (let i = 0; i < fieldsRep.count; ++i) {
+                                    const row = fieldsRep.itemAt(i) as ProviderField;
+                                    if (row && row.fieldKey === key) return row;
+                                }
+                                return null;
+                            }
                             function columnName(id) {
                                 const list = AppController.statuses
                                 for (let i = 0; i < list.length; i++) if (list[i].id === id) return list[i].name
@@ -4522,14 +4782,28 @@ Item {
                             readonly property var missingFields: intSection.pendingFields[intCard.intKey] || []
                             onMissingFieldsChanged: if (intCard.missingFields.length > 0) intCard.advanced = true
                             readonly property string account: String(intCard.conf.account || intCard.conf.email || intCard.conf.login || intCard.conf.username || "")
+                            readonly property var accounts: intSection.connectionsRev >= 0
+                                ? AppController.trackerConnections(intCard.intKey) : []
+                            readonly property bool choosing: root._secretsRev >= 0 && AppController.trackerConnectionBusy(intCard.intKey)
+                            readonly property var unavailable: intSection.connectionsRev >= 0
+                                ? AppController.trackerConnectionChange(intCard.intKey, "recover", "") : ({})
+                            function askForAccount(destination: string) {
+                                if (choosing || accountDialog.visible) return;
+                                intCard.commitFields();
+                                accountDialog.destination = destination;
+                                accountName.text = "";
+                                accountDialog.selected = destination === "add" ? ({}) :
+                                    AppController.trackerConnectionChange(intCard.intKey, destination, "");
+                                if (destination === "add" || accountDialog.selected.key) accountDialog.open();
+                            }
 
                             // Flush every field that is still mid-edit before an
                             // action: buttons never take focus from a TextField.
                             function commitFields() {
                                 const pending = []
                                 for (let i = 0; i < fieldsRep.count; ++i) {
-                                    const row = fieldsRep.itemAt(i)
-                                    if (!row || !row.pendingText) continue
+                                    const row = fieldsRep.itemAt(i) as ProviderField
+                                    if (!row) continue
                                     const text = row.pendingText()
                                     if (text !== null) pending.push({ row: row, text: text })
                                 }
@@ -4573,14 +4847,170 @@ Item {
                                 }
                                 LinkText {
                                     objectName: "int-disconnect-" + intCard.intKey
-                                    visible: intCard.isConn
-                                    text: I18n.t("settings.trk.signOut")
-                                    onActivated: {
-                                        // A deliberate disconnect starts the card over.
-                                        IntegrationActivity.clear(intCard.intKey)
-                                        AppController.disconnectIntegration(intCard.intKey)
+                                    visible: intCard.conf.connected === true
+                                        || (root._secretsRev >= 0 && AppController.hasIntegrationSecret(intCard.intKey, "token"))
+                                        || !!(intCard.conf.heldSecrets || []).length
+                                    text: I18n.t(intCard.isConn ? "settings.trk.signOut" : "trackerGrant.forget")
+                                    onActivated: accessDialog.open()
+                                }
+                            }
+                            // A single login needs no selector. A second one gets
+                            // its own keys even when the server address is identical.
+                            LinkText {
+                                objectName: "int-account-add-" + intCard.intKey
+                                visible: intCard.isConn && intCard.accounts.length === 1
+                                enabled: !intCard.choosing
+                                text: I18n.t(intCard.choosing ? "trackerAccount.reading" : "trackerAccount.add")
+                                onActivated: intCard.askForAccount("add")
+                            }
+                            SettingsRow {
+                                objectName: "int-connection-" + intCard.intKey
+                                Layout.fillWidth: true
+                                visible: intCard.accounts.length > 1
+                                label: I18n.t("trackerAccount.label")
+                                status: intCard.choosing ? I18n.t("trackerAccount.reading") : ""
+                                ValueMenu {
+                                    id: accountMenu
+                                    name: "int-account-menu-" + intCard.intKey
+                                    enabled: !intCard.choosing
+                                    accessibleName: I18n.t("trackerAccount.label")
+                                    value: String(intCard.conf.connectionId || "primary")
+                                    display: {
+                                        const text = String((intCard.accounts[0] || {}).label || "");
+                                        return text.length > 32 ? text.slice(0, 30) + "…" : text;
+                                    }
+                                    options: {
+                                        const rows = intCard.accounts.filter(entry => entry.active || !entry.profileId ||
+                                            entry.profileId === AppController.activeProfileId ||
+                                            !AppController.profiles.some(profile => profile.id === entry.profileId))
+                                            .map(entry => ({value: entry.id, label: entry.label, keepCase: true}));
+                                        if (intCard.isConn) rows.push({value:"add", label:I18n.t("trackerAccount.add"), keepCase:true});
+                                        rows.push({value:"remove", label:I18n.t("trackerAccount.remove"), keepCase:true});
+                                        return rows;
+                                    }
+                                    onPicked: destination => {
+                                        if (destination !== accountMenu.value) intCard.askForAccount(destination);
                                     }
                                 }
+                            }
+                            LinkText {
+                                objectName: "int-account-recover-" + intCard.intKey
+                                visible: !!intCard.unavailable.key
+                                enabled: !intCard.choosing
+                                text: I18n.t("trackerAccount.recover").arg(String(intCard.unavailable.to || ""))
+                                onActivated: intCard.askForAccount("recover")
+                            }
+                            SmallDialog {
+                                id: accountDialog
+                                objectName: "int-account-dialog-" + intCard.intKey
+                                property string destination: ""
+                                property var selected: ({})
+                                readonly property bool adding: destination === "add"
+                                readonly property bool removing: destination === "remove"
+                                readonly property bool recovering: destination === "recover"
+                                readonly property var proposal: adding
+                                    ? (visible && accountName.text.trim()
+                                        ? AppController.trackerConnectionChange(intCard.intKey, "add", accountName.text) : ({}))
+                                    : selected
+                                eyebrow: [intCard.modelData.name, accountDialog.proposal.profile ||
+                                    String((intCard.accounts[0] || {}).profileName || "")].filter(Boolean).join(" · ")
+                                title: accountDialog.adding ? I18n.t("trackerAccount.confirmAdd").arg(intCard.modelData.name)
+                                    : accountDialog.removing ? I18n.t("trackerAccount.confirmRemove").arg(String(accountDialog.selected.from || ""))
+                                    : I18n.t("trackerAccount.move").arg(String(accountDialog.selected.to || ""))
+                                fact: accountDialog.removing
+                                    ? I18n.t("trackerAccount.removal").arg(String(accountDialog.selected.to || ""))
+                                    : accountDialog.recovering ? I18n.t("trackerAccount.recovery")
+                                    : I18n.t("trackerAccount.consequences")
+                                function apply() {
+                                    const change = accountDialog.proposal;
+                                    if (!change.key || intCard.choosing) return;
+                                    if (AppController.changeTrackerConnection(intCard.intKey, change.destination, change.name, change.key)) {
+                                        accountDialog.close();
+                                        intCard.advanced = (accountDialog.adding || accountDialog.recovering) && !intCard.canOneClick;
+                                    }
+                                }
+                                onOpened: {
+                                    if (accountDialog.adding) accountName.focusField();
+                                    else keepAccount.forceActiveFocus(Qt.TabFocusReason);
+                                }
+                                onAccepted: accountDialog.close()
+                                Connections {
+                                    target: AppController
+                                    function onActiveProfileChanged() { accountDialog.close(); }
+                                }
+                                DialogField {
+                                    id: accountName
+                                    fieldName: "int-account-name-" + intCard.intKey
+                                    visible: accountDialog.adding
+                                    label: I18n.t("trackerAccount.name")
+                                    placeholderText: I18n.t("trackerAccount.example")
+                                    maximumLength: 64
+                                    onAccepted: accountDialog.apply()
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: accountDialog.adding && !!accountName.text.trim() && !accountDialog.proposal.key
+                                    text: I18n.t("trackerAccount.invalidName")
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    color: Theme.warning
+                                    font.pixelSize: Theme.fsSm
+                                }
+                                buttons: [
+                                    PillButton { id: keepAccount; text: I18n.t("common.cancel"); onClicked: accountDialog.close() },
+                                    PillButton {
+                                        objectName: "int-account-apply-" + intCard.intKey
+                                        primary: !accountDialog.removing && !accountDialog.recovering
+                                        enabled: !!accountDialog.proposal.key && !intCard.choosing
+                                        text: I18n.t(accountDialog.adding ? "trackerAccount.add" :
+                                            accountDialog.recovering ? "trackerAccount.reconnect" :
+                                            accountDialog.removing ? "trackerAccount.remove" : "trackerAccount.select")
+                                        onClicked: accountDialog.apply()
+                                    }
+                                ]
+                            }
+                            SmallDialog {
+                                id: profileDialog
+                                objectName: "int-profile-change-" + intCard.intKey
+                                property var change: ({})
+                                eyebrow: [intCard.modelData.name, change.site, change.project].filter(Boolean).join(" · ")
+                                title: I18n.t("trackerProfile.confirm").arg(change.from || "").arg(change.to || "")
+                                fact: I18n.t("trackerProfile.consequences")
+                                onAccepted: profileDialog.close()
+                                onOpened: keepProfile.forceActiveFocus(Qt.TabFocusReason)
+                                buttons: [
+                                    PillButton { id: keepProfile; primary: true; text: I18n.t("common.cancel"); onClicked: profileDialog.close() },
+                                    PillButton {
+                                        objectName: "int-profile-apply-" + intCard.intKey
+                                        text: I18n.t("trackerProfile.apply")
+                                        onClicked: {
+                                            const choice = profileDialog.change;
+                                            profileDialog.close();
+                                            AppController.changeTrackerProfile(intCard.intKey, choice.destination, choice.key);
+                                            root._loadFromController();
+                                        }
+                                    }
+                                ]
+                            }
+                            SmallDialog {
+                                id: accessDialog
+                                objectName: "int-access-" + intCard.intKey
+                                eyebrow: String(intCard.conf.host || intCard.conf.baseUrl || intCard.conf.siteUrl || intCard.account || "")
+                                title: I18n.t(intCard.isConn ? "trackerGrant.disconnect" : "trackerGrant.forgetTitle").arg(intCard.modelData.name)
+                                fact: I18n.t(!intCard.isConn ? "trackerGrant.forgetOnly" : intCard.conf.authMode ? "trackerGrant.endSession" : "trackerGrant.keepPat")
+                                onAccepted: accessDialog.close()
+                                onOpened: keepAccess.forceActiveFocus(Qt.TabFocusReason)
+                                function finish(forget) {
+                                    accessDialog.close();
+                                    IntegrationActivity.clear(intCard.intKey);
+                                    if (forget) AppController.forgetIntegration(intCard.intKey);
+                                    else AppController.disconnectIntegration(intCard.intKey);
+                                }
+                                buttons: [
+                                    PillButton { id: keepAccess; primary: true; text: I18n.t("common.cancel"); onClicked: accessDialog.close() },
+                                    PillButton { visible: intCard.isConn; text: I18n.t("settings.trk.signOut"); onClicked: accessDialog.finish(false) },
+                                    PillButton { text: I18n.t("trackerGrant.forget"); onClicked: accessDialog.finish(true) }
+                                ]
                             }
                             Text {
                                 objectName: "int-off-note-" + intCard.intKey
@@ -4626,7 +5056,7 @@ Item {
 
                             // ── Not connected: how to get in.
                             ColumnLayout {
-                                visible: !intCard.isConn
+                                visible: !intCard.isConn && !intCard.archiveOnly
                                 Layout.fillWidth: true
                                 Layout.topMargin: Theme.spLg
                                 spacing: Theme.spMd
@@ -4693,7 +5123,8 @@ Item {
                                     LinkText {
                                         objectName: "int-card-advanced"
                                         visible: intCard.canOneClick
-                                        text: I18n.t(intCard.advanced ? "settings.trk.hideManual" : "settings.trk.manual")
+                                        text: I18n.t(intCard.advanced ? "settings.trk.hideManual"
+                                                      : intCard.serverField ? "settings.trk.serverOrToken" : "settings.trk.manual")
                                         onActivated: intCard.advanced = !intCard.advanced
                                     }
                                 }
@@ -4718,25 +5149,31 @@ Item {
                             // Credential / scope fields: secrets go to the OS
                             // keychain, never into state.json.
                             ColumnLayout {
-                                visible: intCard.advanced || (!intCard.canOneClick && !intCard.isConn)
+                                visible: !intCard.archiveOnly && (intCard.advanced || (!intCard.canOneClick && !intCard.isConn))
                                 Layout.fillWidth: true
                                 spacing: 0
+                                Text {
+                                    visible: ["jira", "gitlab", "github"].indexOf(intCard.intKey) >= 0
+                                    Layout.fillWidth: true
+                                    Layout.bottomMargin: Theme.spSm
+                                    wrapMode: Text.Wrap
+                                    textFormat: Text.PlainText
+                                    text: I18n.t("settings.trk.sso")
+                                    color: Theme.textDim
+                                    font.pixelSize: Theme.fsXs
+                                }
                                 Repeater {
                                     id: fieldsRep
                                     model: intCard.modelData.fields
-                                    delegate: SettingsTextRow {
-                                        required property var modelData
-                                        visible: intCard.filterField === null || modelData.key !== intCard.filterField.key || !intCard.isConn
-                                        label: modelData.label
-                                        placeholder: modelData.placeholder
-                                        mono: !!modelData.mono
-                                        secret: !!modelData.secret
-                                        value: modelData.secret
-                                               ? (intSection.secretsRev, AppController.integrationSecret(intCard.intKey, modelData.key))
-                                               : ((intCard.conf && intCard.conf[modelData.key]) || "")
-                                        onCommitted: (txt) => modelData.secret
-                                            ? AppController.setIntegrationSecret(intCard.intKey, modelData.key, txt)
-                                            : root.setNested("integrations", intCard.intKey, modelData.key, txt)
+                                    delegate: ProviderField {
+                                        visible: intCard.filterField === null || fieldKey !== intCard.filterField.key || !intCard.isConn
+                                        objectName: "int-field-" + intCard.intKey + "-" + fieldKey
+                                        value: secret && root._secretsRev >= 0
+                                               ? AppController.integrationSecret(intCard.intKey, fieldKey)
+                                               : ((intCard.conf && intCard.conf[fieldKey]) || "")
+                                        onCommitted: (txt) => secret
+                                            ? AppController.setIntegrationSecret(intCard.intKey, fieldKey, txt)
+                                            : root.setNested("integrations", intCard.intKey, fieldKey, txt)
                                     }
                                 }
                             }
@@ -4749,23 +5186,29 @@ Item {
                                 function credentials() {
                                     const out = ({})
                                     for (let i = 0; i < loginRep.count; ++i) {
-                                        const row = loginRep.itemAt(i)
+                                        const row = loginRep.itemAt(i) as ProviderField
                                         if (row && row.fieldKey) out[row.fieldKey] = row.currentText()
                                     }
                                     return out
                                 }
+                                Connections {
+                                    target: AppController
+                                    function onIntegrationLoginFinished(provider, ok) {
+                                        if (provider !== intCard.intKey) return;
+                                        // A password or one-time code is never reused. Keep
+                                        // the username after a failed attempt for an easy retry.
+                                        for (let i = 0; i < loginRep.count; ++i) {
+                                            const row = loginRep.itemAt(i) as ProviderField;
+                                            if (row && (ok || row.fieldKey !== "loginId")) row.clear();
+                                        }
+                                    }
+                                }
                                 Repeater {
                                     id: loginRep
                                     model: intCard.modelData.loginFields
-                                    delegate: SettingsTextRow {
-                                        required property var modelData
-                                        readonly property string fieldKey: modelData.key
-                                        label: modelData.label
-                                        placeholder: modelData.placeholder
-                                        mono: !!modelData.mono
-                                        secret: !!modelData.secret
-                                        alwaysMasked: !!modelData.secret
-                                        value: (intSection.loginRev, "")
+                                    delegate: ProviderField {
+                                        objectName: "int-login-" + intCard.intKey + "-" + fieldKey
+                                        enabled: !intCard.busy.signin
                                     }
                                 }
                                 ActionButton {
@@ -4782,7 +5225,7 @@ Item {
                                 }
                             }
                             RowLayout {
-                                visible: !intCard.isConn && (!intCard.canOneClick || intCard.advanced)
+                                visible: !intCard.isConn && !intCard.archiveOnly && (!intCard.canOneClick || intCard.advanced)
                                 Layout.topMargin: Theme.spLg
                                 spacing: Theme.spMd
                                 ActionButton {
@@ -4805,6 +5248,25 @@ Item {
                                 visible: intCard.isConn
                                 Layout.topMargin: Theme.sp2xl
                                 title: I18n.t("settings.trk.group.sync")
+                                SettingsRow {
+                                    objectName: "int-profile-" + intCard.intKey
+                                    label: I18n.t("settings.trk.profile")
+                                    hint: I18n.t("settings.trk.profile.hint")
+                                    ValueMenu {
+                                        name: "int-profile-choice-" + intCard.intKey
+                                        accessibleName: I18n.t("settings.trk.profile")
+                                        options: (AppController.profiles || []).map(p => ({ value: p.id, label: p.name, keepCase: true }))
+                                        value: String(intCard.conf.profileId || "")
+                                        display: current >= 0 ? "" : I18n.t(value ? "trackerProfile.missing" : "trackerProfile.first")
+                                        onPicked: destination => {
+                                            if (destination === value) return;
+                                            intCard.commitFields();
+                                            root._persistNow();
+                                            profileDialog.change = AppController.trackerProfileChange(intCard.intKey, destination);
+                                            if (profileDialog.change.key) profileDialog.open();
+                                        }
+                                    }
+                                }
                                 // "Какие тикеты брать": the tracker's filter.
                                 SettingsTextRow {
                                     id: filterRow
@@ -4901,6 +5363,15 @@ Item {
                                     onSelected: (v) => AppController.setTrackerWriteEnabled(intCard.intKey, v === "on")
                                 }
                                 SegRow {
+                                    objectName: "int-write-create-" + intCard.intKey
+                                    visible: ["jira", "gitlab", "github"].includes(intCard.intKey)
+                                    label: I18n.t("settings.trk.writeCreate")
+                                    hint: I18n.t("settings.trk.writeCreate.hint")
+                                    value: intCard.conf.writeCreate === true ? "on" : "off"
+                                    options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
+                                    onSelected: (v) => root.setNested("integrations", intCard.intKey, "writeCreate", v === "on")
+                                }
+                                SegRow {
                                     objectName: "int-write-comments-" + intCard.intKey
                                     visible: ["jira", "gitlab", "github"].includes(intCard.intKey)
                                     label: I18n.t("settings.trk.writeComments")
@@ -4908,6 +5379,51 @@ Item {
                                     value: intCard.conf.writeComments === true ? "on" : "off"
                                     options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
                                     onSelected: (v) => root.setNested("integrations", intCard.intKey, "writeComments", v === "on")
+                                }
+                                SegRow {
+                                    objectName: "int-write-ci-" + intCard.intKey
+                                    visible: ["gitlab", "github"].includes(intCard.intKey)
+                                    label: I18n.t("settings.trk.writeCi")
+                                    hint: I18n.t("settings.trk.writeCi.hint")
+                                    value: intCard.conf.writeCi === true ? "on" : "off"
+                                    options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
+                                    onSelected: (v) => root.setNested("integrations", intCard.intKey, "writeCi", v === "on")
+                                }
+                                SegRow {
+                                    objectName: "int-write-reviews-" + intCard.intKey
+                                    visible: ["gitlab", "github"].includes(intCard.intKey)
+                                    label: I18n.t("settings.trk.writeReviews")
+                                    hint: I18n.t("settings.trk.writeReviews.hint")
+                                    value: intCard.conf.writeReviews === true ? "on" : "off"
+                                    options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
+                                    onSelected: (v) => root.setNested("integrations", intCard.intKey, "writeReviews", v === "on")
+                                }
+                                SegRow {
+                                    objectName: "int-write-read-state-" + intCard.intKey
+                                    visible: intCard.intKey === "github"
+                                    label: I18n.t("settings.trk.writeReadState")
+                                    hint: I18n.t("settings.trk.writeReadState.hint")
+                                    value: intCard.conf.writeReadState === true ? "on" : "off"
+                                    options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
+                                    onSelected: (v) => root.setNested("integrations", intCard.intKey, "writeReadState", v === "on")
+                                }
+                                SegRow {
+                                    objectName: "int-write-worklog-" + intCard.intKey
+                                    visible: intCard.intKey === "jira"
+                                    label: I18n.t("settings.trk.writeWorklog")
+                                    hint: I18n.t("settings.trk.writeWorklog.hint")
+                                    value: intCard.conf.writeWorklog === true ? "on" : "off"
+                                    options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
+                                    onSelected: (v) => root.setNested("integrations", intCard.intKey, "writeWorklog", v === "on")
+                                }
+                                SegRow {
+                                    objectName: "int-write-request-review-" + intCard.intKey
+                                    visible: ["github", "gitlab"].includes(intCard.intKey)
+                                    label: I18n.t("settings.trk.writeRequestReview")
+                                    hint: I18n.t("settings.trk.writeRequestReview.hint")
+                                    value: intCard.conf.writeRequestReview === true ? "on" : "off"
+                                    options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
+                                    onSelected: (v) => root.setNested("integrations", intCard.intKey, "writeRequestReview", v === "on")
                                 }
                                 // Editing what came from the tracker — description,
                                 // checklist, title, due, assignee — off until the
@@ -5119,7 +5635,7 @@ Item {
                                     // when several are synced (dogfood 2026-10-20),
                                     // statuses of no known project last.
                                     model: {
-                                        const rows = (intSection.statusMapRev, AppController.statusMappingFor(intCard.intKey));
+                                        const rows = intSection.configRev >= 0 ? AppController.statusMappingFor(intCard.intKey) : [];
                                         const order = {};
                                         const cols = AppController.statuses;
                                         for (let i = 0; i < cols.length; i++) order[String(cols[i].id)] = i;
@@ -5196,7 +5712,7 @@ Item {
                                                 value: mapRow.modelData.column
                                                 onChosen: (v) => {
                                                     AppController.setStatusMapping(intCard.intKey, mapRow.modelData.status, v)
-                                                    intSection.statusMapRev++
+                                                    intSection.configRev++
                                                 }
                                             }
                                             Text {
@@ -5235,9 +5751,16 @@ Item {
                     label: I18n.t("settings.git.repos")
                     readonly property var repos: (root.settings.git && root.settings.git.watchedRepos) || []
                     status: reposRow.repos.length > 0 ? reposRow.repos.join(" · ") : I18n.t("settings.git.repos.none")
-                    actions: [ ({ value: "add", label: "+ " + I18n.t("settings.git.addFolder") }) ].concat(
+                    actions: [ ({ value: "add", label: "+ " + I18n.t("settings.git.addFolder") }),
+                               ({ value: "scan", label: I18n.t("first.findRepos") }) ].concat(
                         reposRow.repos.length > 0 ? [ ({ value: "edit", label: I18n.t("settings.git.editFolders") }) ] : [])
-                    onTriggered: (v) => reposPopup.openUnder(reposRow)
+                    onTriggered: (v) => v === "scan" ? repoPicker.find() : reposPopup.openUnder(reposRow)
+                    GitRepoPicker { id: repoPicker }
+                    Native.FolderDialog {
+                        id: localGitFolder
+                        title: I18n.t("settings.git.addFolder")
+                        onAccepted: AppController.addLocalRepoFolder(selectedFolder)
+                    }
                     EditPopup {
                         id: reposPopup
                         width: Theme.px(440)
@@ -5331,6 +5854,11 @@ Item {
                                 onAccepted: addRepo.activated()
                             }
                             ActionButton {
+                                objectName: "settings-git-browse"
+                                text: "…"
+                                onActivated: localGitFolder.open()
+                            }
+                            ActionButton {
                                 id: addRepo
                                 objectName: "settings-git-add-repo"
                                 text: I18n.t("common.add")
@@ -5338,11 +5866,15 @@ Item {
                                 onActivated: {
                                     // "host:/path" typed here is a remote one too.
                                     const p = AppController.normalizeRepoEntry(newRepoField.text);
-                                    if (!p.length) return;
-                                    const arr = reposRow.repos.slice();
-                                    if (!arr.includes(p)) arr.push(p);
-                                    root.set("git", "watchedRepos", arr);
-                                    newRepoField.text = "";
+                                    if (!p.length) {
+                                        AppController.showToast(I18n.t("settings.git.remote.bad.forge"));
+                                    } else if (AppController.isRemoteRepo(p)) {
+                                        remoteHost.text = p;
+                                        remotePath.text = "";
+                                        remoteHost.forceActiveFocus();
+                                    } else if (AppController.addDiscoveredRepos([p]) > 0) {
+                                        newRepoField.text = "";
+                                    }
                                 }
                             }
                         }
@@ -5363,6 +5895,15 @@ Item {
                             readonly property var check: AppController.remoteRepoForm(remoteHost.text, remotePath.text)
                             readonly property string entry: String(remoteForm.check.entry || "")
                             readonly property string problem: String(remoteForm.check.problem || "")
+                            Text {
+                                visible: !!remoteForm.entry
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                                font.pixelSize: Theme.fsSm
+                                color: Theme.textMuted
+                                text: I18n.t("git.repo.remoteRead").arg(remoteForm.entry)
+                            }
                             readonly property bool valid: remoteForm.entry.length > 0 && remoteForm.problem.length === 0
                             property string testedEntry: ""
                             property string status: ""   // "", "testing", "ok", or a failure key
@@ -5565,10 +6106,16 @@ Item {
             }
             MoreBlock {
                 SwitchRow {
+                    objectName: "settings-git-prompt-switch"
                     label: I18n.t("settings.git.autoMove")
                     hint: I18n.t("settings.git.autoMove.hint")
                     checked: root._get("git", "autoMoveToInProgress", true) !== false
-                    onToggled: (checked) => root.set("git", "autoMoveToInProgress", checked)
+                             && root._get("git", "promptOnBranchSwitch", true) !== false
+                    onToggled: (checked) => {
+                        const git = Object.assign({}, root.settings.git, { promptOnBranchSwitch: checked, autoMoveToInProgress: checked });
+                        root.settings = Object.assign({}, root.settings, { git: git });
+                        root._persistNow();
+                    }
                 }
                 SwitchRow {
                     label: I18n.t("settings.git.autoFocus")
@@ -5607,13 +6154,6 @@ Item {
                                   || (root.settings.integrations && root.settings.integrations.github && root.settings.integrations.github.branchTemplate)
                                   || "{type}/{id}-{slug}")
                     onCommitted: (text) => root.set("git", "branchTemplate", text)
-                }
-                SwitchRow {
-                    objectName: "settings-git-prompt-switch"
-                    label: I18n.t("settings.git.promptOnSwitch")
-                    hint: I18n.t("settings.git.promptOnSwitch.hint")
-                    checked: root._get("git", "promptOnBranchSwitch", false) === true
-                    onToggled: (checked) => root.set("git", "promptOnBranchSwitch", checked)
                 }
             }
         }
@@ -5717,14 +6257,29 @@ Item {
                     function onGitSyncChanged() { gitSyncGroup._syncRev++; }
                 }
                 readonly property var syncState: gitSyncGroup._syncRev >= 0 ? AppController.gitSyncStatus() : ({})
+                // Action buttons can keep the keyboard in the text field.
+                // Never fall back to the last saved address after a bad paste.
+                function prepareDestination(): bool {
+                    const typed = gitSyncRemote.currentText().trim();
+                    gitSyncRemote.commitPending();
+                    return typed.length > 0 && AppController.gitSyncStatus().remote === typed;
+                }
                 SettingsTextRow {
+                    id: gitSyncRemote
                     objectName: "settings-sync-remote"
+                    enabled: !gitSyncGroup.syncState.syncing
                     label: I18n.t("settings.sync.remote")
                     hint: I18n.t("settings.sync.remote.hint")
                     mono: true
                     placeholder: I18n.t("settings.sync.remote.placeholder")
                     value: String(gitSyncGroup.syncState.remote || "")
-                    onCommitted: (text) => AppController.setGitSyncRemote(String(text))
+                    onCommitted: (text) => {
+                        AppController.setGitSyncRemote(String(text));
+                        if (gitSyncRemote.currentText() !== AppController.gitSyncStatus().remote) {
+                            const input = gitSyncRemote.control as TextInput;
+                            if (input) input.text = Qt.binding(() => gitSyncRemote.value);
+                        }
+                    }
                 }
                 ActRow {
                     objectName: "settings-sync-now"
@@ -5732,34 +6287,157 @@ Item {
                     status: gitSyncGroup.syncState.syncing ? I18n.t("settings.sync.syncing")
                           : String(gitSyncGroup.syncState.lastError || "").length > 0 ? I18n.t("settings.sync.failed").arg(gitSyncGroup.syncState.lastError)
                           : (gitSyncGroup.syncState.conflictCount || 0) > 0 ? I18n.t("settings.sync.conflicts").arg(gitSyncGroup.syncState.conflictCount)
+                          : gitSyncGroup.syncState.filesSkipped > 0 ? I18n.t("settings.sync.incomplete").arg(gitSyncGroup.syncState.filesSkipped)
                           : String(gitSyncGroup.syncState.lastSyncedAt || "").length > 0 ? I18n.t("settings.sync.last").arg(dataRoot.whenTaken(gitSyncGroup.syncState.lastSyncedAt))
                           : I18n.t("settings.sync.never")
-                    actions: [
+                    enabled: gitSyncRemote.currentText().trim().length > 0 && (!gitSyncGroup.syncState.syncing || !!gitSyncGroup.syncState.canCancel)
+                    actions: gitSyncGroup.syncState.syncing ? [
+                        ({ value: "stop", label: I18n.t("settings.sync.cancel") })
+                    ] : [
                         ({ value: "test", label: I18n.t("settings.sync.test") }),
-                        ({ value: "sync", label: I18n.t(gitSyncGroup.syncState.syncing ? "settings.sync.syncing" : "settings.sync.now") })
+                        ({ value: "sync", label: I18n.t("settings.sync.now") })
                     ]
                     onTriggered: (v) => {
-                        if (v === "test") {
-                            const tr = AppController.testGitSyncRemote(String(gitSyncGroup.syncState.remote || ""));
-                            if (tr && tr.ok) AppController.showToast(I18n.t("settings.sync.testOk"));
-                            else if (tr && tr.error) AppController.showToast(I18n.t("settings.sync.failed").arg(tr.error));
-                            return;
+                        if (v === "stop") { AppController.cancelPersonalGitSync(); return; }
+                        if (!gitSyncGroup.prepareDestination()) return;
+                        if (v === "test") AppController.testGitSyncRemote(String(gitSyncGroup.syncState.remote || ""));
+                        else AppController.runPersonalGitSync();
+                    }
+                }
+                SettingsRow {
+                    id: collisionRow
+                    objectName: "settings-sync-task-collision"
+                    readonly property var proposal: gitSyncGroup.syncState.taskCollision || ({})
+                    readonly property bool inProfile: AppController.activeProfileId === proposal.profileId
+                    visible: !!proposal.key
+                    enabled: !gitSyncGroup.syncState.syncing
+                    fillControl: true
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            Layout.fillWidth: true
+                            color: Theme.text
+                            font.pixelSize: Theme.fsSm
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                            text: {
+                                const p = collisionRow.proposal;
+                                if (!p.key) return "";
+                                return I18n.t("settings.sync.local") + " · " + p.profileName + " (" + p.profileId + ") · " + p.localId + " · " + p.localTitle
+                                     + "\n" + I18n.t("settings.sync.remoteVersion") + " · " + p.remoteProfileName + " (" + p.remoteProfileId + ") · "
+                                     + p.remoteId + " · " + p.remoteTitle;
+                            }
                         }
-                        const r = AppController.runPersonalGitSync();
-                        if (r && r.ok) {
-                            const cc = Number(r.conflicts || 0);
-                            AppController.showToast(cc > 0 ? I18n.t("settings.sync.conflicts").arg(cc) : I18n.t("settings.sync.ok"));
-                        } else if (r && r.error) {
-                            AppController.showToast(I18n.t("settings.sync.failed").arg(r.error));
+                        Text {
+                            Layout.fillWidth: true
+                            color: Theme.warning
+                            font.pixelSize: Theme.fsSm
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                            text: !collisionRow.proposal.key ? ""
+                                  : collisionRow.inProfile ? I18n.t("settings.sync.renamePlan").arg(collisionRow.proposal.localId).arg(collisionRow.proposal.proposedId)
+                                  : I18n.t("settings.sync.renameProfile").arg(collisionRow.proposal.profileName).arg(collisionRow.proposal.profileId)
+                        }
+                        PillButton {
+                            objectName: "settings-sync-rename-local"
+                            visible: collisionRow.inProfile
+                            text: I18n.t("settings.sync.renameLocal")
+                            onClicked: {
+                                const proposal = String(collisionRow.proposal.key || "");
+                                if (gitSyncGroup.prepareDestination()) AppController.renameGitSyncTask(proposal);
+                            }
+                        }
+                    }
+                }
+                Repeater {
+                    model: gitSyncGroup.syncState.conflicts || []
+                    delegate: SettingsRow {
+                        id: conflictRow
+                        required property int index
+                        required property var modelData
+                        objectName: "settings-sync-conflict-" + index
+                        fillControl: true
+                        enabled: !gitSyncGroup.syncState.syncing
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                visible: !!conflictRow.modelData.caption
+                                Layout.fillWidth: true
+                                color: Theme.warning
+                                font.pixelSize: Theme.fsMd
+                                text: String(conflictRow.modelData.caption || "")
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                color: Theme.text
+                                font.pixelSize: Theme.fsSm
+                                text: conflictRow.modelData.path
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Repeater {
+                                    model: ["local", "remote"]
+                                    delegate: ScrollView {
+                                        id: side
+                                        required property string modelData
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
+                                        Layout.preferredHeight: Math.min(140, Math.max(50, body.implicitHeight))
+                                        clip: true
+                                        contentWidth: availableWidth
+                                        TextArea {
+                                            id: body
+                                            readOnly: true
+                                            selectByMouse: true
+                                            color: Theme.text
+                                            font.pixelSize: Theme.fsSm
+                                            wrapMode: TextEdit.Wrap
+                                            textFormat: TextEdit.PlainText
+                                            text: String(conflictRow.modelData[side.modelData] || "")
+                                            Accessible.name: I18n.t(side.modelData === "local" ? "settings.sync.local" : "settings.sync.remoteVersion")
+                                            background: Rectangle {
+                                                color: Theme.bg
+                                                border.color: conflictRow.modelData.choice === side.modelData || body.activeFocus ? Theme.accent : Theme.border
+                                                radius: 5
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            SegControl {
+                                pills: true
+                                Layout.fillWidth: true
+                                name: conflictRow.objectName
+                                accessibleName: conflictRow.modelData.path
+                                options: [
+                                    ({ value: "local", label: conflictRow.modelData.localLabel || I18n.t("settings.sync.local") }),
+                                    ({ value: "remote", label: conflictRow.modelData.remoteLabel || I18n.t("settings.sync.remoteVersion") })
+                                ]
+                                value: conflictRow.modelData.choice || ""
+                                onPicked: (value) => AppController.resolveGitSyncConflict(conflictRow.index, value === "remote")
+                            }
                         }
                     }
                 }
                 SwitchRow {
+                    objectName: "settings-sync-files"
+                    enabled: !!gitSyncGroup.syncState.remote && !gitSyncGroup.syncState.syncing
+                    label: I18n.t("settings.sync.files")
+                    hint: I18n.t("settings.sync.files.hint")
+                    checked: !!gitSyncGroup.syncState.files
+                    onToggled: (checked) => { if (gitSyncGroup.prepareDestination()) AppController.setGitSyncFiles(checked); }
+                }
+                SwitchRow {
                     objectName: "settings-sync-auto"
+                    enabled: !!gitSyncGroup.syncState.remote && !gitSyncGroup.syncState.syncing
                     label: I18n.t("settings.sync.auto")
-                    hint: I18n.t("settings.sync.auto.hint")
+                    hint: I18n.t(gitSyncGroup.syncState.autoPaused ? "settings.sync.autoPaused" : "settings.sync.auto.hint")
                     checked: !!gitSyncGroup.syncState.autoSync
-                    onToggled: (checked) => AppController.setGitAutoSync(checked)
+                    onToggled: (checked) => { if (gitSyncGroup.prepareDestination()) AppController.setGitAutoSync(checked); }
                 }
             }
             MoreBlock {
@@ -5799,35 +6477,63 @@ Item {
                     id: attCleanup
                     objectName: "settings-attachments-cleanup"
                     label: I18n.t("att.cleanup.title")
-                    property var unused: ({ count: 0, bytes: 0, sizeText: "" })
+                    readonly property var unused: AppController.attachmentCleanup
+                    readonly property bool canClean: !!attCleanup.unused.review
+                    property bool ready: false
                     property bool armed: false
                     property real armedAt: 0
-                    function refresh() { attCleanup.unused = AppController.unusedAttachments(); attCleanup.armed = false; }
-                    Component.onCompleted: attCleanup.refresh()
+                    function disarm() {
+                        attCleanupDisarm.stop();
+                        attCleanup.armed = false;
+                    }
+                    function refresh() {
+                        attCleanup.disarm();
+                        if (attCleanup.ready && attCleanup.visible && !attCleanup.unused.busy)
+                            AppController.scanUnusedAttachments();
+                    }
+                    Component.onCompleted: {
+                        attCleanup.ready = true;
+                        attCleanup.refresh();
+                    }
+                    onVisibleChanged: if (attCleanup.ready) attCleanup.refresh()
+                    onUnusedChanged: if (attCleanup.armed) attCleanup.disarm()
                     Connections {
                         target: root
                         function onShownAgain() { attCleanup.refresh(); }
                     }
-                    status: attCleanup.unused.count > 0
-                          ? I18n.t("att.cleanup.hint").arg(attCleanup.unused.count).arg(attCleanup.unused.sizeText)
-                          : I18n.t("att.cleanup.none")
+                    status: {
+                        const info = attCleanup.unused;
+                        if (info.busy) return I18n.t(info.removing ? "att.cleanup.removing" : "att.cleanup.scanning");
+                        if (info.error) return String(info.error);
+                        if (info.removed !== undefined && info.removed > 0)
+                            return I18n.t("att.cleanup.result").arg(info.removed).arg(info.sizeText);
+                        if (attCleanup.canClean)
+                            return I18n.t("att.cleanup.hint").arg(info.count).arg(info.sizeText);
+                        return info.count === 0 ? I18n.t("att.cleanup.none") : "";
+                    }
                     ActionButton {
                         objectName: "att-cleanup-button"
-                        visible: attCleanup.unused.count > 0
+                        visible: !attCleanup.unused.busy && (attCleanup.canClean || !!attCleanup.unused.error
+                                 || attCleanup.unused.removed !== undefined)
                         kind: attCleanup.armed ? "danger" : "secondary"
-                        text: attCleanup.armed ? I18n.t("att.cleanup.confirm").arg(attCleanup.unused.sizeText)
-                                               : I18n.t("att.cleanup.button")
+                        text: !attCleanup.canClean ? I18n.t("att.cleanup.rescan")
+                              : attCleanup.armed ? I18n.t("att.cleanup.confirm").arg(attCleanup.unused.sizeText)
+                              : I18n.t("att.cleanup.button")
                         onActivated: {
+                            if (!attCleanup.canClean) {
+                                attCleanup.refresh();
+                                return;
+                            }
                             if (!attCleanup.armed) {
                                 attCleanup.armed = true;
                                 attCleanup.armedAt = Date.now();
                                 attCleanupDisarm.restart();
                                 return;
                             }
-                            if (ArmGuard.tooSoon(attCleanup.armedAt)) return;  // a double-click (IDIOT-SHELL-5)
-                            attCleanupDisarm.stop();
-                            AppController.cleanUpUnusedAttachments();
-                            attCleanup.refresh();
+                            if (ArmGuard.tooSoon(attCleanup.armedAt)) return;
+                            attCleanup.disarm();
+                            if (!AppController.cleanUpUnusedAttachments(String(attCleanup.unused.review)))
+                                attCleanup.refresh();
                         }
                         Timer { id: attCleanupDisarm; interval: 3500; onTriggered: attCleanup.armed = false }
                     }
@@ -5908,36 +6614,6 @@ Item {
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-                SettingsRow {
-                    objectName: "settings-debug-profile"
-                    label: I18n.t("settings.data.debugProfile")
-                    hint: I18n.t("settings.data.debugProfile.hint")
-                    Row {
-                        spacing: Theme.spXs
-                        PillButton {
-                            objectName: "settings-debug-light"
-                            small: true
-                            text: I18n.t("debug.scale.light")
-                            selected: AppController.debugProfileScale === "light"
-                            onClicked: AppController.seedDebugProfile("light")
-                        }
-                        PillButton {
-                            objectName: "settings-debug-heavy"
-                            small: true
-                            text: I18n.t("debug.scale.heavy")
-                            selected: AppController.debugProfileScale === "heavy"
-                            onClicked: AppController.seedDebugProfile("heavy")
-                        }
-                        PillButton {
-                            objectName: "settings-debug-remove"
-                            visible: AppController.hasDebugProfile
-                            small: true
-                            danger: true
-                            text: I18n.t("debug.scale.remove")
-                            onClicked: AppController.removeDebugProfile()
                         }
                     }
                 }
@@ -6168,7 +6844,10 @@ Item {
         id: sectionHelp
         ColumnLayout {
             spacing: root.groupGap
-            HintsListPopup { id: hintsList }
+            HintsListPopup {
+                id: hintsList
+                onActionRequested: (id) => root.actionRequested(id)
+            }
             SettingsGroup {
                 ActRow {
                     objectName: "settings-help-keys"
@@ -6225,11 +6904,7 @@ Item {
                     objectName: "settings-report-issue"
                     label: I18n.t("settings.help.report")
                     actions: [ ({ value: "open", label: I18n.t("settings.help.open") }) ]
-                    // The form first: what goes in, shown before it leaves (R2-040).
-                    onTriggered: {
-                        if (typeof settingsBus !== "undefined" && settingsBus.openReportIssue) settingsBus.openReportIssue();
-                        else AppController.reportAnIssue();
-                    }
+                    onTriggered: root.actionRequested("app.report")
                 }
             }
         }
@@ -6241,17 +6916,8 @@ Item {
         ColumnLayout {
             id: aboutRoot
             spacing: root.groupGap
-            property bool updateReady: false
-            Connections {
-                target: AppController
-                function onUpdateAvailable(version, url) { aboutRoot.updateReady = true }
-            }
+            readonly property bool canCheck: AppController.updatePhase === "" || AppController.updatePhase === "error"
             readonly property string licensesUrl: "https://github.com/sectapunterx/tabless/blob/master/THIRD_PARTY_NOTICES.md"
-            function reportIssue() {
-                // The form first: what goes in, shown before it leaves (R2-040).
-                if (typeof settingsBus !== "undefined" && settingsBus.openReportIssue) settingsBus.openReportIssue();
-                else AppController.reportAnIssue();
-            }
             // Who made this and where it lives (copy deck §7): the wordmark,
             // the tagline (English in every language), one paragraph of
             // facts, and the four places to go from here.
@@ -6263,7 +6929,7 @@ Item {
                     objectName: "settings-about-logo"
                     variant: "wordmark"
                     theme: Theme.dark ? "dark" : "light"
-                    height: Theme.fsXl
+                    Layout.preferredHeight: Theme.fsXl
                     Accessible.role: Accessible.Heading
                     Accessible.name: "Tabless"
                 }
@@ -6310,7 +6976,7 @@ Item {
                     LinkText {
                         objectName: "settings-about-report"
                         text: I18n.t("settings.about.report")
-                        onActivated: aboutRoot.reportIssue()
+                        onActivated: root.actionRequested("app.report")
                     }
                     AboutDot {}
                     LinkText {
@@ -6333,17 +6999,18 @@ Item {
                     // A Flatpak is updated by its software centre (Flathub's rule):
                     // no check, no download, only where updates come from.
                     status: AppController.updatesFromStore ? I18n.t("settings.about.updates.store")
-                        : root.updatesHint(AppController.updateStatus, root._get("updates", "autoCheck", true) !== false)
+                        : AppController.manualUpdatesOnly && !AppController.updateStatus.length
+                          ? I18n.t("settings.about.updates.manualOnly")
+                          : root.updatesHint(AppController.updateStatus, !AppController.manualUpdatesOnly && root._get("updates", "autoCheck", true) !== false)
                     LinkText {
                         objectName: "settings-check-updates"
-                        visible: !AppController.updatesFromStore && AppController.updatePhase !== "downloading" && AppController.updatePhase !== "installing"
+                        visible: !AppController.updatesFromStore && aboutRoot.canCheck
                         text: I18n.t("settings.about.checkUpdates")
                         onActivated: AppController.checkForUpdates()
                     }
                     ActionButton {
                         objectName: "settings-download-update"
-                        visible: !AppController.updatesFromStore && (aboutRoot.updateReady && AppController.updatePhase === ""
-                            || AppController.updatePhase === "error")
+                        visible: !AppController.updatesFromStore && aboutRoot.canCheck && AppController.availableUpdateVersion.length > 0
                         text: AppController.updateCanInstall ? I18n.t("settings.about.install") : I18n.t("settings.about.download")
                         onActivated: AppController.updateCanInstall ? AppController.downloadUpdate() : AppController.openLatestRelease()
                     }
@@ -6375,7 +7042,7 @@ Item {
                     }
                     ValueMenu {
                         name: "settings-updates"
-                        visible: !AppController.updatesFromStore
+                        visible: !AppController.updatesFromStore && !AppController.manualUpdatesOnly
                         accessibleName: I18n.t("settings.about.updates")
                         value: root._get("updates", "autoCheck", true) === false ? "manual" : "auto"
                         options: [ ({ value: "auto", label: I18n.t("settings.about.updates.auto") }), ({ value: "manual", label: I18n.t("settings.about.updates.manual") }) ]
@@ -6402,8 +7069,7 @@ Item {
                     // What it is, behind the "?": the line under the row is
                     // for the state only (dogfood 2026-10-21).
                     hint: I18n.t("settings.about.feature.hint")
-                    // Not a manual check: opening About asks GitHub once a day at most.
-                    Component.onCompleted: if (fb.supported) fb.check(false)
+                    // Opening About is local. Check preview builds only on request.
                     LinkText {
                         objectName: "settings-feature-check"
                         visible: !featureRow.busy && featureRow.fb.phase !== "checking"
@@ -6456,7 +7122,7 @@ Item {
                     // This release line's notes in the app (R2-054); the full
                     // history stays on GitHub.
                     onTriggered: {
-                        if (typeof settingsBus !== "undefined" && settingsBus.openWhatsNew && settingsBus.openWhatsNew()) return;
+                        if (root.settingsBus && root.settingsBus.openWhatsNew && root.settingsBus.openWhatsNew()) return;
                         AppController.openExternalLink("https://github.com/sectapunterx/tabless/releases");
                     }
                 }
@@ -6616,12 +7282,23 @@ Item {
                 if (event.key !== Qt.Key_Tab && event.key !== Qt.Key_Backtab) event.accepted = true;
             }
             sourceComponent: HelpContent {
+                id: guideContent
                 onCloseRequested: helpReader.close()
-                // "Show": the screen the part is about.
+                // A help link can navigate or open one of these dialogs, never dispatch
+                // an arbitrary command. Respect features disabled while the guide is open.
                 onShowRequested: (target) => {
-                    helpReader.close();
-                    if (target.indexOf("settings:") === 0) root.openSection(target.slice(9));
-                    else AppController.currentView = target;
+                    if (!helpReader.visible || !target || !guideContent.sections.some((s) => s.show === target)) return;
+                    if (["settings:integrations", "settings:git", "settings:notifications", "settings:shortcuts",
+                         "settings:appearance", "settings:data", "settings:safety"].indexOf(target) >= 0) {
+                        if (root.openSection(target.slice(9))) helpReader.close();
+                    } else if (["today", "board", "week", "notes", "docs"].indexOf(target) >= 0) {
+                        helpReader.close();
+                        AppController.currentView = target;
+                    } else if (["palette.open", "profile.open", "quick-capture", "app.report",
+                                "people.open", "retro.open", "devtools.open"].indexOf(target) >= 0) {
+                        helpReader.close();
+                        Qt.callLater(() => root.actionRequested(target));
+                    }
                 }
             }
         }
@@ -6638,11 +7315,11 @@ Item {
     }
     Connections {
         target: settingsBridge
-        function onCheatSheetRequested()     { if (typeof settingsBus !== "undefined") settingsBus.openCheatSheet() }
-        function onExportJsonRequested()     { if (typeof settingsBus !== "undefined") settingsBus.exportJson() }
-        function onExportMarkdownRequested() { if (typeof settingsBus !== "undefined") settingsBus.exportMarkdown() }
-        function onImportJsonRequested()     { if (typeof settingsBus !== "undefined") settingsBus.importJson() }
-        function onTimeMachineRequested()    { if (typeof settingsBus !== "undefined") settingsBus.openTimeMachine() }
+        function onCheatSheetRequested()     { if (root.settingsBus) root.settingsBus.openCheatSheet() }
+        function onExportJsonRequested()     { if (root.settingsBus) root.settingsBus.exportJson() }
+        function onExportMarkdownRequested() { if (root.settingsBus) root.settingsBus.exportMarkdown() }
+        function onImportJsonRequested()     { if (root.settingsBus) root.settingsBus.importJson() }
+        function onTimeMachineRequested()    { if (root.settingsBus) root.settingsBus.openTimeMachine() }
     }
 
     // Over the list, not in it: parented to the Flickable itself, so it

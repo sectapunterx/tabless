@@ -24,7 +24,7 @@ TestCase {
         savedSettings = AppController.appSettingsJson;
         savedTheme = AppController.theme;
         // These start from Classic dark; the default dark is Tabless (heap-ink) since 0.8.0.
-        AppController.appSettingsJson = JSON.stringify({ appearance: { darkPreset: "tokyo-night" } });
+        AppController.appSettingsJson = JSON.stringify({ appearance: { darkPreset: "deepwater" } });
         AppController.theme = "dark";
     }
     function cleanup() {
@@ -49,34 +49,25 @@ TestCase {
 
     function test_a_card_click_fills_the_showing_slot() {
         const ts = make();
-        const card = findChild(ts, "theme-card-heap-light");
+        const card = findChild(ts, "theme-card-porcelain");
         verify(card !== null);
         mouseClick(card);
-        compare(ts.appearance.darkPreset, "heap-light");
+        compare(ts.appearance.darkPreset, "porcelain");
         compare(ts.appearance.lightPreset, undefined);
-        compare(Theme.activePresetId, "heap-light");
-        compare(String(Theme.bg), "#f7f8fa");
+        compare(Theme.activePresetId, "porcelain");
+        compare(String(Theme.bg), "#f3f6fb");
     }
 
-    // Curated presets: Tokyo Night is built-in (Crisp), Everforest Dark is Calm,
-    // and Tabless (heap-ink) stays DEFAULT_DARK.
-    function test_tabless_blue_is_a_builtin_and_grey_stays_default() {
-        const t = Presets.builtin("tokyo-night");
-        verify(t !== null, "tokyo-night is not a built-in");
-        compare(t.base, "dark");
-        compare(t.colors.bg, "#161822");
-        compare(Presets.category(t, []), "high");
-        compare(Presets.DEFAULT_DARK, "heap-ink");
-        compare(Presets.resolve("tokyo-night", [], "dark").nameKey, "theme.preset.tokyoNight");
+    function test_builtin_palettes_for_both_languages() {
         const ts = make();
-        const lang = AppController.language;
-        AppController.language = "ru";
-        compare(ts.nameOf(Presets.resolve("tokyo-night", [], "dark")), "Tokyo Night");
-        AppController.language = "en";
-        compare(ts.nameOf(Presets.resolve("tokyo-night", [], "dark")), "Tokyo Night");
-        compare(ts.nameOf(Presets.resolve("oled-pitch", [], "dark")), "OLED Pitch");
-        AppController.language = lang;
-        verify(ts.themes.some((x) => x.id === "tokyo-night"), "no Tokyo Night card in the picker");
+        const previous = AppController.language;
+        compare(Presets.DEFAULT_DARK, "heap-ink");
+        compare(Presets.DEFAULT_LIGHT, "porcelain");
+        for (const locale of ["ru", "en"]) {
+            AppController.language = locale;
+            compare(ts.themes.map(t => ts.nameOf(t)).join("|"), "Tabless Default|Deepwater|Ember|Aurora|Orchid|Porcelain|Linen");
+        }
+        AppController.language = previous;
     }
 
     // 0.9.4: a profile whose colour was never picked (the old default
@@ -87,28 +78,22 @@ TestCase {
         compare(String(Theme.profileInk("#c48e8a")), "#c48e8a");
     }
 
-    // APP-119: the picker groups themes by contrast. Every built-in names its
-    // group, a copy follows its source, and a theme with no source is measured.
-    function test_themes_are_grouped_by_contrast() {
+    function test_keyboard_navigation_and_copy_category() {
+        failOnWarning(/Cannot set activeFocusOnTab/);
         const ts = make();
-        const high = findChild(ts, "theme-cards-high");
-        const low = findChild(ts, "theme-cards-low");
-        verify(high !== null && low !== null);
-        for (const id of ["heap-ink", "heap-light", "tokyo-night", "oled-pitch", "obsidian-amber", "paper-warm"])
-            compare(Presets.category(Presets.builtin(id), []), "high", id);
-        for (const id of ["carbon-emerald", "noir-rose", "gruvbox-warm", "everforest-dark", "alabaster-mono"])
-            compare(Presets.category(Presets.builtin(id), []), "low", id);
-        for (const t of Presets.PRESETS)
-            verify(t.contrast === "high" || t.contrast === "low", t.id + " has no contrast group");
-
-        const copy = ts.duplicate("carbon-emerald");
+        const selected = findChild(ts, "theme-card-area-deepwater");
+        verify(selected && selected.activeFocusOnTab);
+        selected.forceActiveFocus();
+        keyClick(Qt.Key_Right);
+        tryCompare(Theme, "activePresetId", "ember");
+        tryVerify(() => findChild(ts, "theme-card-area-ember").activeFocus);
+        keyClick(Qt.Key_End);
+        tryCompare(Theme, "activePresetId", "linen");
+        tryVerify(() => findChild(ts, "theme-card-area-linen").activeFocus);
+        keyClick(Qt.Key_Home);
+        tryCompare(Theme, "activePresetId", "heap-ink");
+        const copy = ts.duplicate("ember");
         compare(Presets.category(ts._custom(copy), ts.customs), "low");
-        const lowCards = ts.themes.filter((t) => Presets.category(t, ts.customs) === "low").map((t) => t.id);
-        verify(lowCards.indexOf(copy) >= 0, "a copy of Carbon Emerald is not under low contrast");
-
-        compare(Presets.category({ colors: { text: "#ffffff", bg: "#000000" } }, []), "high");
-        compare(Presets.category({ colors: { text: "#9a9a9a", bg: "#202020" } }, []), "low");
-        // a copy-of-a-copy cycle must not hang
         compare(Presets.category({ id: "a", from: "b", colors: { text: "#ffffff", bg: "#000000" } },
                                  [{ id: "b", from: "a" }]), "high");
     }
@@ -137,11 +122,11 @@ TestCase {
         compare(ts.customs.length, 1);
         const id = ts.customs[0].id;
         compare(ts.appearance.darkPreset, id);
-        compare(ts.customs[0].from, "tokyo-night");
+        compare(ts.customs[0].from, "deepwater");
         compare(ts.customs[0].base, "dark");
         compare(String(Theme.danger), "#ff00aa");
-        // everything else is still Tokyo Night
-        compare(String(Theme.bg), "#161822");
+        // everything else is still Deepwater
+        compare(String(Theme.bg), "#101824");
         // a second edit lands on the same copy
         ts.setToken("warning", "#123456");
         compare(ts.customs.length, 1);
@@ -153,14 +138,14 @@ TestCase {
         ts.setToken("success", "#010203");
         compare(String(Theme.success), "#010203");
         ts.resetToken("success");
-        compare(String(Theme.success), "#9ece6a");
+        compare(String(Theme.success), "#7cd9ad");
     }
 
     function test_an_invalid_hex_is_not_stored() {
         const ts = make();
         ts.setToken("danger", "red");
         compare(ts.customs.length, 0);
-        compare(String(Theme.danger), "#f7768e");
+        compare(String(Theme.danger), "#ff9087");
     }
 
     function test_import_adds_a_theme_and_rejects_junk() {
@@ -184,44 +169,44 @@ TestCase {
 
     function test_deleting_the_theme_in_a_slot_resets_that_slot() {
         const ts = make();
-        const id = ts.duplicate("tokyo-night");
+        const id = ts.duplicate("deepwater");
         compare(Theme.activePresetId, id);
         ts.remove(id);
         compare(ts.customs.length, 0);
-        compare(ts.appearance.darkPreset, "tokyo-night");
-        compare(Theme.activePresetId, "tokyo-night");
+        compare(ts.appearance.darkPreset, "deepwater");
+        compare(Theme.activePresetId, "deepwater");
         // built-ins cannot be deleted
-        ts.remove("tokyo-night");
-        compare(Theme.activePresetId, "tokyo-night");
+        ts.remove("deepwater");
+        compare(Theme.activePresetId, "deepwater");
     }
 
     // UX-28: deleting a copy lands the slot on the theme it was copied from,
     // not on slot default — a copy of a copy included.
     function test_deleting_a_copy_falls_back_to_its_source() {
         const ts = make();
-        ts.pick("oled-pitch");
-        const copy = ts.duplicate("oled-pitch");
+        ts.pick("aurora");
+        const copy = ts.duplicate("aurora");
         const copyOfCopy = ts.duplicate(copy);
         compare(Theme.activePresetId, copyOfCopy);
         ts.remove(copyOfCopy);
-        compare(ts.appearance.darkPreset, "oled-pitch");
+        compare(ts.appearance.darkPreset, "aurora");
         ts.pick(copy);
         ts.remove(copy);
-        compare(Theme.activePresetId, "oled-pitch");
+        compare(Theme.activePresetId, "aurora");
     }
 
     // APP-127: a second copy of the same theme is "… (2)", not a twin.
     function test_a_second_copy_gets_a_number() {
         const ts = make();
-        const a = ts.duplicate("tokyo-night");
-        const b = ts.duplicate("tokyo-night");
+        const a = ts.duplicate("deepwater");
+        const b = ts.duplicate("deepwater");
         const first = ts._custom(a).name;
         compare(ts._custom(b).name, first + " (2)");
     }
 
     function test_rename_and_base() {
         const ts = make();
-        ts.duplicate("tokyo-night");
+        ts.duplicate("deepwater");
         ts.rename("  Night  ");
         compare(ts.current.name, "Night");
         ts.setBase("light");

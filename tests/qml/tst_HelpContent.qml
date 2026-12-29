@@ -147,7 +147,30 @@ TestCase {
         hc.scrollToAnchor("help-notes");
         mouseClick(link);
         compare(shown, "notes");
-        verify(!findChild(hc, "help-show-help-capture").visible, "a part with no screen has no Show");
+        verify(findChild(hc, "help-show-help-capture").visible);
+        hc.reset("help-capture");
+        hc.openCurrent();
+        compare(shown, "quick-capture");
+    }
+
+    function test_short_window_follows_the_contents_cursor_and_keeps_a_failed_query_editable() {
+        const hc = make('import TodoCpp; HelpContent { width: 340; height: 340 }');
+        hc.reset("");
+        const toc = findChild(hc, "help-toc");
+        const scroll = findChild(hc, "help-toc-scroll");
+        tryCompare(toc, "activeFocus", true);
+        keyClick(Qt.Key_End);
+        compare(hc.currentAnchor, "help-feedback");
+        tryVerify(() => scroll.contentY > 0 && scroll.contentY + scroll.height >= scroll.contentHeight - 1);
+        keyClick(Qt.Key_Home);
+        tryCompare(scroll, "contentY", 0);
+        hc.focusSearch();
+        hc.query = "zzqqxx";
+        const field = findChild(hc, "help-search");
+        keyClick(Qt.Key_Return);
+        verify(field.activeFocus);
+        keyClick(Qt.Key_Down);
+        verify(field.activeFocus);
     }
 
     // The guide reads in Russian when the app does, and flips back.
@@ -178,6 +201,16 @@ TestCase {
         verify(cal !== null);
         const month = cal.keys.filter((k) => k.keys === AppController.shortcutText("view.month"));
         compare(month.length, 1);
+        const original = AppController.shortcutFor("task.done");
+        const hotkeys = () => hc.sections.find((s) => s.anchor === "help-hotkeys").keys;
+        const before = hotkeys().length;
+        try {
+            verify(AppController.setShortcut("task.done", ""));
+            tryVerify(() => hotkeys().length === before - 1);
+            verify(hotkeys().every((k) => k.keys.length > 0));
+        } finally {
+            AppController.setShortcut("task.done", original);
+        }
     }
 
     // The same words as the app: "Due", not "deadline"; "Notes", not

@@ -27,6 +27,42 @@ QString scrubPersonalPaths(const QString& text, const QString& homePath, const Q
   return out;
 }
 
+QString scrubDiagnostics(const QString& text, const QString& homePath, const QString& userName) {
+  QString out = scrubPersonalPaths(text, homePath, userName);
+  // A corporate error can contain signed links, authorization headers and
+  // mailbox names. The preview remains editable for other sensitive text.
+  static const QRegularExpression header(
+      QStringLiteral(R"(\b(?:authorization|proxy-authorization|cookie|set-cookie|private-token|x-api-key)\s*:[^\r\n]*)"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression credential(
+      QStringLiteral(
+          R"(\b(?:access_token|refresh_token|password|passwd|token|secret|api[_-]?key)\b["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+))"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression url(QStringLiteral(R"(\b(?:https?|ssh|ftp|file)://[^\s<>"']+)"),
+                                      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression mail(QStringLiteral(R"([\w.+-]+@[\w.-]+)"));
+  out.replace(header, QStringLiteral("<private>"));
+  out.replace(url, QStringLiteral("<url>"));
+  out.replace(credential, QStringLiteral("<private>"));
+  out.replace(mail, QStringLiteral("<email>"));
+  return out;
+}
+
+QUrl issueDraftUrl(const QString& body) {
+  // Encode '+' and '%' literally too. QUrlQuery permits a literal '+',
+  // which a form decoder reads as space, changing pasted C++ snippets.
+  constexpr qsizetype maxBytes = 2000;
+  if(body.size() > maxBytes) {
+    return {};
+  }
+  QByteArray encoded("https://github.com/sectapunterx/tabless/issues/new");
+  if(!body.isEmpty()) {
+    encoded += "?body=";
+    encoded += QUrl::toPercentEncoding(body);
+  }
+  return encoded.size() > maxBytes ? QUrl{} : QUrl::fromEncoded(encoded, QUrl::StrictMode);
+}
+
 QString tailLines(const QString& text, int maxLines, int maxChars) {
   QStringList lines = text.split(QChar('\n'));
   while(!lines.isEmpty() && lines.constLast().trimmed().isEmpty()) {

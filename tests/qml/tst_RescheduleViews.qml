@@ -69,6 +69,37 @@ TestCase {
         if (release !== false) mouseRelease(view, to.x, to.y);
     }
 
+    function test_busy_drop_waits_for_confirmation_and_cancel_leaves_the_event_in_place() {
+        const day = new Date(2038, 2, 17);
+        AppController.selectedDate = day;
+        const view = make('import TodoCpp; WeekView { anchors.fill: parent }');
+        const a = AppController.newEventDraft(9, day);
+        a.title = "Handoff"; a.end = 10;
+        AppController.saveEvent(a);
+        const b = AppController.newEventDraft(11, day);
+        b.title = "Other"; b.end = 12;
+        AppController.saveEvent(b);
+        try {
+            const event = AppController.eventOccurrences(day, day).find(o => o.id === a.id);
+            verify(event);
+            view._commitMove(event, 2, null, null);
+            tryVerify(() => view.scopePrompt.opened);
+            compare(view.scopePrompt.mode, "conflict");
+            verify(view.scopePrompt.fact.indexOf("Other") >= 0);
+            compare(AppController.eventById(a.id).start, 9);
+            view.scopePrompt.close();
+            tryVerify(() => !view.scopePrompt.opened);
+            compare(AppController.eventById(a.id).start, 9);
+            view._commitMove(event, 2, null, null);
+            tryVerify(() => view.scopePrompt.opened);
+            view.scopePrompt.answer("this");
+            compare(AppController.eventById(a.id).start, 11);
+        } finally {
+            AppController.deleteEvent(a.id);
+            AppController.deleteEvent(b.id);
+        }
+    }
+
     function laterDue() {
         const t = AppController.today;
         return new Date(t.getFullYear(), t.getMonth(), t.getDate() + 40);
@@ -136,7 +167,7 @@ TestCase {
         verify(sameMinute(task(id).scheduledAt, day(2031, 3, 12, 10, 0)), "nothing changed");
     }
 
-    function test_week_task_block_stretch_sets_the_estimate() {
+    function test_week_task_block_stretch_preserves_the_estimate() {
         const id = "RSV-WK3";
         tc._made.push(id);
         seed(id, { scheduledAt: day(2031, 3, 12, 10, 0), scheduledHasTime: true, estimateMinutes: 60 });
@@ -146,10 +177,12 @@ TestCase {
         const c = center(bottom);
         const from = bottom.mapToItem(wv, c.x, c.y);
         dragTo(wv, bottom, { x: from.x, y: from.y + wv.hourH });
-        compare(task(id).estimateMinutes, 120);
+        compare(task(id).estimateMinutes, 60);
+        compare(task(id).blockMinutes, 120);
         verify(sameMinute(task(id).scheduledAt, day(2031, 3, 12, 10, 0)), "the start stays");
         AppController.undo();
         compare(task(id).estimateMinutes, 60);
+        compare(task(id).blockMinutes, 60);
     }
 
     function test_week_chip_moves_to_another_day() {

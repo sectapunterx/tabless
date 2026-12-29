@@ -1,15 +1,17 @@
-// Build-time only. The Scoop bucket is bucket/tabless.json in this repository (lowkey.json and
-// heap.json are the same manifest under the old names); the download page
-// offers it only while it installs the release the page is about, so it never promises an older
-// version than the buttons next to it.
+// The bucket and site may be published on different schedules. Check the
+// specific zip as well as the version before offering the Scoop route.
+import type { Release } from './releases';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-export function scoopVersion(): string | null {
+export function canUseScoop(release: Release): boolean {
   try {
-    const manifest = JSON.parse(readFileSync(resolve(process.cwd(), '../bucket/tabless.json'), 'utf8')) as { version?: string };
-    return manifest.version ?? null;
+    const manifest = JSON.parse(readFileSync(resolve(process.cwd(), '../bucket/tabless.json'), 'utf8'));
+    const arch = manifest.architecture?.['64bit'];
+    return release.tag === `v${manifest.version}` &&
+      arch?.url === release.packages.windows.find((file) => file.kind === 'portable')?.url &&
+      /^[0-9a-f]{64}$/i.test(arch?.hash);
   } catch {
-    return null;
+    return false;
   }
 }

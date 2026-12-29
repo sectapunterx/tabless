@@ -18,14 +18,17 @@ CoachMark {
     side: "below"
 
     // The keys as bound now (Settings → Keys may have moved them).
-    readonly property string _back: AppController.shortcutText("cal.prev.alt") || AppController.shortcutText("cal.prev")
-    readonly property string _forward: AppController.shortcutText("cal.next.alt") || AppController.shortcutText("cal.next")
-    readonly property string _today: AppController.shortcutText("cal.today.alt") || AppController.shortcutText("cal.today")
+    function _key(id) { return I18n.shortcut(id); }
+    readonly property string _back: _key("cal.prev.alt") || _key("cal.prev")
+    readonly property string _forward: _key("cal.next.alt") || _key("cal.next")
+    readonly property string _today: _key("cal.today.alt") || _key("cal.today")
 
     badgeText: I18n.t("coach.weekKeys.badge")
     title: I18n.t("coach.weekKeys.title")
-    body: I18n.t("coach.weekKeys.body").arg(AppController.shortcutText("cal.prev")).arg(AppController.shortcutText("cal.next"))
-                                        .arg(AppController.shortcutText("cal.today"))
+    body: root._back && root._forward && root._today
+          ? I18n.t("coach.weekKeys.body").arg(root._key("cal.prev") || root._back)
+                .arg(root._key("cal.next") || root._forward).arg(root._key("cal.today") || root._today)
+          : I18n.t("coach.weekKeys.bind")
     onPrimaryClicked: root.finish()
 
     RowLayout {

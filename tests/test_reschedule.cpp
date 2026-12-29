@@ -147,6 +147,7 @@ TEST_F(RescheduleTest, TheFocusBlockTheScheduleCameFromMovesWithIt) {
   a.scheduledHasTime = true;
   CalEvent block;
   block.id = QStringLiteral("ev-1");
+  block.profileId = app_->activeProfileId();
   block.type = QStringLiteral("focus");
   block.taskId = QStringLiteral("A-1");
   block.date = kDay;
@@ -156,8 +157,14 @@ TEST_F(RescheduleTest, TheFocusBlockTheScheduleCameFromMovesWithIt) {
   other.id = QStringLiteral("ev-2");
   other.start = 15.0;
   other.end = 16.0;
+  CalEvent shared = block;
+  shared.id = QStringLiteral("ev-global");
+  shared.profileId.clear();
+  CalEvent invited = block;
+  invited.id = QStringLiteral("ev-invited");
+  invited.response = QStringLiteral("accepted");
   app_->tasks()->reset({a});
-  app_->events()->reset({block, other});
+  app_->events()->reset({block, other, shared, invited});
 
   ASSERT_TRUE(app_->rescheduleTask(QStringLiteral("A-1"), QStringLiteral("scheduled"), QDateTime(kDay.addDays(1), QTime(13, 0)), true));
   const CalEvent moved = app_->events()->items().at(app_->events()->indexOfId(QStringLiteral("ev-1")));
@@ -167,6 +174,11 @@ TEST_F(RescheduleTest, TheFocusBlockTheScheduleCameFromMovesWithIt) {
   const CalEvent kept = app_->events()->items().at(app_->events()->indexOfId(QStringLiteral("ev-2")));
   EXPECT_EQ(kept.date, kDay);
   EXPECT_DOUBLE_EQ(kept.start, 15.0);
+  for(const auto& protectedId : {shared.id, invited.id}) {
+    const auto& fixed = app_->events()->items().at(app_->events()->indexOfId(protectedId));
+    EXPECT_EQ(fixed.date, kDay);
+    EXPECT_DOUBLE_EQ(fixed.start, 10.0);
+  }
 
   // One step: the undo puts the block back too.
   app_->undo();
@@ -176,7 +188,80 @@ TEST_F(RescheduleTest, TheFocusBlockTheScheduleCameFromMovesWithIt) {
   EXPECT_EQ(task(QStringLiteral("A-1")).scheduledAt, QDateTime(kDay, QTime(10, 0)));
 }
 
-TEST_F(RescheduleTest, ResizingABlockSetsTheStartAndTheEstimate) {
+TEST_F(RescheduleTest, ClearingATimeReleasesTheMovedReservationButNotManuallyLinkedEventsAndUndoesBoth) {
+  Task a = makeTask(QStringLiteral("A-1"));
+  a.estimateMinutes = 60;
+  app_->tasks()->reset({a});
+  app_->scheduleTask(a.id, 10.0, kDay);
+  ASSERT_EQ(app_->events()->rowCount(), 1);
+  const QString booked = app_->events()->items().first().id;
+  ASSERT_TRUE(app_->resizeTaskBlock(a.id, kDay, 11.0, 12.5));
+  auto linked = app_->events()->items().first();
+  linked.id = QStringLiteral("linked");
+  linked.extra = {};
+  app_->events()->upsert(linked);
+
+  ASSERT_TRUE(app_->clearTaskDate(a.id, QStringLiteral("scheduled")));
+  EXPECT_LT(app_->events()->indexOfId(booked), 0);
+  EXPECT_GE(app_->events()->indexOfId(linked.id), 0);
+  EXPECT_FALSE(task(a.id).scheduledAt.isValid());
+  EXPECT_EQ(task(a.id).scheduledMinutes, 0);
+  EXPECT_EQ(task(a.id).estimateMinutes, 60);
+  app_->undo();
+  EXPECT_EQ(task(a.id).scheduledAt, QDateTime(kDay, QTime(11, 0)));
+  EXPECT_EQ(task(a.id).scheduledMinutes, 90);
+  ASSERT_GE(app_->events()->indexOfId(booked), 0);
+  EXPECT_DOUBLE_EQ(app_->events()->items().at(app_->events()->indexOfId(booked)).end, 12.5);
+
+  ASSERT_TRUE(app_->rescheduleTask(a.id, QStringLiteral("scheduled"), QDateTime(kDay.addDays(1), QTime(0, 0)), false));
+  EXPECT_LT(app_->events()->indexOfId(booked), 0);
+  EXPECT_GE(app_->events()->indexOfId(linked.id), 0);
+  EXPECT_FALSE(task(a.id).scheduledHasTime);
+  EXPECT_EQ(task(a.id).scheduledAt.date(), kDay.addDays(1));
+}
+
+TEST_F(RescheduleTest, TaskEditorKeepsABookingThroughRenameButNeverRewritesAnAmbiguousOrSubscribedLink) {
+  const Task a = makeTask(QStringLiteral("PROJ-9"));
+  const auto home = app_->activeProfileId();
+  const auto other = app_->createProfile(QStringLiteral("Calendar collision"));
+  ASSERT_FALSE(other.isEmpty());
+  app_->setActiveProfileId(other);
+  app_->tasks()->reset({a});
+  app_->setActiveProfileId(home);
+  app_->tasks()->reset({a});
+  app_->events()->reset({});
+  app_->scheduleTask(a.id, 10.0, kDay);
+  ASSERT_EQ(app_->events()->rowCount(), 1);
+  const auto reserved = app_->events()->items().first();
+  auto linked = reserved;
+  linked.id = QStringLiteral("ambiguous");
+  linked.extra = {};
+  linked.profileId.clear();
+  app_->events()->upsert(linked);
+  linked.profileId = other;
+  linked.id = QStringLiteral("elsewhere");
+  app_->events()->upsert(linked);
+  linked.profileId = home;
+  linked.id = QStringLiteral("sub:office:1");
+  app_->events()->upsert(linked);
+
+  auto draft = app_->taskById(a.id);
+  draft["_originalId"] = a.id;
+  const auto renamed = QStringLiteral("PROJ-99");
+  draft["id"] = renamed;
+  draft["scheduledAt"] = QDateTime(kDay, QTime(13, 30));
+  ASSERT_TRUE(app_->saveTask(draft));
+  ASSERT_EQ(app_->events()->rowCount(), 4);
+  for(const auto& e : app_->events()->items()) {
+    EXPECT_EQ(e.taskId, e.id == reserved.id ? renamed : a.id);
+    EXPECT_DOUBLE_EQ(e.start, e.id == reserved.id ? 13.5 : 10.0);
+  }
+  ASSERT_TRUE(app_->clearTaskDate(renamed, QStringLiteral("scheduled")));
+  EXPECT_LT(app_->events()->indexOfId(reserved.id), 0);
+  EXPECT_EQ(app_->events()->rowCount(), 3);
+}
+
+TEST_F(RescheduleTest, ResizingABlockKeepsTheEstimateAndChangesOnlyTheReservation) {
   Task a = makeTask(QStringLiteral("A-1"));
   a.scheduledAt = QDateTime(kDay, QTime(10, 0));
   a.scheduledHasTime = true;
@@ -186,12 +271,122 @@ TEST_F(RescheduleTest, ResizingABlockSetsTheStartAndTheEstimate) {
   Task t = task(QStringLiteral("A-1"));
   EXPECT_EQ(t.scheduledAt, QDateTime(kDay, QTime(9, 30)));
   EXPECT_TRUE(t.scheduledHasTime);
-  EXPECT_EQ(t.estimateMinutes, 90);
+  EXPECT_EQ(t.estimateMinutes, 60);
+  EXPECT_EQ(t.scheduledMinutes, 90);
+  EXPECT_EQ(app_->taskBlockMinutes(a.id), 90);
 
   app_->undo();
   t = task(QStringLiteral("A-1"));
   EXPECT_EQ(t.scheduledAt, QDateTime(kDay, QTime(10, 0)));
   EXPECT_EQ(t.estimateMinutes, 60);
+  EXPECT_EQ(t.scheduledMinutes, 0);
+  EXPECT_EQ(app_->taskBlockMinutes(a.id), 60);
+}
+
+TEST_F(RescheduleTest, ResizingALinkedSlotKeepsOtherProfilesAndFacts) {
+  Task a = makeTask(QStringLiteral("A-1"));
+  a.scheduledAt = QDateTime(kDay, QTime(10, 0));
+  a.scheduledHasTime = true;
+  a.trackedSeconds = 600;
+  CalEvent block;
+  block.id = QStringLiteral("own");
+  block.profileId = app_->activeProfileId();
+  block.type = QStringLiteral("focus");
+  block.taskId = a.id;
+  block.date = kDay;
+  block.start = 10.0;
+  block.end = 10.5;
+  CalEvent foreign = block;
+  foreign.id = QStringLiteral("other");
+  foreign.profileId = QStringLiteral("another");
+  app_->tasks()->reset({a});
+  app_->events()->reset({block, foreign});
+  ASSERT_TRUE(app_->resizeTaskBlock(a.id, kDay, 10.0, 11.25));
+  EXPECT_DOUBLE_EQ(app_->events()->items().at(0).end, 11.25);
+  EXPECT_DOUBLE_EQ(app_->events()->items().at(1).end, 10.5);
+  EXPECT_EQ(task(a.id).estimateMinutes, 0);
+  EXPECT_EQ(task(a.id).trackedSeconds, 600);
+  EXPECT_EQ(app_->taskBlockMinutes(a.id), 75);
+  app_->undo();
+  EXPECT_DOUBLE_EQ(app_->events()->items().at(0).end, 10.5);
+  EXPECT_EQ(task(a.id).scheduledMinutes, 0);
+}
+
+TEST_F(RescheduleTest, TodayCanFindAndPlaceATaskOutsideTheFirstPage) {
+  QVector<Task> all;
+  for(int n = 1; n <= 130; ++n) {
+    all.append(makeTask(QStringLiteral("PG-%1").arg(n)));
+  }
+  app_->tasks()->reset(all);
+  const auto page = app_->todaySlotChoices(kDay, 10, 10.5, false);
+  EXPECT_EQ(page.value("rows").toList().size(), 50);
+  EXPECT_TRUE(page.value("more").toBool());
+  EXPECT_EQ(page.value("total").toInt(), 130);
+  const auto found = app_->todaySlotChoices(kDay, 10, 10.5, false, 50, "pg-128").value("rows").toList();
+  ASSERT_EQ(found.size(), 1);
+  ASSERT_TRUE(app_->placeIntoTodaySlot(found.constFirst().toMap()));
+  EXPECT_EQ(task("PG-128").scheduledAt, QDateTime(kDay, QTime(10, 0)));
+}
+
+TEST_F(RescheduleTest, TodayOffersAnExplicitPartialBlockAndRechecksTheSlotAndProfile) {
+  auto taskA = makeTask("A-1");
+  taskA.estimateMinutes = 90;
+  taskA.dueAt = QDateTime(kDay, QTime(13, 0));
+  auto scheduled = makeTask("A-2");
+  scheduled.scheduledAt = QDateTime(kDay.addDays(1), QTime(11, 0));
+  scheduled.scheduledHasTime = true;
+  app_->tasks()->reset({taskA, scheduled});
+  const auto choices = app_->todaySlotChoices(kDay, 10.0, 10.5, false).value("rows").toList();
+  ASSERT_EQ(choices.size(), 1);
+  auto choice = choices.first().toMap();
+  EXPECT_EQ(choice.value("minutes").toInt(), 30);
+  EXPECT_EQ(choice.value("total").toInt(), 90);
+  auto wrong = choice;
+  wrong["profile"] = "elsewhere";
+  EXPECT_FALSE(app_->placeIntoTodaySlot(wrong));
+  CalEvent incoming;
+  incoming.id = "new";
+  incoming.date = kDay.addDays(-7);
+  incoming.rrule = "FREQ=WEEKLY";
+  incoming.start = 10.25;
+  incoming.end = 11;
+  app_->events()->reset({incoming});
+  EXPECT_FALSE(app_->placeIntoTodaySlot(choice));
+  EXPECT_FALSE(task(taskA.id).scheduledAt.isValid());
+  app_->events()->reset({});
+  ASSERT_TRUE(app_->placeIntoTodaySlot(choice));
+  EXPECT_FALSE(app_->placeIntoTodaySlot(choice));
+  EXPECT_EQ(task(taskA.id).scheduledAt, QDateTime(kDay, QTime(10, 0)));
+  EXPECT_EQ(task(taskA.id).scheduledMinutes, 30);
+  EXPECT_EQ(task(taskA.id).estimateMinutes, 90);
+  EXPECT_EQ(task(taskA.id).dueAt, taskA.dueAt);
+  EXPECT_EQ(task(scheduled.id).scheduledAt, scheduled.scheduledAt);
+  app_->undo();
+  EXPECT_FALSE(task(taskA.id).scheduledAt.isValid());
+  EXPECT_EQ(task(taskA.id).scheduledMinutes, 0);
+}
+
+TEST_F(RescheduleTest, DeepWorkUsesExpandedMeetingsAndKeepsIndependentReservations) {
+  CalEvent weekly;
+  weekly.id = QStringLiteral("weekly");
+  weekly.date = kDay.addDays(-7);
+  weekly.rrule = QStringLiteral("FREQ=WEEKLY");
+  weekly.start = 10;
+  weekly.end = 11;
+  app_->events()->reset({weekly});
+  EXPECT_FALSE(app_->protectFocusBlock(kDay, 9.0, 11.0));
+  EXPECT_TRUE(app_->protectFocusBlock(kDay, 11.0, 13.0));
+  EXPECT_FALSE(app_->protectFocusBlock(kDay, 11.0, 13.0));
+  EXPECT_TRUE(app_->protectFocusBlock(kDay.addDays(1), 15.0, 17.0));
+  ASSERT_EQ(app_->events()->rowCount(), 3);
+  const auto events = app_->events()->items();
+  EXPECT_FALSE(events[1].id.isEmpty());
+  EXPECT_NE(events[1].id, events[2].id);
+  EXPECT_EQ(events[1].profileId, app_->activeProfileId());
+  EXPECT_EQ(events[2].profileId, app_->activeProfileId());
+  app_->undo();
+  ASSERT_EQ(app_->events()->rowCount(), 2);
+  EXPECT_EQ(app_->events()->items()[1].id, events[1].id);
 }
 
 TEST_F(RescheduleTest, DroppingOnTheGridIsUndoableFromItsToast) {

@@ -88,6 +88,47 @@ TestCase {
         done.destroy();
     }
 
+    function test_plan_is_not_a_deadline_and_only_the_deadline_can_be_late() {
+        const then = dayFromToday(-3);
+        then.setHours(15, 30, 0, 0);
+        const card = make({ scheduledAt: then, scheduledHasTime: true });
+        const plan = findChild(card, "tc-scheduled");
+        const due = findChild(card, "tc-due");
+        const marker = findChild(card, "tc-date-icon");
+        tryVerify(() => plan.visible && plan.width > 100);
+        verify(!due.visible);
+        compare(marker.name, "calendar");
+        compare(plan.text, I18n.t("list.plan").arg(I18n.fmtDate(then, "dayMonth") + " " + I18n.fmtTime(then)));
+        card.task = Object.assign({}, card.task, { deadline: then, dueAt: then, dueHasTime: true });
+        tryVerify(() => due.visible && !plan.visible);
+        compare(marker.name, "flag");
+        verify(due.overdue);
+        compare(findChild(card, "tc-scheduled-more").label, "");
+        card.destroy();
+    }
+
+    function test_separate_plan_survives_same_day_and_identical_times_share_a_label() {
+        const plan = dayFromToday(0);
+        const end = dayFromToday(0);
+        plan.setHours(10, 0, 0, 0);
+        end.setHours(17, 0, 0, 0);
+        const card = make({ scheduledAt: plan, scheduledHasTime: true,
+                            deadline: end, dueAt: end, dueHasTime: true }, { cursored: true, width: 360 });
+        const due = findChild(card, "tc-due");
+        const extra = findChild(card, "tc-scheduled-more");
+        const today = I18n.t("task.due.today") + " ";
+        tryCompare(due, "text", I18n.t("list.due").arg(today + I18n.fmtTime(end)));
+        tryVerify(() => extra.visible);
+        compare(extra.text, I18n.t("list.plan").arg(today + I18n.fmtTime(plan)));
+        card.task = Object.assign({}, card.task, { scheduledAt: end });
+        tryCompare(due, "text", I18n.t("list.sameDate").arg(today + I18n.fmtTime(end)));
+        verify(!extra.visible);
+        card.task = Object.assign({}, card.task, { scheduledHasTime: false });
+        tryVerify(() => extra.visible);
+        compare(extra.text, I18n.t("list.plan").arg(I18n.t("task.due.today")));
+        card.destroy();
+    }
+
     function test_priority_has_colour_only_for_p0_and_p1() {
         const p = ["P0", "P1", "P2", "P3"];
         for (let i = 0; i < p.length; i++) {

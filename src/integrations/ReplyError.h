@@ -207,7 +207,7 @@ inline QString describeHttpError(int status, const QByteArray& body, const QStri
   return prefix + QStringLiteral(" — ") + detail::clampMessage(message);
 }
 
-// The status code of a finished reply, or 0 when it never reached the server.
+// The status code of a finished reply, or 0 without an HTTP status. A write may still have reached the server.
 inline int replyHttpStatus(QNetworkReply* reply) {
   if(reply == nullptr) {
     return 0;

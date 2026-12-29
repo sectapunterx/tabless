@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QHash>
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -37,6 +38,7 @@ struct RemoteSpec {
 // text is not a remote repository.
 std::optional<RemoteSpec> parseRemoteSpec(const QString& text);
 bool isRemoteRepoSpec(const QString& text);
+bool isCloneAddress(const QString& text);
 
 // Settings → Git → "A repository on a dev server", read as it is typed
 // (dogfood 2026-10-20, item 2). The host field takes an alias, user@host or
@@ -55,7 +57,7 @@ RemoteFormCheck checkRemoteForm(const QString& host, const QString& path);
 
 // `Host` names from an ssh_config, without patterns (`*`, `?`, `!`) — the ones
 // a person can pick. `includes` receives `Include` arguments, as written.
-QStringList parseSshConfigHosts(const QString& text, QStringList* includes = nullptr);
+QStringList parseSshConfigHosts(const QString& text, QStringList* includes = nullptr, QHash<QString, QString>* aliases = nullptr);
 
 struct SshOptions {
   int connectTimeoutSec = 10;
@@ -126,6 +128,7 @@ QString remoteFailureKey(RemoteFailure f);
 struct ForgeRepo {
   QString host;
   QString path;
+  QString webRoot;  // HTTP(S) scheme + authority, including nonstandard ports, never credentials
 
   bool valid() const {
     return !host.isEmpty() && path.contains(QLatin1Char('/'));

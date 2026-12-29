@@ -12,7 +12,9 @@
 #include "integrations/RestIssueProvider.h"
 #include "integrations/SecretStore.h"
 #include "integrations/StatusMap.h"
+#include "integrations/TrackerConnections.h"
 #include "integrations/TrelloProvider.h"
+#include "net/FeatureGate.h"
 #include "platform/Paths.h"
 
 #include <QCoreApplication>
@@ -117,11 +119,32 @@ TEST(FieldMapParse, SentryRootArray) {
   EXPECT_EQ(tasks[0].url, QStringLiteral("https://sentry.io/i/55/"));
 }
 
-TEST(FieldMapParse, BitbucketDeepDotPaths) {
+// Keep exercising the nested field grammar with a synthetic legacy
+// fixture, independently of any live provider or retired endpoint.
+static QVector<ExternalTask> parseLegacyFields(const QByteArray& json) {
+  FieldMap fields;
+  fields.arrayPointer = QStringLiteral("values");
+  fields.id = QStringLiteral("id");
+  fields.title = QStringLiteral("title");
+  fields.body = QStringLiteral("content.raw");
+  fields.status = QStringLiteral("state");
+  fields.priority = QStringLiteral("priority");
+  fields.url = QStringLiteral("links.html.href");
+  fields.updatedAt = QStringLiteral("updated_on");
+  fields.createdAt = QStringLiteral("created_on");
+  fields.assignee = QStringLiteral("assignee.display_name");
+  fields.author = QStringLiteral("reporter.display_name");
+  fields.issueType = QStringLiteral("kind");
+  fields.project = QStringLiteral("repository.full_name");
+  fields.milestone = QStringLiteral("milestone.name");
+  return parseWithFieldMap(json, fields, QStringLiteral("legacy"), QString());
+}
+
+TEST(FieldMapParse, LegacyDeepDotPaths) {
   const QByteArray json = R"({"values":[
     {"id":3,"title":"BB issue","content":{"raw":"body text"},"state":"new","priority":"major",
      "links":{"html":{"href":"https://bitbucket.org/ws/repo/issues/3"}},"updated_on":"2026-01-02T03:04:05Z"}]})";
-  const QVector<ExternalTask> tasks = parseVia(QStringLiteral("bitbucket"), json);
+  const QVector<ExternalTask> tasks = parseLegacyFields(json);
   ASSERT_EQ(tasks.size(), 1);
   EXPECT_EQ(tasks[0].externalId, QStringLiteral("3"));
   EXPECT_EQ(tasks[0].body, QStringLiteral("body text"));  // content.raw
@@ -131,11 +154,9 @@ TEST(FieldMapParse, BitbucketDeepDotPaths) {
 }
 
 TEST(FieldMapParse, HandlesEmptyAndMismatchedShape) {
-  const ProviderDescriptor* d = findDescriptor(QStringLiteral("bitbucket"));
-  ASSERT_NE(d, nullptr);
-  EXPECT_TRUE(parseWithFieldMap(QByteArray(), d->fields, d->id, QString()).isEmpty());
-  EXPECT_TRUE(parseWithFieldMap("[]", d->fields, d->id, QString()).isEmpty());  // array, wanted object envelope
-  EXPECT_TRUE(parseWithFieldMap("not json", d->fields, d->id, QString()).isEmpty());
+  EXPECT_TRUE(parseLegacyFields(QByteArray()).isEmpty());
+  EXPECT_TRUE(parseLegacyFields("[]").isEmpty());  // array, wanted object envelope
+  EXPECT_TRUE(parseLegacyFields("not json").isEmpty());
 }
 
 TEST(RegistryDescriptors, GithubAndGitlabReuseTestedParsers) {
@@ -193,7 +214,6 @@ TEST(RegistryCatalog, ConfidentialProvidersAskForASecret) {
       {"todoist", TokenStyle::FormBody},
       {"asana", TokenStyle::FormBody},
       {"clickup", TokenStyle::JsonBody},
-      {"bitbucket", TokenStyle::BasicAuthForm},
   };
 
   for(const auto& c : kCases) {
@@ -322,13 +342,14 @@ TEST(RegistryCatalog, SelfEndpointMakesScopeOptional) {
 }
 
 TEST(TrelloParse, ListsResolveCardStatus) {
-  const QByteArray lists = R"([{"id":"L1","name":"In Progress"},{"id":"L2","name":"Done"}])";
-  const QHash<QString, QString> byId = parseTrelloLists(lists);
-  ASSERT_EQ(byId.size(), 2);
-  EXPECT_EQ(byId.value(QStringLiteral("L1")), QStringLiteral("In Progress"));
+  const QByteArray lists = R"({"id":"B1","name":"Board","lists":[{"id":"L1","name":"In Progress"},{"id":"L2","name":"Done"}]})";
+  const auto byId = trelloBoardLists(lists, false);
+  ASSERT_TRUE(byId.valid);
+  ASSERT_EQ(byId.names.size(), 2);
+  EXPECT_EQ(byId.names.value(QStringLiteral("L1")), QStringLiteral("In Progress"));
 
   const QByteArray cards = R"([
-    {"id":"c1","name":"Card one","desc":"d","idList":"L1","url":"https://trello.com/c/c1",
+    {"id":"c1","name":"Card one","desc":"d","idBoard":"B1","idList":"L1","url":"https://trello.com/c/c1",
      "dateLastActivity":"2026-01-02T03:04:05Z","labels":[{"name":"red"}]},
     {"id":"c2","name":"Card two","idList":"unknown","url":"https://trello.com/c/c2"}])";
   const QVector<ExternalTask> tasks = parseTrelloCards(cards, byId);
@@ -341,52 +362,293 @@ TEST(TrelloParse, ListsResolveCardStatus) {
 }
 
 TEST(TrelloParse, HandlesGarbage) {
-  EXPECT_TRUE(parseTrelloLists("{}").isEmpty());
+  EXPECT_FALSE(trelloBoardLists("{}", false).valid);
   EXPECT_TRUE(parseTrelloCards("not json", {}).isEmpty());
 }
 
-// The fallback file holds access tokens and OAuth refresh tokens in plain
-// text. It is what a build without QtKeychain uses, and what every --data-dir
-// run uses regardless. QSaveFile renames a temp file into place, so without an
-// explicit call the result inherits the default mask or the parent's ACL.
-TEST(SecretStoreCache, TheFallbackFileIsReadableOnlyByItsOwner) {
-  const QString path = heap::paths::dataDir() + QStringLiteral("/secrets.json");
-  QFile::remove(path);
+TEST(TrelloParse, MemberCardsResolveTheirOwnBoardAndKeepUnknownListsHonest) {
+  const auto boards = trelloBoardLists(R"([{"id":"a","name":"Board","lists":[{"id":"L1","name":"Verified"}]},
+  {"id":"b","name":"Board","lists":[{"id":"L2","name":"Verified"}]}])",
+                                       true);
+  const auto cards = parseTrelloCards(R"([{"id":"one","idBoard":"a","idList":"L1"},
+  {"id":"two","idBoard":"b","idList":"L2"},{"id":"three","idBoard":"a","idList":"L2"}])",
+                                      boards);
+  ASSERT_EQ(cards.size(), 3);
+  EXPECT_EQ(cards[0].project, QStringLiteral("Board"));
+  EXPECT_NE(cards[0].status, cards[1].status);
+  EXPECT_EQ(cards[0].details.value(QStringLiteral("listName")).toString(), QStringLiteral("Verified"));
+  EXPECT_TRUE(cards[2].status.isEmpty());
+  EXPECT_TRUE(cards[2].details.value(QStringLiteral("unknownList")).toBool());
+}
 
-  SecretStore store;
-  store.setValue(QStringLiteral("github"), QStringLiteral("token"), QStringLiteral("ghp_secret"));
-  ASSERT_TRUE(QFile::exists(path)) << "the fallback file was not written to " << path.toStdString();
-
-  const QFileDevice::Permissions perms = QFile::permissions(path);
-  EXPECT_TRUE(perms.testFlag(QFileDevice::ReadOwner));
-  EXPECT_TRUE(perms.testFlag(QFileDevice::WriteOwner)) << "the app locked itself out of its own secrets";
-
-#ifndef Q_OS_WIN
-  // Only asserted off Windows: there QFile::permissions() reports a guess
-  // rather than the ACL unless NTFS permission lookup is switched on, so the
-  // group/other bits it returns say nothing about who can actually read the
-  // file. The exposure this guards is the POSIX one — a keychain-less Linux
-  // build writing tokens at whatever the umask allows.
-  for(const QFileDevice::Permission p : {QFileDevice::ReadGroup,
-                                         QFileDevice::WriteGroup,
-                                         QFileDevice::ExeGroup,
-                                         QFileDevice::ReadOther,
-                                         QFileDevice::WriteOther,
-                                         QFileDevice::ExeOther}) {
-    EXPECT_FALSE(perms.testFlag(p)) << "secrets.json is reachable beyond its owner";
+namespace {
+class FakeKeychain final : public CredentialBackend {
+ public:
+  static QString entry(const QString& service, const QString& key) {
+    return service + QLatin1Char('/') + key;
   }
-#endif
 
-  // Rewriting the file must not widen it again.
-  store.setValue(QStringLiteral("gitlab"), QStringLiteral("token"), QStringLiteral("glpat_secret"));
-  EXPECT_TRUE(QFile::permissions(path).testFlag(QFileDevice::ReadOwner));
-#ifndef Q_OS_WIN
-  EXPECT_FALSE(QFile::permissions(path).testFlag(QFileDevice::ReadOther));
-#endif
+  void read(const QString& service, const QString& key, const Read& done) override {
+    const auto text = items.value(entry(service, key));
+    if(delayRead) {
+      delayRead = false;
+      deferred = [done, text]() {
+        done(text, {});
+      };
+      return;
+    }
+    done(readFails ? QString() : text, readFails ? QStringLiteral("locked") : QString());
+  }
 
-  store.setValue(QStringLiteral("github"), QStringLiteral("token"), QString());
-  store.setValue(QStringLiteral("gitlab"), QStringLiteral("token"), QString());
-  QFile::remove(path);
+  void write(const QString& service, const QString& key, const QString& value, const Done& done) override {
+    if(writeFails || (failPart && key.endsWith(QStringLiteral("#1")))) {
+      done(QStringLiteral("locked"));
+      return;
+    }
+    items.insert(entry(service, key), value);
+    done({});
+  }
+
+  void erase(const QString& service, const QString& key, const Done& done) override {
+    items.remove(entry(service, key));
+    done({});
+  }
+
+  QHash<QString, QString> items;
+  std::function<void()> deferred;
+  bool delayRead = false;
+  bool readFails = false;
+  bool writeFails = false;
+  bool failPart = false;
+};
+
+class CredentialTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ASSERT_TRUE(dir.isValid());
+    heap::paths::setDataDir(dir.path());
+    path = dir.filePath(QStringLiteral("secrets.json"));
+    fake = new FakeKeychain;
+    store = std::make_unique<SecretStore>(std::unique_ptr<CredentialBackend>(fake), nullptr);
+  }
+
+  void writeLegacy() {
+    QFile f(path);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    ASSERT_GT(f.write(R"({"jira/token":"old-local","gitlab/token":"other"})"), 0);
+    f.close();
+    fake = new FakeKeychain;
+    store = std::make_unique<SecretStore>(std::unique_ptr<CredentialBackend>(fake), nullptr);
+  }
+
+  QTemporaryDir dir;
+  QString path;
+  FakeKeychain* fake = nullptr;
+  std::unique_ptr<SecretStore> store;
+  const QString token = QStringLiteral("token");
+  const QString jira = QStringLiteral("jira");
+  const QString address = QStringLiteral("tabless.integrations/jira/token");
+};
+}  // namespace
+
+TEST_F(CredentialTest, ConnectionKeysNeverAliasAndLateReadsCannotResurrectAnOldToken) {
+  const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  const auto field = connections::secret(id, token);
+  ASSERT_FALSE(field.isEmpty());
+  EXPECT_NE(field, token);
+  EXPECT_EQ(connections::secret("primary", token), token);
+  EXPECT_TRUE(connections::secret("primary", field).isEmpty());
+  EXPECT_TRUE(connections::secret("bad/id", token).isEmpty());
+  fake->items.insert(address, "primary-only");
+  fake->items.insert(QStringLiteral("tabless.integrations/jira/") + field, "former");
+  fake->delayRead = true;
+  bool loaded = false;
+  store->load({{jira, field}}, [&] {
+    loaded = true;
+  });
+  ASSERT_FALSE(loaded);
+  store->load({{jira, token}}, [] {});
+  EXPECT_EQ(store->value(jira, token), "primary-only");
+  store->setValue(jira, field, "replacement");
+  ASSERT_TRUE(fake->deferred);
+  fake->deferred();
+  EXPECT_TRUE(loaded);
+  EXPECT_EQ(store->value(jira, field), "replacement");
+  store->remove(jira, field);
+  EXPECT_EQ(store->value(jira, token), "primary-only");
+  EXPECT_FALSE(store->has(jira, field));
+  EXPECT_FALSE(QFile::exists(path));
+}
+
+TEST(TrackerConnections, InactiveSettingsCannotCarryTokensRightsOrNestedAccounts) {
+  for(const auto& id : {QStringLiteral("jira"), QStringLiteral("gitlab"), QStringLiteral("github")}) {
+    const auto* d = findDescriptor(id);
+    ASSERT_NE(d, nullptr);
+    QJsonObject cfg{{"token", "private"},
+                    {"clientSecret", "private"},
+                    {"refreshToken", "private"},
+                    {"session", "private"},
+                    {"writeNewFeature", true},
+                    {"writeComments", true},
+                    {"connected", true},
+                    {"profileId", "mine"},
+                    {"savedConnections", QJsonObject{{"primary", "private"}}},
+                    {"enabled", false},
+                    {"autoSync", false}};
+    const auto safe = connections::saved(*d, cfg);
+    EXPECT_FALSE(QJsonDocument(safe).toJson().contains("private"));
+    EXPECT_FALSE(safe.contains("writeNewFeature"));
+    EXPECT_FALSE(safe.contains("writeComments"));
+    EXPECT_EQ(safe.value("profileId").toString(), "mine");
+    EXPECT_FALSE(safe.value("enabled").toBool(true));
+    EXPECT_FALSE(safe.value("autoSync").toBool(true));
+    cfg.insert("siteUrl", "https://invalid.invalid/path?secret=private");
+    EXPECT_TRUE(connections::saved(*d, cfg).isEmpty());
+  }
+}
+
+TEST_F(CredentialTest, RedirectedProfileUsesMemoryAndNeverWritesTokensToDisk) {
+  SecretStore session;
+  EXPECT_FALSE(session.usingKeychain());
+  session.setValue(jira, token, QStringLiteral("sample-secret"));
+  EXPECT_EQ(session.value(jira, token), "sample-secret");
+  session.retryKeychain(jira);
+  EXPECT_FALSE(QFile::exists(path));
+  const auto& next = SecretStore{};
+  EXPECT_FALSE(next.has(jira, token));
+}
+
+TEST_F(CredentialTest, FailedReadbackPreservesOldEntriesUntilVerifiedRetry) {
+  writeLegacy();
+  int failed = 0;
+  QObject::connect(store.get(), &SecretStore::keychainWriteFailed, [&](const QString&, const QString&) {
+    ++failed;
+  });
+  fake->readFails = true;
+  store->load({{jira, token}}, {});
+  EXPECT_EQ(failed, 1);
+  EXPECT_EQ(store->value(jira, token), "old-local");
+  store->setValue(jira, token, QStringLiteral("new-session-only"));
+  EXPECT_EQ(failed, 1);
+  QFile file(path);
+  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+  auto bytes = file.readAll();
+  file.close();
+  EXPECT_TRUE(bytes.contains("old-local"));
+  EXPECT_FALSE(bytes.contains("new-session-only"));
+  fake->readFails = false;
+  store->retryKeychain(jira);
+  EXPECT_EQ(fake->items.value(address), "new-session-only");
+  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+  bytes = file.readAll();
+  file.close();
+  EXPECT_TRUE(bytes.contains("other"));
+  EXPECT_FALSE(bytes.contains("old-local"));
+  EXPECT_FALSE(bytes.contains("new-session-only"));
+  store->load({{QStringLiteral("gitlab"), token}}, {});
+  EXPECT_FALSE(QFile::exists(path));
+}
+
+TEST_F(CredentialTest, LockedProvidersRetryTogetherIgnoreUnconfiguredSlotsAndNeverUndoManualChanges) {
+  const auto gitlab = QStringLiteral("gitlab");
+  const auto unused = QStringLiteral("unused");
+  fake->items.insert(address, QStringLiteral("old Jira"));
+  fake->items.insert(QStringLiteral("tabless.integrations/gitlab/token"), QStringLiteral("saved GitLab"));
+  fake->items.insert(QStringLiteral("tabless.integrations/unused/token"), QStringLiteral("out of scope"));
+  fake->readFails = true;
+  store->load({{jira, token}, {gitlab, token}, {unused, token}}, {});
+  fake->writeFails = true;
+  store->setValue(jira, token, QStringLiteral("new Jira"));
+  EXPECT_EQ(store->value(jira, token), "new Jira");
+  EXPECT_FALSE(store->has(gitlab, token));
+  fake->writeFails = false;
+  fake->readFails = false;
+  int reloads = 0;
+  QObject::connect(store.get(), &SecretStore::credentialsReloaded, [&]() {
+    ++reloads;
+  });
+  QStringList recovered;
+  QObject::connect(store.get(), &SecretStore::keychainRecovered, [&](const QString& id) {
+    recovered.append(id);
+  });
+  store->retryProviders({gitlab, jira});
+  EXPECT_EQ(reloads, 1);
+  EXPECT_EQ(store->value(gitlab, token), "saved GitLab");
+  EXPECT_EQ(store->value(jira, token), "new Jira");
+  EXPECT_EQ(fake->items.value(address), "new Jira");
+  EXPECT_TRUE(recovered.contains(jira));
+  EXPECT_TRUE(recovered.contains(gitlab));
+  EXPECT_FALSE(store->has(unused, token));
+  store->retryProviders({gitlab, jira});
+  EXPECT_EQ(reloads, 1);
+}
+
+TEST_F(CredentialTest, AFailedPartNeverPublishesAMixedToken) {
+  const QString first(4300, QLatin1Char('a'));
+  const QString second(4400, QLatin1Char('b'));
+  store->setValue(jira, token, first);
+  const auto original = fake->items;
+  ASSERT_EQ(original.size(), 4);
+  fake->failPart = true;
+  store->setValue(jira, token, second);
+  EXPECT_TRUE(fake->items == original);
+  fake->failPart = false;
+  store->retryKeychain(jira);
+  EXPECT_EQ(fake->items.size(), 4);
+  EXPECT_NE(fake->items.value(address), original.value(address));
+  store->remove(jira, token);
+  EXPECT_TRUE(fake->items.isEmpty());
+  EXPECT_FALSE(QFile::exists(path));
+}
+
+TEST_F(CredentialTest, ForgetWhileReadingDoesNotResurrectAnOldLogin) {
+  fake->items.insert(address, QStringLiteral("stale"));
+  fake->delayRead = true;
+  bool loaded = false;
+  store->load({{jira, token}}, [&]() {
+    loaded = true;
+  });
+  ASSERT_TRUE(fake->deferred);
+  store->remove(jira, token);
+  fake->deferred();
+  EXPECT_TRUE(loaded);
+  EXPECT_FALSE(store->has(jira, token));
+  EXPECT_TRUE(fake->items.isEmpty());
+}
+
+TEST_F(CredentialTest, RotationDuringVerificationPublishesTheLatestEntry) {
+  fake->delayRead = true;
+  store->setValue(jira, token, QString(2200, QLatin1Char('v')));
+  ASSERT_TRUE(fake->deferred);
+  store->setValue(jira, token, QStringLiteral("replacement"));
+  fake->deferred();
+  EXPECT_EQ(fake->items.size(), 1);
+  EXPECT_EQ(fake->items.value(address), "replacement");
+}
+
+TEST_F(CredentialTest, LockedReadCanBeRetriedWithoutSupplyingANewToken) {
+  fake->items.insert(address, QStringLiteral("heap-chunked:2"));
+  fake->items.insert(address + "#0", QStringLiteral("old-"));
+  fake->items.insert(address + "#1", QStringLiteral("format"));
+  fake->readFails = true;
+  store->load({{jira, token}}, {});
+  EXPECT_FALSE(store->has(jira, token));
+  fake->readFails = false;
+  store->retryKeychain(jira);
+  EXPECT_EQ(store->value(jira, token), "old-format");
+  store->remove(jira, token);
+  EXPECT_TRUE(fake->items.isEmpty());
+}
+
+TEST(SecretStoreChunks, UnicodePairsAreNeverSplit) {
+  const QString token = QString(1999, QLatin1Char('x')) + QString::fromUtf8("🌺") + QString(2040, QLatin1Char('y'));
+  const QStringList parts = SecretStore::chunkValue(token, 2000);
+  QByteArray encoded;
+  for(const auto& part : parts) {
+    EXPECT_LE(part.toUtf8().size(), 2000);
+    encoded.append(part.toUtf8());
+  }
+  EXPECT_TRUE(QString::fromUtf8(encoded) == token);
 }
 
 TEST(TrelloParse, DueBadgesMembersAndCreatedFromId) {
@@ -567,6 +829,41 @@ TEST(FieldMapParse, AsanaFallsBackToDueOn) {
   EXPECT_FALSE(tasks[0].dueHasTime);
 }
 
+TEST(FieldMapParse, ReadOnlySourcesKeepAllProjectsAssigneesAndListIdentity) {
+  const auto asana =
+      parseVia(QStringLiteral("asana"), R"({"data":[{"gid":"1","name":"work","projects":[{"name":"Feature work"},{"name":"Phase 2"}]}]})");
+  ASSERT_EQ(asana.size(), 1);
+  EXPECT_EQ(asana[0].project, QStringLiteral("Feature work, Phase 2"));
+  const auto click = parseVia(QStringLiteral("clickup"), R"({"tasks":[
+  {"id":"one","status":{"status":"Finished","type":"closed"},"assignees":[{"username":"dev"},{"username":"test"}],"parent":"top","list":{"id":"3","name":"Release A"}},
+  {"id":"two","status":{"status":"Finished","type":"open"},"list":{"id":"4","name":"Release A"}}]})");
+  ASSERT_EQ(click.size(), 2);
+  EXPECT_EQ(click[0].assignee, QStringLiteral("dev, test"));
+  EXPECT_EQ(click[0].details.value(QStringLiteral("parentId")).toString(), QStringLiteral("top"));
+  EXPECT_EQ(click[0].project, QStringLiteral("Release A"));
+  EXPECT_EQ(click[0].statusCategory, QStringLiteral("done"));
+  EXPECT_NE(click[0].status, click[1].status);
+  const auto path = findDescriptor(QStringLiteral("clickup"))->listPathTemplate;
+  EXPECT_TRUE(path.contains(QStringLiteral("subtasks=true")));
+  EXPECT_TRUE(path.contains(QStringLiteral("include_closed=true")));
+}
+
+TEST(FieldMapParse, TodoistNamedZoneOnlyAffectsFloatingTimesAndDoesNotCreateAnotherRecurrence) {
+  const auto tasks = parseVia(QStringLiteral("todoist"), R"({"results":[
+    {"id":"a","content":"one","due":{"date":"2026-03-15T20:00:00","timezone":"Asia/Tokyo","is_recurring":true,"string":"every Sunday"}},
+    {"id":"b","content":"two","due":{"date":"2026-03-15T20:00:00Z","timezone":"Asia/Tokyo"}},
+    {"id":"c","content":"three","due":{"date":"2026-03-15","timezone":"Asia/Tokyo"}},
+    {"id":"d","content":"four","due":{"date":"2026-03-15T20:00:00","timezone":"Unknown/Zone"}}]})");
+  ASSERT_EQ(tasks.size(), 4);
+  EXPECT_EQ(tasks[0].dueAt.toUTC().time(), QTime(11, 0));
+  EXPECT_EQ(tasks[0].details.value(QStringLiteral("recurringDue")).toString(), QStringLiteral("every Sunday"));
+  EXPECT_EQ(tasks[1].dueAt.toUTC().time(), QTime(20, 0));
+  EXPECT_EQ(tasks[2].dueAt.date(), QDate(2026, 3, 15));
+  EXPECT_FALSE(tasks[2].dueHasTime);
+  EXPECT_FALSE(tasks[3].dueAt.isValid());
+  EXPECT_TRUE(tasks[3].details.contains(QStringLiteral("unknownDue")));
+}
+
 TEST(FieldMapParse, TodoistDueVariantsAndEitherCompletionKey) {
   // v1 renamed is_completed to checked; both spellings have to work.
   const QByteArray legacy = R"({"results":[{"id":"a","content":"t","is_completed":true}]})";
@@ -600,7 +897,8 @@ TEST(FieldMapParse, SentryAssignedToLevelAndCounts) {
     {"id":"55","title":"TypeError","culprit":"foo","status":"unresolved",
      "permalink":"https://sentry.io/i/55/","lastSeen":"2026-01-02T03:04:05Z",
      "firstSeen":"2025-11-01T00:00:00Z","numComments":3,"level":"error",
-     "assignedTo":{"name":"Ada"},"project":{"slug":"backend"}}])";
+     "assignedTo":{"name":"Ada"},"project":{"slug":"backend","id":"73"},
+     "shortId":"WEB-5","count":"47","userCount":7,"metadata":{"unrelated":"private"}}])";
   const QVector<ExternalTask> tasks = parseVia(QStringLiteral("sentry"), json);
   ASSERT_EQ(tasks.size(), 1);
   const ExternalTask& t = tasks[0];
@@ -609,6 +907,12 @@ TEST(FieldMapParse, SentryAssignedToLevelAndCounts) {
   EXPECT_EQ(t.issueType, QStringLiteral("error"));
   EXPECT_EQ(t.project, QStringLiteral("backend"));
   EXPECT_TRUE(t.createdAt.isValid());
+  const auto group = t.details.value(QStringLiteral("sentry")).toObject();
+  EXPECT_EQ(group.value(QStringLiteral("shortId")).toString(), QStringLiteral("WEB-5"));
+  EXPECT_EQ(group.value(QStringLiteral("projectId")).toString(), QStringLiteral("73"));
+  EXPECT_EQ(group.value(QStringLiteral("count")).toString(), QStringLiteral("47"));
+  EXPECT_EQ(group.value(QStringLiteral("users")).toString(), QStringLiteral("7"));
+  EXPECT_FALSE(QJsonDocument(t.details).toJson().contains("private"));
 }
 
 TEST(FieldMapParse, RedmineTrackerProjectAndVersion) {
@@ -631,14 +935,14 @@ TEST(FieldMapParse, RedmineTrackerProjectAndVersion) {
   EXPECT_EQ(t.commentCount, -1);
 }
 
-TEST(FieldMapParse, BitbucketKindReporterAndMilestone) {
+TEST(FieldMapParse, LegacyKindReporterAndMilestone) {
   const QByteArray json = R"({"values":[
     {"id":3,"title":"BB issue","content":{"raw":"body"},"state":"new","priority":"major",
      "links":{"html":{"href":"https://bitbucket.org/ws/repo/issues/3"}},
      "updated_on":"2026-01-02T03:04:05Z","created_on":"2025-12-01T00:00:00Z",
      "assignee":{"display_name":"Ada"},"reporter":{"display_name":"Grace"},
      "kind":"bug","repository":{"full_name":"ws/repo"},"milestone":{"name":"M1"}}]})";
-  const QVector<ExternalTask> tasks = parseVia(QStringLiteral("bitbucket"), json);
+  const QVector<ExternalTask> tasks = parseLegacyFields(json);
   ASSERT_EQ(tasks.size(), 1);
   const ExternalTask& t = tasks[0];
   EXPECT_EQ(t.assignee, QStringLiteral("Ada"));
@@ -651,7 +955,7 @@ TEST(FieldMapParse, BitbucketKindReporterAndMilestone) {
 TEST(FieldMapParse, AProjectThatIsNotAPlainPathIsDropped) {
   const QByteArray json = R"({"values":[
     {"id":3,"title":"t","state":"new","repository":{"full_name":"ws/../../etc"}}]})";
-  const QVector<ExternalTask> tasks = parseVia(QStringLiteral("bitbucket"), json);
+  const QVector<ExternalTask> tasks = parseLegacyFields(json);
   ASSERT_EQ(tasks.size(), 1);
   EXPECT_TRUE(tasks[0].project.isEmpty());
 }
@@ -1114,6 +1418,21 @@ class PagingWalk : public ::testing::Test {
   }
 };
 
+TEST_F(PagingWalk, BitbucketCloudIssuesOnlyKeepsTheLocalArchive) {
+  const ProviderDescriptor* d = findDescriptor(QStringLiteral("bitbucket"));
+  ASSERT_NE(d, nullptr);
+  EXPECT_TRUE(d->archiveOnly);
+  EXPECT_FALSE(d->oauth.supported);
+  EXPECT_TRUE(d->baseUrlTemplate.isEmpty());
+  EXPECT_TRUE(d->listPathTemplate.isEmpty());
+  EXPECT_TRUE(d->secretKeys.contains(QStringLiteral("refreshToken")));
+  RestIssueProvider archive(*d);
+  archive.setConfig({{QStringLiteral("token"), QStringLiteral("unused")},
+                     {QStringLiteral("workspace"), QStringLiteral("old")},
+                     {QStringLiteral("repo"), QStringLiteral("app")}});
+  EXPECT_FALSE(archive.isConfigured());
+}
+
 TEST_F(PagingWalk, PostsToTheActualIssueOrMergeRequestWithoutListParameters) {
   for(const auto& [forge, issue, endpoint] : {std::tuple{"gitlab", "!7", "/api/v4/projects/org%2Frepo/merge_requests/7/notes"},
                                               std::tuple{"gitlab", "7", "/api/v4/projects/org%2Frepo/issues/7/notes"},
@@ -1124,12 +1443,19 @@ TEST_F(PagingWalk, PostsToTheActualIssueOrMergeRequestWithoutListParameters) {
     RestIssueProvider provider(d);
     provider.setConfig({{QStringLiteral("token"), QStringLiteral("test")}});
     const auto path = QByteArray("POST ") + endpoint;
-    srv.route(path, {201, R"({"id":73})", {}});
+    srv.route(path, {201, R"({"id":73,"body":"Ready"})", {}});
     bool answered = false;
-    provider.postComment(QString::fromLatin1(issue), QStringLiteral("org/repo"), QStringLiteral("Ready"), [&](bool ok, const QString&) {
-      EXPECT_TRUE(ok);
-      answered = true;
-    });
+    provider.postComment(
+        QString::fromLatin1(issue),
+        QStringLiteral("org/repo"),
+        QStringLiteral("Ready"),
+        [] {
+          return true;
+        },
+        [&](bool ok, const QString&) {
+          EXPECT_TRUE(ok);
+          answered = true;
+        });
     ASSERT_TRUE(heap::testing::waitUntil([&]() {
       return answered;
     }));
@@ -1359,6 +1685,46 @@ TEST_F(PagingWalk, AnOffsetWalkStopsOnAShortPage) {
   EXPECT_EQ(srv.seen().size(), 2) << "a short page ends the walk; an endpoint that ignores offset stops after one";
 }
 
+TEST_F(PagingWalk, ALoginPageIsNotAnEmptySuccessfulPull) {
+  heap::testing::FakeHttpServer srv;
+  srv.route("GET /issues", {200, "<html>sign in</html>", {}});
+  RestIssueProvider p(pagingDesc());
+  p.setConfig({{QStringLiteral("host"), srv.base()}});
+  PullWatcher w(&p);
+  p.pullTasks();
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return w.failed > 0;
+  }));
+  EXPECT_EQ(w.fetched, 0);
+  EXPECT_FALSE(p.lastPullComplete());
+}
+
+TEST_F(PagingWalk, RedmineRechecksOnlyTheMissingIssuesIncludingClosedAndReassigned) {
+  heap::testing::FakeHttpServer srv;
+  srv.route("GET /issues.json",
+            {200,
+             R"({"issues":[
+    {"id":25,"subject":"finished","status":{"name":"QA","is_closed":true}},
+    {"id":26,"subject":"other","status":{"name":"New"},"assigned_to":{"name":"New owner"}}],"total_count":2})",
+             {}});
+  RestIssueProvider p(*findDescriptor(QStringLiteral("redmine")));
+  p.setConfig({{QStringLiteral("host"), srv.base()}, {QStringLiteral("token"), QStringLiteral("tok")}});
+  bool ready = false;
+  QObject::connect(&p, &IntegrationProvider::issuesLookedUp, &p, [&](const QVector<ExternalTask>& found, const QStringList& missing) {
+    ready = true;
+    ASSERT_EQ(found.size(), 2);
+    EXPECT_EQ(found[0].statusCategory, QStringLiteral("done"));
+    EXPECT_EQ(found[1].assignee, QStringLiteral("New owner"));
+    EXPECT_EQ(missing, QStringList{QStringLiteral("27")});
+  });
+  p.lookUpIssues({QStringLiteral("25"), QStringLiteral("26"), QStringLiteral("27")});
+  ASSERT_TRUE(heap::testing::waitFor(ready));
+  const auto query = srv.lastRequest("GET /issues.json").query;
+  EXPECT_TRUE(query.contains("issue_id=25,26,27"));
+  EXPECT_FALSE(query.contains("assigned_to_id"));
+  EXPECT_TRUE(query.contains("status_id=*"));
+}
+
 TEST_F(PagingWalk, ASecondPullWhileOneIsInFlightIsIgnored) {
   // The auto-sync timer and the Sync-now button can land together. Two walks
   // sharing one accumulator would interleave their pages and emit twice.
@@ -1486,6 +1852,8 @@ TEST_F(PagingWalk, GitlabPullsMergeRequestsAssignedAndToReviewByDefault) {
   ASSERT_EQ(w.tasks.size(), 2);
   EXPECT_EQ(w.tasks.at(0).externalId, QStringLiteral("17"));
   EXPECT_EQ(w.tasks.at(1).externalId, QStringLiteral("!17"));
+  EXPECT_EQ(w.tasks.at(1).details.value(QStringLiteral("roles")).toArray(),
+            (QJsonArray{QStringLiteral("assignee"), QStringLiteral("reviewer")}));
   EXPECT_TRUE(w.tasks.at(1).crossProject);
   EXPECT_TRUE(p.lastPullComplete());
 
@@ -1599,6 +1967,48 @@ TEST_F(PagingWalk, GithubPullRequestsOnlyWhenSwitchedOn) {
   EXPECT_EQ(writes(srv), 0);
 }
 
+TEST_F(PagingWalk, GithubKeepsEveryMatchingRoleAtTheExactAddressWithoutTreatingPastReviewAsARequest) {
+  heap::testing::FakeHttpServer srv;
+  srv.route("GET /issues", {200, "[]", {}});
+  const auto page = [](const QByteArray& org) -> QByteArray {
+    return QByteArray(R"({"items":[{"number":7,"html_url":"https://github.com/)") + org +
+           R"(/app/pull/7","title":"Fix","state":"open","pull_request":{},"repository_url":"https://api.github.com/repos/)" + org +
+           R"(/app"}]})";
+  };
+  const QByteArray empty = R"({"items":[]})";
+  srv.routeSequence("GET /search/issues",
+                    {{200, page("one"), {}},
+                     {200, empty, {}},
+                     {200, page("one"), {}},
+                     {200, empty, {}},
+                     {200, page("two"), {}},
+                     {200, empty, {}},
+                     {200, page("three"), {}},
+                     {200, empty, {}}});
+  RestIssueProvider p(forgeAt(QStringLiteral("github")));
+  p.setConfig({{QStringLiteral("host"), srv.base()},
+               {QStringLiteral("token"), QStringLiteral("tok")},
+               {QStringLiteral("pullRequests"), true},
+               {QStringLiteral("ciFacts"), false},
+               {QStringLiteral("prRoles"), QStringLiteral("author,assignee,reviewer")}});
+  PullWatcher w(&p);
+  p.pullTasks();
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return w.fetched > 0;
+  }));
+  ASSERT_EQ(w.tasks.size(), 3);
+  EXPECT_EQ(w.tasks[0].details.value(QStringLiteral("roles")).toArray(),
+            (QJsonArray{QStringLiteral("author"), QStringLiteral("assignee")}));
+  EXPECT_TRUE(w.tasks[0].details.value(QStringLiteral("mine")).toBool());
+  EXPECT_EQ(w.tasks[1].details.value(QStringLiteral("roles")).toArray(), QJsonArray{QStringLiteral("reviewer")});
+  EXPECT_FALSE(w.tasks[1].details.value(QStringLiteral("mine")).toBool(true));
+  EXPECT_EQ(w.tasks[2].details.value(QStringLiteral("roles")).toArray(), QJsonArray{QStringLiteral("reviewed")});
+  EXPECT_FALSE(w.tasks[2].details.value(QStringLiteral("mine")).toBool(true));
+  EXPECT_EQ(queriesOf(srv, "/search/issues").size(), 8);
+  EXPECT_FALSE(srv.seen().contains("GET /user"));
+  EXPECT_EQ(writes(srv), 0);
+}
+
 TEST_F(PagingWalk, AMergeRequestIsNeverWrittenBack) {
   heap::testing::FakeHttpServer srv;
   RestIssueProvider p(forgeAt(QStringLiteral("gitlab")));
@@ -1627,14 +2037,195 @@ TEST_F(PagingWalk, MergeRequestNotesComeFromTheMergeRequest) {
   RestIssueProvider p(forgeAt(QStringLiteral("gitlab")));
   p.setConfig({{QStringLiteral("host"), srv.base()}, {QStringLiteral("token"), QStringLiteral("tok")}});
   int got = -1;
-  QObject::connect(&p, &IntegrationProvider::commentsFetched, &p, [&](const QString&, const QVector<ExternalComment>& c, const QString&) {
+  p.fetchComments(QStringLiteral("!17"), QStringLiteral("acme/app"), 0, [&](const QVector<ExternalComment>& c, int, int, const QString&) {
     got = static_cast<int>(c.size());
   });
-  p.fetchComments(QStringLiteral("!17"), QStringLiteral("acme/app"));
   ASSERT_TRUE(heap::testing::waitUntil([&] {
     return got >= 0;
   }));
   EXPECT_EQ(got, 1);
+}
+
+TEST_F(PagingWalk, SentryReadsOnlyTheRequestedGroupsLatestEventWithoutRequestOrUserContext) {
+  const auto desc = forgeAt(QStringLiteral("sentry"));
+  EXPECT_TRUE(desc.pushPathTemplate.isEmpty());
+  heap::testing::FakeHttpServer srv;
+  const QByteArray path = "GET /api/0/organizations/acme/issues/55/events/latest/";
+  const QByteArray event = R"({
+    "eventID":"dc75ff7613784366b9bfe29bd8ec92a1","groupID":"55","projectID":"73","dateCreated":"2026-03-05T05:10:08Z",
+    "release":{"version":"web@1.2.3"},"tags":[{"key":"environment","value":"demo"},{"key":"private","value":"private"}],
+    "user":{"email":"private"},"entries":[{"type":"request","data":{"url":"private"}},
+    {"type":"exception","data":{"values":[{"type":"TypeError","value":"private","stacktrace":{"frames":[
+      {"inApp":false,"filename":"private"},{"inApp":true,"filename":"private/home/app.ts?private","function":"render","lineNo":23,"vars":{"secret":"private"}}]}}]}}]})";
+  srv.routeSequence(path,
+                    {{200, event, {}},
+                     {200, QByteArray(event).replace("\"55\"", "\"56\""), {}},
+                     {200, QByteArray(event).replace("\"73\"", "\"74\""), {}},
+                     {403, R"({"message":"denied"})", {}}});
+  RestIssueProvider p(desc);
+  p.setConfig({{QStringLiteral("host"), srv.base()},
+               {QStringLiteral("token"), QStringLiteral("tok")},
+               {QStringLiteral("org"), QStringLiteral("acme")},
+               {QStringLiteral("project"), QStringLiteral("backend")}});
+  for(int n = 0; n < 5; ++n) {
+    bool done = false;
+    p.sentryEvent(
+        n == 4 ? QStringLiteral("55/56") : QStringLiteral("55"), QStringLiteral("73"), [&](const QJsonValue& value, const QString& error) {
+          if(n == 0) {
+            EXPECT_TRUE(error.isEmpty());
+            const auto result = value.toObject();
+            EXPECT_EQ(result.value(QStringLiteral("release")).toString(), QStringLiteral("web@1.2.3"));
+            EXPECT_EQ(result.value(QStringLiteral("environment")).toString(), QStringLiteral("demo"));
+            EXPECT_EQ(result.value(QStringLiteral("type")).toString(), QStringLiteral("TypeError"));
+            EXPECT_EQ(result.value(QStringLiteral("frames")).toArray().size(), 1);
+            EXPECT_TRUE(QJsonDocument(result).toJson().contains("app.ts:23"));
+            EXPECT_FALSE(QJsonDocument(result).toJson().contains("private"));
+          } else {
+            EXPECT_FALSE(error.isEmpty());
+            EXPECT_TRUE(value.toObject().isEmpty());
+          }
+          done = true;
+        });
+    ASSERT_TRUE(heap::testing::waitFor(done));
+  }
+  EXPECT_EQ(srv.seen().count(path), 4);
+  EXPECT_EQ(writes(srv), 0);
+}
+
+TEST_F(PagingWalk, GiteaReadsTheLatestIssueCommentsAndReportsDeniedStatusOnce) {
+  const auto desc = forgeAt(QStringLiteral("gitea"));
+  EXPECT_TRUE(desc.ciStyle.isEmpty());
+  const auto tasks = parseWithFieldMap(
+      R"([{"number":8,"title":"build","pull_request":null,"html_url":"https://git.example.test/tools/acme/api/issues/8"},
+        {"number":9,"title":"PR","pull_request":{"merged":false}},
+        {"number":8,"title":"foreign","html_url":"https://alt.example.test/tools/acme/ui/issues/8"}])",
+      desc.fields,
+      desc.id,
+      QStringLiteral("https://git.example.test/tools/"));
+  ASSERT_EQ(tasks.size(), 2);
+  EXPECT_EQ(tasks.at(0).project, QStringLiteral("acme/api"));
+  EXPECT_TRUE(tasks.at(1).project.isEmpty());
+  heap::testing::FakeHttpServer srv;
+  const QByteArray page = "GET /api/v1/repos/acme/api/issues/8/comments";
+  srv.routeSequence(page,
+                    {{200, R"([{"body":"old"}])", {{"X-Total-Count", "31"}}}, {200, R"([{"body":"new"}])", {{"X-Total-Count", "31"}}}});
+  srv.route("PATCH /api/v1/repos/acme/api/issues/8", {403, R"({"message":"denied"})", {}});
+  RestIssueProvider p(desc);
+  p.setConfig({{QStringLiteral("host"), srv.base()}, {QStringLiteral("token"), QStringLiteral("tok")}});
+  bool read = false;
+  p.fetchComments(QStringLiteral("8"),
+                  QStringLiteral("acme/api"),
+                  0,
+                  [&](const QVector<ExternalComment>& list, int total, int older, const QString& error) {
+                    EXPECT_TRUE(error.isEmpty());
+                    EXPECT_EQ(total, 31);
+                    EXPECT_EQ(older, 1);
+                    EXPECT_EQ(list.value(0).body, QStringLiteral("new"));
+                    read = true;
+                  });
+  ASSERT_TRUE(heap::testing::waitFor(read));
+  EXPECT_TRUE(srv.lastRequest(page).query.contains("page=2"));
+  bool answered = false;
+  QObject::connect(
+      &p, &IntegrationProvider::taskPushed, &p, [&](const QString&, const QString&, bool ok, const QString& error, const QString& remote) {
+        EXPECT_FALSE(ok);
+        EXPECT_FALSE(error.isEmpty());
+        EXPECT_TRUE(remote.isEmpty());
+        answered = true;
+      });
+  p.pushStatusChange(QStringLiteral("8"), QStringLiteral("done"), QStringLiteral("acme/api"));
+  ASSERT_TRUE(heap::testing::waitFor(answered));
+  EXPECT_EQ(writes(srv), 1);
+}
+
+TEST_F(PagingWalk, ForgejoOnlyAcceptsTheRequestedIssueRepoAndState) {
+  const auto desc = forgeAt(QStringLiteral("forgejo"));
+  EXPECT_TRUE(desc.ciStyle.isEmpty());
+  heap::testing::FakeHttpServer srv;
+  const QByteArray patch = "PATCH /api/v1/repos/acme/api/issues/8";
+  srv.routeSequence(patch,
+                    {{200, R"({"number":8,"state":"closed","repository":{"full_name":"acme/web"}})", {}},
+                     {200, R"({"number":8,"state":"closed","pull_request":{}})", {}},
+                     {200, R"({"number":9,"state":"closed","repository":{"full_name":"acme/api"}})", {}},
+                     {200, R"({"number":8,"state":"open","repository":{"full_name":"acme/api"}})", {}},
+                     {200, R"({"number":8,"state":"closed","repository":{"full_name":"acme/api"}})", {}}});
+  RestIssueProvider p(desc);
+  p.setConfig({{QStringLiteral("host"), srv.base()},
+               {QStringLiteral("token"), QStringLiteral("tok")},
+               {QStringLiteral("repo"), QStringLiteral("acme/api")}});
+  int replies = 0;
+  QObject::connect(&p,
+                   &IntegrationProvider::taskPushed,
+                   &p,
+                   [&](const QString& id, const QString& project, bool ok, const QString& error, const QString& remote) {
+                     EXPECT_EQ(id, QStringLiteral("8"));
+                     EXPECT_EQ(project, QStringLiteral("acme/api"));
+                     EXPECT_EQ(ok, replies == 4);
+                     EXPECT_EQ(error.isEmpty(), ok);
+                     EXPECT_EQ(remote, ok ? QStringLiteral("closed") : QString());
+                     ++replies;
+                   });
+  for(int n = 1; n <= 5; ++n) {
+    p.pushStatusChange(QStringLiteral("8"), QStringLiteral("done"), QStringLiteral("acme/api"));
+    ASSERT_TRUE(heap::testing::waitUntil([&] {
+      return replies == n;
+    }));
+    EXPECT_EQ(writes(srv), n);
+  }
+}
+
+TEST_F(PagingWalk, GitHubReadsTheNewestPageAndKeepsEqualNumbersSeparate) {
+  heap::testing::FakeHttpServer srv;
+  const QByteArray a = "GET /repos/acme/app/issues/8/comments";
+  const QByteArray b = "GET /repos/other/app/issues/8/comments";
+  const auto links = QByteArrayLiteral("<https://example.test/x?page=2>; rel=\"next\", <https://example.test/x?page=3>; rel=\"last\"");
+  srv.routeSequence(
+      a, {{200, R"([{"body":"old"}])", {{"Link", links}}}, {200, R"([{"body":"61"},{"body":"62"}])", {}}, {200, R"([{"body":"60"}])", {}}});
+  srv.route(b, {200, R"([{"body":"different"}])", {}});
+  RestIssueProvider p(forgeAt(QStringLiteral("github")));
+  p.setConfig({{QStringLiteral("host"), srv.base()}, {QStringLiteral("token"), QStringLiteral("tok")}});
+  QString first;
+  QString second;
+  int next = 0;
+  p.fetchComments(QStringLiteral("8"),
+                  QStringLiteral("acme/app"),
+                  0,
+                  [&](const QVector<ExternalComment>& list, int total, int older, const QString& error) {
+                    EXPECT_TRUE(error.isEmpty());
+                    EXPECT_EQ(total, 62);
+                    EXPECT_EQ(older, 2);
+                    next = older;
+                    first = list.value(0).body;
+                  });
+  p.fetchComments(QStringLiteral("8"),
+                  QStringLiteral("other/app"),
+                  0,
+                  [&](const QVector<ExternalComment>& list, int total, int older, const QString& error) {
+                    EXPECT_TRUE(error.isEmpty());
+                    EXPECT_EQ(total, 1);
+                    EXPECT_EQ(older, 0);
+                    second = list.value(0).body;
+                  });
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !first.isEmpty() && !second.isEmpty();
+  }));
+  EXPECT_EQ(first, QStringLiteral("62"));
+  EXPECT_EQ(second, QStringLiteral("different"));
+  EXPECT_TRUE(srv.lastRequest(a).query.contains("page=3"));
+  first.clear();
+  p.fetchComments(QStringLiteral("8"),
+                  QStringLiteral("acme/app"),
+                  next,
+                  [&](const QVector<ExternalComment>& list, int, int older, const QString& error) {
+                    EXPECT_TRUE(error.isEmpty());
+                    EXPECT_EQ(older, 1);
+                    first = list.value(0).body;
+                  });
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !first.isEmpty();
+  }));
+  EXPECT_EQ(first, QStringLiteral("60"));
+  EXPECT_TRUE(srv.lastRequest(a).query.contains("page=2"));
 }
 
 // ── CI of my merge / pull requests (APP-318) ──
@@ -1653,6 +2244,19 @@ TEST(CiStatus, OneWordForAPipeline) {
   EXPECT_EQ(heap::ci::githubState(going, QString()), QStringLiteral("running"));
   EXPECT_EQ(heap::ci::githubState({}, QStringLiteral("failure")), QStringLiteral("failed")) << "a CI that posts statuses";
   EXPECT_EQ(heap::ci::githubState({}, QString()), QString());
+  const auto canceled = QJsonDocument::fromJson(R"([{"status":"completed","conclusion":"cancelled"}])").array();
+  EXPECT_EQ(heap::ci::githubState(canceled, {}), QStringLiteral("canceled"));
+  const auto skipped = QJsonDocument::fromJson(R"([{"status":"completed","conclusion":"skipped"}])").array();
+  EXPECT_TRUE(heap::ci::githubState(skipped, {}).isEmpty());
+  EXPECT_EQ(heap::ci::githubCheckCounts(ok).value(QStringLiteral("passed")).toInt(), 1);
+  const auto mixed =
+      QJsonDocument::fromJson(R"([{"status":"success"},{"status":"canceled"},{"status":"failed"},{"status":"running"}])").array();
+  EXPECT_EQ(heap::ci::gitlabJobCounts(mixed).value(QStringLiteral("passed")).toInt(), 1);
+  const auto first = QJsonDocument::fromJson(R"([{"id":456},{"id":123}])").array();
+  const auto reordered = QJsonDocument::fromJson(R"([{"id":123},{"id":456}])").array();
+  const auto retried = QJsonDocument::fromJson(R"([{"id":123},{"id":457}])").array();
+  EXPECT_EQ(heap::ci::githubAttempt(first), heap::ci::githubAttempt(reordered));
+  EXPECT_NE(heap::ci::githubAttempt(first), heap::ci::githubAttempt(retried));
   EXPECT_TRUE(heap::ci::turnedRed(QStringLiteral("success"), QStringLiteral("failed")));
   EXPECT_TRUE(heap::ci::turnedRed(QStringLiteral("running"), QStringLiteral("failed")));
   EXPECT_FALSE(heap::ci::turnedRed(QString(), QStringLiteral("failed"))) << "a first sync is not news";
@@ -1693,6 +2297,26 @@ TEST(CiStatus, TheLogTailIsCleanText) {
   EXPECT_FALSE(heap::ci::isErrorLine(QStringLiteral("line 3")));
 }
 
+TEST(CiStatus, KeepTheFirstDiagnosticBeforeVerboseCleanupAndCountOnlyRealFailures) {
+  heap::ci::LogWindow window;
+  window.append(QByteArrayLiteral("0 tests failed\ncompile module\nmain.cc:42: fatal error: missing header\ntrace\n"));
+  window.append(QByteArray(heap::ci::kLogMaxBytes, 'x'));
+  window.append(QByteArrayLiteral("\ncleaning workspace\n").repeated(500));
+  window.append(QByteArrayLiteral("exit code 1\n"));
+  const auto raw = window.bytes();
+  EXPECT_LE(raw.size(), heap::ci::kLogMaxBytes + 5);
+  const auto lines = heap::ci::logTail(raw).split(QChar('\n'));
+  ASSERT_EQ(lines.size(), heap::ci::kLogTailLines);
+  EXPECT_TRUE(lines.contains(QStringLiteral("compile module")));
+  EXPECT_TRUE(lines.contains(QStringLiteral("main.cc:42: fatal error: missing header")));
+  EXPECT_TRUE(lines.contains(QStringLiteral("trace")));
+  EXPECT_TRUE(lines.contains(QStringLiteral("…")));
+  EXPECT_EQ(lines.last(), QStringLiteral("exit code 1"));
+  EXPECT_FALSE(heap::ci::isErrorLine(QStringLiteral("0 tests failed")));
+  EXPECT_FALSE(heap::ci::isErrorLine(QStringLiteral("Failed: 0")));
+  EXPECT_TRUE(heap::ci::isErrorLine(QStringLiteral("Failed: 0; fatal compiler error")));
+}
+
 TEST_F(PagingWalk, GitlabOpenMergeRequestsCarryTheirPipeline) {
   heap::testing::FakeHttpServer srv;
   srv.route("GET /api/v4/issues", {200, "[]", {}});
@@ -1729,6 +2353,772 @@ TEST_F(PagingWalk, GitlabOpenMergeRequestsCarryTheirPipeline) {
   EXPECT_FALSE(w.tasks.at(1).details.value(QStringLiteral("mine")).toBool(true));
   EXPECT_FALSE(srv.seen().contains(QByteArray("GET /api/v4/projects/acme%2Fapp/merge_requests/18"))) << "a merged one is not asked";
   EXPECT_EQ(writes(srv), 0) << "CI is read only";
+}
+
+TEST_F(PagingWalk, PartialGitlabListsKeepTheCiQueueAndTheNextCompleteListCanCloseIt) {
+  heap::testing::FakeHttpServer server;
+  const auto url = QStringLiteral("https://g/acme/app/-/merge_requests/17");
+  server.route("GET /api/v4/issues", {200, "[]", {}});
+  server.route("GET /api/v4/merge_requests",
+               {200, R"([{"iid":17,"title":"test","state":"opened","web_url":"https://g/acme/app/-/merge_requests/17"}])", {}});
+  server.route("GET /api/v4/projects/acme%2Fapp/merge_requests/17",
+               {200, R"({"sha":"abc","state":"opened","head_pipeline":{"id":55,"status":"running"}})", {}});
+  RestIssueProvider provider(forgeAt("gitlab"));
+  provider.setConfig({{"host", server.base()}, {"token", "tok"}, {"mrRoles", "author"}});
+  PullWatcher answers(&provider);
+  provider.pullTasks();
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return answers.fetched == 1;
+  }));
+  ASSERT_TRUE(provider.reviewPolling(url, "abc").value("queued").toBool());
+  server.route("GET /api/v4/merge_requests", {503, "{}", {}});
+  provider.pullTasks();
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return answers.failed == 1;
+  }));
+  EXPECT_TRUE(provider.reviewPolling(url, "abc").value("queued").toBool());
+  server.route("GET /api/v4/merge_requests", {200, "[]", {}});
+  provider.pullTasks();
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return answers.fetched == 3;
+  }));
+  EXPECT_FALSE(provider.reviewPolling(url, "abc").value("queued").toBool());
+  EXPECT_EQ(writes(server), 0);
+}
+
+TEST(CiStatus, PriorityUsesExistingSlotsAndOtherProjectsStillProgress) {
+  QStringList urls{QStringLiteral("working"), QStringLiteral("idle"), QStringLiteral("picked")};
+  QList<bool> running{true, false, false};
+  QStringList checked;
+  for(quint64 turn = 1; turn <= 8; ++turn) {
+    const int idx = heap::ci::reviewSlot(urls, running, QStringLiteral("picked"), turn);
+    ASSERT_GE(idx, 0);
+    checked.append(urls.at(idx));
+    urls.append(urls.takeAt(idx));
+    running.append(running.takeAt(idx));
+  }
+  EXPECT_EQ(checked.join(QChar(',')), QStringLiteral("picked,working,picked,idle,picked,working,picked,idle"));
+  EXPECT_EQ(heap::ci::reviewSlot(urls, {false, false, false}, {}, 1), -1);
+  EXPECT_EQ(heap::ci::reviewSlot(urls, {false, false, false}, {}, 4), 0);
+}
+
+TEST_F(PagingWalk, PollsRecordUnchangedAnswersWithoutAnotherEventAndRespectTheServerDelay) {
+  heap::testing::FakeHttpServer server;
+  const QByteArray path = "GET /api/v4/projects/acme%2Fapp/merge_requests/17";
+  server.route(path, {200, R"({"state":"opened","sha":"abc","head_pipeline":{"id":901,"sha":"abc","status":"running"}})", {}});
+  RestIssueProvider provider(forgeAt(QStringLiteral("gitlab")));
+  const QVariantMap cfg{{QStringLiteral("host"), server.base()}, {QStringLiteral("token"), QStringLiteral("tok")}};
+  provider.setConfig(cfg);
+  ExternalTask review;
+  review.url = server.base() + QStringLiteral("/acme/app/-/merge_requests/17");
+  review.providerId = QStringLiteral("gitlab");
+  review.project = QStringLiteral("acme/app");
+  review.externalId = QStringLiteral("!17");
+  review.details = QJsonDocument::fromJson(R"({"kind":"mr","state":"opened","mine":false,"headSha":"abc"})").object();
+  int events = 0;
+  int polls = 0;
+  QObject::connect(&provider, &IntegrationProvider::reviewCiUpdated, &provider, [&]() {
+    ++events;
+  });
+  QObject::connect(&provider, &RestIssueProvider::reviewPollingChanged, &provider, [&]() {
+    ++polls;
+  });
+  const auto status = [&] {
+    return provider.reviewPolling(review.url, QStringLiteral("abc"));
+  };
+  const auto start = [&] {
+    bool ready = false;
+    provider.refreshReviewCi(review, true, [&](const ExternalTask& result, const QString& error) {
+      EXPECT_TRUE(error.isEmpty());
+      EXPECT_EQ(result.url, review.url);
+      ready = true;
+    });
+    ASSERT_TRUE(heap::testing::waitFor(ready));
+    EXPECT_TRUE(status().value("queued").toBool());
+    EXPECT_EQ(status().value("queueSize").toInt(), 1);
+  };
+  start();
+  ASSERT_EQ(polls, 1);
+  EXPECT_TRUE(status().value("checked").toDateTime().isValid());
+  EXPECT_FALSE(provider.reviewPolling(review.url, QStringLiteral("later")).value("checked").toDateTime().isValid());
+  EXPECT_EQ(status().value("intervalSecs").toInt(), -1);
+  provider.probeReview();
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return polls == 2;
+  }));
+  EXPECT_EQ(events, 0);
+  EXPECT_GE(status().value("intervalSecs").toInt(), 0);
+  EXPECT_GE(status().value("elapsedMs").toInt(), 0);
+  provider.stopWatchingCi();
+  EXPECT_FALSE(status().value("queued").toBool());
+  EXPECT_EQ(status().value("queueSize").toInt(), 0);
+  provider.probeReview();
+  start();
+  EXPECT_EQ(server.requests().size(), 3);
+  const auto checked = status().value("checked");
+  server.route(path, {429, "{}", {{"Retry-After", "900"}}});
+  provider.probeReview();
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return polls == 4;
+  }));
+  EXPECT_EQ(status().value("checked"), checked);
+  EXPECT_FALSE(status().value("error").toString().isEmpty());
+  EXPECT_GT(status().value("retryAt").toDateTime(), QDateTime::currentDateTime().addSecs(800));
+  provider.probeReview();
+  int delayed = 0;
+  QObject::connect(&provider, &IntegrationProvider::pullFailed, &provider, [&](int http, const QString&) {
+    EXPECT_EQ(http, 429);
+    ++delayed;
+  });
+  QObject::connect(&provider, &IntegrationProvider::changesProbed, &provider, [&](bool ok, int http, int retry) {
+    EXPECT_FALSE(ok);
+    EXPECT_EQ(http, 429);
+    EXPECT_GT(retry, 800);
+    ++delayed;
+  });
+  provider.pullTasks();
+  provider.probeChanges(3);
+  EXPECT_EQ(delayed, 2);
+  EXPECT_EQ(server.requests().size(), 4);
+  EXPECT_EQ(polls, 4);
+  EXPECT_EQ(events, 0);
+  provider.setConfig(cfg);
+  EXPECT_FALSE(status().value("checked").toDateTime().isValid());
+  EXPECT_FALSE(status().value("queued").toBool());
+  EXPECT_FALSE(provider.watchingCi(review.url));
+  heap::net::FeatureGate::instance().forget(heap::net::features::ci(provider.id()));
+}
+
+TEST_F(PagingWalk, OneExplicitRetryCanResumePausedCiOnTheNextPollingSlot) {
+  heap::testing::FakeHttpServer server;
+  const QByteArray path = "GET /api/v4/projects/acme%2Fapp/merge_requests/17";
+  server.route(path, {200, R"({"state":"opened","sha":"abc","head_pipeline":{"id":901,"sha":"abc","status":"running"}})", {}});
+  RestIssueProvider provider(forgeAt(QStringLiteral("gitlab")));
+  provider.setConfig({{QStringLiteral("host"), server.base()}, {QStringLiteral("token"), QStringLiteral("tok")}});
+  ExternalTask review;
+  review.url = server.base() + QStringLiteral("/acme/app/-/merge_requests/17");
+  review.providerId = provider.id();
+  review.project = QStringLiteral("acme/app");
+  review.externalId = QStringLiteral("!17");
+  review.details = QJsonDocument::fromJson(R"({"kind":"mr","state":"opened","mine":true,"headSha":"abc"})").object();
+  bool ready = false;
+  provider.refreshReviewCi(review, true, [&](const ExternalTask&, const QString& error) {
+    EXPECT_TRUE(error.isEmpty());
+    ready = true;
+  });
+  ASSERT_TRUE(heap::testing::waitFor(ready));
+  auto& gate = heap::net::FeatureGate::instance();
+  const auto feature = heap::net::features::ci(provider.id());
+  for(int i = 0; i < heap::net::kNoAccessFailures; ++i) {
+    gate.report(feature, 403, QStringLiteral("127.0.0.1"));
+  }
+  ASSERT_TRUE(gate.isPaused(feature));
+  provider.probeReview();
+  EXPECT_EQ(server.requests().size(), 1);
+  gate.retryOnce(feature);
+  provider.probeReview();
+  EXPECT_TRUE(heap::testing::waitUntil([&] {
+    return !gate.isPaused(feature);
+  }));
+  EXPECT_EQ(server.requests().size(), 2);
+  gate.forget(feature);
+}
+
+TEST_F(PagingWalk, RetryOnlyTheConfirmedJobOfTheCurrentGitlabAttempt) {
+  heap::testing::FakeHttpServer srv;
+  const QByteArray mr = "GET /api/v4/projects/acme%2Fapp/merge_requests/17";
+  const QByteArray write = "POST /api/v4/projects/acme%2Fapp/jobs/55/retry";
+  srv.route(mr, {200, R"({"state":"opened","sha":"abc","head_pipeline":{"id":901,"sha":"abc","status":"failed"}})", {}});
+  srv.route("GET /api/v4/projects/acme%2Fapp/pipelines/901/jobs",
+            {200, R"([{"id":78,"status":"canceled","pipeline":{"id":901}}])", {{"X-Next-Page", "2"}}});
+  srv.route("GET /api/v4/projects/acme%2Fapp/pipelines/901/jobs?per_page=100&page=2",
+            {200, R"([{"id":55,"name":"unit","stage":"test","pipeline":{"id":901},"status":"failed"}])", {}});
+  srv.route(write, {201, R"({"id":76,"name":"unit","pipeline":{"id":901},"status":"pending"})", {}});
+  RestIssueProvider p(forgeAt(QStringLiteral("gitlab")));
+  QVariantMap cfg{{QStringLiteral("host"), srv.base()}, {QStringLiteral("token"), QStringLiteral("tok")}};
+  p.setConfig(cfg);
+  heap::integrations::ExternalTask review;
+  review.url = srv.base() + QStringLiteral("/acme/app/-/merge_requests/17");
+  review.providerId = QStringLiteral("gitlab");
+  review.project = QStringLiteral("acme/app");
+  review.externalId = QStringLiteral("!17");
+  review.details =
+      QJsonDocument::fromJson(R"({"kind":"mr","state":"opened","headSha":"abc","ciHead":"abc","ciRef":"901","pipeline":"failed"})")
+          .object();
+  QVariantMap job{{QStringLiteral("id"), QStringLiteral("55")},
+                  {QStringLiteral("stage"), QStringLiteral("test")},
+                  {QStringLiteral("name"), QStringLiteral("unit")},
+                  {QStringLiteral("hasLog"), true}};
+  QString error;
+  QJsonObject received;
+  bool finished = false;
+  const auto retry = [&](bool revoke) {
+    finished = false;
+    int calls = 0;
+    p.retryCiJob(
+        review,
+        job,
+        [&]() {
+          return !revoke || ++calls < 3;
+        },
+        [&](const heap::integrations::ExternalTask& answer, const QString& failure) {
+          error = failure;
+          received = answer.details;
+          finished = true;
+        });
+    ASSERT_TRUE(heap::testing::waitUntil([&]() {
+      return finished;
+    }));
+  };
+  retry(false);
+  EXPECT_FALSE(error.isEmpty()) << "read only by default";
+  cfg.insert(QStringLiteral("writeCi"), true);
+  p.setConfig(cfg);
+  review.url.replace(QStringLiteral("acme/app"), QStringLiteral("other/app"));
+  retry(false);
+  EXPECT_FALSE(error.isEmpty()) << "the URL and repository must agree";
+  review.url.replace(QStringLiteral("other/app"), QStringLiteral("acme/app"));
+  retry(true);
+  EXPECT_FALSE(error.isEmpty()) << "revoked between preflight and write";
+  review.details.insert(QStringLiteral("headSha"), QStringLiteral("bbb"));
+  review.details.insert(QStringLiteral("ciHead"), QStringLiteral("bbb"));
+  retry(false);
+  EXPECT_FALSE(error.isEmpty()) << "a different commit must be reviewed again";
+  EXPECT_EQ(writes(srv), 0);
+  review.details.insert(QStringLiteral("headSha"), QStringLiteral("abc"));
+  review.details.insert(QStringLiteral("ciHead"), QStringLiteral("abc"));
+  retry(false);
+  EXPECT_TRUE(error.isEmpty()) << error.toStdString();
+  EXPECT_EQ(writes(srv), 1);
+  EXPECT_TRUE(srv.seen().contains(write));
+  EXPECT_EQ(received.value(QStringLiteral("retryJobId")).toString(), QStringLiteral("76"));
+  EXPECT_TRUE(p.watchingCi(review.url));
+}
+
+TEST_F(PagingWalk, CreateGitHubIssueChecksRepositoryAndReReadsReturnedKey) {
+  heap::testing::FakeHttpServer server;
+  server.route("GET /repos/acme/app", {200, R"({"id":101,"full_name":"acme/app","has_issues":true})", {}});
+  server.route("POST /repos/acme/app/issues", {201, R"({"number":42})", {}});
+  server.route(
+      "GET /repos/acme/app/issues/42",
+      {200,
+       QByteArray(R"({"number":42,"title":"Fix","state":"open","html_url":")") + server.base().toUtf8() + R"(/acme/app/issues/42"})",
+       {}});
+  RestIssueProvider p(forgeAt(QStringLiteral("github")));
+  p.setConfig(
+      {{QStringLiteral("host"), server.base()}, {QStringLiteral("token"), QStringLiteral("tok")}, {QStringLiteral("writeCreate"), true}});
+  p.setIssueCreationEnabled(true);
+  auto input = QJsonDocument::fromJson(R"({"project":"acme/app","title":"Fix","body":"Check"})").object();
+  bool finished = false;
+  p.ticketForm(input, [&](const QJsonObject& form, const QString& error) {
+    EXPECT_TRUE(error.isEmpty());
+    input.insert(QStringLiteral("stamp"), form.value(QStringLiteral("stamp")));
+    p.createTicket(
+        input,
+        [] {
+          return true;
+        },
+        [&](const heap::integrations::ExternalTask& task, const QString& key, const QString& e) {
+          EXPECT_TRUE(e.isEmpty()) << e.toStdString();
+          EXPECT_EQ(key, QStringLiteral("42"));
+          EXPECT_EQ(task.project, QStringLiteral("acme/app"));
+          EXPECT_EQ(task.externalId, key);
+          finished = true;
+        });
+  });
+  ASSERT_TRUE(heap::testing::waitFor(finished));
+  EXPECT_EQ(writes(server), 1);
+  EXPECT_EQ(server.seen().count("GET /repos/acme/app/issues/42"), 1);
+}
+
+TEST_F(PagingWalk, ReviewRepliesAreBoundToOneOpenRequestThreadAndRevision) {
+  heap::testing::FakeHttpServer srv;
+  const QByteArray mr = "GET /api/v4/projects/acme%2Fapp/merge_requests/17";
+  const QByteArray post = "POST /api/v4/projects/acme%2Fapp/merge_requests/17/discussions/t8/notes";
+  srv.route(
+      mr,
+      {200,
+       R"({"iid":17,"state":"opened","sha":"abc","target_branch":"main","diff_refs":{"head_sha":"abc","start_sha":"start","base_sha":"old"}})",
+       {}});
+  srv.route(mr + "/discussions/t8", {200, R"({"id":"t8","notes":[{"id":15,"resolvable":true,"resolved":false}]})", {}});
+  srv.route(post, {201, R"({"id":16,"body":"answer"})", {}});
+  RestIssueProvider p(forgeAt(QStringLiteral("gitlab")));
+  QVariantMap cfg{{QStringLiteral("host"), srv.base()}, {QStringLiteral("token"), QStringLiteral("tok")}};
+  p.setConfig(cfg);
+  heap::integrations::ExternalTask review;
+  review.url = srv.base() + QStringLiteral("/acme/app/-/merge_requests/17");
+  review.providerId = QStringLiteral("gitlab");
+  review.project = QStringLiteral("acme/app");
+  review.externalId = QStringLiteral("!17");
+  review.details = QJsonDocument::fromJson(R"({"kind":"mr","state":"opened","headSha":"abc"})").object();
+  auto draft =
+      QJsonDocument::fromJson(
+          R"({"action":"reply","head":"abc","target":"main","base":"old","start":"start","thread":"t8","last":"15","body":"answer"})")
+          .object();
+  QString error;
+  const auto send = [&](bool revoke = false) {
+    bool finished = false;
+    int calls = 0;
+    p.submitReview(
+        review,
+        draft,
+        [&] {
+          return !revoke || ++calls < 3;
+        },
+        [&](const QJsonValue&, const QString& e) {
+          error = e;
+          finished = true;
+        });
+    ASSERT_TRUE(heap::testing::waitUntil([&] {
+      return finished;
+    }));
+  };
+  send();
+  EXPECT_FALSE(error.isEmpty());
+  cfg.insert(QStringLiteral("writeComments"), true);
+  p.setConfig(cfg);
+  review.project = QStringLiteral("other/app");
+  send();
+  EXPECT_FALSE(error.isEmpty());
+  review.project = QStringLiteral("acme/app");
+  send(true);
+  EXPECT_FALSE(error.isEmpty());
+  for(const auto& field : {QStringLiteral("last"), QStringLiteral("head"), QStringLiteral("target"), QStringLiteral("base")}) {
+    const auto prior = draft.value(field);
+    draft.insert(field, QStringLiteral("changed"));
+    send();
+    EXPECT_EQ(error, QStringLiteral("review.changed")) << field.toStdString();
+    draft.insert(field, prior);
+  }
+  draft.insert(QStringLiteral("action"), QStringLiteral("resolve"));
+  send();
+  EXPECT_FALSE(error.isEmpty()) << "permission to comment does not imply permission to resolve";
+  EXPECT_EQ(writes(srv), 0);
+  draft.insert(QStringLiteral("action"), QStringLiteral("reply"));
+  send();
+  EXPECT_TRUE(error.isEmpty()) << error.toStdString();
+  EXPECT_EQ(writes(srv), 1);
+  EXPECT_EQ(QJsonDocument::fromJson(srv.lastRequest(post).body).object().value(QStringLiteral("body")).toString(),
+            QStringLiteral("answer"));
+}
+
+TEST_F(PagingWalk, GitHubMarksOnlyTheConfirmedUnreadNotificationAfterCheckingItsExactRevision) {
+  heap::testing::FakeHttpServer srv;
+  const auto subject = srv.base() + QStringLiteral("/acme/app/pull/8");
+  const auto list = QByteArrayLiteral("GET /repos/acme/app/notifications");
+  const auto get = QByteArrayLiteral("GET /notifications/threads/4600000004");
+  const auto patch = QByteArrayLiteral("PATCH /notifications/threads/4600000004");
+  const auto unread = QByteArray(R"({"id":"4600000004","repository":{"full_name":"acme/app"},
+      "subject":{"type":"PullRequest","url":"BASE/repos/acme/app/pulls/8","title":"one"},
+      "updated_at":"2026-10-10T09:00:00Z","unread":true})")
+                          .replace("BASE", srv.base().toUtf8());
+  const auto other = QByteArray(unread).replace("acme/app", "other/app").replace("4600000004", "7");
+  const auto newer = QByteArray(unread).replace("09:00:00", "09:00:01");
+  const auto read = QByteArray(unread).replace("true", "false");
+  srv.route(list, {200, "[" + other + "," + unread + "]", {}});
+  srv.routeSequence(get, {{200, newer, {}}, {200, other, {}}, {200, unread, {}}, {200, unread, {}}, {200, read, {}}});
+  srv.route(patch, {205, {}, {}});
+  RestIssueProvider p(forgeAt(QStringLiteral("github")));
+  QVariantMap cfg{{QStringLiteral("host"), srv.base()}, {QStringLiteral("token"), QStringLiteral("tok")}};
+  p.setConfig(cfg);
+  QJsonObject preview;
+  const auto allowed = [] {
+    return true;
+  };
+  for(int step = 0; step < 7; ++step) {
+    bool answered = false;
+    int calls = 0;
+    const auto done = [&](const QJsonValue& value, const QString& error) {
+      EXPECT_EQ(error.isEmpty(), step == 1 || step == 6) << "step " << step << " " << error.toStdString();
+      if(step == 1) {
+        preview = value.toObject();
+        EXPECT_EQ(preview.value(QStringLiteral("thread")).toString(), QStringLiteral("4600000004"));
+      }
+      answered = true;
+    };
+    if(step == 0) {
+      p.githubNotification(QStringLiteral("https://other.example.com/acme/app/pull/8"), allowed, done);
+    } else if(step == 1) {
+      p.githubNotification(subject, allowed, done);
+    } else {
+      if(step == 3) {
+        cfg.insert(QStringLiteral("writeReadState"), true);
+        p.setConfig(cfg);
+      }
+      p.readGithubNotification(
+          subject,
+          preview,
+          [&, step] {
+            return step != 5 || ++calls == 1;
+          },
+          done);
+    }
+    ASSERT_TRUE(heap::testing::waitFor(answered));
+    EXPECT_EQ(srv.seen().count(list), step > 0 ? 1 : 0);
+    EXPECT_EQ(srv.seen().count(patch), step == 6 ? 1 : 0);
+  }
+  EXPECT_EQ(srv.seen().count(get), 5);
+}
+
+TEST_F(PagingWalk, GithubThreadHistoryAndRepliesAreBoundToTheSamePullAndLongCommentIds) {
+  heap::testing::FakeHttpServer srv;
+  const QByteArray path = "POST /graphql";
+  const QByteArray url = srv.base().toUtf8() + "/acme/app/pull/8";
+  const auto page = QByteArray(R"({"data":{"node":{"id":"T","pullRequest":{"url":"URL","headRefOid":"abc"},
+    "last":{"nodes":[{"databaseId":"4600000004"}]},"comments":{"pageInfo":{"hasPreviousPage":false},
+    "nodes":[{"databaseId":"4600000002","body":"earlier","author":{"login":"dev"}}]}}}})")
+                        .replace("URL", url);
+  const auto verify = QByteArray(R"({"data":{"node":{"id":"T","isResolved":false,"viewerCanReply":true,"viewerCanResolve":false,
+    "first":{"nodes":[{"databaseId":"4600000001","pullRequest":{"url":"URL","headRefOid":"abc"}}]},
+    "last":{"nodes":[{"databaseId":"4600000004"}]}}}})")
+                          .replace("URL", url);
+  srv.routeSequence(path,
+                    {{200, page, {}},
+                     {200, QByteArray(page).replace("abc", "def"), {}},
+                     {200, QByteArray(page).replace("4600000004", "4600000005"), {}},
+                     {200, QByteArray(verify).replace("true", "false"), {}},
+                     {200, verify, {}}});
+  srv.route("GET /repos/acme/app/pulls/8",
+            {200, R"({"number":8,"state":"open","head":{"sha":"abc"},"base":{"sha":"base","ref":"main"}})", {}});
+  const QByteArray reply = "POST /repos/acme/app/pulls/8/comments/4600000001/replies";
+  srv.route(reply, {201, R"({"id":4600000006,"in_reply_to_id":4600000001,"body":"answer"})", {}});
+  RestIssueProvider p(forgeAt(QStringLiteral("github")));
+  p.setConfig(
+      {{QStringLiteral("host"), srv.base()}, {QStringLiteral("token"), QStringLiteral("tok")}, {QStringLiteral("writeComments"), true}});
+  ExternalTask review;
+  review.url = QString::fromUtf8(url);
+  review.providerId = QStringLiteral("github");
+  review.project = QStringLiteral("acme/app");
+  review.externalId = QStringLiteral("8");
+  review.details = QJsonDocument::fromJson(R"({"kind":"pr","headSha":"abc"})").object();
+  for(int n = 0; n < 5; ++n) {
+    bool answered = false;
+    const auto done = [&](const QJsonValue& value, const QString& error) {
+      EXPECT_EQ(error.isEmpty(), n == 0 || n == 4);
+      if(n == 0) {
+        EXPECT_TRUE(QJsonDocument(value.toObject()).toJson().contains("earlier"));
+        EXPECT_TRUE(srv.lastRequest(path).body.contains("cursor-a"));
+      }
+      answered = true;
+    };
+    if(n < 3) {
+      p.reviewHistory(review, QStringLiteral("T"), QStringLiteral("4600000004"), QStringLiteral("cursor-a"), done);
+    } else {
+      const auto draft =
+          QJsonDocument::fromJson(
+              R"({"action":"reply","head":"abc","base":"base","target":"main","thread":"T","last":"4600000004","body":"answer"})")
+              .object();
+      p.submitReview(
+          review,
+          draft,
+          [] {
+            return true;
+          },
+          done);
+    }
+    ASSERT_TRUE(heap::testing::waitFor(answered));
+    EXPECT_EQ(srv.seen().count(reply), n == 4 ? 1 : 0);
+  }
+}
+
+TEST_F(PagingWalk, GithubChecksAnUncertainReplyWithoutWriteAccessAndOnlyOnTheOriginalPullRequest) {
+  heap::testing::FakeHttpServer srv;
+  const QByteArray path = "POST /graphql";
+  const QByteArray url = srv.base().toUtf8() + "/acme/app/pull/8";
+  const auto page = QByteArray(R"({"data":{"viewer":{"id":"U"},"node":{"id":"T","pullRequest":{"url":"URL","headRefOid":"abc"},
+    "last":{"nodes":[{"id":"4600000006","author":{"id":"B"},"body":"more"}]},
+    "comments":{"totalCount":3,"pageInfo":{"hasPreviousPage":false},"edges":[{"node":{"id":"4600000004"}},
+    {"node":{"id":"4600000005","author":{"id":"U"},"body":"answer"}},
+    {"node":{"id":"4600000006","author":{"id":"B"},"body":"more"}}]}}}})")
+                        .replace("URL", url);
+  srv.routeSequence(path, {{200, QByteArray(page).replace("/app/", "/other/"), {}}, {200, page, {}}});
+  RestIssueProvider provider(forgeAt(QStringLiteral("github")));
+  provider.setConfig({{"host", srv.base()}, {"token", "tok"}});
+  ExternalTask review;
+  review.url = QString::fromUtf8(url);
+  review.providerId = "github";
+  review.project = "acme/app";
+  review.externalId = "8";
+  review.details = QJsonObject{{"kind", "pr"}, {"headSha", "abc"}};
+  for(int step = 0; step < 2; ++step) {
+    bool answered = false;
+    provider.checkReviewReply(
+        review,
+        "T",
+        {{"last", "4600000004"}, {"body", "answer"}},
+        [] {
+          return true;
+        },
+        [&](const QJsonValue& value, const QString& error) {
+          EXPECT_EQ(error.isEmpty(), step == 1);
+          if(step == 1) {
+            EXPECT_TRUE(value.toObject().value("found").toBool());
+            EXPECT_EQ(value.toObject().value("last").toString(), "4600000006");
+          }
+          answered = true;
+        });
+    ASSERT_TRUE(heap::testing::waitFor(answered));
+    EXPECT_TRUE(srv.lastBody(path).contains("query("));
+    EXPECT_FALSE(srv.lastBody(path).contains("answer"));
+    EXPECT_EQ(srv.seen().size(), step + 1);
+  }
+}
+
+TEST_F(PagingWalk, GithubReplyCheckPinsTheTailAcrossPagesAndNeverFollowsACursorAsAnAddress) {
+  heap::testing::FakeHttpServer srv;
+  const QByteArray path = "POST /graphql";
+  RestIssueProvider provider(forgeAt(QStringLiteral("github")));
+  provider.setConfig({{"host", srv.base()}, {"token", "tok"}});
+  ExternalTask review;
+  review.url = srv.base() + "/acme/app/pull/8";
+  review.providerId = "github";
+  review.project = "acme/app";
+  review.externalId = "8";
+  review.details = QJsonObject{{"kind", "pr"}, {"headSha", "abc"}};
+  const auto cursor = QStringLiteral("https://else.invalid/cursor");
+  const auto comment = [](int i) {
+    return QJsonObject{{"id", QString::number(4600000000LL + i)},
+                       {"author", QJsonObject{{"id", i == 2 ? "U" : "another"}}},
+                       {"body", i == 2 ? QStringLiteral("answer") : QStringLiteral("text%1").arg(i)}};
+  };
+  const auto page = [&](int total, int end) {
+    QJsonArray edges;
+    const int first = qMax(1, end - 99);
+    for(int i = first; i <= end; ++i) {
+      edges.append(QJsonObject{{"cursor", i == 4 ? cursor : QString::number(i)}, {"node", comment(i)}});
+    }
+    const QJsonObject comments{{"totalCount", total}, {"pageInfo", QJsonObject{{"hasPreviousPage", first > 1}}}, {"edges", edges}};
+    const QJsonObject node{{"id", "T"},
+                           {"pullRequest", QJsonObject{{"url", review.url}, {"headRefOid", "abc"}}},
+                           {"last", QJsonObject{{"nodes", QJsonArray{comment(total)}}}},
+                           {"comments", comments}};
+    const QJsonObject data{{"viewer", QJsonObject{{"id", "U"}}}, {"node", node}};
+    return QJsonDocument(QJsonObject{{"data", data}}).toJson(QJsonDocument::Compact);
+  };
+  const auto check = [&](const QList<heap::testing::FakeHttpServer::Response>& responses, const QString& expected) {
+    srv.routeSequence(path, responses);
+    const auto offset = srv.requests().size();
+    bool answered = false;
+    provider.checkReviewReply(
+        review,
+        "T",
+        {{"last", "4600000001"}, {"body", "answer"}},
+        [] {
+          return true;
+        },
+        [&](const QJsonValue& value, const QString& error) {
+          EXPECT_EQ(error, expected);
+          if(expected.isEmpty()) {
+            EXPECT_TRUE(value.toObject().value("found").toBool());
+            EXPECT_EQ(value.toObject().value("last").toString(), "4600000102");
+          } else {
+            EXPECT_TRUE(value.toObject().isEmpty());
+          }
+          answered = true;
+        });
+    ASSERT_TRUE(heap::testing::waitFor(answered));
+    ASSERT_EQ(srv.requests().size() - offset, responses.size());
+    for(auto at = offset; at < srv.requests().size(); ++at) {
+      EXPECT_EQ(srv.requests().at(at).key(), path);
+    }
+    if(responses.size() == 2) {
+      const auto request = QJsonDocument::fromJson(srv.lastBody(path)).object();
+      EXPECT_EQ(request.value("variables").toObject().value("before").toString(), cursor);
+    }
+  };
+  const auto recent = page(102, 102);
+  const auto older = page(102, 3);
+  check({{200, recent, {}}, {200, older, {}}}, {});
+  check({{200, recent, {}}, {200, QByteArray(older).replace("text102", "changed"), {}}}, "review.replyMoved");
+  check({{200, recent, {}}, {200, QByteArray(older).replace("text3", "changed"), {}}}, "review.replyMoved");
+  check({{200, recent, {}}, {200, R"({"errors":[{"message":"not available"}]})", {}}}, "review.replyPage");
+  QList<heap::testing::FakeHttpServer::Response> longThread;
+  for(int n = 0; n < 10; ++n) {
+    longThread.append(heap::testing::FakeHttpServer::Response{200, page(1000, 1000 - 99 * n), {}});
+  }
+  check(longThread, "review.replyLimit");
+  check({{200, recent, {}}, {404, "{}", {}}}, "review.replyPage");
+}
+
+TEST_F(PagingWalk, GithubInlineReviewNeedsAStableHeadAndServerAcknowledgement) {
+  heap::testing::FakeHttpServer srv;
+  const QByteArray pr = "GET /repos/acme/app/pulls/8";
+  const QByteArray post = "POST /repos/acme/app/pulls/8/comments";
+  const QByteArray a = R"({"number":8,"state":"open","head":{"sha":"abc"},"base":{"sha":"base","ref":"main"}})";
+  const QByteArray b = R"({"number":8,"state":"open","head":{"sha":"def"},"base":{"sha":"base","ref":"main"}})";
+  srv.routeSequence(pr, {{200, a, {}}, {200, b, {}}, {200, a, {}}});
+  srv.route(pr + "/files", {200, R"([{"filename":"src/a","patch":"@@ -2 +2 @@\n-old\n+new"}])", {}});
+  srv.routeSequence(
+      post, {{201, R"({})", {}}, {201, R"({"id":2,"path":"src/a","line":2,"commit_id":"abc","body":"answer","side":"RIGHT"})", {}}});
+  RestIssueProvider p(forgeAt(QStringLiteral("github")));
+  p.setConfig(
+      {{QStringLiteral("host"), srv.base()}, {QStringLiteral("token"), QStringLiteral("tok")}, {QStringLiteral("writeComments"), true}});
+  heap::integrations::ExternalTask review;
+  review.url = srv.base() + QStringLiteral("/acme/app/pull/8");
+  review.providerId = QStringLiteral("github");
+  review.project = QStringLiteral("acme/app");
+  review.externalId = QStringLiteral("8");
+  review.details = QJsonDocument::fromJson(R"({"kind":"pr","headSha":"abc"})").object();
+  QString error;
+  bool finished = false;
+  const auto done = [&](const QJsonValue&, const QString& e) {
+    error = e;
+    finished = true;
+  };
+  p.reviewPage(review, 1, done);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return finished;
+  }));
+  EXPECT_EQ(error, QStringLiteral("review.changed"));
+  const auto draft =
+      QJsonDocument::fromJson(
+          R"({"action":"line","head":"abc","target":"main","base":"base","path":"src/a","oldPath":"src/a","side":"RIGHT","line":2,"body":"answer"})")
+          .object();
+  finished = false;
+  p.submitReview(
+      review,
+      draft,
+      [] {
+        return true;
+      },
+      done);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return finished;
+  }));
+  EXPECT_EQ(error, QStringLiteral("ci.unconfirmed"));
+  EXPECT_EQ(writes(srv), 1) << "no automatic retry";
+  finished = false;
+  p.submitReview(
+      review,
+      draft,
+      [] {
+        return true;
+      },
+      done);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return finished;
+  }));
+  EXPECT_TRUE(error.isEmpty()) << error.toStdString();
+  const auto payload = QJsonDocument::fromJson(srv.lastRequest(post).body).object();
+  EXPECT_EQ(payload.value(QStringLiteral("commit_id")).toString(), QStringLiteral("abc"));
+  EXPECT_EQ(payload.value(QStringLiteral("side")).toString(), QStringLiteral("RIGHT"));
+  EXPECT_EQ(payload.value(QStringLiteral("line")).toInt(), 2);
+}
+
+TEST_F(PagingWalk, AddingAnOwnerReadsCurrentGitLabReviewersAndChecksConfirmation) {
+  heap::testing::FakeHttpServer server;
+  const QByteArray path = "/api/v4/projects/acme%2Fapp/merge_requests/17";
+  const auto url = server.base() + QStringLiteral("/acme/app/-/merge_requests/17");
+  const auto body =
+      QByteArray(R"({"iid":17,"state":"opened","sha":"abc","web_url":")") + url.toUtf8() + R"(","reviewers":[{"id":1,"username":"old"})";
+  server.route("GET /api/v4/users", {200, R"([{"id":8,"username":"alex"}])", {}});
+  server.route("GET " + path, {200, body + "]}", {}});
+  server.route("PUT " + path, {200, body + R"(,{"id":8,"username":"alex"}]})", {}});
+  RestIssueProvider provider(forgeAt(QStringLiteral("gitlab")));
+  provider.setConfig({{"host", server.base()}, {"token", QStringLiteral("tok")}, {"writeRequestReview", true}});
+  ExternalTask review;
+  review.providerId = QStringLiteral("gitlab");
+  review.externalId = QStringLiteral("!17");
+  review.project = QStringLiteral("acme/app");
+  review.url = url;
+  review.details = QJsonDocument::fromJson(R"({"kind":"mr","headSha":"abc"})").object();
+  QString error;
+  auto send = [&](bool revoke) {
+    int calls = 0;
+    bool answered = false;
+    provider.requestCodeOwner(
+        review,
+        QStringLiteral("@alex"),
+        [&]() {
+          return !revoke || ++calls < 4;
+        },
+        [&](const QJsonValue&, const QString& e) {
+          answered = true;
+          error = e;
+        });
+    ASSERT_TRUE(heap::testing::waitUntil([&] {
+      return answered;
+    }));
+  };
+  send(true);
+  EXPECT_EQ(writes(server), 0);
+  send(false);
+  EXPECT_TRUE(error.isEmpty()) << error.toStdString();
+  EXPECT_EQ(writes(server), 1);
+  const auto sent = QJsonDocument::fromJson(server.lastRequest("PUT " + path).body).object().value("reviewer_ids").toArray();
+  EXPECT_EQ(sent, (QJsonArray{1, 8}));
+  server.route("PUT " + path, {200, body + "]}", {}});
+  send(false);
+  EXPECT_EQ(error, QStringLiteral("ci.unconfirmed"));
+}
+
+TEST_F(PagingWalk, GitHubReviewRequestNeedsAnUnchangedHeadAndAnExplicitRight) {
+  heap::testing::FakeHttpServer server;
+  const QByteArray path = "/repos/acme/app/pulls/4";
+  const auto url = server.base() + QStringLiteral("/acme/app/pull/4");
+  const auto reply =
+      QByteArray(R"({"number":4,"state":"open","head":{"sha":"abc"},"requested_reviewers":[{"login":"alex"}],"html_url":")") +
+      url.toUtf8() + "\"}";
+  server.route("GET " + path, {200, reply, {}});
+  server.route("POST " + path + "/requested_reviewers", {201, reply, {}});
+  RestIssueProvider provider(forgeAt(QStringLiteral("github")));
+  ExternalTask review;
+  review.providerId = QStringLiteral("github");
+  review.externalId = QStringLiteral("4");
+  review.project = QStringLiteral("acme/app");
+  review.url = url;
+  review.details = QJsonDocument::fromJson(R"({"kind":"pr","headSha":"older"})").object();
+  QString error;
+  const auto send = [&](bool enabled) {
+    provider.setConfig({{"host", server.base()}, {"token", QStringLiteral("tok")}, {"writeRequestReview", enabled}});
+    bool answered = false;
+    provider.requestCodeOwner(
+        review,
+        QStringLiteral("@alex"),
+        [] {
+          return true;
+        },
+        [&](const QJsonValue&, const QString& e) {
+          answered = true;
+          error = e;
+        });
+    ASSERT_TRUE(heap::testing::waitUntil([&] {
+      return answered;
+    }));
+  };
+  send(false);
+  EXPECT_TRUE(server.seen().isEmpty());
+  send(true);
+  EXPECT_EQ(writes(server), 0);
+  review.details.insert("headSha", QStringLiteral("abc"));
+  send(true);
+  EXPECT_TRUE(error.isEmpty()) << error.toStdString();
+  EXPECT_EQ(writes(server), 1);
+  const auto sent = QJsonDocument::fromJson(server.lastRequest("POST " + path + "/requested_reviewers").body).object();
+  EXPECT_EQ(sent.value("reviewers").toArray(), QJsonArray{QStringLiteral("alex")});
+}
+
+TEST_F(PagingWalk, GitLabRejectsAnInvalidJobTotalInsteadOfReportingZeroFailures) {
+  heap::testing::FakeHttpServer server;
+  server.route("GET /api/v4/projects/acme%2Fapp/pipelines/901/jobs",
+               {200, R"([{"id":55,"name":"test","stage":"test","status":"failed"}])", {{"X-Total", "unknown"}}});
+  RestIssueProvider provider(forgeAt(QStringLiteral("gitlab")));
+  provider.setConfig({{QStringLiteral("host"), server.base()}, {QStringLiteral("token"), QStringLiteral("tok")}});
+  QString error;
+  bool answered = false;
+  QObject::connect(&provider,
+                   &IntegrationProvider::ciJobsFetched,
+                   &provider,
+                   [&](const QString&, const QVariantList& jobs, const QString& reason, const QVariantMap&) {
+                     EXPECT_TRUE(jobs.isEmpty());
+                     error = reason;
+                     answered = true;
+                   });
+  provider.fetchCiJobs(QStringLiteral("!17"), QStringLiteral("acme/app"), QStringLiteral("901"));
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return answered;
+  }));
+  EXPECT_EQ(error, QStringLiteral("ci.invalid"));
 }
 
 TEST_F(PagingWalk, GitlabFailedJobsAndALogTail) {
@@ -1782,6 +3172,133 @@ TEST_F(PagingWalk, GitlabFailedJobsAndALogTail) {
   }));
   EXPECT_TRUE(text.isEmpty());
   EXPECT_FALSE(error.isEmpty()) << "no rights to the log: an error, said quietly by the UI";
+}
+
+TEST_F(PagingWalk, GithubRerunRequiresTheSelectedActionsJobAndTheExactCheckRunUrl) {
+  heap::testing::FakeHttpServer server;
+  const QByteArray job = "GET /repos/acme/app/actions/jobs/77";
+  const QByteArray post = "POST /repos/acme/app/actions/jobs/77/rerun";
+  server.route("GET /repos/acme/app/pulls/5", {200, R"({"state":"open","number":5,"head":{"sha":"abc123"}})", {}});
+  server.route("GET /repos/acme/app/commits/abc123/status", {200, R"({"state":"pending","statuses":[]})", {}});
+  const auto checks = QJsonDocument::fromJson(R"({"check_runs":[
+    {"id":77,"name":"build","status":"completed","conclusion":"failure","app":{"slug":"github-actions"}},
+    {"id":78,"name":"review","status":"completed","conclusion":"action_required","app":{"slug":"github-actions"}}
+  ]})");
+  server.route("GET /repos/acme/app/commits/abc123/check-runs", {200, checks.toJson(), {}});
+  server.route(post, {201, "", {}});
+  const auto jobs = heap::ci::githubFailedChecks(checks.object().value("check_runs").toArray());
+  ASSERT_EQ(jobs.size(), 2);
+  ASSERT_TRUE(jobs.first().toMap().value("retryable").toBool());
+  EXPECT_FALSE(jobs.last().toMap().value("retryable").toBool());
+  RestIssueProvider provider(forgeAt(QStringLiteral("github")));
+  provider.setConfig({{"host", server.base()}, {"token", "tok"}, {"writeCi", true}});
+  ExternalTask review;
+  review.url = server.base() + QStringLiteral("/acme/app/pull/5");
+  review.providerId = provider.id();
+  review.project = "acme/app";
+  review.externalId = "5";
+  review.details = QJsonDocument::fromJson(R"({"kind":"pr","state":"open","headSha":"abc123","ciHead":"abc123",
+    "ciRef":"abc123","pipeline":"failed","ciAttempt":"77,78"})")
+                       .object();
+  QString failure;
+  const auto retry = [&](const QString& repo) {
+    const auto checkUrl = server.base() + "/repos/" + repo + "/check-runs/77";
+    const auto response = QJsonObject{{"id", 77},
+                                      {"name", "build"},
+                                      {"head_sha", "abc123"},
+                                      {"status", "completed"},
+                                      {"conclusion", "failure"},
+                                      {"check_run_url", checkUrl}};
+    server.route(job, {200, QJsonDocument(response).toJson(), {}});
+    bool ready = false;
+    provider.retryCiJob(
+        review,
+        jobs.first().toMap(),
+        [] {
+          return true;
+        },
+        [&](const ExternalTask&, const QString& error) {
+          failure = error;
+          ready = true;
+        });
+    ASSERT_TRUE(heap::testing::waitFor(ready));
+  };
+  retry("different/app");
+  EXPECT_FALSE(failure.isEmpty());
+  EXPECT_EQ(writes(server), 0);
+  retry("acme/app");
+  EXPECT_TRUE(failure.isEmpty()) << failure.toStdString();
+  EXPECT_EQ(writes(server), 1);
+  EXPECT_EQ(server.seen().count(post), 1);
+}
+
+TEST_F(PagingWalk, GithubRefreshAndJobsAgreeOnThe101stCheckAndRejectAMixedAttempt) {
+  heap::testing::FakeHttpServer server;
+  const QByteArray checks = "GET /repos/acme/app/commits/abc123/check-runs";
+  server.route("GET /repos/acme/app/pulls/5", {200, R"({"state":"open","number":5,"head":{"sha":"abc123"}})", {}});
+  server.route("GET /repos/acme/app/commits/abc123/status", {200, R"({"state":"pending","statuses":[]})", {}});
+  QJsonArray rows;
+  for(int i = 1; i <= 100; ++i) {
+    rows.append(QJsonObject{{QStringLiteral("id"), i},
+                            {QStringLiteral("status"), QStringLiteral("completed")},
+                            {QStringLiteral("conclusion"), i == 1 ? QStringLiteral("cancelled") : QStringLiteral("success")}});
+  }
+  server.route(checks,
+               {200, QJsonDocument(QJsonObject{{QStringLiteral("total_count"), 101}, {QStringLiteral("check_runs"), rows}}).toJson(), {}});
+  const auto second = checks + "?per_page=100&page=2";
+  server.route(
+      second,
+      {200,
+       R"({"total_count":101,"check_runs":[{"id":101,"name":"unit","status":"completed","head_sha":"abc123","conclusion":"failure","app":{"slug":"github-actions"}}]})",
+       {}});
+  RestIssueProvider provider(forgeAt(QStringLiteral("github")));
+  provider.setConfig({{QStringLiteral("host"), server.base()}, {QStringLiteral("token"), QStringLiteral("tok")}});
+  heap::integrations::ExternalTask review;
+  review.url = server.base() + QStringLiteral("/acme/app/pull/5");
+  review.providerId = QStringLiteral("github");
+  review.project = QStringLiteral("acme/app");
+  review.externalId = QStringLiteral("5");
+  review.details = QJsonDocument::fromJson(R"({"kind":"pr","state":"open","headSha":"abc123"})").object();
+  bool finished = false;
+  QJsonObject details;
+  QString failure;
+  provider.refreshReviewCi(review, false, [&](const heap::integrations::ExternalTask& update, const QString& error) {
+    details = update.details;
+    failure = error;
+    finished = true;
+  });
+  ASSERT_TRUE(heap::testing::waitFor(finished));
+  ASSERT_TRUE(failure.isEmpty()) << failure.toStdString();
+  EXPECT_EQ(details.value(QStringLiteral("pipeline")).toString(), QStringLiteral("failed"));
+  QVariantList jobs;
+  QVariantMap counts;
+  QObject::connect(&provider,
+                   &IntegrationProvider::ciJobsFetched,
+                   &provider,
+                   [&](const QString&, const QVariantList& list, const QString& error, const QVariantMap& summary) {
+                     jobs = list;
+                     counts = summary;
+                     failure = error;
+                     finished = true;
+                   });
+  const auto load = [&] {
+    finished = false;
+    provider.fetchCiJobs(QStringLiteral("5"), review.project, QStringLiteral("abc123"));
+    ASSERT_TRUE(heap::testing::waitFor(finished));
+  };
+  load();
+  ASSERT_TRUE(failure.isEmpty()) << failure.toStdString();
+  ASSERT_EQ(jobs.size(), 1);
+  EXPECT_EQ(jobs.first().toMap().value(QStringLiteral("id")).toString(), QStringLiteral("101"));
+  EXPECT_EQ(counts.value(QStringLiteral("passed")).toInt(), 99);
+  EXPECT_EQ(counts.value(QStringLiteral("total")).toInt(), 101);
+  EXPECT_EQ(counts.value(QStringLiteral("attempt")).toString(), details.value(QStringLiteral("ciAttempt")).toString());
+  server.route(second, {200, R"({"total_count":101,"check_runs":[{"id":1,"status":"completed","conclusion":"success"}]})", {}});
+  load();
+  EXPECT_FALSE(failure.isEmpty());
+  EXPECT_TRUE(jobs.isEmpty());
+  EXPECT_TRUE(counts.isEmpty());
+  EXPECT_EQ(writes(server), 0);
 }
 
 TEST_F(PagingWalk, GithubPullRequestChecksFromTheHeadCommit) {

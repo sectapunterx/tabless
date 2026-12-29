@@ -48,6 +48,24 @@ TestCase {
         return d;
     }
 
+    function test_preview_uses_the_shown_week_and_allows_redaction() {
+        const d = make();
+        const draft = createTemporaryQmlObject('import TodoCpp; StandupDraftDialog {}', host);
+        d.reportRequested.connect((title, text, owner) => draft.showReport(title, text, owner));
+        d._load(new Date(2026, 11, 28));
+        d.meetings = [{ id: "m", title: "redact me", date: new Date(2026, 11, 30), start: 9, minutes: 45 }];
+        d.copyMarkdown();
+        tryVerify(() => draft.opened);
+        const field = findChild(draft, "standup-draft-text");
+        compare(field.text, d.markdown());
+        verify(field.text.indexOf("2026-12-28") >= 0);
+        verify(field.text.indexOf("2027-01-03") >= 0);
+        verify(field.text.indexOf("redact me") >= 0);
+        field.text = field.text.replace("redact me", "team meeting");
+        verify(field.text.indexOf("redact me") < 0);
+        draft.close();
+    }
+
     function test_week_key_is_the_monday() {
         const d = make();
         compare(d.weekKey(new Date(2026, 9, 5)), "2026-10-05");   // Monday

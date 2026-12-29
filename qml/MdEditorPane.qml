@@ -43,6 +43,21 @@ Item {
         if (root.mode === "live") live.focusDocument();
         else area.forceActiveFocus();
     }
+    function revealLine(line, hit) {
+        if (!root.pageId || root.pageId !== root._loadedId) return;
+        if (root.mode === "live") {
+            if (hit && hit.column >= 0) live.revealSourceMatch(line, hit);
+            else live.editLine(line, false);
+            return;
+        }
+        area.forceActiveFocus();
+        const pos = DesktopKeys.matchPosition(area.text, previewDoc.positionForLine(line), hit);
+        if (pos < 0) return;
+        area.cursorPosition = Math.min(pos, area.length);
+        const box = area.positionToRectangle(area.cursorPosition);
+        const flick = pageScroll.contentItem as Flickable;
+        if (flick) flick.contentY = Math.max(0, Math.min(box.y - Theme.sp2xl, flick.contentHeight - pageScroll.availableHeight));
+    }
     readonly property MdBlockEditor liveEditor: live
     // No head row (title, word count, mode chips): the page sits in the
     // Knowledge document, which has no toolbar (DG-071).
@@ -175,7 +190,7 @@ Item {
                     // kept the old title after every rename.
                     textFormat: Text.PlainText
                     text: {
-                        const _r = root._titleRev;
+                        if (root._titleRev < 0) return "";
                         const m = AppController.docPages;
                         const r = m.roleOf("title");
                         const at = m.indexOfId(root.pageId);
@@ -238,6 +253,7 @@ Item {
             spacing: 0
 
             QQC.ScrollView {
+                id: pageScroll
                 visible: root.mode !== "live"
                 // Equal preferred widths and both filling: that is what splits
                 // a RowLayout down the middle. Sizing one half to parent.width
@@ -324,6 +340,7 @@ Item {
                 objectName: "docpage-live"
                 headingRules: false
                 noteType: true
+                wikiTargets: live.visible && area.text.indexOf("[[") >= 0 ? AppController.wikiTargets(area.text, false) : ({})
                 visible: root.mode === "live"
                 Layout.fillWidth: true
                 Layout.fillHeight: true

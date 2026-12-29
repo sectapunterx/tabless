@@ -6,9 +6,7 @@ import QtQuick.Controls.Basic as QQC
 import TodoCpp
 import "ArmGuard.js" as ArmGuard
 
-// Settings → Integrations → Calendars by link (APP-118). Paste Outlook's
-// published ICS address (or Google's / iCloud's) once; heap fetches it on its
-// own from then on and shows the meetings, read-only, in its calendar.
+// Shared calendars. Each external change is authorized separately in the meeting.
 Rectangle {
     id: root
     objectName: "calendar-subscriptions"
@@ -43,6 +41,107 @@ Rectangle {
 
     // What the form adds: a link (.ics) or a CalDAV server.
     property string addKind: "link"
+    onAddKindChanged: {
+        addError = "";
+        clearCredentials();
+    }
+    function clearCredentials() {
+        if (credentials.visible) credentials.close();
+        linkField.clear();
+        passwordField.clear();
+        userField.clear();
+    }
+
+    QQC.Popup {
+        id: credentials
+        objectName: "calsub-retry-dialog"
+        parent: QQC.Overlay.overlay
+        anchors.centerIn: QQC.Overlay.overlay
+        width: Theme.popupWidth(440, QQC.Overlay.overlay)
+        padding: Theme.inset
+        modal: true
+        focus: true
+        QQC.Overlay.modal: ModalScrim {}
+        closePolicy: QQC.Popup.CloseOnEscape
+        background: ModalSurface {}
+        property var source: ({})
+        property bool refused: false
+        function showFor(source) {
+            credentials.source = Object.assign({}, source);
+            credentials.refused = false;
+            replacement.clear();
+            credentials.open();
+            replacement.forceActiveFocus();
+        }
+        function retry() {
+            if (!replacement.text.length) return;
+            const source = credentials.source;
+            if (AppController.retryCalDavPassword(source.id, source.url, source.user, replacement.text))
+                credentials.close();
+            else credentials.refused = true;
+        }
+        onClosed: {
+            replacement.clear();
+            credentials.source = ({});
+        }
+        contentItem: ColumnLayout {
+            spacing: Theme.spMd
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: Theme.text
+                font.pixelSize: Theme.fsMd
+                text: I18n.t("calsub.dav.retry") + " · " + (credentials.source.name || "")
+            }
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                color: Theme.textMuted
+                font.pixelSize: Theme.fsSm
+                wrapMode: Text.Wrap
+                text: (credentials.source.user || "") + " · "
+                    + String(credentials.source.url || "").split(/[?#]/)[0] + "\n"
+                    + I18n.t("calsub.dav.retryHint")
+            }
+            DesktopField {
+                id: replacement
+                objectName: "calsub-replacement"
+                Layout.fillWidth: true
+                echoMode: TextInput.Password
+                color: Theme.text
+                background: FieldFrame {}
+                placeholderText: I18n.t("calsub.dav.password")
+                placeholderTextColor: Theme.textDim
+                Accessible.name: placeholderText
+                onAccepted: credentials.retry()
+                onTextChanged: credentials.refused = false
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: credentials.refused
+                textFormat: Text.PlainText
+                color: Theme.danger
+                font.pixelSize: Theme.fsSm
+                wrapMode: Text.Wrap
+                text: I18n.t("calsub.dav.retryRefused")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                PillButton {
+                    text: I18n.t("common.cancel")
+                    onClicked: credentials.close()
+                }
+                PillButton {
+                    primary: true
+                    enabled: replacement.text.length > 0
+                    text: I18n.t("calsub.dav.retryRead")
+                    onClicked: credentials.retry()
+                }
+            }
+        }
+    }
 
     function add() {
         const r = root.addKind === "caldav"
@@ -70,11 +169,12 @@ Rectangle {
 
     function statusOf(s) {
         if (s.busy) return I18n.t("calsub.status.busy");
-        if (s.error && s.error.length > 0) return I18n.t("calsub.status.error").arg(s.error);
+        if (s.error && s.error.length > 0) return I18n.t("calsub.status.error").arg(s.error)
+                    + (s.lastSync ? " · " + I18n.fmtDateTime(new Date(s.lastSync), "dayMonthYear") : "");
         if (!s.lastSync) return I18n.t("calsub.status.never");
         const when = new Date(s.lastSync);
         const line = I18n.t("calsub.status.ok").arg(s.events)
-                   .arg(I18n.fmtTime(when));
+                   .arg(I18n.fmtDateTime(when, "dayMonthYear"));
         return s.live ? I18n.t("calsub.status.live").arg(line) : line;
     }
 
@@ -161,6 +261,21 @@ Rectangle {
                             elide: Text.ElideRight
                             Layout.fillWidth: true
                         }
+                        PillButton {
+                            objectName: "calsub-retry-" + subRow.modelData.id
+                            visible: !!subRow.modelData.canReauthenticate
+                            enabled: !subRow.modelData.busy
+                            small: true
+                            text: I18n.t("calsub.dav.retry")
+                            onClicked: credentials.showFor(subRow.modelData)
+                        }
+                        PillButton {
+                            visible: !!subRow.modelData.writeEnabled
+                            enabled: !subRow.modelData.writing
+                            small: true
+                            text: I18n.t("event.change.disable")
+                            onClicked: AppController.setCalendarWriteEnabled(subRow.modelData.id, false)
+                        }
                         // How often, changeable after adding (dogfood
                         // 2026-10-19, item 13). With Outlook live this is
                         // the safety net; the hint says so.
@@ -215,6 +330,7 @@ Rectangle {
                     PillButton {
                         id: removeBtn
                         objectName: "calsub-remove-" + subRow.modelData.id
+                        enabled: !subRow.modelData.writing
                         property bool armed: false
                         property real armedAt: 0
                         danger: true
@@ -261,8 +377,10 @@ Rectangle {
                 id: nameField
                 QQC.ContextMenu.menu: TextEditMenu { editor: nameField }
                 objectName: "calsub-name"
-                Layout.preferredWidth: 160
-                placeholderText: I18n.t("calsub.defaultName")
+                Layout.preferredWidth: Theme.px(155)
+                placeholderText: I18n.t(root.addKind === "caldav" ? "calsub.dav.name" : "calsub.defaultName")
+                Accessible.name: I18n.t("calsub.name")
+                onAccepted: linkField.forceActiveFocus()
                 placeholderTextColor: Theme.textDim
                 color: Theme.text
                 font.pixelSize: Theme.fsSm
@@ -271,6 +389,8 @@ Rectangle {
             }
             QQC.TextField {
                 id: linkField
+                Layout.minimumWidth: Theme.px(130)
+                Layout.preferredWidth: Theme.px(220)
                 QQC.ContextMenu.menu: TextEditMenu { editor: linkField }
                 objectName: "calsub-link"
                 Layout.fillWidth: true
@@ -282,7 +402,11 @@ Rectangle {
                 selectByMouse: true
                 // A secret: shown as typed, but not left on screen after adding.
                 background: FieldFrame { border.color: root.addError.length > 0 ? Theme.danger : (linkField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.fieldBorder) }
-                onAccepted: root.add()
+                Accessible.name: I18n.t(root.addKind === "caldav" ? "calsub.dav.address" : "calsub.link")
+                onAccepted: {
+                    if (root.addKind === "caldav") userField.forceActiveFocus();
+                    else root.add();
+                }
             }
             Row {
                 objectName: "calsub-every"
@@ -309,8 +433,10 @@ Rectangle {
                 id: userField
                 QQC.ContextMenu.menu: TextEditMenu { editor: userField }
                 objectName: "calsub-dav-user"
-                Layout.preferredWidth: 160
+                Layout.preferredWidth: Theme.px(155)
                 placeholderText: I18n.t("calsub.dav.user")
+                Accessible.name: placeholderText
+                onAccepted: passwordField.forceActiveFocus()
                 placeholderTextColor: Theme.textDim
                 color: Theme.text
                 font.pixelSize: Theme.fsSm
@@ -322,6 +448,7 @@ Rectangle {
                 objectName: "calsub-dav-password"
                 Layout.fillWidth: true
                 placeholderText: I18n.t("calsub.dav.password")
+                Accessible.name: placeholderText
                 placeholderTextColor: Theme.textDim
                 color: Theme.text
                 font.pixelSize: Theme.fsSm

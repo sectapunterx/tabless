@@ -128,6 +128,30 @@ QVector<LocalCheckItem> parse(const QString& text, const QVector<LocalCheckItem>
     }
     out.append(c);
   }
+  // Renaming one line in the text editor is the same operation as F2.
+  // Preserve its identity (including its child card) only if every other
+  // line stayed put and the replacement cannot be a moved duplicate.
+  if(out.size() == previous.size()) {
+    int renamed = -1;
+    for(int i = 0; i < out.size(); ++i) {
+      const auto& before = previous.at(i);
+      const auto& after = out.at(i);
+      if(before == after) {
+        continue;
+      }
+      if(renamed >= 0 || used.at(i) || before.level != after.level || before.done != after.done) {
+        renamed = -1;
+        break;
+      }
+      renamed = i;
+    }
+    if(renamed >= 0 && std::ranges::count(previous, previous.at(renamed).text, &LocalCheckItem::text) == 1 &&
+       std::ranges::count(out, out.at(renamed).text, &LocalCheckItem::text) == 1) {
+      const auto textNow = out.at(renamed).text;
+      out[renamed] = previous.at(renamed);
+      out[renamed].text = textNow;
+    }
+  }
   settle(out);
   return out;
 }

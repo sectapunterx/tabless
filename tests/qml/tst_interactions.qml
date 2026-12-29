@@ -104,6 +104,11 @@ TestCase {
         verify(got !== null, "captured() not emitted for " + text);
         return got;
     }
+    function _inCurrentProfile(title) {
+        const profile = AppController.profileById(AppController.activeProfileId).name;
+        verify(!!profile);
+        return profile + " · " + title;
+    }
     function _todoName() {
         const sts = AppController.statuses;
         for (let i = 0; i < sts.length; ++i) if (sts[i].id === "todo") return sts[i].name;
@@ -122,7 +127,7 @@ TestCase {
     function test_quickcapture_reports_a_task() {
         const got = tc._capture("capture-report probe tomorrow at 15:00 p1 // with notes");
         verify(got.taskId.indexOf("TODO-") !== 0, "placeholder id: " + got.taskId);
-        compare(got.title, I18n.t("quick.done.task").arg(tc._todoName()));
+        compare(got.title, tc._inCurrentProfile(I18n.t("quick.done.task").arg(tc._todoName())));
         const lines = got.body.split("\n");
         compare(lines[0], I18n.t("quick.quote").arg("capture-report probe"));
         verify(lines[1].indexOf(I18n.t("quick.day.tomorrow")) >= 0 && lines[1].indexOf("15:00") > 0,
@@ -163,7 +168,7 @@ TestCase {
 
     function test_quickcapture_reports_a_meeting_with_its_type() {
         const got = tc._capture("созвон с заказчиком завтра в 16:00-16:45", true);
-        compare(got.title, I18n.t("quick.done.meeting.none"));
+        compare(got.title, tc._inCurrentProfile(I18n.t("quick.done.meeting.none")));
         verify(got.body.indexOf("16:00–16:45") >= 0, got.body);
         const ev = tc._eventOf(got.taskId);
         verify(ev !== null, "no event booked");
@@ -172,7 +177,7 @@ TestCase {
         AppController.deleteTask(got.taskId);
 
         const d = tc._capture("дейли завтра в 10:00", true);
-        compare(d.title, I18n.t("quick.done.meeting.standup"));
+        compare(d.title, tc._inCurrentProfile(I18n.t("quick.done.meeting.standup")));
         const dev = tc._eventOf(d.taskId);
         compare(dev.type, "standup");
         AppController.deleteEvent(dev.id);
@@ -184,7 +189,7 @@ TestCase {
     function test_quickcapture_meeting_words_book_nothing_by_themselves() {
         const got = tc._capture("встреча с дизайнером завтра в 11:00");
         compare(tc._eventOf(got.taskId), null);
-        compare(got.title, I18n.t("quick.done.task").arg(tc._todoName()));
+        compare(got.title, tc._inCurrentProfile(I18n.t("quick.done.task").arg(tc._todoName())));
         AppController.deleteTask(got.taskId);
     }
 

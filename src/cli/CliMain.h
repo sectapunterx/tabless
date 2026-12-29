@@ -20,5 +20,6 @@ int run(int argc, char** argv);
 
 // The hidden window-launch option `open` uses to start heap on a task.
 inline constexpr const char* kOpenTaskOption = "open-task";
+inline constexpr const char* kOpenProfileOption = "open-task-profile";
 
 }  // namespace heap::cli

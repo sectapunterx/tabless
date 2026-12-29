@@ -11,6 +11,7 @@
 #include "git/ForgeApi.h"
 #include "git/MrThreads.h"
 #include "net/FeatureGate.h"
+#include "undo/JsonFields.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -283,14 +284,14 @@ TEST(MrThreadsIgnore, MarksRoundTripAndUndoKeyByKey) {
   QJsonObject now = afterFirst;
   now.insert(QStringLiteral("b"), ignoreToJson(mark));
   bool clean = false;
-  const QJsonObject undone = rebaseIgnores(now, afterFirst, before, &clean);
+  const QJsonObject undone = heap::undo::rebaseFields(now, afterFirst, before, &clean);
   EXPECT_TRUE(clean);
   EXPECT_FALSE(undone.contains(QStringLiteral("a")));
   EXPECT_TRUE(undone.contains(QStringLiteral("b")));
   // Taken back already (returned by hand since): not clean.
   QJsonObject returned = now;
   returned.remove(QStringLiteral("a"));
-  rebaseIgnores(returned, afterFirst, before, &clean);
+  heap::undo::rebaseFields(returned, afterFirst, before, &clean);
   EXPECT_FALSE(clean);
 }
 
@@ -324,9 +325,9 @@ const QByteArray kGitlabPage2 = R"([
 
 const QByteArray kGithubAnswer = R"({"data":{"viewer":{"login":"fin"},"repository":{"pullRequest":{
  "reviewThreads":{"nodes":[
-  {"id":"T1","isResolved":false,"path":"src/a.cpp","line":12,
+  {"id":"T1","isResolved":false,"viewerCanReply":true,"viewerCanResolve":false,"path":"src/a.cpp","line":12,
    "head":{"nodes":[{"author":{"login":"fin"}}]},
-   "comments":{"totalCount":25,"nodes":[
+   "comments":{"totalCount":25,"pageInfo":{"hasPreviousPage":true,"startCursor":"earlier"},"nodes":[
      {"databaseId":9,"author":{"login":"ira"},"body":"ok?","createdAt":"2026-10-20T10:00:00Z","url":"https://github.com/o/r/pull/7#discussion_r9"}]}},
   {"id":"T2","isResolved":true,"path":"src/b.cpp","line":3,
    "head":{"nodes":[{"author":{"login":"ira"}}]},
@@ -391,6 +392,11 @@ TEST(MrThreadsParse, GithubGraphqlThreadsConversationAndTimeline) {
   ASSERT_EQ(f.threads.size(), 3);
   EXPECT_EQ(f.threads.at(0).starter, QStringLiteral("fin")) << "the first word is read even when only the last ones are";
   EXPECT_EQ(f.threads.at(0).noteCount, 25);
+  EXPECT_EQ(f.threads.at(0).before, QStringLiteral("earlier"));
+  EXPECT_TRUE(f.threads.at(0).canReply);
+  EXPECT_FALSE(f.threads.at(0).canResolve);
+  EXPECT_TRUE(f.threads.at(1).before.isEmpty());
+  EXPECT_TRUE(githubThreadsQuery(QStringLiteral("o"), QStringLiteral("r"), 7).contains("fullDatabaseId"));
   EXPECT_TRUE(f.threads.at(1).resolved);
   const ThreadVerdict v = judgeThread(f.threads.at(0), kMe, QStringLiteral("ira"));
   EXPECT_EQ(v.wait, ThreadWait::OnMe);

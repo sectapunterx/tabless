@@ -16,6 +16,18 @@ function baseId(id) {
     return String(id).replace(/\.alt\d*$/, "");
 }
 
+// A compact bar has space for one working shortcut per command. Use the
+// primary key wherever it is bound, then the first enabled alternative.
+function preferredBindings(shortcuts) {
+    const keys = Object.create(null);
+    for (const binding of shortcuts) {
+        if (!binding.sequence) continue;
+        const id = baseId(binding.id);
+        if (binding.id === id || !keys[id]) keys[id] = binding.sequence;
+    }
+    return keys;
+}
+
 // A second d within half a second is Vim's "dd" habit, not "take Done
 // back" (keymap rule 6) — nor Done for the card that slid under the cursor
 // or the pointer once the first one left (IDIOT-TASKS-18).
@@ -82,7 +94,7 @@ function typeAheadBuffer(buffer, letter, now, lastAt, resetMs) {
 // bound to them. Each chord is its modifiers (sorted) and its key, all
 // lowercase in the catalogue's spelling.
 var _KEY_ALIASES = {
-    "control": "ctrl", "ctl": "ctrl", "ctrl": "ctrl", "cmd": "meta", "command": "meta", "win": "meta",
+    "control": "ctrl", "ctl": "ctrl", "ctrl": "ctrl", "cmd": "ctrl", "command": "ctrl", "win": "meta",
     "meta": "meta", "super": "meta", "option": "alt", "opt": "alt", "alt": "alt", "shift": "shift",
     "del": "del", "delete": "del", "enter": "return", "return": "return", "↵": "return",
     "esc": "esc", "escape": "esc", "ins": "ins", "insert": "ins", "pgdn": "pgdown", "pgdown": "pgdown",
@@ -127,7 +139,9 @@ function portableChords(seq) {
 function queryChords(text) {
     let s = String(text || "").trim().toLowerCase();
     if (s.length === 0) return null;
-    s = s.replace(/⌘/g, " meta ").replace(/⇧/g, " shift ").replace(/⌥/g, " alt ").replace(/⌃/g, " ctrl ");
+    // Qt's portable Ctrl is Command on macOS, and Meta is the physical
+    // Control key. Match the exact glyphs from KeyNames::displayKeys.
+    s = s.replace(/⌘/g, " ctrl ").replace(/⇧/g, " shift ").replace(/⌥/g, " alt ").replace(/⌃/g, " meta ");
     const raw = s.split(/\s+/).filter(t => t.length > 0);
     const tokens = [];
     for (let i = 0; i < raw.length; i++) {
@@ -163,7 +177,9 @@ function queryChords(text) {
 }
 // Whether `text` is one of `sequences` (catalogue spelling), typed as keys.
 function keyQueryMatches(text, sequences) {
-    const q = queryChords(text);
+    return containsChords(queryChords(text), sequences);
+}
+function containsChords(q, sequences) {
     if (!q) return false;
     const list = sequences || [];
     for (let i = 0; i < list.length; i++) {
@@ -171,4 +187,48 @@ function keyQueryMatches(text, sequences) {
         if (p.length === q.length && p.every((c, k) => c === q[k])) return true;
     }
     return false;
+}
+
+// The editor and settings search expose the same actions. Resolve secondary
+// bindings by their stable id rather than a translated label shared by unrelated
+// actions. A scheme switch can reorder or unbind the primary key.
+var shortcutGroups = ["general", "views", "board", "calendar", "notes", "profiles"];
+
+function groupOf(actionId) {
+    const id = String(actionId);
+    if (/^(view|savedView|zoom|section|nav)\./.test(id)) return "views";
+    if (/^(board|selection|task|cursor)\./.test(id)) return "board";
+    if (id.startsWith("cal.")) return "calendar";
+    if (id.startsWith("notes.")) return "notes";
+    if (id.startsWith("profile.") || id === "person.new") return "profiles";
+    return "general";
+}
+
+function shortcutRows(shortcuts) {
+    const groups = shortcutGroups.map(() => []);
+    const byId = Object.create(null);
+    const list = shortcuts || [];
+    for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        const id = baseId(a.id);
+        let row = byId[id];
+        if (!row) {
+            const group = groupOf(id);
+            row = { id, group, bindings: [], keys: [] };
+            byId[id] = row;
+            groups[shortcutGroups.indexOf(group)].push(row);
+        }
+        if (row.bindings.length === 0 || a.id === id) {
+            row.label = String(a.label || a.id);
+            row.labelEn = String(a.labelEn || "");
+            row.description = String(a.description || "");
+        }
+        if (a.id === id) row.bindings.unshift(a);
+        else row.bindings.push(a);
+        if (a.sequence) row.keys.push(String(a.sequence));
+    }
+    const rows = [];
+    for (const group of groups)
+        for (const row of group) rows.push(row);
+    return rows;
 }

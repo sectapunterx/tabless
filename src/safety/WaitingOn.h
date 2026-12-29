@@ -39,7 +39,7 @@ inline int waitingDays(const QDateTime& since, const QDate& today) {
   return since.isValid() ? static_cast<int>(qMax<qint64>(0, since.date().daysTo(today))) : 0;
 }
 
-// A person's state moving to "replied" ends every wait on them. Staying there
+// A transition to "replied" needs a specific question. Staying there
 // (an edit that changes their name) does not count as a new reply.
 inline bool replyEndsWaiting(const QString& before, const QString& after) {
   return after == QLatin1String("replied") && before != QLatin1String("replied");

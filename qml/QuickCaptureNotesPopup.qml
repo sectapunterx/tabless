@@ -44,7 +44,7 @@ Popup {
     Overlay.onPressed: if (!root.standalone && PopupStack.isTopmost(root, Overlay.overlay) && PopupStack.pressedOutside(root, AppController.lastPressGlobalPos())) root._maybeDiscard()
 
     // The note just saved, for the owner's confirmation (see QuickCapturePopup).
-    signal captured(string title, string body, string taskId)
+    signal captured(string title, string body, string taskId, var receipt)
 
     readonly property bool hasText: editor.text.trim().length > 0
     // The task the entry is attached to ("" = none): the one the git branch
@@ -52,8 +52,31 @@ Popup {
     property string attachId: ""
     // The label the note goes under (APP-320), written as its #tag.
     property string label: ""
-    onLabelChanged: root._target = AppController.quickNoteTarget(root.label)
-    readonly property string _targetText: root._target.length > 0 ? I18n.t("quickNote.titleInto").arg(root._target)
+    property bool forceNew: false
+    property string _owner: ""
+    property string _targetId: ""
+    property bool _targetMoved: false
+    function _refreshTarget() {
+        const to = AppController.quickNoteDestination(root.label);
+        root._target = to.title || "";
+        root._targetId = to.id || "";
+    }
+    onLabelChanged: {
+        root._refreshTarget();
+        root._targetMoved = false;
+        if (root.opened && root.hasText) draftTimer.restart();
+    }
+    onForceNewChanged: {
+        root._targetMoved = false;
+        if (root.opened && root.hasText) draftTimer.restart();
+    }
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() {
+            if (root.visible && AppController.activeProfileId !== root._owner) root.close();
+        }
+    }
+    readonly property string _targetText: !root.forceNew && root._target.length > 0 ? I18n.t("quickNote.titleInto").arg(root._target)
                                                                   : I18n.t("quickNote.titleNew")
     readonly property var attachTask: root.attachId.length ? AppController.taskById(root.attachId) : ({})
     function _taskLabel(t) {
@@ -66,17 +89,24 @@ Popup {
             root.close();
             return;
         }
-        // Named after the append: on in a note or a new one, the
-        // confirmation says which, not "Note saved" somewhere unseen.
-        AppController.appendNoteEntry(root.attachId.length ? body.replace(/\s+$/, "") + " [[" + root.attachId + "]]" : body, root.label);
-        const into = AppController.quickNoteTarget(root.label);
+        if (root._owner !== AppController.activeProfileId) {
+            root.close();
+            return;
+        }
+        const entry = root.attachId.length ? body.replace(/\s+$/, "") + " [[" + root.attachId + "]]" : body;
+        const saved = AppController.captureNoteEntry(entry, root.label, root._owner, root._targetId, root.forceNew);
+        if (!saved.id) {
+            root._refreshTarget();
+            root._targetMoved = true;
+            return;
+        }
         editor.text = "";
         draftTimer.stop();
-        AppController.setQuickNoteDraft("", "");
+        AppController.setQuickNoteDraft("", "", "", root._owner);
         at.dismiss();
         root.close();
         const flat = body.trim().replace(/\s+/g, " ");
-        root.captured(I18n.t("quickNote.doneInto").arg(into), flat.length > 140 ? flat.substring(0, 139) + "…" : flat, root.attachId);
+        root.captured(I18n.t("quickNote.doneInto").arg(saved.title), flat.length > 140 ? flat.substring(0, 139) + "…" : flat, root.attachId, saved);
     }
 
     // Esc or a press beside: close, the draft kept (onOpened leaves it).
@@ -89,30 +119,39 @@ Popup {
     // stops, so a crash keeps it, and again on close.
     function _keepDraft() {
         draftTimer.stop();
-        AppController.setQuickNoteDraft(editor.text, root.attachId);
+        if (root._owner) AppController.setQuickNoteDraft(editor.text, root.attachId, root.label, root._owner, root.forceNew);
     }
     Timer {
         id: draftTimer
         interval: 600
         onTriggered: root._keepDraft()
     }
-    onAboutToHide: root._keepDraft()
+    onAboutToHide: {
+        at.dismiss();
+        root._keepDraft();
+    }
     onAttachIdChanged: if (root.opened && root.hasText) draftTimer.restart()
 
     property string _target: ""
     // Opt-in timing (HEAP_PERF_LOG=1 / --perf-log): hotkey or open() to the
     // first frame that shows the popup. Logs only; a no-op otherwise.
-    onAboutToShow: AppController.perfMarkShown("capture-notes", contentItem)
-    onOpened: {
-        root._target = AppController.quickNoteTarget(root.label);
+    onAboutToShow: {
+        AppController.perfMarkShown("capture-notes", contentItem);
+        root._owner = AppController.activeProfileId;
         // The stored draft is the one truth (the main window and the
         // capture window each have a popup): from an earlier open, this run
         // or one before a quit, with the task it was attached to.
         const draft = AppController.quickNoteDraft();
+        root.label = draft.label || "";
+        root.forceNew = !!draft.forceNew;
+        root._refreshTarget();
+        root._targetMoved = false;
         editor.text = draft.text || "";
-        root.attachId = draft.text ? (draft.attachId || "") : (AppController.focusedTaskId || "");
+        root.attachId = draft.text ? (draft.attachId || "") : (AppController.taskById(AppController.focusedTaskId || "").id || "");
         draftTimer.stop();
         at.dismiss();
+    }
+    onOpened: {
         editor.cursorPosition = editor.length;
         editor.forceActiveFocus();
     }
@@ -144,8 +183,27 @@ Popup {
                 Layout.fillWidth: true
                 // Where it goes, before it goes there.
                 textFormat: Text.PlainText
-                text: root._targetText
-                elide: Text.ElideRight
+                text: root._targetText + (root._targetId ? " ▾" : "")
+                elide: Text.ElideMiddle
+                ClickArea {
+                    enabled: !!root._targetId
+                    label: root._targetText
+                    onActivated: destinationMenu.popup()
+                }
+                AppMenu {
+                    id: destinationMenu
+                    AppMenuItem {
+                        text: I18n.t("quickNote.titleInto").arg(root._target)
+                        marked: !root.forceNew
+                        onTriggered: { root.forceNew = false; editor.forceActiveFocus(); }
+                    }
+                    AppMenuItem {
+                        objectName: "quick-note-force-new"
+                        text: I18n.t("quickNote.titleNew")
+                        marked: root.forceNew
+                        onTriggered: { root.forceNew = true; editor.forceActiveFocus(); }
+                    }
+                }
                 color: Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsXs
@@ -195,6 +253,8 @@ Popup {
             }
             Text {
                 objectName: "quick-note-attach"
+                Layout.maximumWidth: root.width * 0.3
+                elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: (root.attachId.length ? I18n.t("quickNote.attachTo").arg(root._taskLabel(root.attachTask))
                                             : I18n.t("quickNote.attach")) + " ▾"
@@ -242,6 +302,16 @@ Popup {
                     }
                 }
             }
+        }
+
+        Text {
+            visible: root._targetMoved
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            text: I18n.t("quickNote.changedTarget")
+            wrapMode: Text.Wrap
+            color: Theme.warning
+            font.pixelSize: Theme.fsSm
         }
 
         ScrollView {

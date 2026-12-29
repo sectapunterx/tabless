@@ -25,7 +25,15 @@ struct StandupTask {
   bool archived = false;
   QDateTime scheduledAt;
   QDateTime timerStartedAt;
+  bool worked = false;
+  QDate closed = {};
+  int row = -1;
 };
+
+inline bool activeToday(const StandupTask& t, const QDate& today) {
+  return !t.done && !t.archived && !t.blocked &&
+         (t.doing || t.scheduledAt.date() == today || (t.timerStartedAt.isValid() && t.timerStartedAt.date() <= today));
+}
 
 struct StandupMove {
   QString taskId;

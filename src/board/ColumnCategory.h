@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -31,6 +32,62 @@ inline bool isColumnCategory(const QString& category) {
 // A built-in column's own stage; any other column starts at "todo".
 inline QString defaultCategoryFor(const QString& column_id) {
   return isColumnCategory(column_id) ? column_id : QStringLiteral("todo");
+}
+
+// Resolve the workflow of the profile that owns a task. Column ids can
+// mean different things in different profiles, including built-in ids.
+struct ColumnStage {
+  QString category;
+  bool doing = false;
+};
+
+inline QHash<QString, ColumnStage> columnStages(const QVariantList& statuses) {
+  QHash<QString, ColumnStage> stages;
+  for(const auto& item : statuses) {
+    const auto column = item.toMap();
+    const auto id = column.value(QStringLiteral("id")).toString();
+    const auto stored = column.value(QStringLiteral("category")).toString();
+    const auto category = isColumnCategory(stored) ? stored : defaultCategoryFor(id);
+    const bool doing =
+        category != QLatin1String("done") &&
+        (category == QLatin1String("prog") || column.value(QStringLiteral("doing")).toBool() || stored == QLatin1String("doing"));
+    stages.insert(id, {category, doing});
+  }
+  return stages;
+}
+
+inline ColumnStage stageFor(const QHash<QString, ColumnStage>& stages, const QString& id) {
+  const auto it = stages.constFind(id);
+  if(it != stages.cend()) {
+    return *it;
+  }
+  return {defaultCategoryFor(id), id == QLatin1String("prog")};
+}
+
+// Reopening and repeating both need an open destination. The built-in
+// "todo" id can be removed or reassigned, and Done can be the first column.
+inline QString firstOpenColumn(const QVariantList& statuses, const QString& preferred = {}) {
+  QString first;
+  QString todo;
+  for(const auto& item : statuses) {
+    const auto column = item.toMap();
+    const auto id = column.value(QStringLiteral("id")).toString();
+    const auto stored = column.value(QStringLiteral("category")).toString();
+    const auto category = isColumnCategory(stored) ? stored : defaultCategoryFor(id);
+    if(id.isEmpty() || category == QLatin1String("done")) {
+      continue;
+    }
+    if(id == preferred) {
+      return id;
+    }
+    if(todo.isEmpty() && category == QLatin1String("todo")) {
+      todo = id;
+    }
+    if(first.isEmpty()) {
+      first = id;
+    }
+  }
+  return todo.isEmpty() ? first : todo;
 }
 
 // The ids of a board's columns of the Done kind ([{id, category}]). "done"

@@ -214,17 +214,16 @@ TestCase {
 
     // ── R2-054: what's new, once ──
     function test_whats_new_is_shown_once_after_an_update() {
-        compare(WhatsNew.lineOf("0.8.1"), "0.8");
         compare(WhatsNew.lineOf("v1.2.3"), "");
-        verify(WhatsNew.forVersion("0.8.0") !== null);
-        verify(WhatsNew.forVersion("0.9.0") !== null);
-        compare(WhatsNew.lineOf("0.9.2"), "0.9");
-        compare(WhatsNew.lineOf("0.10.0"), "0.10");
-        verify(WhatsNew.forVersion("0.10.0") !== null);
-        compare(WhatsNew.lineOf("0.11.0"), "0.11");
-        verify(WhatsNew.forVersion("0.11.0") !== null);
-        compare(WhatsNew.lineOf("0.12.2"), "0.12");
-        verify(WhatsNew.forVersion("0.12.2") !== null);
+        compare(WhatsNew.lineOf("0.14.1"), "0.14");
+        for (const old of ["0.8.1", "0.9.2", "0.10.0", "0.11.0", "0.12.2", "0.13.10"]) {
+            compare(WhatsNew.lineOf(old), old.slice(0, old.lastIndexOf(".")));
+            compare(WhatsNew.forVersion(old), null);
+        }
+        const current = WhatsNew.forVersion(AppController.appVersion);
+        compare(current, WhatsNew.forVersion("0.14.1"));
+        verify(current !== null && current.sections.length > 0);
+        verify(current.sections.some(section => section.body.en.includes("Orchid") && section.body.ru.includes("Orchid")));
         const dlg = createTemporaryQmlObject('import TodoCpp; WhatsNewDialog { }', host);
         // The release's date and time beside the version (dogfood 2026-10-23 #13):
         // at least the build's own time is always known.
@@ -237,6 +236,13 @@ TestCase {
         if (dlg.available) {
             verify(dlg.showNow());
             tryCompare(dlg, "opened", true);
+            const scroll = findChild(dlg.contentItem, "whats-new-scroll");
+            if (scroll.contentHeight > scroll.height) {
+                keyClick(Qt.Key_End);
+                tryVerify(() => scroll.contentY > 0);
+                keyClick(Qt.Key_Home);
+                tryCompare(scroll, "contentY", 0);
+            }
             mouseClick(findChild(dlg.contentItem, "whats-new-ok"));
             tryCompare(dlg, "visible", false);
         }
@@ -265,10 +271,35 @@ TestCase {
         const dlg = createTemporaryQmlObject('import TodoCpp; ReportIssueDialog { }', host);
         dlg.showNow();
         tryCompare(dlg, "opened", true);
-        verify(dlg.withDiagnostics && !dlg.withTitles, "titles must be off by default");
-        verify(dlg.preview.indexOf(AppController.appVersion) >= 0, "the version is not in the preview");
-        mouseClick(findChild(dlg.contentItem, "report-issue-diag"));
+        verify(!dlg.withDiagnostics && !dlg.withTitles);
         compare(dlg.preview, "");
+        const user = findChild(dlg.contentItem, "report-issue-preview");
+        const confirm = findChild(dlg.contentItem, "report-issue-open");
+        const include = findChild(dlg.contentItem, "report-issue-diag");
+        const diag = findChild(dlg.contentItem, "report-issue-log");
+        tryCompare(user, "activeFocus", true);
+        verify(!dlg.readDiagnostics && !dlg.readTitles);
+        user.text = "C++ & % прохождение";
+        compare(dlg.preview, user.text);
+        mouseClick(include);
+        tryVerify(() => dlg.preview.indexOf(AppController.appVersion) >= 0);
+        diag.text = "Edited line";
+        compare(dlg.preview, user.text + "\n\nEdited line");
+        mouseClick(include);
+        compare(dlg.preview, user.text);
+        mouseClick(include);
+        compare(dlg.preview, user.text + "\n\nEdited line");
+        diag.text = "я".repeat(512);
+        verify(!confirm.enabled && !dlg.fits);
+        verify(findChild(dlg.contentItem, "report-issue-copy").enabled);
+        dlg.close();
+        tryCompare(dlg, "visible", false);
+        dlg.showNow();
+        tryCompare(dlg, "opened", true);
+        verify(!dlg.withDiagnostics && !dlg.withTitles);
+        compare(dlg.preview, "C++ & % прохождение");
+        compare(diag.text, "");
+        verify(confirm.enabled);
         dlg.close();
     }
 

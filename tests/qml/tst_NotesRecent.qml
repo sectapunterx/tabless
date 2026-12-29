@@ -1,4 +1,4 @@
-// Dogfood 2026-10-20, through Main: going to Notes opens a new, empty note
+// Through Main: Notes resumes the previous note. Ctrl+N opens an empty note
 // with the caret in it (and an empty one left behind goes again);
 // Ctrl+Tab / Ctrl+Shift+Tab walk the notes opened last, as a browser's
 // tabs do — a tap toggles two, Ctrl held walks further, Esc keeps the note;
@@ -80,14 +80,20 @@ TestCase {
             if (shift) keyRelease(Qt.Key_Shift, Qt.ControlModifier);
     }
 
-    function test_going_to_notes_opens_an_empty_note_with_the_caret() {
+    function test_going_to_notes_resumes_and_ctrl_n_opens_an_empty_note_with_the_caret() {
         AppController.currentView = "board";
         wait(100);
+        const prior = AppController.newNote("Restore previous");
+        tc.made.push(prior);
         const before = AppController.notes.rowCount();
         tc.win.requestActivate();
         tc.win.focusActiveView();
         keyClick(Qt.Key_3, Qt.ControlModifier);
         tryCompare(AppController, "currentView", "notes");
+        compare(AppController.activeNoteId, prior);
+        tryVerify(function () { return tc.editor().activeFocus; });
+        keyClick(Qt.Key_N, Qt.ControlModifier);
+        tryVerify(function () { return AppController.isFreshNote(AppController.activeNoteId); });
         const fresh = AppController.activeNoteId;
         verify(AppController.isFreshNote(fresh), "Notes did not open on a new note");
         compare(AppController.notesState, "");
@@ -109,11 +115,13 @@ TestCase {
         AppController.currentView = "board";
         const before = AppController.notes.rowCount();
         AppController.currentView = "notes";
+        AppController.newNote();
         compare(AppController.notes.rowCount(), before + 1);
         AppController.currentView = "today";
         compare(AppController.notes.rowCount(), before, "an empty note piled up");
         AppController.currentView = "notes";
         AppController.currentView = "notes";
+        AppController.newNote();
         compare(AppController.notes.rowCount(), before + 1);
     }
 

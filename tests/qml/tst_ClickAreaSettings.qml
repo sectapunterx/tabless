@@ -79,16 +79,24 @@ TestCase {
         AppController.appSettingsJson = JSON.stringify(s);
     }
 
-    // The tracker list (DG-093): each tracker is a named Tab stop, Return
-    // opens its detail.
+    // The current tracker is the tab stop. Arrows move to another named
+    // tracker in the group. Return must still open its own detail.
     function test_settings_tracker_list_picks_on_return() {
         const sv = settingsAt("integrations");
         let item = null;
         tryVerify(function () { item = find(sv, "int-list-gitlab-click"); return item !== null; }, 2000);
+        sv.pickedTracker = "jira";
+        const jira = find(sv, "int-list-jira-click");
+        verify(!!jira && jira.activeFocusOnTab);
+        verify(!item.activeFocusOnTab);
+        jira.forceActiveFocus();
+        keyClick(Qt.Key_Down);
+        tryVerify(() => item.activeFocus && item.activeFocusOnTab);
         reachable(item, "GitLab in the tracker list");
         tryVerify(function () { return sv.pickedTracker === "gitlab"; }, 1000);
         tryVerify(function () { return find(sv, "int-card-gitlab").visible; }, 1000);
-        verify(!find(sv, "int-card-github").visible, "two trackers open at once");
+        verify(!find(sv, "int-slot-github").visible, "two trackers open at once");
+        verify(!find(sv, "int-card-jira").visible, "previous tracker still visible");
     }
 
     // "Как часто" keeps a cadence set before 0.8.1 that is not in its list
@@ -109,13 +117,13 @@ TestCase {
     }
 
     // ── Hotkeys ───────────────────────────────────────────────────────
-    function test_hotkeys_close_and_reset_are_tab_stops() {
-        const p = createTemporaryQmlObject('import TodoCpp; HotkeysPanel { }', host);
+    function test_hotkeys_close_and_edit_are_tab_stops() {
+        const p = createTemporaryQmlObject('import TodoCpp; KeyCheatSheet { }', host);
         p.open();
         tryVerify(function () { return p.opened; }, 2000);
         const edit = find(p.contentItem, "hotkeys-edit");
         verify(edit !== null);
-        compare(edit.Accessible.name, I18n.t("hotkeys.edit"));
+        compare(edit.Accessible.name, I18n.t("keys.sheet.edit"));
         const close = find(p.contentItem, "hotkeys-close");
         reachable(close, "Hotkeys close");
         tryVerify(function () { return !p.opened; }, 2000, "Return did not close Hotkeys");
@@ -133,10 +141,17 @@ TestCase {
             AppController.appSettingsJson = JSON.stringify({ appearance: a });
         });
         waitForRendering(ts);
-        const card = find(ts, "theme-card-area-heap-light");
+        const card = find(ts, "theme-card-area-porcelain");
         compare(card.role, Accessible.RadioButton);
-        reachable(card, "heap light card");
-        tryVerify(function () { return ts.appearance.darkPreset === "heap-light"; }, 1000);
+        const current = find(ts, "theme-card-area-heap-ink");
+        verify(!card.activeFocusOnTab);
+        reachable(current, "current theme");
+        keyClick(Qt.Key_End);
+        tryVerify(() => find(ts, "theme-card-area-linen").activeFocus);
+        keyClick(Qt.Key_Left);
+        tryVerify(() => card.activeFocus);
+        reachable(card, "Porcelain");
+        tryVerify(function () { return ts.appearance.darkPreset === "porcelain"; }, 1000);
         verify(card.checked);
 
         // The colour editor opens folded; its header is the toggle.
@@ -166,6 +181,25 @@ TestCase {
         tryVerify(function () { return find(bar, "topbar-search").activeFocus; }, 1000);
         const dismiss = find(bar, "topbar-git-dismiss");
         compare(dismiss.Accessible.name, I18n.t("topbar.git.dismiss"));
+    }
+
+    function test_git_repo_picker_reopens_a_pending_scan_without_stealing_focus_after_close() {
+        const anchor = createTemporaryQmlObject('import QtQuick.Controls; TextField { width: 120 }', host);
+        const picker = createTemporaryQmlObject('import TodoCpp; GitRepoPicker { pending: true }', host);
+        picker.find();
+        tryCompare(picker, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(picker, "visible", false);
+        picker.find();
+        tryCompare(picker, "opened", true);
+        picker.close();
+        tryCompare(picker, "visible", false);
+        anchor.forceActiveFocus();
+        AppController.localReposFound([{path:"synthetic", branch:"fix/PAY-3"}]);
+        compare(picker.pending, false);
+        compare(picker.choices.length, 1);
+        compare(picker.visible, false);
+        verify(anchor.activeFocus);
     }
 
     // a-11 (N/X-Oth-Knowledge): the git line is a plain 32px row with a

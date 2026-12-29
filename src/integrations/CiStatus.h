@@ -1,5 +1,7 @@
 #pragma once
 
+#include "markdown/TerminalText.h"
+
 #include <QByteArray>
 #include <QDateTime>
 #include <QJsonArray>
@@ -8,10 +10,11 @@
 #include <QRegularExpression>
 #include <QString>
 #include <QStringList>
+#include <QStringTokenizer>
 #include <QVariantList>
 #include <QVariantMap>
 
-// CI of my merge and pull requests (APP-318), read only: the last pipeline or
+// CI of my merge and pull requests (APP-318): the last pipeline or
 // checks of the branch, the jobs that failed, the tail of a failed job's log.
 // Pure functions of what GitLab and GitHub answer, so they are tested on
 // recorded answers without a network.
@@ -78,6 +81,8 @@ inline Pipeline gitlabPipeline(const QJsonObject& mr) {
 // done and none failed is a success.
 inline QString githubState(const QJsonArray& checkRuns, const QString& combined) {
   bool running = false;
+  bool canceled = false;
+  bool passed = false;
   bool any = false;
   for(const auto& v : checkRuns) {
     const QJsonObject r = v.toObject();
@@ -87,6 +92,12 @@ inline QString githubState(const QJsonArray& checkRuns, const QString& combined)
     if(status != QLatin1String("completed")) {
       running = true;
       continue;
+    }
+    if(conclusion == QLatin1String("cancelled") || conclusion == QLatin1String("stale")) {
+      canceled = true;
+    }
+    if(conclusion == QLatin1String("success")) {
+      passed = true;
     }
     if(conclusion == QLatin1String("failure") || conclusion == QLatin1String("timed_out") ||
        conclusion == QLatin1String("action_required") || conclusion == QLatin1String("startup_failure")) {
@@ -99,24 +110,74 @@ inline QString githubState(const QJsonArray& checkRuns, const QString& combined)
   if(running || combined == QLatin1String("pending")) {
     return any || combined == QLatin1String("pending") ? QStringLiteral("running") : QString();
   }
-  if(any || combined == QLatin1String("success")) {
+  if(canceled) {
+    return QStringLiteral("canceled");
+  }
+  if(passed || combined == QLatin1String("success")) {
     return QStringLiteral("success");
   }
   return {};
 }
 
+// Check IDs identify attempts, even when the head commit, name and outcome
+// all stay the same. The API can change the order between two pages/reads.
+inline QString githubAttempt(const QJsonArray& runs) {
+  QStringList ids;
+  for(const auto& item : runs) {
+    const auto id = item.toObject().value(QStringLiteral("id"));
+    if(id.isDouble() || id.isString()) {
+      ids.append(id.toVariant().toString());
+    }
+  }
+  ids.sort();
+  return ids.join(QChar(','));
+}
+
+// Each tick has one slot. Odd slots belong to a watched request, the
+// remaining slots alternate between active and idle MRs. When nothing is
+// running keep the original idle budget (one request in four).
+inline int reviewSlot(const QStringList& urls, const QList<bool>& running, const QString& watched, quint64 turn) {
+  if(urls.isEmpty() || urls.size() != running.size()) {
+    return -1;
+  }
+  const int priority = watched.isEmpty() ? -1 : static_cast<int>(urls.indexOf(watched));
+  if(priority >= 0 && turn % 2 == 1) {
+    return priority;
+  }
+  const bool active = turn % 4 != 0;
+  for(int i = 0; i < urls.size(); ++i) {
+    if(i != priority && running.at(i) == active) {
+      return i;
+    }
+  }
+  if(priority >= 0 || !active) {
+    for(int i = 0; i < urls.size(); ++i) {
+      if(i != priority) {
+        return i;
+      }
+    }
+    return priority;
+  }
+  return -1;
+}
+
+inline QString jobEnvironment(const QJsonObject& j) {
+  return j.value(QStringLiteral("environment")).toObject().value(QStringLiteral("name")).toString();
+}
+
 // The failed jobs of a GitLab pipeline: [{id, name, stage, seconds, url,
 // hasLog: true}].
-inline QVariantList gitlabFailedJobs(const QByteArray& raw) {
+inline QVariantList gitlabFailedJobs(const QJsonArray& jobs) {
   QVariantList out;
-  for(const auto& v : QJsonDocument::fromJson(raw).array()) {
+  for(const auto& v : jobs) {
     const QJsonObject j = v.toObject();
     if(j.value(QStringLiteral("status")).toString() != QLatin1String("failed")) {
       continue;
     }
-    out.append(QVariantMap{{QStringLiteral("id"), QString::number(static_cast<qlonglong>(j.value(QStringLiteral("id")).toDouble()))},
+    out.append(QVariantMap{{QStringLiteral("id"), j.value(QStringLiteral("id")).toVariant().toString()},
                            {QStringLiteral("name"), j.value(QStringLiteral("name")).toString()},
                            {QStringLiteral("stage"), j.value(QStringLiteral("stage")).toString()},
+                           {QStringLiteral("environment"), jobEnvironment(j)},
                            {QStringLiteral("seconds"), qRound(j.value(QStringLiteral("duration")).toDouble())},
                            {QStringLiteral("url"), j.value(QStringLiteral("web_url")).toString()},
                            {QStringLiteral("hasLog"), true}});
@@ -127,9 +188,8 @@ inline QVariantList gitlabFailedJobs(const QByteArray& raw) {
 // The failed check runs of a GitHub commit: [{id, name, stage (the app),
 // seconds, url, summary, hasLog}]. Only a GitHub Actions run has a log
 // Tabless can read; another CI's check is its name and its link.
-inline QVariantList githubFailedChecks(const QByteArray& raw) {
+inline QVariantList githubFailedChecks(const QJsonArray& runs) {
   QVariantList out;
-  const QJsonArray runs = QJsonDocument::fromJson(raw).object().value(QStringLiteral("check_runs")).toArray();
   for(const auto& v : runs) {
     const QJsonObject r = v.toObject();
     const QString conclusion = r.value(QStringLiteral("conclusion")).toString();
@@ -141,13 +201,15 @@ inline QVariantList githubFailedChecks(const QByteArray& raw) {
     const QDateTime from = QDateTime::fromString(r.value(QStringLiteral("started_at")).toString(), Qt::ISODate);
     const QDateTime to = QDateTime::fromString(r.value(QStringLiteral("completed_at")).toString(), Qt::ISODate);
     out.append(QVariantMap{
-        {QStringLiteral("id"), QString::number(static_cast<qlonglong>(r.value(QStringLiteral("id")).toDouble()))},
+        {QStringLiteral("id"), r.value(QStringLiteral("id")).toVariant().toString()},
         {QStringLiteral("name"), r.value(QStringLiteral("name")).toString()},
         {QStringLiteral("stage"), app},
         {QStringLiteral("seconds"), from.isValid() && to.isValid() ? static_cast<int>(from.secsTo(to)) : 0},
         {QStringLiteral("url"), r.value(QStringLiteral("html_url")).toString()},
         {QStringLiteral("summary"), r.value(QStringLiteral("output")).toObject().value(QStringLiteral("summary")).toString().left(2000)},
-        {QStringLiteral("hasLog"), app == QLatin1String("github-actions")}});
+        {QStringLiteral("hasLog"), app == QLatin1String("github-actions")},
+        {QStringLiteral("retryable"),
+         app == QLatin1String("github-actions") && (conclusion == QLatin1String("failure") || conclusion == QLatin1String("timed_out"))}});
   }
   return out;
 }
@@ -155,11 +217,12 @@ inline QVariantList githubFailedChecks(const QByteArray& raw) {
 // How far a pipeline got (dogfood 2026-10-22: "CI идёт 4/7", "упал · 2 из
 // 9"): {total, done, failed}. Manual and skipped GitLab jobs are not part of
 // the run.
-inline QVariantMap gitlabJobCounts(const QByteArray& raw) {
+inline QVariantMap gitlabJobCounts(const QJsonArray& jobs) {
   int total = 0;
   int done = 0;
   int failed = 0;
-  for(const auto& v : QJsonDocument::fromJson(raw).array()) {
+  int passed = 0;
+  for(const auto& v : jobs) {
     const QString s = v.toObject().value(QStringLiteral("status")).toString();
     if(s == QLatin1String("manual") || s == QLatin1String("skipped")) {
       continue;
@@ -171,15 +234,22 @@ inline QVariantMap gitlabJobCounts(const QByteArray& raw) {
     if(s == QLatin1String("failed")) {
       ++failed;
     }
+    if(s == QLatin1String("success")) {
+      ++passed;
+    }
   }
-  return {{QStringLiteral("total"), total}, {QStringLiteral("done"), done}, {QStringLiteral("failed"), failed}};
+  return {{QStringLiteral("total"), total},
+          {QStringLiteral("done"), done},
+          {QStringLiteral("failed"), failed},
+          {QStringLiteral("passed"), passed}};
 }
 
-inline QVariantMap githubCheckCounts(const QByteArray& raw) {
+inline QVariantMap githubCheckCounts(const QJsonArray& runs) {
   int total = 0;
   int done = 0;
   int failed = 0;
-  for(const auto& v : QJsonDocument::fromJson(raw).object().value(QStringLiteral("check_runs")).toArray()) {
+  int passed = 0;
+  for(const auto& v : runs) {
     const QJsonObject r = v.toObject();
     ++total;
     if(r.value(QStringLiteral("status")).toString() != QLatin1String("completed")) {
@@ -187,49 +257,137 @@ inline QVariantMap githubCheckCounts(const QByteArray& raw) {
     }
     ++done;
     const QString c = r.value(QStringLiteral("conclusion")).toString();
+    if(c == QLatin1String("success")) {
+      ++passed;
+    }
     if(c == QLatin1String("failure") || c == QLatin1String("timed_out") || c == QLatin1String("action_required") ||
        c == QLatin1String("startup_failure")) {
       ++failed;
     }
   }
-  return {{QStringLiteral("total"), total}, {QStringLiteral("done"), done}, {QStringLiteral("failed"), failed}};
+  return {{QStringLiteral("total"), total},
+          {QStringLiteral("done"), done},
+          {QStringLiteral("failed"), failed},
+          {QStringLiteral("passed"), passed},
+          {QStringLiteral("attempt"), githubAttempt(runs)}};
 }
 
 inline constexpr int kLogTailLines = 300;
-// Read no more of a log than this; its end is what matters.
-inline constexpr qint64 kLogMaxBytes = 5LL * 1024 * 1024;
+inline constexpr qsizetype kLogMaxBytes = 5 * 1024 * 1024;
 
-// The end of a job's log as text to read: colours (ANSI escapes) and
-// GitLab's section markers out, carriage-return progress lines down to their
-// last state, the last `lines` lines.
-inline QString logTail(const QByteArray& raw, int lines = kLogTailLines) {
-  static const QRegularExpression kAnsi(QStringLiteral(R"(\x1B\[[0-9;?]*[ -/]*[@-~]|\x1B\][^\x07]*\x07)"));
-  static const QRegularExpression kSection(QStringLiteral(R"(section_(?:start|end):\d+:[A-Za-z0-9_.-]+(?:\[[^\]]*\])?\r?)"));
-  QString text = QString::fromUtf8(raw);
-  text.remove(kAnsi);
-  text.remove(kSection);
-  text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-  QStringList all = text.split(QLatin1Char('\n'));
-  for(QString& l : all) {
-    const int cr = l.lastIndexOf(QLatin1Char('\r'));
-    if(cr >= 0) {
-      l = l.mid(cr + 1);
+// Keep both ends while the log arrives. An early compiler error can be
+// several megabytes away from the runner's cleanup and final exit code.
+class LogWindow {
+ public:
+  void append(QByteArray data) {
+    constexpr auto initial = kLogMaxBytes * 2 / 5;
+    constexpr auto end = kLogMaxBytes - initial;
+    if(head.size() < initial) {
+      const auto n = qMin(data.size(), initial - head.size());
+      head.append(data.constData(), n);
+      data.remove(0, n);
+    }
+    if(data.isEmpty()) {
+      return;
+    }
+    if(data.size() > end) {
+      data = data.right(end);
+      omitted = true;
+    }
+    tail.append(data);
+    if(tail.size() > end) {
+      tail.remove(0, tail.size() - end);
+      omitted = true;
     }
   }
-  while(!all.isEmpty() && all.last().trimmed().isEmpty()) {
-    all.removeLast();
+
+  QByteArray bytes() const {
+    if(!omitted) {
+      return head + tail;
+    }
+    const auto left = head.lastIndexOf('\n');
+    const auto right = tail.indexOf('\n');
+    const auto marker = QByteArrayLiteral("\n\xE2\x80\xA6\n");
+    return (left > 0 ? head.left(left) : head) + marker + (right >= 0 ? tail.mid(right + 1) : tail);
   }
-  if(all.size() > lines) {
-    all = all.mid(all.size() - lines);
+
+ private:
+  QByteArray head;
+  QByteArray tail;
+  bool omitted = false;
+};
+
+inline bool isErrorLine(const QString& line) {
+  static const QRegularExpression kErr(QStringLiteral(R"(\b(error|failed|failure|fatal|panic|assertionerror|exception)\b|##\[error\])"),
+                                       QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression kNone(
+      QStringLiteral(R"(\b0\s+(?:tests?\s+)?(?:failed|errors?|failures?)\b|\b(?:failed|errors?|failures?)\s*:\s*0\b)"),
+      QRegularExpression::CaseInsensitiveOption);
+  if(!kErr.match(line).hasMatch()) {
+    return false;
   }
-  return all.join(QLatin1Char('\n'));
+  if(!kNone.match(line).hasMatch()) {
+    return true;
+  }
+  auto rest = line;
+  rest.remove(kNone);
+  return kErr.match(rest).hasMatch();
 }
 
-// A line of a log that says something failed: shown louder.
-inline bool isErrorLine(const QString& line) {
-  static const QRegularExpression kErr(QStringLiteral(R"(\b(error|failed|failure|fatal|FAILED|ERROR)\b|##\[error\])"),
-                                       QRegularExpression::CaseInsensitiveOption);
-  return kErr.match(line).hasMatch();
+// Drop ANSI control sequences and section markers. Keep the end and, when
+// the first diagnostic would scroll out, include a short excerpt around it.
+inline QString logTail(const QByteArray& raw, int lines = kLogTailLines) {
+  if(lines < 1) {
+    return {};
+  }
+  static const QRegularExpression kSection(QStringLiteral(R"(section_(?:start|end):\d+:[A-Za-z0-9_.-]+(?:\[[^\]]*\])?\r?)"));
+  QString text = QString::fromUtf8(raw);
+  heap::terminal::stripFormatting(text);
+  text.remove(kSection);
+  text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+  QStringList tail;
+  QStringList first;
+  int distance = 0;
+  int blanks = 0;
+  const auto append = [&](const QString& line) {
+    if(first.isEmpty() && lines >= 16 && isErrorLine(line)) {
+      first = tail.mid(tail.size() > 2 ? tail.size() - 2 : 0);
+      first.append(line);
+      distance = 1;
+    } else if(!first.isEmpty()) {
+      if(distance < 10) {
+        first.append(line);
+      }
+      ++distance;
+    }
+    if(tail.size() == lines) {
+      tail.removeFirst();
+    }
+    tail.append(line);
+  };
+  for(auto view : QStringView(text).tokenize(QChar('\n'))) {
+    const auto cr = view.lastIndexOf(QChar('\r'));
+    if(cr >= 0) {
+      view = view.mid(cr + 1);
+    }
+    if(view.trimmed().isEmpty()) {
+      if(blanks < lines) {
+        ++blanks;
+      }
+      continue;
+    }
+    for(int i = 0; i < blanks; ++i) {
+      append({});
+    }
+    blanks = 0;
+    append(view.size() > 8192 ? view.left(8192).toString() + QChar(0x2026) : view.toString());
+  }
+  if(distance > lines) {
+    first.append(QStringLiteral("…"));
+    first.append(tail.mid(first.size()));
+    return first.join(QChar('\n'));
+  }
+  return tail.join(QChar('\n'));
 }
 
 // Whether a pipeline's change is news: it was fine or still going, now it

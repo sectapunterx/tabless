@@ -165,8 +165,10 @@ var ITEMS = [
     ["integrations", "group", "settings.trk.group.sync"],
     ["integrations", "group", "settings.trk.group.reviews"],
     ["integrations", "row", "settings.trk.filter"],
+    ["integrations", "row", "settings.trk.profile"],
     ["integrations", "row", "settings.trk.often"],
     ["integrations", "row", "settings.trk.live"],
+    ["integrations", "row", "trackerAccount.label"],
     ["integrations", "row", "settings.trk.autoSync"],
     ["integrations", "row", "settings.trk.ci"],
     ["integrations", "row", "settings.trk.images"],
@@ -174,6 +176,12 @@ var ITEMS = [
     ["integrations", "row", "settings.integrations.writeStatus", "settings.integrations.writeStatus.any"],
     ["integrations", "row", "settings.trk.writeContent"],
     ["integrations", "row", "settings.trk.writeComments"],
+    ["integrations", "row", "settings.trk.writeCreate"],
+    ["integrations", "row", "settings.trk.writeCi"],
+    ["integrations", "row", "settings.trk.writeReviews"],
+    ["integrations", "row", "settings.trk.writeReadState"],
+    ["integrations", "row", "settings.trk.writeWorklog"],
+    ["integrations", "row", "settings.trk.writeRequestReview"],
     ["integrations", "row", "settings.trk.wiki"],
     ["integrations", "row", "settings.trk.outside"],
     ["integrations", "row", "settings.int.review.pull"],
@@ -192,7 +200,6 @@ var ITEMS = [
     ["git", "row", "settings.git.codeOwners"],
     ["git", "row", "settings.git.mrThreads"],
     ["git", "row", "settings.git.branchTemplate"],
-    ["git", "row", "settings.git.promptOnSwitch"],
     ["data", "group", "settings.data.group.backups"],
     ["data", "group", "settings.data.group.transfer"],
     ["data", "group", "settings.sync.group"],
@@ -203,11 +210,11 @@ var ITEMS = [
     ["data", "row", "settings.data.importJson"],
     ["data", "row", "settings.sync.remote"],
     ["data", "row", "settings.sync.now"],
+    ["data", "row", "settings.sync.files"],
     ["data", "row", "settings.sync.auto"],
     ["data", "row", "att.cleanup.title"],
     ["data", "row", "settings.data.reset"],
     ["data", "row", "settings.data.wipe"],
-    ["data", "row", "settings.data.debugProfile"],
     ["network", "group", "settings.net.group.proxy"],
     ["network", "row", "settings.net.proxyMode"],
     ["network", "row", "settings.net.proxyType"],
@@ -243,11 +250,28 @@ var ITEMS = [
     ["about", "row", "settings.about.logs"],
 ];
 
+// The registry also feeds background sync. Keep the display order local to
+// settings so that its priorities never change the order of network requests.
+var PRIMARY_PROVIDERS = ["jira", "gitlab", "github", "linear", "gitea", "forgejo", "sentry", "mattermost"];
+function otherProvider(id) {
+    return PRIMARY_PROVIDERS.indexOf(id) === -1;
+}
+
+function visibleProviders(all, showArchived) {
+    const shown = all.filter(p => !p.archiveOnly || showArchived);
+    const rank = id => otherProvider(id) ? PRIMARY_PROVIDERS.length : PRIMARY_PROVIDERS.indexOf(id);
+    return shown.sort((a, b) => rank(a.id) - rank(b.id));
+}
+
 // Words people search by that the interface no longer says (never shown):
 // the glossary retired "бэкап" for "резервная копия" (A5-26), but a user
 // still types it, and the guide used to say it.
 var SYNONYMS = {
-    "settings.data.backups": ["бэкап", "backup"],
+    "settings.data.backups": ["бэкап", "бекап", "резервная копия", "восстановить", "backup", "restore"],
+    "settings.notif.quietHours": ["не беспокоить", "тишина", "do not disturb", "dnd"],
+    "settings.notif.desktopNotif": ["напоминания", "reminders", "пуш", "push"],
+    "settings.cal.ics": ["CalDAV", "Outlook", "ics", "iCalendar", "подписки", "подключить календарь", "Google Calendar"],
+    "settings.trk.live": ["обновления", "события", "polling", "activity", "live updates"],
     "settings.data.autoBackup": ["бэкап", "backup"],
     "settings.appearance.reducedMotion": ["анимация", "анимации", "плавность", "animation", "animations", "motion", "transition"],
     "settings.appearance.theme": ["тёмная", "темная", "светлая", "dark", "light", "palette"],
@@ -263,9 +287,8 @@ var SYNONYMS = {
     "settings.dev.breadcrumb": ["контекст", "крошки", "пауза", "breadcrumb"],
     "settings.dev.deepWork": ["deep work", "фокус", "бюджет", "слоты"],
     "settings.dev.branchTodos": ["todo", "fixme", "diff", "ветка", "git"],
-    "settings.keys.scheme": ["горячие клавиши", "шорткаты", "vim", "classic", "keymap", "hotkeys"],
-    "settings.net.proxyMode": ["прокси", "proxy", "http", "socks", "vpn"],
-    "settings.data.debugProfile": ["debug", "дебаг", "тест", "тестовый", "профиль", "данные", "много", "мало", "seed"]
+    "settings.keys.scheme": ["хоткеи", "хоткей", "сочетания клавиш", "shortcuts", "горячие клавиши", "шорткаты", "vim", "classic", "keymap", "hotkeys"],
+    "settings.net.proxyMode": ["прокси", "proxy", "http", "socks", "vpn"]
 };
 
 function _en(i18n, key) {
@@ -273,34 +296,20 @@ function _en(i18n, key) {
     return String(i18n.tLang("en", key));
 }
 
-// One entry per row of Settings → Keys (dogfood 2026-10-19): found by the
-// action's name in either language, or by any of its keys typed as keys
-// ("ctrl+k", "g b", "F2", "del"); `keys` are the catalogue sequences of the
-// action and its second keys, in the scheme that is on. The rows are the
-// Keys section's own (one per name, SettingsView keysRoot.rows).
+// The same row as Settings → Keys, including its alternate shortcuts.
 function shortcutItems(shortcuts) {
-    const out = [];
-    const byName = {};
-    const list = shortcuts || [];
-    for (let i = 0; i < list.length; i++) {
-        const a = list[i];
-        const name = String(a.label || a.id);
-        const seq = String(a.sequence || "");
-        if ((a.id === "view.docs" || a.id === "view.notes") && seq.length === 0) continue;
-        let it = byName[name];
-        if (!it) {
-            it = {
-                id: "shortcuts:key:" + a.id, section: "shortcuts", kind: "key", key: "",
-                objectName: "settings-key-" + a.id,
-                title: name, titleEn: String(a.labelEn || ""),
-                hint: String(a.description || ""), hintEn: "", also: "", keys: []
-            };
-            byName[name] = it;
-            out.push(it);
-        }
-        if (seq.length > 0) it.keys.push(seq);
-    }
-    return out;
+    return KeyRules.shortcutRows(shortcuts).map(a => ({
+        id: "shortcuts:key:" + a.id, section: "shortcuts", kind: "key", key: "",
+        objectName: "settings-key-" + a.id,
+        title: a.label, titleEn: a.labelEn, hint: a.description, hintEn: "", also: "", keys: a.keys
+    }));
+}
+
+function serverAliases(prov) {
+    const aliases = ["свой сервер", "адрес сервера", "self-hosted", "server URL", prov.name + " URL"];
+    if (["jira", "gitlab", "github"].indexOf(prov.id) >= 0)
+        aliases.push("SSO", "SAML", prov.name + " SSO", prov.name + " SAML", "SSO " + prov.name);
+    return aliases;
 }
 
 // The searchable list. `lang` is only there so a binding that calls this
@@ -326,23 +335,51 @@ function build(i18n, lang, catalog, shortcuts) {
             titleEn: fill(_en(i18n, key), "en"),
             hint: hasHint ? i18n.t(key + ".hint") : "",
             hintEn: hasHint ? _en(i18n, key + ".hint") : "",
-            also: (SYNONYMS[key] || []).join(" ")
+            aliases: SYNONYMS[key] || [], also: (SYNONYMS[key] || []).join(" ")
         });
+    }
+    // These controls live in the shell. Show the real action before
+    // shortcut bindings or help text that happen to name it.
+    for (const [command, label, words] of [
+        ["profile.open", "settings.jump.profiles", "palette.kw.profiles"],
+        ["workspace.customize", "ws.cmd.customize", "palette.kw.workspace"],
+        ["app.report", "settings.jump.report", "palette.kw.report"]
+    ]) {
+        const also = i18n.t(words);
+        out.push({id: "action:" + command, command, kind: "action", key: "",
+                  section: "general", title: i18n.t(label), titleEn: _en(i18n, label),
+                  hint: "", hintEn: "", aliases: also.split(" ").concat(
+                    command === "workspace.customize" ? ["рабочее пространство", "workspace studio"] : []),
+                  also});
     }
     const providers = catalog || [];
     for (let p = 0; p < providers.length; p++) {
         const prov = providers[p];
+        const fields = prov.fields || [];
+        const host = fields.find(f => f.key === "baseUrl" || f.key === "host");
+        const aliases = host ? [prov.name + " " + host.label, prov.name + " server", prov.name + " сервер"] : [];
+        if (prov.id === "jira") aliases.push("джира", "джира сервер", "Jira Data Center", "Jira Server", "Jira DC");
+        if (prov.id === "gitlab") aliases.push("гитлаб", "GitLab self-hosted", "GitLab self-managed");
+        if (prov.id === "github") aliases.push("гитхаб");
+        if (["jira", "gitlab", "github"].indexOf(prov.id) >= 0)
+            aliases.push(prov.name + " account", prov.name + " connection", prov.name + " аккаунт",
+                         prov.name + " подключение", prov.name + " учётная запись");
         out.push({
             id: "integrations:" + prov.id, section: "integrations", kind: "card", key: "",
-            objectName: "int-card-" + prov.id,
+            objectName: "int-card-" + prov.id, provider: prov.id,
+            aliases: aliases, also: aliases.join(" "),
             title: String(prov.name), titleEn: "", hint: "", hintEn: ""
         });
-        const fields = prov.fields || [];
+        if (prov.archiveOnly) continue;
         for (let f = 0; f < fields.length; f++) {
+            // Qt 6.9 can wrap the same QVariantMap anew on each fields[i] read.
+            const field = fields[f];
+            const terms = host && host.key === field.key ? serverAliases(prov) : [];
             out.push({
-                id: "integrations:" + prov.id + ":" + fields[f].key, section: "integrations", kind: "card",
-                key: "", objectName: "int-card-" + prov.id,
-                title: String(prov.name) + ": " + String(fields[f].label), titleEn: "", hint: "", hintEn: ""
+                id: "integrations:" + prov.id + ":" + field.key, section: "integrations", kind: "card",
+                key: "", objectName: "int-card-" + prov.id, provider: prov.id, fieldKey: field.key,
+                aliases: terms, also: terms.join(" "),
+                title: String(prov.name) + ": " + String(field.label), titleEn: "", hint: "", hintEn: ""
             });
         }
     }
@@ -380,19 +417,45 @@ function itemMatches(item, q) {
         || textMatches(q, item.also, "") || keyMatches(item, q);
 }
 
-// The items `query` finds, in page order: title matches before hint-only
-// matches, so "sound" lists the sound switches before rows that mention it.
+// Ctrl+K reuses the same catalogue, but should not turn every casual
+// mention in a setting's help text into a command above a matching task.
+function destinations(items, query) {
+    const q = norm(query);
+    if (q.length < 3 || q.length > 100) return [];
+    const seen = {};
+    const out = [];
+    for (const item of search(items, query)) {
+        const key = item.key || item.id;
+        if (seen[key] || item.kind === "action" || item.kind === "key" || item.kind === "group") continue;
+        // The palette already offers the Time Machine by name.
+        if (key === "settings.data.backups" || key === "settings.data.autoBackup") continue;
+        const names = [item.title, item.titleEn].concat(item.aliases || []).map(x => norm(x));
+        const exact = names.indexOf(q) >= 0;
+        if (!exact && out.length && out[0].exact) break;
+        if (!exact && !names.some(x => x.startsWith(q))) continue;
+        if (item.provider && item.fieldKey && seen["integrations:" + item.provider]) continue;
+        seen[key] = true;
+        out.push({item, exact});
+        if (out.length === 4) break;
+    }
+    return out;
+}
+
+// A provider's own name must win over settings mentioning that provider.
+// Preserve page order within exact matches, partial titles and hints.
 function search(items, query) {
     const q = norm(query);
     if (q.length === 0) return [];
+    const exact = [];
     const byTitle = [];
     const byHint = [];
     for (let i = 0; i < items.length; i++) {
         const it = items[i];
-        if (textMatches(q, it.title, it.titleEn) || textMatches(q, it.also, "") || keyMatches(it, query)) byTitle.push(it);
+        if (norm(it.title) === q || norm(it.titleEn) === q || (it.aliases || []).some(a => norm(a) === q)) exact.push(it);
+        else if (textMatches(q, it.title, it.titleEn) || textMatches(q, it.also, "") || keyMatches(it, query)) byTitle.push(it);
         else if (textMatches(q, it.hint, it.hintEn)) byHint.push(it);
     }
-    return byTitle.concat(byHint);
+    return exact.concat(byTitle, byHint);
 }
 
 // The General page repeats controls from other sections. Show a setting

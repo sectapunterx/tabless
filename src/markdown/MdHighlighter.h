@@ -2,11 +2,12 @@
 
 #include "markdown/TableGrid.h"
 
-#include <QFontMetricsF>
+#include <QFont>
 #include <QHash>
 #include <QPointer>
 #include <qqmlregistration.h>
 #include <QQuickTextDocument>
+#include <QRegularExpression>
 #include <QSizeF>
 #include <QSyntaxHighlighter>
 #include <QTextBlock>
@@ -290,7 +291,7 @@ class MdHighlighter : public QSyntaxHighlighter {
   // Invisible like ghost(), with the letter spacing that makes the span as
   // wide as `width`: a formula drawn over its source takes its own room,
   // and the line does not jump when it is drawn or shown.
-  void ghostTo(int start, int length, qreal width);
+  void ghostTo(const QString& line, int start, int length, qreal width);
   // Formulas and task references: invisible, as wide as what is drawn over them.
   void hideDrawn(const QString& text);
   // The first and last line of the table or fence a line belongs to; the
@@ -311,8 +312,8 @@ class MdHighlighter : public QSyntaxHighlighter {
   void ensureDocumentConnected() const;
   void bumpDocumentRevision();
   void markDirtyBlocks(int firstBlock, int lastBlock);
-  const QFontMetricsF& fontMetricsFor(const QFont& font) const;
-  ListIndent listIndentWithMetrics(const QString& line, const QFontMetricsF& fm) const;
+  qreal markerWidth(const QFont& font, const QString& text) const;
+  ListIndent listIndentFor(const QString& line, const QRegularExpressionMatch& marker, const QFont& font, qreal px) const;
   // The grid of the table `header` is the first line of; no widths when it
   // is none. Kept by the table's text, the caret's cell and the room.
   TableGrid tableGridOf(const QTextBlock& header) const;
@@ -344,7 +345,8 @@ class MdHighlighter : public QSyntaxHighlighter {
   bool m_lookSliceScheduled = false;
   QList<qreal> m_lookSliceLaidOut;
   mutable QHash<QString, TableGrid> m_tableGrids;
-  mutable QHash<QString, QFontMetricsF> m_fontMetricsCache;
+  mutable QFont m_markerFont;
+  mutable QHash<QString, qreal> m_markerWidths;
   // The grids as last laid out (room, widths, heights), to say when they
   // change; the document whose width is watched, and that width.
   QList<qreal> m_gridsLaidOut;

@@ -164,3 +164,52 @@ TEST(SyncSerializer, DeserializeRejectsNonObject) {
   EXPECT_FALSE(SyncSerializer::deserializeProfile(QByteArray("not json")).has_value());
   EXPECT_TRUE(SyncSerializer::deserializeEvents(QByteArray("garbage")).isEmpty());
 }
+
+TEST(SyncSerializer, MultiNotePagesHistoryAndCustomFieldsSurvive) {
+  Profile p = makeProfile();
+  Note first;
+  first.id = "handbook";
+  first.title = "Oldest";
+  first.body = "not active";
+  first.frontmatter = "tags: [operations]";
+  Note second = first;
+  second.id = "draft";
+  second.body = "latest";
+  p.notes = {first, second};
+  p.activeNoteId = second.id;
+  p.notesState = "stale editor cache";
+  DocPage page;
+  page.id = "runbook";
+  page.body = "[[handbook]]";
+  p.docPages = {page};
+  p.activeDocPageId = page.id;
+  p.statusLog.append(StatusChange{"T-2", "todo", "prog", p.createdAt});
+  p.waitingOn.append(WaitingOn{"T-2", "a.ivanov", p.createdAt, {}});
+  p.extra.insert("meetingNotes", QJsonObject{{"M", "draft"}});
+  const auto json = SyncSerializer::serializeProfile(p);
+  const auto back = SyncSerializer::deserializeProfile(json);
+  if(!back) {
+    FAIL() << "Expected back to contain a value";
+  }
+  EXPECT_EQ(back->activeNoteId, second.id);
+  EXPECT_EQ(back->activeDocPageId, page.id);
+  EXPECT_EQ(back->notes, p.notes);
+  EXPECT_EQ(back->notesState, second.body);
+  EXPECT_EQ(back->docPages, p.docPages);
+  EXPECT_EQ(back->statusLog, p.statusLog);
+  EXPECT_EQ(back->waitingOn, p.waitingOn);
+  EXPECT_EQ(back->extra, p.extra);
+  EXPECT_EQ(back->statuses.first().toMap().value("id"), QString("prog"));
+  EXPECT_EQ(SyncSerializer::serializeProfile(*back), json);
+}
+
+TEST(SyncSerializer, ReadsLegacyButRejectsPartialOrAmbiguousDocuments) {
+  const auto old = SyncSerializer::deserializeProfile(R"({"id":"work","notesState":"old text","docsState":"{}"})");
+  if(!old) {
+    FAIL() << "Expected old to contain a value";
+  }
+  EXPECT_EQ(old->notesState, QString("old text"));
+  EXPECT_FALSE(SyncSerializer::deserializeProfile(R"({"id":"work","syncFormat":2,"notes":[]})"));
+  EXPECT_FALSE(SyncSerializer::deserializeProfile(R"({"id":"work","syncFormat":99})"));
+  EXPECT_FALSE(SyncSerializer::deserializeProfile(R"({"id":"work","tasks":[{"id":"a"},{"id":"a"}]})"));
+}

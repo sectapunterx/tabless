@@ -19,6 +19,25 @@ TestCase {
     function init() { savedSettings = AppController.appSettingsJson; }
     function cleanup() { AppController.appSettingsJson = savedSettings; }
 
+    function test_exit_guard_cannot_discard_for_an_update_and_escape_keeps_work() {
+        const popup = createTemporaryQmlObject('import TodoCpp; ExitGuard {}', host);
+        const ended = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "proceed" }', host);
+        ended.target = popup;
+        popup.open();
+        popup.waiting = true;
+        popup.installing = true;
+        popup.finish(false, true);
+        tryVerify(() => popup.opened);
+        verify(!findChild(popup, "exit-discard").visible);
+        verify(findChild(popup, "exit-export").visible);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !popup.visible);
+        compare(ended.count, 0);
+        popup.start(false);
+        tryCompare(ended, "count", 1);
+        verify(!popup.failed);
+    }
+
     // A healthy profile shows no banner and takes no space.
     function test_banner_hidden_while_storage_is_ok() {
         compare(AppController.storageState, "ok");

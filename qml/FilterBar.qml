@@ -194,8 +194,13 @@ Rectangle {
             glyph: "☆"
             text: I18n.t("filter.saveView")
             // The keys that really apply a view (A6-24): Alt+1…9 are free now.
-            tip: I18n.t("filter.saveViewTip").arg(AppController.keyText("Ctrl+S"))
-                     .arg(AppController.shortcutText("savedView.1")).arg(AppController.shortcutText("savedView.1.alt"))
+            tip: {
+                const save = AppController.keyText("Ctrl+S");
+                const keys = [I18n.shortcut("savedView.1"), I18n.shortcut("savedView.1.alt")].filter(k => k.length > 0);
+                if (!keys.length) return I18n.t("filter.saveViewNoKeys").arg(save);
+                if (keys.length === 1) return I18n.t("filter.saveViewOneKey").arg(save).arg(keys[0]);
+                return I18n.t("filter.saveViewTip").arg(save).arg(keys[0]).arg(keys[1]);
+            }
             onActivated: root.saveViewRequested()
         }
         BarChip {
@@ -229,7 +234,7 @@ Rectangle {
             text: I18n.t("recap.button")
             dot: root.recapUnseen
             tip: {
-                const keys = AppController.shortcuts.length >= 0 ? AppController.shortcutText("recap.open") : "";
+                const keys = I18n.shortcut("recap.open");
                 const what = root.recapUnseen ? I18n.t("recap.button.unseen") : I18n.t("recap.button.tip");
                 return keys.length > 0 ? what + "  " + keys : what;
             }

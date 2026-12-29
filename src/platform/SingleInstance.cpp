@@ -8,6 +8,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QPointer>
 #include <QThread>
 
 #include <algorithm>
@@ -102,23 +103,31 @@ bool SingleInstance::forwardOnly(const QString& dataDir, const QByteArray& messa
   return false;
 }
 
-bool SingleInstance::tryLock() {
+bool SingleInstance::tryLock(bool* unavailable) {
+  if(unavailable) {
+    *unavailable = false;
+  }
   QDir().mkpath(m_dataDir);
   m_lock = std::make_unique<QLockFile>(m_dataDir + QLatin1Char('/') + QLatin1String(heap::brand::kLockFile));
   m_lock->setStaleLockTime(0);
   if(m_lock->tryLock(0)) {
     return true;
   }
-  const bool held = m_lock->error() == QLockFile::LockFailedError;
+  if(unavailable) {
+    *unavailable = m_lock->error() != QLockFile::LockFailedError;
+  }
   m_lock.reset();
-  return !held;
+  return false;
 }
 
 void SingleInstance::setRequestHandler(RequestHandler handler) {
   m_requestHandler = std::move(handler);
 }
 
-std::optional<QByteArray> SingleInstance::request(const QString& dataDir, const QByteArray& line, int timeoutMs) {
+std::optional<QByteArray> SingleInstance::request(const QString& dataDir, const QByteArray& line, int timeoutMs, bool* dispatched) {
+  if(dispatched) {
+    *dispatched = false;
+  }
   QLocalSocket socket;
   socket.connectToServer(serverName(dataDir));
   if(!socket.waitForConnected(std::min(timeoutMs, 500))) {
@@ -126,8 +135,13 @@ std::optional<QByteArray> SingleInstance::request(const QString& dataDir, const 
   }
   QByteArray out = line;
   out.replace('\n', ' ');
-  socket.write(out + '\n');
-  if(!socket.waitForBytesWritten(timeoutMs)) {
+  if(socket.write(out + '\n') != out.size() + 1) {
+    return std::nullopt;
+  }
+  if(dispatched) {
+    *dispatched = true;
+  }
+  if(socket.bytesToWrite() > 0 && !socket.waitForBytesWritten(timeoutMs)) {
     return std::nullopt;
   }
   const QDeadlineTimer deadline(timeoutMs);
@@ -145,7 +159,7 @@ std::optional<QByteArray> SingleInstance::request(const QString& dataDir, const 
   }
   const qsizetype end = reply.indexOf('\n');
   if(end < 0) {
-    return std::nullopt;
+    return QByteArray();
   }
   return reply.left(end);
 }
@@ -170,12 +184,17 @@ bool SingleInstance::listen() {
         }
         const QByteArray line = socket->readLine().trimmed();
         if(line.startsWith('{') && m_requestHandler) {
-          // A `heap <verb>` run: answer it on the same connection.
-          QByteArray reply = m_requestHandler(line);
-          reply.replace('\n', ' ');
-          socket->write(reply + '\n');
-          socket->flush();
-          socket->disconnectFromServer();
+          // One command per connection. The CLI may exit before a background job finishes.
+          disconnect(socket, &QLocalSocket::readyRead, this, nullptr);
+          m_requestHandler(line, [peer = QPointer<QLocalSocket>(socket)](QByteArray reply) {
+            if(!peer || peer->state() != QLocalSocket::ConnectedState) {
+              return;
+            }
+            reply.replace('\n', ' ');
+            peer->write(reply + '\n');
+            peer->flush();
+            peer->disconnectFromServer();
+          });
           return;
         }
         socket->write("ok\n");
