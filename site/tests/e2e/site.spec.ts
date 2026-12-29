@@ -318,6 +318,36 @@ test('downloads offer a full stable set or an explicit link to the current relea
   }
 });
 
+test('theme names fit the native selectors on narrow screens', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  for (const path of ['', 'ru/']) {
+    await page.goto(path + '#styles');
+    const controls = page.locator('.theme-picks select');
+    await expect(controls.first()).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [320, 375, 420]) {
+      await page.setViewportSize({ width, height: 740 });
+      const sizes = await controls.evaluateAll(els => els.map(el => {
+        const probe = el.cloneNode(true) as HTMLSelectElement;
+        probe.style.cssText = 'position:fixed; visibility:hidden; width:max-content; max-width:none';
+        el.after(probe);
+        const natural = probe.offsetWidth;
+        probe.remove();
+        const box = el.getBoundingClientRect();
+        return { natural, width: box.width, height: box.height, left: box.left, right: box.right, top: box.top };
+      }));
+      expect(sizes).toHaveLength(2);
+      expect(sizes[0].top === sizes[1].top || sizes[0].left === sizes[1].left).toBe(true);
+      for (const box of sizes) {
+        expect(Math.round(box.width)).toBeGreaterThanOrEqual(box.natural);
+        expect(box.height).toBeGreaterThanOrEqual(44);
+        expect(box.left).toBeGreaterThanOrEqual(0);
+        expect(box.right).toBeLessThanOrEqual(width);
+      }
+    }
+  }
+});
+
 test('the release tour and theme comparison use the desktop screenshots in both languages', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   for (const [path, title] of [['', 'What’s new in'], ['ru/', 'Что нового в']]) {
