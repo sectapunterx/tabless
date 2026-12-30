@@ -146,13 +146,35 @@ Conflicting changes require review. Untouched structured blocks in a Cloud
 description keep their original formatting. Tabless refuses an edit that
 would flatten unsupported content such as mentions or panels.
 
+Select **Jira fields** on the task to fetch the current issue with the
+field names and values visible to your account. Search by label, field ID
+or value. **With values** hides empty rows. These details are read on
+demand and do not become properties on your personal board.
+
 ### Creating, linking and transitioning issues
 
 From a task’s **Add** menu, look up an existing issue to link it locally
 or select a project and create an issue. Jira loads the issue types and
-fields available to your account. Choose the parent for a subtask.
-Missing permissions or unsupported required fields can block submission.
-If the response is lost, check the pending request before trying again.
+fields on your account’s create screen. To create a sibling issue, open the
+parent or epic by its key, even if it is outside your board. Its preview
+does not import the parent. Select the action to create a subtask or an
+issue in the epic. The available types and parent link depend on the
+project, Jira deployment and your permissions.
+
+Fill in fields such as Reporter, Assignee, Target start and Due date when
+Jira offers them. Search for a person and select the result. For dates,
+use the calendar or press Alt+Down. Choose **Customize fields** to save
+selected values as defaults or hide optional fields. Saved defaults apply
+only to new issues in the same profile, connection, project and issue type.
+They stay on this device. A restored draft keeps your edits. To stop
+using a default, clear it in **Customize fields** and save the settings.
+
+Use the field search or expand **Hidden fields** to change a hidden value
+for one issue. Hiding a field does not clear it. Check the values on the
+confirmation screen before creating the issue. Values assigned by Jira
+itself can differ from those shown when the form opened. Missing permissions
+or required fields with an unsupported format can block submission. If
+the response is lost, check the pending request before trying again.
 
 ### Logging time in Jira
 
@@ -212,6 +234,18 @@ Choose the PR or MR roles in **Settings → Trackers → tracker**. Include
 the inbox, filter the review list by role and open a request. One Jira issue
 can have several linked requests. Check the project and revision before
 switching between files, discussions and CI.
+
+Open Discussions to read replies alongside their code. Select the file
+and line to jump to the diff. Esc returns to the conversation. In large
+diffs use Ctrl+F (Cmd+F on macOS) to search the loaded change and F7 or
+Shift+F7 to step through changes. Provider limits can leave part of a diff
+unavailable. The revision picker compares available versions. To test a
+change locally, create a separate worktree from a matching repository.
+Your current checkout stays on its branch.
+
+Select drafts together to review their text and target before confirming
+a batch. Check each outcome before retrying. Some services send separate
+requests, so an earlier comment may already have reached the server.
 
 Use **Publish comments** for replies and comments on changed lines. Review
 decisions and thread resolution have a separate permission. When the head
