@@ -68,7 +68,14 @@ class WheelAnimation final : public QVariantAnimation {
   }
 
   bool ownsPosition() const {
-    return !view_.isNull() && view_->isVisible() && std::abs(num(view_, property_) - applied_) < 0.0001;
+    if(view_.isNull() || !view_->isVisible()) {
+      return false;
+    }
+    const double position = num(view_, property_);
+    // ListView may snap the last frame to the nearest pixel while laying out
+    // newly visible delegates. That is still our frame, even when the snap
+    // happens after setProperty returns. A real move cancels the animation.
+    return std::abs(position - applied_) < 0.0001 || std::abs(position - std::round(applied_)) < 0.0001;
   }
 
  protected:

@@ -590,8 +590,8 @@ TEST_F(AuditTasksTest, RepeatingALongTitlePreservesItAndEmitsOneActionableReceip
   Task source = makeTask(QStringLiteral("LONG-91"), QStringLiteral("done"));
   source.title = QString(530, QLatin1Char('A')) + QStringLiteral(" — итог");
   app_->tasks()->reset({source});
-  QSignalSpy plain(app_.get(), &AppController::toast);
-  QSignalSpy actions(app_.get(), &AppController::undoableToast);
+  const QSignalSpy plain(app_.get(), &AppController::toast);
+  const QSignalSpy actions(app_.get(), &AppController::undoableToast);
   const auto id = app_->repeatPersonalTask(app_->activeProfileId(), source.id, source.title, {});
   ASSERT_TRUE(has(id));
   EXPECT_EQ(task(id).title, source.title);

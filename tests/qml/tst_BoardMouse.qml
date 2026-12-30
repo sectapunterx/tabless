@@ -85,11 +85,19 @@ TestCase {
         const list = columnLists(b)[0];
         tryVerify(() => list.contentHeight > list.height, 2000, "the first column must overflow");
 
-        // Far more wheel than the column has to give.
-        for (let i = 0; i < 40; i++) mouseWheel(list, list.width / 2, list.height / 2, 0, -240);
-        tryVerify(() => list.contentY >= list.contentHeight - list.height - 1, 3000,
-                  "the column did not scroll to its end");
+        // Give the list a frame between bursts to account for the measured
+        // heights of newly exposed cards. ListView's origin need not be zero.
+        const atEnd = () => list.contentY >= list.originY + list.contentHeight + list.bottomMargin - list.height - 1;
+        verify(!atEnd());
+        for (let i = 0; i < 40 && !atEnd(); i++) {
+            mouseWheel(list, list.width / 2, list.height / 2, 0, -240);
+            if (i % 5 === 4) wait(30);
+        }
+        tryVerify(atEnd, 3000, "the column did not scroll to its end");
+        // A new gesture at the very bottom must stay in the same column.
+        mouseWheel(list, list.width / 2, list.height / 2, 0, -240);
         wait(400);
+        verify(atEnd());
         compare(hs.contentX, 0, "the board slid sideways once the column ran out");
     }
 

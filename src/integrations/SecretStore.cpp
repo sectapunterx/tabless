@@ -103,8 +103,8 @@ std::unique_ptr<CredentialBackend> systemBackend() {
 SecretStore::SecretStore(QObject* parent) : SecretStore(systemBackend(), parent) {
 }
 
-SecretStore::SecretStore(std::unique_ptr<CredentialBackend> backend, QObject* parent) : QObject(parent), m_backend(std::move(backend)) {
-  m_service = kService;
+SecretStore::SecretStore(std::unique_ptr<CredentialBackend> backend, QObject* parent) :
+    QObject(parent), m_backend(std::move(backend)), m_service(kService) {
   const QFileInfo stamp(QDir(heap::paths::dataDir()).filePath(QString::fromLatin1(heap::storage::kCredentialScopeFile)));
   if(stamp.exists() || stamp.isSymLink() || stamp.isJunction()) {
     // Only an explicitly reset installation has a fresh local identity.

@@ -1748,7 +1748,7 @@ TEST_F(TimeAudit, AutoFocusOnlyReservesTheIntervalIReviewed) {
   const auto offered = app_->automaticFocusOffer("prog", 25);
   const auto at = offered.value("start").toDateTime();
   ASSERT_TRUE(at.isValid());
-  EXPECT_EQ(at.addSecs(25 * 60), offered.value("end").toDateTime());
+  EXPECT_EQ(at.addSecs(25LL * 60), offered.value("end").toDateTime());
   auto d = app_->newTaskDraft("prog");
   d["id"] = "T-2";
   d["title"] = "Compile benchmark";

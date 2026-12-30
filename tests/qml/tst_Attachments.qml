@@ -505,10 +505,12 @@ TestCase {
         verify(a.ref.indexOf("![") === 0, a.ref);
         doc.text = a.ref + "\n";
         tryVerify(function () { return doc.model && doc.model.rowCount() > 0; });
-        // Whichever role carries it, the row points into the attachments folder.
-        // MdBlockModel::ImageSourceRole.
-        const url = String(doc.model.data(doc.model.index(0, 0), Qt.UserRole + 17));
-        compare(url, String(AppController.attachmentUrl(a.id)));
+        // A previous parse can already have an empty row. Wait for this
+        // source to be rendered before checking MdBlockModel::ImageSourceRole.
+        const rendered = () => String(doc.model.data(doc.model.index(0, 0), Qt.UserRole + 17));
+        const expected = String(AppController.attachmentUrl(a.id));
+        verify(expected.length > 0);
+        tryVerify(() => rendered() === expected, 3000, "the image row did not reference its stored attachment");
     }
 
     // ── Settings → Data ──────────────────────────────────────────────
@@ -532,7 +534,9 @@ TestCase {
         const btn = findChild(sv, "att-cleanup-button");
         // Under the Data section's "more" line (DG-090).
         findChild(findChild(sv, "settings-block-data"), "settings-more-toggle").parent.userOpen = true;
-        tryVerify(function () { return btn.visible; }, 2000);
+        tryVerify(function () { return btn.visible; }, 3000);
+        verify(!!AppController.attachmentCleanup.review, AppController.attachmentCleanup.error || "missing preview");
+        compare(String(btn.text), I18n.t("att.cleanup.button"));
         btn.activated();
         verify(AppController.attachmentUrl(stored[0].id).toString().length > 0, "the first press only asks");
         verify(String(btn.text).indexOf(I18n.t("att.cleanup.button")) < 0, "the button now says what it will delete");

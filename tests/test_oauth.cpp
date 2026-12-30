@@ -261,7 +261,7 @@ TEST_F(OAuthTest, LocalizedCallbackDistinguishesAProviderFailureFromUserCancella
   LoopbackReceiver receiver(LoopbackReceiver::Mode::Query, "good-state", nullptr, true);
   ASSERT_TRUE(receiver.listen(0));
   QSignalSpy failed(&receiver, &LoopbackReceiver::failed);
-  QSignalSpy received(&receiver, &LoopbackReceiver::received);
+  const QSignalSpy received(&receiver, &LoopbackReceiver::received);
   const auto missing = httpGet(receiver.port(), "/?state=good-state");
   EXPECT_EQ(statusOf(missing), 400);
   EXPECT_TRUE(missing.contains("Не удалось завершить вход"));

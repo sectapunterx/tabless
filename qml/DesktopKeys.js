@@ -47,9 +47,20 @@ function scrollToY(flick, targetY) {
 // Shift's anchor across reversals and leave Ctrl+PgUp/PgDn to the note list.
 function pageByKey(flick, event, field) {
     const up = event.key === Qt.Key_PageUp;
-    if ((!up && event.key !== Qt.Key_PageDown) || !flick || flick.height < 1 || field.inputMethodComposing) return false;
+    if ((!up && event.key !== Qt.Key_PageDown) || !flick || field.inputMethodComposing) return false;
     const mods = event.modifiers & ~Qt.KeypadModifier;
     if (mods !== Qt.NoModifier && mods !== Qt.ShiftModifier) return false;
+    // A popup can have keyboard focus a frame before its layouts give
+    // the text viewport a size. Finish that layout for the first key
+    // only, without queuing a delayed movement in a different document.
+    if (flick.height < 1 || flick.width < 1) {
+        const path = [];
+        for (let node = flick; node; node = node.parent) path.push(node);
+        for (let i = path.length - 1; i >= 0; --i) {
+            if (typeof path[i].ensurePolished === "function") path[i].ensurePolished();
+        }
+        if (flick.height < 1) return false;
+    }
     const caret = field.cursorRectangle;
     const line = Math.max(1, caret.height);
     const y = Math.max(0, Math.min(flick.height - line, field.mapToItem(flick, 0, caret.y).y));

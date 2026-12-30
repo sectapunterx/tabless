@@ -485,7 +485,7 @@ int main(int argc, char* argv[]) {
 #endif
         return 0;
       case heap::platform::SingleInstance::Result::Busy:
-        fputs("tabless: another Tabless is using this data directory and did not confirm the request\n", stderr);
+        static_cast<void>(fputs("tabless: another Tabless is using this data directory and did not confirm the request\n", stderr));
         QMessageBox::warning(nullptr,
                              QStringLiteral("Tabless"),
                              QStringLiteral("Tabless has not confirmed the request for this data folder.\n%1\n\n"

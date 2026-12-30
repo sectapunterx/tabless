@@ -7327,6 +7327,10 @@ Item {
                         target: root
                         function onShownAgain() { attCleanup.refresh(); }
                     }
+                    Connections {
+                        target: AppController
+                        function onActiveProfileChanged() { attCleanup.refresh(); }
+                    }
                     status: {
                         const info = attCleanup.unused;
                         if (info.busy) return I18n.t(info.removing ? "att.cleanup.removing" : "att.cleanup.scanning");

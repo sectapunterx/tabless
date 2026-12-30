@@ -3962,6 +3962,8 @@ class AppController : public QObject {
   };
 
   void loadStateDocument(QJsonObject root, bool viewOnly, const PreparedSnapshot* prepared = nullptr);
+  // Returns whether the legacy example profile was renamed.
+  bool loadProfilesAndEvents(const QJsonObject& root, int schema, const PreparedSnapshot* prepared);
   QString stateFilePath() const;
   QString backupDirPath() const;
   // Writes `bytes` over state.json and reloads from it (a restore's last step).
@@ -4089,6 +4091,7 @@ class AppController : public QObject {
   QString mintTaskId(const QString& stem) const;
   // Records that `id` was taken, so it is never handed out again.
   void noteTaskIdUsed(const QString& id);
+  bool readTaskDraft(const QVariantMap& draft, bool isNew, const QString& originalId, Task& t);
   void rekeyTask(Task& task, const QString& originalId, bool retainAlias);
   // Gives every task of `p` (a profile about to be added) whose id another
   // profile already holds a fresh one, and points the references inside `p`

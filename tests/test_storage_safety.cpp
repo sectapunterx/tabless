@@ -267,7 +267,7 @@ TEST_F(StorageSafety, AReadOnlyEditRequiresTheCurrentVerifiedCopyAndExplicitAppr
   app.retryStorage();
   ASSERT_TRUE(waitForStorage(app));
   unchanged();
-  QTemporaryDir outside;
+  const QTemporaryDir outside;
   ASSERT_TRUE(outside.isValid());
   const auto first = outside.filePath("first.json");
   const auto save = [&](const QString& path) {

@@ -577,15 +577,17 @@ TEST(ForgeApiPoliteness, AHostThatKeepsFailingIsLeftAloneForAWhile) {
 
 TEST(ForgeApiPoliteness, TwoCredentialsForOneRequestNeverShareAResponse) {
   for(bool graphql : {false, true}) {
-    ManualClock clock;
+    const ManualClock clock;
     FakeHttpServer server;
     const auto first = graphql ? githubAuth(server) : gitlabAuth(server);
     auto other = first;
     other.headers.first().second = "second-account";
     const QByteArray path = graphql ? "POST /api/graphql" : "GET /api/v4/user";
     server.routeSequence(path, {ok("first"), ok("second")});
-    ForgeApi a, b;
-    QList<QByteArray> one, two;
+    ForgeApi a;
+    ForgeApi b;
+    QList<QByteArray> one;
+    QList<QByteArray> two;
     const auto issue = [&](ForgeApi& api, const ForgeAuth& auth, QList<QByteArray>& output) {
       const auto received = [&output](const ForgeApi::Reply& reply) {
         output.append(reply.body);
@@ -610,8 +612,8 @@ TEST(ForgeApiPoliteness, TwoCredentialsForOneRequestNeverShareAResponse) {
 }
 
 TEST(ForgeApiSafety, AContinuationMustStayUnderTheExactApiRoot) {
-  ManualClock clock;
-  FakeHttpServer server;
+  const ManualClock clock;
+  const FakeHttpServer server;
   const auto auth = gitlabAuth(server);
   ForgeApi api;
   int rejected = 0;

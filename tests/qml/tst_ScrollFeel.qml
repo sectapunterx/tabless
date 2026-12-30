@@ -105,6 +105,22 @@ TestCase {
         tryCompare(list, "contentY", 3 * tc.notch(), 1000);
     }
 
+    function test_post_layout_pixel_rounding_keeps_the_wheel_destination() {
+        const view = createTemporaryQmlObject('import QtQuick; Flickable { width: 340; height: 300; '
+            + 'contentHeight: 2300; pixelAligned: false; '
+            + 'function snap() { contentY = Math.round(contentY); } '
+            + 'onContentYChanged: if (contentY !== Math.round(contentY)) Qt.callLater(snap) }', host);
+        waitForRendering(view);
+        const duration = ScrollFeel.duration;
+        try {
+            ScrollFeel.duration = 180;
+            for (let i = 0; i < 6; ++i) mouseWheel(view, 100, 100, 0, -120);
+            tryCompare(view, "contentY", Math.round(6 * tc.notch()), 1000);
+        } finally {
+            ScrollFeel.duration = duration;
+        }
+    }
+
     function test_wheel_yields_to_an_explicit_move_per_axis() {
         const view = createTemporaryQmlObject('import QtQuick; Flickable { width: 340; height: 300; '
             + 'contentWidth: 2500; contentHeight: 2300; pixelAligned: false }', host);

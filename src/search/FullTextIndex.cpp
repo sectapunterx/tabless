@@ -337,7 +337,7 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
           if(!doc.title.isEmpty()) {
             first.insert(QStringLiteral("label"), doc.title);
           }
-          out.back() = std::move(first);
+          out.back() = first;
         }
       }
       return false;

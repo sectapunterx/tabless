@@ -72,18 +72,18 @@ bool decodeSequence(const QString& seq, int& key, int& mods) {
   if(ks.count() != 1) {
     return false;
   }
-  const int combined = ks[0].toCombined();
-  const int k = combined & ~Qt::KeyboardModifierMask;
-  const int m = combined & Qt::KeyboardModifierMask;
+  const auto stroke = ks[0];
+  const auto k = stroke.key();
+  const auto m = stroke.keyboardModifiers();
   constexpr auto globalModifiers = Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier;
-  constexpr int supported = int(globalModifiers | Qt::ShiftModifier);
+  constexpr auto supported = globalModifiers | Qt::ShiftModifier;
   // The native adapters cannot distinguish e.g. keypad 1 from main-row 1.
   // Ordinary typing, including Shift+letter, must stay in the foreground app.
-  if(k == 0 || k == Qt::Key_unknown || (m & ~supported) || (!(m & int(globalModifiers)) && (k < Qt::Key_F1 || k > Qt::Key_F24))) {
+  if(k == 0 || k == Qt::Key_unknown || (m & ~supported) || (!(m & globalModifiers) && (k < Qt::Key_F1 || k > Qt::Key_F24))) {
     return false;
   }
   key = k;
-  mods = m;
+  mods = static_cast<int>(m);
   return true;
 }
 

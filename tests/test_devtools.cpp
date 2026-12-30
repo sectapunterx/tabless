@@ -647,7 +647,7 @@ TEST(AppControllerDevToolsTest, ContextBreadcrumbUsesTheSelectedDataDirectoryIns
     EXPECT_FALSE(QFile::exists(original + "/dev_breadcrumbs.json"));
   }
   heap::paths::setDataDir(original);
-  AppController app;
+  const AppController app;
   EXPECT_TRUE(app.contextBreadcrumb("TASK-1").isEmpty());
 }
 

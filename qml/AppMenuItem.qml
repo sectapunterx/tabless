@@ -150,6 +150,8 @@ MenuItem {
         // The check column is there whenever a row of the menu uses it, so
         // checked and unchecked rows start their labels in the same place.
         Item {
+            id: marker
+            readonly property string category: item.ring
             visible: item._col
             width: Theme.fsMd
             height: Math.max(glyphText.implicitHeight, Theme.statusRingSize)
@@ -166,10 +168,19 @@ MenuItem {
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
-            StatusRing {
+            // Most menu items only need text. Skip the shape and animation
+            // objects until a row actually displays a task status.
+            Loader {
+                id: ringSlot
                 anchors.centerIn: parent
-                visible: item.ring.length > 0
-                category: item.ring.length > 0 ? item.ring : "todo"
+                source: "StatusRing.qml"
+                active: marker.category.length > 0
+                Binding {
+                    target: ringSlot.item
+                    property: "category"
+                    when: ringSlot.item !== null
+                    value: marker.category || "todo"
+                }
             }
         }
         Text {

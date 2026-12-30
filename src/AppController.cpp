@@ -6115,14 +6115,7 @@ void AppController::rekeyTask(Task& task, const QString& originalId, bool retain
   noteTaskIdUsed(task.id);
 }
 
-bool AppController::saveTask(const QVariantMap& draft, bool announceCreation) {
-  if(draft.value("_ambiguousProfile").toBool()) {
-    emit toast(tr_("capture.ambiguousProfile"), QStringLiteral("warning"));
-    return false;
-  }
-  Task t;
-  const bool isNew = draft.value("_isNew").toBool();
-  const QString originalId = draft.value("_originalId").toString().trimmed();
+bool AppController::readTaskDraft(const QVariantMap& draft, bool isNew, const QString& originalId, Task& t) {
   t.id = draft.value("id").toString().trimmed();
   // An editor says which profile it was opened in. Written into any other one,
   // an edit became a same-id copy there and the task itself kept the old text
@@ -6192,6 +6185,20 @@ bool AppController::saveTask(const QVariantMap& draft, bool announceCreation) {
     if(!isNew) {
       emit toast(tr_("task.titleRequired"), QStringLiteral("warning"));
     }
+    return false;
+  }
+  return true;
+}
+
+bool AppController::saveTask(const QVariantMap& draft, bool announceCreation) {
+  if(draft.value("_ambiguousProfile").toBool()) {
+    emit toast(tr_("capture.ambiguousProfile"), QStringLiteral("warning"));
+    return false;
+  }
+  Task t;
+  const bool isNew = draft.value("_isNew").toBool();
+  const QString originalId = draft.value("_originalId").toString().trimmed();
+  if(!readTaskDraft(draft, isNew, originalId, t)) {
     return false;
   }
 
@@ -13410,7 +13417,7 @@ QString AppController::localResetBlock() const {
                        !m_browserSignIns.isEmpty() || !m_refreshing.isEmpty() || !m_loadingTrackerConnections.isEmpty() ||
                        !m_switchingConnections.isEmpty() || !m_mattermostPending.isEmpty() || m_outlookThread || m_outlookReadAgain ||
                        (m_updater && m_updater->isDownloading());
-  const auto busy = tr_("settings.data.wipe.busy");
+  auto busy = tr_("settings.data.wipe.busy");
   if(storageBusy || pending) {
     return busy;
   }
@@ -18355,6 +18362,13 @@ QVariantList AppController::integrationHealthAt(const QDateTime& now) const {
     const ProviderHealth h = m_syncHealth.value(d.id);
     const auto bound = cfg.value(QStringLiteral("profileId")).toString();
     const bool failing = h.failing();
+    QString failedAt;
+    if(failing && h.lastFailureAt.isValid()) {
+      const auto local = h.lastFailureAt.toLocalTime();
+      failedAt = local.date() == now.toLocalTime().date()
+                     ? heap::text::formatTime(local.time(), twelveHourClock())
+                     : heap::text::formatDateTime(local, "dayMonthYear", m_language, twelveHourClock());
+    }
     static const char* const kKinds[] = {"", "auth", "forbidden", "notFound", "rateLimited", "server", "network", "other"};
     out.append(QVariantMap{
         {QStringLiteral("id"), d.id},
@@ -18374,11 +18388,7 @@ QVariantList AppController::integrationHealthAt(const QDateTime& now) const {
         // what kind of failure, when (including date for older failures), whether a pull is out now,
         // whether this tracker ever answered, and the moves waiting for it.
         {QStringLiteral("kind"), failing ? QString::fromLatin1(kKinds[static_cast<int>(h.lastFailure)]) : QString()},
-        {QStringLiteral("failedAt"),
-         !failing || !h.lastFailureAt.isValid() ? QString()
-         : h.lastFailureAt.toLocalTime().date() == now.toLocalTime().date()
-             ? heap::text::formatTime(h.lastFailureAt.toLocalTime().time(), twelveHourClock())
-             : heap::text::formatDateTime(h.lastFailureAt.toLocalTime(), "dayMonthYear", m_language, twelveHourClock())},
+        {QStringLiteral("failedAt"), failedAt},
         {QStringLiteral("failedAtMs"), failing && h.lastFailureAt.isValid() ? double(h.lastFailureAt.toMSecsSinceEpoch()) : 0.0},
         {QStringLiteral("inFlight"), m_syncInFlight.contains(d.id)},
         {QStringLiteral("everOk"), h.lastOk.isValid()},
@@ -20321,6 +20331,21 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly, const Pre
 
   // Structural decisions below key off what was on disk, not the migrated value.
   const int schema = onDiskSchema;
+  const bool exampleRenamed = loadProfilesAndEvents(root, schema, prepared);
+
+  m_loading = false;
+
+  emit profilesChanged();
+  emit activeProfileChanged();
+
+  // Force a rewrite so the on-disk file lands at the current schema version
+  // (or drops an id an older version wrote).
+  if(schema < heap::state::kSchemaVersion || exampleRenamed) {
+    scheduleSave();
+  }
+}
+
+bool AppController::loadProfilesAndEvents(const QJsonObject& root, int schema, const PreparedSnapshot* prepared) {
   QVector<CalEvent> globalEvents;
   bool exampleRenamed = false;
 
@@ -20422,17 +20447,7 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly, const Pre
       putQuickNotes(m_settingsExtra, m_activeProfileId, local);
     }
   }
-
-  m_loading = false;
-
-  emit profilesChanged();
-  emit activeProfileChanged();
-
-  // Force a rewrite so the on-disk file lands at the current schema version
-  // (or drops an id an older version wrote).
-  if(schema < heap::state::kSchemaVersion || exampleRenamed) {
-    scheduleSave();
-  }
+  return exampleRenamed;
 }
 
 void AppController::retainPreMigrationBackup(const QString& path, int fromVersion) {
@@ -22965,7 +22980,7 @@ QVariantMap AppController::automaticFocusOffer(const QString& status, int estima
   if(!start.isValid()) {
     return {};
   }
-  return {{"start", start}, {"minutes", minutes}, {"end", start.addSecs(minutes * 60)}};
+  return {{"start", start}, {"minutes", minutes}, {"end", start.addSecs(static_cast<qint64>(minutes) * 60)}};
 }
 
 QDateTime AppController::firstFocusSlot(const QString& taskId, int minutes) const {

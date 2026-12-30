@@ -292,8 +292,8 @@ TEST_F(NotesTest, NotesStateIsTheActiveNotesBody) {
 TEST_F(NotesTest, AStaleLinkLeavesTheCurrentEditorAlone) {
   const auto id = app_->newNote(QStringLiteral("Current"));
   app_->setNotesState(QStringLiteral("still editing"));
-  QSignalSpy flush(app_.get(), &AppController::aboutToChangeActiveNote);
-  QSignalSpy selection(app_.get(), &AppController::activeNoteChanged);
+  const QSignalSpy flush(app_.get(), &AppController::aboutToChangeActiveNote);
+  const QSignalSpy selection(app_.get(), &AppController::activeNoteChanged);
   app_->setActiveNoteId(QStringLiteral("deleted-note"));
   EXPECT_EQ(app_->activeNoteId(), id);
   EXPECT_EQ(app_->notesState(), QStringLiteral("still editing"));

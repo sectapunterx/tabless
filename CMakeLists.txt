@@ -713,6 +713,7 @@ qt_add_qml_module(heap_core
         qml/AttachmentMenu.qml
         qml/AttachmentOpenDialog.qml
         qml/TextEditMenu.qml
+        qml/TextEditCommands.qml
         qml/ThemeSettings.qml
         qml/ColorPickerPopup.qml
         qml/PillButton.qml

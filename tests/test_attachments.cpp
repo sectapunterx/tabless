@@ -1224,6 +1224,29 @@ TEST_F(AttachmentAppTest, AFileHeldOnlyByTimeMachineSurvivesCleanupAndAnItemRest
   EXPECT_FALSE(app_->attachmentUrl(attachment).isEmpty());
 }
 
+TEST_F(AttachmentAppTest, ChangingProfileInvalidatesAttachmentCleanupApproval) {
+  const auto original = app_->activeProfileId();
+  const auto other = app_->createProfile(QStringLiteral("Other"));
+  app_->setActiveProfileId(original);
+  ASSERT_NE(original, other);
+  const auto file = app_->importAttachments(urls({write("a.txt", uniqueBytes("approval"))}));
+  ASSERT_EQ(file.size(), 1);
+  const auto id = file.first().toMap().value("id").toString();
+  const auto review = heap::test::inspectAttachments(*app_).value("review").toString();
+  ASSERT_FALSE(review.isEmpty());
+  app_->setActiveProfileId(other);
+  EXPECT_FALSE(app_->cleanUpUnusedAttachments(review));
+  EXPECT_TRUE(store().contains(id));
+
+  const auto next = heap::test::inspectAttachments(*app_).value("review").toString();
+  ASSERT_FALSE(next.isEmpty());
+  ASSERT_TRUE(app_->cleanUpUnusedAttachments(next));
+  app_->setActiveProfileId(original);
+  const auto result = heap::test::awaitCleanup(*app_);
+  EXPECT_FALSE(result.value("error").toString().isEmpty());
+  EXPECT_TRUE(store().contains(id));
+}
+
 TEST_F(AttachmentAppTest, AReviewCannotDeleteAnUnseenFileOrOutliveANewSnapshot) {
   const auto initial = app_->importAttachments(urls({write("a.txt", uniqueBytes("first")), write("b.txt", uniqueBytes("second"))}));
   ASSERT_EQ(initial.size(), 2);

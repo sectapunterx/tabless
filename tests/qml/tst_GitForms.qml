@@ -164,10 +164,14 @@ TestCase {
         view.open();
         tryCompare(view, "opened", true);
         verify(filter.visible);
+        tryCompare(filter, "activeFocus", true);
         keyClick(Qt.Key_Down);
         tryCompare(list, "activeFocus", true);
+        compare(list.currentIndex, 0);
         keyClick(Qt.Key_Space);
+        compare(view.selected.join(","), "/checkout/0");
         keyClick(Qt.Key_Down);
+        compare(list.currentIndex, 1);
         keyClick(Qt.Key_Space);
         compare(view.selected.join(","), "/checkout/0,/checkout/1");
         filter.text = "fix-8";

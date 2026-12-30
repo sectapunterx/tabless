@@ -142,8 +142,14 @@ QVariantMap summary(int count, qint64 bytes, bool ru) {
 
 struct AppController::AttachmentReview {
   QString token;
+  QString owner;
+  QString directory;
   Files files;
   qint64 bytes = 0;
+
+  bool matches(const AppController& app) const {
+    return owner == app.m_activeProfileId && directory == app.attachmentsDir();
+  }
 };
 
 struct AppController::AttachmentScan {
@@ -344,7 +350,8 @@ bool AppController::scanUnusedAttachments() {
 }
 
 bool AppController::cleanUpUnusedAttachments(const QString& review) {
-  if(m_attachmentCleanup.value("busy").toBool() || !m_attachmentReview || review.isEmpty() || m_attachmentReview->token != review) {
+  if(m_attachmentCleanup.value("busy").toBool() || !m_attachmentReview || review.isEmpty() || m_attachmentReview->token != review ||
+     !m_attachmentReview->matches(*this)) {
     return false;
   }
   const auto approved = m_attachmentReview;
@@ -362,6 +369,12 @@ void AppController::startAttachmentScan(const std::shared_ptr<const AttachmentRe
     // An editor may still have the only reference in its debounce timer.
     emit flushEditorsRequested();
     syncActiveNoteBody();
+    // A profile may change while flushing an editor or between retries.
+    if(!approved->matches(*this)) {
+      m_attachmentCleanup = {{"busy", false}, {"error", tr_("att.cleanup.changed")}};
+      emit attachmentCleanupChanged();
+      return;
+    }
   }
   loadTrackerImages();
   const auto scan = std::make_shared<AttachmentScan>(*this, approved, attempt);
@@ -383,8 +396,11 @@ void AppController::finishAttachmentScan(const std::shared_ptr<AttachmentScan>& 
   } else if(!scan->stillCurrent(*this)) {
     // Let an ordinary in-flight save settle. Never retry a partial removal
     // silently, or start a second deletion after a new review.
-    if(scan->attempt < 2 && scan->removed == 0 && scan->failed == 0) {
-      QTimer::singleShot(150, this, [this, scan] {
+    // Opening Settings can overlap a debounced save and its history write.
+    // Back off on read-only previews. A changed owner invalidates the grant.
+    const int retries = scan->approved ? 2 : 3;
+    if(scan->attempt < retries && scan->removed == 0 && scan->failed == 0 && (!scan->approved || scan->approved->matches(*this))) {
+      QTimer::singleShot(150 * (scan->attempt + 1), this, [this, scan] {
         startAttachmentScan(scan->approved, scan->attempt + 1);
       });
       return;
@@ -393,6 +409,8 @@ void AppController::finishAttachmentScan(const std::shared_ptr<AttachmentScan>& 
   } else if(!scan->approved) {
     m_attachmentCleanup = summary(static_cast<int>(review.files.size()), review.bytes, ru);
     if(!review.files.isEmpty()) {
+      review.owner = scan->owner;
+      review.directory = scan->directory;
       review.token = QUuid::createUuid().toString(QUuid::WithoutBraces);
       m_attachmentCleanup.insert(QStringLiteral("review"), review.token);
       m_attachmentReview = scan->review;

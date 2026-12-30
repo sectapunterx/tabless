@@ -322,7 +322,7 @@ QString AppController::preserveEditorDraft(const QString& profileId, const QStri
     return {};
   }
   const QString caption = tr_("task.recoveredEdit").arg(title.isEmpty() ? tr_("notes.untitled") : title);
-  const QString id = storeTextNote(caption, text, false);
+  QString id = storeTextNote(caption, text, false);
   const int row = m_notes.indexOfId(id);
   if(row < 0) {
     return {};

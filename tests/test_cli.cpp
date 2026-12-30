@@ -403,7 +403,7 @@ TEST(CliQueries, TodayUsesAllStagesAndTheSameLocalDayAsTheBoard) {
              mkTask("C", "In progress", "doing"),
              mkTask("D", "Reassigned", "done"),
              mkTask("E", "Today", "done")};
-  for(int i : {0, 1, 3}) {
+  for(const int i : {0, 1, 3}) {
     p.tasks[i].dueAt = today.addDays(-1).startOfDay();
   }
   p.tasks[4].dueHasTime = true;
@@ -630,7 +630,9 @@ TEST(CliStdin, OnlyNoteAcceptsAStreamAndTitle) {
   EXPECT_EQ(submitted->stdinOwner, capture.stdinOwner);
   EXPECT_EQ(submitted->stdinOwnerCreated, capture.stdinOwnerCreated);
   const auto targetReply = decodeResponse(encodeResponse({kExitOk, capture.stdinOwner, {}, capture.stdinOwnerCreated}));
-  ASSERT_TRUE(targetReply.has_value());
+  if(!targetReply) {
+    FAIL() << "Missing response for stdin capture";
+  }
   EXPECT_EQ(targetReply->stdinOwnerCreated, capture.stdinOwnerCreated);
   EXPECT_EQ(submitted->stdinAttachment, capture.stdinAttachment);
   EXPECT_TRUE(parseArgs({"note", "--stdin"}).ok);
@@ -854,7 +856,9 @@ TEST_F(CliHeadlessTest, RecreatingTheCaptureProfileDuringImportDoesNotRetargetAn
     timeout.start(15000);
     loop.exec();
   }
-  ASSERT_TRUE(result.has_value());
+  if(!result) {
+    FAIL() << "The CLI did not receive a response";
+  }
   EXPECT_EQ(result->exitCode, kExitNotFound);
   EXPECT_TRUE(result->out.isEmpty());
   EXPECT_EQ(app.notes()->rowCount(), count);

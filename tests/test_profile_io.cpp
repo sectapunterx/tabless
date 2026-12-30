@@ -142,7 +142,7 @@ TEST_F(ProfileIoTest, ExportCannotReplaceLocalStateOrFollowALinkToIt) {
 }
 
 TEST_F(ProfileIoTest, RecoveryReopensOneChosenProfileAndItsDraftsWithoutCrossingOwners) {
-  QTemporaryDir other;
+  const QTemporaryDir other;
   ASSERT_TRUE(other.isValid());
   const auto file = QUrl::fromLocalFile(other.filePath("recovery.json"));
   const auto source = app_->createProfile("Source", "");

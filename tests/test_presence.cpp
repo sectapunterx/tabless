@@ -431,7 +431,7 @@ TEST(Presence, RecordingGlobalShortcutsInterceptsOnlyTheKeyboardActivation) {
   ASSERT_NE(keyboard, nullptr);
   ASSERT_NE(tray, nullptr);
   ASSERT_EQ(c.globalHotkeyBackend(), QStringLiteral("none"));
-  QSignalSpy opened(&c, &AppController::quickCaptureRequested);
+  const QSignalSpy opened(&c, &AppController::quickCaptureRequested);
   QSignalSpy recorded(&c, &AppController::globalShortcutRecorded);
   c.setRecordingGlobalShortcuts(true);
   int id = 0;
@@ -460,7 +460,7 @@ TEST(Presence, TrayOnlyAdvertisesRegisteredKeysAndKeepsTheTimerItShowed) {
   EXPECT_EQ(c.globalHotkeyBackend(), QStringLiteral("none"));
   const auto capture = trayItem(c, QStringLiteral("capture"));
   EXPECT_TRUE(capture.value("hint").toString().isEmpty());
-  QSignalSpy opened(&c, &AppController::quickCaptureRequested);
+  const QSignalSpy opened(&c, &AppController::quickCaptureRequested);
   emit tray->trayItemTriggered(capture.value("action").toString());
   EXPECT_EQ(opened.count(), 1);
 
@@ -495,7 +495,7 @@ TEST(Presence, TrayMeetingOpensItsDateAndRefusesAnIdenticalIdAfterSwitchingProfi
   const auto meeting = trayItem(c, QStringLiteral("next"));
   ASSERT_TRUE(meeting.value("enabled").toBool());
   EXPECT_TRUE(meeting.value("text").toString().contains(QStringLiteral("R&D standup")));
-  QSignalSpy opened(&c, &AppController::openEventRequested);
+  const QSignalSpy opened(&c, &AppController::openEventRequested);
   emit tray->trayItemTriggered(meeting.value("action").toString());
   ASSERT_EQ(opened.count(), 1);
   EXPECT_EQ(opened.at(0).at(0).toString(), event.id);
@@ -573,9 +573,9 @@ TEST(ReminderProfiles, CompletionKeepsForegroundSelectionNotesAndUndoWhileFinish
   c.toggleTaskSelection(id);
   const auto serial = c.pendingUndoSerial();
   const auto selected = c.selectedTaskIds();
-  QSignalSpy switches(&c, &AppController::activeProfileChanged);
-  QSignalSpy reset(c.tasks(), &QAbstractItemModel::modelReset);
-  QSignalSpy leaves(&c, &AppController::aboutToChangeActiveNote);
+  const QSignalSpy switches(&c, &AppController::activeProfileChanged);
+  const QSignalSpy reset(c.tasks(), &QAbstractItemModel::modelReset);
+  const QSignalSpy leaves(&c, &AppController::aboutToChangeActiveNote);
   QSignalSpy notices(&c, &AppController::toast);
 
   ASSERT_TRUE(c.handleNotificationUri(TwoProfiles::uri(heap::notify::taskRef(p.b, id), QStringLiteral("done"))));
@@ -633,8 +633,8 @@ TEST(ReminderProfiles, NextWorkdayMovesOnlyAStandaloneReminderInItsOwnProfile) {
   ASSERT_EQ(buttons.size(), 3);
   EXPECT_EQ(buttons.front().toMap().value("label").toString(), c.tr_("notify.action.completeReminder"));
   EXPECT_EQ(buttons.back().toMap().value("label").toString(), c.tr_("notify.action.tomorrow"));
-  QSignalSpy switches(&c, &AppController::activeProfileChanged);
-  QSignalSpy leaves(&c, &AppController::aboutToChangeActiveNote);
+  const QSignalSpy switches(&c, &AppController::activeProfileChanged);
+  const QSignalSpy leaves(&c, &AppController::aboutToChangeActiveNote);
   c.reminderAction(route, next);
   EXPECT_EQ(switches.count(), 0);
   EXPECT_EQ(leaves.count(), 0);

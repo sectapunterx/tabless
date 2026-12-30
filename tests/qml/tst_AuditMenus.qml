@@ -329,6 +329,24 @@ TestCase {
         findChild(menu, "text-edit-cut").triggered();
         compare(f.text, "");
         verify(findChild(menu, "text-edit-undo").enabled);
+        const count = menu.count;
+        menu.close();
+        tryCompare(menu, "visible", false);
+
+        // A second opening reuses the rows, in the same keyboard order,
+        // with the field's current state and a single handler per command.
+        menu.open();
+        tryVerify(() => menu.opened);
+        compare(menu.count, count);
+        const order = [];
+        for (let n = 0; n < menu.count; ++n) {
+            const row = menu.itemAt(n);
+            if (names.includes(row.objectName)) order.push(row.objectName);
+        }
+        compare(order.join(","), names.join(","));
+        verify(!findChild(menu, "text-edit-cut").enabled);
+        findChild(menu, "text-edit-undo").triggered();
+        compare(f.text, "hello world");
         menu.close();
     }
 

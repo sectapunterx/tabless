@@ -209,7 +209,9 @@ TEST(DeepLink, CaptureKeepsCodeWhitespaceLiteralEscapesAndUnicode) {
   const QString text =
       QStringLiteral("  C++\tQUrl\nhttps://example.invalid/a%2Fb?url=%23&next=#42\n") + QString(800, QChar(0x0416)) + QStringLiteral("  ");
   const auto parsed = heap::platform::parseDeepLink(heap::platform::captureDeepLink(text));
-  ASSERT_TRUE(parsed.has_value());
+  if(!parsed) {
+    FAIL() << "Capture link did not round-trip";
+  }
   EXPECT_EQ(parsed->target, text);
   const QString limit(heap::platform::kMaxDeepLinkTargetLen, QChar(0x4E00));
   EXPECT_TRUE(heap::platform::parseDeepLink(heap::platform::captureDeepLink(limit)));
