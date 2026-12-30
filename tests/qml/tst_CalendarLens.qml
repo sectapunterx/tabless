@@ -472,9 +472,14 @@ TestCase {
         compare(more._extra, mv.cells[idx].tasks.length + mv.cells[idx].events.length - 3);
     }
 
-    // DG-045 (X-Menus-Column): a right click on an empty slot opens the
-    // slot's menu at that hour; on a meeting, the meeting's menu.
-    function test_duration_choices_are_anchored_and_return_to_the_same_action() {
+    function test_duration_choices_are_anchored_and_return_to_the_same_action_data() {
+        return [{ tag: "animated", reducedMotion: false }, { tag: "instant", reducedMotion: true }];
+    }
+
+    function test_duration_choices_are_anchored_and_return_to_the_same_action(data) {
+        const settings = JSON.parse(AppController.appSettingsJson || "{}");
+        settings.appearance = Object.assign({}, settings.appearance || {}, { reducedMotion: data.reducedMotion });
+        AppController.appSettingsJson = JSON.stringify(settings);
         const lens = makeLens("day");
         const grid = lens.calendarView;
         const ev = AppController.newEventDraft(10, tc.wed);
@@ -485,6 +490,10 @@ TestCase {
         const choices = menu.lengthsMenu;
         try {
             const anchor = createTemporaryQmlObject('import QtQuick; Item { x: 360; y: 120; width: 30; height: 24 }', grid);
+            // Loader.item exists before the header and day grid have been laid out.
+            // An instant popup can open on an 18 x 0 grid, before its anchor is on screen.
+            tryVerify(() => grid.width >= anchor.x + anchor.width && grid.height >= anchor.y + anchor.height,
+                      2000, "the anchor must be inside the day grid");
             verify(menu.showFor(ev.id, null, anchor));
             tryCompare(menu, "opened", true);
             const origin = findChild(menu, "week-event-menu-length");
@@ -493,13 +502,18 @@ TestCase {
             verify(index < menu.count);
             menu.currentIndex = index;
             tryVerify(() => origin.activeFocus);
+            waitForPolish(menu.contentItem);
             const p = menu.parent.mapToItem(tc, menu.x, menu.y);
+            const expected = anchor.mapToItem(tc, 0, Math.min(anchor.height, Theme.chipH));
+            verify(Math.abs(p.x - expected.x) <= 1 && Math.abs(p.y - expected.y) <= 1,
+                   "the menu should open below its anchor: " + p + " vs " + expected);
             keyClick(Qt.Key_Right);
             tryCompare(choices, "opened", true);
             tryCompare(choices, "currentIndex", 2);
+            waitForPolish(choices.contentItem);
             const q = choices.parent.mapToItem(tc, choices.x, choices.y);
             verify(Math.abs(p.x - q.x) <= 1 && Math.abs(p.y - q.y) <= 1,
-                   "the replacement stays at the menu, not at the pointer");
+                   "the replacement stays at the menu, not at the pointer: " + q + " vs " + p);
             keyClick(Qt.Key_Left);
             tryVerify(() => !choices.visible && menu.opened && origin.activeFocus);
             compare(menu.currentIndex, index);
@@ -516,6 +530,8 @@ TestCase {
         }
     }
 
+    // DG-045 (X-Menus-Column): a right click on an empty slot opens the
+    // slot's menu at that hour; on a meeting, the meeting's menu.
     function test_slot_and_meeting_have_their_menus() {
         const lens = makeLens("day");
         const grid = lens.calendarView;
