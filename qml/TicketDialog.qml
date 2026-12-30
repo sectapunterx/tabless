@@ -28,6 +28,14 @@ QQC.Popup {
     property var controller: AppController
     property string owner: ""
     property string taskId: ""
+    property var contextIssue: ({})
+    property bool changingProject: false
+    readonly property bool inEpic: root.contextIssue.relation === "epic"
+    readonly property bool related: !!root.contextIssue.relation
+    readonly property string target: root.related
+        ? root.source.key + "\n" + root.contextIssue.relation + "\n" + root.contextIssue.key
+        : String(root.source.key || "")
+    readonly property string relatedAction: I18n.t(root.contextIssue.relation === "epic" ? "ticketForm.createInEpic" : "ticketForm.createChild")
     property var sources: []
     property var unresolved: []
     property var source: ({})
@@ -63,7 +71,7 @@ QQC.Popup {
     }
     readonly property bool showDraft: (root.creating || root.pending) && !root.linked.linked
     readonly property bool protectedFields: root.creating && !root.pending && (Object.keys(root.values).length > 0
-        || (!!parentKey.text && parentKey.text !== String(root.source.parent || "")))
+        || (!root.related && !!parentKey.text && parentKey.text !== String(root.source.parent || "")))
     readonly property string projectKey: root.jira ? project.text.trim().toUpperCase() : project.text.trim()
     readonly property bool needsParent: !!root.form.requiresParent && (!root.form.parent
         || root.form.parent !== parentKey.text.trim().toUpperCase())
@@ -75,7 +83,7 @@ QQC.Popup {
     readonly property var types: root.form.types || []
     readonly property string problem: {
         if (!root.showDraft || root.pending || root.busy || root.checkNeeded) return "";
-        if (!summary.text.trim()) return I18n.t("ticketForm.required").arg(I18n.t("ticketForm.title"));
+        if (!summary.text.trim()) return root.related ? "" : I18n.t("ticketForm.required").arg(I18n.t("ticketForm.title"));
         if (root.form.description === false && body.text) return I18n.t("ticketForm.noBody");
         if (root.form.requiresBody && !body.text.trim()) return I18n.t("ticketForm.required").arg(I18n.t("ticketForm.body"));
         return details.feedback;
@@ -83,7 +91,8 @@ QQC.Popup {
     readonly property bool creatingNow: root.action === "create" || (root.action === "waiting" && root.pending)
 
     function accountName(entry, hideSite) {
-        return [entry.name, entry.account !== entry.name ? entry.account : "", hideSite ? "" : entry.site].filter(Boolean).join(" · ");
+        const site = String(entry.site || "").split(/[?#]/)[0].replace(/^https?:\/\/(?:[^/]*@)?/i, "");
+        return [entry.name, entry.account !== entry.name ? entry.account : "", hideSite ? "" : site].filter(Boolean).join(" · ");
     }
     function choiceName(item, shortLabel) {
         if (item.choice) return [item.id, item.archived ? I18n.t("filter.archived") : item.column,
@@ -106,12 +115,20 @@ QQC.Popup {
     function pendingSources() {
         return root.sources.filter(s => root.controller.ticketDraft(root.taskId, s.key).pending).map(s => s.key);
     }
-    function start(id) {
+    function start(id, issue) {
         if (root.visible || !id) return;
         root.taskId = id;
         root.owner = root.controller.activeProfileId;
-        root.sources = root.controller.ticketSources(id);
-        if (!root.sources.length) return;
+        root.changingProject = false;
+        root.contextIssue = issue || {};
+        root.sources = root.controller.ticketSources(id).filter(s => !root.related
+            || (s.provider === "jira" && s.key === root.contextIssue.target && !!s.parent && s.write));
+        if (!root.sources.length) {
+            if (root.related) root.controller.showToast(I18n.t("ticketForm.changed"));
+            root.taskId = "";
+            root.contextIssue = ({});
+            return;
+        }
         // A lost response can belong to a different connection from the
         // first one in the list. Reopening must return to verification.
         root.unresolved = root.sources.length > 1 ? root.pendingSources() : [];
@@ -137,20 +154,20 @@ QQC.Popup {
         root.clearChoices();
         root.feedback = "";
         root.form = ({});
-        const data = root.controller.ticketDraft(root.taskId, root.source.key);
+        const data = root.controller.ticketDraft(root.taskId, root.target);
         const search = root.lookups[root.source.key] || {};
         root.pending = !!data.pending;
         root.receipt = String(data.receipt || "");
         root.creating = root.canCreate;
-        root.action = root.source.busy ? "waiting" : "";
+        root.action = (root.related ? (root.source.childRequests || []).includes(root.target) : root.source.busy) ? "waiting" : "";
         root.typeId = String(data.type || "");
         root.values = data.values || {};
-        root.draftProject = String(data.project ?? root.source.project ?? "");
+        root.draftProject = String(data.project ?? (root.related ? root.contextIssue.project : root.source.project) ?? "");
         root.lookupProject = String(search.project ?? root.draftProject);
         project.text = root.creating || root.pending ? root.draftProject : root.lookupProject;
-        parentKey.text = String(data.parent ?? root.source.parent ?? "");
+        parentKey.text = String(root.related ? root.contextIssue.key : data.parent ?? root.source.parent ?? "");
         key.text = root.pending ? root.receipt : String(search.key || "");
-        summary.text = String(data.title === undefined ? root.controller.taskById(root.taskId).title || "" : data.title);
+        summary.text = String(data.title === undefined ? (root.related ? "" : root.controller.taskById(root.taskId).title || "") : data.title);
         body.text = String(data.body || "");
         root.restoring = false;
         if (root.opened) root.focusFirst();
@@ -179,15 +196,21 @@ QQC.Popup {
         else summary.input.forceActiveFocus(Qt.TabFocusReason);
     }
     function payload() {
-        return {project: root.projectKey, type: root.typeId, title: summary.text, body: body.text,
+        const data = {project: root.projectKey, type: root.typeId, title: summary.text, body: body.text,
                 values: Object.assign({}, root.values),
                 parent: !root.form.stamp || root.form.requiresParent ? parentKey.text.trim().toUpperCase() : "",
                 stamp: root.form.stamp || ""};
+        if (root.related) {
+            data.relation = root.contextIssue.relation;
+            data.epicField = String(root.form.epicField || "");
+        }
+        return data;
     }
     function save() {
         if (root.visible && !root.busy && !root.restoring && root.creating && !root.pending && !root.linked.linked
             && root.taskId && root.owner === root.controller.activeProfileId)
-            root.controller.saveTicketDraft(root.taskId, root.source.key, root.payload());
+            root.controller.saveTicketDraft(root.taskId, root.target, root.related && !summary.text && !body.text
+                && !Object.keys(root.values).length ? {} : root.payload());
     }
     function editProject() {
         root.feedback = "";
@@ -196,7 +219,7 @@ QQC.Popup {
         root.typeId = "";
         root.form = ({});
         root.values = ({});
-        parentKey.text = "";
+        parentKey.text = root.related ? root.contextIssue.key : "";
         root.save();
     }
     function change(nextType) {
@@ -211,9 +234,10 @@ QQC.Popup {
         root.values = ({});
         root.typeId = type;
         root.form = type ? {types: root.types} : {};
-        parentKey.text = root.projectKey === root.source.project && type ? String(root.source.parent || "") : "";
+        parentKey.text = root.related ? root.contextIssue.key : root.projectKey === root.source.project && type ? String(root.source.parent || "") : "";
         if (type) root.request("form");
         else {
+            root.changingProject = root.inEpic;
             root.save();
             project.focusField();
         }
@@ -231,8 +255,9 @@ QQC.Popup {
         } else if (which === "form") {
             if (!root.creating || root.pending || !root.projectKey) return;
             root.save();
-            root.checkedParent = root.form.requiresParent ? parentKey.text.trim().toUpperCase() : "";
+            root.checkedParent = root.related || root.form.requiresParent ? parentKey.text.trim().toUpperCase() : "";
             data = {project: root.projectKey, type: root.typeId, parent: root.checkedParent};
+            if (root.related) data.relation = root.contextIssue.relation;
         } else {
             // Looking up a link never needs the separate creation draft.
             if (which === "find") {
@@ -245,7 +270,7 @@ QQC.Popup {
         }
         root.action = which;
         root.feedback = "";
-        root.controller.ticketAction(root.taskId, root.source.key, which, data);
+        root.controller.ticketAction(root.taskId, root.target, which, data);
     }
     function ask() {
         if (!root.ready || confirmation.visible || reset.visible) return;
@@ -266,7 +291,8 @@ QQC.Popup {
         return true;
     }
     onOpened: {
-        if (root.unresolved.length > 1) sourcesBox.forceActiveFocus(Qt.TabFocusReason);
+        if (root.related && !root.busy && !root.pending) root.request("form");
+        else if (root.unresolved.length > 1) sourcesBox.forceActiveFocus(Qt.TabFocusReason);
         else root.focusFirst();
     }
     onAboutToHide: {
@@ -279,6 +305,7 @@ QQC.Popup {
         root.owner = "";
         root.action = "";
         root.source = ({});
+        root.contextIssue = ({});
         root.sources = [];
         root.unresolved = [];
         root.submitted = ({});
@@ -307,7 +334,7 @@ QQC.Popup {
         }
         function onTicketActionFinished(id: string, target: string, result: var, error: string) {
             if (id !== root.taskId) return;
-            if (target !== root.source.key) {
+            if (target !== root.target) {
                 // A request left running before reopening can finish while
                 // another account is selected. Update only its menu marker.
                 if (root.unresolved.includes(target) && root.current()) root.unresolved = root.pendingSources();
@@ -321,7 +348,7 @@ QQC.Popup {
             root.action = "";
             leave.close();
             root.feedback = error;
-            const data = root.controller.ticketDraft(root.taskId, root.source.key);
+            const data = root.controller.ticketDraft(root.taskId, root.target);
             if (root.sources.length > 1 && !!data.pending !== root.pending) root.unresolved = root.pendingSources();
             root.pending = !!data.pending;
             root.receipt = String(data.receipt || "");
@@ -347,6 +374,7 @@ QQC.Popup {
             } else if (result.linked) {
                 root.linked = result;
             } else if (result.stamp) {
+                root.changingProject = false;
                 root.form = result;
                 root.typeId = String(result.type || "");
                 if (result.requiresParent && !result.parent && !!parentKey.text.trim() && !root.checkedParent) {
@@ -365,7 +393,8 @@ QQC.Popup {
         property string review: ""
         property string fieldSummary: ""
         width: Theme.popupWidth(Theme.px(root.compact ? 530 : 660), QQC.Overlay.overlay)
-        title: I18n.t("ticketForm.confirm")
+        title: root.related ? I18n.t(root.inEpic ? "ticketForm.confirmEpic" : "ticketForm.confirmChild").arg(root.contextIssue.key || "")
+                            : I18n.t("ticketForm.confirm")
         eyebrow: [root.accountName(root.source), root.submitted.project].filter(Boolean).join(" · ")
         fact: String(root.submitted.title || "") + (review ? "\n" + review : "")
               + (root.submitted.body ? "\n\n" + root.submitted.body : "")
@@ -383,7 +412,7 @@ QQC.Popup {
             },
             PillButton {
                 objectName: "ticket-confirm-send"
-                text: I18n.t("ticketForm.create")
+                text: root.related ? I18n.t("ticketForm.createJira") : I18n.t("ticketForm.create")
                 enabled: confirmation.opened && root.unchanged() && !!root.taskId
                 onClicked: {
                     if (!enabled) return;
@@ -438,7 +467,7 @@ QQC.Popup {
         Keys.onEscapePressed: event => { if (!event.isAutoRepeat) root.dismissTop(); }
         RowLayout {
             Layout.fillWidth: true
-            Caption { text: I18n.t("taskdoc.add.ticket"); font.weight: Theme.fwTitle; font.pixelSize: Theme.fsMd; color: Theme.text }
+            Caption { text: root.related ? root.relatedAction : I18n.t("taskdoc.add.ticket"); font.weight: Theme.fwTitle; font.pixelSize: Theme.fsMd; color: Theme.text }
             PillButton {
                 id: closeButton
                 objectName: "ticket-close"
@@ -466,7 +495,7 @@ QQC.Popup {
             onActivated: index => { if (root.sources[index] && root.sources[index].key !== root.source.key) root.selectSource(index); }
         }
         RowLayout {
-            visible: !root.pending && !root.linked.linked && root.canCreate
+            visible: !root.related && !root.pending && !root.linked.linked && root.canCreate
             enabled: !root.busy
             PillButton {
                 objectName: "ticket-new"
@@ -503,7 +532,7 @@ QQC.Popup {
                 spacing: root.compact ? Theme.spSm : Theme.spMd
                 TextMetrics { id: accountMeter; font: sourcesBox.font; text: root.accountName(root.source) }
                 Caption {
-                    visible: !!text && (!sourcesBox.visible || accountMeter.advanceWidth + Theme.px(58) > sourcesBox.width)
+                    visible: !root.related && !!text && (!sourcesBox.visible || accountMeter.advanceWidth + Theme.px(58) > sourcesBox.width)
                     text: root.accountName(root.source, !!root.choiceUrl || !!root.linked.url)
                 }
                 Caption {
@@ -533,8 +562,9 @@ QQC.Popup {
                 }
                 Caption {
                     visible: !!root.linked.linked
-                    text: I18n.t("ticketForm.confirmed").arg(root.linked.key || "") + "\n" + String(root.linked.title || "")
-                          + "\n" + String(root.linked.url || "")
+                    text: (root.related ? I18n.t("ticketForm.createdChild").arg(root.linked.key || "").arg(root.contextIssue.key || "")
+                                        : I18n.t("ticketForm.confirmed").arg(root.linked.key || "")) + "\n" + String(root.linked.title || "")
+                          + (root.related ? "" : "\n" + String(root.linked.url || ""))
                     color: Theme.text
                 }
                 Caption {
@@ -576,14 +606,33 @@ QQC.Popup {
                     text: root.localCopies ? (root.pending && root.selection.title === summary.text ? "" : root.selection.title || "")
                         : choicesBox.implicitContentWidth + Theme.px(46) > choicesBox.width ? choicesBox.currentText : ""
                 }
+                RowLayout {
+                    visible: root.related && !root.pending && !root.linked.linked && !root.changingProject
+                    Layout.fillWidth: true
+                    Caption {
+                        text: [root.contextIssue.key, root.form.parentTitle || root.contextIssue.summary].filter(Boolean).join(" · ")
+                        color: Theme.text
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
+                    PillButton {
+                        objectName: "ticket-child-project"
+                        visible: root.inEpic
+                        text: root.projectKey + " ▾"
+                        Accessible.name: I18n.t("ticketForm.change") + " · " + root.projectKey
+                        actionHint: I18n.t("ticketForm.change")
+                        small: true
+                        onClicked: root.change("")
+                    }
+                }
                 GridLayout {
                     Layout.fillWidth: true
-                    visible: !root.linked.linked && !root.receipt
+                    visible: !root.linked.linked && !root.receipt && (!root.related || root.changingProject || typeRow.visible || key.visible)
                     columns: sheet.width >= Theme.px(448) && !root.pending && (typeRow.visible || key.visible) ? 2 : 1
                     columnSpacing: Theme.spMd
                     rowSpacing: Theme.spSm
                     RowLayout {
-                        visible: !root.pending
+                        visible: !root.pending && (!root.related || root.changingProject)
                         Layout.preferredWidth: 3
                         Layout.fillWidth: true
                         DialogField {
@@ -599,7 +648,7 @@ QQC.Popup {
                                 else if (check.visible && check.enabled) root.request("form");
                                 else summary.focusField();
                             }
-                            Binding { target: project.input; property: "readOnly"; value: root.protectedFields }
+                            Binding { target: project.input; property: "readOnly"; value: (root.related && !root.changingProject) || root.protectedFields }
                             Connections {
                                 target: project.input
                                 function onTextEdited() { root.editProject(); }
@@ -607,7 +656,7 @@ QQC.Popup {
                         }
                         PillButton {
                             objectName: "ticket-change-project"
-                            visible: root.protectedFields
+                            visible: !root.related && root.protectedFields
                             Layout.alignment: Qt.AlignBottom
                             text: I18n.t("ticketForm.change")
                             small: true
@@ -637,7 +686,7 @@ QQC.Popup {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 2
                         spacing: Theme.spXs
-                        visible: root.showDraft && !root.pending && root.types.length > 0
+                        visible: root.showDraft && !root.pending && root.types.length > (root.related ? 1 : 0)
                         Caption { text: I18n.t("ticketForm.type"); font.pixelSize: Theme.fsXs }
                         AppComboBox {
                             id: typeBox
@@ -660,7 +709,7 @@ QQC.Popup {
                     fieldName: "ticket-parent"
                     maximumLength: 2147483647
                     label: I18n.t("ticketForm.parent") + " *"
-                    visible: root.showDraft && !root.pending && root.form.requiresParent === true
+                    visible: !root.related && root.showDraft && !root.pending && root.form.requiresParent === true
                     mono: true
                     onAccepted: if (!parentKey.input.inputMethodComposing && check.visible && check.enabled) root.request("form")
                     Connections {
@@ -742,7 +791,7 @@ QQC.Popup {
                     validated: !!root.form.stamp
                     fields: root.form.fields || []
                     taskId: root.taskId
-                    address: String(root.source.key || "")
+                    address: root.target
                     project: String(root.form.project || "")
                     values: root.values
                     server: !!root.form.server
@@ -771,7 +820,7 @@ QQC.Popup {
                 objectName: "ticket-form-check"
                 visible: root.showDraft && !root.pending && root.checkNeeded
                 enabled: !!root.projectKey && (!root.form.requiresParent || !!parentKey.text.trim())
-                text: I18n.t(root.form.requiresParent ? "ticketForm.checkParent" : "ticketForm.checkProject")
+                text: I18n.t(root.changingProject ? "ticketForm.checkProject" : root.related ? "ticketForm.retryRelated" : root.form.requiresParent ? "ticketForm.checkParent" : "ticketForm.checkProject")
                 primary: true
                 onClicked: root.request("form")
             }
@@ -779,7 +828,8 @@ QQC.Popup {
                 visible: !root.pending && root.showDraft && !root.checkNeeded
                 objectName: "ticket-create"
                 enabled: root.ready
-                text: I18n.t("ticketForm.create")
+                solid: root.related && enabled
+                text: root.related ? I18n.t("ticketForm.checkCreate") : I18n.t("ticketForm.create")
                 actionHint: text + (Qt.platform.os === "osx" ? "  ⌘↵" : "  Ctrl+Enter")
                 primary: true
                 onClicked: root.ask()

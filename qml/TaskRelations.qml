@@ -1,4 +1,5 @@
 pragma ComponentBehavior: Bound
+import "IssueType.js" as IssueKind
 import QtQuick
 import QtQuick.Layouts
 import TodoCpp
@@ -23,6 +24,11 @@ ColumnLayout {
     // The issues the tracker puts around this one (dogfood 2026-10-30 #12),
     // read only and above the hand-drawn ones: part of, sub-tasks, an
     // epic's issues, the tracker's own links by kind. Never removed here.
+    property var ticket: ({})
+    readonly property bool jira: root.ticket.provider === "jira" && !!root.ticket.key
+    readonly property bool epic: (root.ticket.details || {}).isEpic === true || IssueKind.kind(root.ticket.issueType) === "epic"
+    readonly property bool allowChild: root.jira && !(root.ticket.details || {}).isSubtask && IssueKind.kind(root.ticket.issueType) !== "subtask"
+
     property string trackerName: ""
     readonly property var tracker: root.rev >= 0 && root.taskId.length > 0 ? AppController.trackerRelations(root.taskId) : ({})
     readonly property int _trackerCount: root.tracker.count || 0
@@ -32,18 +38,24 @@ ColumnLayout {
     // An epic's issues past the first eight, shown on "ещё N".
     property bool _allEpic: false
     onTaskIdChanged: {
+        if (relatedIssue.visible) relatedIssue.close();
         root._allEpic = false;
         root.finish(true);
     }
 
     // Not in the sheets' meta column (DG-061): drawn only while there are
     // links or one is being added ("+ свойство → Связь" starts it).
-    readonly property bool shown: root.links.length > 0 || root._adding.length > 0 || root._trackerCount > 0
+    readonly property bool shown: root.allowChild || root.links.length > 0 || root._adding.length > 0 || root._trackerCount > 0
 
-    // An issue opens here when it is a card here, else in the tracker.
+    RelatedIssueDialog {
+        id: relatedIssue
+        onOpenTask: id => root.openTask(id)
+    }
+
     function openIssue(issue) {
         if (!issue) return;
         if (String(issue.localId || "").length > 0) root.openTask(issue.localId);
+        else if (root.jira && issue.key) relatedIssue.start(root.taskId, issue);
         else if (AppController.isSafeLink(String(issue.url || ""))) AppController.openExternalLink(issue.url);
     }
 
@@ -116,7 +128,7 @@ ColumnLayout {
                 Layout.maximumWidth: issueRow.width * (issueRow.stacked ? 0.48 : 0.28)
                 Layout.minimumWidth: 0
                 text: issueRow.note.length > 0 ? issueRow.note
-                        : (issueRow.here ? String(issueRow.issue.status || "") : "↗ " + issueRow.trackerName)
+                        : (issueRow.here || root.jira ? String(issueRow.issue.status || "") : "↗ " + issueRow.trackerName)
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 color: Theme.textMuted
@@ -128,7 +140,7 @@ ColumnLayout {
             id: rowCA
             enabled: !issueRow.isSelf && (issueRow.here || !!issueRow.issue.url)
             label: [ref.text, summary.text, stateLabel.text].filter(Boolean).join(" · ")
-            tip: issueRow.here ? label : label + "\n" + I18n.t("relations.openInTracker").arg(issueRow.trackerName)
+            tip: issueRow.here || root.jira ? label : label + "\n" + I18n.t("relations.openInTracker").arg(issueRow.trackerName)
             onActivated: issueRow.open(issueRow.issue)
         }
     }
@@ -264,6 +276,15 @@ ColumnLayout {
         onOpen: (issue) => root.openIssue(issue)
     }
 
+    PillButton {
+        objectName: "task-doc-new-child"
+        visible: root.allowChild
+        Layout.maximumWidth: root.width
+        text: "+ " + I18n.t(root.epic ? "ticketForm.createInEpic" : "ticketForm.createChild")
+        small: true
+        onClicked: relatedIssue.start(root.taskId, { key: root.ticket.key, issueType: root.ticket.issueType,
+            summary: AppController.taskById(root.taskId).title, details: root.ticket.details, url: root.ticket.url }, true)
+    }
     GroupHead {
         objectName: "task-doc-rel-subtasks"
         visible: (root.tracker.subtasks || []).length > 0

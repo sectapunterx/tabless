@@ -492,6 +492,124 @@ TEST_F(JiraEditNetwork, ServerSubtaskRequiresAnAvailableParentRequiredFieldsAndV
   EXPECT_EQ(payload.value(QStringLiteral("customfield_2")).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("1"));
 }
 
+TEST_F(JiraEditNetwork, EpicChildUsesServerFieldOrCloudParentAndReadsBackTheRelationship) {
+  for(const bool serverMode : {true, false}) {
+    SCOPED_TRACE(serverMode);
+    FakeHttpServer server;
+    const QByteArray api = serverMode ? "/rest/api/2" : "/rest/api/3";
+    const auto get = "GET " + api + "/issue/";
+    const auto meta = get + "createmeta/DC/issuetypes";
+    const auto post = "POST " + api + "/issue";
+    server.route(meta,
+                 {200, R"({"values":[{"id":"7","name":"Subtask","subtask":true},{"id":"6","name":"Epic"},{"id":"9","name":"Task"}]})", {}});
+    const QByteArray field =
+        serverMode
+            ? R"({"fieldId":"customfield_17981","name":"Programme","required":true,"schema":{"custom":"com.pyxis.greenhopper.jira:gh-epic-link","type":"any"}})"
+            : R"({"key":"parent","required":false})";
+    server.route(meta + "/9", {200, "{\"values\":[{\"fieldId\":\"summary\"}," + field + "]}", {}});
+    server.route(
+        get + "ROAD-15",
+        {200,
+         R"({"key":"ROAD-15","id":"1015","fields":{"project":{"key":"ROAD"},"summary":"Team release","issuetype":{"name":"Epic","subtask":false}}})",
+         {}});
+    server.route(post, {201, R"({"key":"DC-8","id":"10008"})", {}});
+    const QByteArray link =
+        serverMode ? R"("customfield_17981":"ROAD-15")" : R"("parent":{"key":"ROAD-15","fields":{"issuetype":{"name":"Epic"}}})";
+    server.route(get + "DC-8", {200, R"({"key":"DC-8","fields":{"project":{"key":"DC"},"summary":"New issue",)" + link + "}}", {}});
+    JiraProvider provider;
+    provider.setConfig(server.base(), serverMode ? QString{} : QStringLiteral("dev@example.test"), QStringLiteral("pat"), {});
+    provider.setDeployment(serverMode ? JiraDeployment::Server : JiraDeployment::Cloud);
+    provider.setIssueCreationEnabled(true);
+    QJsonObject input = QJsonDocument::fromJson(R"({"project":"DC","relation":"epic","parent":"ROAD-15","title":"New issue"})").object();
+    bool finished = false;
+    QString error;
+    QJsonObject form;
+    provider.ticketForm(input, [&](const QJsonObject& value, const QString& failure) {
+      form = value;
+      error = failure;
+      finished = true;
+    });
+    ASSERT_TRUE(heap::testing::waitFor(finished));
+    ASSERT_TRUE(error.isEmpty()) << error.toStdString();
+    EXPECT_EQ(form.value(QStringLiteral("parentTitle")).toString(), QStringLiteral("Team release"));
+    EXPECT_EQ(form.value(QStringLiteral("types")).toArray().size(), 1);
+    EXPECT_TRUE(form.value(QStringLiteral("fields")).toArray().isEmpty());
+    EXPECT_FALSE(server.seen().contains(post));
+    input.insert(QStringLiteral("type"), form.value(QStringLiteral("type")));
+    input.insert(QStringLiteral("stamp"), form.value(QStringLiteral("stamp")));
+    finished = false;
+    heap::integrations::ExternalTask created;
+    provider.createTicket(
+        input,
+        [] {
+          return true;
+        },
+        [&](const heap::integrations::ExternalTask& issue, const QString&, const QString& failure) {
+          created = issue;
+          error = failure;
+          finished = true;
+        });
+    ASSERT_TRUE(heap::testing::waitFor(finished));
+    ASSERT_TRUE(error.isEmpty()) << error.toStdString();
+    EXPECT_EQ(server.seen().count(post), 1);
+    const auto fields = QJsonDocument::fromJson(server.lastRequest(post).body).object().value(QStringLiteral("fields")).toObject();
+    EXPECT_EQ(fields.value(QStringLiteral("issuetype")).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("9"));
+    EXPECT_EQ(fields.contains(QStringLiteral("parent")), !serverMode);
+    EXPECT_EQ(fields.contains(QStringLiteral("customfield_17981")), serverMode);
+    if(serverMode) {
+      EXPECT_EQ(fields.value(QStringLiteral("customfield_17981")).toString(), QStringLiteral("ROAD-15"));
+    } else {
+      EXPECT_EQ(fields.value(QStringLiteral("parent")).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("1015"));
+    }
+    EXPECT_EQ(created.details.value(QStringLiteral("parent")).toObject().value(QStringLiteral("key")).toString(),
+              QStringLiteral("ROAD-15"));
+  }
+}
+
+TEST_F(JiraEditNetwork, NeverCreatesAnUnparentedFallbackWhenEpicLinkIsUnavailable) {
+  const auto field = heap::integrations::parseJiraEpicLinkField(
+      R"([{"id":"customfield_3","name":"Epic Link"},{"id":"customfield_8","name":"Programme","schema":{"custom":"com.pyxis.greenhopper.jira:gh-epic-link"}}])");
+  EXPECT_EQ(field, QStringLiteral("customfield_8"));
+  const auto parsed = heap::integrations::parseJiraIssues(
+      R"({"issues":[{"key":"DC-16","fields":{"project":{"key":"DC"},"summary":"Build","customfield_8":"ROAD-15"}},
+                      {"key":"DC-17","fields":{"project":{"key":"DC"},"summary":"Tests","customfield_8":"ROAD-15","parent":{"key":"DC-16"}}}]})",
+      QStringLiteral("https://issues.example.test/jira"),
+      {},
+      {},
+      {},
+      field);
+  ASSERT_EQ(parsed.size(), 2);
+  const auto parent = parsed.at(0).details.value(QStringLiteral("parent")).toObject();
+  EXPECT_EQ(parent.value(QStringLiteral("key")).toString(), QStringLiteral("ROAD-15"));
+  EXPECT_EQ(parent.value(QStringLiteral("url")).toString(), QStringLiteral("https://issues.example.test/jira/browse/ROAD-15"));
+  EXPECT_EQ(parsed.at(1).details.value(QStringLiteral("parent")).toObject().value(QStringLiteral("key")).toString(),
+            QStringLiteral("DC-16"));
+  FakeHttpServer server;
+  const QByteArray meta = "GET /rest/api/2/issue/createmeta/DC/issuetypes";
+  server.route(meta, {200, R"({"values":[{"id":"9","name":"Task"}]})", {}});
+  server.route(
+      meta + "/9",
+      {200, R"({"values":[{"fieldId":"summary"},{"fieldId":"customfield_8","name":"Epic Link","schema":{"type":"string"}}]})", {}});
+  JiraProvider provider;
+  provider.setConfig(server.base(), {}, QStringLiteral("pat"), {});
+  provider.setDeployment(JiraDeployment::Server);
+  provider.setIssueCreationEnabled(true);
+  auto input =
+      QJsonDocument::fromJson(R"({"project":"DC","relation":"epic","parent":"ROAD-15","title":"New issue","stamp":"outdated"})").object();
+  bool finished = false;
+  provider.createTicket(
+      input,
+      [] {
+        return true;
+      },
+      [&](const heap::integrations::ExternalTask&, const QString&, const QString& failure) {
+        EXPECT_EQ(failure, QStringLiteral("ticketForm.noEpicField"));
+        finished = true;
+      });
+  ASSERT_TRUE(heap::testing::waitFor(finished));
+  EXPECT_FALSE(server.seen().contains("POST /rest/api/2/issue"));
+}
+
 TEST_F(JiraEditNetwork, CloudCreateDoesNotRetryAnUnconfirmedWrite) {
   FakeHttpServer server;
   const QByteArray meta = "GET /rest/api/3/issue/createmeta/HT/issuetypes";

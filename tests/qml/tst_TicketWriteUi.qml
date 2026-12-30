@@ -68,6 +68,48 @@ TestCase {
         return fields;
     }
 
+    function test_parent_context_requests_the_right_kind_and_never_touches_another_draft() {
+        const dialog = createTemporaryObject(ticket, host);
+        const api = dialog.controller;
+        api.available = [api.available[1], Object.assign({}, api.available[0], {parent:"PAY-218"})];
+        api.drafts = {jira1:{title:"Existing draft",project:"API"}};
+        const context = {target:"jira1", key:"ROAD-15", project:"PAY", relation:"epic", summary:"Rollout"};
+        dialog.start("local", context);
+        tryCompare(dialog, "opened", true);
+        compare(api.sent.length, 1);
+        const target = api.sent[0].source;
+        verify(target !== "jira1");
+        compare(api.sent[0].data, {project:"PAY",type:"",relation:"epic",parent:"ROAD-15"});
+        compare(api.sent[0].action, "form");
+        api.ticketActionFinished("local",target,{stamp:"checked",project:"PAY",type:"1",types:[{id:"1",label:"Task"}],
+            requiresParent:true,parent:"ROAD-15",parentTitle:"Rollout",epicField:"customfield_2",fields:[]},"");
+        const title = findChild(dialog, "ticket-title");
+        compare(title.text, "");
+        verify(!findChild(dialog,"ticket-existing").visible);
+        verify(!findChild(dialog,"ticket-parent").visible);
+        title.text = "Publish package";
+        verify(dialog.ready);
+        dialog.ask();
+        const confirm = findChild(dialog, "ticket-confirm");
+        tryCompare(confirm, "opened", true);
+        verify(confirm.fact.includes("ROAD-15") && confirm.fact.includes("Publish package"));
+        keyClick(Qt.Key_Escape);
+        tryCompare(confirm, "visible", false);
+        compare(api.sent.length, 1);
+        dialog.ask();
+        tryCompare(confirm, "opened", true);
+        findChild(confirm, "ticket-confirm-send").clicked();
+        compare(api.sent.length, 2);
+        compare(api.sent[1].source, target);
+        compare(api.sent[1].action, "create");
+        compare(api.sent[1].data.parent, "ROAD-15");
+        compare(api.sent[1].data.epicField, "customfield_2");
+        compare(api.drafts.jira1.title, "Existing draft");
+        api.ticketActionFinished("local",target,{linked:"new",key:"PAY-333",title:"Publish package"},"");
+        verify(findChild(dialog, "ticket-open").visible);
+        dialog.close();
+    }
+
     function test_lookup_hides_private_draft_and_reopening_the_form_restores_it() {
         const dialog = start();
         const api = dialog.controller;

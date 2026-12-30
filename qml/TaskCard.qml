@@ -10,7 +10,6 @@ import "PlainText.js" as MdPlain
 import "Motion.js" as Motion
 import "TaskDates.js" as TaskDates
 import "Effort.js" as Effort
-import "IssueType.js" as IssueTypeKind
 
 Rectangle {
     id: card
@@ -67,7 +66,7 @@ Rectangle {
     readonly property var _relations: card._ticket.details || ({})
     readonly property var _subs: card._relations.subtasks || []
     readonly property var _parentIssue: card._relations.parent || ({})
-    readonly property string _parentKey: IssueTypeKind.kind(card._parentIssue.issueType) === "epic" ? "" : String(card._parentIssue.key || "")
+    readonly property string _parentKey: String(card._parentIssue.key || "")
     readonly property string _parentTitle: String(card._parentIssue.summary || "")
 
     // Open the card's menu from the keyboard (board key M, or the Menu key),

@@ -265,8 +265,8 @@ QVariantList AppController::taskListRows(const QString& query,
       if(t.externalProvider == QStringLiteral("jira")) {
         const auto parent = t.externalMeta.details.value(QStringLiteral("parent")).toObject();
         const auto type = parent.value(QStringLiteral("issueType")).toString().toLower();
-        if(!parent.isEmpty() && type != QStringLiteral("epic") && type != QStringLiteral("эпик")) {
-          if(tree) {
+        if(!parent.isEmpty()) {
+          if(tree && type != QStringLiteral("epic") && type != QStringLiteral("эпик")) {
             if(!issues) {
               issues.emplace(own);
             }

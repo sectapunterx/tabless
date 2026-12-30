@@ -543,9 +543,9 @@ Item {
         id: locateLater
         readonly property var hints: Qt.styleHints
         interval: hints.mouseDoubleClickInterval
-        onTriggered: root._locateParent()
+        onTriggered: root._locateParent(true)
     }
-    function _locateParent() {
+    function _locateParent(openIfHidden) {
         const id = root.highlightedParent;
         if (!id) return;
         const status = root._statusOfTask(id);
@@ -555,19 +555,22 @@ Item {
             if (id !== root.highlightedParent) return;
             if (!root.revealTask(id, true)) {
                 root.highlightedParent = "";
-                const task = AppController.taskById(id);
-                AppController.showToast(I18n.t("board.parentFiltered").arg(task && task.ticket ? task.ticket.key : id));
+                if (openIfHidden === true && !root.coveredWidth) root.taskClicked(id);
             }
         });
     }
+    RelatedIssueDialog {
+        id: relatedIssue
+        onOpenTask: id => root.taskClicked(id)
+    }
     function followParent(childId, open) {
-        const issue = AppController.trackerRelations(childId).parent;
+        const relations = AppController.trackerRelations(childId);
+        const issue = relations.parent || relations.epic;
         if (!issue) return;
         locateLater.stop();
         root.highlightedParent = String(issue.localId || "");
         if (!root.highlightedParent) {
-            if (open && AppController.isSafeLink(String(issue.url || ""))) AppController.openExternalLink(issue.url);
-            else AppController.showToast(I18n.t("board.parentMissing").arg(issue.key));
+            relatedIssue.start(childId, issue);
             return;
         }
         root.cursorVisible = false;

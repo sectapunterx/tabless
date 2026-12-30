@@ -522,6 +522,7 @@ qt_add_qml_module(heap_core
         qml/AuthorAvatar.qml
         qml/ReviewDiff.js
         qml/ReviewEntry.qml
+        qml/RelatedIssueDialog.qml
         qml/TicketDialog.qml
         qml/TrackerFormFields.qml
         qml/CiPopover.qml

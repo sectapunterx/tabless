@@ -57,6 +57,10 @@ Item {
         root.collapsedParents = next;
         root._layout();
     }
+    RelatedIssueDialog {
+        id: relatedIssue
+        onOpenTask: id => root.taskClicked(id)
+    }
     signal taskClicked(string id)
     signal otherProfileTaskClicked(string id, string profileId)
     signal createRequested()
@@ -911,6 +915,18 @@ Item {
                                     elide: Text.ElideRight
                                 }
                                 Text {
+                                    id: parentLabel
+                                    objectName: "list-row-parent"
+                                    ClickArea {
+                                        objectName: "list-parent-link"
+                                        enabled: row.showParent && !row.elsewhere
+                                        label: parentLabel.text
+                                        tip: parentLabel.text
+                                        onActivated: {
+                                            const links = AppController.trackerRelations(row.taskId);
+                                            relatedIssue.start(row.taskId, links.parent || links.epic);
+                                        }
+                                    }
                                     visible: row.showParent || (!!row.modelData.reminder && !root.showDate
                                         && !root._archive && Workspace.listCol("date"))
                                     Layout.fillWidth: true

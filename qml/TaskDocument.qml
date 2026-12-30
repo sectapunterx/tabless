@@ -3644,6 +3644,7 @@ FocusScope {
                 Layout.bottomMargin: Theme.sp3xl
                 taskId: root.taskId
                 rev: root._rev
+                ticket: root._ticket
                 visible: relations.shown
                 onRevealRequested: item => root.revealInput(item)
                 onReturnToDocument: root.focusDocument()

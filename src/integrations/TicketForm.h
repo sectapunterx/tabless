@@ -38,6 +38,16 @@ inline bool jiraKey(const QString& project, const QString& key) {
   return match.hasMatch() && match.captured(1) == project;
 }
 
+inline bool isEpicField(const QJsonObject& field) {
+  return text(field.value(QStringLiteral("schema")).toObject(), "custom") == QLatin1String("com.pyxis.greenhopper.jira:gh-epic-link");
+}
+
+inline bool jiraEpic(const QJsonObject& type) {
+  const auto name = text(type, "name").toLower();
+  return type.contains(QStringLiteral("hierarchyLevel")) ? type.value(QStringLiteral("hierarchyLevel")).toInt(-1) == 1
+                                                         : name == QLatin1String("epic") || name == QStringLiteral("эпик");
+}
+
 inline QString stamp(const QJsonObject& form) {
   return QString::fromLatin1(
       QCryptographicHash::hash(QJsonDocument(form).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());

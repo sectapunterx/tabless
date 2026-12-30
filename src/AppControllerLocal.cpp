@@ -815,7 +815,8 @@ QVariantMap AppController::trackerRelations(const QString& id) const {
     return {};
   }
   const QJsonObject& details = self.externalMeta.details;
-  const bool selfIsEpic = self.externalMeta.issueType.compare(QStringLiteral("epic"), Qt::CaseInsensitive) == 0 ||
+  const bool selfIsEpic = details.value(QStringLiteral("isEpic")).toBool() ||
+                          self.externalMeta.issueType.compare(QStringLiteral("epic"), Qt::CaseInsensitive) == 0 ||
                           self.externalMeta.issueType.compare(QStringLiteral("эпик"), Qt::CaseInsensitive) == 0;
   if(!details.contains(QStringLiteral("parent")) && !details.contains(QStringLiteral("subtasks")) &&
      !details.contains(QStringLiteral("links")) && !selfIsEpic) {
