@@ -231,7 +231,7 @@ Popup {
     // 16px all round (sheet X-Oth-Capture, R4-075).
     padding: Theme.sp2xl
     contentItem: ColumnLayout {
-        spacing: Theme.spSm
+        spacing: Theme.spLg
         Keys.onEscapePressed: e => {
             e.accepted = true;
             if (!e.isAutoRepeat) root.dismissTop();
@@ -241,22 +241,38 @@ Popup {
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spMd
+            Icon {
+                name: "notebook"
+                size: Theme.fsMd
+                color: Theme.accentStrong
+            }
+            Text {
+                visible: root.availableWidth >= Theme.px(450)
+                text: I18n.t("quickNote.title")
+                textFormat: Text.PlainText
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+                font.weight: Theme.fwHeading
+            }
             Text {
                 objectName: "quick-note-profile"
-                Layout.maximumWidth: root.availableWidth * 0.4
+                Layout.maximumWidth: root.availableWidth * 0.36
+                Layout.minimumWidth: 0
                 text: I18n.t("quickNote.toSelf").arg(AppController.profileById(root._owner).name || "")
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                color: Theme.text
+                color: Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
-                font.weight: Theme.fwHeading
+                font.weight: Theme.fwBody
             }
             Item { Layout.fillWidth: true }
             Text {
                 objectName: "quick-note-hint"
                 visible: !root._targetId && root.hasText
-                Layout.maximumWidth: root.availableWidth * 0.55
+                Layout.maximumWidth: root.availableWidth * (root.availableWidth < Theme.px(450) ? 0.56 : 0.43)
+                Layout.minimumWidth: 0
                 textFormat: Text.PlainText
                 text: root._restored ? I18n.t("capture.draftResumed") : I18n.t("quickNote.hintEsc")
                 elide: Text.ElideRight
@@ -267,7 +283,8 @@ Popup {
             MenuChoice {
                 objectName: "quick-note-target"
                 visible: !!root._targetId
-                Layout.maximumWidth: root.availableWidth * 0.55
+                Layout.maximumWidth: root.availableWidth * (root.availableWidth < Theme.px(450) ? 0.56 : 0.43)
+                Layout.minimumWidth: 0
                 // Where it goes, before it goes there.
                 text: root._targetText
                 available: !!root._targetId
@@ -320,9 +337,16 @@ Popup {
                 placeholderText: I18n.t("quickNote.placeholder")
                 placeholderTextColor: Theme.textDim
                 selectByMouse: true
-                leftPadding: 0
-                rightPadding: 0
-                background: Item {}
+                leftPadding: Theme.spMd
+                rightPadding: Theme.spMd
+                topPadding: Theme.spMd
+                bottomPadding: Theme.spMd
+                background: Rectangle {
+                    color: Theme.panel2
+                    radius: Theme.radiusMd
+                    border.width: 1
+                    border.color: editor.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
+                }
 
                 onTextChanged: {
                     at.refresh();
@@ -334,21 +358,20 @@ Popup {
                     if (editor.inputMethodComposing) return;
                     // ── Mention-dropdown navigation has top priority ──
                     if (at.isOpen) {
-                        if (e.key === Qt.Key_Down) {
+                        if (e.key === Qt.Key_Down && e.modifiers === Qt.NoModifier) {
                             at.moveSelection(+1);
                             e.accepted = true;
                             return;
                         }
-                        if (e.key === Qt.Key_Up) {
+                        if (e.key === Qt.Key_Up && e.modifiers === Qt.NoModifier) {
                             at.moveSelection(-1);
                             e.accepted = true;
                             return;
                         }
-                        if (e.key === Qt.Key_Tab) {
-                            if (at.accept()) {
-                                e.accepted = true;
-                                return;
-                            }
+                        if (e.key === Qt.Key_Tab && e.modifiers === Qt.NoModifier) {
+                            if (!e.isAutoRepeat) at.accept();
+                            e.accepted = true;
+                            return;
                         }
                         if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter)
                             && !(e.modifiers & (Qt.ShiftModifier | Qt.ControlModifier))) {
@@ -496,7 +519,7 @@ Popup {
                 objectName: "quick-note-save"
                 Layout.columnSpan: footer.narrow ? 2 : 1
                 Layout.alignment: Qt.AlignRight
-                solid: true
+                primary: true
                 enabled: root.hasText
                 text: I18n.t(!root.forceNew && root._targetId ? "quickNote.append" : "quickNote.record")
                 keyHint: root.availableWidth >= Theme.px(225) ? AppController.keyText("Ctrl+Enter") : ""

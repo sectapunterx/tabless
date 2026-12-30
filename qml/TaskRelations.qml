@@ -36,9 +36,13 @@ ColumnLayout {
     property string _adding: ""
     property var _form: null
     // An epic's issues past the first eight, shown on "ещё N".
+    readonly property int subtaskCount: (root.tracker.subtasks || []).length
+    readonly property bool onlySubtasks: !root.epic && (root.allowChild || root.subtaskCount > 0)
+        && !root.tracker.parent && !root.tracker.epic && !root.links.length && root._trackerCount <= root.subtaskCount
     property bool _allEpic: false
     onTaskIdChanged: {
         if (relatedIssue.visible) relatedIssue.close();
+        linkMenu.close();
         root._allEpic = false;
         root.finish(true);
     }
@@ -65,9 +69,9 @@ ColumnLayout {
         else if (AppController.isSafeLink(String(issue.url || ""))) AppController.openExternalLink(issue.url);
     }
 
-    // Wide rows show all three fields together. In a narrow inspector,
-    // the key and tracker status share a line above the readable summary.
-    component IssueRow: Item {
+    // Titles carry the meaning. The second line keeps the exact issue key
+    // and tracker status together, including for off-board parent issues.
+    component IssueRow: Rectangle {
         id: issueRow
         required property var issue
         property string note: ""
@@ -75,91 +79,94 @@ ColumnLayout {
         signal open(var issue)
         readonly property bool isSelf: !!issue.self
         readonly property bool here: !!issue.localId
-        readonly property bool stacked: width < Theme.px(380)
+        readonly property bool highlight: rowCA.hovered || rowCA.keyboardFocused
+        readonly property string keyText: String(issue.key || "")
+        readonly property string summaryText: String(issue.summary || "").trim()
         Layout.fillWidth: true
-        implicitHeight: Math.max(Theme.px(24), line.implicitHeight)
-        GridLayout {
+        Layout.minimumWidth: 0
+        implicitHeight: Math.max(Theme.px(32), line.implicitHeight + 2 * Theme.spSm)
+        color: highlight ? Theme.panel2 : "transparent"
+        radius: Theme.radiusMd
+        border.width: rowCA.keyboardFocused ? 1 : 0
+        border.color: Theme.focusRing
+        RowLayout {
             id: line
-            width: parent.width
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: Theme.spXs
+            anchors.rightMargin: Theme.spXs
             anchors.verticalCenter: parent.verticalCenter
-            columns: 4
-            rowSpacing: Theme.spXs
-            columnSpacing: Theme.spSm
+            spacing: Theme.spMd
             IssueTypeIcon {
-                Layout.row: 0
-                Layout.column: 0
+                Layout.alignment: Qt.AlignTop
+                Layout.topMargin: Theme.spXs
                 visible: !!issueRow.issue.issueType
-                Layout.preferredWidth: Theme.iconSize
                 size: Theme.iconSize
                 typeName: String(issueRow.issue.issueType || "")
                 opacity: issueRow.issue.done ? 0.6 : 1
             }
-            Text {
-                id: ref
-                Layout.row: 0
-                Layout.column: 1
-                Layout.columnSpan: issueRow.stacked ? 2 : 1
-                Layout.fillWidth: issueRow.stacked
-                Layout.maximumWidth: issueRow.stacked ? Number.POSITIVE_INFINITY : issueRow.width * 0.30
-                Layout.minimumWidth: 0
-                text: String(issueRow.issue.key || "")
-                textFormat: Text.PlainText
-                elide: Text.ElideMiddle
-                color: rowCA.hovered ? Theme.link : Theme.textMuted
-                font.family: Theme.fontMono
-                font.pixelSize: Theme.fsXs
-            }
-            Text {
-                id: summary
-                Layout.row: issueRow.stacked ? 1 : 0
-                Layout.column: issueRow.stacked ? 0 : 2
-                Layout.columnSpan: issueRow.stacked ? 4 : 1
+            ColumnLayout {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                text: String(issueRow.issue.summary || "") + (issueRow.isSelf ? " · " + I18n.t("relations.this") : "")
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                wrapMode: Text.Wrap
-                maximumLineCount: 2
-                color: issueRow.issue.done ? Theme.textMuted : (rowCA.hovered ? Theme.textStrong : Theme.text)
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
-                font.weight: issueRow.isSelf ? Theme.fwTitle : Theme.fwBody
-                font.strikeout: !!issueRow.issue.done
+                spacing: Theme.spXs
+                Text {
+                    objectName: "task-doc-rel-title"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: issueRow.summaryText || issueRow.keyText
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    color: issueRow.issue.done ? Theme.textMuted : issueRow.highlight ? Theme.link : Theme.text
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsMd
+                    font.weight: issueRow.isSelf ? Theme.fwHeading : Theme.fwBody
+                    font.strikeout: !!issueRow.issue.done
+                }
+                Text {
+                    id: details
+                    objectName: "task-doc-rel-details"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    visible: !!text
+                    text: [issueRow.summaryText ? issueRow.keyText : "", issueRow.note, issueRow.issue.status,
+                           issueRow.isSelf ? I18n.t("relations.this") : ""].filter(Boolean).join(" · ")
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    font.features: Theme.tabularNums
+                }
             }
-            Text {
-                id: stateLabel
-                Layout.row: 0
-                Layout.column: 3
-                Layout.maximumWidth: issueRow.width * (issueRow.stacked ? 0.48 : 0.28)
-                Layout.minimumWidth: 0
-                text: issueRow.note.length > 0 ? issueRow.note
-                        : (issueRow.here || root.jira ? String(issueRow.issue.status || "") : "↗ " + issueRow.trackerName)
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                color: Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+            Icon {
+                visible: rowCA.enabled
+                name: issueRow.here || root.jira ? "chevron-right" : "arrow-out"
+                size: Theme.iconSize - Theme.spXs
+                color: issueRow.highlight ? Theme.text : Theme.textDim
             }
         }
         ClickArea {
             id: rowCA
-            enabled: !issueRow.isSelf && (issueRow.here || !!issueRow.issue.url)
-            label: [ref.text, summary.text, stateLabel.text].filter(Boolean).join(" · ")
+            enabled: !issueRow.isSelf && (issueRow.here || (root.jira && !!issueRow.keyText)
+                || AppController.isSafeLink(String(issueRow.issue.url || "")))
+            label: [issueRow.summaryText || issueRow.keyText, details.text].filter(Boolean).join(" · ")
             tip: issueRow.here || root.jira ? label : label + "\n" + I18n.t("relations.openInTracker").arg(issueRow.trackerName)
             onActivated: issueRow.open(issueRow.issue)
         }
     }
 
-    // "Блокирует", "Подзадачи · 2 из 5"
     component GroupHead: Text {
         Layout.fillWidth: true
-        Layout.topMargin: Theme.spXs
+        Layout.minimumWidth: 0
+        Layout.topMargin: Theme.spSm
         textFormat: Text.PlainText
-        elide: Text.ElideRight
+        wrapMode: Text.Wrap
         color: Theme.textMuted
         font.family: Theme.fontUi
-        font.pixelSize: Theme.fsXs
+        font.pixelSize: Theme.fsSm
+        font.weight: Theme.fwTitle
         font.features: Theme.tabularNums
     }
 
@@ -204,12 +211,10 @@ ColumnLayout {
         return root.dismiss(true);
     }
     function dismiss(keep) {
-        const active = root._adding;
         if (!root.finish(keep)) return false;
-        const button = actions.itemAt(actions.model.indexOf(active)) as AddRelationButton;
-        if (button && button.visible) {
-            button.focusControl();
-            root.revealRequested(button);
+        if (linkButton.visible) {
+            linkButton.forceActiveFocus(Qt.OtherFocusReason);
+            root.revealRequested(linkButton);
         } else root.returnToDocument();
         return true;
     }
@@ -232,31 +237,43 @@ ColumnLayout {
     }
     onVisibleChanged: if (!visible && root._form) root.finish(true)
 
-    // "Связи                     из Jira · 6"
     RowLayout {
         Layout.fillWidth: true
         spacing: Theme.spSm
         Text {
             objectName: "task-doc-links-head"
+            Layout.minimumWidth: 0
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: I18n.t("local.links")
+            text: I18n.t(root.onlySubtasks ? "relations.children" : "local.links")
+            color: Theme.text
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsLg
+            font.weight: Theme.fwHeading
+            Accessible.role: Accessible.Heading
+            Accessible.name: text
+        }
+        Text {
+            objectName: "task-doc-links-tracker-count"
+            visible: root.onlySubtasks && root.subtaskCount > 0
+            textFormat: Text.PlainText
+            text: I18n.t("taskdoc.smart.count").arg(root.tracker.subtasksDone || 0).arg(root.subtaskCount)
             color: Theme.textMuted
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
-            font.weight: Style.fills ? Theme.fwHeading : Theme.fwBody
-        }
-        Item { Layout.fillWidth: true }
-        Text {
-            objectName: "task-doc-links-tracker-count"
-            visible: root._trackerCount > 0
-            Layout.maximumWidth: root.width * 0.60
-            elide: Text.ElideRight
-            textFormat: Text.PlainText
-            text: I18n.t("relations.fromTracker").arg(root.trackerName).arg(root._trackerCount)
-            color: Theme.textMuted
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
             font.features: Theme.tabularNums
+        }
+        PillButton {
+            objectName: "task-doc-new-child"
+            visible: root.allowChild
+            Layout.maximumWidth: root.width * 0.48
+            actionHint: I18n.t(root.epic ? "ticketForm.createInEpic" : "ticketForm.createChild")
+            text: root.width < Theme.px(285) ? "+" : "+ " + I18n.t(root.epic ? "relations.inEpic" : "relations.child")
+            small: true
+            Accessible.name: actionHint
+            onClicked: relatedIssue.start(root.taskId, { key: root.ticket.key, issueType: root.ticket.issueType,
+                summary: AppController.taskById(root.taskId).title, details: root.ticket.details, url: root.ticket.url }, true)
         }
     }
 
@@ -282,18 +299,9 @@ ColumnLayout {
         onOpen: (issue) => root.openIssue(issue)
     }
 
-    PillButton {
-        objectName: "task-doc-new-child"
-        visible: root.allowChild
-        Layout.maximumWidth: root.width
-        text: "+ " + I18n.t(root.epic ? "ticketForm.createInEpic" : "ticketForm.createChild")
-        small: true
-        onClicked: relatedIssue.start(root.taskId, { key: root.ticket.key, issueType: root.ticket.issueType,
-            summary: AppController.taskById(root.taskId).title, details: root.ticket.details, url: root.ticket.url }, true)
-    }
     GroupHead {
         objectName: "task-doc-rel-subtasks"
-        visible: (root.tracker.subtasks || []).length > 0
+        visible: !root.onlySubtasks && root.subtaskCount > 0
         text: I18n.t("relations.subtasks").arg(root.tracker.subtasksDone || 0).arg((root.tracker.subtasks || []).length)
     }
     Repeater {
@@ -486,33 +494,31 @@ ColumnLayout {
         }
     }
 
-    // + related · + waits on · + blocks
-    Flow {
-        Layout.fillWidth: true
-        spacing: Theme.spMd
+    // A single, named entry keeps all three kinds of local links available.
+    PillButton {
+        id: linkButton
+        objectName: "task-doc-link-add"
+        Layout.maximumWidth: root.width
         visible: root._adding.length === 0
-        Repeater {
-            id: actions
-            model: ["related", "blockedBy", "blocks"]
-            delegate: AddRelationButton { height: Math.max(implicitHeight, Theme.px(24)) }
-        }
+        small: true
+        text: I18n.t("relations.link")
+        onClicked: linkMenu.popup(linkButton, 0, linkButton.height + Theme.spXs)
     }
-    component AddRelationButton: Text {
-        id: addLink
-        required property string modelData
-        objectName: "task-doc-link-add-" + addLink.modelData
-        function focusControl() { addCA.forceActiveFocus(Qt.OtherFocusReason); }
-        verticalAlignment: Text.AlignVCenter
-        textFormat: Text.PlainText
-        text: "+ " + I18n.t("local.link.add." + addLink.modelData)
-        color: addCA.hovered || addCA.keyboardFocused ? Theme.text : Theme.textMuted
-        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-        font.family: Theme.fontUi
-        font.pixelSize: Theme.fsXs
-        ClickArea {
-            id: addCA
-            label: addLink.text
-            onActivated: root.startAdding(addLink.modelData)
+    AppMenu {
+        id: linkMenu
+        property var context: null
+        onAboutToShow: context = Form.context(AppController, root.taskId, "link")
+        Instantiator {
+            model: ["related", "blockedBy", "blocks"]
+            delegate: AppMenuItem {
+                required property string modelData
+                objectName: "task-doc-link-add-" + modelData
+                text: I18n.t("local.link.add." + modelData)
+                onTriggered: if (Form.current(AppController, linkMenu.context) && linkMenu.context.task === root.taskId)
+                    root.startAdding(modelData)
+            }
+            onObjectAdded: (i, o) => linkMenu.insertItem(i, o)
+            onObjectRemoved: (i, o) => linkMenu.removeItem(o)
         }
     }
     GridLayout {
@@ -524,6 +530,16 @@ ColumnLayout {
         rowSpacing: Theme.spXs
         columnSpacing: Theme.spSm
         onHeightChanged: if (visible && root._adding) root.revealRequested(linkForm)
+        Text {
+            Layout.columnSpan: linkForm.columns
+            Layout.fillWidth: true
+            text: root._adding ? I18n.t("local.link.add." + root._adding) : ""
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: Theme.text
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsMd
+        }
         DesktopField {
             id: refField
             objectName: "task-doc-link-field"
@@ -558,7 +574,7 @@ ColumnLayout {
                 small: true
                 primary: true
                 enabled: refField.text.trim().length > 0
-                text: root._adding ? I18n.t("local.link.add." + root._adding) : ""
+                text: I18n.t("relations.commit")
                 onClicked: root.submit(null)
             }
             PillButton {

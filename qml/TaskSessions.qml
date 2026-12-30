@@ -21,6 +21,7 @@ ColumnLayout {
     // The session being edited ("" = none, "new" = adding one).
     property string _editId: ""
     property var _form: null
+    property Item manualHost: null
     property string _original: ""
     property string _revision: ""
     readonly property var _selected: root._editId && root._editId !== "new"
@@ -300,17 +301,18 @@ ColumnLayout {
     }
 
     Text {
+        parent: root.manualHost || root
         objectName: "task-doc-session-add"
-        Layout.minimumHeight: Theme.px(24)
+        Layout.minimumHeight: Theme.px(28)
         verticalAlignment: Text.AlignVCenter
-        visible: (root._open || !root.sessions.length) && root._editId === ""
+        visible: root.visible && root._editId === ""
         textFormat: Text.PlainText
-        text: "+ " + I18n.t("local.sessions.add")
+        text: "+ " + I18n.t(root.manualHost ? "local.sessions.manual" : "local.sessions.add")
         color: addCA.hovered || addCA.keyboardFocused ? Theme.text : Theme.textMuted
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         font.family: Theme.fontUi
-        font.pixelSize: Theme.fsXs
-        ClickArea { id: addCA; label: parent.text; onActivated: root.beginEdit("new") }
+        font.pixelSize: Theme.fsSm
+        ClickArea { id: addCA; label: I18n.t("local.sessions.add"); tip: label; onActivated: root.beginEdit("new") }
     }
     GridLayout {
         id: sessionForm

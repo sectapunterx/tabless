@@ -7,7 +7,7 @@ import TodoCpp
 
 // The weekly recap (X-Dlg-Recap, DG-123): one week's facts — what closed,
 // per day as bars, the meetings' hours — the closed list a click from each
-// task, "Copy Markdown" and "Next week →". Opened by hand it shows the
+// task. The draft can be checked before copying. Opened by hand it shows the
 // current week; [ and ] step back and forth.
 //
 // The Monday check still reads last week's column moves (WEAK PECAP): it
@@ -28,11 +28,8 @@ Popup {
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
     padding: 0
-    // As wide as its buttons need: in Russian the third one stuck out past
-    // the right edge of a fixed 428 (F3-EYES-4). 560 holds a ticket's chain
-    // of columns on one line (dogfood 2026-10-30).
     margins: Theme.spSm
-    width: Theme.popupWidth(Math.max(Theme.px(560), footer.implicitWidth + 2 * Theme.inset), Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(704), Overlay.overlay)
     height: Theme.popupHeight(implicitHeight, Overlay.overlay)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
@@ -45,6 +42,7 @@ Popup {
     }
 
     signal taskActivated(string id)
+    signal eventClicked(string id, string occurrence)
     signal reportRequested(string title, string markdown, string profileId, string scope)
     property bool includeShared: false
     Connections {
@@ -312,6 +310,16 @@ Popup {
         }
         return out;
     }
+    function openMeeting(m) {
+        if (!m || !m.id || !root.visible || root.facts.profileId !== AppController.activeProfileId) return;
+        // The occurrence date is in the event's source zone. The display date
+        // changes for a moved instance or a meeting that crossed midnight.
+        const day = m.occurrence && typeof m.occurrence.getTime === "function" && !isNaN(m.occurrence.getTime()) ? m.occurrence : m.date;
+        const iso = day ? Qt.formatDate(day, "yyyy-MM-dd") : "";
+        if (!iso) return;
+        root.close();
+        root.eventClicked(m.id, iso);
+    }
     function meetingLine(m) {
         return Theme.fmtHour(m.start) + " " + m.title + " · " + I18n.fmtMinutes(m.minutes);
     }
@@ -379,22 +387,16 @@ Popup {
 
     background: ModalSurface {}
 
-    // A section's heading: its name, and a count beside it.
-    component SecHead: RowLayout {
-        id: sh
-        property string text: ""
-        Layout.topMargin: Theme.spLg
+    component SecHead: Text {
+        Layout.topMargin: Theme.sp2xl
         Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
         Layout.fillWidth: true
-        spacing: Theme.spSm
-        Text {
-            textFormat: Text.PlainText
-            text: sh.text
-            color: Theme.textMuted
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
-        }
-        Item { Layout.fillWidth: true }
+        textFormat: Text.PlainText
+        color: Theme.text
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsLg
+        font.weight: Theme.fwHeading
+        Accessible.role: Accessible.Heading
     }
     // A task in a section: its key and title, a fact on the right or a
     // second line under it; a click opens it.
@@ -409,9 +411,10 @@ Popup {
         Layout.topMargin: Theme.spXs
         Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
         Layout.fillWidth: true
-        implicitHeight: tlCol.implicitHeight
+        implicitHeight: tlCol.implicitHeight + 2 * Theme.spXs
         ColumnLayout {
             id: tlCol
+            anchors.verticalCenter: parent.verticalCenter
             anchors.left: parent.left
             anchors.right: parent.right
             spacing: Theme.spXs / 2
@@ -419,6 +422,8 @@ Popup {
                 Layout.fillWidth: true
                 spacing: Theme.spMd
                 Text {
+                    Layout.maximumWidth: tl.width * 0.26
+                    elide: Text.ElideRight
                     text: tl.keyText
                     textFormat: Text.PlainText
                     color: Theme.textDim
@@ -427,7 +432,9 @@ Popup {
                     font.pixelSize: Theme.fsSm
                 }
                 Text {
+                    id: taskName
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: tl.title
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
@@ -438,6 +445,8 @@ Popup {
                 }
                 Text {
                     visible: tl.meta.length > 0
+                    Layout.maximumWidth: tl.width * 0.36
+                    wrapMode: Text.Wrap
                     textFormat: Text.PlainText
                     text: tl.meta
                     color: tl.metaColor
@@ -459,7 +468,7 @@ Popup {
         ClickArea {
             id: tlMA
             label: tl.keyText + " " + tl.title
-            showTip: false
+            showTip: taskName.truncated
             onActiveFocusChanged: if (activeFocus) root.reveal(tl)
             onActivated: {
                 root.close();
@@ -477,7 +486,9 @@ Popup {
         Layout.topMargin: Theme.spXs
         Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
         text: I18n.t("recap.moreAll").arg(ml.hidden)
-        color: Theme.textMuted
+        topPadding: Theme.spXs
+        bottomPadding: Theme.spXs
+        color: Theme.link
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
         font.underline: mlMA.hovered
@@ -507,15 +518,34 @@ Popup {
                 textFormat: Text.PlainText
                 text: I18n.t("recap.title").arg(root.rangeText())
                 color: Theme.text
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsLg
+                font.family: Theme.fontDisplay
+                font.pixelSize: root.width < Theme.px(520) ? Theme.fsLg : Theme.fsXl
                 font.weight: Theme.fwHeading
                 wrapMode: Text.Wrap
+                Layout.minimumWidth: 0
+                Accessible.role: Accessible.Heading
+            }
+            PillButton {
+                objectName: "weekly-recap-prev"
+                small: true
+                actionHint: I18n.t("recap.prevWeek") + "  ["
+                contentItem: Icon { name: "chevron-left"; size: Theme.fsMd; color: Theme.text }
+                onClicked: root.stepWeek(-1)
+            }
+            PillButton {
+                objectName: "weekly-recap-next"
+                small: true
+                actionHint: I18n.t("recap.nextWeek") + "  ]"
+                contentItem: Icon { name: "chevron-right"; size: Theme.fsMd; color: Theme.text }
+                enabled: !root._isCurrentWeek
+                onClicked: root.stepWeek(1)
             }
             PillButton {
                 objectName: "weekly-recap-close"
-                text: I18n.t("common.close")
+                Layout.leftMargin: Theme.spSm
+                actionHint: I18n.t("common.close")
                 small: true
+                contentItem: Icon { name: "close"; size: Theme.fsMd; color: Theme.text }
                 onClicked: root.close()
             }
         }
@@ -532,6 +562,7 @@ Popup {
             wrapMode: Text.Wrap
         }
         RowLayout {
+            Layout.topMargin: Theme.spMd
             Layout.leftMargin: Theme.inset
             Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
@@ -540,13 +571,15 @@ Popup {
                 textFormat: Text.PlainText
                 text: root.facts.profileName || ""
                 elide: Text.ElideRight
-                color: Theme.text
-                font.pixelSize: Theme.fsSm
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
             }
             PillButton {
                 objectName: "recap-shared"
                 text: I18n.t(root.includeShared ? "recap.sharedIncluded" : "recap.addShared")
                 selected: root.includeShared
+                actionHint: I18n.t(root.includeShared ? "recap.removeShared" : "recap.addShared")
                 small: true
                 onClicked: {
                     root.includeShared = !root.includeShared;
@@ -578,7 +611,7 @@ Popup {
                 Layout.topMargin: Theme.spLg
                 Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
                 Layout.fillWidth: true
-                spacing: Theme.spMd
+                spacing: root.width < Theme.px(480) ? Theme.spXs : Theme.spMd
                 Repeater {
                     model: root.dayRows
                     delegate: ColumnLayout {
@@ -590,7 +623,7 @@ Popup {
                         Text {
                             Layout.fillWidth: true
                             textFormat: Text.PlainText
-                            text: I18n.dayName(dayRow.modelData.dow) + " · " + dayRow.modelData.n
+                            text: I18n.dayName(dayRow.modelData.dow) + (root.width < Theme.px(480) ? "\n" : " · ") + dayRow.modelData.n
                             Accessible.name: I18n.dayName(dayRow.modelData.dow) + " · "
                                 + I18n.count(dayRow.modelData.n, "recap.closedN")
                             color: dayRow.modelData.n > 0 ? Theme.text : Theme.textMuted
@@ -606,7 +639,7 @@ Popup {
                                 height: parent.height
                                 width: parent.width * dayRow.modelData.n / root.dayPeak
                                 radius: height / 2
-                                color: Style.fills ? Theme.info : Theme.borderStrong
+                                color: Style.fills ? Theme.accent : Theme.borderStrong
                             }
                         }
                     }
@@ -659,45 +692,62 @@ Popup {
             }
             Repeater {
                 model: root.meetingRows
-                delegate: RowLayout {
+                delegate: Item {
                     id: meetRow
                     required property var modelData
                     objectName: "recap-meeting-" + modelData.id + "-" + modelData.date.getDate()
                     Layout.topMargin: Theme.spXs
                     Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
                     Layout.fillWidth: true
-                    spacing: Theme.spMd
-                    Text {
-                        Layout.preferredWidth: Theme.px(24)
-                        textFormat: Text.PlainText
-                        text: meetRow.modelData.day
-                        color: Theme.textMuted
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
+                    implicitHeight: meetContent.implicitHeight + 2 * Theme.spXs
+                    RowLayout {
+                        id: meetContent
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.spMd
+                        Text {
+                            Layout.preferredWidth: Theme.px(24)
+                            textFormat: Text.PlainText
+                            text: meetRow.modelData.day
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            text: Theme.fmtHour(meetRow.modelData.start)
+                            color: Theme.textDim
+                            font.family: Theme.fontUi
+                            font.features: Theme.tabularNums
+                            font.pixelSize: Theme.fsSm
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            id: meetingName
+                            text: meetRow.modelData.title
+                            font.underline: meetingArea.hovered
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsMd
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            text: I18n.fmtMinutes(meetRow.modelData.minutes)
+                            color: Theme.textDim
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                        }
                     }
-                    Text {
-                        textFormat: Text.PlainText
-                        text: Theme.fmtHour(meetRow.modelData.start)
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.features: Theme.tabularNums
-                        font.pixelSize: Theme.fsSm
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: meetRow.modelData.title
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        color: Theme.text
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsMd
-                    }
-                    Text {
-                        textFormat: Text.PlainText
-                        text: I18n.fmtMinutes(meetRow.modelData.minutes)
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
+                    ClickArea {
+                        id: meetingArea
+                        objectName: "recap-open-meeting-" + meetRow.modelData.id
+                        label: I18n.fmtDate(meetRow.modelData.date, "weekdayDay") + " · " + root.meetingLine(meetRow.modelData)
+                        showTip: meetingName.truncated
+                        onActiveFocusChanged: if (activeFocus) root.reveal(meetRow)
+                        onActivated: root.openMeeting(meetRow.modelData)
                     }
                 }
             }
@@ -714,15 +764,7 @@ Popup {
                     visible: modelData.rows.length > 0
                     Layout.fillWidth: true
                     spacing: 0
-                    Text {
-                        Layout.topMargin: Theme.spLg
-                        Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                        textFormat: Text.PlainText
-                        text: secCol.modelData.title
-                        color: Theme.textMuted
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
-                    }
+                    SecHead { text: secCol.modelData.title }
                     Repeater {
                         model: root._all[secCol.modelData.key] ? secCol.modelData.rows : secCol.modelData.rows.slice(0, 3)
                         delegate: Text {
@@ -732,6 +774,8 @@ Popup {
                             Layout.topMargin: Theme.spXs
                             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
                             Layout.fillWidth: true
+                            topPadding: Theme.spXs
+                            bottomPadding: Theme.spXs
                             text: root.keyOf(taskRow.modelData) + " " + taskRow.modelData.title
                             textFormat: Text.PlainText
                             color: Theme.text
@@ -763,34 +807,10 @@ Popup {
             }
         }
 
-        GridLayout {
-            id: footer
-            columns: root.parent && root.parent.width < Theme.px(720) ? 2 : 4
+        RowLayout {
             Layout.margins: Theme.inset
-            Layout.alignment: Qt.AlignLeft
-            rowSpacing: Theme.spSm
-            columnSpacing: Theme.spMd
-            PillButton {
-                id: copyBtn
-                objectName: "weekly-recap-copy"
-                text: I18n.t("recap.review")
-                onClicked: root.copyMarkdown()
-            }
-            PillButton {
-                objectName: "weekly-recap-prev"
-                text: I18n.t("recap.prevWeek")
-                actionHint: text + "  ["
-                onClicked: root.stepWeek(-1)
-            }
-            PillButton {
-                objectName: "weekly-recap-next"
-                text: I18n.t("recap.nextWeek")
-                actionHint: text + "  ]"
-                // A pager beside "← Week before": it closed the summary for
-                // the calendar, mostly on this very week (dogfood 2026-10-16).
-                enabled: !root._isCurrentWeek
-                onClicked: root.stepWeek(1)
-            }
+            Layout.fillWidth: true
+            spacing: Theme.spMd
             PillButton {
                 objectName: "weekly-recap-retro"
                 visible: AppController.devTools.retrospective !== false
@@ -799,6 +819,14 @@ Popup {
                     root.close();
                     root.retroRequested();
                 }
+            }
+            Item { Layout.fillWidth: true }
+            PillButton {
+                id: copyBtn
+                objectName: "weekly-recap-copy"
+                text: I18n.t("recap.review")
+                primary: true
+                onClicked: root.copyMarkdown()
             }
         }
     }

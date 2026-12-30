@@ -241,6 +241,7 @@ Item {
                         // Mockups 5A / 21: every label in body weight and the
                         // text colour; the value at the right is the quiet one.
                         color: Theme.text
+                        font.family: Theme.fontUi
                         font.pixelSize: Theme.fsMd
                         font.weight: Theme.fwBody
                         wrapMode: width > 0 && width < natural - 1 ? Text.Wrap : Text.NoWrap
@@ -291,6 +292,7 @@ Item {
                     textFormat: Text.PlainText
                     text: row.inlineHint ? row.explanation : row.status
                     color: row.hintColor
+                    font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
                     lineHeight: 1.15
                     wrapMode: Text.Wrap
@@ -337,6 +339,7 @@ Item {
                 textFormat: Text.PlainText
                 text: row.explanation
                 color: Theme.textMuted
+                font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
                 lineHeight: 1.15
                 wrapMode: Text.Wrap

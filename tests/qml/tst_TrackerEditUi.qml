@@ -237,8 +237,14 @@ TestCase {
         d.open(id);
         verify(d.startDescEdit());
         compare(byName("task-doc-desc-editor-body", d).source.text, "Source **text** of the ticket");
-        // Cancel by its button too.
-        mouseClick(byName("task-doc-desc-cancel", d));
+        // As in mkDoc(), wait for the second entrance and the editor layout
+        // before aiming the mouse. The first Esc above runs without that wait.
+        const cancel = byName("task-doc-desc-cancel", d);
+        tryCompare(d, "opacity", 1);
+        tryVerify(() => ed.editor.activeFocus && cancel.visible && cancel.enabled && cancel.width > 0);
+        const point = cancel.mapToItem(host, cancel.width / 2, cancel.height / 2);
+        verify(point.x > 0 && point.x < host.width && point.y > 0 && point.y < host.height);
+        mouseClick(cancel);
         tryCompare(d, "descEditing", false);
         compare(callsOf("description").length, 0);
         d.destroy();
@@ -905,7 +911,13 @@ TestCase {
         verify(panel.narrow);
         view.clicked();
         tryCompare(version, "opened", true);
-        verify(version.fact.includes("LAST LOCAL") && version.fact.includes("LAST REMOTE"));
+        const mine = findChild(version.contentItem, "tracker-edit-full-mine-value");
+        const theirs = findChild(version.contentItem, "tracker-edit-full-theirs-value");
+        verify(mine.visible && theirs.visible);
+        compare(mine.text, panel.mine);
+        compare(theirs.text, panel.theirs);
+        verify(mine.text.endsWith("LAST LOCAL") && theirs.text.endsWith("LAST REMOTE"));
+        verify(mine.selectByMouse && theirs.selectByMouse);
         verify(!findChild(version, "tracker-edit-confirm-take").visible);
         keyClick(Qt.Key_Escape);
         tryCompare(version, "visible", false);

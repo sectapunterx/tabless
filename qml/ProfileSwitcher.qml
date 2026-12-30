@@ -11,7 +11,7 @@ import TodoCpp
 // shows how the integrations are doing. The name opens the switcher of
 // X-Menus-Other (DG-151): "Найти профиль", the profiles (the active one with
 // its last sync), then Новый профиль, Переименовать текущий, Удалить
-// профиль. Import, export and duplicating moved to the command line.
+// профиль. Actions for the current profile are grouped under its name.
 Item {
     id: root
 
@@ -263,11 +263,12 @@ Item {
         objectName: "sidebar-profile-picker"
         padding: Theme.spXs
         margins: Theme.spSm
-        width: Theme.popupWidth(Theme.px(272), QQC.Overlay.overlay)
+        width: Theme.popupWidth(Theme.px(316), QQC.Overlay.overlay)
         height: Math.min(Theme.px(480), pickCol.implicitHeight + 2 * Theme.spXs,
                          QQC.Overlay.overlay ? Math.max(0, QQC.Overlay.overlay.height - 2 * margins) : Theme.px(480))
         focus: true
         property string syncNote: ""
+        property string ownerId: ""
         background: PopupSurface {}
         property string filter: ""
         readonly property var matches: {
@@ -282,11 +283,19 @@ Item {
             picker.filter = "";
             search.text = "";
             picker.syncNote = root._syncNote();
+            picker.ownerId = AppController.activeProfileId;
             pickList.currentIndex = Math.max(0, picker.matches.findIndex(p => p.id === AppController.activeProfileId));
             picker.open();
             search.forceActiveFocus();
         }
+        Connections {
+            target: AppController
+            function onActiveProfileChanged() {
+                if (picker.visible && picker.ownerId !== AppController.activeProfileId) picker.close();
+            }
+        }
         function choose(i) {
+            if (!picker.visible || picker.ownerId !== AppController.activeProfileId) return;
             const p = picker.matches[i];
             if (!p) return;
             picker.close();
@@ -310,7 +319,8 @@ Item {
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsMd
                 leftPadding: Theme.spMd
-                background: Rectangle { radius: Theme.radiusMd; color: "transparent"; border.color: search.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border; border.width: 1 }
+                implicitHeight: Theme.chipH + Theme.spSm
+                background: FieldFrame { color: "transparent" }
                 onTextChanged: { picker.filter = text; pickList.currentIndex = picker.matches.length ? 0 : -1; }
                 Keys.onDownPressed: (e) => {
                     if (search.inputMethodComposing) { e.accepted = false; return; }
@@ -368,7 +378,8 @@ Item {
                     readonly property bool active: pickRow.modelData.id === AppController.activeProfileId
                     text: pickRow.modelData.name
                     labelElide: Text.ElideMiddle
-                    font.weight: pickRow.active ? Theme.fwTitle : Theme.fwBody
+                    marked: pickRow.active
+                    labelWeight: pickRow.active ? Theme.fwHeading : Theme.fwBody
                     note: pickRow.active ? picker.syncNote : ""
                     // Ctrl ] goes to the next profile: its key on that row.
                     shortcutId: pickRow.index === (picker.matches.findIndex(p => p.id === AppController.activeProfileId) + 1) % Math.max(1, picker.matches.length)
@@ -402,11 +413,24 @@ Item {
                 shortcutId: "profile.new"
                 onTriggered: { picker.close(); root.newProfileRequested(); }
             }
+            AppMenuHeader {
+                objectName: "sidebar-profile-active"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: I18n.t("sidebar.profile.active").arg(root.active.name || "")
+            }
             AppMenuItem {
                 objectName: "sidebar-profile-rename"
                 Layout.fillWidth: true
                 text: I18n.t("sidebar.profile.renameCurrent")
                 onTriggered: { picker.close(); root.renameProfileRequested(); }
+            }
+            AppMenuItem {
+                objectName: "sidebar-profile-duplicate"
+                Layout.fillWidth: true
+                visible: AppController.activeProfileId !== "tabless-example"
+                text: I18n.t("sidebar.profile.copy")
+                onTriggered: { picker.close(); root.duplicateProfileRequested(); }
             }
             AppMenuItem {
                 objectName: "sidebar-profile-remove-example"

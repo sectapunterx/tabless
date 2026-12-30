@@ -55,10 +55,17 @@ Rectangle {
     }
     // A long tray gets its own find field (100+ tasks are a scroll otherwise).
     readonly property bool findable: root.count > 12 || findField.text.length > 0
+    function normalize(value: string): string {
+        return value.toLowerCase().replace(/ё/g, "е");
+    }
     readonly property var shown: {
-        const needle = findField.text.trim().toLowerCase();
-        if (!root.findable || needle.length === 0) return root.items;
-        return root.items.filter(t => (t.id + " " + t.title).toLowerCase().indexOf(needle) >= 0);
+        const needle = findField.text.trim();
+        if (!root.findable || !needle) return root.items;
+        const words = root.normalize(needle).split(/\s+/);
+        return root.items.filter(t => {
+            const haystack = root.normalize(t.id + " " + t.title);
+            return words.every(word => haystack.includes(word));
+        });
     }
     onShownChanged: {
         if (root.armedId && !root.shown.some(t => t.id === root.armedId)) root.armedId = "";
@@ -88,12 +95,17 @@ Rectangle {
         return true;
     }
     Keys.onShortcutOverride: e => {
-        if (e.key === Qt.Key_Escape && (root._dragging || root.armedId)) e.accepted = true;
+        if (e.key === Qt.Key_Escape && (root._dragging || root.armedId || findField.text.length)
+                && !findField.inputMethodComposing) e.accepted = true;
     }
     Keys.onEscapePressed: e => {
         if (root.cancelDrag()) e.accepted = true;
         else if (root.armedId) { root.armedId = ""; e.accepted = true; }
-        else e.accepted = false;
+        else if (findField.text.length && !findField.inputMethodComposing) {
+            findField.clear();
+            root.focusSearch();
+            e.accepted = true;
+        } else e.accepted = false;
     }
 
     // ListView owns the current delegate even before the first layout. Its
@@ -197,11 +209,20 @@ Rectangle {
                 Layout.fillWidth: true
                 placeholderText: I18n.t("tray.find")
                 Accessible.name: placeholderText
-                Keys.onDownPressed: e => e.accepted = root.focusRow(0)
-                Keys.onEscapePressed: e => {
-                    if (findField.text.length) { findField.clear(); e.accepted = true; }
-                    else e.accepted = false;
+                rightPadding: clearButton.visible ? clearButton.width + Theme.spSm : Theme.spMd
+                IconButton {
+                    id: clearButton
+                    objectName: "undated-clear-filter"
+                    visible: findField.text.length > 0 && root.shown.length > 0
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.spXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    glyph: "×"
+                    label: I18n.t("settings.search.clear")
+                    restColor: "transparent"
+                    onActivated: { findField.clear(); root.focusSearch(); }
                 }
+                Keys.onDownPressed: e => e.accepted = !inputMethodComposing && root.focusRow(0)
                 onAccepted: root.focusRow(0)
                 color: Theme.text
                 placeholderTextColor: Theme.textDim
@@ -257,9 +278,9 @@ Rectangle {
                 Rectangle {
                     anchors.fill: parent
                     radius: Theme.radiusSm
-                    color: row.armed ? Theme.accentSoft : rowArea.containsMouse ? Theme.panel2 : "transparent"
+                    color: row.armed ? Theme.workFill : rowArea.containsMouse ? Theme.panel2 : "transparent"
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                    border.color: row.armed ? Theme.accent : "transparent"
+                    border.color: row.armed ? Theme.workEdge : "transparent"
                     border.width: row.armed ? 1 : 0
                 }
                 Rectangle {
@@ -275,7 +296,14 @@ Rectangle {
                     anchors.rightMargin: Theme.spXs
                     spacing: Theme.spSm
                     StatusRing {
+                        visible: !row.armed
                         category: row.modelData.category || AppController.statusCategory(row.modelData.status)
+                    }
+                    Icon {
+                        visible: row.armed
+                        name: "check"
+                        size: Theme.fsMd
+                        color: Theme.accentStrong
                     }
                     GridLayout {
                         columns: row.wide ? 2 : 1
@@ -323,6 +351,7 @@ Rectangle {
                         if (id === "task.schedule") root.scheduleRequested(row.modelData.id);
                         else if (id === "task.rename") root.taskOpened(row.modelData.id);
                         else if (id === "board.cursorDown") root.focusRow(row.index + 1);
+                        else if (id === "board.cursorUp" && !row.index && findField.text.length) root.focusSearch();
                         else if (id === "board.cursorUp") root.focusRow(row.index - 1);
                         else return false;
                         return true;
@@ -335,6 +364,7 @@ Rectangle {
                             if (AppController.keyMatches(id, event.key, event.modifiers, event.text, event.nativeScanCode)) return id;
                         }
                         if (plain && AppController.keymapScheme === "vim" && event.key === Qt.Key_O) return "task.rename";
+                        if (plain && [Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown].includes(event.key)) return "tray.jump";
                         return "";
                     }
                     Keys.onShortcutOverride: event => {
@@ -344,7 +374,8 @@ Rectangle {
                         const action = rowKey.actionFor(event);
                         if (!action) return;
                         event.accepted = true;
-                        if (!event.isAutoRepeat || action.startsWith("board.cursor")) rowKey.runClaimed(action);
+                        if (action === "tray.jump") root.focusRow(list.destination(event.key));
+                        else if (!event.isAutoRepeat || action.startsWith("board.cursor")) rowKey.runClaimed(action);
                     }
                 }
                 // A click picks it (and a second one lets go), a double click
@@ -356,7 +387,7 @@ Rectangle {
                     ToolTip.text: row.taskId + " · " + rowKey.label
                     anchors.fill: parent
                     hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
+                    cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
                     drag.target: ghost
                     drag.threshold: 6
                     function moveGhost(mouse) {

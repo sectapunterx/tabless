@@ -6,7 +6,7 @@
 // APP-225: on a big monitor the toasts were small, far from the eyes and
 // gone before they were seen. Their time now stands still while they are
 // hovered, focused or the window is in the background; they last by kind;
-// a wide work area gets them in its bottom-right corner.
+// narrow and wide work areas keep them centred at the bottom.
 import QtQuick
 import QtTest
 import TodoCpp
@@ -221,18 +221,51 @@ TestCase {
 
     // Dogfood 2026-10-30: the Undo button fades with the toast, Ctrl Z does
     // not, and the toast says so; a toast without Undo says nothing of it.
-    function test_undo_toast_says_the_key_works_any_time() {
+    function test_undo_key_survives_dismissal_and_is_explained_on_the_action() {
         const t = make();
-        t.showUndo("Deleted: A", "Undo", 10, function () {}, "success", "Ctrl Z");
-        let c = cards(t)[0];
-        verify(child(c, "toast-undo-anytime").visible);
-        compare(child(c, "toast-undo-anytime").text, I18n.t("undo.anyTime"));
-        t.dropUndo();
-        c = cards(t)[0];
-        verify(!child(c, "toast-undo-anytime").visible, "no button, no key: nothing to say");
-        t.clear();
+        let undone = false;
+        t.showUndo("Deleted: A", "Undo", 10, function () { undone = true; }, "success", "Ctrl Z");
+        const c = cards(t)[0];
+        compare(child(c, "toast-key").text, "Ctrl Z");
+        compare(child(c, "toast-action").tip, I18n.t("undo.afterNotice").arg("Ctrl Z"));
+        child(c, "toast-dismiss").activated();
+        compare(t.count, 0);
+        verify(!undone);
         t.showWithAction("Retry?", "Retry", 0, function () {}, "warning", "Ctrl R");
-        verify(!child(cards(t)[0], "toast-undo-anytime").visible);
+        compare(child(cards(t)[0], "toast-action").tip, "Ctrl R");
+    }
+
+    function test_long_actions_wrap_inside_a_small_notice_and_keyboard_dismisses_one() {
+        const t = make("areaWidth: 345");
+        let ran = "";
+        t.showWithActions("PAY-218 — Local edits are still on this device", [
+            { label: "Review local and remote changes", fn: function () { ran = "review"; } },
+            { label: "Open original issue in the tracker", fn: function () { ran = "open"; } },
+            { label: "Keep on this board", fn: function () { ran = "keep"; } }
+        ], 15, "warning");
+        t.show("Later");
+        const c = cards(t)[0];
+        tryVerify(() => c.stacked && c.height > 2 * Theme.chipHSmall);
+        waitForRendering(c);
+        waitForPolish(child(c, "toast-more").parent);
+        const names = ["toast-message", "toast-more", "toast-action", "toast-action-2", "toast-action-3", "toast-dismiss"];
+        const bounds = names.map(function (name) {
+            const item = child(c, name);
+            verify(!!item && item.visible && item.width > 0 && item.height > 0, name);
+            const pos = item.mapToItem(c, 0, 0);
+            verify(pos.x >= -1 && pos.x + item.width <= c.width + 1, name);
+            verify(pos.y >= -1 && pos.y + item.height <= c.height + 1, name);
+            return { left: pos.x, top: pos.y, right: pos.x + item.width, bottom: pos.y + item.height };
+        });
+        for (let i = 0; i < bounds.length; ++i) for (let j = 0; j < i; ++j) {
+            const a = bounds[i], b = bounds[j];
+            verify(a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1,
+                   names[i] + " overlaps " + names[j]);
+        }
+        child(c, "toast-dismiss").forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Escape);
+        tryCompare(t, "message", "Later");
+        compare(ran, "");
     }
 
     // A1-21: Ctrl+Z took back the action an Undo toast names; the toast
@@ -272,6 +305,16 @@ TestCase {
         t.show("Sync failed", "error");
         compare(t.kind, "error");
         verify(t._items[0].ms > Timing.duration("info", 0, false), "an error must stay up longer than a notice");
+    }
+
+    function test_burst_keeps_only_the_visible_slots_for_animation() {
+        const t = make();
+        for (let i = 0; i < 30; ++i) t.show("Synced " + i);
+        compare(t.message, "Synced 29");
+        compare(Object.keys(t._entered).length, 1);
+        verify(t._ghosts.length <= t.maxVisible);
+        t.clear();
+        compare(Object.keys(t._entered).length, 0);
     }
 
     function test_plain_duplicate_refreshes_instead_of_stacking() {

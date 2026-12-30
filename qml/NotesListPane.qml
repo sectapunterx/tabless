@@ -95,8 +95,9 @@ Rectangle {
         const rows = root.rows.filter(r => r.kind === root.docTab);
         if (root.links) {
             const pinned = rows.filter(r => r.pinned), rest = rows.filter(r => !r.pinned);
-            if (pinned.length) pinned.unshift({kind: "header", label: I18n.t("docs.pinGroup"), first: true});
-            if (rest.length) rest.unshift({kind: "header", first: !pinned.length,
+            if (pinned.length) pinned.unshift({kind: "header", label: I18n.t("docs.pinGroup"), first: true,
+                count:pinned.length, icon:"star"});
+            if (rest.length) rest.unshift({kind: "header", first: !pinned.length, count:rest.length,
                 label: I18n.t(pinned.length ? "docs.otherLinks" : "knowledge.refs")});
             return pinned.concat(rest);
         }
@@ -183,7 +184,10 @@ Rectangle {
         else if (r.kind === "contact") { text = String(r.handle || ""); what = text; }
         if (text.length === 0) return;
         AppController.copyToClipboard(text);
-        AppController.showToast(I18n.t("docs.toast.copied").arg(what));
+        // Keep a recognisable public address in the confirmation. Long
+        // links, account identifiers and query parameters stay off toasts.
+        const hideAddress = r.kind === "ref" && (what.length > 92 || /[?#@]/.test(what));
+        AppController.showToast(hideAddress ? I18n.t("docs.addressCopied") : I18n.t("docs.toast.copied").arg(what));
     }
     function editItem(kind, data) { docDialog.openFor(kind, data); }
 
@@ -421,17 +425,31 @@ Rectangle {
         linkForm.invalid = false;
     }
     function hostName(url) {
+        if (!url) return "";
         if (url.startsWith("#/wiki/")) return I18n.t("docs.wikiDomain");
         const match = /^https?:\/\/(?:[^\/?#\s]*@)?(\[[^\]]+\]|[^@\/:?#\s]+)(?::\d+)?(?:[\/?#]|$)/i.exec(url);
         return match ? match[1].toLowerCase().replace(/^www\./, "") : "";
     }
+    function linkDetail(url, title) {
+        // The same server can host dozens of resources. Show the path
+        // without credentials, private query arguments or fragment values.
+        if (!url) return "";
+        const host = root.hostName(url);
+        if (!host) return "";
+        if (url.startsWith("#/wiki/")) return host;
+        const path = url.replace(/^https?:\/\/(?:[^\/?#\s]*@)?(?:\[[^\]]+\]|[^@\/:?#\s]+)/i, "")
+            .split(/[?#]/, 1)[0].replace(/\/$/, "");
+        const detail = host + path;
+        return title === detail || title === url ? "" : detail;
+    }
     function linkAddress(text) {
         const raw = text.trim();
-        const url = /^(?:[a-z][a-z0-9+.-]*:|#\/wiki\/)/i.test(raw) ? raw : "https://" + raw;
+        const withPort = /^(?:\[[^\]]+\]|[\w.-]+):\d{1,5}(?:[\/?#]|$)/.test(raw);
+        const url = !withPort && /^(?:[a-z][a-z0-9+.-]*:|#\/wiki\/)/i.test(raw) ? raw : "https://" + raw;
         return root.hostName(url) && !/[\s\\<>]/.test(url) ? url : "";
     }
     function addLink() {
-        if (!root.addingLink) return;
+        if (!root.addingLink || !root.links || linkTitle.inputMethodComposing || address.inputMethodComposing) return;
         const url = root.linkAddress(address.text);
         if (!url) {
             linkForm.invalid = true;
@@ -469,17 +487,18 @@ Rectangle {
         pinned.sort(byTitle);
         loose.sort(newest);
         if (pinned.length > 0) {
-            rows.push({ kind: "header", label: I18n.t("notes.pinned") });
+            rows.push({ kind: "header", label: I18n.t("notes.pinned"), count:pinned.length, icon:"star" });
             for (const n of pinned) rows.push({ kind: "note", note: n, inPinnedSection: true });
         }
         const folders = Object.keys(byFolder).sort();
         for (const f of folders) {
-            rows.push({ kind: "header", label: f, folder: f });
+            rows.push({ kind: "header", label: f, folder: f, count:byFolder[f].length, icon:"folder" });
             byFolder[f].sort(newest);
             for (const n of byFolder[f]) rows.push({ kind: "note", note: n });
         }
         if (loose.length > 0) {
-            rows.push({ kind: "header", label: I18n.t("notes.other") });
+            rows.push({ kind: "header", label: I18n.t(folders.length ? "notes.noFolder" : "notes.other"),
+                count:loose.length, loose:true });
             for (const n of loose) rows.push({ kind: "note", note: n });
         }
         if (rows.length > 0) rows[0].first = true;
@@ -905,17 +924,21 @@ Rectangle {
     }
 
     readonly property bool compact: root.height < Theme.px(500) || root.width < Theme.px(230)
+    readonly property bool previews: !root.docs && !Style.quiet && !root.compact
+    readonly property int excerptRole: AppController.notes.roleOf("excerpt")
+    readonly property int idRole: AppController.notes.roleOf("id")
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: root.fullList && !root.compact ? Theme.px(22) : Theme.spLg
-        anchors.topMargin: root.docs && !root.compact ? Theme.sp2xl : Theme.spLg
+        anchors.topMargin: root.compact ? Theme.spLg : Theme.px(16)
         spacing: Theme.spMd
 
         RowLayout {
             Layout.fillWidth: true
             visible: !root.docs
             spacing: Theme.spSm
-            Layout.topMargin: Style.quiet && !root.compact ? Theme.px(18) : Theme.spXs
+            Layout.topMargin: Theme.spXs
+            Layout.bottomMargin: root.compact ? 0 : Theme.spSm
             Text {
                 id: noteListTitle
                 objectName: "knowledge-title"
@@ -924,7 +947,7 @@ Rectangle {
                 text: I18n.t(root.docs ? "siderail.docs" : "siderail.notes")
                 color: Theme.text
                 font.family: Theme.fontDisplay
-                font.pixelSize: Style.quiet ? Theme.fsXl : Theme.px(18)  // sheet H2-Knowledge: 18px (R4-066)
+                font.pixelSize: root.compact ? Theme.fsLg : Theme.fsXl
                 font.weight: Theme.fwHeading
                 Layout.fillWidth: true
             }
@@ -935,17 +958,19 @@ Rectangle {
                 id: importButton
                 objectName: "notes-import"
                 visible: !root.docs
-                implicitWidth: importMenuLabel.implicitWidth + 2 * Theme.spMd
+                readonly property bool iconOnly: root.width < Theme.px(222)
+                implicitWidth: iconOnly ? Theme.px(32) : importMenuLabel.implicitWidth + 2 * Theme.spMd
                 implicitHeight: Theme.px(32)
                 radius: Theme.radiusSm
-                color: importMenuCA.hovered || importMenu.opened ? Theme.panel3 : (Style.quiet ? "transparent" : Theme.panel2)
-                border.color: Style.quiet ? "transparent" : Theme.border
+                color: importMenuCA.hovered || importMenu.opened ? Theme.panel3 : "transparent"
+                border.color: importMenuCA.hovered || importMenu.opened ? Theme.border : "transparent"
                 border.width: 1
                 Row {
                     id: importMenuLabel
                     anchors.centerIn: parent
                     spacing: Theme.spXs
                     Text {
+                        visible: !importButton.iconOnly
                         textFormat: Text.PlainText
                         text: I18n.t("notes.import")
                         color: Theme.text
@@ -954,8 +979,8 @@ Rectangle {
                     }
                     Icon {
                         anchors.verticalCenter: parent.verticalCenter
-                        name: "chevron-down"
-                        size: Theme.px(13)
+                        name: importButton.iconOnly ? "arrow-down" : "chevron-down"
+                        size: Theme.px(importButton.iconOnly ? 17 : 13)
                         color: Theme.textDim
                     }
                 }
@@ -1004,9 +1029,9 @@ Rectangle {
                 implicitWidth: Theme.px(32)
                 implicitHeight: Theme.px(32)
                 radius: Theme.radiusSm
-                color: newMA.hovered ? Theme.panel3 : Theme.panel
+                color: newMA.hovered ? Theme.accentSoft : Style.quiet ? "transparent" : Theme.workFill
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                border.color: newMA.hovered ? Theme.borderStrong : Theme.border
+                border.color: newMA.hovered ? Theme.accent : Style.quiet ? Theme.border : Theme.workEdge
                 border.width: 1
                 Icon {
                     anchors.centerIn: parent
@@ -1045,23 +1070,22 @@ Rectangle {
             readonly property int inset: root.compact ? Theme.spLg : Theme.sp2xl
             Layout.fillWidth: true
             implicitHeight: linkFields.implicitHeight + 2 * linkForm.inset
-            color: Theme.surfaceNav
+            color: Theme.surfaceCard
             radius: Theme.radiusMd
-            Keys.onShortcutOverride: e => { if (e.key === Qt.Key_Escape) e.accepted = true; }
-            Keys.onEscapePressed: root.cancelLink()
+            border.color: Theme.workEdge
+            Keys.onShortcutOverride: e => {
+                if (e.key === Qt.Key_Escape && !address.inputMethodComposing && !linkTitle.inputMethodComposing)
+                    e.accepted = true;
+            }
+            Keys.onEscapePressed: e => {
+                e.accepted = !address.inputMethodComposing && !linkTitle.inputMethodComposing;
+                if (e.accepted && !e.isAutoRepeat) root.cancelLink();
+            }
             ColumnLayout {
                 id: linkFields
                 anchors.fill: parent
                 anchors.margins: linkForm.inset
                 spacing: root.compact ? Theme.spMd : Theme.spLg
-                Text {
-                    visible: !root.compact
-                    text: I18n.t("docs.addLink")
-                    color: Theme.text
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsLg
-                    font.weight: Theme.fwHeading
-                }
                 GridLayout {
                     Layout.fillWidth: true
                     columns: linkForm.width < Theme.px(540) ? 1 : 2
@@ -1071,19 +1095,21 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 13
                         FieldLabel { text: I18n.t("md.link.address") }
-                        QQC.TextField {
+                        DesktopField {
                             id: address
                             objectName: "docs-link-address"
                             Layout.fillWidth: true
-                            QQC.ContextMenu.menu: TextEditMenu { editor: address }
+                            Layout.minimumWidth: 0
                             Accessible.name: I18n.t("md.link.address")
                             placeholderText: "https://…"
-                            placeholderTextColor: Theme.textDim
+                            placeholderTextColor: Theme.textMuted
                             color: Theme.text
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsMd
                             padding: Theme.spMd
-                            background: FieldFrame {}
+                            background: FieldFrame {
+                                border.color: linkForm.invalid ? Theme.danger : focused ? Theme.focusRing : Theme.fieldBorder
+                            }
                             onTextChanged: linkForm.invalid = false
                             onAccepted: root.addLink()
                         }
@@ -1092,14 +1118,14 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 10
                         FieldLabel { text: I18n.t("docs.linkName") }
-                        QQC.TextField {
+                        DesktopField {
                             id: linkTitle
                             objectName: "docs-link-title"
                             Layout.fillWidth: true
-                            QQC.ContextMenu.menu: TextEditMenu { editor: linkTitle }
+                            Layout.minimumWidth: 0
                             Accessible.name: I18n.t("docs.linkName")
                             placeholderText: I18n.t("docs.linkNamePlaceholder")
-                            placeholderTextColor: Theme.textDim
+                            placeholderTextColor: Theme.textMuted
                             color: Theme.text
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsMd
@@ -1122,7 +1148,7 @@ Rectangle {
                     PillButton { objectName: "docs-link-cancel"; text: I18n.t("common.cancel"); onClicked: root.cancelLink() }
                     PillButton {
                         objectName: "docs-link-save"
-                        text: I18n.t("common.add")
+                        text: I18n.t(linkForm.width >= Theme.px(420) ? "docs.saveLink" : "common.save")
                         primary: true
                         onClicked: root.addLink()
                     }
@@ -1130,35 +1156,58 @@ Rectangle {
             }
         }
 
-        QQC.TextField {
+        DesktopField {
             id: filterField
             visible: !root.firstLink
-            QQC.ContextMenu.menu: TextEditMenu { editor: filterField }
             objectName: "note-filter"
             Layout.fillWidth: true
-            Layout.maximumWidth: root.fullList ? Theme.px(360) : Infinity
+            Layout.minimumWidth: 0
+            Layout.maximumWidth: root.fullList ? Theme.px(438) : Infinity
             Layout.bottomMargin: root.docs ? Theme.spSm : 0
             Accessible.name: placeholderText
             placeholderText: root.links ? I18n.t("docs.linkSearch")
                            : root.docs ? I18n.t(root.docTab === "page" ? "docs.pageSearch" : "knowledge.docs.filter")
                            : I18n.t(Style.quiet ? "notes.filter.short" : "notes.filter")
-            placeholderTextColor: Theme.textDim
+            placeholderTextColor: Theme.textMuted
             color: Theme.text
+            font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
-            leftPadding: root.docs ? Theme.px(34) : Style.quiet ? 0 : Theme.spMd
+            leftPadding: searchGlyph.visible ? searchGlyph.width + 2 * Theme.spMd : Theme.spSm
+            rightPadding: clearButton.visible ? clearButton.width + Theme.spLg : Theme.spMd
             Icon {
-                visible: root.docs
+                id: searchGlyph
+                visible: filterField.width >= Theme.px(150)
                 anchors.left: parent.left
-                anchors.leftMargin: Theme.spLg
+                anchors.leftMargin: Theme.spMd
                 anchors.verticalCenter: parent.verticalCenter
                 name: "search"
-                color: Theme.textDim
-                size: Theme.px(15)
+                color: Theme.textMuted
+                size: Theme.fsMd
             }
-            // Quiet: a line under the words, no box.
+            IconButton {
+                id: clearButton
+                objectName: "note-filter-clear"
+                visible: filterField.text.length > 0
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.spSm
+                restColor: "transparent"
+                glyph: "×"
+                label: I18n.t("docs.a11y.clearSearch")
+                onActivated: {
+                    root.setFilter("");
+                    filterField.forceActiveFocus();
+                }
+            }
             background: Item {
-                implicitHeight: Theme.px(root.docs ? 34 : 30)
-                FieldFrame { anchors.fill: parent; visible: !Style.quiet || root.docs; control: filterField }
+                implicitHeight: Theme.px(root.compact ? 32 : 36)
+                FieldFrame {
+                    anchors.fill: parent
+                    visible: !Style.quiet || root.docs
+                    control: filterField
+                    color: Theme.panel2
+                    border.color: focused ? Theme.focusRing : Theme.border
+                }
                 Rectangle {
                     visible: Style.quiet && !root.docs
                     anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
@@ -1170,18 +1219,31 @@ Rectangle {
             // Esc clears, then goes back to the note; Return opens the first
             // hit to write in, ↓ walks the hits (IDIOT-KNOW-7).
             Keys.onEscapePressed: (event) => {
+                if (filterField.inputMethodComposing) { event.accepted = false; return; }
                 if (filterField.text.length > 0) root.setFilter("");
                 else root.documentRequested();
                 event.accepted = true;
             }
             Keys.onShortcutOverride: event => {
-                if ([Qt.Key_Return, Qt.Key_Enter, Qt.Key_Down, Qt.Key_Up, Qt.Key_Escape].includes(event.key)
+                if (!filterField.inputMethodComposing && [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Down, Qt.Key_Up, Qt.Key_Escape].includes(event.key)
                         && !(event.modifiers & ~Qt.KeypadModifier)) event.accepted = true;
             }
-            Keys.onReturnPressed: (event) => { root._openFirstHit(); event.accepted = true; }
-            Keys.onEnterPressed: (event) => { root._openFirstHit(); event.accepted = true; }
-            Keys.onDownPressed: (event) => { root.enterResults(false); event.accepted = true; }
-            Keys.onUpPressed: (event) => { root.enterResults(true); event.accepted = true; }
+            Keys.onReturnPressed: (event) => {
+                event.accepted = !filterField.inputMethodComposing;
+                if (event.accepted) root._openFirstHit();
+            }
+            Keys.onEnterPressed: (event) => {
+                event.accepted = !filterField.inputMethodComposing;
+                if (event.accepted) root._openFirstHit();
+            }
+            Keys.onDownPressed: (event) => {
+                event.accepted = !filterField.inputMethodComposing;
+                if (event.accepted) root.enterResults(false);
+            }
+            Keys.onUpPressed: (event) => {
+                event.accepted = !filterField.inputMethodComposing;
+                if (event.accepted) root.enterResults(true);
+            }
         }
 
         // "#личное  #hr  #работа": a click shows the notes with that label,
@@ -1198,7 +1260,7 @@ Rectangle {
                     required property var modelData
                     readonly property bool active: root.filter.trim().toLowerCase() === "#" + chip.modelData.id
                     objectName: "notes-tag-" + chip.modelData.id
-                    implicitWidth: chipText.implicitWidth + 2 * Theme.spSm
+                    implicitWidth: Math.min(parent.width, chipText.implicitWidth + 2 * Theme.spSm)
                     implicitHeight: Theme.px(22)
                     radius: height / 2
                     color: chip.active ? Theme.accentSoft : chipCA.hovered ? Theme.panel3 : "transparent"
@@ -1207,6 +1269,8 @@ Rectangle {
                     Text {
                         id: chipText
                         anchors.centerIn: parent
+                        width: Math.max(0, chip.width - 2 * Theme.spSm)
+                        elide: Text.ElideRight
                         textFormat: Text.PlainText
                         text: "#" + chip.modelData.id
                         color: chip.active ? Theme.accentStrong : Theme.textMuted
@@ -1216,7 +1280,7 @@ Rectangle {
                     ClickArea {
                         id: chipCA
                         label: chipText.text
-                        tip: I18n.count(chip.modelData.count, "notes.tag.count")
+                        tip: (chipText.truncated ? chipText.text + " · " : "") + I18n.count(chip.modelData.count, "notes.tag.count")
                         checkable: true
                         checked: chip.active
                         onActivated: root.setFilter(chip.active ? "" : "#" + chip.modelData.id)
@@ -1230,14 +1294,23 @@ Rectangle {
             // No notes, even with pinned links and snippets listed (R3-134).
             visible: root.displayRows.length === 0 && !root.firstLink && !(root.docs && root.docTab === "page" && !root.filter)
             Layout.fillWidth: true
-            Layout.topMargin: Theme.sp2xl
+            Layout.topMargin: root.fullList && !root.compact ? Theme.px(74) : Theme.sp2xl
+            compact: root.compact
+            glyph: root.links ? "link" : root.docs && root.docTab === "contact" ? "person" : ""
             title: root.docs ? I18n.t(root.filter.length ? "docs.noPageMatches" : root.links ? "docs.noLinks"
                                      : root.docTab === "contact" ? "docs.noContacts" : "docs.noSnippets")
                  : I18n.t(root.filter.length ? "notes.noMatches" : "notes.empty")
-            line: root.docs ? "" : root.filter.length > 0 ? I18n.t("notes.noMatches.hint")
-                : I18n.keyHint("notes.new", "notes.empty.line", "notes.newNote")
-            lineLink: !root.docs
-            onLineActivated: root.filter.length > 0 ? root.setFilter("") : newMA.activated()
+            line: root.filter.length ? I18n.t("notes.noMatches.hint")
+                : !root.docs ? I18n.keyHint("notes.new", "notes.empty.line", "notes.newNote")
+                : root.links ? I18n.t("docs.addLink")
+                : root.docTab === "contact" ? I18n.t("knowledge.contact.new") : ""
+            lineLink: line.length > 0
+            onLineActivated: {
+                if (root.filter.length > 0) root.setFilter("");
+                else if (!root.docs) newMA.activated();
+                else if (root.links) root.newLink();
+                else if (root.docTab === "contact") root.editItem("contact", {idx:-1});
+            }
             // An action, not words in a sentence (A4-25).
             Text {
                 id: importLink
@@ -1269,7 +1342,7 @@ Rectangle {
             clip: true
             spacing: Theme.sp2xs
             model: root.displayRows
-            QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
+            QQC.ScrollBar.vertical: ThinScrollBar { cue: true }
             // Keyboard (design audit DES-3): Tab lands on the list, ↑/↓ open
             // the next note, the menu key (or Shift+F10) opens the open
             // note's menu — pin and delete had no keyboard path.
@@ -1337,18 +1410,44 @@ Rectangle {
                 Item {
                     id: headerItem
                     property var rowData: ({})
-                    height: headerItem.rowData.first ? Theme.px(30) : Theme.px(40)
-                    Text {
+                    // When only loose notes exist, the pane title already
+                    // labels this group. Keep the header in the stable model.
+                    readonly property bool redundant: !!rowData.loose && !!rowData.first
+                    height: redundant ? 0 : Theme.px(headerItem.rowData.first ? 32 : 41)
+                    visible: !redundant
+                    RowLayout {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
                         anchors.leftMargin: Theme.spMd
+                        anchors.rightMargin: Theme.spMd
                         anchors.bottomMargin: Theme.spSm
-                        textFormat: Text.PlainText
-                        text: headerItem.rowData.label || ""
-                        color: Theme.textDim
-                        font.pixelSize: Theme.fsXs
-                        elide: Text.ElideRight
+                        spacing: Theme.spSm
+                        Icon {
+                            visible: !!headerItem.rowData.icon
+                            name: headerItem.rowData.icon || "folder"
+                            size: Theme.fsSm
+                            color: Theme.textMuted
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            textFormat: Text.PlainText
+                            text: headerItem.rowData.label || ""
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                            font.weight: Theme.fwTitle
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            visible: !!headerItem.rowData.count && !root.fullList && !root.compact
+                            text: headerItem.rowData.count || ""
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                            font.features: Theme.tabularNums
+                        }
                     }
                     // A folder header is the folder: right-click renames it or
                     // removes it (its notes move up a level, none are lost).
@@ -1387,20 +1486,24 @@ Rectangle {
                     readonly property bool hasChildren: page && rowData.hasChildren && root.filter.trim().length === 0
                     readonly property bool folded: hasChildren && root.collapsedPages.includes(rowData.id)
                     objectName: "knowledge-" + (rowData.kind || "") + "-row"
-                    readonly property string detail: link ? root.hostName(rowData.url) || rowData.url || ""
+                    readonly property string detail: link ? root.linkDetail(rowData.url, rowData.name)
+                        : rowData.kind === "contact" ? rowData.handle || ""
                         : page && root.filter.trim().length && rowData.depth ? rowData.path || "" : rowData.snippetLine || ""
-                    height: Theme.px(link || detail ? 60 : 36)
+                    height: Theme.px(link || detail ? (root.compact ? 53 : 62) : (root.compact ? 36 : 41))
                     radius: Theme.radiusMd
-                    color: current ? Theme.accentSoft : drowCA.hovered ? Theme.panel2 : "transparent"
+                    color: current ? Theme.workFill : drowCA.hovered ? Theme.surfaceCardHover : "transparent"
+                    border.color: current ? Theme.workEdge : "transparent"
                     function openMenu() { docMenu.popup(drow, Theme.spXl, drow.height / 2); }
                     FocusRing {
                         visible: list.activeFocus && list.currentItem === drow.parent
                         anchors.margins: Theme.spXs
                     }
                     Rectangle {
-                        visible: drow.link
+                        visible: drow.link && !drowCA.hovered
                         anchors.bottom: parent.bottom
-                        width: parent.width
+                        anchors.left: parent.left
+                        anchors.leftMargin: drow.narrow ? 0 : Theme.px(54)
+                        anchors.right: parent.right
                         height: 1
                         color: Theme.border
                     }
@@ -1430,11 +1533,19 @@ Rectangle {
                                 onActivated: root.togglePage(drow.rowData.id)
                             }
                         }
-                        Icon {
+                        Rectangle {
                             visible: !(drow.link && drow.width < Theme.px(410))
-                            name: drow.link ? "link" : drow.rowData.kind === "contact" ? "person" : "doc"
-                            size: Theme.px(16)
-                            color: drow.current ? Theme.accentStrong : Theme.textDim
+                            Layout.preferredWidth: drow.link && !drow.narrow ? Theme.px(36) : Theme.px(18)
+                            Layout.preferredHeight: Layout.preferredWidth
+                            Layout.rightMargin: drow.link ? Theme.spSm : 0
+                            color: drow.link && !drow.narrow ? Theme.panel2 : "transparent"
+                            radius: Theme.radiusMd
+                            Icon {
+                                anchors.centerIn: parent
+                                name: drow.link ? "link" : drow.rowData.kind === "contact" ? "person" : "doc"
+                                size: Theme.px(16)
+                                color: drow.current || drow.link ? Theme.accentStrong : Theme.textMuted
+                            }
                         }
                         Text {
                             visible: drow.rowData.kind === "snippet" && !!drow.rowData.tag
@@ -1447,7 +1558,7 @@ Rectangle {
                         GridLayout {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
-                            columns: drow.narrow ? 1 : 2
+                            columns: 1
                             columnSpacing: Theme.spLg
                             rowSpacing: Theme.sp2xs
                             Text {
@@ -1459,10 +1570,10 @@ Rectangle {
                                 text: drow.link ? drow.rowData.name || "" : drow.rowData.title || ""
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
-                                color: drow.current ? Theme.accentStrong : Theme.text
+                                color: drow.current ? Theme.textStrong : Theme.text
                                 font.family: Theme.fontUi
-                                font.pixelSize: drow.link ? Theme.fsMd : Theme.fsSm
-                                font.weight: drow.current || drow.link ? Theme.fwTitle : Theme.fwBody
+                                font.pixelSize: root.compact ? Theme.fsSm : Theme.fsMd
+                                font.weight: drow.current ? Theme.fwTaskTitle : Theme.fwTitle
                             }
                             Text {
                                 objectName: "docs-link-host"
@@ -1472,11 +1583,18 @@ Rectangle {
                                 Layout.preferredWidth: 2
                                 text: drow.detail
                                 textFormat: Text.PlainText
-                                elide: Text.ElideRight
+                                elide: drow.link ? Text.ElideMiddle : Text.ElideRight
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
-                                color: Theme.textDim
+                                font.pixelSize: root.compact ? Theme.fsXs : Theme.fsSm
+                                color: Theme.textMuted
                             }
+                        }
+                        LinkAction {
+                            objectName: "docs-contact-copy"
+                            visible: drow.rowData.kind === "contact" && !!drow.rowData.handle
+                            label: I18n.t("docs.copyContact")
+                            glyph: "copy"
+                            onActivated: root.copyItem(drow.rowData)
                         }
                         Row {
                             visible: drow.link
@@ -1497,7 +1615,7 @@ Rectangle {
                             LinkAction {
                                 objectName: "docs-link-open"
                                 glyph: "arrow-out"
-                                label: I18n.t("md.link.web.open")
+                                label: I18n.t(/^https?:\/\//i.test(drow.rowData.url || "") ? "docs.openBrowser" : "md.link.web.open")
                                 withLabel: drow.width >= Theme.px(480)
                                 highlighted: true
                                 onActivated: root.refActivated(drow.rowData.url)
@@ -1510,7 +1628,7 @@ Rectangle {
                     // the double-click time, so copying it does not open it.
                     ClickArea {
                         id: drowCA
-                        label: drow.rowData.title || ""
+                        label: [drow.rowData.title, drow.detail].filter(Boolean).join(" · ")
                         // The name is written on the row: a tip only when it is
                         // cut. It hung over "Pinned" on arrival (EYE-19).
                         showTip: drowTitle.truncated || drow.link || drow.detail.length > 0
@@ -1518,8 +1636,11 @@ Rectangle {
                         role: drow.link ? Accessible.Link : Accessible.ListItem
                         onActivated: {
                             const r = drow.rowData;
-                            if (r.kind === "ref") refOpen.restart();
-                            else root.openDocRow(r);
+                            if (r.kind === "ref") {
+                                refOpen.owner = AppController.activeProfileId;
+                                refOpen.url = r.url;
+                                refOpen.restart();
+                            } else root.openDocRow(r);
                         }
                         onDoubleActivated: {
                             refOpen.stop();
@@ -1530,8 +1651,13 @@ Rectangle {
                     Timer {
                         id: refOpen
                         readonly property var hints: Qt.styleHints
+                        property string owner: ""
+                        property string url: ""
                         interval: hints.mouseDoubleClickInterval
-                        onTriggered: root.refActivated(drow.rowData.url)
+                        onTriggered: {
+                            if (root.visible && root.links && owner === AppController.activeProfileId
+                                    && url && url === drow.rowData.url) root.refActivated(url);
+                        }
                     }
                     // Right-click: pin a reference, rename or delete a page,
                     // edit or delete a snippet, a link or a contact.
@@ -1617,16 +1743,39 @@ Rectangle {
                     property var rowData: ({})
                     readonly property var note: rowData.note || ({})
                     objectName: "note-row-" + (row.note.id || "")
-                    readonly property string detail: row.note.hint || row.note.excerpt || row.note.path
+                    // Ask the lightweight model for an excerpt only for live
+                    // delegates. Never materialize the full body in this list.
+                    // Saves update a single preview without replacing the rows
+                    // model, changing the order or losing the scroll position.
+                    readonly property string matched: row.note.hint || row.note.excerpt || row.note.path
                         || (row.note.pinned ? row.note.folder : "") || ""
-                    height: Theme.px(detail.length ? 48 : 30)
+                    readonly property bool usePreview: root.previews && !row.matched && !!row.note.id
+                    property int previewRevision: 0
+                    readonly property string detail: {
+                        if (!row.usePreview) return row.matched;
+                        if (row.previewRevision < 0) return "";
+                        const notes = AppController.notes;
+                        const at = notes.indexOfId(row.note.id);
+                        return at < 0 ? "" : notes.data(notes.index(at, 0), root.excerptRole) || "";
+                    }
+                    Connections {
+                        target: AppController.notes
+                        enabled: row.usePreview
+                        function onDataChanged(top: var, bottom: var, roles: var) {
+                            if (top.row !== bottom.row || AppController.notes.data(top, root.idRole) === row.note.id)
+                                row.previewRevision++;
+                        }
+                        function onModelReset() { row.previewRevision++; }
+                    }
+                    height: Theme.px(detail.length ? (root.compact ? 46 : 54) : (root.compact ? 32 : 38))
                     radius: Theme.radiusMd
-                    // A doc page open in the document is the current row instead.
                     readonly property bool current: row.note.id === AppController.activeNoteId && root.openPageId.length === 0
-                    color: rowMA.containsMouse ? Theme.panel2 : "transparent"
+                    color: current ? Theme.workFill : rowMA.containsMouse ? Theme.panel2 : "transparent"
+                    border.color: current ? Theme.workEdge : "transparent"
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     Accessible.role: Accessible.ListItem
                     Accessible.name: row.note.title || ""
+                    Accessible.selected: row.current
                     Accessible.description: row.detail
                     readonly property alias menu: rowMenu
                     // The row sits in a Loader, the ListView's delegate.
@@ -1643,26 +1792,29 @@ Rectangle {
 
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
+                        anchors.leftMargin: Theme.spLg; anchors.rightMargin: Theme.spMd
                         anchors.topMargin: Theme.spXs; anchors.bottomMargin: Theme.spXs
                         spacing: 0
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spXs
+                            Icon {
+                                visible: !!row.note.path
+                                name: "doc"
+                                size: Theme.fsSm
+                                color: row.current ? Theme.accentStrong : Theme.textMuted
+                            }
                             Text {
                                 id: noteTitleTxt
                                 textFormat: Text.PlainText
                                 text: row.note.title || ""
-                                color: Theme.text
-                                font.pixelSize: Theme.fsSm
-                                font.weight: row.current ? Theme.fwHeading : Theme.fwBody
+                                color: row.current ? Theme.textStrong : Theme.text
+                                font.family: Theme.fontUi
+                                font.pixelSize: root.compact ? Theme.fsSm : Theme.fsMd
+                                font.weight: row.current ? Theme.fwTaskTitle : Theme.fwTitle
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
-                                CursorBar {
-                                    shown: row.current
-                                    anchors.left: parent.left
-                                    anchors.top: parent.bottom
-                                }
+                                Layout.minimumWidth: 0
                             }
                             KeyHint {
                                 objectName: "note-step-hint"
@@ -1683,12 +1835,13 @@ Rectangle {
                         }
                         Text {
                             id: noteDetail
+                            objectName: "note-preview-" + (row.note.id || "")
                             textFormat: Text.PlainText
                             text: row.detail
-                            // textMuted on the selected row: textDim on the 14%
-                            // accent tint fell to 3.3:1 (design audit DES-21).
-                            color: row.current ? Theme.textMuted : Theme.textDim
-                            font.pixelSize: Theme.fsXs
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: root.compact ? Theme.fsXs : Theme.fsSm
+                            Layout.minimumWidth: 0
                             elide: row.note.path || row.note.hint ? Text.ElideMiddle : Text.ElideRight
                             Layout.fillWidth: true
                             visible: row.detail.length > 0

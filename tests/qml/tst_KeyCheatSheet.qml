@@ -92,6 +92,39 @@ TestCase {
         s.close();
     }
 
+    function test_groups_fill_the_first_available_column_and_search_can_be_cleared() {
+        const s = make();
+        s.open();
+        tryCompare(s, "opened", true);
+        const shown = () => groups(s.contentItem, []).filter(g => g.visible);
+        function placed() {
+            const sections = shown();
+            if (sections.length < 6) return false;
+            const bottom = {};
+            let packed = false;
+            for (const section of sections) {
+                if (!section.width || !section.height) return false;
+                const prev = bottom[section.x];
+                if (prev !== undefined) {
+                    if (Math.abs(section.y - prev - Theme.sp2xl) > 2) return false;
+                    packed = true;
+                }
+                bottom[section.x] = section.y + section.height;
+            }
+            return packed;
+        }
+        tryVerify(placed);
+        s.query = "y y";
+        const clear = findChild(s.contentItem, "key-sheet-clear");
+        tryVerify(() => clear.visible && shown().length < 4);
+        mouseClick(clear);
+        tryVerify(() => findChild(s.contentItem, "key-sheet-search").activeFocus && s.query === "");
+        tryVerify(placed);
+        s.width = Theme.px(465);
+        tryVerify(() => placed() && shown().every(g => g.x === 0));
+        s.close();
+    }
+
     // A rebinding changes the key on the sheet.
     function test_a_rebinding_shows_on_the_sheet() {
         const s = make();

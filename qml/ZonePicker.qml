@@ -31,6 +31,10 @@ Popup {
     property string current: ""
     property var date: new Date()
     property real hour: 9
+    // UTC offsets and "UTC+..." searches refer to the same instant as
+    // the local meeting time. The meeting can be months away, across DST.
+    readonly property date at: new Date(root.date.getFullYear(), root.date.getMonth(), root.date.getDate(),
+                                        0, Math.round(root.hour * 60))
     signal picked(string tz)
 
     property string query: ""
@@ -48,7 +52,7 @@ Popup {
         // The zone set now is under the cursor, so Enter keeps it.
         for (let i = 0; i < root.rows.length; i++)
             if (root.rows[i].id === root.current) { root.index = i; break; }
-            list.positionViewAtIndex(root.index, ListView.Contain);
+        list.positionViewAtIndex(root.index, ListView.Contain);
     }
 
     // Local time is always offered while nothing is typed, or when what is
@@ -61,18 +65,19 @@ Popup {
         return false;
     }
     readonly property var rows: {
+        if (!root.visible) return [];
         const q = root.query.trim().toLowerCase();
         const out = [];
         const here = AppController.localZoneId();
         if (root._localMatches(q))
             out.push({ id: "", city: I18n.t("event.zone.local"), region: AppController.zoneName(here),
-                       offset: AppController.zoneOffsetLabel("") });
-        const found = AppController.timeZoneSearch(root.query);
+                       offset: AppController.zoneOffsetLabel("", root.at) });
+        const found = AppController.timeZoneSearch(root.query, root.at);
         for (let i = 0; i < found.length; i++) out.push(found[i]);
         // The zone set now, when it is not among them and nothing is typed.
         if (q.length === 0 && root.current.length > 0 && !out.some(r => r.id === root.current))
             out.splice(1, 0, { id: root.current, city: AppController.zoneName(root.current), region: "",
-                               offset: AppController.zoneOffsetLabel(root.current) });
+                               offset: AppController.zoneOffsetLabel(root.current, root.at) });
         return out;
     }
     onRowsChanged: if (root.index >= root.rows.length) root.index = Math.max(0, root.rows.length - 1)
@@ -107,9 +112,10 @@ Popup {
         Text {
             textFormat: Text.PlainText
             text: I18n.t("event.zone.title")
-            color: Theme.textMuted
+            color: Theme.text
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
+            font.pixelSize: Theme.fsMd
+            font.weight: Theme.fwTitle
         }
         DesktopField {
             id: input
@@ -122,6 +128,22 @@ Popup {
             font.pixelSize: Theme.fsMd
             font.weight: Theme.fwBody
             selectByMouse: true
+            rightPadding: clearButton.visible ? clearButton.width + Theme.spSm : Theme.spMd
+            IconButton {
+                id: clearButton
+                objectName: "zone-clear"
+                visible: input.text.length > 0
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.spXs
+                anchors.verticalCenter: parent.verticalCenter
+                glyph: "×"
+                label: I18n.t("settings.search.clear")
+                restColor: "transparent"
+                onActivated: {
+                    input.clear();
+                    input.forceActiveFocus(Qt.TabFocusReason);
+                }
+            }
             background: FieldFrame {
                 color: "transparent"
                 border.color: input.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong
@@ -183,10 +205,8 @@ Popup {
                 Rectangle {
                     anchors.fill: parent
                     radius: Theme.radius
-                    color: Theme.panel3
-                    opacity: zrow.hot ? 1.0 : pointer.containsMouse ? 0.55 : 0.0
-                    border.width: zrow.hot ? 1 : 0
-                    border.color: Theme.borderStrong
+                    color: zrow.hot ? Theme.workFill : pointer.containsMouse ? Theme.panel2 : "transparent"
+                    border.color: zrow.hot ? Theme.workEdge : "transparent"
                 }
                 MouseArea {
                     id: pointer
@@ -203,6 +223,12 @@ Popup {
                     anchors.leftMargin: Theme.spMd
                     anchors.rightMargin: Theme.spMd
                     spacing: Theme.spSm
+                    Icon {
+                        name: "check"
+                        opacity: zrow.isSet ? 1 : 0
+                        size: Theme.px(15)
+                        color: Theme.accentStrong
+                    }
                     ColumnLayout {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
@@ -221,10 +247,10 @@ Popup {
                             Layout.fillWidth: true
                             textFormat: Text.PlainText
                             text: [zrow.modelData.offset, zrow.modelData.region].filter(Boolean).join(" · ")
-                            color: Theme.textDim
+                            color: Theme.textMuted
                             font.family: Theme.fontUi
                             font.features: Theme.tabularNums
-                            font.pixelSize: Theme.fsXs
+                            font.pixelSize: Theme.fsSm
                             elide: Text.ElideRight
                         }
                     }

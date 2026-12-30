@@ -583,7 +583,7 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Theme.sp2xl
+        anchors.margins: root.width < Theme.px(620) || root.height < Theme.px(410) ? Theme.spSm : Theme.sp2xl
         spacing: Theme.spLg
 
         // ── Header ────────────────────────────────────────────────
@@ -703,10 +703,10 @@ Item {
                     required property int index
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
-                    leftPadding: Theme.spMd
-                    topPadding: Theme.spSm
-                    bottomPadding: Theme.spSm
-                    horizontalAlignment: Text.AlignLeft
+                    leftPadding: width < Theme.px(76) ? 0 : Theme.spMd
+                    topPadding: root.height < Theme.px(330) ? Theme.spXs : Theme.spSm
+                    bottomPadding: topPadding
+                    horizontalAlignment: width < Theme.px(76) ? Text.AlignHCenter : Text.AlignLeft
                     // App language, not the system locale: MonthView used to say
                     // "Mon" while the MiniWeek right next to it said "ПН".
                     textFormat: Text.PlainText
@@ -785,8 +785,10 @@ Item {
                     Layout.fillHeight: true
                     Layout.preferredWidth: 1
                     Layout.preferredHeight: 1
-                    // Today is tinted; bold adds the orange line on top.
-                    color: _today ? Theme.withAlpha(Theme.text, 0.025) : "transparent"
+                    // Selection persists when the user leaves the grid.
+                    // Today's marker stays visible while browsing another day.
+                    color: _sel ? Theme.withAlpha(Theme.accent, Theme.dark ? 0.1 : 0.075)
+                        : _today ? Theme.withAlpha(Theme.accent, 0.045) : "transparent"
                     readonly property bool _dropHere: root.drag !== null && root.dropIndex === dayCell.index
                     // Hairlines: right and bottom per cell, left and top on
                     // the first column and row.
@@ -826,13 +828,21 @@ Item {
                     // cell, and the clip took the "+N" - the busiest day was
                     // the one that said nothing about what it hid (VISU-12).
                     // When not everything fits, a line is kept for "+N".
+                    // In a short six-week month a second row may not fit.
+                    // Keep the remaining count beside the date in that case.
+                    readonly property bool _short: height < Theme.px(52)
+                    readonly property bool _inlineMore: height < Theme.px(39)
+                    readonly property int _gutter: width < Theme.px(56) ? Theme.sp2xs
+                                                   : width < Theme.px(94) || _short ? Theme.spXs : Theme.spMd
                     readonly property int _rowH: Theme.px(18) + Theme.sp2xs
-                    readonly property int _avail: height - Theme.spSm - Theme.spXs - dayNum.implicitHeight - Theme.sp2xs
+                    readonly property int _avail: _short ? 0 : height - Theme.spSm - Theme.spXs - dayNum.implicitHeight - Theme.sp2xs
                     readonly property int _total: cell.tasks.length + cell.events.length
+                    // Reserve the line from its font. Reading the rendered count
+                    // here would make the count depend on its own text.
                     readonly property int _slots: Math.min(root.maxPerDay < _total ? root.maxPerDay : _total,
                         _total * _rowH <= _avail
                         ? _total
-                        : Math.max(0, Math.floor((_avail - moreText.implicitHeight - Theme.sp2xs) / _rowH)))
+                        : Math.max(0, Math.floor((_avail - Math.ceil(moreFm.height) - Theme.sp2xs) / _rowH)))
                     // Events keep up to half the slots, the tasks take the rest
                     // (3 + 2 on a cell with room for five, as before).
                     readonly property int _eventsShown: Math.min(cell.events.length,
@@ -842,8 +852,10 @@ Item {
                     readonly property int _tasksShown: Math.max(0, Math.min(cell.tasks.length, _slots - _eventsShown))
 
                     MouseArea {
+                        objectName: "month-select-day-" + dayCell.index
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
+                        onDoubleClicked: if (!root.chrome && !root.armedTaskId) root.dayRequested(dayCell.cell.date)
                         onClicked: {
                             // A task picked in the tray is planned for this day.
                             if (root.armedTaskId) {
@@ -862,13 +874,15 @@ Item {
                         }
                     }
 
-                    ColumnLayout {
+                    GridLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: Theme.spMd
-                        anchors.rightMargin: Theme.spMd
-                        anchors.topMargin: Theme.spSm
-                        anchors.bottomMargin: Theme.spXs
-                        spacing: Theme.sp2xs
+                        anchors.leftMargin: dayCell._gutter
+                        anchors.rightMargin: dayCell._gutter
+                        anchors.topMargin: dayCell._inlineMore ? 1 : dayCell._short ? Theme.sp2xs : Theme.spSm
+                        anchors.bottomMargin: dayCell._short ? 1 : Theme.spXs
+                        columns: dayCell._inlineMore ? 2 : 1
+                        columnSpacing: Theme.sp2xs
+                        rowSpacing: dayCell._short ? 0 : Theme.sp2xs
 
                         // Day number: grey, today bright (orange in bold),
                         // the neighbouring months faint.
@@ -877,12 +891,13 @@ Item {
                             objectName: "month-day-number"
                             textFormat: Text.PlainText
                             text: dayCell.cell.date.getDate()
-                            color: dayCell._today ? (Style.urgency ? Theme.signalNow : Theme.text)
-                                   : dayCell._inMonth ? Theme.textDim : Theme.withAlpha(Theme.textDim, 0.4)
+                            color: dayCell._sel ? Theme.accentStrong
+                                   : dayCell._today ? (Style.urgency ? Theme.signalNow : Theme.text)
+                                   : dayCell._inMonth ? Theme.text : Theme.textDim
                             font.family: Theme.fontUi
                             font.features: Theme.tabularNums
-                            font.pixelSize: Theme.fsSm
-                            font.weight: dayCell._today ? Theme.fwHeading : Theme.fwBody
+                            font.pixelSize: dayCell._inlineMore ? Theme.fsXs : Theme.fsSm
+                            font.weight: dayCell._today || dayCell._sel ? Theme.fwHeading : Theme.fwBody
                         }
 
                         // Chips — first few tasks, then events, then overflow.
@@ -1045,22 +1060,28 @@ Item {
                                 Layout.fillWidth: true
                                 implicitHeight: Theme.px(18)
                                 radius: Theme.radiusXs
-                                color: evCA.hovered ? Theme.panel2 : "transparent"
+                                color: evCA.hovered ? Theme.panel2 : Style.fills ? Theme.meetingFill : "transparent"
                                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                                // A meeting is the calendar glyph and its
-                                // title (DG-050); the time is in the tooltip.
+                                // Leave room for the title on narrow days.
+                                // A full range is always available on focus.
                                 Row {
                                     anchors.fill: parent; spacing: Theme.spXs
                                     Item {
                                         id: evSign
                                         width: Theme.px(10); height: parent.height
-                                        MeetingIcon { anchors.centerIn: parent; size: Theme.px(10); ink: Theme.textDim }
+                                        MeetingIcon { anchors.centerIn: parent; size: Theme.px(10); ink: Theme.meeting }
                                     }
                                     Text {
                                         anchors.verticalCenter: parent.verticalCenter; width: parent.width - evSign.width - Theme.spXs; elide: Text.ElideRight
                                         textFormat: Text.PlainText
-                                        text: dayCell.cell.events[eventChip.index].title
-                                        color: Theme.textMuted; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs
+                                        text: (width >= Theme.px(132) && !evCA.meeting.allDay
+                                            && root.isSameDay(evCA.meeting.date, dayCell.cell.date) ? Theme.fmtHour(evCA.meeting.start) + "  " : "")
+                                            + evCA.meeting.title
+                                        font.strikeout: evCA.meeting.response === "declined"
+                                        color: Theme.text
+                                        font.family: Theme.fontUi
+                                        font.features: Theme.tabularNums
+                                        font.pixelSize: Theme.fsXs
                                     }
                                 }
                                 ClickArea {
@@ -1102,11 +1123,18 @@ Item {
                                 if (!it || it.index < (it.kind === "event" ? dayCell._eventsShown : dayCell._tasksShown)) return "";
                                 return root.itemTitle(it);
                             }
-                            text: _chosen || (moreFm.advanceWidth(_long) <= parent.width ? _long : _short)
+                            readonly property real _room: dayCell.width - 2 * dayCell._gutter
+                                - (dayCell._inlineMore ? Math.ceil(dayNum.implicitWidth) + Theme.sp2xs : 0)
+                            text: dayCell._inlineMore ? (Math.ceil(moreFm.advanceWidth("+" + _extra)) <= _room ? "+" + _extra : "•")
+                                : _chosen || (Math.ceil(moreFm.advanceWidth(_long)) <= _room ? _long
+                                    : dayCell.width < Theme.px(38) ? "+" + _extra : _short)
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.preferredWidth: 0
+                            horizontalAlignment: dayCell._inlineMore ? Text.AlignRight : Text.AlignLeft
                             elide: Text.ElideRight
                             FontMetrics { id: moreFm; font: moreText.font }
-                            color: _chosen ? Theme.accentStrong : moreMA.hovered ? Theme.text : Theme.textDim
+                            color: _chosen || dayCell._inlineMore ? Theme.accentStrong : moreMA.hovered ? Theme.text : Theme.textMuted
                             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsXs
@@ -1126,7 +1154,7 @@ Item {
                                 }
                             }
                         }
-                        Item { Layout.fillHeight: true }
+                        Item { Layout.fillHeight: true; visible: !dayCell._inlineMore }
                     }
                 }
             }

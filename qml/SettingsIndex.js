@@ -1,6 +1,6 @@
 // The settings item index (APP-207, APP-210): every setting a search can
-// find, with the section it lives in. Settings search and the Tweaks panel
-// search read this one list — there is no second index.
+// find, with the section it lives in. The command palette uses the same
+// destinations. No values from editable fields enter this catalogue.
 //
 // An entry names a setting by the I18n key of its title, so the text is
 // looked up in the current language and in English at search time (people
@@ -273,7 +273,7 @@ var SYNONYMS = {
     "settings.about.updates": ["обновить приложение", "обновить tabless", "обновление приложения", "проверить обновления", "update app", "check for updates"],
     "settings.notif.quietHours": ["не беспокоить", "тишина", "do not disturb", "dnd"],
     "settings.notif.desktopNotif": ["уведомление", "напоминание", "напоминания", "reminder", "reminders", "пуш", "push"],
-    "settings.cal.ics": ["CalDAV", "Outlook", "ics", "iCalendar", "подписки", "подключить календарь", "Google Calendar"],
+    "settings.cal.ics": ["CalDAV", "Outlook", "ics", "iCalendar", "подписки", "подключить календарь", "Google Calendar", "Google Календарь", "подписка на календарь", "calendar subscription"],
     "settings.cal.autoFocus": ["автоплан", "автопланирование", "планирование", "расписание", "блок времени", "блок фокуса", "фокус-блок автоматически", "автоматически планировать", "auto focus block", "auto schedule", "auto scheduling", "time block", "time blocking", "auto plan"],
     "settings.cal.focusDuration": ["длина блока", "длительность блока", "длительность фокус-блока", "focus duration", "focus block duration", "block duration"],
     "settings.language.parsing": ["разбор дат", "даты в вводе", "русский и английский", "ru + en", "date parsing", "dates in typing", "russian and english"],
@@ -293,8 +293,9 @@ var SYNONYMS = {
     "settings.appearance.reducedMotion": ["анимация", "анимации", "плавность", "animation", "animations", "motion", "transition"],
     "settings.appearance.theme": ["тема", "тёмная", "светлая", "тёмная тема", "светлая тема", "сменить тему", "тема как в системе",
                                   "theme", "dark", "light", "dark theme", "light theme", "change theme", "system theme", "palette"],
-    "settings.appearance.font": ["шрифт", "шрифты", "font", "mono"],
-    "settings.appearance.scale": ["масштаб", "размер", "zoom", "dpi"],
+    "settings.appearance.group.themes": ["цвета", "свои темы", "импорт темы", "экспорт темы", "вставить JSON", "colors", "custom themes", "import theme", "export theme", "theme JSON"],
+    "settings.appearance.font": ["шрифт", "шрифты", "font", "mono", "семейство шрифта", "font family"],
+    "settings.appearance.scale": ["масштаб", "размер", "zoom", "dpi", "масштаб интерфейса", "увеличить текст", "размер текста", "text size", "interface scale"],
     "settings.system.closeToTray": ["трей", "свернуть", "tray", "background"],
     "settings.system.startAtLogin": ["автозапуск", "старт", "при старте", "при запуске", "запуск", "autostart", "start on login", "startup", "boot"],
     "settings.dev.retro": ["ретро", "ретроспектива", "год", "brag", "статистика", "retro", "year", "heatmap"],
@@ -372,9 +373,9 @@ var PROVIDER_ALIASES = {
         "write to %1", "write access %1", "%1 permissions", "%1 write access"],
     "settings.integrations.writeStatus": ["изменение статуса %1", "смена статуса %1", "%1 status changes"],
     "settings.trk.ci": ["%1 ci", "ci %1", "пайплайн %1", "%1 pipeline"],
-    "settings.trk.writeCi": ["перезапуск CI %1", "retry %1 CI"],
-    "settings.trk.writeComments": ["комментарии %1", "%1 comments"],
-    "settings.trk.writeCreate": ["создать тикет в %1", "create issue in %1"]
+    "settings.trk.writeCi": ["перезапуск CI %1", "retry %1 CI", "restart CI %1", "перезапустить CI %1"],
+    "settings.trk.writeComments": ["комментарии %1", "%1 comments", "ответы %1", "comment on %1"],
+    "settings.trk.writeCreate": ["создать тикет в %1", "create issue in %1", "создание задач %1", "create tickets %1"]
 };
 
 function _en(i18n, key) {
@@ -558,6 +559,44 @@ function _has(s, q) {
     return s.length > 0 && norm(s).indexOf(q) >= 0;
 }
 
+// Search words may come in a different order ("token GitLab", "GitLab
+// перезапуск CI"). Test each alias independently so a field or permission
+// for one provider never borrows a different provider's name.
+function terms(q) {
+    if (q.length > 100 || q.indexOf(" ") < 0) return [];
+    const words = q.split(" ").filter(w => w.length > 1);
+    return words.length > 1 && words.length <= 8 ? words : [];
+}
+
+function sameTerms(label, words) {
+    if (!words.length || !label) return false;
+    const tokens = terms(norm(label).replace(/:/g, ""));
+    return tokens.length === words.length && tokens.every(w => words.includes(w))
+        && words.every(w => tokens.includes(w));
+}
+
+function hasTerms(label, words) {
+    if (!label || !words.length) return false;
+    const value = norm(label);
+    return words.every(w => value.indexOf(w) >= 0);
+}
+
+function termMatch(item, words) {
+    if (!words.length) return null;
+    const aliases = item.aliases || [];
+    let addressed;
+    for (const alias of aliases) {
+        if (!hasTerms(alias, words)) continue;
+        const provider = item.qualified && item.qualified[norm(alias)];
+        if (!provider) return item;
+        if (addressed && addressed.id !== provider.id) return null;
+        addressed = provider;
+    }
+    if (addressed)
+        return Object.assign({}, item, {provider: addressed.id, addressedTitle: addressed.title});
+    return hasTerms(item.title, words) || hasTerms(item.titleEn, words) ? item : null;
+}
+
 // Does `text` (in either language) contain the normalised query `q`?
 function textMatches(q, a, b) {
     return _has(String(a || ""), q) || _has(String(b || ""), q);
@@ -572,7 +611,7 @@ function keyMatches(item, query, filter = undefined) {
 function itemMatches(item, q) {
     if (q.length === 0) return false;
     return textMatches(q, item.title, item.titleEn) || textMatches(q, item.hint, item.hintEn)
-        || textMatches(q, item.also, item.hintTerms) || keyMatches(item, q);
+        || textMatches(q, item.also, item.hintTerms) || keyMatches(item, q) || !!termMatch(item, terms(q));
 }
 
 // Ctrl+K reuses the same catalogue, but should not turn every casual
@@ -582,6 +621,7 @@ function destinations(items, query) {
     if (q.length < 3 || q.length > 100) return [];
     const seen = {};
     const out = [];
+    const words = terms(q);
     for (const item of search(items, query)) {
         const key = item.key || item.id;
         // A provider-qualified permission request has a single destination
@@ -594,7 +634,7 @@ function destinations(items, query) {
             && ["восстановить", "восстановление", "машина времени", "restore", "time machine"].includes(q)) continue;
         if (key === "settings.data.autoBackup" && ["бэкап", "backup"].includes(q)) continue;
         const names = [item.title, item.titleEn].concat(item.aliases || []).map(x => norm(x));
-        const exact = names.indexOf(q) >= 0;
+        const exact = names.indexOf(q) >= 0 || (words.length > 0 && names.some(x => sameTerms(x, words)));
         if (!exact && out.length && out[0].exact) break;
         if (!exact && !names.some(x => x.startsWith(q))) continue;
         if (item.provider && item.fieldKey && seen["integrations:" + item.provider]) continue;
@@ -611,8 +651,11 @@ function search(items, query) {
     const q = norm(query);
     if (q.length === 0) return [];
     const filter = KeyRules.keyFilter(query);
+    const words = terms(q);
     const exact = [];
+    const reordered = [];
     const byTitle = [];
+    const byWords = [];
     const byHint = [];
     for (let i = 0; i < items.length; i++) {
         const it = items[i];
@@ -624,10 +667,18 @@ function search(items, query) {
             }
             exact.push(it);
         }
-        else if (textMatches(q, it.title, it.titleEn) || textMatches(q, it.also, "") || keyMatches(it, query, filter)) byTitle.push(it);
-        else if (textMatches(q, it.hint, it.hintEn) || _has(it.hintTerms || "", q)) byHint.push(it);
+        else {
+            const hit = termMatch(it, words);
+            if (hit && [it.title, it.titleEn].concat(it.aliases || []).some(x => sameTerms(x, words))) reordered.push(hit);
+            // Do not match the tail of one provider alias followed by the
+            // head of the next. A scoped hit must identify one provider.
+            else if (textMatches(q, it.title, it.titleEn) || ((!words.length || !it.qualified || hit)
+                    && textMatches(q, it.also, "")) || keyMatches(it, query, filter)) byTitle.push(hit || it);
+            else if (hit) byWords.push(hit);
+            else if (textMatches(q, it.hint, it.hintEn) || _has(it.hintTerms || "", q)) byHint.push(it);
+        }
     }
-    const ranked = exact.concat(byTitle, byHint);
+    const ranked = exact.concat(reordered, byTitle, byWords, byHint);
     // The title "Focus" and its one switch are the same destination.
     return ranked.some(it => it.key === "settings.safety.immersion")
         ? ranked.filter(it => it.key !== "settings.safety.group.immersion") : ranked;

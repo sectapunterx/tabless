@@ -222,7 +222,8 @@ ColumnLayout {
         textFormat: Text.PlainText
         text: I18n.t(ts.slot === "dark" ? "settings.theme.editDark" : "settings.theme.editLight")
         color: Theme.textMuted
-        font.pixelSize: Theme.fsSm
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsMd
         wrapMode: Text.WordWrap
     }
 
@@ -342,7 +343,8 @@ ColumnLayout {
                         text: ts.nameOf(card.t)
                         color: card.t.colors.text
                         elide: Text.ElideRight
-                        font.pixelSize: Theme.fsSm
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsMd
                         font.weight: Theme.fwTitle
                     }
                     Rectangle {
@@ -538,7 +540,7 @@ ColumnLayout {
             PillButton {
                 objectName: "theme-import"
                 text: I18n.t("settings.theme.import")
-                enabled: importField.text.length > 0
+                enabled: importField.text.trim().length > 0
                 onClicked: {
                     if (ts.importText(importField.text)) importField.clear();
                     else importField.forceActiveFocus(Qt.TabFocusReason);
@@ -566,9 +568,9 @@ ColumnLayout {
         Layout.topMargin: Theme.spSm
         implicitHeight: colorsRow.implicitHeight + Theme.spMd * 2
         radius: Theme.radiusMd
-        color: colorsMA.hovered ? Theme.panel3 : Theme.panel2
+        color: colorsMA.hovered ? Theme.panel3 : ts.colorsOpen ? Theme.workFill : Theme.panel2
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-        border.color: Theme.border
+        border.color: ts.colorsOpen ? Theme.workEdge : Theme.border
         RowLayout {
             id: colorsRow
             anchors.fill: parent
@@ -581,13 +583,18 @@ ColumnLayout {
             }
             Text {
                 textFormat: Text.PlainText
+                Layout.maximumWidth: Math.max(0, colorsHeader.width - Theme.px(62))
+                wrapMode: Text.Wrap
                 text: I18n.t("settings.theme.colors")
-                color: Theme.textDim
-                font.pixelSize: Theme.fsSm; font.weight: Theme.fwTitle
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd; font.weight: Theme.fwTitle
             }
             Text {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
+                visible: colorsHeader.width >= Theme.px(285)
+                font.family: Theme.fontUi
                 text: I18n.t("settings.theme.colorsHint").arg(Presets.TOKENS.length)
                 color: Theme.textDim
                 font.pixelSize: Theme.fsXs
@@ -624,7 +631,24 @@ ColumnLayout {
         placeholderText: I18n.t("settings.theme.filter")
         placeholderTextColor: Theme.textDim
         color: Theme.text
-        font.pixelSize: Theme.fsSm
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsMd
+        rightPadding: clearFilter.visible ? clearFilter.width + Theme.spSm : Theme.spMd
+        IconButton {
+            id: clearFilter
+            objectName: "theme-filter-clear"
+            visible: tokenFilterField.text.length > 0
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.rightMargin: Theme.spXs
+            glyph: "×"
+            label: I18n.t("settings.search.clear")
+            restColor: "transparent"
+            onActivated: {
+                tokenFilterField.clear();
+                tokenFilterField.forceActiveFocus(Qt.TabFocusReason);
+            }
+        }
         selectByMouse: true
         background: FieldFrame {}
     }
@@ -641,8 +665,9 @@ ColumnLayout {
         visible: ts.colorsOpen && ts.currentIsBuiltin && ts.matchingTokens.length > 0
         textFormat: Text.PlainText
         text: I18n.t("settings.theme.builtinHint")
-        color: Theme.textDim
-        font.pixelSize: Theme.fsXs
+        color: Theme.textMuted
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
         wrapMode: Text.WordWrap
         Layout.fillWidth: true
     }
@@ -663,8 +688,10 @@ ColumnLayout {
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 text: I18n.t("theme.group." + grp.modelData)
-                color: Theme.textDim
-                font.pixelSize: Theme.fsSm; font.weight: Theme.fwTitle
+                Accessible.role: Accessible.Heading
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd; font.weight: Theme.fwTitle
                 Layout.topMargin: Theme.spSm
             }
             GridLayout {

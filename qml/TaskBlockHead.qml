@@ -95,9 +95,9 @@ Item {
             elide: Text.ElideRight
             text: root.title
             textFormat: Text.PlainText
-            color: headCA.hovered ? Theme.text : Theme.textMuted
+            color: root.open || headCA.hovered ? Theme.text : Theme.textMuted
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
+            font.pixelSize: root.compact && !root.open ? Theme.fsSm : Theme.fsMd
             font.weight: Theme.fwHeading
             Accessible.role: Accessible.Heading
             Accessible.name: text

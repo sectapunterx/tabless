@@ -48,6 +48,29 @@ TestCase {
         return d;
     }
 
+    function test_meeting_opens_its_source_day_and_never_switches_owner() {
+        const d = make();
+        const opened = [];
+        d.eventClicked.connect((id, occurrence) => opened.push([id, occurrence]));
+        d.open();
+        tryVerify(() => d.opened);
+        const row = { id: "recap-instance", title: "Incident review", start: 9, minutes: 25,
+                      date: new Date(2032, 0, 7), occurrence: new Date(2032, 0, 5) };
+        d.facts = Object.assign({}, d.facts, { profileId: "another-profile" });
+        d.meetings = [row];
+        const control = findChild(d.contentItem, "recap-open-meeting-" + row.id);
+        tryVerify(() => control && control.visible && control.width > 0 && control.height > 0);
+        control.activated();
+        compare(opened.length, 0);
+        verify(d.visible);
+        d.facts = Object.assign({}, d.facts, { profileId: AppController.activeProfileId });
+        control.activated();
+        compare(opened.length, 1);
+        compare(opened[0][0], row.id);
+        compare(opened[0][1], "2032-01-05");
+        tryCompare(d, "visible", false);
+    }
+
     function test_preview_uses_the_shown_week_and_allows_redaction() {
         const d = make();
         const draft = createTemporaryQmlObject('import TodoCpp; StandupDraftDialog {}', host);

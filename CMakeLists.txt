@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 # C is enabled for the vendored md4c parser (third_party/md4c), the only C in
 # the tree.
-project(heap VERSION 0.14.2 LANGUAGES C CXX)
+project(heap VERSION 0.14.3 LANGUAGES C CXX)
 
 # Windows resource compiler (windres on mingw / rc.exe on MSVC). Required so
 # design/brand-export/tabless/tabless-icon.rc is actually compiled into tabless.exe —
@@ -670,6 +670,7 @@ qt_add_qml_module(heap_core
         qml/KanbanBoard.qml
         qml/TaskCard.qml
         qml/TicketSource.qml
+        qml/TaskKeyText.qml
         qml/TrackerWriteAskDialog.qml
         qml/TaskListView.qml
         qml/SelectionBar.qml
@@ -1085,6 +1086,22 @@ if(WIN32)
     target_compile_options(heap-cli PRIVATE "${HEAP_WARNING_OPTIONS}")
     set_target_properties(heap-cli PROPERTIES OUTPUT_NAME tabless-cli)
     add_dependencies(heap heap-cli)
+
+    # Keep Explorer, Task Manager and the installer in sync with About.
+    # The console and updater need their own descriptions and filenames.
+    function(tabless_windows_version target suffix)
+        get_target_property(exe_name ${target} OUTPUT_NAME)
+        set(product_name "Tabless")
+        if(HEAP_CHANNEL)
+            string(APPEND product_name " ${HEAP_CHANNEL}")
+        endif()
+        set(resource "${CMAKE_CURRENT_BINARY_DIR}/${target}-version.rc")
+        configure_file(packaging/windows/version.rc.in "${resource}" @ONLY)
+        target_sources(${target} PRIVATE "${resource}")
+    endfunction()
+    tabless_windows_version(heap "")
+    tabless_windows_version(heap-cli " CLI")
+    tabless_windows_version(heap-updater " Updater")
 endif()
 
 # The sound palette: task closed, undo, refused (APP-177) and the three

@@ -18,6 +18,8 @@ ColumnLayout {
     property bool inactive: false
     property bool unavailable: false
     property string ticketKey: ""
+    // The full-size ticket can host this action beside the comments heading.
+    property Item entryHost: null
     property bool sending: false
     property var preview: ({})
     property string lastError: ""
@@ -45,7 +47,7 @@ ColumnLayout {
     property bool _open: false
     readonly property bool _shown: root._open || root._dirty || root._stored.length > 0 || !!root.inputState.conflict || root.sending
 
-    spacing: Theme.spXs
+    spacing: Theme.spMd
 
     function load(current: var) {
         root._loading = true;
@@ -146,20 +148,17 @@ ColumnLayout {
         if (!root._dirty && !field.inputMethodComposing && root.inputState.taskId === root.taskId)
             root.load(root.inputState);
     }
-    Text {
+    PillButton {
+        id: startCA
+        parent: root.entryHost || root
         objectName: "task-doc-draft-start"
-        visible: !root._shown && (root.configurable || root.writable)
-        textFormat: Text.PlainText
-        text: "+ " + I18n.t(root.writable ? "local.draft.start" : "local.draft.writeLocal")
-        Layout.maximumWidth: root.width
-        wrapMode: Text.Wrap
-        color: startCA.hovered || startCA.keyboardFocused ? Theme.text : Theme.textMuted
-        font.family: Theme.fontUi
-        font.pixelSize: Theme.fsSm
-        ClickArea {
-            id: startCA
-            label: parent.text
-            onActivated: { root._open = true; field.forceActiveFocus(Qt.TabFocusReason); }
+        visible: root.visible && !root._shown && (root.configurable || root.writable)
+        Layout.maximumWidth: root.entryHost ? root.width * 0.48 : root.width
+        text: I18n.t(root.writable ? "local.draft.start" : "local.draft.writeLocal")
+        small: true
+        onClicked: {
+            root._open = true;
+            field.forceActiveFocus(Qt.TabFocusReason);
         }
     }
 
@@ -180,7 +179,8 @@ ColumnLayout {
         Text {
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: I18n.t(root.writable ? "local.draft.manual" : "local.draft.never").arg(root.trackerName)
+            text: I18n.t(root.writable ? "local.draft.manual"
+                : root.unavailable && !root.inactive ? "local.draft.unavailable" : "local.draft.never").arg(root.trackerName)
             wrapMode: Text.Wrap
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -194,7 +194,8 @@ ColumnLayout {
         Accessible.name: I18n.t("local.draft.title")
         visible: root._shown
         Layout.fillWidth: true
-        Layout.minimumHeight: Theme.chipH * 2
+        Layout.minimumHeight: Theme.chipH * 3
+        padding: Theme.spXl
         wrapMode: TextEdit.Wrap
         textFormat: TextEdit.PlainText
         selectByMouse: true
@@ -202,7 +203,7 @@ ColumnLayout {
         placeholderTextColor: Theme.textDim
         color: Theme.text
         font.family: Theme.fontUi
-        font.pixelSize: Theme.fsSm
+        font.pixelSize: Theme.fsMd
         background: FieldFrame {}
         QQC.ContextMenu.menu: TextEditMenu { editor: field }
         Keys.onShortcutOverride: event => { if (event.key === Qt.Key_Escape) event.accepted = true; }
@@ -270,13 +271,18 @@ ColumnLayout {
             objectName: "task-doc-draft-send"
             visible: root.writable || root.sending
             enabled: !root.sending && !root.inputState.conflict && !!field.text.trim()
+            width: Math.min(implicitWidth, root.width)
+            primary: true
             text: I18n.t(root.sending ? "local.draft.sending" : "local.draft.send")
-            actionHint: text + (Qt.platform.os === "osx" ? "  ⌘↵" : "  Ctrl+Enter")
+            readonly property string sendKeys: Qt.platform.os === "osx" ? "⌘↵" : "Ctrl+Enter"
+            keyHint: !root.sending && root.width >= Theme.px(405) ? sendKeys : ""
+            actionHint: text + "  " + sendKeys
             onClicked: root.askToSend()
         }
         PillButton {
             id: settings
             objectName: "task-doc-draft-settings"
+            width: Math.min(implicitWidth, root.width)
             visible: !!root._settingsRow
             text: I18n.t(root.inactive ? "trackerAccount.select"
                 : root._settingsRow.startsWith("int-write-") && root._config.connected ? "local.draft.settings"
@@ -290,6 +296,7 @@ ColumnLayout {
         // This is a local copy, never a request to the tracker.
         PillButton {
             objectName: "task-doc-draft-copy"
+            width: Math.min(implicitWidth, root.width)
             visible: !root.configurable && !root.writable && !root.sending
             text: I18n.t("local.draft.copy")
             enabled: !root.inputState.conflict && !!field.text.trim()
@@ -297,6 +304,7 @@ ColumnLayout {
         }
         PillButton {
             objectName: "task-doc-draft-clear"
+            width: Math.min(implicitWidth, root.width)
             visible: !root.sending && !!field.text
             text: I18n.t("local.draft.clear")
             enabled: !root.inputState.conflict
@@ -330,11 +338,11 @@ ColumnLayout {
             PillButton {
                 id: cancel
                 text: I18n.t("common.cancel")
-                primary: true
                 onClicked: confirmation.close()
             },
             PillButton {
                 objectName: "task-doc-draft-publish"
+                primary: true
                 text: I18n.t("local.draft.publish")
                 enabled: confirmation.opened && root.writable && !root.sending && !root.inputState.conflict
                 onClicked: root.publish()

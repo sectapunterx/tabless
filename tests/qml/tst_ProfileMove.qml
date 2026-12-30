@@ -143,8 +143,17 @@ TestCase {
         compare(dlg.preview.tasks, 1);
         const choices = findChild(dlg.contentItem, "profile-import-choices");
         tryVerify(() => choices.activeFocus);
+        const scope = findChild(dlg.contentItem, "profile-import-consequence");
+        const accept = findChild(dlg.contentItem, "profile-import-go");
+        verify(dlg.hasNamesake && !dlg.targetChanged);
+        verify(scope.visible && accept.enabled);
+        compare(scope.text, I18n.t("profileImport.numberedCopy"));
+        compare(accept.text, I18n.t("profile.createAndOpen"));
         keyClick(Qt.Key_Down);
         compare(dlg.choice, "merge");
+        verify(dlg.preview.kept > 0);
+        compare(scope.text, I18n.t("profileImport.kept").arg(dlg.preview.kept));
+        compare(accept.text, I18n.t("profileImport.mergeAction"));
         keyClick(Qt.Key_Escape);
         tryCompare(dlg, "visible", false);
         verify(!transfer.apply(true));
@@ -336,6 +345,28 @@ TestCase {
         compare(note.text, I18n.t("moveProfile.trackerNote").arg("A-1, A-2, A-3 +2"));
         dialog._trackerKeys = dialog.taskIds.slice(2, 5);
         compare(note.text, I18n.t("moveProfile.trackerNote").arg("A-1, A-2, A-3"));
+    }
+
+    function test_move_refuses_to_submit_a_partial_selection_after_a_deletion() {
+        const target = tc.other("Partial move guard");
+        const first = tc.mk("Must stay " + Date.now());
+        const second = tc.mk("About to be removed " + Date.now());
+        const dialog = createTemporaryQmlObject('import TodoCpp; ProfileMoveDialog {}', tc.win.contentItem);
+        try {
+            dialog.openFor([first, second]);
+            tryCompare(dialog, "opened", true);
+            dialog.select(dialog.choices.findIndex(p => p.id === target));
+            compare(dialog.destination.id, target);
+            AppController.deleteTask(second);
+            dialog.submit();
+            tryCompare(dialog, "visible", false);
+            verify(!!AppController.taskById(first).id);
+            verify(!tc.inProfile(target, first));
+        } finally {
+            dialog.close();
+            AppController.deleteTask(first);
+            if (AppController.taskById(second).id) AppController.deleteTask(second);
+        }
     }
 
     function test_move_cannot_retarget_after_the_destination_changes() {

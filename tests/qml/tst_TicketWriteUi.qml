@@ -182,8 +182,21 @@ TestCase {
         compare(api.sent[1].data.after,{});
         api.ticketActionFinished("local","jira1",{},"Could not save");
         verify(options.visible && !options.saving && !!options.error);
+        // Jira rejected the save. The edits still belong to this dialog.
+        verify(options.dirty);
+        const discard = findChild(options, "jira-options-discard");
         keyClick(Qt.Key_Escape);
+        tryCompare(discard, "opened", true);
+        verify(options.visible && options.dirty);
+        keyClick(Qt.Key_Escape);
+        tryCompare(discard, "visible", false);
+        verify(options.visible && options.dirty && !!options.error);
+        compare(options.entries, {});
+        keyClick(Qt.Key_Escape);
+        tryCompare(discard, "opened", true);
+        findChild(discard, "jira-options-confirm-discard").clicked();
         tryCompare(options,"visible",false);
+        compare(api.sent.length, 2);
         verify(!!dialog.preferences.deleted && dialog.visible && dialog.ready);
         dialog.close();
     }
@@ -220,6 +233,32 @@ TestCase {
         tryCompare(picker,"visible",false);
         compare(dialog.values.due,"2026-12-31");
         compare(api.sent.length,1);
+        dialog.close();
+    }
+
+    function test_problem_opens_the_required_field_even_when_filtered_out() {
+        const dialog = start();
+        const api = dialog.controller;
+        dialog.request("form");
+        const meta = api.jiraForm();
+        for (let i = 0; i < 32; ++i)
+            meta.fields.push({key: "department_" + i, label: "Department " + i, kind: "string", required: false});
+        api.ticketActionFinished("local", "jira1", meta, "");
+        const fields = findChild(dialog, "ticket-fields");
+        const jump = findChild(dialog, "ticket-focus-problem");
+        const query = findChild(dialog, "ticket-fields-search");
+        fields.put("team", "12");
+        query.text = "Department 3";
+        tryVerify(() => jump.visible && jump.enabled && fields.focusKey === "due");
+        jump.activated();
+        tryCompare(query, "text", "");
+        tryVerify(() => {
+            const due = findChild(fields, "ticket-field-due");
+            return !!due && due.visible && due.activeFocus;
+        });
+        compare(dialog.values.team, "12");
+        compare(api.sent.length, 1);
+        verify(!dialog.ready);
         dialog.close();
     }
 

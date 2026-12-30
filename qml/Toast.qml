@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls as QQC
 import TodoCpp
 import "ToastTiming.js" as Timing
 
@@ -85,6 +86,7 @@ Item {
     readonly property Item cardsItem: stack
     // "Журнал" on a burst: Main opens the event log.
     signal logRequested()
+    signal focusReturnRequested()
 
     implicitWidth: stack.width
     implicitHeight: stack.height
@@ -296,6 +298,7 @@ Item {
     }
 
     function dismiss(id) {
+        if (root.focusInside && _items.some(entry => entry.id === id)) root.focusReturnRequested();
         const next = [];
         for (let i = 0; i < _items.length; i++) if (_items[i].id !== id) next.push(_items[i]);
         _items = next;
@@ -356,11 +359,15 @@ Item {
         const now = {};
         for (let i = 0; i < _items.length; i++) now[_items[i].id] = true;
         const gone = [];
-        for (let i = 0; i < _shown.length; i++)
-            if (!now[_shown[i].id] && Theme.motion > 0)
-                gone.push(Object.assign({}, _shown[i], { ghost: true }));
+        for (let i = 0; i < _shown.length; i++) {
+            if (now[_shown[i].id]) continue;
+            delete _entered[_shown[i].id];
+            if (Theme.motion > 0) gone.push(Object.assign({}, _shown[i], { ghost: true }));
+        }
         _shown = _items;
-        if (gone.length) _ghosts = _ghosts.concat(gone);
+        // A burst can replace this slot dozens of times in one frame.
+        // Only the last visible card has a departure to animate.
+        if (gone.length) _ghosts = gone;
     }
     function _dropGhost(id) {
         _ghosts = _ghosts.filter(g => g.id !== id);
@@ -378,6 +385,42 @@ Item {
         }
     }
 
+    // The full label is the hit target even after wrapping in a short window.
+    component ToastAction: Item {
+        id: action
+        required property string targetName
+        required property string label
+        required property real limit
+        property string explanation: ""
+        signal activated()
+
+        visible: label.length > 0
+        implicitWidth: Math.ceil(caption.implicitWidth)
+        implicitHeight: Math.max(Theme.chipHSmall, caption.height + Theme.spXs)
+        width: Math.min(implicitWidth, limit)
+        Text {
+            id: caption
+            width: parent.width
+            anchors.verticalCenter: parent.verticalCenter
+            horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
+            text: action.label
+            wrapMode: Text.Wrap
+            color: Theme.toastText
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsMd
+            font.underline: true
+        }
+        ClickArea {
+            objectName: action.targetName
+            label: action.label
+            showTip: action.explanation.length > 0
+            tip: action.explanation
+            Accessible.description: action.explanation
+            onActivated: action.activated()
+        }
+    }
+
     Component {
         id: cardComp
             Item {
@@ -390,7 +433,7 @@ Item {
                 readonly property color kindColor: Theme.toastKindColor(modelData.kind)
                 readonly property bool alert: modelData.kind === "warning" || modelData.kind === "error"
                 readonly property int leftPad: Theme.spXl
-                readonly property int rightPad: Theme.spXl
+                readonly property int rightPad: Theme.spSm
                 // Whether this card plays its entrance (a new toast, not a
                 // rebuilt one) — read by tests.
                 property bool entering: false
@@ -399,7 +442,7 @@ Item {
                 readonly property real cap: root.maxToastWidth
                 readonly property real lane: stack.width
 
-                width: Math.min(card.cap, rowL.implicitWidth + card.leftPad + card.rightPad)
+                width: Math.min(card.cap, card.usable + card.leftPad + card.rightPad + card.closeRoom)
                 height: Math.max(Theme.px(40), rowL.implicitHeight + 2 * Theme.spMd)
                 x: card.wide ? card.lane - card.width : Math.round((card.lane - card.width) / 2)
                 Accessible.role: Accessible.AlertMessage
@@ -452,200 +495,163 @@ Item {
                     color: Theme.toastBg
                     border.color: Theme.toastBorder
                     border.width: 1
+                    // Block clicks through the notice to tasks underneath.
+                    MouseArea { anchors.fill: parent; acceptedButtons: Qt.LeftButton | Qt.RightButton }
                 }
 
-                Row {
+                // Measure labels before assigning widths. Never truncate an action or
+                // leave a shortcut fragment beside the wrong button.
+                readonly property real closeRoom: Theme.chipHSmall + Theme.spSm
+                readonly property real limit: Math.max(0, card.cap - leftPad - rightPad - closeRoom)
+                readonly property real iconRoom: Theme.px(12) + Theme.spLg
+                readonly property real messageWidth: iconRoom + Math.ceil(msgT.implicitWidth)
+                readonly property real commandsWidth: Array.from(commands.visibleChildren)
+                    .reduce((n, it) => n + (n > 0 ? commands.spacing : 0) + Math.ceil(it.implicitWidth), 0)
+                readonly property real commandsRoom: commandsWidth > 0 ? commandsWidth + Theme.spLg : 0
+                readonly property bool stacked: commandsWidth > 0
+                    && Math.min(messageWidth, Theme.px(225)) + commandsRoom > limit
+                readonly property real usable: Math.min(limit, stacked ? Math.max(messageWidth, commandsWidth)
+                                                                        : messageWidth + commandsRoom)
+                Keys.onShortcutOverride: event => {
+                    if (event.key === Qt.Key_Escape && !card.ghost && root.focusInside) event.accepted = true;
+                }
+                Keys.onEscapePressed: event => {
+                    event.accepted = !card.ghost && root.focusInside;
+                    if (event.accepted) root.dismiss(card.modelData.id);
+                }
+                Item {
                     id: rowL
                     x: card.leftPad
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: Theme.spLg
-                    // The kind as a shape (StatusRing): done = filled,
-                    // notice = ring, warning = a quarter, error = a barred
-                    // ring. Coloured only in the bold style.
-                    StatusRing {
-                        objectName: "toast-kind-icon"
-                        anchors.verticalCenter: parent.verticalCenter
-                        size: Theme.px(12)
-                        category: card.modelData.kind === "success" ? "done"
-                                : card.modelData.kind === "warning" ? "half"
-                                : card.modelData.kind === "error" ? "blocked" : "todo"
-                        ink: Style.chipFill ? card.kindColor
-                           : card.modelData.kind === "error" ? Theme.text
-                           : card.modelData.kind === "info" ? Theme.textDim : Theme.textMuted
-                    }
-                    Text {
-                        id: msgT
-                        objectName: "toast-message"
-                        anchors.verticalCenter: parent.verticalCenter
-                        // Wraps inside the card's cap instead of growing it; never
-                        // negative on narrow windows (which pushed later items onto the dot).
-                        width: Math.min(implicitWidth,
-                                        Math.max(Theme.px(60),
-                                                 card.cap - card.leftPad - card.rightPad - Theme.px(12) - rowL.spacing
-                                                 - (moreT.visible ? moreT.implicitWidth + rowL.spacing : 0)
-                                                 - (keyT.visible ? keyT.implicitWidth + rowL.spacing : 0)
-                                                 - (anyTimeT.visible ? anyTimeT.implicitWidth + rowL.spacing : 0)
-                                                 - (logBox.visible ? logBox.implicitWidth + rowL.spacing : 0)
-                                                 - (logKeyT.visible ? logKeyT.implicitWidth + rowL.spacing : 0)
-                                                 - (actionBox.visible ? actionBox.implicitWidth + rowL.spacing : 0)
-                                                 - (action2Box.visible ? action2Box.implicitWidth + rowL.spacing : 0)
-                                                 - (action3Box.visible ? action3Box.implicitWidth + rowL.spacing : 0)))
-                        text: card.modelData.message
-                        textFormat: Text.PlainText
-                        color: Theme.toastText
-                        font.pixelSize: Theme.fsMd
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 3
-                        elide: Text.ElideRight
-                    }
-                    // "+2 события": the ones waiting and the ones this toast
-                    // pushed off (a-27).
-                    Text {
-                        id: moreT
-                        objectName: "toast-more"
-                        readonly property int n: root.waiting + (Number(card.modelData.burst) || 0)
-                        visible: n > 0
-                        anchors.verticalCenter: parent.verticalCenter
-                        textFormat: Text.PlainText
-                        text: I18n.count(n, "toast.more")
-                        color: Theme.textDim
-                        font.pixelSize: Theme.fsMd
-                    }
-                    Rectangle {
-                        id: actionBox
-                        visible: card.modelData.actionLabel.length > 0
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: "transparent"
-                        implicitWidth: actionT.implicitWidth
-                        implicitHeight: actionT.implicitHeight + 2 * Theme.spXs
-                        Text {
-                            id: actionT
-                            anchors.centerIn: parent
-                            textFormat: Text.PlainText
-                            text: card.modelData.actionLabel
-                            color: Theme.toastText
-                            font.pixelSize: Theme.fsMd
-                            font.underline: true
+                    width: card.usable
+                    implicitHeight: card.stacked ? messageRow.implicitHeight + Theme.spXs + commands.implicitHeight
+                                                 : Math.max(messageRow.implicitHeight, commands.implicitHeight)
+
+                    Row {
+                        id: messageRow
+                        y: card.stacked ? 0 : Math.round((rowL.height - height) / 2)
+                        spacing: Theme.spLg
+                        StatusRing {
+                            objectName: "toast-kind-icon"
+                            anchors.verticalCenter: parent.verticalCenter
+                            size: Theme.px(12)
+                            category: card.modelData.kind === "success" ? "done"
+                                    : card.modelData.kind === "warning" ? "half"
+                                    : card.modelData.kind === "error" ? "blocked" : "todo"
+                            ink: Style.chipFill ? card.kindColor
+                               : card.modelData.kind === "error" ? Theme.text
+                               : card.modelData.kind === "info" ? Theme.textDim : Theme.textMuted
                         }
-                        ClickArea {
-                            id: actionMA
-                            objectName: "toast-action"
+                        Text {
+                            id: msgT
+                            objectName: "toast-message"
+                            width: Math.max(0, card.usable - card.iconRoom - (card.stacked ? 0 : card.commandsRoom))
+                            text: card.modelData.message
+                            textFormat: Text.PlainText
+                            color: Theme.toastText
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsMd
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 3
+                            elide: Text.ElideRight
+                            HoverHandler { id: msgHover }
+                            QQC.ToolTip.visible: msgT.truncated && msgHover.hovered && !card.ghost
+                            QQC.ToolTip.delay: 500
+                            QQC.ToolTip.text: msgT.text
+                        }
+                    }
+                    Flow {
+                        id: commands
+                        x: card.stacked ? 0 : rowL.width - width
+                        y: card.stacked ? messageRow.height + Theme.spXs : Math.round((rowL.height - height) / 2)
+                        width: Math.min(card.usable, card.commandsWidth)
+                        spacing: Theme.spMd
+                        Text {
+                            id: moreT
+                            objectName: "toast-more"
+                            readonly property int n: root.waiting + (Number(card.modelData.burst) || 0)
+                            visible: n > 0
+                            height: Theme.chipHSmall
+                            verticalAlignment: Text.AlignVCenter
+                            textFormat: Text.PlainText
+                            text: I18n.count(n, "toast.more")
+                            color: Theme.textDim
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                        }
+                        ToastAction {
+                            targetName: "toast-action"
+                            limit: card.limit
                             label: card.modelData.actionLabel
-                            showTip: false
+                            explanation: card.modelData.key ? (card.modelData.undo
+                                ? I18n.t("undo.afterNotice").arg(card.modelData.key) : card.modelData.key) : ""
                             onActivated: card.runAction(card.modelData.actionFn)
                         }
-                    }
-                    // The second action of showWithActions (APP-204).
-                    Rectangle {
-                        id: action2Box
-                        visible: !!card.modelData.action2Label && card.modelData.action2Label.length > 0
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: "transparent"
-                        implicitWidth: action2T.implicitWidth
-                        implicitHeight: action2T.implicitHeight + 2 * Theme.spXs
-                        Text {
-                            id: action2T
-                            anchors.centerIn: parent
-                            textFormat: Text.PlainText
-                            text: card.modelData.action2Label || ""
-                            color: Theme.toastText
-                            font.pixelSize: Theme.fsMd
-                            font.underline: true
-                        }
-                        ClickArea {
-                            id: action2MA
-                            objectName: "toast-action-2"
+                        ToastAction {
+                            targetName: "toast-action-2"
+                            limit: card.limit
                             label: card.modelData.action2Label || ""
-                            showTip: false
                             onActivated: card.runAction(card.modelData.action2Fn)
                         }
-                    }
-                    // The third (APP-256).
-                    Rectangle {
-                        id: action3Box
-                        visible: !!card.modelData.action3Label && card.modelData.action3Label.length > 0
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: "transparent"
-                        implicitWidth: action3T.implicitWidth
-                        implicitHeight: action3T.implicitHeight + 2 * Theme.spXs
-                        Text {
-                            id: action3T
-                            anchors.centerIn: parent
-                            textFormat: Text.PlainText
-                            text: card.modelData.action3Label || ""
-                            color: Theme.toastText
-                            font.pixelSize: Theme.fsMd
-                            font.underline: true
-                        }
-                        ClickArea {
-                            id: action3MA
-                            objectName: "toast-action-3"
+                        ToastAction {
+                            targetName: "toast-action-3"
+                            limit: card.limit
                             label: card.modelData.action3Label || ""
-                            showTip: false
                             onActivated: card.runAction(card.modelData.action3Fn)
                         }
-                    }
-                    // A burst with no action of its own: the log the
-                    // pushed-off notices are in (a-27).
-                    Rectangle {
-                        id: logBox
-                        visible: (Number(card.modelData.burst) || 0) > 0 && !card.modelData.actionLabel
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: "transparent"
-                        implicitWidth: logT.implicitWidth
-                        implicitHeight: logT.implicitHeight + 2 * Theme.spXs
-                        Text {
-                            id: logT
-                            anchors.centerIn: parent
-                            textFormat: Text.PlainText
-                            text: I18n.t("eventLog.title")
-                            color: Theme.toastText
-                            font.pixelSize: Theme.fsMd
-                            font.underline: true
-                        }
-                        ClickArea {
-                            objectName: "toast-log"
-                            label: I18n.t("eventLog.title")
-                            showTip: false
+                        ToastAction {
+                            id: logBox
+                            targetName: "toast-log"
+                            limit: card.limit
+                            label: (Number(card.modelData.burst) || 0) > 0 && !card.modelData.actionLabel
+                                   ? I18n.t("eventLog.title") : ""
+                            explanation: I18n.shortcut("log.open")
                             onActivated: card.runAction(function () { root.logRequested(); })
                         }
+                        Text {
+                            objectName: "toast-log-key"
+                            visible: logBox.visible && text.length > 0 && implicitWidth + logBox.implicitWidth
+                                     + commands.spacing <= card.limit
+                            height: Theme.chipHSmall
+                            verticalAlignment: Text.AlignVCenter
+                            textFormat: Text.PlainText
+                            text: I18n.shortcut("log.open")
+                            color: Theme.textDim
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                        }
+                        Text {
+                            objectName: "toast-key"
+                            visible: text.length > 0 && implicitWidth + Theme.px(90) < card.limit
+                            height: Theme.chipHSmall
+                            verticalAlignment: Text.AlignVCenter
+                            textFormat: Text.PlainText
+                            text: card.modelData.key || ""
+                            color: Theme.textDim
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                        }
                     }
-                    Text {
-                        id: logKeyT
-                        objectName: "toast-log-key"
-                        visible: logBox.visible && text.length > 0
-                        anchors.verticalCenter: parent.verticalCenter
-                        textFormat: Text.PlainText
-                        text: I18n.shortcut("log.open")
-                        color: Theme.textDim
-                        font.family: Theme.fontMono
-                        font.pixelSize: Theme.fsXs
+                }
+                Rectangle {
+                    anchors.right: parent.right
+                    anchors.rightMargin: card.rightPad
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.chipHSmall
+                    height: width
+                    radius: Theme.radiusSm
+                    color: dismissArea.hovered ? Theme.panel3 : "transparent"
+                    Icon {
+                        anchors.centerIn: parent
+                        name: "close"
+                        size: Theme.fsMd
+                        color: dismissArea.hovered ? Theme.text : Theme.textDim
                     }
-                    Text {
-                        id: keyT
-                        objectName: "toast-key"
-                        visible: !!card.modelData.key && card.modelData.key.length > 0
-                        anchors.verticalCenter: parent.verticalCenter
-                        textFormat: Text.PlainText
-                        text: card.modelData.key || ""
-                        color: Theme.textDim
-                        font.family: Theme.fontMono
-                        font.pixelSize: Theme.fsXs
-                    }
-                    // An Undo's button fades with the toast, the key does
-                    // not: "Ctrl Z — в любой момент" (dogfood 2026-10-30).
-                    // The history keeps 100 steps, with no time limit.
-                    Text {
-                        id: anyTimeT
-                        objectName: "toast-undo-anytime"
-                        visible: keyT.visible && !!card.modelData.undo && card.modelData.actionLabel.length > 0
-                                 && card.cap >= Theme.px(440)
-                        anchors.verticalCenter: parent.verticalCenter
-                        textFormat: Text.PlainText
-                        text: I18n.t("undo.anyTime")
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
+                    ClickArea {
+                        id: dismissArea
+                        objectName: "toast-dismiss"
+                        label: I18n.t("toast.dismiss")
+                        onActivated: root.dismiss(card.modelData.id)
                     }
                 }
             }

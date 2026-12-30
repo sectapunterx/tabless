@@ -15,6 +15,8 @@ Item {
     property string hint: ""
     // A value that is a signal (P0, "today"): coloured in the bold style only.
     property color valueColor: Theme.text
+    property bool checkable: false
+    property bool checked: false
     property bool removable: false
     // The × only while the pointer or the keyboard is on the chip, as a
     // badge over its corner (the quick capture sheet draws chips without
@@ -91,6 +93,10 @@ Item {
 
     ClickArea {
         id: area
+        role: root.checkable ? Accessible.CheckBox : Accessible.Button
+        checkable: root.checkable
+        checked: root.checked
+        Accessible.description: root.checkable ? root.hint : ""
         label: (root.key.length ? root.key + " " : "") + root.value
         showTip: valueText.truncated || root.hint.length > 0 || (root.key.length > 0 && !root._showKey)
         tip: root.hint.length > 0

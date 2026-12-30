@@ -18,10 +18,10 @@ Dialog {
     focus: true
     Overlay.modal: ModalScrim {}
     readonly property bool compact: !!parent && (parent.width < Theme.px(860) || parent.height < Theme.px(630))
-    width: Theme.popupWidth(Theme.px(root.compact ? 640 : 788), Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(root.compact ? 676 : 812), Overlay.overlay)
     height: Theme.popupHeight(Math.max(Theme.px(245),
                               Math.min(implicitHeight, Theme.px(root.compact ? 640 : 752))), Overlay.overlay)
-    padding: Theme.inset
+    padding: root.compact ? Theme.spLg : Theme.inset
     closePolicy: Popup.NoAutoClose
     Overlay.onPressed: if (PopupStack.isTopmost(root, Overlay.overlay)
             && PopupStack.pressedOutside(root, AppController.lastPressGlobalPos())) root.dismissTop()
@@ -92,7 +92,37 @@ Dialog {
         root.target.channel, root.thread])
     readonly property string destination: root.direct ? "@" + (root.target.login || "")
         : (root.target.type === "G" ? I18n.t("chat.group") + " " : "#") + (root.target.name || "")
-    readonly property string audience: root.destination + (root.thread ? " · " + I18n.t("chat.thread") + " " + root.thread.slice(0, 7) : "")
+    // A user can recognise a conversation by its opening words. Addressing
+    // and draft ownership always keep the complete server thread ID.
+    readonly property string threadSummary: {
+        if (!root.thread) return "";
+        const first = root.posts.find(post => post.id === root.thread);
+        if (!first) return I18n.t("chat.thread");
+        const words = String(first.message || "").trim().replace(/\s+/g, " ");
+        if (!words) return [I18n.t("chat.thread"), first.author, I18n.fmtTime(first.date)].filter(Boolean).join(" · ");
+        const points = Array.from(words.slice(0, 128));
+        return I18n.t("chat.thread") + " · " + points.slice(0, 46).join("") + (points.length > 46 ? "…" : "");
+    }
+    readonly property string audience: [root.destination, root.threadSummary].filter(Boolean).join(" · ")
+
+    readonly property string peerName: {
+        if (!root.visible || root._profile !== AppController.activeProfileId || !root.target.personId) return "";
+        const peer = AppController.personById(root.target.personId);
+        return peer && peer.id && peer._profileId === root._profile ? peer.name || "" : "";
+    }
+    function dateLabel(date) {
+        const today = AppController.today;
+        return date && date.getTime && date.getDate() === today.getDate()
+            && date.getMonth() === today.getMonth() && date.getFullYear() === today.getFullYear()
+            ? I18n.fmtTime(date) : I18n.fmtDateTime(date, "dayMonthYear");
+    }
+    function authorName(handle) {
+        if (root.account && handle === "@" + root.account) return I18n.t("chat.you");
+        if (root.target.login && root.peerName && handle === "@" + root.target.login
+                && root.peerName !== handle && root.peerName !== root.target.login)
+            return root.peerName;
+        return handle;
+    }
 
     function saveDraft() {
         if (!root.target.id) return;
@@ -176,6 +206,7 @@ Dialog {
         if (root.busy || !root.target.id || root._profile !== AppController.activeProfileId) return;
         if (action === "send" || action === "direct") {
             if (!permission.checked || !root.confirm || ArmGuard.tooSoon(root.reviewedAt)) return;
+            if (action === "direct" && (!root.create || root.target.reason)) return;
             if (action === "send" && (!root.ready || !root.replyable || !composer.text.trim())) return;
         } else {
             permission.checked = false;
@@ -189,7 +220,8 @@ Dialog {
         });
     }
     function stage() {
-        if (root.busy || (!root.create && (!root.ready || !root.replyable || !composer.text.trim()))) return;
+        if (root.busy || root._profile !== AppController.activeProfileId || (root.create && root.target.reason)
+                || (!root.create && (!root.ready || !root.replyable || !composer.text.trim()))) return;
         finder.dismiss();
         if (!permission.checked) {
             root.replyCode = "permission";
@@ -256,9 +288,10 @@ Dialog {
             root.showPost(root.posts.length - 1);
         } else if (reply.code === "opened") {
             permission.checked = false;
-            const item = AppController.mattermostTargets(root.target.personId).find(t =>
-                t.channel === reply.channel && t.owner === root.target.owner && t.peer === root.target.peer && t.host === root.target.host);
-            if (item) { root.target = item; root.chooseThread(""); }
+            const routes = AppController.mattermostTargets(root.target.personId).filter(t =>
+                t.channel === reply.channel && t.owner === root.target.owner && t.peer === root.target.peer
+                && t.host === root.target.host && t.type === "D" && t.profileId === root._profile);
+            if (routes.length === 1) { root.target = routes[0]; root.chooseThread(""); }
             else root.replyCode = "refresh";
         } else {
             root.saveDraft();
@@ -386,21 +419,32 @@ Dialog {
         }
         RowLayout {
             Layout.fillWidth: true
+            spacing: Theme.spSm
             Text {
+                id: heading
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 textFormat: Text.PlainText
-                text: "Mattermost · " + root.audience
-                font.pixelSize: Theme.typeStep(2)
+                text: root.direct && root.peerName && root.peerName !== root.destination && root.peerName !== root.target.login
+                    ? root.peerName + "  " + root.audience : root.audience
+                font.family: Theme.fontDisplay
+                font.pixelSize: root.compact ? Theme.fsLg : Theme.typeStep(2)
                 font.weight: Theme.fwHeading
                 color: Theme.text
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
                 elide: Text.ElideRight
+                HoverHandler { id: headingHover }
+                ToolTip.visible: headingHover.hovered && heading.truncated
+                ToolTip.text: heading.text
             }
             PillButton {
                 objectName: "mattermost-find"
                 visible: root.posts.length > 0
                 enabled: root.canFind
                 text: I18n.t("sidebar.find")
-                keyHint: AppController.keyText("Ctrl+F")
+                keyHint: Style.keyHints && root.availableWidth >= Theme.px(500) ? AppController.keyText("Ctrl+F") : ""
+                actionHint: keyHint ? text : text + " · " + AppController.keyText("Ctrl+F")
                 onClicked: root.findInPosts()
             }
             PillButton {
@@ -412,7 +456,7 @@ Dialog {
         Text {
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: (root.target.host || "") + (root.account ? " · @" + root.account
+            text: "Mattermost · " + (root.target.host || "").replace(/^https?:\/\//i, "") + (root.account ? " · @" + root.account
                 : root.target.owner ? " · " + I18n.t("chat.account").arg(root.target.owner) : "")
                 + (root.target.team ? " · " + I18n.t("chat.team") + " " + root.target.team : "")
             wrapMode: Text.Wrap
@@ -422,19 +466,20 @@ Dialog {
         Flow {
             Layout.fillWidth: true
             spacing: Theme.spXs
-            visible: !root.create
+            visible: !root.create && (!root.target.reason || !!root.thread || root.ready)
             PillButton {
                 small: true
                 visible: !!root.thread
                 text: I18n.t("chat.back")
-                keyHint: "Alt+←"
+                keyHint: Style.keyHints && !root.compact ? "Alt+←" : ""
                 enabled: !root.sending
                 onClicked: root.backToChannel()
             }
             PillButton {
                 small: true
+                visible: !root.target.reason
                 text: I18n.t("chat.reload")
-                keyHint: "F5"
+                keyHint: Style.keyHints && !root.compact ? "F5" : ""
                 enabled: !root.busy && !root.target.reason
                 objectName: "mattermost-reload"
                 onClicked: root.request("read")
@@ -488,7 +533,10 @@ Dialog {
             Layout.preferredHeight: root.posts.length ? Math.max(Theme.px(88), list.contentHeight)
                                                       : root.busy ? Theme.px(60) : 0
             clip: true
-            spacing: root.compact ? Theme.spMd : Theme.spLg
+            Layout.minimumHeight: root.posts.length ? Theme.px(62) : 0
+            Layout.topMargin: root.posts.length ? Theme.spXs : 0
+            Layout.bottomMargin: root.posts.length ? Theme.spXs : 0
+            spacing: Theme.spXs
             model: root.posts
             activeFocusOnTab: true
             keyNavigationEnabled: true
@@ -503,6 +551,26 @@ Dialog {
                     event.accepted = true;
                     return;
                 }
+                if (!event.modifiers && list.count) {
+                    if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                        event.accepted = true;
+                        list.currentIndex = event.key === Qt.Key_Home ? 0 : list.count - 1;
+                        if (event.key === Qt.Key_Home) list.positionViewAtBeginning();
+                        else list.positionViewAtEnd();
+                        return;
+                    }
+                    if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                        event.accepted = true;
+                        const dir = event.key === Qt.Key_PageDown ? 1 : -1;
+                        const page = Math.max(1, list.height - Theme.px(32));
+                        const top = Math.max(list.originY, Math.min(list.originY + list.contentHeight - list.height,
+                                                                   list.contentY + dir * page));
+                        const index = list.indexAt(1, top + (dir > 0 ? 1 : Math.max(1, list.height - 1)));
+                        if (index >= 0) list.currentIndex = index;
+                        list.contentY = top;
+                        return;
+                    }
+                }
                 if (event.modifiers || (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)) return;
                 event.accepted = true;
                 if (event.isAutoRepeat || root.busy || !root.ready) return;
@@ -510,29 +578,64 @@ Dialog {
                 else root.openThread(root.posts[list.currentIndex]);
             }
             highlight: Rectangle {
-                color: Theme.accentSoft
-                radius: Theme.radiusSm
+                color: Theme.workFill
+                radius: Theme.radiusMd
+                border.color: list.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.workEdge
                 visible: list.activeFocus
             }
             highlightMoveDuration: 0
             highlightResizeDuration: 0
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ThinScrollBar { cue: true }
             delegate: PostRow {}
             component PostRow: ColumnLayout {
                 id: message
                 required property var modelData
                 readonly property alias body: postBody
                 width: Math.max(1, list.width - Theme.spMd)
-                spacing: Theme.spXs
+                readonly property string handle: String(message.modelData.author || "")
+                readonly property string author: root.authorName(message.handle)
+                readonly property int indent: avatar.visible ? Theme.px(32) + Theme.spSm : 0
+                spacing: Theme.sp2xs
                 RowLayout {
                     Layout.fillWidth: true
+                    Layout.leftMargin: Theme.spSm
+                    Layout.rightMargin: Theme.spSm
+                    Layout.topMargin: Theme.spSm
+                    spacing: Theme.spSm
+                    AuthorAvatar {
+                        id: avatar
+                        visible: message.width >= Theme.px(430)
+                        Layout.preferredWidth: Theme.px(32)
+                        Layout.preferredHeight: Theme.px(32)
+                        personName: message.author.replace(/^@/, "")
+                        surface: Theme.panel
+                        fill: (message.ListView.isCurrentItem && list.activeFocus) || (root.account && message.handle === "@" + root.account) ? Theme.workEdge : Theme.panel3
+                        ink: Theme.text
+                    }
                     Text {
+                        id: postAuthor
+                        objectName: "mattermost-post-author"
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        textFormat: Text.PlainText
+                        color: Theme.text
+                        font.pixelSize: Theme.fsMd
+                        font.weight: Theme.fwHeading
+                        text: message.author + (!root.direct && message.author !== message.handle ? "  " + message.handle : "")
+                        elide: Text.ElideRight
+                        HoverHandler { id: authorHover }
+                        ToolTip.visible: authorHover.hovered
+                        ToolTip.delay: 450
+                        ToolTip.text: [message.author, message.author !== message.handle ? message.handle : "",
+                                       I18n.fmtDateTime(message.modelData.date, "dayMonthYear")].filter(Boolean).join(" · ")
+                    }
+                    Text {
+                        id: postDate
+                        visible: message.width >= Theme.px(430)
                         textFormat: Text.PlainText
                         color: Theme.textMuted
-                        font.pixelSize: Theme.fsXs
-                        text: message.modelData.author + " · " + I18n.fmtDateTime(message.modelData.date, "dayMonthYear")
-                        elide: Text.ElideRight
+                        font.pixelSize: Theme.fsSm
+                        text: root.dateLabel(message.modelData.date)
                     }
                     Item {
                         visible: !!message.modelData.message
@@ -554,15 +657,18 @@ Dialog {
                     }
                     PillButton {
                         small: true
-                        visible: !root.thread
+                        visible: !root.thread && !!message.modelData.root
                         enabled: root.ready && !root.busy
-                        text: I18n.t("chat.thread")
+                        text: I18n.t("chat.openThread")
                         onClicked: root.openThread(message.modelData)
                     }
                 }
                 SelectableText {
                     id: postBody
                     Layout.fillWidth: true
+                    Layout.leftMargin: Theme.spSm + message.indent
+                    Layout.rightMargin: Theme.spSm
+                    Layout.bottomMargin: message.modelData.attachments > 0 ? 0 : Theme.spSm
                     persistentSelection: finder.visible
                     textFormat: TextEdit.PlainText
                     text: message.modelData.message
@@ -574,6 +680,11 @@ Dialog {
                 }
                 Text {
                     visible: message.modelData.attachments > 0
+                    Layout.leftMargin: Theme.spSm + message.indent
+                    Layout.rightMargin: Theme.spSm
+                    Layout.bottomMargin: Theme.spSm
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
                     textFormat: Text.PlainText
                     text: I18n.t("chat.files").arg(message.modelData.attachments)
                     color: Theme.textMuted
@@ -609,7 +720,9 @@ Dialog {
         }
         ScrollView {
             Layout.fillWidth: true
-            Layout.preferredHeight: Theme.px(root.compact ? 68 : 104)
+            Layout.minimumHeight: Theme.px(48)
+            Layout.preferredHeight: Theme.px(root.compact ? 72 : 94)
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
             visible: root.replyable && (root.ready || composer.text.length > 0)
             TextArea {
                 id: composer
@@ -618,15 +731,18 @@ Dialog {
                 textFormat: TextEdit.PlainText
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsMd
-                placeholderText: I18n.t("chat.placeholder")
+                placeholderText: I18n.t(root.thread ? "chat.replyPlaceholder" : "chat.placeholder")
+                Accessible.name: placeholderText + " · " + root.audience
+                padding: Theme.spMd
                 wrapMode: TextEdit.Wrap
                 color: Theme.text
                 placeholderTextColor: Theme.textDim
                 selectByMouse: true
                 selectionColor: Theme.accentSoft
                 selectedTextColor: Theme.text
-                background: ModalSurface {
-                    border.color: composer.activeFocus ? Theme.focusRing : Theme.modalBorder
+                background: FieldFrame {
+                    control: composer
+                    color: root.confirm ? Theme.workFill : Theme.bg2
                 }
                 onTextChanged: {
                     if (text.length && root.replyCode === "sent") root.replyCode = "";
@@ -648,7 +764,7 @@ Dialog {
             Layout.fillWidth: true
             visible: (root.create && !root.target.reason) || (root.replyable && root.ready)
             enabled: !root.busy
-            text: I18n.t(root.create ? "chat.allowDirect" : root.direct ? "chat.allow" : "chat.allowChannel").arg(root.audience)
+            text: I18n.t(root.create ? "chat.allowDirect" : root.direct ? "chat.allow" : "chat.allowChannel").arg(root.destination)
             Accessible.name: permission.text
             HoverHandler { enabled: permission.enabled; cursorShape: Qt.PointingHandCursor }
             indicator: Rectangle {
@@ -671,7 +787,7 @@ Dialog {
             onCheckedChanged: {
                 root.confirm = false;
                 if (checked && root.replyCode === "permission") root.replyCode = "";
-                if (checked && root.ready) root.uncertain = false;
+                // An acknowledged warning is still an unconfirmed delivery. Keep it until the server confirms.
             }
             Keys.onPressed: event => {
                 if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
@@ -696,16 +812,19 @@ Dialog {
             Text {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
-                text: root.confirm ? I18n.t("chat.confirm").arg(root.audience) : ""
+                text: root.confirm ? I18n.t("chat.confirm").arg(root.audience)
+                    : composer.text.length && !root.sending && !root.compact ? I18n.t("chat.draftScope") : ""
                 wrapMode: Text.Wrap
-                color: Theme.warning
+                color: root.confirm ? Theme.warning : Theme.textMuted
                 font.pixelSize: Theme.fsSm
             }
             PillButton {
                 objectName: "mattermost-send"
                 text: I18n.t(root.create ? (root.confirm ? "chat.create" : "chat.openDirect")
                                          : (root.confirm ? "chat.send" : "chat.review"))
-                keyHint: !root.create && !root.confirm ? AppController.keyText("Ctrl+Enter") : ""
+                keyHint: !root.create && !root.confirm && Style.keyHints && root.availableWidth >= Theme.px(540)
+                         ? AppController.keyText("Ctrl+Enter") : ""
+                actionHint: !permission.checked ? I18n.t("chat.permission") : text
                 primary: true
                 enabled: !root.busy && permission.checked && (root.create || (root.ready && !!composer.text.trim()))
                 onClicked: root.stage()

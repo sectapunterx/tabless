@@ -188,6 +188,72 @@ TestCase {
         tryVerify(() => !tray.items.some(x => x.id === "CAL-TRAY"), 2000, "and it leaves the tray");
     }
 
+    function test_compact_week_keeps_seven_dates_and_distinct_actions_at_maximum_scale() {
+        const settings = JSON.parse(AppController.appSettingsJson || "{}");
+        settings.appearance = Object.assign({}, settings.appearance || {}, { uiScale: 1.5 });
+        AppController.appSettingsJson = JSON.stringify(settings);
+        seed("CAL-EDGE-TASK", { dueAt: null, scheduledAt: null });
+        const lens = createTemporaryQmlObject('import TodoCpp; CalendarView { width: 340; height: 410; zoom: "week" }', host);
+        lens.setTrayOpen(false);
+        const names = ["calendar-find-meeting", "calendar-layers", "calendar-tray-toggle", "calendar-new-event"];
+        const language = AppController.language;
+        try {
+            for (const lang of ["en", "ru"]) {
+                AppController.language = lang;
+                tryVerify(() => {
+                    const actions = names.map(name => findChild(lens, name));
+                    const boxes = [];
+                    for (const action of actions) {
+                        if (!action || !action.visible || action.width < 18 || action.height < 18) return false;
+                        const p = action.mapToItem(lens, 0, 0);
+                        const right = p.x + action.width, bottom = p.y + action.height;
+                        if (p.x < 0 || p.y < 0 || right > lens.width + 0.5 || bottom > lens.height) return false;
+                        if (boxes.some(b => p.x < b.right && right > b.x && p.y < b.bottom && bottom > b.y)) return false;
+                        boxes.push({x:p.x, y:p.y, right, bottom});
+                    }
+                    for (let i = 0; i < 7; ++i) {
+                        const head = findChild(lens, "week-head-" + i);
+                        const label = head && findChild(head, "week-head-dow");
+                        const area = findChild(lens, "week-load-" + i);
+                        if (!area || !label || !label.visible || label.lineCount !== 2) return false;
+                        const p = label.mapToItem(area, 0, 0);
+                        if (p.x < -0.5 || p.y < -0.5 || p.x + label.width > area.width + 0.5
+                                || p.y + label.height > area.height + 0.5 || label.truncated
+                                || area.mapToItem(lens, area.width, 0).x > lens.width + 0.5) return false;
+                    }
+                    return true;
+                }, 2000, lang + " seven weekday and date headings must fit below the controls");
+            }
+        } finally {
+            AppController.language = language;
+        }
+    }
+
+    function test_short_month_keeps_the_hidden_items_action_beside_the_date() {
+        const settings = JSON.parse(AppController.appSettingsJson || "{}");
+        settings.appearance = Object.assign({}, settings.appearance || {}, { uiScale: 1.5 });
+        AppController.appSettingsJson = JSON.stringify(settings);
+        for (let i = 0; i < 4; ++i)
+            seed("CAL-SHORT-" + i, { scheduledAt: tc.wed, scheduledHasTime: false });
+        const month = createTemporaryQmlObject('import TodoCpp; MonthView { width: 340; height: 300; chrome: false }', host);
+        const i = month.cells.findIndex(c => sameDay(c.date, tc.wed));
+        verify(i >= 0);
+        const cell = findChild(month, "month-cell-" + i);
+        const number = findChild(cell, "month-day-number");
+        const more = findChild(cell, "month-more");
+        tryVerify(() => {
+            if (!(cell.width > 20 && more.visible && more.width > 0 && more._extra >= 4)) return false;
+            const a = number.mapToItem(cell, 0, 0);
+            const b = more.mapToItem(cell, 0, 0);
+            return a.x >= 0 && a.y >= 0 && b.x >= a.x + number.width && b.x + more.width <= cell.width + .5
+                && b.y >= 0 && b.y + more.height <= cell.height && !more.truncated;
+        }, 2000, "a short month still names the date and offers its remaining entries");
+        let selected = null;
+        month.dayRequested.connect(day => selected = day);
+        mouseClick(more);
+        tryVerify(() => sameDay(selected, tc.wed));
+    }
+
     function test_short_week_keeps_room_for_hours_and_the_planning_list() {
         const settings = JSON.parse(AppController.appSettingsJson || "{}");
         settings.appearance = Object.assign({}, settings.appearance || {}, { uiScale: 1.5 });
@@ -251,6 +317,39 @@ TestCase {
         } finally {
             for (const e of slots()) AppController.deleteEvent(e.id);
         }
+    }
+
+    function test_tray_search_and_keyboard_keep_the_task_and_filter_separate() {
+        const tray = createTemporaryQmlObject('import TodoCpp; UndatedTray { width: 240; height: 360; includeUndated: false }', host);
+        const rows = [];
+        for (let i = 0; i < 25; ++i)
+            rows.push({ id: "CAL-ROW-" + i, title: "Расчёт суммы заказа " + i, category: "todo" });
+        tray.deadlineItems = rows;
+        const filter = findChild(tray, "undated-tray-find");
+        const list = findChild(tray, "undated-tray-list");
+        tryVerify(() => filter.visible && filter.width > 0 && list.height > 100 && list.count === rows.length);
+        tray.focusSearch();
+        filter.text = "заказа РАСЧЕТ CAL-ROW-12";
+        tryCompare(list, "count", 1);
+        keyClick(Qt.Key_Down);
+        tryVerify(() => list.activeFocus && list.currentIndex === 0);
+        keyClick(Qt.Key_Return);
+        tryCompare(tray, "armedId", "CAL-ROW-12");
+        keyClick(Qt.Key_Escape);
+        compare(tray.armedId, "");
+        compare(list.count, 1);
+        keyClick(Qt.Key_Up);
+        tryVerify(() => filter.activeFocus && filter.selectedText === filter.text);
+        keyClick(Qt.Key_Down);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => filter.activeFocus && !filter.text.length && list.count === rows.length);
+        keyClick(Qt.Key_Down);
+        keyClick(Qt.Key_End);
+        tryCompare(list, "currentIndex", rows.length - 1);
+        keyClick(Qt.Key_PageUp);
+        tryVerify(() => list.currentIndex > 0 && list.currentIndex < rows.length - 1);
+        keyClick(Qt.Key_Home);
+        tryCompare(list, "currentIndex", 0);
     }
 
     function test_slot_picker_goes_past_twelve_without_including_tasks_that_already_have_a_deadline() {
@@ -335,6 +434,9 @@ TestCase {
         for (let i = 0; i < mv.cells.length; i++) if (sameDay(mv.cells[i].date, new Date(2031, 2, 20))) idx = i;
         verify(idx >= 0);
         const cell = findChild(mv, "month-cell-" + idx);
+        // Wait for the first polished grid before calculating pointer coordinates.
+        tryVerify(() => mv.height > 0 && cell.width >= Theme.px(44) && cell.height >= Theme.px(44),
+                  2000, "the month cell has its final hit area, not the initial 1 × 1 placeholder");
         mouseClick(cell, cell.width / 2, cell.height - 4);
         const t = task("CAL-MON");
         verify(sameDay(t.scheduledAt, new Date(2031, 2, 20)), "planned for that day");
@@ -363,14 +465,21 @@ TestCase {
         let idx = -1;
         for (let i = 0; i < mv.cells.length; i++) if (sameDay(mv.cells[i].date, new Date(2031, 2, 18))) idx = i;
         const cell = findChild(mv, "month-cell-" + idx);
+        tryVerify(() => mv.height > 0 && cell.width >= Theme.px(44) && cell.height >= Theme.px(44),
+                  2000, "the month cell has its final hit area, not the initial 1 × 1 placeholder");
         const more = findChild(cell, "month-more");
         verify(more.visible, "+N more");
         compare(more._extra, mv.cells[idx].tasks.length + mv.cells[idx].events.length - 3);
     }
 
-    // DG-045 (X-Menus-Column): a right click on an empty slot opens the
-    // slot's menu at that hour; on a meeting, the meeting's menu.
-    function test_duration_choices_are_anchored_and_return_to_the_same_action() {
+    function test_duration_choices_are_anchored_and_return_to_the_same_action_data() {
+        return [{ tag: "animated", reducedMotion: false }, { tag: "instant", reducedMotion: true }];
+    }
+
+    function test_duration_choices_are_anchored_and_return_to_the_same_action(data) {
+        const settings = JSON.parse(AppController.appSettingsJson || "{}");
+        settings.appearance = Object.assign({}, settings.appearance || {}, { reducedMotion: data.reducedMotion });
+        AppController.appSettingsJson = JSON.stringify(settings);
         const lens = makeLens("day");
         const grid = lens.calendarView;
         const ev = AppController.newEventDraft(10, tc.wed);
@@ -381,6 +490,10 @@ TestCase {
         const choices = menu.lengthsMenu;
         try {
             const anchor = createTemporaryQmlObject('import QtQuick; Item { x: 360; y: 120; width: 30; height: 24 }', grid);
+            // Loader.item exists before the header and day grid have been laid out.
+            // An instant popup can open on an 18 x 0 grid, before its anchor is on screen.
+            tryVerify(() => grid.width >= anchor.x + anchor.width && grid.height >= anchor.y + anchor.height,
+                      2000, "the anchor must be inside the day grid");
             verify(menu.showFor(ev.id, null, anchor));
             tryCompare(menu, "opened", true);
             const origin = findChild(menu, "week-event-menu-length");
@@ -389,13 +502,18 @@ TestCase {
             verify(index < menu.count);
             menu.currentIndex = index;
             tryVerify(() => origin.activeFocus);
+            waitForPolish(menu.contentItem);
             const p = menu.parent.mapToItem(tc, menu.x, menu.y);
+            const expected = anchor.mapToItem(tc, 0, Math.min(anchor.height, Theme.chipH));
+            verify(Math.abs(p.x - expected.x) <= 1 && Math.abs(p.y - expected.y) <= 1,
+                   "the menu should open below its anchor: " + p + " vs " + expected);
             keyClick(Qt.Key_Right);
             tryCompare(choices, "opened", true);
             tryCompare(choices, "currentIndex", 2);
+            waitForPolish(choices.contentItem);
             const q = choices.parent.mapToItem(tc, choices.x, choices.y);
             verify(Math.abs(p.x - q.x) <= 1 && Math.abs(p.y - q.y) <= 1,
-                   "the replacement stays at the menu, not at the pointer");
+                   "the replacement stays at the menu, not at the pointer: " + q + " vs " + p);
             keyClick(Qt.Key_Left);
             tryVerify(() => !choices.visible && menu.opened && origin.activeFocus);
             compare(menu.currentIndex, index);
@@ -412,6 +530,8 @@ TestCase {
         }
     }
 
+    // DG-045 (X-Menus-Column): a right click on an empty slot opens the
+    // slot's menu at that hour; on a meeting, the meeting's menu.
     function test_slot_and_meeting_have_their_menus() {
         const lens = makeLens("day");
         const grid = lens.calendarView;

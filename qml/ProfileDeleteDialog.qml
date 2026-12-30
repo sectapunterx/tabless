@@ -20,14 +20,18 @@ SmallDialog {
     readonly property bool confirmed: root.profileName.trim().length > 0
                                       && confirmField.text.trim() === root.profileName.trim()
 
+    preferredWidth: Theme.px(510)
+    factColor: Theme.textMuted
     title: I18n.t("profile.delete.title").arg(root.profileName)
     fact: {
         const extra = [];
-        if (pageCount) extra.push(I18n.t("profileImport.docs").arg(pageCount));
-        if (contactCount) extra.push(I18n.t("profileImport.people").arg(contactCount));
-        return I18n.t("profile.delete.fact").arg(I18n.count(taskCount, "profile.delete.tasks"))
-                                            .arg(I18n.count(noteCount, "profile.delete.notes"))
-                + (extra.length ? "\n" + extra.join(" · ") : "");
+        if (pageCount) extra.push(I18n.count(pageCount, "profileImport.docs"));
+        if (contactCount) extra.push(I18n.count(contactCount, "profileImport.people"));
+        const counts = [];
+        if (taskCount || (!noteCount && !extra.length)) counts.push(I18n.count(taskCount, "profile.delete.tasks"));
+        if (noteCount) counts.push(I18n.count(noteCount, "profile.delete.notes"));
+        counts.push(...extra);
+        return I18n.t("profile.delete.fact").arg(counts.join(" · "));
     }
 
     function openFor(id) {
@@ -67,6 +71,7 @@ SmallDialog {
         id: confirmField
         fieldName: "profile-delete-confirm"
         label: I18n.t("profile.delete.confirm")
+        placeholderText: root.profileName
         onAccepted: root.submit()
     }
 

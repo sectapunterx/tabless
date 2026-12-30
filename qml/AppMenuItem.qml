@@ -39,9 +39,10 @@ MenuItem {
     // What the note means, on hover or keyboard focus ("the tracker is not
     // changed: writing to it is off").
     property string noteTip: ""
-    readonly property bool _clippedText: (!!labelText && labelText.truncated) || noteText.truncated || hintText.truncated
+    readonly property bool _clippedText: (!!labelText && labelText.truncated) || noteText.truncated || (!!item.hint && !_hintFits)
     ToolTip.visible: item.visible && ((item.noteTip.length > 0 && (item.hovered || item.highlighted))
-        || (item._clippedText && item.hovered && !item.opensList && !item.subMenu))
+        || (item._clippedText && (item.hovered || (item.highlighted && AppController.keyboardNavigation))
+                             && !item.opensList && !item.subMenu))
     ToolTip.delay: 500
     ToolTip.text: item.noteTip || [item.text, item.note, item.hint].filter(Boolean).join(" · ")
     Accessible.description: [item.note, item.hint].filter(Boolean).join(" · ")
@@ -103,10 +104,13 @@ MenuItem {
         && !!labelRow && item.contentItem === labelRow && item.naturalWidth > item.width + 1
     readonly property real _extra: item._below ? noteText.implicitHeight + Theme.spXs : 0
     readonly property real _budget: Math.max(0, item._bodyWidth - Math.min(labelText ? labelText.implicitWidth : 0, item._bodyWidth * 0.48))
-    readonly property real _hintDisplay: item.hint ? Math.min(hintText.implicitWidth, Math.max(0, _budget - Theme.spLg)) : 0
+    // A clipped chord can describe a different action. In a narrow menu
+    // retain the full binding in the tooltip and accessible description.
+    readonly property bool _hintFits: !!item.hint && hintText.implicitWidth + Theme.spLg <= _budget + 0.5
+    readonly property real _hintDisplay: _hintFits ? hintText.implicitWidth : 0
     readonly property real _noteDisplay: _below ? _bodyWidth : item.note ? Math.min(item._noteWidth, Math.max(0, _budget
-        - (item.hint ? item._hintDisplay + Theme.spLg : 0) - Theme.spLg)) : 0
-    readonly property real _notesWidth: (item.hint ? item._hintDisplay + Theme.spLg : 0)
+        - (item._hintFits ? item._hintDisplay + Theme.spLg : 0) - Theme.spLg)) : 0
+    readonly property real _notesWidth: (item._hintFits ? item._hintDisplay + Theme.spLg : 0)
         + (item.note && !item._below ? item._noteDisplay + Theme.spLg : 0)
 
     implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
@@ -206,7 +210,7 @@ MenuItem {
     Text {
         id: hintText
         objectName: "menu-row-hint"
-        visible: item.hint.length > 0
+        visible: item._hintFits
         width: item._hintDisplay
         elide: Text.ElideRight
         x: item.width - width - item.rightPadding - item._arrowW
@@ -228,7 +232,7 @@ MenuItem {
         wrapMode: item._below ? Text.Wrap : Text.NoWrap
         elide: Text.ElideRight
         x: item._below ? item.leftPadding + item._colW : item.width - width - item.rightPadding - item._arrowW
-           - (item.hint.length > 0 ? item._hintDisplay + Theme.spLg : 0)
+           - (item._hintFits ? item._hintDisplay + Theme.spLg : 0)
         y: item._below ? item.height - height - Theme.spSm : Math.round((item.height - height) / 2)
         text: item.note
         textFormat: Text.PlainText

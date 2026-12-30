@@ -140,33 +140,69 @@ ColumnLayout {
         root._committed = true;
         root.committed(id);
     }
-    Keys.onShortcutOverride: e => { if (e.key === Qt.Key_Escape) e.accepted = true; }
-    Keys.onEscapePressed: root.cancelled()
-
-    Text {
-        visible: !root.compact
-        Layout.fillWidth: true
-        text: I18n.t(root.editing ? "docs.editPage" : "docs.newPage")
-        textFormat: Text.PlainText
-        color: Theme.text
-        font.family: Theme.fontDisplay
-        font.weight: Theme.fwHeading
-        font.pixelSize: Theme.px(23)
+    Keys.onShortcutOverride: e => {
+        if (e.key === Qt.Key_Escape && !nameField.inputMethodComposing && !bodyField.inputMethodComposing)
+            e.accepted = true;
     }
-    QQC.TextField {
+    Keys.onEscapePressed: e => {
+        e.accepted = !nameField.inputMethodComposing && !bodyField.inputMethodComposing;
+        if (e.accepted && !e.isAutoRepeat) root.cancelled();
+    }
+
+    RowLayout {
+        visible: !root.compact || root.canChooseParent
+        Layout.fillWidth: true
+        spacing: Theme.spMd
+        Text {
+            visible: !root.compact
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            text: I18n.t(root.editing ? "docs.editPage" : "docs.newPage")
+            textFormat: Text.PlainText
+            color: Theme.textStrong
+            font.family: Theme.fontDisplay
+            font.weight: Theme.fwHeading
+            font.pixelSize: Theme.fsXl
+            elide: Text.ElideRight
+            Accessible.role: Accessible.Heading
+        }
+        Text {
+            visible: root.canChooseParent && root.width >= Theme.px(705)
+            text: I18n.t("docs.pageLocation")
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+        }
+        AppComboBox {
+            id: parentField
+            objectName: "docs-page-parent"
+            visible: root.canChooseParent
+            Layout.fillWidth: root.compact
+            Layout.minimumWidth: 0
+            Layout.preferredWidth: Math.min(Theme.px(320), root.width * 0.48)
+            Accessible.name: I18n.t("docs.pageLocation")
+            textRole: "name"
+            valueRole: "id"
+            onActivated: root._error = root._saveCopy ? I18n.t("docs.pageChanged") : ""
+        }
+    }
+    DesktopField {
         id: nameField
         objectName: "docs-page-name"
         Layout.fillWidth: true
-        QQC.ContextMenu.menu: TextEditMenu { editor: nameField }
+        Layout.minimumWidth: 0
         Accessible.name: placeholderText
         placeholderText: I18n.t("docs.pageName")
         color: Theme.text
-        placeholderTextColor: Theme.textDim
-        background: FieldFrame {}
+        placeholderTextColor: Theme.textMuted
+        background: FieldFrame {
+            color: Theme.surfaceCard
+            border.color: focused ? Theme.focusRing : Theme.border
+        }
         padding: Theme.spLg
         font.family: Theme.fontUi
-        font.pixelSize: Theme.fsXl
-        font.weight: Theme.fwHeading
+        font.pixelSize: root.compact ? Theme.fsLg : Theme.fsXl
+        font.weight: Theme.fwTitle
         onActiveFocusChanged: if (activeFocus) root._bodyFocused = false
         Keys.onPressed: e => {
             if (nameField.inputMethodComposing || (e.key !== Qt.Key_Return && e.key !== Qt.Key_Enter)) return;
@@ -175,24 +211,6 @@ ColumnLayout {
             if (e.modifiers & Qt.ControlModifier) root.commit();
             else bodyField.forceActiveFocus(Qt.TabFocusReason);
         }
-    }
-    Text {
-        visible: root.canChooseParent && !root.compact
-        text: I18n.t("docs.pageLocation")
-        color: Theme.textMuted
-        font.family: Theme.fontUi
-        font.pixelSize: Theme.fsSm
-    }
-    AppComboBox {
-        id: parentField
-        objectName: "docs-page-parent"
-        visible: root.canChooseParent
-        Layout.fillWidth: true
-        Layout.preferredWidth: 1
-        Accessible.name: I18n.t("docs.pageLocation")
-        textRole: "name"
-        valueRole: "id"
-        onActivated: root._error = root._saveCopy ? I18n.t("docs.pageChanged") : ""
     }
     Text {
         objectName: "docs-page-error"
@@ -210,7 +228,12 @@ ColumnLayout {
         Layout.preferredHeight: Theme.px(240)
         Layout.minimumHeight: Theme.px(58)
         clip: true
-        background: FieldFrame {}
+        background: FieldFrame {
+            control: bodyField
+            color: Theme.surfaceCard
+            border.color: focused ? Theme.focusRing : Theme.border
+        }
+        QQC.ScrollBar.vertical: ThinScrollBar { cue: true }
         QQC.TextArea {
             id: bodyField
             selectByMouse: true
@@ -228,8 +251,10 @@ ColumnLayout {
             font.pixelSize: Theme.fsMd
             wrapMode: TextEdit.Wrap
             color: Theme.text
-            placeholderTextColor: Theme.textDim
-            padding: Theme.spLg
+            placeholderTextColor: Theme.textMuted
+            padding: root.compact ? Theme.spLg : Theme.sp2xl
+            background: Item {}
+            cursorDelegate: TextCaret { field: bodyField }
             Keys.onPressed: (e) => {
                 if (bodyField.inputMethodComposing || DesktopKeys.atEdge(bodyField, e)) return;
                 if (e.matches(StandardKey.Paste)) {

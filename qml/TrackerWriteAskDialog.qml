@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls.Basic
 import TodoCpp
 
 // A distinct approval for each status change. A second move, account
@@ -43,12 +42,12 @@ SmallDialog {
         function onActiveProfileChanged() { root.close(); }
     }
 
-    width: Theme.popupWidth(Theme.px(500), Overlay.overlay)
+    preferredWidth: Theme.px(568)
     title: I18n.t("tracker.ask.title").arg(root.tracker)
     eyebrow: [root.account, root.issueUrl].filter(Boolean).join("\n")
     fact: [root.key, root.issueTitle].filter(Boolean).join(" · ")
           + (root.to ? "\n" + [root.from, root.to].filter(Boolean).join(" → ") : "")
-    factColor: Theme.textMuted
+    factColor: Theme.text
     onOpened: keepBtn.forceActiveFocus(Qt.TabFocusReason)
     onAccepted: root._answer(false)
 
@@ -58,15 +57,13 @@ SmallDialog {
             objectName: root.outside ? "trackerPushConfirmCancel" : "trackerWriteAskKeep"
             text: I18n.t(root.outside ? "tracker.notMine.keep" : "tracker.ask.keep")
             primary: root.outside
-            solid: primary && Style.fills
             onClicked: root._answer(false)
         },
         PillButton {
             objectName: root.outside ? "trackerPushConfirmSend" : "trackerWriteAskSend"
             text: I18n.t(root.outside ? "tracker.confirm.send" : "tracker.ask.send")
             primary: !root.outside
-            solid: primary && Style.fills
-            enabled: !!root.address
+            enabled: root.opened && !!root.address
             onClicked: root._answer(true)
         }
     ]

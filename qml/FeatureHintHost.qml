@@ -33,7 +33,7 @@ Item {
 
     // id → where it stands, its key, and what "Try it" does.
     readonly property var catalogue: ({
-        ciPanel: { anchors: ["tc-ci"], side: "right", isNew: true, unique: true, keysId: "board.ciPopover",
+        ciPanel: { anchors: ["tc-ci"], side: "right", unique: true, keysId: "board.ciPopover",
                    caption: I18n.t("coach.f.ciPanel.caption"),
                    tryIt: function (w, a) {
                        for (let p = a; p; p = p.parent)
@@ -56,22 +56,21 @@ Item {
                    canTry: function (w) { return !!w && !!w._navBack && w._navBack.length > 0; },
                    tryIt: function (w) { if (w && w.navStep) w.navStep(-1); } },
         eventLog: { anchors: ["view-header-title"], side: "below", keysId: "log.open" },
-        // F6 walks the panes. Ctrl+Tab switches between recent notes.
-        notesRegions: { anchors: ["notes-list-pane"], side: "right", keys: "F6",
+        notesRegions: { anchors: ["notes-list-pane"], side: "right", keysId: "region.next",
                         caption: I18n.t("coach.f.notesRegions.caption") },
         cheatSheet: { anchors: ["view-header-title"], side: "below", keysId: fh._key("hotkeys.open") ? "hotkeys.open" : "hotkeys.open.alt" },
-        yearRetro: { anchors: ["recap-button", "today-header", "view-header-title"], side: "below", isNew: true,
+        yearRetro: { anchors: ["recap-button", "today-header", "view-header-title"], side: "below",
                      keysId: "retro.open" },
-        devUtils: { anchors: ["topbar-search", "view-header-title"], side: "below", isNew: true,
+        devUtils: { anchors: ["topbar-search", "view-header-title"], side: "below",
                     keysId: "devtools.open", caption: I18n.t("coach.f.devUtils.caption") },
-        errorMemory: { anchors: ["topbar-search", "view-header-title"], side: "below", isNew: true,
+        errorMemory: { anchors: ["topbar-search", "view-header-title"], side: "below",
                        keysId: "palette.open", caption: I18n.t("coach.f.errorMemory.caption") },
-        debugLog: { anchors: ["notes-list-pane", "view-header-title"], side: "right", isNew: true,
+        debugLog: { anchors: ["notes-list-pane", "view-header-title"], side: "right",
                     keys: "/hyp", caption: I18n.t("coach.f.debugLog.caption") },
-        toolsHub: { anchors: ["sidebar-tools-btn", "view-header-title"], side: "right", isNew: true,
+        toolsHub: { anchors: ["sidebar-tools-btn", "view-header-title"], side: "right",
                     keysId: "palette.open", caption: I18n.t("coach.f.toolsHub.caption") },
         // Middle-click autoscroll: a gesture, not a key - text only, no "Try it".
-        autoscroll: { anchors: ["view-header-title"], side: "below", isNew: true }
+        autoscroll: { anchors: ["view-header-title"], side: "below" }
     })
 
     // Spinning the wheel through screen after screen (ScrollFeel), and the
@@ -200,8 +199,7 @@ Item {
             markId: fh.markId
             side: card.e.side || "right"
             spotlight: true
-            badgeText: card.e.isNew ? (card.e.unique ? I18n.t("coach.f.newUnique") : I18n.t("coach.new"))
-                                    : I18n.t("coach.f.untried")
+            badgeText: I18n.t(card.e.unique ? "coach.f.newUnique" : "coach.f.untried")
             title: I18n.t("coach.f." + card.markId + ".title")
             body: I18n.t("coach.f." + card.markId + ".body")
             keys: card.e.keys || (card.e.keysId ? fh._key(card.e.keysId) : "")

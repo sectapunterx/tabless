@@ -138,6 +138,31 @@ Rectangle {
         Workspace.updateWidget(root.pageId, root.wId, patch);
     }
 
+    // The title has room even for "Закреплённая задача". Keep destructive
+    // controls separate from the close icon and name them to screen readers.
+    component HeaderAction: Rectangle {
+        id: action
+        required property string iconName
+        required property string label
+        property bool destructive: false
+        signal activated()
+        implicitWidth: Theme.px(28)
+        implicitHeight: implicitWidth
+        radius: Theme.radiusMd
+        color: hit.hovered || hit.keyboardFocused ? (destructive ? Theme.withAlpha(Theme.danger, 0.1) : Theme.workFill) : "transparent"
+        Icon {
+            anchors.centerIn: parent
+            name: action.iconName
+            size: Theme.fsLg
+            color: !hit.hovered && !hit.keyboardFocused ? Theme.textMuted : action.destructive ? Theme.danger : Theme.text
+        }
+        ClickArea {
+            id: hit
+            label: action.label
+            onActivated: action.activated()
+        }
+    }
+
     component ToggleRow: RowLayout {
         id: trRoot
         property string label: ""
@@ -148,17 +173,30 @@ Rectangle {
         Text {
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            elide: Text.ElideRight
+            wrapMode: Text.Wrap
             text: trRoot.label
             color: Theme.text
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
+            font.pixelSize: Theme.fsMd
+            TapHandler { onTapped: trRoot.toggled(!trRoot.checked) }
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
         AppSwitch {
             Accessible.name: trRoot.label
             checked: trRoot.checked
             onToggled: trRoot.toggled(!trRoot.checked)
         }
+    }
+
+    component InspectorLabel: Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        Accessible.role: Accessible.Heading
+        color: Theme.textMuted
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
+        font.weight: Theme.fwTitle
+        wrapMode: Text.Wrap
     }
 
     component StepperRow: RowLayout {
@@ -176,6 +214,7 @@ Rectangle {
             Layout.fillWidth: true
             textFormat: Text.PlainText
             text: srRoot.label
+            wrapMode: Text.Wrap
             color: Theme.textMuted
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
@@ -234,9 +273,14 @@ Rectangle {
                 color: Theme.accentStrong
             }
             Text {
+                objectName: "ws-insp-title"
+                Accessible.role: Accessible.Heading
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
+                maximumLineCount: 2
+                wrapMode: Text.Wrap
                 text: {
                     if (root.isWidget) return I18n.t("ws.widget." + root.wType);
                     if (root.targetKind === "today") return I18n.t(root.targetSubId === "layout" ? "ws.studio.today" : "ws.today.w." + root.targetSubId);
@@ -249,7 +293,7 @@ Rectangle {
                 }
                 color: Theme.text
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsMd
+                font.pixelSize: Theme.fsLg
                 font.weight: Theme.fwHeading
             }
 
@@ -260,26 +304,32 @@ Rectangle {
                 text: I18n.t("ws.look.reset")
                 onClicked: Workspace.resetLook()
             }
-            PillButton {
+            HeaderAction {
                 objectName: "ws-insp-dup"
                 visible: root.isWidget
-                small: true
-                text: I18n.t("ws.insp.dupShort")
-                onClicked: Workspace.duplicateWidget(root.pageId, root.wId)
+                iconName: "copy"
+                label: I18n.t("ws.insp.dupShort")
+                onActivated: Workspace.duplicateWidget(root.pageId, root.wId)
             }
-            PillButton {
+            HeaderAction {
                 objectName: "ws-insp-del"
                 visible: root.isWidget
-                small: true
-                text: I18n.t("common.delete")
-                onClicked: Workspace.removeWidget(root.pageId, root.wId)
+                iconName: "trash"
+                destructive: true
+                label: I18n.t("ws.menu.deleteWidget")
+                onActivated: Workspace.removeWidget(root.pageId, root.wId)
             }
-            PillButton {
+            Rectangle {
+                visible: root.isWidget
+                Layout.preferredWidth: 1
+                Layout.preferredHeight: Theme.iconSize
+                color: Theme.borderStrong
+            }
+            HeaderAction {
                 objectName: "ws-insp-close"
-                small: true
-                text: "✕"
-                actionHint: I18n.t("common.close")
-                onClicked: Workspace.clearSelection()
+                iconName: "close"
+                label: I18n.t("common.close")
+                onActivated: Workspace.clearSelection()
             }
         }
 
@@ -289,20 +339,32 @@ Rectangle {
             Layout.fillWidth: true
             spacing: Theme.sp2xs
             PillButton {
+                id: contentTab
                 objectName: "ws-insp-tab-content"
+                activeFocusOnTab: activeFocus || selected
+                Accessible.role: Accessible.PageTab
+                Keys.onRightPressed: { root.activeTab = 1; styleTab.forceActiveFocus(Qt.TabFocusReason); }
+                Keys.onLeftPressed: { root.activeTab = 1; styleTab.forceActiveFocus(Qt.TabFocusReason); }
                 Layout.fillWidth: true
                 small: true
-                primary: root.activeTab === 0
-                solid: root.activeTab === 0 && Style.fills
+                selected: root.activeTab === 0
+                Accessible.checkable: true
+                Accessible.checked: selected
                 text: I18n.t("ws.insp.tab.content")
                 onClicked: root.activeTab = 0
             }
             PillButton {
+                id: styleTab
                 objectName: "ws-insp-tab-style"
+                activeFocusOnTab: activeFocus || selected
+                Accessible.role: Accessible.PageTab
+                Keys.onRightPressed: { root.activeTab = 0; contentTab.forceActiveFocus(Qt.TabFocusReason); }
+                Keys.onLeftPressed: { root.activeTab = 0; contentTab.forceActiveFocus(Qt.TabFocusReason); }
                 Layout.fillWidth: true
                 small: true
-                primary: root.activeTab === 1
-                solid: root.activeTab === 1 && Style.fills
+                selected: root.activeTab === 1
+                Accessible.checkable: true
+                Accessible.checked: selected
                 text: I18n.t("ws.insp.tab.style")
                 onClicked: root.activeTab = 1
             }
@@ -317,6 +379,15 @@ Rectangle {
             Layout.fillHeight: true
             clip: true
             QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
+            QQC.ScrollBar.vertical: ThinScrollBar { cue: true }
+            Connections {
+                target: root.Window.window
+                enabled: root.visible
+                function onActiveFocusItemChanged() {
+                    const field = root.Window.window?.activeFocusItem;
+                    if (field) DesktopKeys.revealField(inspectorScroll.contentItem, field, Theme.spSm);
+                }
+            }
             Connections {
                 target: root
                 function onTargetIdChanged() {
@@ -351,7 +422,7 @@ Rectangle {
                         onToggled: (n) => Workspace.setTodayShowTimeline(n)
                     }
 
-                    Text { textFormat: Text.PlainText; text: I18n.t("ws.today.layout"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    InspectorLabel { text: I18n.t("ws.today.layout") }
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: Theme.sp2xs
@@ -365,15 +436,16 @@ Rectangle {
                                 id: tdLayBtn
                                 required property var modelData
                                 Layout.fillWidth: true; small: true
-                                primary: Workspace.todayLayout === tdLayBtn.modelData.id
-                                solid: primary && Style.fills
+                                selected: Workspace.todayLayout === tdLayBtn.modelData.id
+                                Accessible.checkable: true
+                                Accessible.checked: selected
                                 text: tdLayBtn.modelData.label
                                 onClicked: Workspace.setTodayLayout(tdLayBtn.modelData.id)
                             }
                         }
                     }
 
-                    Text { textFormat: Text.PlainText; text: I18n.t("ws.today.widgets"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    InspectorLabel { text: I18n.t("ws.today.widgets") }
                     Repeater {
                         model: Workspace.todayWidgets.length
                         delegate: RowLayout {
@@ -419,7 +491,7 @@ Rectangle {
                         onToggled: (n) => Workspace.setTasksShowPresets(n)
                     }
 
-                    Text { textFormat: Text.PlainText; text: I18n.t("ws.tasks.cardFields"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    InspectorLabel { text: I18n.t("ws.tasks.cardFields") }
                     Repeater {
                         model: WP.CARD_FIELD_KEYS
                         delegate: RowLayout {
@@ -431,7 +503,7 @@ Rectangle {
                         }
                     }
 
-                    Text { textFormat: Text.PlainText; text: I18n.t("ws.tasks.listCols"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    InspectorLabel { text: I18n.t("ws.tasks.listCols") }
                     Repeater {
                         model: WP.LIST_COL_KEYS
                         delegate: RowLayout {
@@ -450,7 +522,7 @@ Rectangle {
                     Layout.fillWidth: true
                     spacing: Theme.spSm
 
-                    Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.titlePh"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    InspectorLabel { text: I18n.t("ws.insp.titlePh") }
                     DesktopField {
                         Layout.fillWidth: true; implicitHeight: Theme.px(30)
                         placeholderText: I18n.t("ws.sec.renamePh")
@@ -493,7 +565,7 @@ Rectangle {
                     Layout.fillWidth: true
                     spacing: Theme.spSm
 
-                    Text { textFormat: Text.PlainText; text: I18n.t("ws.screen.name"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    InspectorLabel { text: I18n.t("ws.screen.name") }
                     DesktopField {
                         Layout.fillWidth: true; implicitHeight: Theme.px(30)
                         text: root.customPageObj ? String(root.customPageObj.title || "") : ""
@@ -536,13 +608,13 @@ Rectangle {
                     Layout.fillWidth: true
                     spacing: Theme.spSm
 
-                    Text { textFormat: Text.PlainText; text: I18n.t("ws.sidebar.position"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    InspectorLabel { text: I18n.t("ws.sidebar.position") }
                     RowLayout {
                         Layout.fillWidth: true; spacing: Theme.spXs
-                        PillButton { Layout.fillWidth: true; small: true; primary: !Workspace.sidebarRight; solid: !Workspace.sidebarRight && Style.fills; text: I18n.t("ws.sidebar.left"); onClicked: Workspace.setShell("sidebarPosition", "left") }
-                        PillButton { Layout.fillWidth: true; small: true; primary: Workspace.sidebarRight; solid: Workspace.sidebarRight && Style.fills; text: I18n.t("ws.sidebar.right"); onClicked: Workspace.setShell("sidebarPosition", "right") }
+                        PillButton { Layout.fillWidth: true; small: true; selected: !Workspace.sidebarRight; Accessible.checkable: true; Accessible.checked: selected; text: I18n.t("ws.sidebar.left"); onClicked: Workspace.setShell("sidebarPosition", "left") }
+                        PillButton { Layout.fillWidth: true; small: true; selected: Workspace.sidebarRight; Accessible.checkable: true; Accessible.checked: selected; text: I18n.t("ws.sidebar.right"); onClicked: Workspace.setShell("sidebarPosition", "right") }
                     }
-                    Text { textFormat: Text.PlainText; text: I18n.t("ws.sidebar.blocks"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    InspectorLabel { text: I18n.t("ws.sidebar.blocks") }
                     Repeater {
                         model: ["newTask", "timer", "views", "waits", "pings"]
                         delegate: RowLayout {
@@ -642,7 +714,7 @@ Rectangle {
                         visible: root.wType === "statusColumn"
                         Layout.fillWidth: true
                         spacing: Theme.spSm
-                        Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.status"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                        InspectorLabel { text: I18n.t("ws.insp.status") }
                         Flow {
                             Layout.fillWidth: true
                             spacing: Theme.sp2xs
@@ -652,14 +724,15 @@ Rectangle {
                                     id: stBtn
                                     required property var modelData
                                     small: true
-                                    primary: String(root.wCfg.statusId || "prog") === String(stBtn.modelData.id)
-                                    solid: primary && Style.fills
+                                    selected: String(root.wCfg.statusId || "prog") === String(stBtn.modelData.id)
+                                    Accessible.checkable: true
+                                    Accessible.checked: selected
                                     text: String(stBtn.modelData.name || stBtn.modelData.id)
                                     onClicked: root._setCfg({ statusId: String(stBtn.modelData.id) })
                                 }
                             }
                         }
-                        Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.sort"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                        InspectorLabel { text: I18n.t("ws.insp.sort") }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.sp2xs
@@ -674,8 +747,9 @@ Rectangle {
                                     required property var modelData
                                     Layout.fillWidth: true
                                     small: true
-                                    primary: String(root.wCfg.sortBy || "manual") === sortP.modelData.id
-                                    solid: primary && Style.fills
+                                    selected: String(root.wCfg.sortBy || "manual") === sortP.modelData.id
+                                    Accessible.checkable: true
+                                    Accessible.checked: selected
                                     text: sortP.modelData.label
                                     onClicked: root._setCfg({ sortBy: sortP.modelData.id })
                                 }
@@ -695,7 +769,7 @@ Rectangle {
                         visible: root.wType === "queryList"
                         Layout.fillWidth: true
                         spacing: Theme.spSm
-                        Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.query"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                        InspectorLabel { text: I18n.t("ws.insp.query") }
                         DesktopField {
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
@@ -735,7 +809,7 @@ Rectangle {
                         readonly property var columns: root.wType === "miniBoard" ? WP.boardColumns(root.wCfg.statuses) : []
                         readonly property var missing: columns.filter(id => !Array.prototype.some.call(
                             AppController.statuses, status => String(status.id) === id))
-                        Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.boardCols"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                        InspectorLabel { text: I18n.t("ws.insp.boardCols") }
                         Repeater {
                             model: boardSettings.missing
                             delegate: PillButton {
@@ -773,7 +847,7 @@ Rectangle {
                         visible: root.wType === "pinnedTask"
                         Layout.fillWidth: true
                         spacing: Theme.spSm
-                        Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.pickTask"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                        InspectorLabel { text: I18n.t("ws.insp.pickTask") }
                         PillButton {
                             id: pinTaskButton
                             objectName: "studio-choose-taskId"
@@ -799,7 +873,7 @@ Rectangle {
                         visible: root.wType === "quickAdd"
                         Layout.fillWidth: true
                         spacing: Theme.spSm
-                        Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.defaultStatus"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                        InspectorLabel { text: I18n.t("ws.insp.defaultStatus") }
                         Flow {
                             Layout.fillWidth: true
                             spacing: Theme.sp2xs
@@ -809,14 +883,15 @@ Rectangle {
                                     id: qaSt
                                     required property var modelData
                                     small: true
-                                    primary: String(root.wCfg.defaultStatus || "todo") === String(qaSt.modelData.id)
-                                    solid: primary && Style.fills
+                                    selected: String(root.wCfg.defaultStatus || "todo") === String(qaSt.modelData.id)
+                                    Accessible.checkable: true
+                                    Accessible.checked: selected
                                     text: String(qaSt.modelData.name || qaSt.modelData.id)
                                     onClicked: root._setCfg({ defaultStatus: String(qaSt.modelData.id) })
                                 }
                             }
                         }
-                        Text { textFormat: Text.PlainText; text: I18n.t("ws.cardField.priority"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                        InspectorLabel { text: I18n.t("ws.cardField.priority") }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.sp2xs
@@ -827,8 +902,9 @@ Rectangle {
                                     required property string modelData
                                     Layout.fillWidth: true
                                     small: true
-                                    primary: String(root.wCfg.defaultPriority || "") === qaPri.modelData
-                                    solid: primary && Style.fills
+                                    selected: String(root.wCfg.defaultPriority || "") === qaPri.modelData
+                                    Accessible.checkable: true
+                                    Accessible.checked: selected
                                     text: qaPri.modelData || "—"
                                     onClicked: root._setCfg({ defaultPriority: qaPri.modelData })
                                 }
@@ -859,16 +935,18 @@ Rectangle {
                             PillButton {
                                 Layout.fillWidth: true
                                 small: true
-                                primary: Number(root.wCfg.dayOffset || 0) === 0
-                                solid: primary && Style.fills
+                                selected: Number(root.wCfg.dayOffset || 0) === 0
+                                Accessible.checkable: true
+                                Accessible.checked: selected
                                 text: I18n.t("ws.insp.dayToday")
                                 onClicked: root._setCfg({ dayOffset: 0 })
                             }
                             PillButton {
                                 Layout.fillWidth: true
                                 small: true
-                                primary: Number(root.wCfg.dayOffset || 0) === 1
-                                solid: primary && Style.fills
+                                selected: Number(root.wCfg.dayOffset || 0) === 1
+                                Accessible.checkable: true
+                                Accessible.checked: selected
                                 text: I18n.t("ws.insp.dayTomorrow")
                                 onClicked: root._setCfg({ dayOffset: 1 })
                             }
@@ -940,7 +1018,7 @@ Rectangle {
                         visible: root.wType === "progressRing"
                         Layout.fillWidth: true
                         spacing: Theme.spSm
-                        Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.metric"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                        InspectorLabel { text: I18n.t("ws.insp.metric") }
                         Flow {
                             Layout.fillWidth: true
                             spacing: Theme.sp2xs
@@ -954,8 +1032,9 @@ Rectangle {
                                     id: mBtn
                                     required property var modelData
                                     small: true
-                                    primary: String(root.wCfg.metric || "doneToday") === mBtn.modelData.id
-                                    solid: primary && Style.fills
+                                    selected: String(root.wCfg.metric || "doneToday") === mBtn.modelData.id
+                                    Accessible.checkable: true
+                                    Accessible.checked: selected
                                     text: mBtn.modelData.label
                                     onClicked: root._setCfg({ metric: mBtn.modelData.id })
                                 }
@@ -978,7 +1057,7 @@ Rectangle {
                         visible: root.wType === "note"
                         Layout.fillWidth: true
                         spacing: Theme.spSm
-                        Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.pickNote"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                        InspectorLabel { text: I18n.t("ws.insp.pickNote") }
                         PillButton {
                             id: pinNoteButton
                             objectName: "studio-choose-noteId"
@@ -1038,8 +1117,9 @@ Rectangle {
                                     id: actPick
                                     required property var modelData
                                     small: true
-                                    primary: String(root.wCfg.action || "task.new") === actPick.modelData.id
-                                    solid: primary && Style.fills
+                                    selected: String(root.wCfg.action || "task.new") === actPick.modelData.id
+                                    Accessible.checkable: true
+                                    Accessible.checked: selected
                                     text: actPick.modelData.label
                                     onClicked: {
                                         const next = actPick.modelData.id;
@@ -1275,16 +1355,18 @@ Rectangle {
                             PillButton {
                                 Layout.fillWidth: true
                                 small: true
-                                primary: String(root.wCfg.fit || "cover") === "cover"
-                                solid: primary && Style.fills
+                                selected: String(root.wCfg.fit || "cover") === "cover"
+                                Accessible.checkable: true
+                                Accessible.checked: selected
                                 text: I18n.t("ws.studio.cover")
                                 onClicked: root._setCfg({ fit: "cover" })
                             }
                             PillButton {
                                 Layout.fillWidth: true
                                 small: true
-                                primary: String(root.wCfg.fit || "cover") === "contain"
-                                solid: primary && Style.fills
+                                selected: String(root.wCfg.fit || "cover") === "contain"
+                                Accessible.checkable: true
+                                Accessible.checked: selected
                                 text: I18n.t("ws.studio.contain")
                                 onClicked: root._setCfg({ fit: "contain" })
                             }
@@ -1314,13 +1396,17 @@ Rectangle {
                             spacing: Theme.sp2xs
                             PillButton {
                                 Layout.fillWidth: true; small: true
-                                primary: String(root.wCfg.orientation || "horizontal") === "horizontal"; solid: primary && Style.fills
+                                selected: String(root.wCfg.orientation || "horizontal") === "horizontal"
+                                Accessible.checkable: true
+                                Accessible.checked: selected
                                 text: I18n.t("ws.insp.horizontal")
                                 onClicked: root._setCfg({ orientation: "horizontal" })
                             }
                             PillButton {
                                 Layout.fillWidth: true; small: true
-                                primary: String(root.wCfg.orientation || "horizontal") === "vertical"; solid: primary && Style.fills
+                                selected: String(root.wCfg.orientation || "horizontal") === "vertical"
+                                Accessible.checkable: true
+                                Accessible.checked: selected
                                 text: I18n.t("ws.insp.vertical")
                                 onClicked: root._setCfg({ orientation: "vertical" })
                             }
@@ -1346,7 +1432,7 @@ Rectangle {
                     Layout.fillWidth: true
                     spacing: Theme.spMd
 
-                    Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.surface"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    InspectorLabel { text: I18n.t("ws.insp.surface") }
                     Flow {
                         Layout.fillWidth: true
                         spacing: Theme.sp2xs
@@ -1363,8 +1449,9 @@ Rectangle {
                                 required property var modelData
                                 objectName: "ws-insp-surf-" + sfBtn.modelData.id
                                 small: true
-                                primary: String(root.wStyle.surface || "theme") === sfBtn.modelData.id
-                                solid: primary && Style.fills
+                                selected: String(root.wStyle.surface || "theme") === sfBtn.modelData.id
+                                Accessible.checkable: true
+                                Accessible.checked: selected
                                 text: sfBtn.modelData.label
                                 onClicked: root._setStyle({ surface: sfBtn.modelData.id })
                             }
@@ -1391,7 +1478,7 @@ Rectangle {
                     }
 
                     // Accent color swatches + left stripe
-                    Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.accent"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    InspectorLabel { text: I18n.t("ws.insp.accent") }
                     Flow {
                         Layout.fillWidth: true
                         spacing: Theme.spXs
@@ -1422,7 +1509,7 @@ Rectangle {
                     ToggleRow { label: I18n.t("ws.insp.accentBar"); checked: !!root.wStyle.accentBar; onToggled: (n) => root._setStyle({ accentBar: n }) }
 
                     // Radius mode & text scale
-                    Text { textFormat: Text.PlainText; text: I18n.t("ws.look.corners"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    InspectorLabel { text: I18n.t("ws.look.corners") }
                     Flow {
                         Layout.fillWidth: true
                         spacing: Theme.sp2xs
@@ -1438,15 +1525,16 @@ Rectangle {
                                 id: radBtn
                                 required property var modelData
                                 small: true
-                                primary: String(root.wStyle.radiusMode || "theme") === radBtn.modelData.id
-                                solid: primary && Style.fills
+                                selected: String(root.wStyle.radiusMode || "theme") === radBtn.modelData.id
+                                Accessible.checkable: true
+                                Accessible.checked: selected
                                 text: radBtn.modelData.label
                                 onClicked: root._setStyle({ radiusMode: radBtn.modelData.id })
                             }
                         }
                     }
 
-                    Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.textScale"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    InspectorLabel { text: I18n.t("ws.insp.textScale") }
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: Theme.sp2xs
@@ -1456,8 +1544,9 @@ Rectangle {
                                 id: tsBtn
                                 required property string modelData
                                 Layout.fillWidth: true; small: true
-                                primary: String(root.wStyle.textScale || "md") === tsBtn.modelData
-                                solid: primary && Style.fills
+                                selected: String(root.wStyle.textScale || "md") === tsBtn.modelData
+                                Accessible.checkable: true
+                                Accessible.checked: selected
                                 text: tsBtn.modelData.toUpperCase()
                                 onClicked: root._setStyle({ textScale: tsBtn.modelData })
                             }
@@ -1467,7 +1556,7 @@ Rectangle {
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
 
                     // Exact Free Geometry & Layers
-                    Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.geometry"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    InspectorLabel { text: I18n.t("ws.insp.geometry") }
                     StepperRow {
                         label: I18n.t("ws.studio.left")
                         enabled: !root.wStyle.locked

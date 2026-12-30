@@ -15,6 +15,8 @@ ColumnLayout {
     property string taskId: ""
     // The title line; off where a block header above names the panel.
     property bool showTitle: true
+    property string linkedReview: ""
+    readonly property bool repeatedReview: !!root.linkedReview && root.linkedReview === root.report.prUrl && !projects.visible
 
     // Opening the task asks the forge again (cached for a minute), so the
     // panel is not stuck on what the last checkout found.
@@ -96,7 +98,7 @@ ColumnLayout {
     }
     Text {
         Layout.fillWidth: true
-        visible: root.known && text.length > 0
+        visible: root.known && !root.repeatedReview && text.length > 0
         textFormat: Text.PlainText
         text: [projects.visible && projectMetrics.advanceWidth(root.report.label || "") <= projects.availableWidth - Theme.px(18)
                ? "" : root.report.label, root.report.branch,
@@ -105,23 +107,13 @@ ColumnLayout {
         wrapMode: Text.Wrap
         color: Theme.textMuted
         font.family: Theme.fontMono
-        font.pixelSize: Theme.fsXs
+        font.pixelSize: Theme.fsSm
         ClickArea {
             enabled: !!root.report.prUrl
             label: parent.text
             tip: root.report.prUrl || ""
             onActivated: AppController.openExternalLink(root.report.prUrl)
         }
-    }
-    Text {
-        Layout.fillWidth: true
-        visible: root.known && root.requirements.length > 0
-        textFormat: Text.PlainText
-        text: I18n.t("owners.policy")
-        wrapMode: Text.Wrap
-        color: Theme.textDim
-        font.family: Theme.fontUi
-        font.pixelSize: Theme.fsXs
     }
     function stateColor(s) {
         return s === "approved" ? Theme.success
@@ -131,7 +123,7 @@ ColumnLayout {
 
     // "Владельцы кода · .github/CODEOWNERS"
     RowLayout {
-        visible: root.showTitle || root.report.found === true
+        visible: root.showTitle || root.report.found === true && !!root.report.location
         Layout.fillWidth: true
         spacing: Theme.spSm
         Text {
@@ -149,10 +141,15 @@ ColumnLayout {
             Layout.minimumWidth: 0
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: String(root.report.location || "")
-            color: Theme.textDim
+            text: [root.report.location, root.repeatedReview ? root.report.baseRef : ""].filter(Boolean).join(" · ")
+            Accessible.description: I18n.t("owners.policy")
+            HoverHandler { id: policyHover }
+            QQC.ToolTip.visible: policyHover.hovered
+            QQC.ToolTip.text: I18n.t("owners.policy")
+            QQC.ToolTip.delay: 450
+            color: Theme.textMuted
             font.family: Theme.fontMono
-            font.pixelSize: Theme.fsXs
+            font.pixelSize: Theme.fsSm
         }
     }
 
@@ -168,11 +165,27 @@ ColumnLayout {
         font.pixelSize: Theme.fsSm
     }
 
+    PillButton {
+        objectName: "task-owners-settings"
+        readonly property bool gitSettings: root.reason === "off"
+        readonly property string provider: root.gitlab ? "gitlab" : "github"
+        // Only Main implements the settings route, not every host window.
+        readonly property var host: root.Window.window
+        visible: (gitSettings && !!host && typeof host.openSettingsItem === "function")
+              || ["noAccess", "noRepoAccess", "denied"].includes(root.reason) && !!root.report.flavor
+        small: true
+        text: I18n.t("owners.settings").arg(gitSettings ? "Git" : root.gitlab ? "GitLab" : "GitHub")
+        onClicked: {
+            if (!visible) return;
+            if (gitSettings) host.openSettingsItem({section: "git", objectName: "settings-git-code-owners"});
+            else AppController.trackerSettingsRequested(provider, "int-connection-" + provider);
+        }
+    }
     Text {
         objectName: "task-owners-empty"
         Layout.fillWidth: true
         wrapMode: Text.Wrap
-        visible: root.known && (root.report.found !== true || root.requirements.length === 0)
+        visible: root.known && !root.reason && (root.report.found !== true || root.requirements.length === 0)
         textFormat: Text.PlainText
         text: root.report.found === true ? I18n.t("owners.none")
             : String(root.report.baseRef || "").length > 0 ? I18n.t("owners.notFoundIn").arg(String(root.report.baseRef))
@@ -192,7 +205,7 @@ ColumnLayout {
             spacing: 0
             // GitLab: the section, and what it asks for.
             Text {
-                visible: root.gitlab || need.modelData.optional || need.modelData.approvals > 1
+                visible: text.length > 0 && (root.gitlab || need.modelData.optional || need.modelData.approvals > 1)
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
@@ -202,7 +215,7 @@ ColumnLayout {
                       .filter(s => s.length > 0).join(" · ")
                 color: Theme.textMuted
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+                font.pixelSize: Theme.fsSm
             }
             Flow {
                 id: ownerFlow
@@ -216,6 +229,7 @@ ColumnLayout {
                         width: Math.min(implicitWidth, ownerFlow.width)
                         wrapMode: Text.Wrap
                         text: modelData.handle + " · " + I18n.t("owners.state." + modelData.state)
+                        font.weight: Theme.fwTitle
                         textFormat: Text.PlainText
                         color: root.stateColor(modelData.state)
                         font.family: Theme.fontUi
@@ -232,7 +246,7 @@ ColumnLayout {
                     color: filesCA.hovered || filesCA.keyboardFocused ? Theme.text : Theme.textMuted
                     font.underline: true
                     font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsXs
+                    font.pixelSize: Theme.fsSm
                     ClickArea {
                         id: filesCA
                         label: parent.text
@@ -253,7 +267,7 @@ ColumnLayout {
                 text: I18n.t("owners.maybe")
                 color: Theme.textDim
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+                font.pixelSize: Theme.fsSm
             }
         }
     }
@@ -353,6 +367,7 @@ ColumnLayout {
 
     SmallDialog {
         id: fileList
+        preferredWidth: Theme.px(680)
         objectName: "task-owners-file-list"
         parent: QQC.Overlay.overlay
         property var items: []
@@ -372,6 +387,7 @@ ColumnLayout {
     // Keep both actions in view and let the existing dialog scroll the facts.
     SmallDialog {
         id: confirmReview
+        preferredWidth: Theme.px(590)
         objectName: "owner-review-confirm"
         parent: QQC.Overlay.overlay
         property var snapshot: ({})

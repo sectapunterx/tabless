@@ -37,9 +37,9 @@ QQC.Popup {
     readonly property real maxPatchHeight: Math.min(Theme.px(1120), Math.max(Theme.px(790),
         (QQC.Overlay.overlay ? QQC.Overlay.overlay.height : 0) * 0.94))
     readonly property real patchHeight: root.splitDiscussion && !root.longReview
-            ? Math.min(Theme.px(790), root.chromeHeight + reviewBody.implicitHeight
-                       + Math.max(Theme.px(220), notes.contentHeight + Theme.spXs,
-                                  fileView.naturalHeight - fileView.implicitHeight + Theme.spLg))
+            ? Math.min(root.maxPatchHeight, root.chromeHeight + Math.max(Theme.px(440),
+                    Math.min(Theme.px(320), fileView.doc.length * fileView.pitch)
+                        + Math.max(Theme.px(180), notes.contentHeight) + Theme.px(root.editing ? 250 : 100)))
             : (root.inThread && !root.splitDiscussion) || root.ciOpen || root.draftsOpen ? Theme.px(790)
             : root.longReview || root.editing || (root.loading && !root.extending) ? root.maxPatchHeight
             : root.singleFile ? Math.min(Theme.px(790), root.chromeHeight + reviewBody.implicitHeight
@@ -48,11 +48,15 @@ QQC.Popup {
                        + Math.max(Theme.px(204), root.files.length * Theme.px(47) + Theme.px(36), fileView.naturalHeight))
     readonly property real patchWidth: !root.longReview ? Theme.px(root.singleFile ? 865 : 1040) : Math.min(Theme.px(1610),
         Math.max(Theme.px(1040), (QQC.Overlay.overlay ? QQC.Overlay.overlay.width : 0) * 0.92))
-    width: Theme.popupWidth(root.summary ? Theme.px(570) : root.draftsOpen ? Theme.px(844)
-                            : root.brief ? Theme.px(660) : root.splitDiscussion ? Math.max(root.patchWidth, Theme.px(1180))
+    property bool expanded: false
+    readonly property bool canMaximize: !root.summary && !root.brief && !root.draftsOpen && !root.localOnly
+    width: Theme.popupWidth(root.expanded && root.canMaximize && QQC.Overlay.overlay ? QQC.Overlay.overlay.width
+                            : root.summary ? Theme.px(570) : root.draftsOpen ? Theme.px(844)
+                            : root.brief ? Theme.px(660) : root.splitDiscussion ? root.patchWidth
                             : root.inThread ? Theme.px(828) : root.patchWidth,
                             QQC.Overlay.overlay)
-    height: Theme.popupHeight(root.summary ? root.chromeHeight + Math.max(Theme.px(86), ciView.implicitHeight)
+    height: Theme.popupHeight(root.expanded && root.canMaximize && QQC.Overlay.overlay ? QQC.Overlay.overlay.height
+                                : root.summary ? root.chromeHeight + Math.max(Theme.px(86), ciView.implicitHeight)
                                 : root.draftsOpen ? Math.min(Theme.px(710), root.chromeHeight + draftBox.naturalHeight)
                                 : root.brief ? Math.max(Theme.px(208), root.chromeHeight + reviewBody.implicitHeight)
                                 : root.shortFeed ? Math.min(Theme.px(790), root.chromeHeight + reviewBody.implicitHeight
@@ -94,7 +98,7 @@ QQC.Popup {
         target.provider === "github" ? "GitHub" : target.provider === "gitlab" ? "GitLab" : target.provider,
         root.source, target.account, target.site
     ].filter(Boolean).join(" · ")
-    readonly property string revision: [target.branch, version.target].filter(Boolean).join(" → ")
+    readonly property string revision: [target.branch, version.target || target.targetBranch].filter(Boolean).join(" → ")
     readonly property string identity: [target.profileName, target.account, target.url, root.head || target.head]
         .filter(Boolean).join(" · ")
     property string section: "files"
@@ -176,6 +180,9 @@ QQC.Popup {
     // the provider did not return the code with the discussion.
     readonly property bool needsContext: root.discussions.some(t => !!t.path && t.line > 0 && !t.hunk && !t.outdated)
     property int anchoredRow: -1
+    // Only the active file and a few recent contexts need a parsed index.
+    // Paging through many files must not retain a second copy of every diff.
+    readonly property int fileCacheLimit: 10
     property var parsedFiles: new Map()
     onVersionChanged: {
         root.parsedFiles = new Map();
@@ -183,11 +190,21 @@ QQC.Popup {
     }
     readonly property var emptyPatch: ReviewIndex.parse("")
     function fileRows(index) {
-        const f = root.files[index];
+        // Resetting the cache in onVersionChanged wakes the current file
+        // binding before the derived files property has necessarily updated.
+        // Read the new snapshot here so an old file cannot repopulate it.
+        const f = root.version.files?.[index];
         if (!f || !f.patch) return root.emptyPatch;
         const old = root.parsedFiles.get(index);
         if (old && old.patch === f.patch) return old.lines;
         const lines = ReviewIndex.parse(f.patch);
+        if (root.parsedFiles.size >= root.fileCacheLimit && !old) {
+            for (const key of root.parsedFiles.keys()) {
+                if (key === root.fileIndex) continue;
+                root.parsedFiles.delete(key);
+                break;
+            }
+        }
         root.parsedFiles.set(index, {patch:f.patch, lines:lines});
         return lines;
     }
@@ -272,6 +289,8 @@ QQC.Popup {
         Qt.callLater(() => fileView.scrollTo(point.offset));
     }
     function start(id, addressedThread, showCi, showThreads) {
+        root.expanded = false;
+        fileList.folded = new Set();
         versions.clear();
         root.liveReview = null;
         root.sentDecision = "";
@@ -337,7 +356,8 @@ QQC.Popup {
     readonly property bool splitDiscussion: root.backToCode && !root.ciOpen && !root.draftsOpen
             && root.pinnedPosition.file === root.fileIndex && root.pinnedPosition.at >= 0
             && !root.pinnedPosition.previous && !!QQC.Overlay.overlay
-            && QQC.Overlay.overlay.width >= Theme.px(964)
+            && QQC.Overlay.overlay.width >= Theme.px(795)
+            && QQC.Overlay.overlay.height >= Theme.px(480)
     function openLineNote(thread) {
         if (!thread || !thread.id || root.draftsOpen || root.ciOpen || root.comparing || root.moved) return;
         const at = root.threadContext(thread);
@@ -347,12 +367,17 @@ QQC.Popup {
         root.lineDiscussion = thread.id;
         root.chooseThread(thread.id);
         Qt.callLater(notes.focusAtSelection);
+        if (root.splitDiscussion) Qt.callLater(fileView.revealDiscussion);
     }
     function backToOrigin() {
         if (root.backToCode && root.inThread) {
-            root.lineDiscussion = "";
+            const doc = fileView.doc;
+            const place = root.splitDiscussion ? fileView.place() : null;
             root.showSection("files");
             fileView.focusCode();
+            if (place) Qt.callLater(() => {
+                if (root.visible && fileView.visible && doc === fileView.doc && !root.inThread) fileView.restoreScroll(place);
+            });
             return true;
         }
         if (root.backToThread && !root.inThread) {
@@ -468,22 +493,55 @@ QQC.Popup {
     }
     readonly property bool viewed: reading.revision >= 0 && !!root.file.path && reading.viewed(root.file.path)
     readonly property int viewedCount: reading.revision < 0 ? 0 : root.files.filter(f => reading.viewed(f.path)).length
+    readonly property var fileDiscussions: root.comparing ? new Map()
+            : Diff.discussionsInFiles(root.discussions, root.target.provider, root.head, root.moved, root.files)
     readonly property var notesByLine: {
         const index = root.fileIndex;
         const result = {};
-        if (root.comparing || index < 0 || !root.head || root.moved || (root.inThread && !root.splitDiscussion) || root.ciOpen) return result;
-        const paths = new Map();
-        for (const discussion of root.discussions) {
-            if (!discussion.path || !discussion.line || discussion.outdated) continue;
-            if (!Diff.pathMatches(root.file, discussion.path, discussion.side, root.target.provider)) continue;
-            const origin = Diff.location(discussion, root.target.provider, root.head, root.moved, root.files, paths);
-            if (origin.file !== index || origin.previous) continue;
-            const at = root.fileRows(index).anchor(discussion.side, discussion.line);
+        if ((root.inThread && !root.splitDiscussion) || root.ciOpen || !root.fileDiscussions.has(index)) return result;
+        const lines = root.fileRows(index);
+        for (const discussion of root.fileDiscussions.get(index)) {
+            const at = lines.anchor(discussion.side, discussion.line);
             if (at < 0) continue;
             if (!result[at]) result[at] = [];
             result[at].push(discussion);
         }
         return result;
+    }
+    function nextDiscussion() {
+        if (root.busy || root.moved || root.editing || !reviewLayout.inFiles || !root.fileDiscussions.size) return;
+        // Walk in tree order, including folded directories. Filtering is
+        // respected. Only the next target may need a new patch parsed.
+        const items = [];
+        const order = fileList.tree.all;
+        const here = order.indexOf(root.fileIndex);
+        let nearest = -1;
+        for (let i = 0; i < order.length; ++i) {
+            const file = order[i];
+            if (i >= here && nearest < 0 && root.fileDiscussions.has(file)) nearest = items.length;
+            for (const note of root.fileDiscussions.get(file) || []) items.push({file:file, note:note});
+        }
+        if (!items.length) return;
+        const previous = items.findIndex(row => row.note.id === root.lineDiscussion);
+        const at = previous >= 0 ? (previous + 1) % items.length : Math.max(0, nearest);
+        const item = items[at];
+        const pin = root.threadContext(item.note);
+        if (pin.file !== item.file || pin.at < 0 || pin.previous) {
+            // A collapsed or partial patch may lack the line. Show the real
+            // conversation (including its original excerpt, when provided).
+            root.showSection("conversation");
+            root.chooseThread(item.note.id);
+            Qt.callLater(notes.focusAtSelection);
+            return;
+        }
+        fileList.expandFile(item.file);
+        if (item.file !== root.fileIndex) {
+            root.saveReading();
+            root.fileIndex = item.file;
+            root.chooseFile();
+        }
+        fileList.revealSelection();
+        root.openLineNote(item.note);
     }
     function showSection(name) {
         versions.cancel();
@@ -838,6 +896,8 @@ QQC.Popup {
         root.fileIndex = origin.file;
         root.chooseFile();
         fileQuery.clear();
+        fileList.expandFile(root.fileIndex);
+        Qt.callLater(fileList.revealSelection);
         root.backToThread = thread.id;
         root.lineDiscussion = "";
         root.anchoredRow = origin.at;
@@ -1151,6 +1211,43 @@ QQC.Popup {
         wrapMode: Text.Wrap
     }
 
+    // One row of destinations. The selected tab has a persistent underline,
+    // leaving solid buttons for actions that change a review.
+    component ReviewTab: PillButton {
+        id: tab
+        small: root.compact
+        leftPadding: root.compact ? Theme.spSm : Theme.spMd
+        rightPadding: leftPadding
+        topPadding: Theme.spSm
+        bottomPadding: topPadding + Theme.spXs
+        property color tone: selected || hovered ? Theme.textStrong : Theme.textMuted
+        Accessible.role: Accessible.PageTab
+        Accessible.selected: selected
+        background: Rectangle {
+            radius: Theme.radiusSm
+            color: tab.hovered ? Theme.panel2 : "transparent"
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: Theme.px(2)
+                visible: tab.selected
+                color: Theme.accent
+            }
+            FocusRing { visible: tab.visualFocus }
+        }
+        contentItem: Text {
+            text: tab.text
+            textFormat: Text.PlainText
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            font.family: Theme.fontUi
+            font.pixelSize: tab.small ? Theme.fsSm : Theme.fsMd
+            font.weight: tab.selected ? Theme.fwHeading : Theme.fwTitle
+            color: tab.tone
+        }
+    }
+
     component FilePages: RowLayout {
         spacing: Theme.spXs
         visible: root.morePages
@@ -1177,6 +1274,7 @@ QQC.Popup {
         id: reviewLayout
         // Find and file navigation work on the first key after opening.
         focus: true
+        readonly property bool topApproval: !root.editing && root.availableWidth >= Theme.px(875)
         readonly property bool inFiles: (!root.inThread || root.splitDiscussion) && !root.ciOpen && !root.draftsOpen && !root.localOnly
         function changeKey(event) {
             return event.key === Qt.Key_F7 && (event.modifiers === Qt.NoModifier || event.modifiers === Qt.ShiftModifier)
@@ -1188,9 +1286,15 @@ QQC.Popup {
                    || (event.modifiers === Qt.ControlModifier && event.key === Qt.Key_P));
         }
         Keys.onShortcutOverride: event => {
-            if (reviewLayout.inFileShortcut(event)) event.accepted = true;
+            if (reviewLayout.inFileShortcut(event) || (ciScroll.visible && ciView.panel
+                    && ciView.panel.canFindLog && event.matches(StandardKey.Find))) event.accepted = true;
         }
         Keys.onPressed: event => {
+            if (ciScroll.visible && ciView.panel && ciView.panel.canFindLog && event.matches(StandardKey.Find)) {
+                event.accepted = true;
+                ciView.panel.searchLog();
+                return;
+            }
             if (!reviewLayout.inFileShortcut(event)) return;
             if (reviewLayout.changeKey(event)) fileView.stepChange(event.modifiers === Qt.ShiftModifier ? -1 : 1);
             else if (event.matches(StandardKey.Find)) fileView.search();
@@ -1217,15 +1321,17 @@ QQC.Popup {
         RowLayout {
             id: titleBar
             Layout.fillWidth: true
+            spacing: Theme.spSm
             Icon {
                 visible: !root.saved.localKey && !!root.target.provider
                 name: root.target.provider === "gitlab" ? "gitlab" : "github"
-                color: Theme.text
-                size: Theme.px(18)
+                color: root.target.provider === "gitlab" ? Theme.gitlabMark : Theme.text
+                size: Theme.px(20)
             }
             Text {
                 objectName: "review-project"
-                Layout.fillWidth: true
+                Layout.fillWidth: root.compact || root.draftsOpen
+                Layout.minimumWidth: 0
                 Layout.maximumWidth: root.compact || root.draftsOpen ? Infinity : Math.max(Theme.px(175), root.width * 0.39)
                 text: root.draftsOpen && root.saved.localKey
                       ? [root.saved.account, Address.fullSource(root.saved)].filter(Boolean).join(" · ")
@@ -1233,7 +1339,7 @@ QQC.Popup {
                 color: Theme.text
                 font.family: Theme.fontUi
                 font.weight: Theme.fwHeading
-                font.pixelSize: Theme.fsMd
+                font.pixelSize: root.compact ? Theme.fsMd : Theme.fsLg
                 textFormat: Text.PlainText
                 elide: Text.ElideLeft
                 QQC.ToolTip.visible: projectHover.hovered
@@ -1241,9 +1347,21 @@ QQC.Popup {
                 QQC.ToolTip.text: root.saved.localKey ? root.saved.url : root.identity
                 HoverHandler { id: projectHover }
             }
+            IconButton {
+                objectName: "review-open-external"
+                visible: !root.draftsOpen && !!root.target.url && root.availableWidth >= Theme.px(540)
+                label: I18n.t("review.openExternal") + "\n" + root.target.url
+                restColor: "transparent"
+                border.width: 0
+                onActivated: AppController.openExternalLink(root.target.url)
+                Icon { anchors.centerIn: parent; name: "arrow-out"; size: Theme.fsMd; color: Theme.textMuted }
+            }
             Text {
                 objectName: "review-branch"
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.rightMargin: Theme.spSm
+                horizontalAlignment: Text.AlignRight
                 visible: !root.compact && !root.draftsOpen
                 text: root.comparing ? (root.version.mode === "commit" ? versions.displayed?.to?.title || "" :
                     I18n.t(root.version.mode === "since" ? "review.sinceLast" : "review.compareVersions")) : root.revision
@@ -1280,13 +1398,34 @@ QQC.Popup {
                 small: true
                 visible: !root.ciOpen && !root.draftsOpen && !root.localOnly
                 enabled: !root.busy
-                text: root.availableWidth < Theme.px(500) ? "↻" : I18n.t("review.refresh")
+                text: "↻"
+                Accessible.name: I18n.t("review.refresh")
                 actionHint: I18n.t("review.refresh")
                 onClicked: root.load(root.inThread && !root.backToCode ? 1 : root.filePage || 1)
             }
             IconButton {
+                objectName: "review-maximize"
+                visible: root.canMaximize && (root.expanded || root.availableWidth >= Theme.px(700))
+                label: I18n.t(root.expanded ? "review.exitFull" : "review.openFull")
+                Layout.preferredWidth: Theme.px(28)
+                Layout.preferredHeight: Theme.px(28)
+                restColor: "transparent"
+                border.width: 0
+                onActivated: root.expanded = !root.expanded
+                Icon {
+                    anchors.centerIn: parent
+                    name: root.expanded ? "collapse" : "expand"
+                    size: Theme.fsMd
+                    color: Theme.text
+                }
+            }
+            IconButton {
                 objectName: "review-close"
-                glyph: "×"
+                Layout.preferredWidth: Theme.px(28)
+                Layout.preferredHeight: Theme.px(28)
+                restColor: "transparent"
+                border.width: 0
+                Icon { anchors.centerIn: parent; name: "close"; size: Theme.fsMd; color: Theme.text }
                 label: I18n.t("review.close") + "  Esc"
                 onActivated: root.close()
             }
@@ -1322,25 +1461,30 @@ QQC.Popup {
                 id: tabGroup
                 Layout.fillWidth: true
                 spacing: Theme.spXs
-                PillButton {
-                    small: true
+                ReviewTab {
+                    id: changesTab
                     objectName: "review-tab-files"
+                    KeyNavigation.right: discussionsTab
                     selected: !root.ciOpen && (!root.inThread || root.backToCode)
                     text: I18n.t("review.changes") + (!root.comparing && root.version.totalFiles ? " " + root.version.totalFiles
                           : !root.comparing && root.files.length && root.firstPage === 1
                             ? " " + root.files.length + (root.version.next || root.version.limited ? "+" : "") : "")
                     onClicked: root.showSection("files")
                 }
-                PillButton {
-                    small: true
+                ReviewTab {
+                    id: discussionsTab
                     objectName: "review-tab-threads"
+                    KeyNavigation.right: pipelineTab.visible ? pipelineTab : changesTab
                     selected: !root.ciOpen && root.inThread && !root.backToCode
                     text: I18n.t("review.discuss") + (root.discussions.length ? " " + root.discussions.length : "")
                     onClicked: root.showSection("conversation")
                 }
-                PillButton {
+                ReviewTab {
+                    id: pipelineTab
                     objectName: "review-tab-ci"
-                    small: true
+                    KeyNavigation.right: changesTab
+                    tone: root.ci.state === "failed" ? Theme.danger : root.ci.state === "success" ? Theme.success
+                          : selected || hovered ? Theme.textStrong : Theme.textMuted
                     selected: root.ciOpen
                     visible: root.ciOpen || root.target.canReadCi === true || !!root.ci.state
                     text: !root.ciOpen && !root.compact && root.ci.state && root.ci.state !== "unknown"
@@ -1352,8 +1496,19 @@ QQC.Popup {
             RowLayout {
                 id: actionGroup
                 spacing: Theme.spXs
-                visible: !root.ciOpen && (!root.inThread || (notes.canFilter && !root.backToCode))
+                visible: !root.ciOpen && (!root.inThread || (notes.canFilter && !root.backToCode)
+                         || (root.splitDiscussion && !root.editing && fileList.canJump))
                 Layout.alignment: reviewTabs.columns === 1 ? Qt.AlignLeft : Qt.AlignRight
+                PillButton {
+                    objectName: "review-next-discussion"
+                    small: true
+                    visible: reviewLayout.inFiles && !root.comparing && !root.editing && fileList.canJump
+                    enabled: !root.busy && !root.moved
+                    text: root.availableWidth < Theme.px(580) ? "↓" : I18n.t("review.nextThread") + " ↓"
+                    Accessible.name: I18n.t("review.nextThread")
+                    actionHint: I18n.t("review.nextThreadHint")
+                    onClicked: root.nextDiscussion()
+                }
                 ReviewVersions {
                     id: versions
                     visible: reviewLayout.inFiles && !root.inThread && ready && !root.moved
@@ -1381,12 +1536,19 @@ QQC.Popup {
                 }
                 PillButton {
                     objectName: "review-open-comment"
+                    primary: !root.canDecide && !!root.target.canComment
                     visible: !root.comparing && !root.ciOpen && !root.inThread && !root.editing && !!root.head
                     enabled: !root.busy && !root.moved
                     small: true
                     text: I18n.t(root.generalDraft ? "review.continueWriting" : root.decisionText && !root.target.canComment
                                  ? "review.writeDecision" : root.target.canComment ? "review.startComment" : "review.localDraft")
                     onClicked: root.editHere()
+                }
+                Item {
+                    id: approvalTop
+                    implicitWidth: approveButton.implicitWidth
+                    implicitHeight: approveButton.implicitHeight
+                    visible: root.canDecide && reviewLayout.topApproval
                 }
                 PillButton {
                     objectName: "review-mine"
@@ -1423,6 +1585,7 @@ QQC.Popup {
             QQC.ScrollBar.vertical: ThinScrollBar {}
             Loader {
                 id: ciView
+                readonly property TaskCiPanel panel: item as TaskCiPanel
                 active: root.ciLoaded && root.visible
                 width: Math.max(0, ciScroll.width - Theme.spLg)
                 sourceComponent: TaskCiPanel {
@@ -1497,10 +1660,10 @@ QQC.Popup {
                 spacing: Theme.spMd
                 ColumnLayout {
                     id: browser
-                    visible: !root.inThread && !root.singleFile && (!root.compact || root.pickingFile) && root.files.length > 0
+                    visible: (!root.inThread || root.splitDiscussion) && !root.singleFile && (!root.compact || root.pickingFile) && root.files.length > 0
                     objectName: "review-file-pane"
                     Layout.fillWidth: root.compact
-                    Layout.preferredWidth: root.compact ? reviewBody.width : Math.min(Theme.px(272), root.width * 0.24)
+                    Layout.preferredWidth: root.compact ? reviewBody.width : Math.min(Theme.px(310), Math.max(Theme.px(205), root.width * 0.225))
                     Layout.maximumWidth: Layout.preferredWidth
                     Layout.minimumWidth: 0
                     Layout.fillHeight: true
@@ -1509,15 +1672,36 @@ QQC.Popup {
                         id: fileQuery
                         objectName: "review-file-filter"
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Theme.px(28)
+                        Layout.preferredHeight: Theme.px(34)
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsSm
                         color: Theme.text
                         placeholderText: I18n.t("review.findFile")
                         placeholderTextColor: Theme.textMuted
-                        leftPadding: Theme.spMd
-                        rightPadding: clearFile.width + Theme.spSm
-                        background: FieldFrame { color: "transparent" }
+                        leftPadding: lens.width + 2 * Theme.spMd
+                        rightPadding: clearFile.visible ? clearFile.width + Theme.spSm
+                                      : fileShortcut.visible ? fileShortcut.width + Theme.spLg : Theme.spMd
+                        background: FieldFrame { color: Theme.panel2 }
+                        Icon {
+                            id: lens
+                            anchors.left: parent.left
+                            anchors.leftMargin: Theme.spMd
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "search"
+                            size: Theme.fsSm
+                            color: Theme.textMuted
+                        }
+                        Text {
+                            id: fileShortcut
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.spMd
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: AppController.keyText("Ctrl+P")
+                            visible: !fileQuery.text && !fileQuery.activeFocus && fileQuery.width > Theme.px(200)
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                            color: Theme.textMuted
+                        }
                         Keys.onEscapePressed: event => {
                             if (fileQuery.inputMethodComposing) { event.accepted = false; return; }
                             if (root.pickingFile && !fileQuery.text) root.finishPicking();
@@ -1528,7 +1712,7 @@ QQC.Popup {
                         }
                         function pick(finish) {
                             if (!fileList.count || root.busy) return;
-                            fileList.select(0);
+                            fileList.selectEdge(1);
                             if (root.pickingFile && finish) root.finishPicking();
                             else fileList.forceActiveFocus(Qt.TabFocusReason);
                         }
@@ -1562,28 +1746,62 @@ QQC.Popup {
                         Layout.minimumHeight: 0
                         clip: true
                         boundsBehavior: Flickable.StopAtBounds
-                        spacing: Theme.spXs
+                        spacing: Theme.sp2xs
                         activeFocusOnTab: true
                         Accessible.name: I18n.t("review.files")
-                        model: Diff.matchingFiles(root.files, fileQuery.text)
+                        property var folded: new Set()
+                        readonly property var tree: Diff.fileTree(root.files, fileQuery.text, folded)
+                        readonly property bool canJump: root.fileDiscussions.size > 0 && tree.all.some(file =>
+                                (root.fileDiscussions.get(file) || []).some(note => note.id !== root.lineDiscussion))
+                        model: tree.order
                         currentIndex: model.indexOf(root.fileIndex)
                         keyNavigationEnabled: false
                         function revealSelection() {
                             if (fileList.visible && currentIndex >= 0 && currentIndex < fileList.count)
                                 fileList.positionViewAtIndex(currentIndex, ListView.Contain);
                         }
+                        function toggleFolder(folder) {
+                            if (!folder || tree.searching) return;
+                            const next = new Set(folded);
+                            if (next.has(folder)) next.delete(folder);
+                            else next.add(folder);
+                            folded = next;
+                        }
+                        function expandFile(index) {
+                            const dir = Diff.directory((root.files[index] || {}).path || "");
+                            if (folded.has(dir)) toggleFolder(dir);
+                        }
                         function select(index) {
                             if (root.busy || index < 0 || index >= count) return;
                             const original = fileList.model[index];
-                            if (root.fileIndex !== original) {
+                            if (tree.hidden.has(original)) return;
+                            if (root.fileIndex !== original || root.backToCode) {
                                 root.saveReading();
-                                root.fileIndex = original;
-                                root.chooseFile();
+                                if (root.fileIndex === original) root.backToOrigin();
+                                else {
+                                    root.fileIndex = original;
+                                    root.chooseFile();
+                                }
                             }
                             fileList.positionViewAtIndex(index, ListView.Contain);
                         }
+                        function advance(from, delta) {
+                            for (let i = from; i >= 0 && i < count; i += delta) {
+                                if (!tree.hidden.has(fileList.model[i])) {
+                                    fileList.select(i);
+                                    return;
+                                }
+                            }
+                        }
+                        function selectEdge(delta) {
+                            if (!count) return;
+                            const edge = delta > 0 ? 0 : count - 1;
+                            if (tree.hidden.size === count) expandFile(fileList.model[edge]);
+                            advance(delta > 0 ? 0 : count - 1, delta);
+                        }
                         function walk(delta) {
-                            fileList.select(currentIndex < 0 ? (delta > 0 ? 0 : count - 1) : currentIndex + delta);
+                            if (currentIndex < 0) selectEdge(delta);
+                            else advance(currentIndex + delta, delta);
                         }
                         Keys.onDownPressed: fileList.walk(1)
                         Keys.onUpPressed: fileList.walk(-1)
@@ -1592,82 +1810,189 @@ QQC.Popup {
                         Keys.onEnterPressed: root.finishPicking()
                         Keys.onPressed: event => {
                             if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
-                                fileList.select(event.key === Qt.Key_Home ? 0 : fileList.count - 1);
+                                fileList.selectEdge(event.key === Qt.Key_Home ? 1 : -1);
                                 event.accepted = true;
                             }
                         }
                         QQC.ScrollBar.vertical: ThinScrollBar {}
-                        delegate: Rectangle {
+                        delegate: Column {
                             id: filename
                             required property int index
                             required property int modelData
                             readonly property string path: String((root.files[modelData] || {}).path || "")
+                            readonly property string name: path.slice(path.lastIndexOf("/") + 1)
+                            readonly property string type: {
+                                const dot = name.lastIndexOf(".");
+                                if (dot <= 0) return "";
+                                const ext = name.slice(dot + 1).toLowerCase();
+                                if (ext === "cpp" || ext === "cc" || ext === "cxx") return "C++";
+                                return ext.length <= 3 ? ext.toUpperCase() : "";
+                            }
+                            readonly property string folder: fileList.tree.headings.get(modelData) || ""
+                            readonly property bool folded: fileList.tree.hidden.has(modelData)
                             readonly property bool chosen: modelData === root.fileIndex
                             readonly property bool seen: reading.revision >= 0 && reading.viewed(path)
-                            objectName: "review-file-" + modelData
+                            readonly property int conversations: (root.fileDiscussions.get(modelData) || []).length
                             width: Math.max(0, fileList.width - Theme.spSm)
-                            height: labels.implicitHeight + 2 * Theme.spSm
-                            radius: Theme.radiusMd
-                            color: chosen ? Theme.segmentSelected : fileMouse.hovered ? Theme.panel2 : "transparent"
-                            border.color: fileList.activeFocus && chosen ? Theme.focusRing : "transparent"
-                            Column {
-                                id: labels
-                                x: Theme.spMd
-                                y: Theme.spSm
-                                width: Math.max(0, parent.width - 2 * x - (fileMark.visible ? fileMark.width : 0))
-                                spacing: Theme.sp2xs
-                                Text {
-                                    width: parent.width
-                                    text: filename.path.slice(filename.path.lastIndexOf("/") + 1)
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideMiddle
-                                    color: filename.chosen ? Theme.segmentSelectedText : Theme.text
-                                    font.family: Theme.fontUi
-                                    font.weight: filename.chosen ? Theme.fwHeading : Theme.fwTitle
-                                    font.pixelSize: Theme.fsSm
+                            Rectangle {
+                                objectName: "review-directory-" + filename.modelData
+                                visible: !!filename.folder
+                                width: parent.width
+                                height: folderText.implicitHeight + 2 * Theme.spSm
+                                radius: Theme.radiusSm
+                                color: folderClick.hovered ? Theme.panel2 : "transparent"
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: Theme.spXs
+                                    anchors.rightMargin: Theme.spXs
+                                    spacing: Theme.spSm
+                                    Icon {
+                                        visible: folderClick.enabled
+                                        name: filename.folded ? "chevron-right" : "chevron-down"
+                                        size: Theme.fsXs
+                                        color: Theme.textMuted
+                                    }
+                                    Icon { name: "folder"; size: Theme.fsSm; color: Theme.textMuted }
+                                    Text {
+                                        id: folderText
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        text: filename.folder.replace(/\//g, " / ")
+                                        textFormat: Text.PlainText
+                                        color: Theme.textMuted
+                                        elide: Text.ElideMiddle
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsSm
+                                        font.weight: Theme.fwTitle
+                                    }
                                 }
-                                Text {
-                                    width: parent.width
-                                    visible: filename.path.includes("/")
-                                    text: filename.path.substring(0, Math.max(0, filename.path.lastIndexOf("/")))
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideLeft
-                                    color: Theme.textMuted
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsXs
+                                ClickArea {
+                                    id: folderClick
+                                    enabled: !fileList.tree.searching
+                                    label: I18n.t(filename.folded ? "review.expandFolder" : "review.collapseFolder").arg(filename.folder)
+                                    onActivated: {
+                                        const keyboard = keyboardFocused;
+                                        fileList.toggleFolder(filename.folder);
+                                        if (keyboard) fileList.forceActiveFocus(Qt.TabFocusReason);
+                                    }
                                 }
                             }
-                            ClickArea {
-                                id: fileMouse
-                                activeFocusOnTab: false
-                                label: filename.path
-                                onActivated: {
-                                    fileList.forceActiveFocus(Qt.MouseFocusReason);
-                                    fileList.select(filename.index);
-                                    if (root.pickingFile) root.finishPicking();
+                            Rectangle {
+                                objectName: "review-file-" + filename.modelData
+                                visible: !filename.folded
+                                width: parent.width
+                                height: Math.max(Theme.px(34), nameText.implicitHeight + 2 * Theme.spSm)
+                                radius: Theme.radiusMd
+                                color: filename.chosen ? Theme.workFill : fileMouse.hovered ? Theme.panel2 : "transparent"
+                                border.color: fileList.activeFocus && filename.chosen ? Theme.focusRing
+                                            : filename.chosen ? Theme.workEdge : "transparent"
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: filename.path.includes("/") && filename.width >= Theme.px(230)
+                                                        ? Theme.spLg : Theme.spSm
+                                    anchors.rightMargin: Theme.spXs
+                                    spacing: Theme.spXs
+                                    Item {
+                                        implicitWidth: filename.width >= Theme.px(230) ? Theme.px(28) : Theme.fsSm
+                                        implicitHeight: Theme.fsSm
+                                        Text {
+                                            id: extension
+                                            anchors.centerIn: parent
+                                            visible: !!text && implicitWidth <= parent.width
+                                            text: filename.type
+                                            textFormat: Text.PlainText
+                                            color: filename.chosen ? Theme.link : Theme.textMuted
+                                            font.family: Theme.fontUi
+                                            font.pixelSize: Theme.fsXs
+                                            font.weight: Theme.fwTitle
+                                        }
+                                        Icon {
+                                            anchors.centerIn: parent
+                                            visible: !extension.visible
+                                            name: "doc"
+                                            color: filename.chosen ? Theme.link : Theme.textMuted
+                                            size: Theme.fsSm
+                                        }
+                                    }
+                                    Text {
+                                        id: nameText
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        text: filename.name
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideMiddle
+                                        color: filename.chosen ? Theme.textStrong : filename.seen ? Theme.textMuted : Theme.text
+                                        font.family: Theme.fontUi
+                                        font.weight: filename.chosen ? Theme.fwHeading : Theme.fwTitle
+                                        font.pixelSize: Theme.fsSm
+                                    }
+                                    Row {
+                                        visible: filename.conversations > 0
+                                        spacing: Theme.sp2xs
+                                        Icon {
+                                            name: "message"
+                                            color: Theme.link
+                                            size: Theme.fsXs
+                                            anchors.verticalCenter: parent.verticalCenter
+                                        }
+                                        Text {
+                                            text: filename.conversations
+                                            color: Theme.link
+                                            font.family: Theme.fontUi
+                                            font.pixelSize: Theme.fsXs
+                                        }
+                                    }
+                                    Item { implicitWidth: fileMark.width }
                                 }
-                            }
-                            IconButton {
-                                id: fileMark
-                                objectName: "review-mark-" + filename.modelData
-                                visible: root.files.length > 1 || root.morePages
-                                anchors.right: parent.right
-                                anchors.rightMargin: Theme.spXs
-                                anchors.verticalCenter: parent.verticalCenter
-                                enabled: !root.busy && !root.moved
-                                activeFocusOnTab: false
-                                revealed: filename.seen || filename.chosen || fileMouse.hovered || hot
-                                glyph: filename.seen ? "✓" : "○"
-                                restColor: "transparent"
-                                label: I18n.t(filename.seen ? "review.unmark" : "review.mark")
-                                onActivated: root.markFile(filename.path)
+                                ClickArea {
+                                    id: fileMouse
+                                    activeFocusOnTab: false
+                                    label: [filename.path, filename.conversations
+                                           ? I18n.t("review.fileThreads").arg(filename.conversations) : ""].filter(Boolean).join("\n")
+                                    onActivated: {
+                                        fileList.forceActiveFocus(Qt.MouseFocusReason);
+                                        fileList.select(filename.index);
+                                        if (root.pickingFile) root.finishPicking();
+                                    }
+                                }
+                                IconButton {
+                                    id: fileMark
+                                    objectName: "review-mark-" + filename.modelData
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: Theme.spXs
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    enabled: !root.busy && !root.moved
+                                    activeFocusOnTab: false
+                                    revealed: filename.seen || filename.chosen || fileMouse.hovered || hot
+                                    glyph: filename.seen ? "✓" : "○"
+                                    restColor: "transparent"
+                                    label: I18n.t(filename.seen ? "review.unmark" : "review.mark")
+                                    onActivated: root.markFile(filename.path)
+                                }
                             }
                         }
                     }
-                    Caption {
-                        objectName: "review-read-count"
-                        visible: root.viewedCount > 0
-                        text: I18n.t("review.seenCount").arg(root.viewedCount).arg(root.files.length)
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: root.files.length > 1
+                        spacing: Theme.spXs
+                        Caption {
+                            objectName: "review-read-count"
+                            Layout.fillWidth: true
+                            text: I18n.t("review.seenCount").arg(root.viewedCount).arg(root.files.length)
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: Theme.px(3)
+                            radius: Theme.radiusXs
+                            color: Theme.panel3
+                            Rectangle {
+                                width: root.files.length ? parent.width * root.viewedCount / root.files.length : 0
+                                height: parent.height
+                                radius: parent.radius
+                                color: Theme.accent
+                            }
+                        }
                     }
                     Caption {
                         objectName: "review-file-limit"
@@ -1694,6 +2019,9 @@ QQC.Popup {
                     path: root.file.path || ""
                     lines: root.fileRows(root.fileIndex)
                     comments: root.notesByLine
+                    discussionRow: root.splitDiscussion ? root.pinnedPosition.at : -1
+                    discussionHeight: root.splitDiscussion ? Math.ceil(returnBar.implicitHeight
+                            + Theme.spXs + Math.max(Theme.px(128), notes.contentHeight)) : 0
                     busy: root.busy || root.moved || root.comparing
                     loading: !!root.pendingFile || (root.loading && !root.extending)
                     failed: root.failed
@@ -1701,7 +2029,8 @@ QQC.Popup {
                     selection: root.selection
                     canComment: !root.comparing && root.target.canComment === true
                     showPath: root.singleFile || !root.compact
-                    showMark: (root.singleFile || root.splitDiscussion) && !root.comparing
+                    showFilename: browser.visible
+                    showMark: (root.singleFile || !root.compact || root.splitDiscussion) && !root.comparing
                     marked: root.viewed
                     onMark: root.markFile(root.file.path)
                     onComment: row => root.chooseLine(row)
@@ -1711,94 +2040,98 @@ QQC.Popup {
                         fileList.walk(step);
                     }
                 }
-                ColumnLayout {
-                    id: topicPanel
-                    objectName: "review-topic-panel"
-                    visible: root.inThread
-                    Layout.fillWidth: !root.splitDiscussion
+                Item {
+                    id: sideDock
+                    visible: root.inThread && !root.splitDiscussion
+                    Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.minimumHeight: 0
                     Layout.minimumWidth: 0
-                    Layout.preferredWidth: root.splitDiscussion
-                                           ? Math.max(Theme.px(360), Math.min(Theme.px(480), reviewBody.width * 0.37)) : 0
-                    spacing: Theme.spXs
-                    RowLayout {
-                        id: returnBar
-                        visible: root.backToCode
-                        Layout.fillWidth: true
-                        PillButton {
-                            objectName: "review-back-to-code"
-                            small: true
-                            text: "← " + I18n.t(root.splitDiscussion && !root.singleFile ? "review.returnToFiles"
-                                                                                          : "review.returnToCode")
-                            actionHint: text + "  Esc"
-                            onClicked: root.backToOrigin()
+                    ColumnLayout {
+                        id: topicPanel
+                        objectName: "review-topic-panel"
+                        parent: root.splitDiscussion ? fileView.discussionDock : sideDock
+                        anchors.fill: parent
+                        visible: root.inThread
+                        spacing: Theme.spXs
+                        RowLayout {
+                            id: returnBar
+                            visible: root.backToCode
+                            Layout.fillWidth: true
+                            PillButton {
+                                objectName: "review-back-to-code"
+                                small: true
+                                text: root.splitDiscussion ? I18n.t("review.collapseThread")
+                                      : "← " + I18n.t(root.singleFile ? "review.returnToCode" : "review.returnToFiles")
+                                actionHint: text + "  Esc"
+                                onClicked: root.backToOrigin()
+                            }
+                            Caption {
+                                text: root.splitDiscussion && root.pinnedThread && root.pinnedThread.line
+                                      ? (root.pinnedThread.startLine
+                                        ? I18n.t("review.atRange").arg(root.pinnedThread.startLine).arg(root.pinnedThread.line)
+                                        : I18n.t("review.atLine").arg(root.pinnedThread.line))
+                                      : root.pinnedThread && root.pinnedThread.place ? root.pinnedThread.place : I18n.t("review.one")
+                                font.underline: anchorClick.hovered
+                                color: root.splitDiscussion ? Theme.link : Theme.textMuted
+                                ClickArea {
+                                    id: anchorClick
+                                    objectName: "review-pinned-anchor"
+                                    enabled: root.splitDiscussion
+                                    label: I18n.t("review.showLine")
+                                    tip: root.pinnedThread && root.pinnedThread.place || ""
+                                    onActivated: {
+                                        fileView.center(root.pinnedPosition.at);
+                                        fileView.focusCode();
+                                    }
+                                }
+                                font.family: Theme.fontMono
+                                elide: Text.ElideLeft
+                                horizontalAlignment: Text.AlignRight
+                                maximumLineCount: 1
+                                Layout.minimumWidth: 0
+                            }
                         }
                         Caption {
-                            text: root.splitDiscussion && root.pinnedThread && root.pinnedThread.line
-                                  ? (root.pinnedThread.startLine
-                                    ? I18n.t("review.atRange").arg(root.pinnedThread.startLine).arg(root.pinnedThread.line)
-                                    : I18n.t("review.atLine").arg(root.pinnedThread.line))
-                                  : root.pinnedThread && root.pinnedThread.place ? root.pinnedThread.place : I18n.t("review.one")
-                            font.underline: anchorClick.hovered
-                            color: root.splitDiscussion ? Theme.link : Theme.textMuted
-                            ClickArea {
-                                id: anchorClick
-                                objectName: "review-pinned-anchor"
-                                enabled: root.splitDiscussion
-                                label: I18n.t("review.showLine")
-                                tip: root.pinnedThread && root.pinnedThread.place || ""
-                                onActivated: {
-                                    fileView.center(root.pinnedPosition.at);
-                                    fileView.focusCode();
-                                }
+                            objectName: "review-incomplete-threads"
+                            visible: !root.backToCode && !!root.target.discussionPartial
+                            Layout.fillWidth: true
+                            text: I18n.t("review.incompleteThreads")
+                            wrapMode: Text.Wrap
+                        }
+                        ReviewFeed {
+                            id: notes
+                            function focusAtSelection() {
+                                if (visible) notes.forceActiveFocus(Qt.TabFocusReason);
                             }
-                            font.family: Theme.fontMono
-                            elide: Text.ElideLeft
-                            horizontalAlignment: Text.AlignRight
-                            maximumLineCount: 1
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.minimumHeight: 0
                             Layout.minimumWidth: 0
+                            discussions: root.discussions
+                            pinnedId: root.lineDiscussion
+                            alongside: root.splitDiscussion
+                            waits: root.waits
+                            target: root.target
+                            selected: root.threadId
+                            contextFor: (thread, expanded) => root.threadContext(thread, expanded)
+                            history: root.earlier
+                            locked: root.busy || root.moved
+                            fetching: root.loading
+                            onCompose: thread => {
+                                root.chooseThread(thread);
+                                root.editHere();
+                            }
+                            blockedResolution: root.inThread && (root.needsCheck || root.oldDraft) ? root.threadId : ""
+                            onResolve: thread => root.setThreadResolution(thread, "resolve")
+                            onReopen: thread => root.setThreadResolution(thread, "reopen")
+                            onEarlier: (thread, last, before) => AppController.fetchReviewHistory(root.taskId, root.targetKey, thread, last, before)
+                            onInspectFile: thread => root.locateFile(thread)
                         }
-                    }
-                    Caption {
-                        objectName: "review-incomplete-threads"
-                        visible: !root.backToCode && !!root.target.discussionPartial
-                        Layout.fillWidth: true
-                        text: I18n.t("review.incompleteThreads")
-                        wrapMode: Text.Wrap
-                    }
-                    ReviewFeed {
-                        id: notes
-                        function focusAtSelection() {
-                            if (visible) notes.forceActiveFocus(Qt.TabFocusReason);
+                        Caption {
+                            visible: !root.backToCode && !!root.threadId && !root.thread.id && !root.loading
+                            text: I18n.t("review.missingThread")
                         }
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.minimumHeight: 0
-                        Layout.minimumWidth: 0
-                        discussions: root.discussions
-                        pinnedId: root.lineDiscussion
-                        alongside: root.splitDiscussion
-                        waits: root.waits
-                        target: root.target
-                        selected: root.threadId
-                        contextFor: (thread, expanded) => root.threadContext(thread, expanded)
-                        history: root.earlier
-                        locked: root.busy || root.moved
-                        fetching: root.loading
-                        onCompose: thread => {
-                            root.chooseThread(thread);
-                            root.editHere();
-                        }
-                        blockedResolution: root.inThread && (root.needsCheck || root.oldDraft) ? root.threadId : ""
-                        onResolve: thread => root.setThreadResolution(thread, "resolve")
-                        onReopen: thread => root.setThreadResolution(thread, "reopen")
-                        onEarlier: (thread, last, before) => AppController.fetchReviewHistory(root.taskId, root.targetKey, thread, last, before)
-                        onInspectFile: thread => root.locateFile(thread)
-                    }
-                    Caption {
-                        visible: !root.backToCode && !!root.threadId && !root.thread.id && !root.loading
-                        text: I18n.t("review.missingThread")
                     }
                 }
             }
@@ -1901,7 +2234,7 @@ QQC.Popup {
                 Layout.fillWidth: true
                 inset: 0
                 topGap: 0
-                visible: !root.comparing && (root.editing || root.needsCheck || root.canDecide)
+                visible: !root.comparing && (root.editing || root.needsCheck || (root.canDecide && !reviewLayout.topApproval))
                 PillButton {
                     id: checkReply
                     objectName: "review-reply-check"
@@ -1952,14 +2285,23 @@ QQC.Popup {
                     text: I18n.t("review.requestChanges")
                     onClicked: root.ask("requestChanges")
                 }
-                PillButton {
-                    visible: root.canDecide
-                    enabled: root.canSend
-                    objectName: "review-approve"
-                    text: I18n.t(!root.generalDraft ? "review.approve"
-                                 : root.decisionText ? "review.approveText" : "review.approveOnly")
-                    primary: true
-                    onClicked: root.ask("approve")
+                Item {
+                    id: approvalBottom
+                    visible: root.canDecide && !reviewLayout.topApproval
+                    implicitWidth: approveButton.implicitWidth
+                    implicitHeight: approveButton.implicitHeight
+                    PillButton {
+                        id: approveButton
+                        parent: reviewLayout.topApproval ? approvalTop : approvalBottom
+                        anchors.fill: parent
+                        enabled: root.canSend
+                        objectName: "review-approve"
+                        small: reviewLayout.topApproval
+                        text: I18n.t(!root.generalDraft ? "review.approve"
+                                     : root.decisionText ? "review.approveText" : "review.approveOnly")
+                        primary: true
+                        onClicked: root.ask("approve")
+                    }
                 }
             }
         }

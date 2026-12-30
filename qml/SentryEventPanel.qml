@@ -108,6 +108,7 @@ ColumnLayout {
     Line {
         color: Theme.text
         font.weight: Theme.fwTitle
+        font.pixelSize: Theme.fsMd
         text: ["Sentry", root.target.project, root.group, I18n.t("sentry.readOnly")].filter(Boolean).join(" · ")
     }
     Line {
@@ -121,6 +122,7 @@ ColumnLayout {
         id: readEvent
         objectName: "sentry-read-event"
         visible: root.enabledRead
+        primary: !root.incident.eventId && !root.busy && !root.requested
         enabled: !root.busy && !root.requested
         text: I18n.t(root.busy || root.requested ? "sentry.loading" : root.failure ? "sync.retry" : root.incident.eventId ? "sentry.refresh" : "sentry.open")
         onClicked: root.read()
@@ -151,39 +153,56 @@ ColumnLayout {
             text: [root.incident.eventId, root.when(root.incident.checked) ? I18n.t("sentry.checked").arg(root.when(root.incident.checked)) : ""]
                 .filter(Boolean).join(" · ")
         }
-        SelectableText {
-            objectName: "sentry-frames"
-            Layout.fillWidth: true
-            textFormat: TextEdit.PlainText
-            wrapMode: TextEdit.Wrap
-            font.pixelSize: Theme.fsSm
+        Rectangle {
             visible: root.frames.length > 0
-            text: (root.expanded ? root.frames : root.frames.slice(0, 3)).join("\n")
-            font.family: Theme.fontMono
-            color: Theme.text
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            color: Theme.panel2
+            radius: Theme.radiusMd
+            implicitHeight: trace.implicitHeight + 2 * Theme.spMd
+            SelectableText {
+                id: trace
+                objectName: "sentry-frames"
+                width: Math.max(0, parent.width - 2 * Theme.spMd)
+                x: Theme.spMd
+                y: Theme.spMd
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.Wrap
+                font.pixelSize: Theme.fsSm
+                text: (root.expanded ? root.frames : root.frames.slice(0, 3)).join("\n")
+                font.family: Theme.fontMono
+                color: Theme.text
+            }
         }
         PillButton {
             small: true
             objectName: "sentry-frames-toggle"
             visible: root.frames.length > 3
-            text: I18n.t(root.expanded ? "sentry.collapse" : "sentry.expand")
+            text: I18n.t(root.expanded ? "sentry.collapse" : "sentry.expand") + (root.expanded ? "" : " · " + root.frames.length)
             onClicked: root.expanded = !root.expanded
         }
-        AppComboBox {
-            id: decision
-            objectName: "sentry-decision"
-            Accessible.name: I18n.t("sentry.decision")
-            enabled: !root.busy && !root.requested
+        GridLayout {
             Layout.fillWidth: true
-            model: [I18n.t("sentry.decision"), I18n.t("sentry.investigate"), I18n.t("sentry.watch"), I18n.t("sentry.fixed"), I18n.t("sentry.ignore")]
-            currentIndex: 0
-        }
-        PillButton {
-            objectName: "sentry-record"
-            visible: decision.currentIndex > 0
-            text: I18n.t("sentry.record")
-            enabled: !root.busy && !root.requested
-            onClicked: root.record()
+            columns: root.width < Theme.px(520) ? 1 : 2
+            columnSpacing: Theme.spSm
+            rowSpacing: Theme.spSm
+            AppComboBox {
+                id: decision
+                objectName: "sentry-decision"
+                Accessible.name: I18n.t("sentry.decision")
+                enabled: !root.busy && !root.requested
+                Layout.fillWidth: true
+                model: [I18n.t("sentry.decision"), I18n.t("sentry.investigate"), I18n.t("sentry.watch"), I18n.t("sentry.fixed"), I18n.t("sentry.ignore")]
+                currentIndex: 0
+            }
+            PillButton {
+                objectName: "sentry-record"
+                primary: true
+                visible: decision.currentIndex > 0
+                text: I18n.t("sentry.record")
+                enabled: !root.busy && !root.requested
+                onClicked: root.record()
+            }
         }
     }
 }

@@ -9,19 +9,19 @@ Windows and Linux. Press `Ctrl+/` for the bindings on your system. To choose
 
 ## Start with one task
 
-1. Open **Today** (`Ctrl+1`). In **Your first task**, type
-   `Review login tomorrow 10:00 p1 #api`.
-2. Check the target start below the input. Press `Enter`.
+1. Open **Today** (`Ctrl+1`). Under **What’s first?**, type
+   `Review login #api p1 tomorrow 10:00`.
+2. Check the planned start below the input. Press `Enter`.
    Today switches to the selected date, tomorrow in this example.
 3. Open **Tasks** (`Ctrl+2`). Switch between **Board** (`Alt+B`)
    and **List** (`Alt+L`). Select **Review login** and press `Enter` to open it.
 4. Check the P1 priority and api label. Set an **Estimate** of 30 minutes.
    Use **Due date** if someone needs the review by a particular time.
-   **Target start** is when you plan to work.
+   **Planned start** is when you plan to work.
 
-Want to explore first? **Open the example** creates a separate profile. On
-Today, choose **Leave example** to switch back. **Remove the example**
-also removes changes you made in that profile.
+Want to explore first? Press `Ctrl+K` and choose **Open sample profile**.
+Choose **Leave sample** on **Today** to switch back and keep your changes.
+**Delete sample…** in the profile menu also removes changes you made in that profile.
 
 ## Quick-capture syntax
 
@@ -31,7 +31,7 @@ requires the app to be running and the system to allow global shortcuts.
 
 | Try this line | What to check |
 | --- | --- |
-| `Check build tomorrow 09:00` | Target start tomorrow at 09:00 |
+| `Check build tomorrow 09:00` | Planned start tomorrow at 09:00 |
 | `Write spec due fri` | Due date on Friday |
 | `Review patch p1 #api ~30m` | Priority P1, label api and a 30-minute estimate |
 | `Check queue every weekday` | A recurring task for Monday through Friday |
@@ -60,13 +60,12 @@ With the task block highlighted, `Ctrl+Shift+Down` lengthens it and
 ## Prepare for a meeting
 
 1. In Quick capture, type `Release sync tomorrow 11:30-12:15`. Press
-   `Ctrl+M` to switch on the meeting option, check **in the calendar** and
-   press `Enter`. This creates a task and a linked local meeting. No invitations
-   are sent.
+   `Ctrl+M` or select **+ Meeting**. When the button says **Create task and meeting**,
+   press `Enter`. Tabless links the task to a local meeting. No invitations are sent.
 2. In Calendar, press `Ctrl+Alt+F` and search for `Release sync`.
    Check the date and press `Enter` to open that meeting.
-3. Choose **Meeting note**. Add `- [ ] Send the release checklist` on its
-   own line. Use **Action items → tasks** to turn unchecked items into tasks.
+3. Choose **Create note**. Add `- [ ] Send the release checklist` on its
+   own line. Choose **Create tasks from checklist** to turn unchecked items into tasks.
 4. In the linked note, choose **Open meeting** to return to the occurrence.
    The meeting now offers **Open note**. For a recurring meeting, check the
    date before opening the note for the next occurrence.
@@ -94,9 +93,9 @@ and check the profile before opening the result. To change profiles, press
   Use `Ctrl+Z` outside a text field to undo an accidental change.
 - To try carrying work over, capture `Check build today` and leave it open.
   Return to today's date in **Today**. Choose **More → End of day**.
-  Review running timers and unfinished work. Choose **Tomorrow**
-  or **Next free slot** for an item you still need to do. **Unplan** clears
-  its target start. Each choice keeps the due date.
+  Review running timers and unfinished work. Choose **Plan for tomorrow**
+  or **Next free slot** for an item you still need to do. **Remove from plan** clears
+  its planned start. Each choice keeps the due date.
 - When you return, open Today and check the date. In Tasks you can also
   filter by `scheduled:today` for planned work or `is:overdue` for missed due dates.
 

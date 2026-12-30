@@ -578,7 +578,7 @@ ApplicationWindow {
         const base = win.boardSortMode.endsWith("-desc") ? win.boardSortMode.slice(0, -5) : win.boardSortMode;
         const items = ids.map(id => ({ id: id, label: I18n.t("filter.sort." + id) }));
         if (Workspace.cardField("nextStep"))
-            items.push({ id: "showNext", label: I18n.t("board.nextStep"), ticked: AppController.appSettings.boardNextStep === true });
+            items.push({ id: "showNext", label: I18n.t("board.nextStep"), ticked: AppController.appSettings.boardNextStep !== false });
         return { label: I18n.t("filter.sortBy").replace(/:\s*$/, ""), current: base,
                  value: I18n.t("filter.sort." + base),
                  items: items };
@@ -735,12 +735,24 @@ ApplicationWindow {
     // as the popup level of elevation (APP-182) — the control style drew a
     // square grey box in the system palette, unlike any menu or drop-down.
     property Item _tipSurface: PopupSurface {}
-    property Item _tipText: Text {
-        text: ToolTip.toolTip ? ToolTip.toolTip.text : ""
-        color: Theme.text
-        font.family: Theme.fontUi
-        font.pixelSize: Theme.fsSm
-        wrapMode: Text.Wrap
+    property Item _tipText: Item {
+        // Filenames and code are literal even when they look like HTML.
+        implicitWidth: Math.min(tipLabel.implicitWidth, Theme.px(440),
+                                Math.max(0, win.width - 2 * Theme.sp3xl))
+        implicitHeight: tipLabel.implicitHeight
+        Text {
+            id: tipLabel
+            objectName: "desktop-tooltip-text"
+            width: parent.width
+            text: ToolTip.toolTip ? ToolTip.toolTip.text : ""
+            textFormat: Text.PlainText
+            color: Theme.text
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            wrapMode: Text.Wrap
+            maximumLineCount: Math.max(2, Math.min(12, Math.floor(win.height / (4 * Theme.fsSm))))
+            elide: Text.ElideRight
+        }
     }
     // An Item, since the window cannot take the ToolTip attached property.
     property Item _tipStyler: Item {
@@ -749,7 +761,7 @@ ApplicationWindow {
             if (!tt) return;
             tt.background = win._tipSurface;
             tt.contentItem = win._tipText;
-            tt.padding = Theme.spMd;
+            tt.padding = Qt.binding(() => Theme.spMd);
         }
     }
 
@@ -1080,7 +1092,8 @@ ApplicationWindow {
             }
             return;
         }
-        win._focusHome = it;
+        // A temporary notification cannot be the place to resume work.
+        if (!win._isWithin(it, toast)) win._focusHome = it;
     }
     function _insideActiveView(it) {
         const v = win.activeViewItem();
@@ -1728,6 +1741,15 @@ ApplicationWindow {
 
             TopBar {
                 id: topBar
+                // An unchanged saved view takes the bookmark's place. Only
+                // offer update / save as new after the filters have changed.
+                savedViewBadge: savedViewsHost.activeView && !savedViewsHost.modified ? filterBar.savedViewBadge : null
+                onGlobalSearchRequested: (term) => {
+                    if (term.length) cmdPalette.openWith(term);
+                    else cmdPalette.open();
+                }
+                foldedTaskWidth: boardLoader.visible && win._boardItem && win._boardItem.dockedStatus.length
+                    ? win._boardItem.doneFoldedWidth : 0
                 viewportHeight: mainColumn.height
                 Layout.fillWidth: true
                 // The tasks and knowledge sections; Today and Settings carry
@@ -1745,7 +1767,7 @@ ApplicationWindow {
                 onOptionPicked: (id) => {
                     if (id === "showNext") {
                         const settings = win._settingsObject();
-                        settings.boardNextStep = !settings.boardNextStep;
+                        settings.boardNextStep = settings.boardNextStep === false;
                         AppController.appSettingsJson = JSON.stringify(settings);
                     } else if (topBar.view === "board") win.boardSortMode = id;
                     else win.setListGroupBy(id);
@@ -1834,7 +1856,7 @@ ApplicationWindow {
                                                       || AppController.currentView === "week"
                                                       || AppController.currentView === "month"
                     visible: win._activeCanvasPageId.length === 0
-                          && (!_lensView || !!savedViewsHost.activeView)
+                          && (!_lensView || (!!savedViewsHost.activeView && !(topBar.visible && topBar.savedViewActive)))
                           && AppController.currentView !== "today"
                           && AppController.currentView !== "notes"
                           && AppController.currentView !== "docs"
@@ -2077,6 +2099,17 @@ ApplicationWindow {
                         function onStandupRequested() { win.runCommand("standup.draft"); }
                         function onEndOfDayRequested() { win.runCommand("endOfDay.open"); }
                         function onDailyNoteRequested() { win.runCommand("capture.daily"); }
+                        function onInboxRequested() { win.runCommand("inbox.open"); }
+                        function onCalendarRequested() { win.showOriginal("week"); }
+                        function onInboxEntryRequested(entry) { win.showInboxEntry(entry); }
+                        function onTaskNoteRequested(id, profile) {
+                            if (!id || profile !== AppController.activeProfileId) return;
+                            win.openTask(id);
+                            Qt.callLater(() => {
+                                if (taskDoc.opened && taskDoc.taskId === id && profile === AppController.activeProfileId)
+                                    taskDoc.focusPersonalNote();
+                            });
+                        }
                         // The first-run screen (APP-271).
                         function onFirstTaskCreated(id) { win._toastCaptured(AppController.taskById(id).title || id, id); }
                         function onTaskBoardRequested(id) { win.revealOnBoard(id); }
@@ -2237,6 +2270,8 @@ ApplicationWindow {
                 Component {
                     id: boardComp
                     KanbanBoard {
+                        foldedSummary: topBar.countSummary
+                        foldedTaskHost: boardLoader.visible && topBar.visible && topBar.canDock ? topBar.doneHost : null
                         coveredWidth: taskDoc.locatingParent ? taskDoc.width : 0
                         onTaskClicked: (id) => win.showTask(AppController.taskById(id))
                         onCreateInStatus: (s) => win.newTask(s, columnAnchor(s))
@@ -2814,8 +2849,18 @@ ApplicationWindow {
         win.showTask(AppController.taskById(id));
     }
     function showInboxEntry(entry) {
-        win.showTask(AppController.taskById(entry.taskId));
-        Qt.callLater(() => taskDoc.openInboxReason(entry));
+        const profile = AppController.activeProfileId;
+        if (!entry || !entry.taskId || (entry.profile && entry.profile !== profile)) return;
+        const task = AppController.taskById(entry.taskId);
+        if (!task || !task.id) {
+            win.notice(I18n.t("notes.link.noTask").arg(entry.taskId), "warning");
+            return;
+        }
+        win.showTask(task);
+        Qt.callLater(() => {
+            if (taskDoc.opened && taskDoc.taskId === task.id && profile === AppController.activeProfileId)
+                taskDoc.openInboxReason(entry);
+        });
     }
     // Another profile's task on Today (A1-17): opened in its own profile,
     // and the toast says the app went there.
@@ -4716,6 +4761,7 @@ ApplicationWindow {
         onReportRequested: (title, markdown, profileId, scope) =>
             win._ensureDialog(standupDraftLoader).showReport(title, markdown, profileId, true, "", scope)
         onTaskActivated: (id) => win.showTask(AppController.taskById(id))
+        onEventClicked: (id, occurrence) => win.openEvent(id, occurrence)
         onStandupDraftRequested: win._ensureDialog(standupDraftLoader).showNow()
         onRetroRequested: win._ensureDialog(retroDialogLoader).showNow()
     }
@@ -4824,6 +4870,10 @@ ApplicationWindow {
     }
     WhatsNewDialog {
         id: whatsNew
+        onActionRequested: command => {
+            if (command === "view.today") AppController.selectedDate = AppController.today;
+            win.runCommand(command);
+        }
         onClosed: Qt.callLater(win.focusActiveView)
     }
     // The day's summary (APP-190): closed, carrying over, timers. Read-only.
@@ -5528,6 +5578,7 @@ ApplicationWindow {
     Toast {
         id: toast
         objectName: "toast"
+        onFocusReturnRequested: win.returnFocusHome()
         // "Журнал" on a burst of notices (a-27).
         onLogRequested: win._ensureDialog(eventLogLoader).showNow()
         x: mainColumn.x

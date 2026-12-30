@@ -227,16 +227,33 @@ ColumnLayout {
         spacing: Theme.spLg
         Text {
             objectName: "cl-heading"
+            Layout.minimumWidth: 0
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: I18n.t("local.checklist")
             color: Theme.text
             font.family: Theme.fontUi
-            font.pixelSize: Theme.typeStep(2)
-            font.weight: Style.fills ? Theme.fwHeading : Theme.fwTitle
+            font.pixelSize: Theme.fsLg
+            font.weight: Theme.fwHeading
+            Accessible.role: Accessible.Heading
+            Accessible.name: text
         }
+        Text {
+            objectName: "cl-progress"
+            visible: !root.textMode && root.items.length > 0
+            textFormat: Text.PlainText
+            text: I18n.t("taskdoc.smart.count").arg(root.doneCount).arg(root.items.length)
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            font.features: Theme.tabularNums
+            color: Theme.textMuted
+        }
+        Item { Layout.fillWidth: true }
         // Keep this keyboard action reachable even before a mouse move.
         Text {
             objectName: "cl-text-mode"
+            Layout.minimumWidth: 0
+            elide: Text.ElideRight
             Layout.minimumHeight: Theme.px(24)
             verticalAlignment: Text.AlignVCenter
             textFormat: Text.PlainText
@@ -254,7 +271,6 @@ ColumnLayout {
                 }
             }
         }
-        Item { Layout.fillWidth: true }
     }
 
     Repeater {
@@ -280,17 +296,28 @@ ColumnLayout {
         Layout.fillWidth: true
         wrapMode: TextEdit.Wrap
         textFormat: TextEdit.PlainText
-        // No box (the sheet draws none): the next step's line, which says
-        // what it is only when pointed at or typed in.
-        placeholderText: I18n.t("local.checklist.addPh")
-        placeholderTextColor: Theme.textDim
+        placeholderText: activeFocus ? I18n.t("local.checklist.addPh") : I18n.t("local.checklist.add")
+        placeholderTextColor: activeFocus ? Theme.textMuted : Theme.link
+        Accessible.name: I18n.t("local.checklist.add")
         color: Theme.text
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsLg
         leftPadding: Theme.iconSize + Theme.spMd + Theme.spXs
-        topPadding: Theme.spXs
-        bottomPadding: Theme.spXs
-        background: Item {}
+        topPadding: Theme.spSm
+        bottomPadding: Theme.spSm
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: addField.activeFocus ? Theme.surfaceCard : "transparent"
+            border.width: addField.activeFocus ? 1 : 0
+            border.color: Theme.focusRing
+            Icon {
+                x: Theme.spXs
+                y: addField.topPadding + Theme.spXs
+                name: "plus"
+                size: Theme.iconSize
+                color: addField.activeFocus ? Theme.textMuted : Theme.link
+            }
+        }
         function submit() {
             if (!root._here || addField.text.trim().length === 0 || root.stepInput.conflict) return;
             if (root._stepOrigin.value !== root.stepInput.value) { root.saveStep(); return; }
@@ -481,7 +508,7 @@ ColumnLayout {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: Theme.spXl * (row.modelData.level - 1) + Theme.spXs
+            anchors.leftMargin: Math.min(row.width * 0.3, Theme.spXl * (row.modelData.level - 1)) + Theme.spXs
             spacing: Theme.spMd
 
             ChecklistMark {

@@ -32,7 +32,7 @@ You’re halfway through a refund bug when standup starts. You’ve compared the
 You still need to send two requests in parallel. Put that step on **PAY-211**.
 It’s right there on the board when you get back.
 
-- **Make room for the fix.** Block 45 minutes on your calendar. Move the block if a meeting runs over. The ticket’s deadline stays put.
+- **Make room for the fix.** Block 45 minutes on your calendar. Move the block if a meeting runs over. The ticket’s due date stays put.
 - **Resume a review.** Save a reply before the call. Search Tasks for `has:draft` to find it again, check the thread and decide when to send it.
 - **Keep your plan personal.** Move a card or add a private checklist. Tracker connections start read-only. You choose which actions to enable and confirm changes before they go out.
 
@@ -42,7 +42,7 @@ It’s right there on the board when you get back.
 
 [Install Tabless](#install) and start with a local task. You can leave your work accounts disconnected.
 
-1. Press **Ctrl+Shift+Space** with Tabless running. Type `Review the refund fix tomorrow 10:00 p1 #api` and check the preview.
+1. Press **Ctrl+Shift+Space** with Tabless running. Type `Review the refund fix #api p1 tomorrow 10:00` and check the preview.
 2. Press **Enter** to save. Open **Calendar** to see where the review fits.
 3. Press **Ctrl+K**, type `refund` and open the task. Add your first checklist item.
 
@@ -56,8 +56,8 @@ On macOS, use the bindings shown in **Settings → Keys**.
 
 </details>
 
-Prefer to look around first? Choose **Open the example** on the welcome screen.
-The sample has its own profile. Use **Ctrl+K → Switch profile** to return to yours.
+Prefer to look around first? Press **Ctrl+K** and choose **Open sample profile**.
+To return to your own tasks, choose **Leave sample** on **Today**.
 
 ## Terminal
 
@@ -75,9 +75,9 @@ run `tabless note --new "Investigate the refund bug"`. On Windows, use `tabless-
 
 ## Make it yours
 
-Start with Today, Tasks, Notes, Calendar and Docs. Use the pencil beside **Screens**
-to rearrange them, or pick **+ → Blank screen** and add the widgets you want.
-An empty screen stays editable.
+Start with Today, Tasks, Notes, Calendar and Docs. Next to **Screens**, choose
+**Edit screens** to rearrange them or **+** to create a blank screen.
+Add the widgets you want now or save the empty screen for later.
 
 The board above shows **Tabless Default** in dark mode and **Porcelain** in light mode.
 [Compare all seven themes](https://tabless.dev/#styles) and choose yours in **Settings → Appearance**.
@@ -89,7 +89,7 @@ The board above shows **Tabless Default** in dark mode and **Porcelain** in ligh
 
 ![A Markdown note about retrying a refund in Ember](docs/assets/img/readme/knowledge.png)
 
-![Command palette with search results in Aurora](docs/assets/img/readme/command.png)
+![Search results and a task preview in Aurora](docs/assets/img/readme/command.png)
 
 ![Today in Linen](docs/assets/img/readme/quiet.png)
 

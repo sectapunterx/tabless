@@ -35,63 +35,72 @@ FocusScope {
     // A key chip shows the live binding, so a rebind cannot leave the guide
     // naming the wrong keys.
     function kbd(id) { return I18n.shortcut(id); }
+    readonly property var regionHint: {
+        const next = root.kbd("region.next"), previous = root.kbd("region.prev");
+        if (!next || !previous)
+            return ["Set shortcuts for switching panes in Settings → Keys.",
+                    "Назначьте сочетания для перехода между областями в разделе «Настройки → Клавиши»."];
+        return [next + " moves to the next pane. " + previous + " moves back.",
+                next + " переводит фокус в следующую область. " + previous + " возвращает назад."];
+    }
 
     // ── The parts ────────────────────────────────────────────────────
     // keys: {id} — a catalogue shortcut as bound now; {k} — a literal key.
     // Each with a word on what it does. show: where "Show" goes ("" = nowhere).
     readonly property var _raw: [
         { anchor: "help-today", show: "today",
-          title: ["Today · First task", "Сегодня · Первая задача"],
-          line: ["Plan your first task offline without connecting any services.",
-                 "Запишите первое дело без регистрации и подключения сервисов."],
+          title: ["Today", "Сегодня"],
+          line: ["Plan your day and return to work after an interruption.",
+                 "Запланируйте день и вернитесь к задаче после перерыва."],
           keys: [ { id: "section.today", w: ["today", "сегодня"] },
                   { id: "task.new", w: ["new task", "новая задача"] },
                   { id: "palette.open", w: ["find it again", "найти снова"] } ],
-          bullets: [ ["Type “Check sign-in tomorrow at 10:00”. Check the date, then press Enter.",
-                      "Введите «Проверить вход завтра в 10:00». Сверьте дату и нажмите Enter."],
-                     ["To keep a date in the title, choose Keep as text. A lone key like PAY-211 creates a local task.",
-                      "Чтобы оставить дату в названии, нажмите «Оставить текстом». Ключ PAY-211 создаст локальную задачу."],
-                     ["Open your first undated task by its title. You can schedule it or show it on the board.",
-                      "Откройте первую задачу без даты по названию, запланируйте её или перейдите на доску."],
-                     ["You can also connect a tracker, import Markdown or try the example in a separate profile.",
-                      "В разделе «Другие способы начать» можно подключить трекер, импортировать Markdown или открыть пример в отдельном профиле."] ] },
+          bullets: [ ["For your first task, type “Check sign-in tomorrow at 10:00”. Check the date and press Enter.",
+                      "Для первой задачи введите «Проверить вход завтра в 10:00». Проверьте дату и нажмите Enter."],
+                     ["Keep as text leaves a date in the title. Typing just PAY-211 creates a local task.",
+                      "«Оставить текстом» сохранит дату в названии. Один ключ PAY-211 создаст локальную задачу."],
+                     ["Select an undated task to plan it or find it on the board.",
+                      "Нажмите на первую задачу без даты, чтобы запланировать её или найти на доске."],
+                     ["The current task shows your next checklist item. Click the box to complete a local step.",
+                      "Под текущей задачей виден следующий шаг. Отметьте его в личном чек-листе прямо здесь."] ] },
         { anchor: "help-tasks", show: "board",
           title: ["Tasks", "Задачи"],
           line: ["The same tasks as a board or a list.",
-                 "Одни и те же задачи — доской или списком."],
+                 "Переключайтесь между доской и списком. Задачи в них одни и те же."],
           keys: [ { id: "section.tasks", w: ["tasks", "задачи"] },
                   { id: "view.board", w: ["board", "доска"] },
                   { id: "view.timeline", w: ["list", "список"] } ],
           bullets: [ ["Drag a card to move it to another column on your board.",
                       "Перетащите карточку в нужную колонку на своей доске."],
-                     ["“Complete in Tabless” moves the task to your completed column. A tracker update needs separate confirmation.",
-                      "«Завершить в Tabless» переносит задачу в колонку выполненных. Смену статуса в трекере нужно подтвердить отдельно."],
-                     ["Check your current keyboard shortcuts under Settings → Keys.",
-                      "Проверьте сочетания клавиш в разделе «Настройки → Клавиши»."],
-                     ["The archive is the list with is:archived.", "Архив — это список с запросом is:archived."] ] },
+                     ["Complete a task in Tabless to move it to your done column. Confirm any tracker update separately.",
+                      "Завершённая задача перейдёт в колонку выполненных. Изменение в трекере подтвердите отдельно."],
+                     ["A calendar marks when you plan to work. A flag shows when the task is due.",
+                      "Значок календаря показывает, когда вы планируете работать над задачей. Флажок отмечает срок."],
+                     ["Enter is:archived in the task list to find archived tasks.",
+                      "Чтобы найти задачи в архиве, введите is:archived в поиске по списку."] ] },
         { anchor: "help-capture", show: "quick-capture",
           title: ["Quick capture", "Быстрый ввод"],
           line: ["Write a thought down without leaving what you are doing.",
-                 "Записать мысль, не отрываясь от дела."],
+                 "Запишите мысль, не переключая окно."],
           keys: [ { id: "task.new", w: ["new task", "новая задача"] },
                   { id: "quick-capture", w: ["from anywhere", "из любого окна"] } ],
           bullets: [ ["“Review login tomorrow 17:00” schedules your work. “By Friday” sets a due date.",
                       "«Проверить вход завтра 17:00» задаёт план. «До пятницы» указывает срок."],
-                     ["Use p1 for priority, #api for a label and ~30m for an estimate.",
-                      "Укажите p1 для приоритета, #api для метки и ~30м для оценки."],
+                     ["Type “remind me to check CI in an hour”. Check the time below the text or pick a different one.",
+                      "Введите «напомни проверить CI через час». Проверьте время под строкой или выберите другое."],
                      ["Check the destination profile before pressing Enter, particularly after pasting multiple lines.",
                       "До нажатия Enter проверьте профиль, особенно если вставили сразу несколько строк."],
                      ["Global capture requires a running app and permission to use the shortcut.",
                       "Глобальный ввод работает, когда приложение запущено и система разрешает сочетание."] ] },
         { anchor: "help-calendar", show: "week",
           title: ["Calendar", "Календарь"],
-          line: ["Day, week and month: meetings, timed tasks, reminders and due dates.",
-                 "День, неделя и месяц: встречи, задачи со временем, напоминания и сроки."],
+          line: ["See meetings, scheduled tasks, reminders and due dates by day, week or month.",
+                 "Встречи, задачи, напоминания и сроки на день, неделю или месяц."],
           keys: [ { id: "section.calendar", w: ["open", "открыть"] },
-                  { id: "view.month", w: ["month", "месяц"] },
-                  { id: "cal.today", w: ["today", "сегодня"] } ],
-          bullets: [ ["Use Layers above the calendar grid to choose what you see.",
-                      "Выберите «Слои» над сеткой календаря, чтобы настроить отображение."],
+                  { id: "view.week", w: ["week", "неделя"] },
+                  { id: "view.month", w: ["month", "месяц"] } ],
+          bullets: [ ["Double-click a date in the week header or month grid to open that day.",
+                      "Чтобы открыть день, дважды нажмите на дату в заголовке недели или в сетке месяца."],
                      ["Drag a task to an hour. Resizing its block keeps the original estimate.",
                       "Перетащите задачу на нужный час. Изменение длины блока сохранит оценку."],
                      ["Open a repeating meeting and check which dates the change will affect.",
@@ -107,8 +116,7 @@ FocusScope {
                   { id: "notes.recent", w: ["recent notes", "недавние"] } ],
           bullets: [ ["Type [[Title]] for a note link. Select a task from # suggestions.",
                       "Введите [[Название]] для ссылки на заметку. После # выберите задачу из подсказок."],
-                     ["Press F6 to move on from the editor, or Shift+F6 to move back.",
-                      "F6 переводит фокус из редактора дальше, Shift+F6 возвращает назад."],
+                     root.regionHint,
                      ["Preview the files and attachments before importing a Markdown folder from Obsidian.",
                       "Перед импортом папки Markdown из Obsidian проверьте список файлов и вложений."] ] },
         { anchor: "help-docs", show: "docs",
@@ -139,18 +147,18 @@ FocusScope {
           bullets: [ ["Enter part of a title or a phrase from a note. Check the profile before opening the result.",
                       "Введите часть названия или фразу из заметки. Проверьте профиль перед открытием результата."],
                      ["In Tasks, type remote:\"On Hold\" OR priority:P0 to find tickets on hold or with the highest priority.",
-                      "В «Задачах» введите remote:\"On Hold\" OR priority:P0. В списке останутся тикеты со статусом On Hold или с приоритетом P0."],
+                      "В «Задачах» запрос remote:\"On Hold\" OR priority:P0 найдёт тикеты со статусом On Hold или приоритетом P0."],
                      ["Save a frequently used task filter as a view.", "Сохраните частый фильтр задач как вид."] ] },
         { anchor: "help-profiles", show: "profile.open",
           title: ["Profiles", "Профили"],
-          line: ["Separate sets of tasks, people and notes: work, a side project.",
-                 "Отдельные наборы задач, людей и заметок: работа, пет-проект."],
+          line: ["Keep tasks, people and notes in separate profiles for work and side projects.",
+                 "Разделите задачи, людей и заметки для работы и личных проектов по профилям."],
           keys: [ { id: "profile.open", w: ["switch", "сменить"] },
                   { id: "profile.next", w: ["next", "следующий"] },
                   { id: "profile.prev", w: ["previous", "предыдущий"] } ],
-          bullets: [ ["Open the example to explore Tabless in a separate profile.",
-                      "Откройте пример, чтобы попробовать Tabless в отдельном профиле."],
-                     ["Choose “Leave example” on Today. Your changes stay in that profile.",
+          bullets: [ ["Choose “Open sample profile” in Search and commands to try Tabless with sample tasks.",
+                      "В «Поиске и командах» выберите «Открыть пример». Учебные задачи появятся в отдельном профиле."],
+                     ["Choose “Leave sample” on Today to return to your tasks. Your edits stay in the sample profile.",
                       "На экране «Сегодня» выберите «Выйти из примера». Изменения сохранятся в профиле с примером."],
                      ["To change profiles, select the profile name in the sidebar.",
                       "Чтобы сменить профиль, нажмите на его название в боковой панели."],
@@ -171,11 +179,11 @@ FocusScope {
                       "Перед отправкой проверьте, от чьего имени и куда уйдут изменения. Дождитесь подтверждения сервера."] ] },
         { anchor: "help-git", show: "settings:git",
           title: ["Git", "Git"],
-          line: ["Switch a branch and its task comes up.", "Переключили ветку — её задача уже под рукой."],
+          line: ["Find the task linked to your current branch.", "Переключайтесь с ветки на связанную задачу."],
           keys: [],
           bullets: [ ["Select your repositories in Settings → Git.", "Выберите репозитории в разделе «Настройки → Git»."],
                      ["Open Changes or Discussions from a linked task. Select a line number in a discussion to see the code.",
-                      "В связанной задаче откройте «Изменения» или «Обсуждения». Нажмите на номер строки в обсуждении, чтобы перейти к коду."],
+                      "В связанной задаче откройте «Обсуждения». Нажмите на номер строки, чтобы перейти к коду."],
                      ["When offered a status change, review the task before accepting it.",
                       "Если приложение предложит сменить статус, проверьте задачу перед подтверждением."] ] },
         { anchor: "help-retro", show: "retro.open",
@@ -236,17 +244,30 @@ FocusScope {
                   { id: "board.moveRight", w: ["move right", "перенести вправо"] } ],
           bullets: [ ["Check your preset in Settings → Keys. Existing installations can keep old assignments.",
                       "Проверьте схему в «Настройки → Клавиши». После обновления возможны прежние назначения."],
-                     ["Use the bindings shown here with a task selected. Text fields keep their editing keys.",
-                      "Применяйте показанные команды к выбранной задаче. В поле ввода работают команды редактирования."],
-                     ["A taken combination shows who holds it.", "Занятое сочетание покажет, кому оно отдано."] ] },
+                     ["Select a task first. In a text field, keyboard shortcuts apply to the text.",
+                      "Сначала выберите задачу. В поле ввода сочетания клавиш работают с текстом."],
+                     ["If a shortcut is taken, you’ll see which command uses it.", "Если сочетание занято, вы увидите, какая команда его использует."] ] },
+        { anchor: "help-screens", show: "workspace.customize",
+          title: ["Screens and widgets", "Экраны и виджеты"],
+          line: ["Arrange your own screen or change a built-in one.",
+                 "Соберите экран из виджетов или измените один из стандартных экранов."],
+          keys: [ { id: "workspace.customize", w: ["edit screen", "изменить экран"] } ],
+          bullets: [ ["To start with an empty screen, choose New blank screen from the editor’s screen menu.",
+                      "В меню экрана в редакторе выберите «Новый пустой экран». Можно сохранить его пустым."],
+                     ["Open Widgets and choose what you need. Drag a widget to move it or use its edges to resize it.",
+                      "Откройте «Виджеты» и выберите нужный. Перетащите виджет или потяните за край, чтобы изменить размер."],
+                     ["Select a widget to edit its content and style. Save the layout when you’re ready.",
+                      "Нажмите на виджет, чтобы настроить содержимое и оформление. Сохраните изменения."],
+                     ["Restore the original layout from the screen menu. Your widgets stay available.",
+                      "Верните стандартный вид через меню экрана. Виджеты сохранятся, к ним можно вернуться."] ] },
         { anchor: "help-tweaks", show: "settings:appearance",
           title: ["Appearance", "Внешний вид"],
           line: ["Theme, accent, density, contrast and motion.", "Тема, акцент, плотность, контраст и анимации."],
           keys: [ { id: "view.settings", w: ["settings", "настройки"] },
-                  { id: "workspace.customize", w: ["studio", "конструктор"] },
                   { id: "theme.toggle", w: ["light / dark", "светлая / тёмная"] } ],
-          bullets: [ ["Changes apply at once, no restart.", "Меняется сразу, без перезапуска."],
-                     ["Minimum turns animations off.", "«Минимум» выключает анимации."] ] },
+          bullets: [ ["Choose separate themes for light and dark modes.", "Для светлого и тёмного режима можно выбрать разные темы."],
+                     ["Change the scale and contrast under Fine-tuning.", "Масштаб и контраст можно изменить в разделе «Тонкая настройка»."],
+                     ["Choose Minimum to reduce motion.", "Для уменьшения анимации выберите «Минимум»."] ] },
         { anchor: "help-undo", show: "settings:data",
           title: ["Undo and your data", "Отмена и данные"],
           line: ["Undo recent local actions. Check backups before restoring older work.",
@@ -265,8 +286,8 @@ FocusScope {
                  "Опишите ошибку и уберите из отчёта закрытые данные перед отправкой."],
           keys: [ { id: "app.report", w: ["feedback", "обратная связь"] },
                   { id: "app.quit", w: ["quit", "выйти"] } ],
-          bullets: [ ["“Show” opens the form. Review any logs or task titles before sharing them.",
-                      "«Показать» откроет форму отчёта. Проверьте содержимое журналов и названия задач перед отправкой."],
+          bullets: [ ["Review any logs or task titles before sharing them.",
+                      "Перед отправкой проверьте содержимое журналов и названия задач."],
                      ["Open GitHub puts the draft in the URL. Publish the issue on GitHub when you are ready.",
                       "«Открыть GitHub» передаст черновик в адресе страницы. Опубликовать его можно на самом GitHub."],
                      ["If closing the window leaves Tabless in the tray, use Quit to stop the app.",
@@ -306,6 +327,26 @@ FocusScope {
         }
         return out;
     }
+    function actionLabel(section) {
+        if (section.disabled) return root.tr2("Open settings", "Открыть настройки");
+        switch (section.show) {
+        case "today": return root.tr2("Open Today", "Открыть «Сегодня»");
+        case "board": return root.tr2("Open board", "Открыть доску");
+        case "quick-capture": return root.tr2("Open Quick Capture", "Открыть быстрый ввод");
+        case "week": return root.tr2("Open calendar", "Открыть календарь");
+        case "notes": return root.tr2("Open notes", "Открыть заметки");
+        case "docs": return root.tr2("Open Docs", "Открыть доки");
+        case "people.open": return root.tr2("Open People", "Открыть «Кому написать»");
+        case "palette.open": return root.tr2("Open search", "Открыть поиск");
+        case "profile.open": return root.tr2("View profiles", "Открыть профили");
+        case "retro.open": return root.tr2("Open retrospective", "Открыть ретроспективу");
+        case "devtools.open": return root.tr2("Open utilities", "Открыть утилиты");
+        case "workspace.customize": return root.tr2("Edit screen", "Изменить экран");
+        case "app.report": return root.tr2("Open report form", "Открыть форму отчёта");
+        default: return root.tr2("Open settings", "Открыть настройки");
+        }
+    }
+
     // The contents: {anchor, label}.
     readonly property var tocModel: sections.map((s) => ({ anchor: s.anchor, label: s.title }))
 
@@ -475,7 +516,7 @@ FocusScope {
                 text: root.tr2("Getting started", "С чего начать")
                 color: Theme.text
                 font.family: Theme.fontDisplay
-                font.pixelSize: Theme.fsXl
+                font.pixelSize: root.compact ? Theme.fsXl : Theme.fsDayTitleSmall
                 font.weight: Theme.fwHeading
                 Accessible.role: Accessible.Heading
                 Accessible.name: text
@@ -503,7 +544,9 @@ FocusScope {
                     color: Theme.text
                     placeholderTextColor: Theme.textDim
                     background: Item {}
-                    font.pixelSize: Theme.fsSm
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsMd
+                    selectByMouse: true
                     Accessible.name: placeholderText
                     // Enter or ↓: into the contents, on the first part found.
                     function focusResult() {
@@ -615,7 +658,7 @@ FocusScope {
                                 width: tocCol.width
                                 height: Math.max(Theme.px(28), tocLabel.implicitHeight + 2 * Theme.spSm)
                                 radius: Theme.radiusMd
-                                color: tocCA.hovered ? Theme.panel : "transparent"
+                                color: tocRow.current && Style.fills ? Theme.navSelection : tocCA.hovered ? Theme.panel : "transparent"
                                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                 Text {
                                     id: tocLabel
@@ -632,7 +675,7 @@ FocusScope {
                                     font.weight: tocRow.current ? Theme.fwHeading : Theme.fwBody
                                     wrapMode: Text.Wrap
                                     CursorBar {
-                                        shown: tocRow.current
+                                        shown: tocRow.current && !Style.fills
                                         anchors.left: parent.left
                                         anchors.top: parent.bottom
                                         anchors.topMargin: Theme.sp2xs
@@ -697,9 +740,16 @@ FocusScope {
                             Layout.fillWidth: true
                             spacing: Theme.spSm
 
-                            SectionHeader {
+                            Text {
                                 Layout.fillWidth: true
-                                title: part.modelData.title
+                                textFormat: Text.PlainText
+                                text: part.modelData.title
+                                Accessible.role: Accessible.Heading
+                                color: Theme.text
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsLg
+                                font.weight: Theme.fwHeading
+                                wrapMode: Text.Wrap
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -758,12 +808,16 @@ FocusScope {
                                 visible: part.modelData.show.length > 0
                                 Layout.topMargin: Theme.spXs
                                 textFormat: Text.PlainText
-                                text: (part.modelData.disabled ? root.tr2("Open settings", "Открыть настройки")
-                                                               : root.tr2("Show", "Показать")) + " →"
-                                color: showCA.hovered || showCA.keyboardFocused ? Theme.text : Theme.textMuted
+                                Layout.maximumWidth: part.width
+                                text: root.actionLabel(part.modelData) + " →"
+                                wrapMode: Text.Wrap
+                                topPadding: Theme.spXs
+                                bottomPadding: Theme.spXs
+                                color: showCA.hovered || showCA.keyboardFocused ? Theme.text : Theme.accentStrong
                                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsSm
+                                font.pixelSize: Theme.fsMd
+                                font.weight: Theme.fwTitle
                                 ClickArea {
                                     id: showCA
                                     label: showLink.text + " " + part.modelData.title

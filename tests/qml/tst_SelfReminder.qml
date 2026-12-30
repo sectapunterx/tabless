@@ -80,6 +80,51 @@ TestCase {
         compare(AppController.people.rowCount(), before);
     }
 
+    FontMetrics { id: reminderFm }
+    function checkReminderLayout(qc, rc, timed) {
+        const label = findChild(rc, "reminder-chip-text");
+        const chip = findChild(rc, "reminder-chip");
+        const reading = findChild(qc, "qc-reading");
+        tryVerify(() => label.visible && label.width > 0 && label.height > 0 && reading.height > 0);
+        reminderFm.font = label.font;
+        const word = Math.ceil(reminderFm.advanceWidth(I18n.t("self.chip")));
+        const textWidth = Math.ceil(reminderFm.advanceWidth(label.text));
+        tryVerify(() => label.width + 1 >= word && label.lineCount <= 2
+            && label.height <= Math.ceil(reminderFm.lineSpacing * 2.2));
+        if (qc.width >= Theme.px(500)) {
+            tryVerify(() => label.width + 1 >= textWidth && label.lineCount === 1,
+                1000, "the whole reminder label and time fit on a single line");
+        }
+        const origin = chip.mapToItem(reading, 0, 0);
+        verify(origin.x >= 0 && origin.x + chip.width <= reading.width + 1);
+        verify(origin.y >= -1 && origin.y + chip.height <= reading.height + 1);
+        if (!timed) {
+            for (const option of rc.options) {
+                const button = findChild(rc, "reminder-opt-" + option.key);
+                tryVerify(() => button && button.visible && button.enabled && button.width > 0 && button.height > 0);
+                const top = button.mapToItem(reading, 0, 0);
+                verify(top.x >= 0 && top.x + button.width <= reading.width + 1, option.key + " within capture");
+                verify(top.y >= -1 && top.y + button.height <= reading.height + 1, option.key + " visible without scrolling");
+            }
+        }
+    }
+
+    function test_timed_preview_and_time_choices_fit_the_capture_window() {
+        const qc = openCapture();
+        const rc = findChild(qc, "reminder-capture");
+        try {
+            type(qc, "Напомни проверить повторную оплату selfrem через 45 минут");
+            tryVerify(() => rc.active && rc.info.timed);
+            checkReminderLayout(qc, rc, true);
+            type(qc, "напомни проверить повторную оплату selfrem");
+            tryVerify(() => rc.active && rc.asking);
+            checkReminderLayout(qc, rc, false);
+        } finally {
+            findChild(qc, "qc-input").clear();
+            qc.close();
+        }
+    }
+
     function test_a_time_said_shows_the_chip_and_enter_makes_the_reminder() {
         const qc = openCapture();
         const spy = spyOn(qc);

@@ -11,7 +11,7 @@ import "PlainText.js" as MdPlain
 ColumnLayout {
     id: root
     objectName: "action-inbox"
-    spacing: Theme.spSm
+    spacing: Theme.spMd
     signal openEntry(var item)
     signal configureSource(string provider)
     signal leaveInbox()
@@ -28,6 +28,12 @@ ColumnLayout {
         if (choice !== "reviews") root.lastQueue = choice;
         root.filter = choice;
         root.focusFirst();
+    }
+    function stepFilter(group, index, step) {
+        const target = group.itemAt((index + step + group.count) % group.count);
+        if (!target || !target.visible) return;
+        target.clicked();
+        target.forceActiveFocus(Qt.TabFocusReason);
     }
     function resume() {
         root.restoreRow();
@@ -120,7 +126,7 @@ ColumnLayout {
         if (!root.query) return true;
         const note = root.notes[item.id] || {};
         const text = [item.provider, item.url, item.ref, item.title, item.project, item.branch, item.head,
-                      note.name, note.login, note.text,
+                      note.name, note.login, note.email, note.text,
                       item.actor, item.place, item.state, item.kind, item.taskId, item.pipeline,
                       item.roles ? root.roleLabels(item.roles) : root.reason(item)].filter(Boolean).join(" ").toLowerCase();
         return root.terms.every(term => text.includes(term));
@@ -314,6 +320,7 @@ ColumnLayout {
     }
     component Caption: Text {
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: Theme.textMuted
@@ -321,23 +328,71 @@ ColumnLayout {
         font.pixelSize: Theme.fsSm
     }
 
+    // Top-level tabs change what is being read. The lighter controls below
+    // filter that list and retain a single Tab stop in each group.
+    component Filter: PillButton {
+        id: option
+        small: true
+        activeFocusOnTab: activeFocus || selected
+        Accessible.role: Accessible.PageTab
+        Accessible.selected: selected
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: option.selected ? Theme.accentSoft : option.hovered ? Theme.surfaceCardHover : "transparent"
+            border.width: option.visualFocus ? 1 : 0
+            border.color: Theme.focusRing
+        }
+    }
+
     RowLayout {
         Layout.fillWidth: true
-        spacing: Theme.spSm
+        spacing: Theme.spMd
         Repeater {
+            id: tabs
             model: ["queue", "reviews"]
             delegate: PillButton {
                 required property string modelData
+                id: tab
+                required property int index
                 readonly property bool requests: modelData === "reviews"
+                Layout.minimumWidth: 0
+                Layout.maximumWidth: root.width * 0.32
                 objectName: "inbox-filter-" + modelData
                 selected: requests === root.reviewing
                 text: I18n.t(requests ? "inbox.reviews" : "eventLog.tab.inbox")
-                font.pixelSize: Theme.fsMd
+                padding: Theme.spSm
+                leftPadding: Theme.spSm
+                rightPadding: Theme.spSm
                 activeFocusOnTab: activeFocus || selected
                 Accessible.role: Accessible.PageTab
+                Accessible.selected: selected
+                contentItem: Text {
+                    text: tab.text
+                    textFormat: Text.PlainText
+                    color: tab.selected || tab.hovered ? Theme.text : Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsLg
+                    font.weight: Theme.fwHeading
+                    elide: Text.ElideRight
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    color: "transparent"
+                    radius: Theme.radiusSm
+                    border.width: tab.visualFocus ? 1 : 0
+                    border.color: Theme.focusRing
+                    Rectangle {
+                        visible: tab.selected
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: Theme.px(2)
+                        color: Theme.accent
+                    }
+                }
                 onClicked: root.switchList(requests ? "reviews" : root.lastQueue)
-                Keys.onLeftPressed: root.switchList(requests ? root.lastQueue : "reviews")
-                Keys.onRightPressed: root.switchList(requests ? root.lastQueue : "reviews")
+                Keys.onLeftPressed: root.stepFilter(tabs, index, -1)
+                Keys.onRightPressed: root.stepFilter(tabs, index, 1)
             }
         }
         Caption {
@@ -349,6 +404,7 @@ ColumnLayout {
         }
         PillButton {
             objectName: "inbox-log"
+            Layout.minimumWidth: Theme.px(32)
             small: true
             text: I18n.t("eventLog.title")
             onClicked: root.showLog()
@@ -367,36 +423,44 @@ ColumnLayout {
         Layout.preferredHeight: childrenRect.height
         spacing: Theme.spXs
         Repeater {
+            id: filters
             model: ["active", "unread", "later", "done"]
-            delegate: PillButton {
+            delegate: Filter {
                 required property string modelData
                 required property int index
                 objectName: "inbox-filter-" + modelData
-                small: true
                 selected: modelData === root.filter
+                width: Math.min(implicitWidth, root.width)
                 text: I18n.t("inbox." + modelData)
-                activeFocusOnTab: activeFocus || selected
                 onClicked: root.switchList(modelData)
-                Keys.onLeftPressed: root.switchList(["done", "active", "unread", "later"][index])
-                Keys.onRightPressed: root.switchList(["unread", "later", "done", "active"][index])
+                Keys.onLeftPressed: root.stepFilter(filters, index, -1)
+                Keys.onRightPressed: root.stepFilter(filters, index, 1)
             }
         }
     }
-    RowLayout {
+    GridLayout {
         visible: root.reviewing
         Layout.fillWidth: true
+        columns: root.width < Theme.px(580) ? 1 : 2
+        rowSpacing: Theme.spXs
+        columnSpacing: Theme.spSm
         Flow {
+            Layout.minimumWidth: 0
             Layout.fillWidth: true
             Layout.preferredHeight: childrenRect.height
             spacing: Theme.spXs
             Repeater {
+                id: roles
                 model: ["all", "author", "assignee", "reviewer", "reviewed"]
-                delegate: PillButton {
+                delegate: Filter {
                     id: role
+                    required property int index
                     required property string modelData
                     objectName: "inbox-role-" + role.modelData
-                    small: true
+                    width: Math.min(implicitWidth, root.width)
                     selected: role.modelData === root.reviewRole
+                    Keys.onLeftPressed: root.stepFilter(roles, role.index, -1)
+                    Keys.onRightPressed: root.stepFilter(roles, role.index, 1)
                     text: I18n.t(role.modelData === "all" ? "inbox.topAll" : "settings.int.review.role." + role.modelData)
                     onClicked: { root.reviewRole = role.modelData; root.focusFirst(); }
                 }
@@ -405,6 +469,7 @@ ColumnLayout {
         PillButton {
             id: sourcePicker
             objectName: "inbox-review-settings"
+            Layout.maximumWidth: root.width
             small: true
             text: I18n.t(!root.reviews.sources.length ? "inbox.connectReviews"
                        : root.missingScope && root.missingScope.providers.length === 1
@@ -438,10 +503,19 @@ ColumnLayout {
         objectName: "inbox-review-search"
         Layout.fillWidth: true
         placeholderText: I18n.t(root.reviewing ? "inbox.findReview" : "inbox.find")
+        leftPadding: searchIcon.x + searchIcon.width + Theme.spSm
+        Icon {
+            id: searchIcon
+            x: Theme.spMd
+            anchors.verticalCenter: parent.verticalCenter
+            name: "search"
+            size: Theme.iconSize
+            color: Theme.textMuted
+        }
         rightPadding: clearButton.visible ? clearButton.width + Theme.spSm : Theme.spSm
         Accessible.name: placeholderText
         font.family: Theme.fontUi
-        font.pixelSize: Theme.fsSm
+        font.pixelSize: Theme.fsMd
         color: Theme.text
         placeholderTextColor: Theme.textMuted
         background: FieldFrame { color: "transparent" }
@@ -476,6 +550,10 @@ ColumnLayout {
         id: emptyMessage
         objectName: "inbox-empty"
         visible: list.count === 0
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        Layout.preferredHeight: Math.max(implicitHeight, Theme.px(78))
+        font.pixelSize: Theme.fsMd
         text: root.missingScope ? root.missingScope.text : I18n.t(root.query ? "inbox.noMatches"
             : root.reviewing ? "inbox.emptyReviews" : root.filter === "active" ? "inbox.empty" : "inbox." + root.filter + "Empty")
         color: Theme.text
@@ -486,13 +564,14 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.minimumHeight: 0
-        Layout.preferredHeight: Math.max(0, Theme.px(64 * Math.max(1, root.capacity))
-                - (emptyMessage.visible ? emptyMessage.implicitHeight + root.spacing : 0)
+        Layout.preferredHeight: Math.max(0, Theme.px(80 * Math.max(1, root.capacity))
+                - (emptyMessage.visible ? Math.max(emptyMessage.implicitHeight, Theme.px(78)) + root.spacing : 0)
                 - (undoRow.visible ? undoRow.implicitHeight + root.spacing : 0))
         model: root.rows
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         keyNavigationEnabled: true
+        pixelAligned: true
         highlightMoveDuration: 0
         QQC.ScrollBar.vertical: ThinScrollBar {}
         Keys.onReturnPressed: event => { if (!event.isAutoRepeat) root.activate(root.rows[currentIndex], "open"); }
@@ -540,13 +619,21 @@ ColumnLayout {
                 : root.date(row.note.at || row.entry.at)
             readonly property string quickAction: row.review ? "ci" : row.entry.closed || row.entry.later ? "restore" : "doneHere"
             objectName: "inbox-row-" + index
-            width: list.width - Theme.spSm
-            height: layout.implicitHeight + 2 * Theme.spSm
+            width: Math.max(0, list.width - Theme.spSm)
+            height: layout.implicitHeight + 2 * Theme.spLg
             color: row.current && list.activeFocus ? Theme.rowHighlight : pointer.containsMouse ? Theme.surfaceCardHover : "transparent"
-            radius: Theme.radiusSm
+            radius: Theme.radiusMd
             Accessible.role: Accessible.ListItem
+            Accessible.selected: row.current
             Accessible.name: [row.contextLine, row.titleLine, row.attribution].filter(Boolean).join(" ")
             Accessible.description: root.describe(row.entry)
+            Rectangle {
+                visible: row.index > 0 && !row.current && !pointer.containsMouse
+                x: Theme.spMd
+                width: Math.max(0, parent.width - 2 * x)
+                height: 1
+                color: Theme.border
+            }
             MouseArea {
                 id: pointer
                 anchors.fill: parent
@@ -565,14 +652,14 @@ ColumnLayout {
             }
             RowLayout {
                 id: layout
-                x: Theme.spSm
-                y: Theme.spSm
-                width: parent.width - 2 * Theme.spSm
-                spacing: Theme.spMd
+                x: Theme.spMd
+                y: Theme.spLg
+                width: Math.max(0, parent.width - 2 * x)
+                spacing: Theme.spLg
                 Item {
                     Layout.alignment: Qt.AlignTop
                     Layout.topMargin: Theme.sp2xs
-                    implicitWidth: Theme.px(28)
+                    implicitWidth: row.width > Theme.px(460) ? Theme.px(34) : Theme.px(28)
                     implicitHeight: implicitWidth
                     AuthorAvatar {
                         visible: row.conversation && !!row.person
@@ -587,17 +674,17 @@ ColumnLayout {
                     TicketSource {
                         provider: String(row.entry.provider || "").toLowerCase()
                         visible: !row.conversation || !row.person
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.top: parent.top
-                        size: Theme.px(19)
+                        anchors.centerIn: parent
+                        size: Theme.px(20)
                     }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    spacing: Theme.sp2xs
+                    spacing: Theme.spXs
                     RowLayout {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         spacing: Theme.spSm
                         Rectangle {
                             visible: !row.review && !row.entry.read
@@ -609,7 +696,10 @@ ColumnLayout {
                         Caption {
                             objectName: "inbox-context-" + row.index
                             text: row.contextLine
-                            color: row.failed && !row.review ? Theme.warning : Theme.textMuted
+                            color: row.failed && !row.review ? Theme.warning : row.conversation ? Theme.text : Theme.textMuted
+                            QQC.ToolTip.visible: truncated && pointer.containsMouse
+                            QQC.ToolTip.delay: 600
+                            QQC.ToolTip.text: text
                             font.pixelSize: Theme.fsSm
                             font.weight: Theme.fwTitle
                             maximumLineCount: 1
@@ -617,7 +707,7 @@ ColumnLayout {
                         }
                         Caption {
                             Layout.fillWidth: false
-                            Layout.maximumWidth: row.width / 3
+                            Layout.maximumWidth: row.width * 0.24
                             visible: row.timeLabel.length > 0
                             text: row.timeLabel
                             font.pixelSize: Theme.fsXs
@@ -630,12 +720,13 @@ ColumnLayout {
                         text: row.titleLine
                         color: Theme.text
                         font.pixelSize: Theme.fsMd
-                        font.weight: row.entry.read ? Theme.fwBody : Theme.fwTitle
+                        font.weight: row.entry.read || row.conversation ? Theme.fwBody : Theme.fwHeading
                         maximumLineCount: 2
                         elide: Text.ElideRight
                     }
                     RowLayout {
-                        visible: row.attribution.length > 0
+                        visible: row.attribution.length > 0 && row.attribution !== row.titleLine
+                        Layout.minimumWidth: 0
                         Layout.fillWidth: true
                         spacing: Theme.spXs
                         TicketSource {
@@ -646,7 +737,7 @@ ColumnLayout {
                         Caption {
                             objectName: "inbox-address-" + row.index
                             text: row.attribution
-                            font.pixelSize: Theme.fsXs
+                            font.pixelSize: Theme.fsSm
                             wrapMode: Text.NoWrap
                             elide: Text.ElideMiddle
                         }
@@ -663,7 +754,8 @@ ColumnLayout {
                 }
                 PillButton {
                     objectName: "inbox-" + row.quickAction + "-" + row.index
-                    visible: row.width > Theme.px(468)
+                    visible: row.width > Theme.px(468) || row.review && row.width > Theme.px(360)
+                    Layout.maximumWidth: row.width * 0.26
                     focusPolicy: row.current ? Qt.TabFocus : Qt.NoFocus
                     small: true
                     text: row.review && row.entry.state && row.entry.state !== "unknown"
@@ -682,6 +774,7 @@ ColumnLayout {
                     small: true
                     contentItem: Icon { name: "more"; color: more.hovered ? Theme.text : Theme.textMuted; size: Theme.px(14) }
                     actionHint: I18n.t("inbox.actions")
+                    Accessible.name: actionHint
                     onClicked: {
                         const p = more.mapToItem(root, more.width, more.height);
                         root.menuFor(row.index, p.x, p.y, more.visualFocus);

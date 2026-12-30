@@ -15,14 +15,15 @@ import TodoCpp
 Popup {
     PopupArrival { popup: root }
     id: root
+    objectName: "person-picker"
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: 0
     margins: Theme.spSm
     readonly property bool compact: !!parent && (parent.width < Theme.px(780) || parent.height < Theme.px(620))
-    readonly property int rowHeight: Theme.px(root.compact ? 46 : 52)
-    width: Theme.popupWidth(Theme.px(root.compact ? 500 : 580), Overlay.overlay)
+    readonly property int rowHeight: Math.max(Theme.px(root.compact ? 50 : 58), Math.ceil((Theme.fsMd + Theme.fsSm) * 1.4) + Theme.spSm)
+    width: Theme.popupWidth(Theme.px(root.compact ? 540 : 636), Overlay.overlay)
     height: Theme.popupHeight(implicitHeight, Overlay.overlay)
     parent: Overlay.overlay
     anchors.centerIn: Overlay.overlay
@@ -127,6 +128,11 @@ Popup {
         if (AppController.savePerson(draft)) {
             root.close();
             root.personPicked(draft.id);
+        } else {
+            root.candidates = AppController.pingCandidates();
+            root.current = 0;
+            AppController.showToast(I18n.t("editor.err.refused"));
+            searchField.forceActiveFocus();
         }
     }
     function acceptKey(event) {
@@ -160,15 +166,18 @@ Popup {
             textFormat: Text.PlainText
             text: root.title
             color: Theme.text
-            font.pixelSize: Theme.fsLg
+            font.pixelSize: Theme.typeStep(2)
             font.weight: Theme.fwHeading
+            font.family: Theme.fontDisplay
         }
 
         DesktopField {
             id: searchField
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.topMargin: Theme.spXl
             Layout.fillWidth: true
+            Accessible.name: root.title
             placeholderText: I18n.t("people.pick.ph")
+            font.pixelSize: Theme.fsMd
             background: FieldFrame {}
             color: Theme.text
             placeholderTextColor: Theme.textDim
@@ -229,9 +238,13 @@ Popup {
                     anchors.fill: parent
                     anchors.margins: Theme.sp2xs
                     radius: Theme.radius
-                    color: Theme.panel3
-                    opacity: root.current === crow.index ? 1.0 : hover.containsMouse ? 0.45 : 0.0
+                    color: root.current === crow.index ? Theme.workFill : hover.containsMouse ? Theme.rowHighlight : "transparent"
+                    border.color: root.current === crow.index ? Theme.workEdge : "transparent"
                 }
+
+                ToolTip.visible: hover.containsMouse && (identity.truncated || fullName.truncated)
+                ToolTip.text: crow.Accessible.name
+                ToolTip.delay: 450
 
                 MouseArea {
                     id: hover
@@ -246,31 +259,25 @@ Popup {
                     anchors.leftMargin: Theme.spLg; anchors.rightMargin: Theme.spLg
                     spacing: root.compact ? Theme.spSm : Theme.spLg
 
-                    Rectangle {
-                        implicitWidth: Theme.px(26); implicitHeight: implicitWidth; radius: width / 2
-                        color: crow.modelData.color && crow.modelData.color.length ? crow.modelData.color : Theme.accent
-                        Text {
-                            anchors.centerIn: parent
-                            textFormat: Text.PlainText
-                            text: {
-                                const parts = String(crow.modelData.name || "").split(/\s+/);
-                                return (parts[0] ? parts[0][0] : "") + (parts[1] ? parts[1][0] : "");
-                            }
-                            color: Theme.textOnAccent
-                            font.family: Theme.fontUi
-                            font.features: Theme.tabularNums
-                            font.pixelSize: Theme.fsXs
-                            font.weight: Theme.fwTitle
-                        }
+                    AuthorAvatar {
+                        visible: crow.width >= Theme.px(340)
+                        Layout.preferredWidth: Theme.px(34)
+                        Layout.preferredHeight: Theme.px(34)
+                        personName: crow.modelData.name || crow.modelData.handle || ""
+                        surface: Theme.panel
+                        fill: root.current === crow.index ? Theme.workEdge : Theme.panel3
+                        ink: Theme.text
                     }
 
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 0
                         Text {
+                            id: fullName
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             textFormat: Text.PlainText
-                            text: crow.modelData.name || ""
+                            text: crow.modelData.name || crow.modelData.handle || ""
                             color: Theme.text
                             font.pixelSize: Theme.fsMd
                             font.weight: Theme.fwTitle
@@ -279,6 +286,7 @@ Popup {
                         Text {
                             id: identity
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             visible: text.length > 0
                             textFormat: Text.PlainText
                             text: {
@@ -287,11 +295,11 @@ Popup {
                                 if (c.server) bits.push(String(c.server).replace(/^https?:\/\//i, ""));
                                 if (c.role) bits.push(c.role);
                                 if (c.channel) bits.push(c.channel);
-                                if (c.active && conversation.visible) bits.push(I18n.t("people.pick.inrail"));
+                                if (c.active && (conversation.visible || crow.width < Theme.px(410))) bits.push(I18n.t("people.pick.inrail"));
                                 return bits.join(" · ");
                             }
                             color: Theme.textMuted
-                            font.pixelSize: Theme.fsXs
+                            font.pixelSize: Theme.fsSm
                             elide: Text.ElideRight
                         }
                     }
@@ -302,7 +310,7 @@ Popup {
                         visible: !root.pickOnly && crow.modelData.source === "mattermost"
                         small: true
                         text: "Mattermost"
-                        keyHint: root.current === crow.index && root.width >= Theme.px(480) ? "Ctrl+Enter" : ""
+                        keyHint: root.current === crow.index && crow.width >= Theme.px(530) && Style.keyHints ? AppController.keyText("Ctrl+Enter") : ""
                         actionHint: I18n.t("people.pick.chat").arg(crow.modelData.name)
                         onClicked: {
                             root.current = crow.index;
@@ -314,7 +322,7 @@ Popup {
                     // reopens their row rather than adding a second one.
                     Rectangle {
                         Layout.alignment: Qt.AlignVCenter
-                        visible: !!crow.modelData.active && !conversation.visible
+                        visible: !!crow.modelData.active && !conversation.visible && crow.width >= Theme.px(410)
                         radius: Theme.radiusPill
                         color: Theme.bg2
                         border.color: Theme.border
@@ -343,13 +351,16 @@ Popup {
             visible: root.canCreate
 
             readonly property bool selected: root.current === root.matches.length
+            Accessible.role: Accessible.Button
+            Accessible.name: I18n.t("people.pick.create").arg(root.query.trim())
+            Accessible.onPressAction: { root.current = root.matches.length; root._accept(); }
 
             Rectangle {
                 anchors.fill: parent
                 anchors.margins: Theme.sp2xs
                 radius: Theme.radius
-                color: Theme.panel3
-                opacity: parent.selected ? 1.0 : addHover.containsMouse ? 0.45 : 0.0
+                color: parent.selected ? Theme.workFill : addHover.containsMouse ? Theme.rowHighlight : "transparent"
+                border.color: parent.selected ? Theme.workEdge : "transparent"
             }
             MouseArea {
                 id: addHover

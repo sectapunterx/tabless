@@ -10,6 +10,9 @@ QQC.Dialog {
     property bool pending: false
     property var choices: []
     property var selected: []
+    readonly property var checkedPaths: new Set(picker.selected)
+    readonly property bool allShownSelected: picker.shown.length > 0
+            && picker.shown.every(item => picker.checkedPaths.has(item.path))
     parent: QQC.Overlay.overlay
     anchors.centerIn: parent
     readonly property bool compact: !!parent && (parent.width < Theme.px(810) || parent.height < Theme.px(630))
@@ -31,6 +34,16 @@ QQC.Dialog {
         if (pending) return [];
         const q = filter.text.trim().toLowerCase();
         return q ? choices.filter(r => (r.path + " " + r.branch).toLowerCase().includes(q)) : choices;
+    }
+    function selectShown(select) {
+        if (picker.pending || !picker.shown.length) return;
+        const paths = new Set(picker.selected);
+        for (const item of picker.shown) {
+            if (select) paths.add(item.path);
+            else paths.delete(item.path);
+        }
+        picker.selected = Array.from(paths);
+        picker.message = "";
     }
     function find(reload = false) {
         if (!owner) owner = AppController.activeProfileId;
@@ -99,25 +112,66 @@ QQC.Dialog {
         }
     }
     contentItem: ColumnLayout {
+        spacing: Theme.spMd
+        Keys.onShortcutOverride: event => {
+            if (filter.visible && event.matches(StandardKey.Find)) event.accepted = true;
+        }
+        Keys.onPressed: event => {
+            if (filter.visible && event.matches(StandardKey.Find)) {
+                event.accepted = true;
+                filter.forceActiveFocus(Qt.ShortcutFocusReason);
+                filter.selectAll();
+            }
+        }
         Text {
             Layout.fillWidth: true
             text: picker.message || I18n.t(picker.pending ? "git.repo.searching" : !picker.choices.length ? "first.reposNone" : "git.repo.choose")
             textFormat: Text.PlainText
-            color: Theme.textMuted
+            color: picker.message ? Theme.warning : Theme.textMuted
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
             wrapMode: Text.Wrap
         }
-        QQC.TextField {
+        DesktopField {
             id: filter
             objectName: "git-repo-filter"
             visible: !picker.pending && (picker.choices.length > 5 || text.length)
             Layout.fillWidth: true
             placeholderText: I18n.t("git.repo.filter")
             Accessible.name: placeholderText
-            selectByMouse: true
-            QQC.ContextMenu.menu: TextEditMenu { editor: filter }
+            Layout.minimumWidth: 0
+            implicitHeight: Math.max(Theme.px(36), contentHeight + 2 * Theme.spSm)
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsMd
+            color: Theme.text
+            placeholderTextColor: Theme.textMuted
+            leftPadding: filterIcon.width + Theme.spMd * 2
+            rightPadding: clearFilter.visible ? clearFilter.width + Theme.spMd : Theme.spMd
             background: FieldFrame {}
+            Icon {
+                id: filterIcon
+                anchors.left: parent.left
+                anchors.leftMargin: Theme.spMd
+                anchors.verticalCenter: parent.verticalCenter
+                name: "search"
+                size: Theme.fsMd
+                color: Theme.textMuted
+            }
+            IconButton {
+                id: clearFilter
+                objectName: "git-repo-clear"
+                visible: !!filter.text
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.spSm
+                anchors.verticalCenter: parent.verticalCenter
+                glyph: "×"
+                label: I18n.t("docs.a11y.clearSearch")
+                onActivated: { filter.clear(); filter.forceActiveFocus(); }
+            }
+            Keys.onEscapePressed: event => {
+                event.accepted = !filter.inputMethodComposing && !!filter.text;
+                if (event.accepted) filter.clear();
+            }
             onTextChanged: {
                 list.currentIndex = 0;
                 list.positionViewAtBeginning();
@@ -133,6 +187,27 @@ QQC.Dialog {
             color: Theme.textMuted
             wrapMode: Text.Wrap
             font.pixelSize: Theme.fsMd
+        }
+        RowLayout {
+            visible: !picker.pending && picker.choices.length > 1
+            Layout.fillWidth: true
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: I18n.t("git.repo.found").arg(picker.shown.length).arg(picker.choices.length)
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                font.features: Theme.tabularNums
+                color: Theme.textMuted
+                elide: Text.ElideRight
+            }
+            PillButton {
+                objectName: "git-repo-select-shown"
+                small: true
+                visible: picker.shown.length > 0
+                text: I18n.t(picker.allShownSelected ? "git.repo.clearShown" : "git.repo.selectShown")
+                onClicked: picker.selectShown(!picker.allShownSelected)
+            }
         }
         ListView {
             id: list
@@ -155,7 +230,16 @@ QQC.Dialog {
                     ? picker.selected.filter(item => item !== path) : picker.selected.concat([path]);
                 list.currentIndex = row;
             }
+            Keys.onUpPressed: event => {
+                if (currentIndex <= 0 && filter.visible) filter.forceActiveFocus(Qt.BacktabFocusReason);
+                else event.accepted = false;
+            }
             Keys.onPressed: event => {
+                if (event.matches(StandardKey.SelectAll)) {
+                    event.accepted = true;
+                    picker.selectShown(true);
+                    return;
+                }
                 if (event.modifiers || (event.key !== Qt.Key_Space && event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)) return;
                 if (!event.isAutoRepeat) list.toggleChoice(list.currentIndex);
                 event.accepted = true;
@@ -164,27 +248,72 @@ QQC.Dialog {
                 id: choice
                 required property var modelData
                 required property int index
-                width: list.width
-                height: Math.max(picker.rowHeight, implicitContentHeight + 2 * Theme.spSm)
+                width: Math.max(0, list.width - Theme.spSm)
+                height: Math.max(picker.rowHeight, implicitContentHeight + 2 * Theme.spMd)
                 Accessible.name: [modelData.path, modelData.branch].join(" · ")
                 focusPolicy: Qt.NoFocus
+                leftPadding: Theme.spMd
+                rightPadding: tick.width + Theme.spXl
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
                 background: Rectangle {
-                    radius: Theme.radiusSm
-                    color: choice.highlighted || choice.hovered ? Theme.panel2 : "transparent"
-                    border.color: list.activeFocus && choice.highlighted ? Theme.focusRing : "transparent"
+                    radius: Theme.radiusMd
+                    color: choice.checked ? Theme.workFill : choice.highlighted || choice.hovered ? Theme.panel2 : "transparent"
+                    border.color: list.activeFocus && choice.highlighted && AppController.keyboardNavigation ? Theme.focusRing
+                                  : choice.checked ? Theme.workEdge : "transparent"
                 }
                 highlighted: list.currentIndex === index
-                checked: picker.selected.includes(modelData.path)
+                checked: picker.checkedPaths.has(modelData.path)
                 onClicked: list.toggleChoice(choice.index)
-                contentItem: Text {
-                    textFormat: Text.PlainText
-                    text: choice.modelData.path + "\n" + choice.modelData.branch
-                    color: Theme.text
-                    font.pixelSize: Theme.fsSm
-                    font.family: Theme.fontMono
-                    wrapMode: Text.Wrap
-                    rightPadding: Theme.px(44)
-                    verticalAlignment: Text.AlignVCenter
+                indicator: Rectangle {
+                    id: tick
+                    x: Math.max(0, choice.width - width - Theme.spMd)
+                    y: (choice.height - height) / 2
+                    implicitWidth: Theme.px(19)
+                    implicitHeight: implicitWidth
+                    radius: Theme.radiusSm
+                    border.color: choice.checked ? Theme.accent : Theme.textMuted
+                    color: choice.checked ? Theme.accent : "transparent"
+                    Icon {
+                        anchors.centerIn: parent
+                        visible: choice.checked
+                        name: "check"
+                        size: Theme.fsSm
+                        color: Theme.textOnAccent
+                    }
+                }
+                contentItem: Column {
+                    spacing: Theme.spXs
+                    Text {
+                        width: parent.width
+                        textFormat: Text.PlainText
+                        text: choice.modelData.path
+                        color: Theme.textStrong
+                        font.pixelSize: Theme.fsMd
+                        font.weight: Theme.fwTitle
+                        font.family: Theme.fontUi
+                        wrapMode: Text.Wrap
+                    }
+                    Row {
+                        visible: !!choice.modelData.branch
+                        spacing: Theme.spSm
+                        width: parent.width
+                        Icon {
+                            id: branch
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "branch"
+                            size: Theme.fsSm
+                            color: Theme.textMuted
+                        }
+                        Text {
+                            width: Math.max(0, parent.width - branch.width - parent.spacing)
+                            text: choice.modelData.branch || ""
+                            textFormat: Text.PlainText
+                            font.pixelSize: Theme.fsSm
+                            font.family: Theme.fontMono
+                            color: Theme.textMuted
+                            elide: Text.ElideMiddle
+                        }
+                    }
                 }
             }
         }
@@ -200,7 +329,7 @@ QQC.Dialog {
         PillButton { id: cancelButton; text: I18n.t("common.cancel"); onClicked: picker.close() }
         PillButton {
             objectName: "git-repo-add"
-            text: I18n.t("common.add") + " (" + picker.selected.length + ")"
+            text: I18n.t("git.repo.add") + (picker.selected.length ? " · " + picker.selected.length : "")
             enabled: !picker.pending && picker.selected.length > 0 && picker.owner === AppController.activeProfileId
             primary: true
             onClicked: {

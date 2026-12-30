@@ -7319,6 +7319,8 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
 
   // In progress, deadlines, overdue, undated.
   QVariantList inProgress;
+  int leadIndex = -1;
+  int leadPriority = -1;
   QVariantList dayOnly;
   QVariantList unfinished;
   QVariantList reminders;
@@ -7350,9 +7352,21 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
                     {"profileName", s.profileName},
                     {"profileId", s.profileId},
                     {"profileColor", colorOf.value(s.profileId)}};
+      // Only the card for the running timer, checked-out branch or first
+      // in-progress task needs a next step. Don't parse every task's notes.
+      int priority = 0;
       if(s.own && t.id == m_focusedTaskId) {
         m["repo"] = m_focusedRepoState;
+        priority = 1;
       }
+      if(t.timerStartedAt.isValid()) {
+        priority = 2;
+      }
+      if(priority > leadPriority) {
+        leadPriority = priority;
+        leadIndex = static_cast<int>(inProgress.size());
+      }
+      m["provider"] = t.externalProvider;
       inProgress.append(m);
     }
     // Like "undated": its link opens this profile's list, so it counts this
@@ -7464,6 +7478,19 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
       ++planned;
     }
   }
+  if(leadIndex >= 0) {
+    QVariantMap lead = inProgress.at(leadIndex).toMap();
+    // Foreign tasks can have an id identical to one on the current board.
+    if(lead.value("profileId").toString().isEmpty()) {
+      const int row = m_tasks.indexOfId(lead.value("id").toString());
+      if(row >= 0) {
+        lead["checklist"] = m_tasks.data(m_tasks.index(row, 0), TaskModel::ChecklistRole);
+        inProgress[leadIndex] = lead;
+      }
+    }
+  }
+  out["owner"] = m_activeProfileId;
+  out["leadIndex"] = leadIndex;
   out["inProgress"] = inProgress;
   std::stable_sort(unfinished.begin(), unfinished.end(), [](const QVariant& a, const QVariant& b) {
     return a.toMap().value("scheduledAt").toDateTime() > b.toMap().value("scheduledAt").toDateTime();
@@ -7679,9 +7706,10 @@ QVariantMap AppController::eventById(const QString& id) const {
   return m;
 }
 
-QVariantList AppController::timeZoneSearch(const QString& query) const {
+QVariantList AppController::timeZoneSearch(const QString& query, const QDateTime& reference) const {
   QVariantList out;
-  for(const heap::cal::ZoneMatch& z : heap::cal::searchZones(query, QDateTime::currentDateTimeUtc(), recentEventZones())) {
+  const QDateTime at = reference.isValid() ? reference.toUTC() : QDateTime::currentDateTimeUtc();
+  for(const heap::cal::ZoneMatch& z : heap::cal::searchZones(query, at, recentEventZones())) {
     const bool ru = m_language == QStringLiteral("ru");
     out.append(QVariantMap{{"id", z.id},
                            {"city", ru ? heap::cal::zoneCityIn(z.id, m_language) : z.city},
@@ -7746,9 +7774,10 @@ QString AppController::localZoneId() const {
   return QString::fromUtf8(QTimeZone::systemTimeZone().id());
 }
 
-QString AppController::zoneOffsetLabel(const QString& tz) const {
+QString AppController::zoneOffsetLabel(const QString& tz, const QDateTime& reference) const {
   const QTimeZone zone = tz.isEmpty() ? QTimeZone::systemTimeZone() : QTimeZone(tz.toUtf8());
-  return zone.isValid() ? heap::cal::offsetLabel(zone.offsetFromUtc(QDateTime::currentDateTimeUtc())) : QString();
+  const QDateTime at = reference.isValid() ? reference.toUTC() : QDateTime::currentDateTimeUtc();
+  return zone.isValid() ? heap::cal::offsetLabel(zone.offsetFromUtc(at)) : QString();
 }
 
 bool AppController::isLocalZone(const QString& tz) const {
@@ -12351,6 +12380,12 @@ QVariantMap AppController::commandLine(const QString& text, int limit) const {
                                  {"status", t.status},
                                  {"statusName", statusName},
                                  {"category", statusCategory(t.status)},
+                                 // Search needs dates, not a document (and its relations)
+                                 // for every visible match on every keystroke.
+                                 {"dueAt", heap::local::displayDueAt(t)},
+                                 {"dueHasTime", heap::local::effectiveDueHasTime(t)},
+                                 {"scheduledAt", heap::local::displayScheduledAt(t)},
+                                 {"scheduledHasTime", t.scheduledHasTime},
                                  {"priority", heap::local::effectivePriority(t)},
                                  {"archived", t.archived}});
       }

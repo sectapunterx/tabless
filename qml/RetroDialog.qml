@@ -18,10 +18,15 @@ QQC.Popup {
     anchors.centerIn: QQC.Overlay.overlay
     parent: QQC.Overlay.overlay
     padding: 0
-    width: Math.min(Theme.px(880), (root.parent ? root.parent.width : Theme.px(1000)) - Theme.px(48))
+    width: Theme.popupWidth(Theme.px(948), QQC.Overlay.overlay)
     height: Theme.popupHeight(implicitHeight, QQC.Overlay.overlay)
     closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
 
+    readonly property bool narrow: root.availableWidth < Theme.px(635)
+    function shortDate(value) {
+        const d = new Date(String(value || "") + "T12:00:00");
+        return Number.isFinite(d.getTime()) ? I18n.fmtDate(d, "dayMonthYear") : String(value || "");
+    }
     property string preset: "year"
     property bool allProfiles: false
     property var report: ({})
@@ -160,22 +165,26 @@ QQC.Popup {
                 Text {
                     textFormat: Text.PlainText
                     text: I18n.t("retro.title")
+                    Accessible.role: Accessible.Heading
                     color: Theme.text
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsXl
+                    font.family: Theme.fontDisplay
+                    font.pixelSize: Theme.fs2xl
                     font.weight: Theme.fwHeading
                 }
                 Text {
                     textFormat: Text.PlainText
-                    text: (root.report.fromDate || "") + " — " + (root.report.toDate || "")
+                    text: root.shortDate(root.report.fromDate) + " – " + root.shortDate(root.report.toDate)
                     color: Theme.textMuted
-                    font.family: Theme.fontMono
-                    font.pixelSize: Theme.fsXs
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsMd
                 }
             }
 
 
-            RowLayout {
+            Flow {
+                Layout.fillWidth: root.narrow
+                Layout.minimumWidth: 0
+                Layout.alignment: Qt.AlignRight
                 spacing: Theme.spXs
                 Repeater {
                     model: [
@@ -187,6 +196,7 @@ QQC.Popup {
                     delegate: PillButton {
                         required property var modelData
                         objectName: "retro-preset-" + modelData.id
+                        small: root.narrow
                         text: modelData.label
                         selected: root.preset === modelData.id
                         onClicked: {
@@ -198,25 +208,34 @@ QQC.Popup {
             }
         }
 
-        // Scope toggle row
-        RowLayout {
+        // Keep the selected profile legible even beside long account names.
+        GridLayout {
+            columns: root.narrow ? 2 : 3
+            rowSpacing: Theme.spSm
+            columnSpacing: Theme.spMd
             Layout.fillWidth: true
             Layout.leftMargin: Theme.inset
             Layout.rightMargin: Theme.inset
             Layout.bottomMargin: Theme.spMd
             Text {
                 Layout.fillWidth: true
+                Layout.row: 0
+                Layout.column: 0
+                Layout.minimumWidth: 0
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: root.report.scope || ""
                 color: Theme.text
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
+                font.pixelSize: Theme.fsMd
                 font.weight: Theme.fwTitle
             }
-            spacing: Theme.spMd
             AppSwitch {
                 id: allProfCheck
+                Layout.row: root.narrow ? 1 : 0
+                Layout.column: root.narrow ? 0 : 1
+                Layout.columnSpan: root.narrow ? 2 : 1
+                Layout.maximumWidth: root.availableWidth - 2 * Theme.inset
                 objectName: "retro-all-profiles"
                 text: I18n.t("retro.allProfiles")
                 checked: root.allProfiles
@@ -227,6 +246,8 @@ QQC.Popup {
             }
             PillButton {
                 objectName: "retro-refresh"
+                Layout.row: 0
+                Layout.column: root.narrow ? 1 : 2
                 small: true
                 text: I18n.t("retro.refresh")
                 onClicked: root.refresh()
@@ -253,7 +274,7 @@ QQC.Popup {
                 width: Math.max(0, detailsScroll.availableWidth - 2 * Theme.inset)
                 x: Theme.inset
                 y: Theme.spLg
-                spacing: Theme.spLg
+                spacing: Theme.sp2xl
 
                 // The totals for timers, planned work and meetings are the drill-down
                 // buttons below. The other three facts share the column headers here.
@@ -267,7 +288,7 @@ QQC.Popup {
                             { label: I18n.t("retro.kpi.closed"), value: String(root.report.closedCount || 0),
                               detail: I18n.t("retro.kpi.created").arg(root.report.createdCount || 0) },
                             { label: I18n.t("retro.kpi.cycleTime"), value: root.report.medianCycleLabel || "—",
-                              detail: I18n.t("retro.kpi.avgCycle").arg(root.report.avgCycleLabel || "—") },
+                              detail: root.report.avgCycleLabel ? I18n.t("retro.kpi.avgCycle").arg(root.report.avgCycleLabel) : "" },
                             { label: I18n.t("retro.kpi.calibration"),
                               value: (root.report.estimatedCount || 0) > 0 ? Number(root.report.estimateRatio || 0).toFixed(2) + "×" : "—",
                               detail: I18n.t("retro.kpi.estimatedTasks").arg(root.report.estimatedCount || 0) }
@@ -286,7 +307,7 @@ QQC.Popup {
                                 text: metric.modelData.label
                                 color: Theme.textMuted
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsSm
+                                font.pixelSize: Theme.fsMd
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -295,17 +316,18 @@ QQC.Popup {
                                 text: metric.modelData.value
                                 color: Theme.text
                                 font.family: Theme.fontDisplay
-                                font.pixelSize: Theme.fsXl
+                                font.pixelSize: Theme.fs2xl
                                 font.weight: Theme.fwHeading
                             }
                             Text {
                                 Layout.fillWidth: true
                                 wrapMode: Text.Wrap
                                 textFormat: Text.PlainText
+                                visible: !!metric.modelData.detail
                                 text: metric.modelData.detail
                                 color: Theme.textMuted
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
+                                font.pixelSize: Theme.fsSm
                             }
                         }
                     }
@@ -338,18 +360,20 @@ QQC.Popup {
                                       ? " · " + I18n.t("retro.from").arg(root.report.heatmap[0].date) : "")
                                 color: Theme.text
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsSm
+                                font.pixelSize: Theme.fsMd
                                 font.weight: Theme.fwTitle
                             }
                             Text {
                                 textFormat: Text.PlainText
+                                Layout.maximumWidth: Math.max(0, heatCol.width)
+                                wrapMode: Text.Wrap
                                 text: I18n.t("retro.heatmap.stats")
                                       .arg(root.report.activeDays || 0)
                                       .arg(root.report.longestStreak || 0)
                                       .arg(root._weekdayName(root.report.busiestWeekday || 0))
                                 color: Theme.textMuted
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
+                                font.pixelSize: Theme.fsSm
                             }
                         }
 
@@ -534,7 +558,7 @@ QQC.Popup {
                                   .arg(root._fmtHours(root.report.undatedSeconds)) : "")
                         color: Theme.textMuted
                         font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
+                        font.pixelSize: Theme.fsSm
                     }
                     Text {
                         visible: root.detailKind.length > 0 && !root.detailRows.length
@@ -542,7 +566,7 @@ QQC.Popup {
                         text: I18n.t("retro.noData")
                         color: Theme.textDim
                         font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
+                        font.pixelSize: Theme.fsMd
                     }
                     ListView {
                         id: detailList
@@ -574,7 +598,7 @@ QQC.Popup {
                                                 ? I18n.fmtTime(entry.modelData.end) : Theme.fmtHour(24))
                                     color: Theme.textMuted
                                     font.family: Theme.fontMono
-                                    font.pixelSize: Theme.fsXs
+                                    font.pixelSize: Theme.fsSm
                                 }
                                 Text {
                                     Layout.fillWidth: true
@@ -584,7 +608,7 @@ QQC.Popup {
                                           + (entry.modelData.title || entry.modelData.id)
                                     color: Theme.text
                                     font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsSm
+                                    font.pixelSize: Theme.fsMd
                                 }
                                 Text {
                                     textFormat: Text.PlainText
@@ -593,7 +617,7 @@ QQC.Popup {
                                           + " · " + root._fmtHours(entry.modelData.seconds)
                                     color: Theme.accent
                                     font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsXs
+                                    font.pixelSize: Theme.fsSm
                                 }
                             }
                             ClickArea {
@@ -609,16 +633,20 @@ QQC.Popup {
                     }
                 }
 
-                // Breakdown & Highlights
-                RowLayout {
+                // Let each block take a full line when its text wraps.
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.spMd
+                    columns: root.narrow ? 1 : 2
+                    columnSpacing: Theme.spLg
+                    rowSpacing: Theme.spLg
 
                     // Priorities & labels
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignTop
-                        implicitHeight: prioCol.implicitHeight + 2 * Theme.spMd
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 1
+                        implicitHeight: prioCol.implicitHeight + 2 * Theme.spXl
                         radius: Theme.radiusMd
                         color: Theme.panel2
                         border.color: Theme.border
@@ -626,18 +654,19 @@ QQC.Popup {
                         ColumnLayout {
                             id: prioCol
                             anchors.fill: parent
-                            anchors.margins: Theme.spMd
+                            anchors.margins: Theme.spXl
                             spacing: Theme.spSm
                             Text {
                                 textFormat: Text.PlainText
                                 text: I18n.t("retro.breakdown.priorities")
                                 color: Theme.text
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsSm
+                                font.pixelSize: Theme.fsMd
                                 font.weight: Theme.fwTitle
                             }
-                            RowLayout {
-                                spacing: Theme.spMd
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: Theme.spLg
                                 Repeater {
                                     model: ["P0", "P1", "P2", "P3"]
                                     delegate: Text {
@@ -646,7 +675,7 @@ QQC.Popup {
                                         text: modelData + ": " + ((root.report.byPriority || {})[modelData] || 0)
                                         color: Theme.textMuted
                                         font.family: Theme.fontMono
-                                        font.pixelSize: Theme.fsSm
+                                        font.pixelSize: Theme.fsMd
                                     }
                                 }
                             }
@@ -657,7 +686,7 @@ QQC.Popup {
                                 text: I18n.t("retro.breakdown.labels")
                                 color: Theme.text
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsSm
+                                font.pixelSize: Theme.fsMd
                                 font.weight: Theme.fwTitle
                             }
                             Flow {
@@ -673,16 +702,18 @@ QQC.Popup {
                                         color: Theme.panel
                                         border.color: Theme.border
                                         border.width: 1
-                                        implicitWidth: lblT.implicitWidth + Theme.spMd
+                                        width: Math.min(prioCol.width, lblT.implicitWidth + Theme.spMd)
                                         implicitHeight: lblT.implicitHeight + Theme.spXs
                                         Text {
                                             id: lblT
                                             anchors.centerIn: parent
+                                            width: Math.max(0, parent.width - Theme.spMd)
+                                            elide: Text.ElideMiddle
                                             textFormat: Text.PlainText
                                             text: "#" + lblChip.modelData.key + " " + lblChip.modelData.count
                                             color: Theme.textMuted
                                             font.family: Theme.fontMono
-                                            font.pixelSize: Theme.fsXs
+                                            font.pixelSize: Theme.fsSm
                                         }
                                     }
                                 }
@@ -694,7 +725,9 @@ QQC.Popup {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignTop
-                        implicitHeight: hiCol.implicitHeight + 2 * Theme.spMd
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 1
+                        implicitHeight: hiCol.implicitHeight + 2 * Theme.spXl
                         radius: Theme.radiusMd
                         color: Theme.panel2
                         border.color: Theme.border
@@ -702,41 +735,57 @@ QQC.Popup {
                         ColumnLayout {
                             id: hiCol
                             anchors.fill: parent
-                            anchors.margins: Theme.spMd
+                            anchors.margins: Theme.spXl
                             spacing: Theme.spSm
                             Text {
                                 textFormat: Text.PlainText
                                 text: I18n.t("retro.highlights.title")
                                 color: Theme.text
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsSm
+                                font.pixelSize: Theme.fsMd
                                 font.weight: Theme.fwTitle
                             }
                             Text {
                                 Layout.fillWidth: true
                                 visible: !!(root.report.longestTask && root.report.longestTask.id)
                                 textFormat: Text.PlainText
-                                elide: Text.ElideRight
+                                Layout.minimumWidth: 0
+                                wrapMode: Text.Wrap
                                 text: I18n.t("retro.highlights.longest")
                                       .arg(root.report.longestTask ? root.report.longestTask.key : "")
                                       .arg(root.report.longestTask ? root.report.longestTask.title : "")
                                       .arg(root.report.longestTask ? root.report.longestTask.cycleLabel : "")
-                                color: Theme.textMuted
+                                color: longestTaskOpen.hovered ? Theme.accentStrong : Theme.textMuted
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsSm
+                                font.pixelSize: Theme.fsMd
+                                ClickArea {
+                                    id: longestTaskOpen
+                                    label: parent.text
+                                    role: Accessible.Link
+                                    onActiveFocusChanged: if (activeFocus) root.reveal(this)
+                                    onActivated: root.openRow(root.report.longestTask)
+                                }
                             }
                             Text {
                                 Layout.fillWidth: true
                                 visible: !!(root.report.fastestP0 && root.report.fastestP0.id)
                                 textFormat: Text.PlainText
-                                elide: Text.ElideRight
+                                Layout.minimumWidth: 0
+                                wrapMode: Text.Wrap
                                 text: I18n.t("retro.highlights.fastestP0")
                                       .arg(root.report.fastestP0 ? root.report.fastestP0.key : "")
                                       .arg(root.report.fastestP0 ? root.report.fastestP0.title : "")
                                       .arg(root.report.fastestP0 ? root.report.fastestP0.cycleLabel : "")
-                                color: Theme.textMuted
+                                color: fastestP0Open.hovered ? Theme.accentStrong : Theme.textMuted
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsSm
+                                font.pixelSize: Theme.fsMd
+                                ClickArea {
+                                    id: fastestP0Open
+                                    label: parent.text
+                                    role: Accessible.Link
+                                    onActiveFocusChanged: if (activeFocus) root.reveal(this)
+                                    onActivated: root.openRow(root.report.fastestP0)
+                                }
                             }
                             Text {
                                 visible: (root.report.byLabelCalibration || []).length > 0
@@ -745,18 +794,21 @@ QQC.Popup {
                                 text: I18n.t("retro.calibration.byLabel")
                                 color: Theme.text
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsSm
+                                font.pixelSize: Theme.fsMd
                                 font.weight: Theme.fwTitle
                             }
                             Repeater {
                                 model: root.report.byLabelCalibration || []
                                 delegate: Text {
                                     required property var modelData
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    wrapMode: Text.Wrap
                                     textFormat: Text.PlainText
-                                    text: "#" + modelData.label + ": " + Number(modelData.ratio).toFixed(2) + "x (" + modelData.count + ")"
+                                    text: "#" + modelData.label + " · " + Number(modelData.ratio).toFixed(2) + "x (" + modelData.count + ")"
                                     color: Theme.textMuted
                                     font.family: Theme.fontMono
-                                    font.pixelSize: Theme.fsXs
+                                    font.pixelSize: Theme.fsSm
                                 }
                             }
                             Text {
@@ -764,10 +816,14 @@ QQC.Popup {
                                          && !(root.report.fastestP0 && root.report.fastestP0.id)
                                          && (root.report.byLabelCalibration || []).length === 0
                                 textFormat: Text.PlainText
+                                objectName: "retro-highlights-empty"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                wrapMode: Text.Wrap
                                 text: I18n.t("retro.highlights.empty")
                                 color: Theme.textDim
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsSm
+                                font.pixelSize: Theme.fsMd
                             }
                         }
                     }
@@ -784,7 +840,7 @@ QQC.Popup {
                               + (root.detailKind === "date" ? " · " + root.detailDate : "")
                         color: Theme.text
                         font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
+                        font.pixelSize: Theme.fsMd
                         font.weight: Theme.fwTitle
                     }
                     ListView {
@@ -813,14 +869,14 @@ QQC.Popup {
                                     text: taskRow.modelData.priority || "P2"
                                     color: Theme.textDim
                                     font.family: Theme.fontMono
-                                    font.pixelSize: Theme.fsXs
+                                    font.pixelSize: Theme.fsSm
                                 }
                                 Text {
                                     textFormat: Text.PlainText
                                     text: taskRow.modelData.key || taskRow.modelData.id
                                     color: Theme.accent
                                     font.family: Theme.fontMono
-                                    font.pixelSize: Theme.fsXs
+                                    font.pixelSize: Theme.fsSm
                                 }
                                 Text {
                                     Layout.fillWidth: true
@@ -830,7 +886,7 @@ QQC.Popup {
                                           + (taskRow.modelData.title || "")
                                     color: Theme.text
                                     font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsSm
+                                    font.pixelSize: Theme.fsMd
                                 }
                                 Text {
                                     visible: (taskRow.modelData.cycleLabel || "").length > 0
@@ -838,7 +894,7 @@ QQC.Popup {
                                     text: taskRow.modelData.cycleLabel || ""
                                     color: Theme.textMuted
                                     font.family: Theme.fontMono
-                                    font.pixelSize: Theme.fsXs
+                                    font.pixelSize: Theme.fsSm
                                 }
                             }
                             ClickArea {
@@ -863,11 +919,12 @@ QQC.Popup {
             color: Theme.border
         }
 
-        // Footer
-        RowLayout {
+        DialogFooter {
             Layout.fillWidth: true
-            Layout.margins: Theme.inset
-            spacing: Theme.spMd
+            PillButton {
+                text: I18n.t("common.close")
+                onClicked: root.close()
+            }
 
             PillButton {
                 objectName: "retro-review"
@@ -875,11 +932,6 @@ QQC.Popup {
                 primary: true
                 enabled: root.owner === AppController.activeProfileId
                 onClicked: root.review()
-            }
-            Item { Layout.fillWidth: true }
-            PillButton {
-                text: I18n.t("common.close")
-                onClicked: root.close()
             }
         }
     }

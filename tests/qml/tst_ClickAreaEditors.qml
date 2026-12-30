@@ -110,7 +110,11 @@ TestCase {
             verify(row !== null, name);
             verify(row.activeFocusOnTab, name + " is not on the Tab path");
         }
-        compare(clickAreaIn(findChild(ed, "event-join")).Accessible.name, I18n.t("event.join"));
+        const join = findChild(ed, "event-join");
+        verify(join !== null);
+        compare(join.Accessible.role, Accessible.Button);
+        compare(join.Accessible.name, I18n.t("event.join"));
+        verify(!join.visible, "an unsaved meeting without a link offered Join");
         ed.close();
     }
 
@@ -151,7 +155,7 @@ TestCase {
         find(pe.contentItem);
         verify(sw !== null, "no swatch ClickArea");
         verify(sw.activeFocusOnTab);
-        compare(sw.Accessible.name, I18n.t("swatch.name").arg(1));
+        compare(sw.Accessible.name, I18n.t("swatch.name").arg(1) + " · " + pe.swatches[0]);
         pe.close();
     }
 }

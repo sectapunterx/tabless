@@ -5,8 +5,8 @@
 // nothing else, no card opens or drags, the board's keys do nothing. Under
 // 1500 logical px the sheet takes all of the content area but a strip of the
 // view, with no properties column, and the sidebar folds into the rail unless
-// its width was set by hand; from 1500 the sheet has its own width (1100,
-// 1120 on a 1920 window) and the text and the properties side by side; `f`
+// its width was set by hand. At 1500 the task and its properties can sit
+// side by side. Wider desktops leave space for the source view and `f`
 // gives it the whole area. Measured at 1280×720, 1366×768, 1600×900 and
 // 1920×1080. Also Main's side of the sidebar's edge: the width is kept in
 // settings and a width set by hand turns the auto-fold off.
@@ -154,7 +154,7 @@ TestCase {
         verify(!tc.win.smallScreen);
         verify(sb.expanded, "the sidebar folded at 1600 logical px");
         verify(d.beside);
-        compare(d.width, Math.min(main.width, Theme.taskSheetWidth), "the sheet is not 1100 wide");
+        compare(d.width, Math.min(main.width, Theme.taskSheetWidth), "the sheet does not fit");
         tryVerify(() => byName("panel-scrim").visible, 1000, "the view behind the sheet is not dimmed");
         verify(byName("task-doc-side", d).visible, "no properties column at 1600");
         verify(!byName("task-doc-meta-line", d).visible);
@@ -183,7 +183,7 @@ TestCase {
         tryVerify(() => byName("panel-scrim").visible, 1000, "the view behind the sheet is not dimmed");
         const side = byName("task-doc-side", d);
         verify(side.visible);
-        compare(side.width, Theme.taskSideColumn);
+        compare(side.width, Theme.taskSideColumnWide);
         verify(byName("task-doc-code", d).visible && byName("task-doc-time", d).visible, "the column is not stacked");
         const title = byName("task-doc-title", d);
         verify(title.width >= Theme.px(440));

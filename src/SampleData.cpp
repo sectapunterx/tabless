@@ -382,11 +382,11 @@ QVector<Person> people(Lang lang) {
 
 QStringList captureExamples(Lang lang) {
   if(lang == Lang::Ru) {
-    return {QStringLiteral("починить вход 15:00 p1 #auth"),
+    return {QStringLiteral("Починить вход #auth p1 15:00"),
             QStringLiteral("посмотреть MR поиска завтра 11:00 ~30м"),
             QStringLiteral("разослать заметки о релизе до пт p2")};
   }
-  return {QStringLiteral("fix login 15:00 p1 #auth"),
+  return {QStringLiteral("Fix login #auth p1 15:00"),
           QStringLiteral("review the search MR tomorrow 11:00 ~30m"),
           QStringLiteral("send the release notes by fri p2")};
 }
@@ -409,9 +409,9 @@ QVector<Note> notes(Lang lang) {
     Note guide = mk("note-example-guide",
                     QStringLiteral("Как устроен этот пример"),
                     QStringLiteral("# Как устроен этот пример\n\n"
-                                   "Это выдуманный рабочий день в небольшой веб-команде. Пример не подключён ни к одному "
-                                   "трекеру: APP-112 только похож на ключ Jira, а web#431 — на пулреквест в GitHub. "
-                                   "Пробуйте на учебных задачах. Настройки приложения общие для всех профилей.\n\n"
+                                   "Здесь можно попробовать Tabless на задачах вымышленной команды. APP-112 и web#431 "
+                                   "созданы для примера. Изменения в них не уйдут в Jira или GitHub. "
+                                   "Настройки приложения общие для всех профилей.\n\n"
                                    "## Куда смотреть\n\n"
                                    "- **Сегодня** — четыре встречи, задачи между ними, сроки и те, чьего ответа вы ждёте.\n"
                                    "- **Задачи** — та же работа на доске, от бэклога до «Готово»: одна задача в работе, "
@@ -442,7 +442,7 @@ QVector<Note> notes(Lang lang) {
                                        "## Как вернуться к своим задачам\n\n"
                                        "На экране «Сегодня» нажмите «Выйти из примера». Учебные данные и правки сохранятся. "
                                        "Также можно найти «Сменить профиль» через «Поиск и команды».\n\n"
-                                       "Чтобы удалить профиль с его задачами и заметками, выберите «Убрать пример» в меню "
+                                       "Чтобы удалить профиль с его задачами и заметками, выберите «Удалить пример…» в меню "
                                        "профиля и подтвердите удаление.\n"),
                     1);
     guide.pinned = true;
@@ -499,9 +499,9 @@ QVector<Note> notes(Lang lang) {
   Note guide = mk("note-example-guide",
                   QStringLiteral("How this example works"),
                   QStringLiteral("# How this example works\n\n"
-                                 "This profile is a made-up workday on a small web team. Nothing in it is connected to a "
-                                 "tracker: APP-112 only looks like a Jira key, and web#431 like a GitHub pull request. "
-                                 "Try editing the sample tasks. App settings apply across profiles.\n\n"
+                                 "Try Tabless with a day of work from a fictional team. APP-112 and web#431 are sample tasks. "
+                                 "You can edit them without sending changes to Jira or GitHub. "
+                                 "App settings apply across profiles.\n\n"
                                  "## Where to look\n\n"
                                  "- **Today**: four meetings, the tasks planned between them, what is due and who you are "
                                  "waiting on.\n"
@@ -531,9 +531,9 @@ QVector<Note> notes(Lang lang) {
                                      "A task can have both, like #APP-123: planned for tomorrow, due two days later. "
                                      "Today shows the plan and the due dates separately.\n\n"
                                      "## Return to your own tasks\n\n"
-                                     "On Today, choose “Leave example”. Your changes stay in this profile. You can "
+                                     "On Today, choose “Leave sample”. Your changes stay in this profile. You can "
                                      "also find “Switch profile” in Search and commands.\n\n"
-                                     "To delete this profile and its tasks and notes, choose “Remove the example” "
+                                     "To delete this profile and its tasks and notes, choose “Delete sample…” "
                                      "in the profile menu and confirm.\n"),
                   1);
   guide.pinned = true;

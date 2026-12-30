@@ -199,26 +199,29 @@ ColumnLayout {
         return d.recurrence ? timing + " · " + I18n.t("self.onDone").arg(TaskDates.recurrenceText(d.recurrence)) : timing;
     }
 
-    // ── the preview: bell, "Напоминание · when", «title» ──
-    Flow {
+    // Show the actual result before the alternative. Keep a full-width
+    // summary under the time on narrow columns and at larger UI scales.
+    Item {
+        id: reading
         objectName: "reminder-preview"
-        PillButton {
-            objectName: "reminder-type"
-            small: true
-            text: I18n.t(rc.active ? "self.asTask" : "self.asReminder")
-            onClicked: {
-                rc.choosing = false;
-                rc.dismissed = !rc.dismissed;
-            }
-        }
         Layout.fillWidth: true
-        spacing: Theme.spMd
+        Layout.minimumWidth: 0
+        readonly property real natural: bell.width + chipRow.spacing + Math.ceil(timeMetrics.advanceWidth) + 2 * Theme.spMd
+        readonly property bool wrapSummary: width < Theme.px(450) || natural + kindAction.width + Theme.px(145) > width
+        readonly property bool wrapButton: rc.active && width - kindAction.width - Theme.spMd < Theme.px(148)
+        readonly property real rowHeight: Math.max(rc.active ? chip.height : 0, wrapButton ? 0 : kindAction.height,
+            !wrapSummary && rc.active ? subject.height : 0)
+        implicitHeight: rowHeight + (wrapSummary && rc.active ? subject.height + Theme.spSm : 0)
+            + (wrapButton ? kindAction.height + Theme.spSm : 0)
+        TextMetrics { id: timeMetrics; text: timing.text; font: timing.font }
         Rectangle {
+            id: chip
             objectName: "reminder-chip"
             visible: rc.active
-            width: Math.min(rc.width, bell.width + chipRow.spacing + timing.implicitWidth + 2 * Theme.spMd)
-            height: Math.max(Theme.chipH, chipRow.implicitHeight + 2 * Theme.spXs)
-            radius: Theme.radiusPill
+            width: Math.min(reading.natural, Math.max(0, reading.width - (reading.wrapButton ? 0 : kindAction.width + Theme.spMd)))
+            y: Math.round((reading.rowHeight - height) / 2)
+            implicitHeight: Math.max(Theme.chipH, chipRow.implicitHeight + 2 * Theme.spXs)
+            radius: Theme.radiusMd
             color: Theme.accentSoft
             Row {
                 id: chipRow
@@ -242,17 +245,32 @@ ColumnLayout {
             }
         }
         Text {
+            id: subject
             objectName: "reminder-title"
             visible: rc.active
-            height: Theme.chipH
-            verticalAlignment: Text.AlignVCenter
+            x: reading.wrapSummary ? 0 : chip.width + Theme.spMd
+            y: reading.wrapSummary ? reading.rowHeight + Theme.spSm : Math.round((reading.rowHeight - height) / 2)
+            width: reading.wrapSummary ? reading.width : Math.max(0, reading.width - x - kindAction.width - Theme.spMd)
             text: rc.title.length > 0 ? I18n.t("quick.quote").arg(rc.title) : I18n.t("self.empty")
             textFormat: Text.PlainText
-            color: Theme.textMuted
+            color: rc.title.length ? Theme.textMuted : Theme.text
+            wrapMode: Text.Wrap
+            maximumLineCount: 2
             elide: Text.ElideRight
-            width: Math.min(implicitWidth, rc.width)
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
+        }
+        PillButton {
+            id: kindAction
+            objectName: "reminder-type"
+            x: reading.wrapButton || !rc.active ? 0 : Math.max(0, reading.width - width)
+            y: reading.wrapButton ? subject.y + subject.height + Theme.spSm : Math.round((reading.rowHeight - height) / 2)
+            small: true
+            text: I18n.t(rc.active ? "self.asTask" : "self.asReminder")
+            onClicked: {
+                rc.choosing = false;
+                rc.dismissed = !rc.dismissed;
+            }
         }
     }
 
@@ -301,9 +319,9 @@ ColumnLayout {
                 objectName: "reminder-opt-" + opt.modelData.key
                 small: true
                 // The one Enter takes: the default, or the one ← → reached.
-                solid: opt.index === (rc.choosing ? rc.choiceIndex : 0)
+                selected: opt.index === (rc.choosing ? rc.choiceIndex : 0)
                 text: rc.optionText(opt.modelData)
-                keyHint: rc.choosing && opt.index > 0 ? String(opt.index) : opt.solid ? "↵" : ""
+                keyHint: rc.choosing && opt.index > 0 ? String(opt.index) : opt.selected ? "↵" : ""
                 onClicked: rc.pick(opt.index)
             }
         }

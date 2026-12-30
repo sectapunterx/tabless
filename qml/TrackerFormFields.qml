@@ -73,16 +73,43 @@ ColumnLayout {
     property bool optionalFields: false
     property bool validated: true
     onFieldsChanged: {
+        root.requestedField = "";
         root.searches = ({});
         root.optionalFields = false;
         root.query = "";
         root.names = ({});
         root.closeCalendar();
     }
-    onAddressChanged: root.names = ({})
+    onAddressChanged: { root.names = ({}); root.requestedField = ""; }
     signal edited(var next)
     readonly property var unknownKeys: root.validated
         ? Object.keys(root.values).filter(k => !!String(root.values[k] || "").trim() && !root.fields.some(f => f.key === k)) : []
+    // The validation message already knows which field blocks submission.
+    // Reuse that address after clearing a search or loading a long Jira form.
+    readonly property string focusKey: root.unchosen ? Object.keys(root.searches)[0]
+        : root.unknownKeys.length || !root.problem || !root.problem.kind ? "" : root.problem.key
+    property string requestedField: ""
+    function focusProblem() {
+        if (!root.focusKey) return;
+        root.requestedField = root.focusKey;
+        if (!root.personal) root.optionalFields = true;
+        Qt.callLater(root.focusRequested);
+    }
+    function focusRequested() {
+        if (!root.requestedField || !root.visible || root.requestedField !== root.focusKey) return;
+        for (const group of [requiredFields, optionalFieldsList]) {
+            for (let i = 0; i < group.count; ++i) {
+                const slot = group.itemAt(i) as FieldSlot;
+                if (!slot || slot.modelData.key !== root.requestedField || !slot.visible) continue;
+                if (!slot.item) return;
+                const target = slot.item as FieldRow;
+                root.requestedField = "";
+                if (target) target.focusValue();
+                return;
+            }
+        }
+        root.requestedField = "";
+    }
     readonly property var problem: root.fields.find(f => !root.valid(f)) || null
     readonly property bool complete: !root.unchosen && !root.problem && root.unknownKeys.length === 0
     readonly property string feedback: root.unchosen ? I18n.t("ticketForm.finishSearch").arg(root.unchosen)
@@ -203,6 +230,7 @@ ColumnLayout {
         }
     }
     Repeater {
+        id: requiredFields
         model: root.fields.filter(f => f.required)
         delegate: FieldSlot {}
     }
@@ -215,6 +243,7 @@ ColumnLayout {
         onClicked: root.optionalFields = !root.optionalFields
     }
     Repeater {
+        id: optionalFieldsList
         model: root.fields.filter(f => !f.required)
         delegate: FieldSlot {}
     }
@@ -249,7 +278,10 @@ ColumnLayout {
             : !!slot.modelData.required || root.optionalFields || !!root.values[slot.modelData.key]
         active: slot.wanted || !!root.searches[slot.modelData.key] || slot.loadedOnce
         property bool loadedOnce: false
-        onLoaded: slot.loadedOnce = true
+        onLoaded: {
+            slot.loadedOnce = true;
+            if (root.requestedField === slot.modelData.key) Qt.callLater(root.focusRequested);
+        }
         visible: slot.wanted
         asynchronous: root.fields.length > 24 && slot.index >= 10
         Layout.fillWidth: true
@@ -266,6 +298,12 @@ ColumnLayout {
         readonly property bool choose: row.field.kind === "choice" || row.field.kind === "many"
         readonly property bool people: row.field.kind === "user" || row.field.kind === "users"
         readonly property string label: row.field.label + (row.field.required ? " *" : "")
+        function focusValue() {
+            if (row.people && peoplePicker.item) peoplePicker.focusSearchRequested();
+            else if (choiceBox.visible) choiceBox.forceActiveFocus(Qt.TabFocusReason);
+            else if (rich.visible) rich.forceActiveFocus(Qt.TabFocusReason);
+            else if (input.visible) input.forceActiveFocus(Qt.TabFocusReason);
+        }
         readonly property var options: row.field.options || []
         readonly property bool multiple: row.field.kind === "many"
         readonly property var ids: row.value.split(",").map(id => id.trim()).filter(Boolean)
@@ -295,7 +333,9 @@ ColumnLayout {
                 : row.label
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            color: !row.field.kind && row.field.required ? Theme.warning : Theme.textMuted
+            color: (!row.field.kind && row.field.required) || (!!row.value && !root.valid(row.field))
+                ? Theme.warning : row.field.required ? Theme.text : Theme.textMuted
+            font.weight: row.field.required ? Theme.fwTitle : Theme.fwBody
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
         }
@@ -340,18 +380,27 @@ ColumnLayout {
                     PillButton {
                         small: true
                         text: "×"
-                        actionHint: I18n.t("ticketForm.removePerson").arg(selectedChoice.modelData)
+                        actionHint: I18n.t("ticketForm.removeChoice").arg(selectedChoice.option?.label || selectedChoice.modelData)
+                        Accessible.name: actionHint
                         onClicked: root.put(row.field.key, row.ids.filter(id => id !== selectedChoice.modelData).join(","))
                     }
                 }
             }
             Loader {
                 Layout.fillWidth: true
+                id: peoplePicker
+                signal focusSearchRequested()
                 active: row.people && (row.visible || !!root.searches[row.field.key])
                 visible: active
                 sourceComponent: Component {
                     ColumnLayout {
                         id: picker
+                        Connections {
+                            target: peoplePicker
+                            function onFocusSearchRequested() {
+                                (picker.manual ? manualId.input : query).forceActiveFocus(Qt.TabFocusReason);
+                            }
+                        }
                         property bool manual: false
                         readonly property bool single: row.field.kind === "user" && !!row.value
                         readonly property bool canSearch: !picker.manual && query.text.trim().length >= 2 && query.text.trim().length <= 128
@@ -507,7 +556,7 @@ ColumnLayout {
                                     query.text = "";
                                     picker.clearResults();
                                     picker.manual = !picker.manual;
-                                    (picker.manual ? manualId.input : query).forceActiveFocus(Qt.TabFocusReason);
+                                    peoplePicker.focusSearchRequested();
                                 }
                             }
                         }
@@ -585,7 +634,8 @@ ColumnLayout {
                     visible: row.field.kind === "date" || row.field.kind === "datetime"
                     text: I18n.t("ticketForm.pickDate")
                     Accessible.name: text + " · " + row.label
-                    keyHint: "Alt+↓"
+                    keyHint: row.width > Theme.px(405) ? "Alt+↓" : ""
+                    actionHint: text + "  Alt+↓"
                     small: true
                     onClicked: root.pickDate(row.field, row.value, dateButton)
                 }
@@ -596,6 +646,7 @@ ColumnLayout {
                 visible: row.field.kind === "textarea"
                 Layout.fillWidth: true
                 Layout.minimumHeight: Theme.px(78)
+                padding: Theme.spMd
                 background: FieldFrame {}
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.Wrap
@@ -603,7 +654,7 @@ ColumnLayout {
                 text: row.value
                 color: Theme.text
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
+                font.pixelSize: Theme.fsMd
                 Accessible.name: row.label
                 QQC.ContextMenu.menu: TextEditMenu { editor: rich }
                 Keys.onPressed: event => root.editKey(rich, event)

@@ -35,7 +35,7 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     margins: Theme.spSm
-    width: Theme.popupWidth(Theme.px(272), Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(296), Overlay.overlay)
     height: Theme.popupHeight(implicitHeight, Overlay.overlay)
     onOpened: {
         hexField.forceActiveFocus(Qt.TabFocusReason);
@@ -123,6 +123,8 @@ Popup {
                 activeFocusOnTab: true
                 Accessible.role: Accessible.Slider
                 Accessible.name: I18n.t("settings.theme.sv").arg(Math.round(root.sat * 100)).arg(Math.round(root.val * 100))
+                Accessible.onIncreaseAction: { root.val = Math.min(1, root.val + 0.01); hexField.text = root.hex; }
+                Accessible.onDecreaseAction: { root.val = Math.max(0, root.val - 0.01); hexField.text = root.hex; }
                 Keys.onPressed: event => root.adjust(event, svSquare)
                 FocusRing {}
                 radius: Theme.radiusSm
@@ -140,9 +142,9 @@ Popup {
                     }
                 }
                 Rectangle {
-                    width: 12; height: 12; radius: 6
-                    x: root.sat * svSquare.width - 6
-                    y: (1 - root.val) * svSquare.height - 6
+                    width: Theme.px(12); height: width; radius: width / 2
+                    x: root.sat * svSquare.width - radius
+                    y: (1 - root.val) * svSquare.height - radius
                     color: "transparent"
                     border.color: root.val > 0.5 ? "#000000" : "#ffffff"
                     border.width: 2
@@ -169,6 +171,8 @@ Popup {
                 activeFocusOnTab: true
                 Accessible.role: Accessible.Slider
                 Accessible.name: I18n.t("settings.theme.hue").arg(Math.round(root.hue * 360))
+                Accessible.onIncreaseAction: { root.hue = Math.min(0.9999, root.hue + 0.01); hexField.text = root.hex; }
+                Accessible.onDecreaseAction: { root.hue = Math.max(0, root.hue - 0.01); hexField.text = root.hex; }
                 Keys.onPressed: event => root.adjust(event, hueStrip)
                 FocusRing {}
                 radius: Theme.radiusSm
@@ -189,6 +193,7 @@ Popup {
                 }
                 MouseArea {
                     anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
                     function _at(my) {
                         root.hue = Math.max(0, Math.min(0.9999, my / height));
                         hexField.text = root.hex;
@@ -208,6 +213,8 @@ Popup {
             activeFocusOnTab: true
             Accessible.role: Accessible.Slider
             Accessible.name: I18n.t("settings.theme.opacity").arg(Math.round(root.alpha * 100))
+            Accessible.onIncreaseAction: { root.alpha = Math.min(1, root.alpha + 0.01); hexField.text = root.hex; }
+            Accessible.onDecreaseAction: { root.alpha = Math.max(0, root.alpha - 0.01); hexField.text = root.hex; }
             Keys.onPressed: event => root.adjust(event, alphaStrip)
             FocusRing {}
             Grid {
@@ -242,6 +249,7 @@ Popup {
             }
             MouseArea {
                 anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
                 function _at(mx) {
                     root.alpha = Math.max(0, Math.min(1, mx / width));
                     hexField.text = root.hex;
@@ -255,10 +263,35 @@ Popup {
             Layout.fillWidth: true
             spacing: Theme.spMd
             Rectangle {
+                visible: root.width > Theme.px(240)
+                Layout.preferredWidth: Theme.px(30); Layout.preferredHeight: Theme.px(30)
+                radius: Theme.radiusMd
+                color: root.original || "transparent"
+                border.color: Theme.borderStrong
+                Icon {
+                    anchors.centerIn: parent
+                    visible: revert.enabled
+                    name: "undo"
+                    color: Theme.textOn(parent.color)
+                    size: Theme.fsMd
+                }
+                ClickArea {
+                    id: revert
+                    objectName: "cp-revert"
+                    enabled: !!root.original && hexField.normalized !== root.original
+                    label: I18n.t("settings.theme.revertColor").arg(root.original)
+                    onActivated: {
+                        root.setColor(root.original);
+                        hexField.forceActiveFocus(Qt.TabFocusReason);
+                        hexField.selectAll();
+                    }
+                }
+            }
+            Rectangle {
                 Layout.preferredWidth: Theme.px(30); Layout.preferredHeight: Theme.px(30)
                 radius: Theme.radiusMd
                 color: root.current
-                border.color: Theme.border; border.width: 1
+                border.color: Theme.borderStrong
             }
             TextField {
                 id: hexField

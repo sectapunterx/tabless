@@ -29,6 +29,9 @@ QQC.Popup {
     property var reviewed: undefined
     readonly property string slot: "capture/context/" + root.taskId
     readonly property bool changed: field.text.trim() !== root.original
+    readonly property bool clearing: !!root.original && !field.text.trim()
+    readonly property bool confirming: root.reviewed !== undefined && root.changed && root.reviewed !== field.text.trim()
+    onWarningChanged: if (feedback) feedback.contentY = 0
 
     function keepDraft() {
         if (!root.owner || !root.taskId) return;
@@ -42,9 +45,13 @@ QQC.Popup {
             root.warning = I18n.t("breadcrumb.prompt.missing");
             return;
         }
-        if (root.changed && current !== root.original && current !== field.text.trim() && current !== root.reviewed) {
+        // Clearing the field deletes the saved entry. Offer the text first
+        // and confirm again if another editor changes it before submission.
+        if (root.changed && current !== field.text.trim() && current !== root.reviewed
+                && (root.clearing || current !== root.original)) {
             root.reviewed = current;
-            root.warning = I18n.t("breadcrumb.prompt.changed").arg(current);
+            root.warning = root.clearing ? I18n.t("breadcrumb.prompt.confirmDelete").arg(current)
+                : current ? I18n.t("breadcrumb.prompt.changed").arg(current) : I18n.t("breadcrumb.prompt.removed");
             return;
         }
         if (root.changed && current !== field.text.trim()) {
@@ -124,11 +131,10 @@ QQC.Popup {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsMd
             padding: Theme.spMd
-            background: Rectangle {
-                radius: Theme.radiusMd
-                color: Theme.panel2
-                border.color: field.activeFocus ? Theme.accent : Theme.border
-                border.width: 1
+            background: FieldFrame {}
+            onTextChanged: {
+                root.reviewed = undefined;
+                root.warning = "";
             }
             Keys.onPressed: event => {
                 if (field.inputMethodComposing || (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)) return;
@@ -136,15 +142,31 @@ QQC.Popup {
                 if (!event.isAutoRepeat) root.commit();
             }
         }
-        Text {
+        Flickable {
+            id: feedback
+            objectName: "context-breadcrumb-feedback"
             Layout.fillWidth: true
-            visible: !!text
-            textFormat: Text.PlainText
-            text: root.warning || (root.changed && field.text.trim() ? I18n.t("quickNote.hintEsc") : "")
-            wrapMode: Text.Wrap
-            color: root.warning ? Theme.warning : Theme.textMuted
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
+            Layout.minimumWidth: 0
+            Layout.preferredHeight: Math.min(
+                Math.max(2 * Theme.fsMd, Math.min(Theme.px(140), root.parent ? root.parent.height * 0.25 : Theme.px(110))),
+                feedbackText.implicitHeight)
+            visible: !!feedbackText.text
+            clip: true
+            contentWidth: width
+            contentHeight: feedbackText.implicitHeight
+            interactive: contentHeight > height
+            boundsBehavior: Flickable.StopAtBounds
+            QQC.ScrollBar.vertical: ThinScrollBar { cue: true }
+            SelectableText {
+                id: feedbackText
+                width: Math.max(1, root.availableWidth - Theme.spMd)
+                textFormat: TextEdit.PlainText
+                text: root.warning || (root.changed && field.text.trim() ? I18n.t("quickNote.hintEsc") : "")
+                wrapMode: TextEdit.Wrap
+                color: root.warning ? Theme.warning : Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+            }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -154,9 +176,11 @@ QQC.Popup {
                 onClicked: root.close()
             }
             PillButton {
-                primary: true
+                primary: !root.clearing
+                danger: root.clearing
                 objectName: "context-breadcrumb-save"
-                text: I18n.t("common.save")
+                text: root.clearing ? I18n.t("breadcrumb.prompt.delete") + (root.confirming ? "" : "…")
+                    : I18n.t(root.confirming && root.reviewed ? "breadcrumb.prompt.replace" : "common.save")
                 onClicked: root.commit()
             }
         }

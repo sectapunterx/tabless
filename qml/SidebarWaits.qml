@@ -218,7 +218,7 @@ ColumnLayout {
         const x = root.cardX - anchor.mapToItem(root, 0, 0).x;
         const right = anchor.Window.width - margin - p.x - w;
         const left = margin - p.x;
-        if (x >= left && x <= right) return Qt.point(x, 0);
+        if (x >= left && x <= right && (x >= anchor.width || x + w <= 0)) return Qt.point(x, 0);
         if (anchor.width + margin <= right) return Qt.point(anchor.width + margin, 0);
         if (-w - margin >= left) return Qt.point(-w - margin, 0);
         const within = Math.max(left, Math.min(0, right));
@@ -411,13 +411,15 @@ ColumnLayout {
             objectName: "sidebar-wait-" + row.index
             Layout.fillWidth: true
             implicitHeight: rowCol.implicitHeight + 2 * Theme.spMd
-            radius: Theme.radiusSm
-            color: row.active ? Theme.surfaceCardHover : "transparent"
+            radius: Theme.radiusMd
+            color: row.active ? Theme.workFill : "transparent"
+            border.color: row.active ? Theme.workEdge : "transparent"
+            readonly property bool compact: root.narrow || row.width < Theme.px(236)
             readonly property bool active: rowCA.hovered || rowCA.keyboardFocused
             readonly property string source: root.source(row.modelData)
             readonly property string sub: root.reasonText(row.modelData)
-            // Narrow, the age moves onto this line: the title's is hidden.
-            readonly property string line: root.showAge && root.narrow && String(row.modelData.ago || "").length > 0 && !row.leaving
+            // Keep the subject in view. On a narrow card the age shares the context line.
+            readonly property string line: root.showAge && row.compact && String(row.modelData.ago || "").length > 0 && !row.leaving
                                            ? (row.sub.length > 0 ? row.sub + " · " : "") + row.modelData.ago : row.sub
             // The request's CI failed: "✕ CI · 1 тред · 5 дн", the ✕ the
             // only colour (dogfood 2026-10-22).
@@ -440,8 +442,9 @@ ColumnLayout {
                 objectName: "sidebar-wait-open"
                 anchors.margins: root.inPopover && rowCA.keyboardFocused && AppController.keyboardNavigation ? 4 : 0
                 label: [row.modelData.ref, root.fullSource(row.modelData), row.modelData.title, row.line].filter(Boolean).join(" · ")
-                tip: row.sub
-                showTip: false
+                tip: label
+                showTip: rowCA.hovered && !rowMenu.visible && root.detailIndex === row.index
+                         && !detail.visible
                 acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                 returnActivates: false
                 onActivated: root.openRow(row.modelData)
@@ -525,23 +528,27 @@ ColumnLayout {
                 // has waited ("5 дн"), never cut.
                 RowLayout {
                     objectName: "sidebar-wait-title-row"
-                    visible: !root.narrow
+                    visible: !!row.modelData.title
                     Layout.fillWidth: true
                     spacing: Theme.spMd
                     Text {
                         objectName: "sidebar-wait-title"
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        wrapMode: Text.Wrap
+                        maximumLineCount: root.inPopover ? 2 : 1
                         text: row.modelData.title
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                         font.strikeout: row.leaving
                         color: Theme.text
                         font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
+                        font.pixelSize: row.compact ? Theme.fsSm : Theme.fsMd
+                        font.weight: Theme.fwHeading
                     }
                     Text {
                         objectName: "sidebar-wait-age"
-                        visible: root.showAge && text.length > 0
+                        visible: root.showAge && !row.compact && text.length > 0
                         text: String(row.modelData.ago || "")
                         textFormat: Text.PlainText
                         color: Theme.textDim
@@ -557,6 +564,8 @@ ColumnLayout {
                     spacing: 0
                     Text {
                         objectName: "sidebar-wait-ref"
+                        Layout.maximumWidth: Math.max(0, rowCol.width * 0.4)
+                        elide: Text.ElideMiddle
                         text: row.modelData.ref
                         textFormat: Text.PlainText
                         color: Theme.textDim
@@ -567,7 +576,7 @@ ColumnLayout {
                     Text {
                         objectName: "sidebar-wait-project"
                         visible: row.source.length > 0
-                        Layout.maximumWidth: Theme.px(root.narrow ? 88 : 144)
+                        Layout.maximumWidth: Math.max(0, Math.min(rowCol.width * 0.35, Theme.px(row.compact ? 88 : 144)))
                         text: row.source.length ? " · " + row.source : ""
                         textFormat: Text.PlainText
                         elide: Text.ElideMiddle
@@ -597,10 +606,11 @@ ColumnLayout {
                         objectName: "sidebar-wait-sub"
                         Layout.fillWidth: true
                         text: row.line
+                        Layout.minimumWidth: 0
                         font.strikeout: row.leaving
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
-                        color: Theme.textDim
+                        color: Theme.textMuted
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsXs
                         font.features: Theme.tabularNums

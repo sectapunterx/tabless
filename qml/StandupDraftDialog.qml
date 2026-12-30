@@ -21,7 +21,7 @@ Popup {
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
     padding: 0
-    width: Math.min(Theme.px(620), parent ? parent.width - 2 * Theme.spLg : Theme.px(620))
+    width: Theme.popupWidth(Theme.px(676), Overlay.overlay)
     height: Theme.popupHeight(implicitHeight, Overlay.overlay)
     closePolicy: Popup.NoAutoClose
     Overlay.onPressed: if (PopupStack.isTopmost(root, Overlay.overlay)
@@ -56,14 +56,14 @@ Popup {
     }
     function showNow() {
         const day = Qt.formatDate(AppController.today, "yyyy-MM-dd");
-        root.showReport(I18n.t("standup.title") + " · " + day, AppController.standupDraft(),
+        root.showReport(I18n.t("standup.title") + " · " + I18n.fmtDate(AppController.today, "dayMonth"), AppController.standupDraft(),
                         AppController.activeProfileId, false, "", day);
     }
     function showReport(title, markdown, profile, weekly = true, noteTitle = "", scope = "") {
         if (!profile || profile !== AppController.activeProfileId) return;
         if (root.visible) return;
         root.owner = profile;
-        root.heading = title + " · " + (AppController.profileById(profile).name || "");
+        root.heading = title;
         root.weekly = weekly;
         root.noteTitle = noteTitle;
         root.draftKey = "report/" + (noteTitle ? "retro" : weekly ? "week" : "day") + "/" + (scope || title);
@@ -131,6 +131,24 @@ Popup {
         }
         return true;
     }
+    // Colour only the headings already present in the generated draft.
+    // The editor and the clipboard keep identical, editable plain text.
+    function titleSpans() {
+        const original = root._original;
+        const text = draftField.text;
+        if (!text || text.length > 64000 || !original || original.length > 64000) return [];
+        const names = new Set(original.split(/\n\s*\n/).map(section => section.split("\n", 1)[0].replace(/ —$/, "")));
+        let pos = 0;
+        const spans = [];
+        for (const line of text.split("\n")) {
+            if (line && line.length <= 110 && (root.weekly ? /^#{1,4}\s/.test(line) : names.has(line.replace(/ —$/, "")))) {
+                spans.push({ start: pos, end: pos + line.length, kind: "title" });
+                if (spans.length >= 30) break;
+            }
+            pos += line.length + 1;
+        }
+        return spans;
+    }
     function copy() {
         if (!root.owner || root.owner !== AppController.activeProfileId || !draftField.text.trim()) return;
         AppController.copyToClipboard(draftField.text);
@@ -157,17 +175,35 @@ Popup {
             e.accepted = true;
             if (!e.isAutoRepeat) root.dismissTop();
         }
-        Text {
+        RowLayout {
             Layout.topMargin: Theme.inset
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: root.heading
-            elide: Text.ElideRight
-            color: Theme.text
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsLg
-            font.weight: Theme.fwHeading
+            spacing: Theme.spMd
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                textFormat: Text.PlainText
+                text: root.heading
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                color: Theme.text
+                font.family: Theme.fontDisplay
+                font.pixelSize: Theme.fsXl
+                font.weight: Theme.fwHeading
+                Accessible.role: Accessible.Heading
+            }
+            Text {
+                visible: !root.noteTitle
+                Layout.maximumWidth: root.availableWidth * 0.32
+                text: AppController.profileById(root.owner).name || ""
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+            }
         }
         Text {
             Layout.topMargin: Theme.spXs
@@ -178,7 +214,7 @@ Popup {
                                  : I18n.t(root.weekly ? "recap.draft" : "standup.note")
             color: Theme.textMuted
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
+            font.pixelSize: Theme.fsSm
             wrapMode: Text.Wrap
         }
         RowLayout {
@@ -228,7 +264,20 @@ Popup {
                 ContextMenu.menu: TextEditMenu { editor: draftField }
                 objectName: "standup-draft-text"
                 Accessible.name: root.heading
-                onTextChanged: if (root.visible) writeLater.restart()
+                onTextChanged: if (root.visible) {
+                    writeLater.restart();
+                    refreshHeadings.restart();
+                }
+                SpanHighlighter {
+                    id: headings
+                    target: draftField.textDocument
+                    colors: ({ title: Theme.accentStrong })
+                }
+                Timer {
+                    id: refreshHeadings
+                    interval: 160
+                    onTriggered: headings.spans = root.titleSpans()
+                }
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.Wrap
                 font.family: Theme.fontUi
@@ -241,9 +290,9 @@ Popup {
                 TextLeading { target: draftField.textDocument; lineHeight: Math.round(draftField.font.pixelSize * 1.7) }
                 background: Rectangle {
                     radius: Theme.radiusMd
-                    color: "transparent"
+                    color: Theme.panel2
                     border.width: 1
-                    border.color: draftField.activeFocus ? Theme.borderStrong : Theme.fieldBorder
+                    border.color: draftField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.fieldBorder
                 }
                 Keys.onPressed: (e) => {
                     if (DesktopKeys.atEdge(draftField, e)) return;
@@ -254,20 +303,12 @@ Popup {
                 }
             }
         }
-        Flow {
-            Layout.margins: Theme.inset
+        DialogFooter {
             Layout.fillWidth: true
-            Layout.preferredHeight: implicitHeight
-            spacing: Theme.spMd
             PillButton {
-                id: copyBtn
-                objectName: "standup-draft-copy"
-                text: I18n.t(root.noteTitle ? "retro.copyBrag" : (root.weekly ? "recap.copyMarkdown" : "standup.copy"))
-                enabled: draftField.text.trim().length > 0 && root.owner === AppController.activeProfileId
-                primary: true
-                // Filled in bold, as the other dialogs' main button (b-08).
-                solid: Style.fills
-                onClicked: root.copy()
+                objectName: "standup-draft-close"
+                text: I18n.t("common.close")
+                onClicked: root.dismissTop()
             }
             PillButton {
                 objectName: "retro-save-note"
@@ -286,13 +327,19 @@ Popup {
                 }
             }
             PillButton {
-                objectName: "standup-draft-close"
-                text: I18n.t("common.close")
-                onClicked: root.dismissTop()
+                id: copyBtn
+                objectName: "standup-draft-copy"
+                text: I18n.t(root.noteTitle ? "retro.copyBrag" : (root.weekly ? "recap.copyMarkdown" : "standup.copy"))
+                enabled: draftField.text.trim().length > 0 && root.owner === AppController.activeProfileId
+                primary: true
+                solid: Style.fills
+                keyHint: !root.noteTitle && root.width >= Theme.px(438) ? AppController.keyText("Ctrl+Enter") : ""
+                onClicked: root.copy()
             }
         }
     }
     onOpened: {
+        headings.spans = root.titleSpans();
         draftField.forceActiveFocus();
         Qt.callLater(root._revealCursor);
     }

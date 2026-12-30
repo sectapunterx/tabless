@@ -23,9 +23,11 @@ Popup {
     parent: Overlay.overlay
     padding: 0
     margins: Theme.spSm
-    width: Theme.popupWidth(Math.max(640, Theme.px(root.tab === "inbox" ? 748 : 684)), Overlay.overlay)
+    // Switching between the inbox and the journal keeps the search and
+    // close targets aligned at the same width.
+    width: Theme.popupWidth(Math.max(640, Theme.px(780)), Overlay.overlay)
     height: Theme.popupHeight(root.currentInbox ? root.currentInbox.preferredViewport + 2 * Theme.inset
-                                               : Theme.px(512), Overlay.overlay)
+                                               : Theme.px(Math.max(235, Math.min(645, 182 + root.allEntries.length * 52))), Overlay.overlay)
     closePolicy: root.reader && root.reader.visible ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     readonly property var tabs: ["all", "errors", "sync", "reminders", "inbox"]
@@ -206,23 +208,41 @@ Popup {
             }
         }
 
-        // Журнал                     всё  ошибки  синк  напоминания
-        Flow {
-            visible: root.tab !== "inbox"
+        RowLayout {
+            visible: !inbox.active
+            Layout.fillWidth: true
             Layout.topMargin: Theme.inset
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+            Layout.leftMargin: Theme.inset
+            Layout.rightMargin: Theme.inset
+            Layout.bottomMargin: Theme.spMd
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: I18n.t("eventLog.title")
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.typeStep(2)
+                font.weight: Theme.fwHeading
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+            }
+            IconButton {
+                objectName: "event-log-close"
+                glyph: "×"
+                label: I18n.t("common.close")
+                onActivated: root.close()
+            }
+        }
+        Flow {
+            visible: !inbox.active
+            Layout.leftMargin: Theme.inset
+            Layout.rightMargin: Theme.inset
             Layout.bottomMargin: Theme.spMd
             Layout.fillWidth: true
             Layout.preferredHeight: childrenRect.height
             spacing: Theme.spLg
-            Text {
-                textFormat: Text.PlainText
-                text: I18n.t("eventLog.title")
-                color: Theme.text
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsLg
-                font.weight: Theme.fwHeading
-            }
             Repeater {
                 model: root.tabs
                 delegate: Text {
@@ -232,10 +252,15 @@ Popup {
                     objectName: "event-log-tab-" + modelData
                     textFormat: Text.PlainText
                     text: I18n.t("eventLog.tab." + tabText.modelData)
-                    color: tabText.on ? Theme.text : Theme.textMuted
+                    color: tabText.on || tabAction.hovered ? Theme.text : Theme.textMuted
                     font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                    bottomPadding: Theme.sp2xs
+                    font.pixelSize: Theme.fsMd
+                    font.weight: Theme.fwTitle
+                    topPadding: Theme.spSm
+                    bottomPadding: Theme.spSm
+                    leftPadding: Theme.spXs
+                    rightPadding: Theme.spXs
+                    font.underline: tabAction.keyboardFocused
                     Rectangle {
                         visible: tabText.on
                         anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
@@ -243,6 +268,7 @@ Popup {
                         color: Theme.accent
                     }
                     ClickArea {
+                        id: tabAction
                         label: tabText.text
                         role: Accessible.PageTab
                         activeFocusOnTab: tabText.on
@@ -288,9 +314,18 @@ Popup {
             Layout.fillWidth: true
             rightPadding: clearLog.visible ? clearLog.width + Theme.spSm : Theme.spSm
             placeholderText: I18n.t("eventLog.find")
+            leftPadding: searchIcon.x + searchIcon.width + Theme.spSm
+            Icon {
+                id: searchIcon
+                x: Theme.spMd
+                name: "search"
+                size: Theme.iconSize
+                anchors.verticalCenter: parent.verticalCenter
+                color: Theme.textMuted
+            }
             Accessible.name: placeholderText
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
+            font.pixelSize: Theme.fsMd
             color: Theme.text
             placeholderTextColor: Theme.textMuted
             background: FieldFrame { color: "transparent" }
@@ -310,6 +345,9 @@ Popup {
         Text {
             objectName: "event-log-empty"
             visible: !inbox.active && root.count === 0
+            Layout.fillHeight: true
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.bottomMargin: Theme.inset
             Layout.fillWidth: true
@@ -321,7 +359,6 @@ Popup {
             font.pixelSize: Theme.fsSm
             wrapMode: Text.Wrap
         }
-        Item { visible: !inbox.active && root.count === 0; Layout.fillHeight: true }
 
         ListView {
             id: list
@@ -335,6 +372,7 @@ Popup {
             clip: true
             focus: true
             boundsBehavior: Flickable.StopAtBounds
+            pixelAligned: true
             keyNavigationEnabled: true
             highlightMoveDuration: 0
             readonly property var results: root.entries
@@ -364,7 +402,8 @@ Popup {
                 readonly property string action: root.actionOf(row.modelData)
                 objectName: "event-log-row-" + index
                 width: ListView.view.width
-                implicitHeight: Math.max(Theme.chipH + Theme.spSm, line.implicitHeight + Theme.spSm * 2)
+                implicitHeight: Math.max(Theme.chipH + Theme.spSm, line.implicitHeight + Theme.spLg * 2)
+                readonly property bool stacked: row.width < Theme.px(535)
 
                 Rectangle {
                     anchors.fill: parent
@@ -376,13 +415,19 @@ Popup {
                     height: 1
                     color: Theme.border
                 }
-                RowLayout {
+                GridLayout {
                     id: line
                     anchors.left: parent.left; anchors.right: parent.right
+                    anchors.leftMargin: Theme.spMd
+                    anchors.rightMargin: Theme.spLg
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: Theme.spMd
+                    columns: row.stacked ? 3 : 4
+                    rowSpacing: Theme.spSm
+                    columnSpacing: Theme.spMd
                     Text {
-                        Layout.preferredWidth: Theme.px(44)
+                        Layout.row: 0
+                        Layout.column: 0
+                        Layout.preferredWidth: Math.max(Theme.px(45), implicitWidth)
                         textFormat: Text.PlainText
                         text: I18n.fmtTime(row.modelData.at)
                         color: Theme.textDim
@@ -392,13 +437,17 @@ Popup {
                     // The source; a failed line carries a warning mark
                     // after it (N-Dlg-Log-Import, R4-065).
                     RowLayout {
+                        Layout.row: 0
+                        Layout.column: 1
+                        Layout.fillWidth: row.stacked
                         Layout.preferredWidth: root.sourceColumnWidth
-                        Layout.minimumWidth: root.sourceColumnWidth
-                        Layout.maximumWidth: root.sourceColumnWidth
+                        Layout.minimumWidth: 0
                         spacing: Theme.spXs
                         Text {
                             objectName: "event-log-source"
+                            Layout.minimumWidth: 0
                             Layout.fillWidth: !srcMark.visible
+                            elide: Text.ElideRight
                             textFormat: Text.PlainText
                             text: root.sourceOf(row.modelData)
                             color: Theme.textMuted
@@ -408,32 +457,39 @@ Popup {
                         Icon {
                             id: srcMark
                             objectName: "event-log-error-mark"
-                            visible: row.modelData.kind === "error"
+                            visible: row.modelData.kind === "error" || row.modelData.kind === "warning"
                             name: "warning"
                             size: Theme.px(11)
-                            color: Theme.dangerInk
+                            color: row.modelData.kind === "error" ? Theme.dangerInk : Theme.warning
                         }
                         Item { Layout.fillWidth: srcMark.visible }
                     }
-                    Text {
+                    SelectableText {
                         objectName: "event-log-message"
+                        Layout.row: row.stacked ? 1 : 0
+                        Layout.column: row.stacked ? 0 : 2
+                        Layout.columnSpan: row.stacked ? 3 : 1
+                        Layout.minimumWidth: 0
                         Layout.fillWidth: true
+                        activeFocusOnTab: false
                         text: row.modelData.message + (row.modelData.count > 1 ? "  ×" + row.modelData.count : "")
-                        textFormat: Text.PlainText
+                        textFormat: TextEdit.PlainText
                         color: Theme.text
                         font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 3
-                        elide: Text.ElideRight
+                        font.pixelSize: Theme.fsMd
+                        wrapMode: TextEdit.Wrap
                     }
                     Text {
                         id: actionText
+                        Layout.row: 0
+                        Layout.column: row.stacked ? 2 : 3
+                        Layout.minimumHeight: Theme.px(26)
+                        verticalAlignment: Text.AlignVCenter
                         objectName: "event-log-action-" + row.index
                         visible: row.action.length > 0
                         textFormat: Text.PlainText
                         text: row.action.length > 0 ? I18n.t("eventLog.action." + row.action) : ""
-                        color: actionMA.hovered ? Theme.text : Theme.textMuted
+                        color: actionMA.hovered ? Theme.text : Theme.link
                         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsSm

@@ -19,7 +19,20 @@ Popup {
     readonly property bool roomy: !!Overlay.overlay && Overlay.overlay.width >= Theme.px(1280)
         && Overlay.overlay.height >= Theme.px(780)
     property bool afterUpdate: false
-    width: Theme.popupWidth(Theme.px(root.roomy ? 650 : 535), Overlay.overlay)
+    signal actionRequested(string command)
+    property string pendingCommand: ""
+    function visit(command) {
+        if (!root.opened || root.pendingCommand
+                || !["view.board", "view.today", "reviews.open", "settings:appearance", "view.week"].includes(command)) return;
+        root.pendingCommand = command;
+        root.close();
+    }
+    onClosed: {
+        const command = root.pendingCommand;
+        root.pendingCommand = "";
+        if (command) Qt.callLater(() => root.actionRequested(command));
+    }
+    width: Theme.popupWidth(Theme.px(root.roomy ? 710 : 622), Overlay.overlay)
     // Scroll the text between the title and the action, even in a short window.
     height: Theme.popupHeight(Math.min(implicitHeight, Theme.px(root.roomy ? 760 : 610)), Overlay.overlay)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -65,16 +78,15 @@ Popup {
                 textFormat: Text.PlainText
                 text: I18n.t("whatsnew.title").arg(AppController.appVersion)
                 color: Theme.text
-                font.family: Theme.fontUi
-                // N/X-Ntf-OS: a 15px/600 heading over 13px body (R4-020).
-                font.pixelSize: Theme.px(15)
+                font.family: Theme.fontDisplay
+                font.pixelSize: root.width < Theme.px(540) ? Theme.fsXl : Theme.fs2xl
                 font.weight: Theme.fwHeading
                 wrapMode: Text.Wrap
                 Accessible.role: Accessible.Heading
             }
             Text {
                 objectName: "whats-new-released"
-                visible: text.length > 0
+                visible: text.length > 0 && root.width >= Theme.px(454)
                 textFormat: Text.PlainText
                 text: I18n.fmtDateTime(AppController.currentReleasedAt, "dayMonthYear")
                 color: Theme.textMuted
@@ -107,49 +119,88 @@ Popup {
             contentHeight: notesCol.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ThinScrollBar {}
+            ScrollBar.vertical: ThinScrollBar { cue: true }
             ColumnLayout {
                 id: notesCol
                 width: notesFlick.width
-                spacing: 0
-            Repeater {
-                model: root.notes ? root.notes.sections : []
-                delegate: ColumnLayout {
-                    id: sec
-                    required property var modelData
-                    Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                    spacing: Theme.sp2xs
-                    Rectangle {
+                spacing: Theme.spXs
+                Repeater {
+                    model: root.notes ? root.notes.sections : []
+                    delegate: Rectangle {
+                        id: sec
+                        required property var modelData
+                        required property int index
+                        objectName: "whats-new-section-" + sec.modelData.command
                         Layout.fillWidth: true
-                        Layout.topMargin: Theme.spMd
-                        Layout.bottomMargin: Theme.spMd
-                        implicitHeight: 1
-                        color: Theme.border
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        text: sec.modelData.title[root.lang]
-                        color: Theme.text
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsMd
-                        font.weight: Theme.fwTitle
-                        Accessible.role: Accessible.Heading
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
-                        text: sec.modelData.body[root.lang]
-                        color: Theme.textMuted
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsMd
-                        lineHeight: 1.2
-                        wrapMode: Text.Wrap
+                        Layout.leftMargin: Theme.inset
+                        Layout.rightMargin: Theme.inset
+                        Layout.topMargin: !sec.index ? Theme.spLg : 0
+                        Layout.bottomMargin: sec.index === root.notes.sections.length - 1 ? Theme.spXs : 0
+                        implicitHeight: changeLine.implicitHeight + 2 * Theme.spLg
+                        radius: Theme.radiusLg
+                        color: go.hovered ? Theme.surfaceCardHover : !sec.index && Style.fills ? Theme.workFill : "transparent"
+                        border.width: !sec.index && Style.fills ? 1 : 0
+                        border.color: Theme.workEdge
+                        RowLayout {
+                            id: changeLine
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.margins: Theme.spLg
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: Theme.spMd
+                            Icon {
+                                visible: sec.width >= Theme.px(370)
+                                name: sec.modelData.icon
+                                Layout.alignment: Qt.AlignTop
+                                Layout.topMargin: Theme.sp2xs
+                                size: Theme.fsLg
+                                color: sec.index ? Theme.textMuted : Theme.accent
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: Theme.spXs
+                                Text {
+                                    id: changeTitle
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    text: sec.modelData.title[root.lang]
+                                    color: Theme.text
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsLg
+                                    font.weight: Theme.fwHeading
+                                    Accessible.role: Accessible.Heading
+                                }
+                                Text {
+                                    id: changeBody
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: sec.modelData.body[root.lang]
+                                    color: Theme.textMuted
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsMd
+                                    lineHeight: 1.18
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                            Icon { name: "chevron-right"; size: Theme.fsMd; color: go.hovered ? Theme.text : Theme.textMuted }
+                        }
+                        ClickArea {
+                            id: go
+                            objectName: "whats-new-visit-" + sec.modelData.command
+                            label: changeTitle.text
+                            Accessible.description: changeBody.text
+                            showTip: false
+                            onActivated: root.visit(sec.modelData.command)
+                            onActiveFocusChanged: if (activeFocus) {
+                                if (sec.y < notesFlick.contentY) notesFlick.contentY = sec.y;
+                                else if (sec.y + sec.height > notesFlick.contentY + notesFlick.height)
+                                    notesFlick.contentY = Math.min(sec.y, sec.y + sec.height - notesFlick.height);
+                            }
+                        }
                     }
                 }
-            }
             }
         }
         RowLayout {

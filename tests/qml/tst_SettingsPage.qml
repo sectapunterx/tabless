@@ -51,6 +51,64 @@ TestCase {
         return fl;
     }
 
+    function test_overview_heading_opens_its_settings_without_changing_the_value() {
+        const sv = make();
+        const theme = AppController.theme;
+        const scheme = AppController.keymapScheme;
+        for (const id of ["appearance", "shortcuts", "notifications"]) {
+            verify(sv.openSection("general"));
+            const jump = findChild(sv, "settings-general-visit-" + id);
+            tryVerify(() => jump && jump.visible && jump.width > Theme.px(70));
+            jump.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => sv.activeSection === id && sv._isInside(sv.Window.activeFocusItem, block(sv, id)));
+            compare(AppController.theme, theme);
+            compare(AppController.keymapScheme, scheme);
+        }
+    }
+
+    function test_release_tour_opens_one_destination_only_after_closing() {
+        const dialog = createTemporaryQmlObject("import TodoCpp; WhatsNewDialog {}", host);
+        const requests = [];
+        dialog.actionRequested.connect(command => requests.push([command, dialog.visible]));
+        dialog.open();
+        tryVerify(() => dialog.opened);
+        dialog.visit("unknown");
+        verify(dialog.opened);
+        const visit = findChild(dialog.contentItem, "whats-new-visit-view.today");
+        verify(!!visit);
+        mouseClick(visit);
+        dialog.visit("view.board");
+        tryCompare(dialog, "visible", false);
+        tryVerify(() => requests.length === 1);
+        compare(requests[0][0], "view.today");
+        compare(requests[0][1], false);
+        dialog.open();
+        tryVerify(() => dialog.opened);
+        keyClick(Qt.Key_Escape);
+        tryCompare(dialog, "visible", false);
+        compare(requests.length, 1);
+    }
+
+    function test_jump_to_search_results_and_return_to_the_query() {
+        const sv = make();
+        sv.focusSearch();
+        const search = findChild(sv, "settings-search");
+        sv.searchText = "theme";
+        const results = findChild(sv, "settings-result-list");
+        tryVerify(() => results.count > 1 && search.activeFocus);
+        keyClick(Qt.Key_Down, Qt.ControlModifier);
+        tryVerify(() => results.activeFocus && results.currentIndex === 0);
+        keyClick(Qt.Key_Down);
+        tryCompare(results, "currentIndex", 1);
+        keyClick(Qt.Key_Up);
+        tryCompare(results, "currentIndex", 0);
+        keyClick(Qt.Key_Up);
+        verify(search.activeFocus);
+        compare(search.text, "theme");
+        compare(search.selectedText, "theme");
+    }
+
     function test_short_window_keeps_tab_and_backtab_on_screen() {
         const sv = createTemporaryQmlObject('import TodoCpp; SettingsView { width: 802; height: 480 }', host);
         const body = scroller(sv);
@@ -375,7 +433,10 @@ TestCase {
             ["CI GitHub", "github", "settings.trk.ci", "int-ci-github"],
             ["смена статуса jira", "jira", "settings.integrations.writeStatus", "int-write-status-jira"],
             ["Jira comments", "jira", "settings.trk.writeComments", "int-write-comments-jira"],
-            ["перезапуск CI GitLab", "gitlab", "settings.trk.writeCi", "int-write-ci-gitlab"]
+            ["перезапуск CI GitLab", "gitlab", "settings.trk.writeCi", "int-write-ci-gitlab"],
+            ["GitLab перезапуск CI", "gitlab", "settings.trk.writeCi", "int-write-ci-gitlab"],
+            ["comments Jira", "jira", "settings.trk.writeComments", "int-write-comments-jira"],
+            ["CI retry GitLab", "gitlab", "settings.trk.writeCi", "int-write-ci-gitlab"]
         ]) {
             sv.searchText = q;
             const hit = sv.resultRows[0];

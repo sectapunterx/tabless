@@ -25,6 +25,30 @@ TestCase {
         c._cached = { comments: comments, total: comments.length };
         return c;
     }
+    function test_bot_summary_opens_the_whole_comment_and_keeps_the_next_author() {
+        const body = "Reviewers\n" + "- @reviewer\n".repeat(12) + "Last reviewer";
+        const comments = make([
+            {author: "Review Bot", login: "review-bot", body, createdAt: new Date()},
+            {author: "Eve", login: "eve", body: "I can review this.", createdAt: new Date()}
+        ]);
+        comments._all = true;
+        const row = findChild(comments, "task-doc-comment-0");
+        const toggle = findChild(row, "task-doc-comment-expand-0");
+        tryVerify(() => toggle.visible && !row.expanded && !!row.longPreview);
+        verify(!findChild(row, "task-doc-comment-body"));
+        toggle.clicked();
+        tryVerify(() => !!findChild(row, "task-doc-comment-body"));
+        verify(findChild(row, "task-doc-comment-body").text.includes("Last reviewer"));
+        toggle.clicked();
+        tryCompare(row, "expanded", false);
+        compare(findChild(findChild(comments, "task-doc-comment-1"), "task-doc-comment-author").text, "Eve");
+        comments.folded = true;
+        tryCompare(comments, "visible", false);
+        compare(comments.total, 2);
+        comments.folded = false;
+        tryVerify(() => !!findChild(comments, "task-doc-comment-1"));
+    }
+
     function test_name_login_and_initials() {
         const at = new Date(2026, 9, 21, 18, 4);
         const c = make([

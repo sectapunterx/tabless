@@ -15,10 +15,10 @@ QQC.Popup {
     QQC.Overlay.modal: ModalScrim {}
     readonly property bool compact: !QQC.Overlay.overlay || QQC.Overlay.overlay.width < Theme.px(1000)
                                     || QQC.Overlay.overlay.height < Theme.px(700)
-    width: Theme.popupWidth(Theme.px(root.compact ? 566 : 686), QQC.Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(root.compact ? 626 : 760), QQC.Overlay.overlay)
     height: Theme.popupHeight(Math.min(Theme.px(root.compact ? 636 : 806),
         Math.max(Theme.px(214), content.implicitHeight + 2 * padding)), QQC.Overlay.overlay)
-    padding: root.compact ? Theme.spLg : Theme.inset
+    padding: root.compact ? Theme.spXl : Theme.inset
     closePolicy: QQC.Popup.NoAutoClose
     QQC.Overlay.onPressed: if (PopupStack.isTopmost(root, QQC.Overlay.overlay)
         && PopupStack.pressedOutside(root, AppController.lastPressGlobalPos())) root.dismissTop()
@@ -84,7 +84,7 @@ QQC.Popup {
     readonly property var types: root.form.types || []
     readonly property string problem: {
         if (!root.showDraft || root.pending || root.busy || root.checkNeeded) return "";
-        if (!summary.text.trim()) return root.related ? "" : I18n.t("ticketForm.required").arg(I18n.t("ticketForm.title"));
+        if (!summary.text.trim()) return I18n.t("ticketForm.required").arg(I18n.t("ticketForm.title"));
         if (root.form.description === false && body.text) return I18n.t("ticketForm.noBody");
         if (root.form.requiresBody && !body.text.trim()) return I18n.t("ticketForm.required").arg(I18n.t("ticketForm.body"));
         return details.feedback;
@@ -416,13 +416,26 @@ QQC.Popup {
         return root.ready && !!root.submitted.stamp && JSON.stringify(root.submitted) === JSON.stringify(root.payload());
     }
     function dismissTop() {
-        if (options.visible) { options.close(); return true; }
+        if (options.visible) { options.dismissTop(); return true; }
         if (details.calendarOpen()) { details.closeCalendar(); return true; }
         if (!root.opened || confirmation.visible || reset.visible || leave.visible) return false;
+        if (fieldQuery.visible && fieldQuery.text) { fieldQuery.text = ""; fieldQuery.focusField(); return true; }
         if (root.creatingNow) leave.open();
         else root.close();
         return true;
     }
+    function focusProblem() {
+        if (!root.problem || !root.showDraft || root.pending || root.busy) return;
+        if (!summary.text.trim()) summary.focusField();
+        else if ((root.form.requiresBody && !body.text.trim()) || (root.form.description === false && body.text)) {
+            root.revealBody = true;
+            body.forceActiveFocus(Qt.TabFocusReason);
+        } else {
+            fieldQuery.text = "";
+            details.focusProblem();
+        }
+    }
+
     onOpened: {
         if (root.related && !root.busy && !root.pending) root.request("form");
         else if (root.unresolved.length > 1) sourcesBox.forceActiveFocus(Qt.TabFocusReason);
@@ -542,7 +555,7 @@ QQC.Popup {
         objectName: "ticket-confirm"
         property string review: ""
         property string fieldSummary: ""
-        width: Theme.popupWidth(Theme.px(root.compact ? 530 : 660), QQC.Overlay.overlay)
+        preferredWidth: Theme.px(root.compact ? 564 : 696)
         title: root.related ? I18n.t(root.inEpic ? "ticketForm.confirmEpic" : "ticketForm.confirmChild").arg(root.contextIssue.key || "")
                             : I18n.t("ticketForm.confirm")
         eyebrow: [root.accountName(root.source), root.submitted.project].filter(Boolean).join(" · ")
@@ -557,11 +570,11 @@ QQC.Popup {
             PillButton {
                 id: cancel
                 text: I18n.t("common.cancel")
-                primary: true
                 onClicked: confirmation.close()
             },
             PillButton {
                 objectName: "ticket-confirm-send"
+                primary: true
                 text: root.related ? I18n.t("ticketForm.createJira") : I18n.t("ticketForm.create")
                 enabled: confirmation.opened && root.unchanged() && !!root.taskId
                 onClicked: {
@@ -603,6 +616,7 @@ QQC.Popup {
     }
     component Caption: Text {
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
         textFormat: Text.PlainText
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
@@ -612,12 +626,42 @@ QQC.Popup {
 
     contentItem: ColumnLayout {
         id: content
-        spacing: root.compact ? Theme.spSm : Theme.spMd
-        Keys.onShortcutOverride: event => { if (event.key === Qt.Key_Escape) event.accepted = true; }
+        spacing: root.compact ? Theme.spMd : Theme.spXl
+        Keys.onShortcutOverride: event => {
+            if (event.key === Qt.Key_Escape || (event.matches(StandardKey.Find) && fieldQuery.visible))
+                event.accepted = true;
+        }
+        Keys.onPressed: event => {
+            if (event.matches(StandardKey.Find) && fieldQuery.visible) {
+                event.accepted = true;
+                fieldQuery.focusField();
+            } else if (root.ready && (event.modifiers & Qt.ControlModifier)
+                    && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                const editor = content.Window.activeFocusItem;
+                const line = editor as TextInput;
+                const area = editor as TextEdit;
+                if ((line && line.inputMethodComposing) || (area && area.inputMethodComposing)) return;
+                event.accepted = true;
+                if (!event.isAutoRepeat) root.ask();
+            }
+        }
         Keys.onEscapePressed: event => { if (!event.isAutoRepeat) root.dismissTop(); }
         RowLayout {
             Layout.fillWidth: true
-            Caption { text: root.related ? root.relatedAction : I18n.t("taskdoc.add.ticket"); font.weight: Theme.fwTitle; font.pixelSize: Theme.fsMd; color: Theme.text }
+            spacing: Theme.spMd
+            TicketSource {
+                visible: !!root.source.provider
+                provider: String(root.source.provider || "")
+                size: Theme.px(21)
+            }
+            Caption {
+                text: root.related ? root.relatedAction : I18n.t("taskdoc.add.ticket")
+                font.weight: Theme.fwHeading
+                font.pixelSize: Theme.typeStep(2)
+                color: Theme.text
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+            }
             PillButton {
                 id: closeButton
                 objectName: "ticket-close"
@@ -630,6 +674,7 @@ QQC.Popup {
             id: sourcesBox
             objectName: "ticket-source"
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             visible: root.sources.length > 1
             enabled: !root.busy
             Accessible.name: I18n.t("ticketForm.source")
@@ -645,18 +690,36 @@ QQC.Popup {
             onActivated: index => { if (root.sources[index] && root.sources[index].key !== root.source.key) root.selectSource(index); }
         }
         RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spSm
             visible: !root.related && !root.pending && !root.linked.linked && root.canCreate
             enabled: !root.busy
             PillButton {
+                id: createMode
                 objectName: "ticket-new"
+                Layout.minimumWidth: 0
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
                 text: I18n.t("ticketForm.new")
+                Accessible.role: Accessible.PageTab
+                Accessible.selected: selected
+                activeFocusOnTab: activeFocus || selected
+                Keys.onRightPressed: { root.switchMode(false); linkMode.forceActiveFocus(Qt.TabFocusReason); }
                 selected: root.creating
                 small: true
                 onClicked: root.switchMode(true)
             }
             PillButton {
+                id: linkMode
                 objectName: "ticket-existing"
+                Layout.minimumWidth: 0
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
                 text: I18n.t("ticketForm.existing")
+                Accessible.role: Accessible.PageTab
+                Accessible.selected: selected
+                activeFocusOnTab: activeFocus || selected
+                Keys.onLeftPressed: { root.switchMode(true); createMode.forceActiveFocus(Qt.BacktabFocusReason); }
                 selected: !root.creating
                 small: true
                 onClicked: root.switchMode(false)
@@ -673,13 +736,14 @@ QQC.Popup {
             contentHeight: sheet.implicitHeight + 2 * Theme.spSm
             contentWidth: availableWidth
             QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
+            QQC.ScrollBar.vertical: ThinScrollBar { cue: true }
             ColumnLayout {
                 id: sheet
                 y: Theme.spSm
                 x: Theme.spSm
                 width: Math.max(1, scroll.availableWidth - 2 * Theme.spSm)
                 enabled: !root.busy
-                spacing: root.compact ? Theme.spSm : Theme.spMd
+                spacing: root.compact ? Theme.spMd : Theme.spXl
                 TextMetrics { id: accountMeter; font: sourcesBox.font; text: root.accountName(root.source) }
                 Caption {
                     visible: !root.related && !!text && (!sourcesBox.visible || accountMeter.advanceWidth + Theme.px(58) > sourcesBox.width)
@@ -701,7 +765,7 @@ QQC.Popup {
                 PillButton {
                     objectName: "ticket-permissions"
                     visible: root.needsGrant && !root.pending && !root.linked.linked
-                    text: I18n.t("settings.trk.group.access")
+                    text: I18n.t("ticketForm.configureCreate")
                     small: true
                     onClicked: {
                         if (!root.needsGrant || !root.current()) return;
@@ -761,6 +825,11 @@ QQC.Popup {
                     Layout.fillWidth: true
                     Caption {
                         text: [root.contextIssue.key, root.form.parentTitle || root.contextIssue.summary].filter(Boolean).join(" · ")
+                        font.pixelSize: Theme.fsMd
+                        font.weight: Theme.fwTitle
+                        QQC.ToolTip.visible: truncated && parentHover.hovered
+                        QQC.ToolTip.text: text
+                        HoverHandler { id: parentHover }
                         color: Theme.text
                         maximumLineCount: 2
                         elide: Text.ElideRight
@@ -808,6 +877,7 @@ QQC.Popup {
                             objectName: "ticket-change-project"
                             visible: !root.related && root.protectedFields
                             Layout.alignment: Qt.AlignBottom
+                            Layout.preferredHeight: project.input.implicitHeight
                             text: I18n.t("ticketForm.change")
                             small: true
                             onClicked: root.change("")
@@ -877,7 +947,14 @@ QQC.Popup {
                     label: I18n.t("ticketForm.title") + " *"
                     visible: root.showDraft && !root.pending
                     maximumLength: 2147483647
-                    onAccepted: if (!summary.input.inputMethodComposing && body.enabled) body.forceActiveFocus(Qt.TabFocusReason)
+                    onAccepted: {
+                        if (summary.input.inputMethodComposing) return;
+                        if (root.hideBody && root.form.description !== false) root.revealBody = true;
+                        if (body.visible && body.enabled) body.forceActiveFocus(Qt.TabFocusReason);
+                        else if (root.problem) root.focusProblem();
+                        else if (check.visible) check.forceActiveFocus(Qt.TabFocusReason);
+                        else reviewCreate.forceActiveFocus(Qt.TabFocusReason);
+                    }
                     Connections {
                         target: summary.input
                         function onTextEdited() {
@@ -912,7 +989,8 @@ QQC.Popup {
                     wrapMode: TextEdit.Wrap
                     color: Theme.text
                     font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
+                    font.pixelSize: Theme.fsMd
+                    padding: root.pending ? 0 : Theme.spLg
                     selectByMouse: true
                     placeholderText: I18n.t("ticketForm.private")
                     placeholderTextColor: Theme.textDim
@@ -947,6 +1025,13 @@ QQC.Popup {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
                 }
+                Rectangle {
+                    visible: root.customForm && root.configurable.length > 0
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.spSm
+                    implicitHeight: 1
+                    color: Theme.border
+                }
                 RowLayout {
                     visible: root.customForm && root.configurable.length > 0
                     Layout.fillWidth: true
@@ -955,8 +1040,8 @@ QQC.Popup {
                         Layout.fillWidth: true
                         text: I18n.t("ticketForm.issueFields")
                         font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
-                        font.weight: Theme.fwTitle
+                        font.pixelSize: Theme.fsMd
+                        font.weight: Theme.fwHeading
                         textFormat: Text.PlainText
                         color: Theme.text
                         elide: Text.ElideRight
@@ -1003,7 +1088,19 @@ QQC.Popup {
         }
         Caption {
             visible: root.busy || !!root.problem
+            readonly property bool canFocus: !root.busy && !!root.problem && (!summary.text.trim() || !!details.focusKey
+                || root.form.requiresBody && !body.text.trim() || root.form.description === false && !!body.text)
             text: root.busy ? I18n.t("ticketForm.wait") : root.problem
+            color: canFocus ? Theme.link : Theme.textMuted
+            font.underline: problemAction.hovered || problemAction.keyboardFocused
+            ClickArea {
+                id: problemAction
+                objectName: "ticket-focus-problem"
+                enabled: parent.canFocus
+                label: parent.text
+                tip: label
+                onActivated: root.focusProblem()
+            }
             maximumLineCount: 2
             elide: Text.ElideRight
         }
@@ -1027,12 +1124,14 @@ QQC.Popup {
                 onClicked: root.request("form")
             }
             PillButton {
+                id: reviewCreate
                 visible: !root.pending && root.showDraft && !root.checkNeeded
                 objectName: "ticket-create"
                 enabled: root.ready
-                solid: root.related && enabled
-                text: root.related ? I18n.t("ticketForm.checkCreate") : I18n.t("ticketForm.create")
-                actionHint: text + (Qt.platform.os === "osx" ? "  ⌘↵" : "  Ctrl+Enter")
+                Layout.minimumWidth: 0
+                text: I18n.t("ticketForm.checkCreate")
+                keyHint: root.availableWidth >= Theme.px(470) ? AppController.keyText("Ctrl+Enter") : ""
+                actionHint: keyHint ? "" : text + "  " + AppController.keyText("Ctrl+Enter")
                 primary: true
                 onClicked: root.ask()
             }

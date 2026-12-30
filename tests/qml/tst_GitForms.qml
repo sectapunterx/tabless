@@ -45,6 +45,8 @@ TestCase {
         view.open();
         tryCompare(view, "opened", true);
         compare(repo.displayText, paths[1]);
+        compare(field(view, "git-context-copy-path").value, paths[1]);
+        compare(field(view, "git-context-copy-branch").value, "release-1");
         verify(!apply.enabled);
         task.forceActiveFocus();
         task.popup.open();
@@ -189,6 +191,56 @@ TestCase {
         compare(list.count, 9);
         view.close();
         tryCompare(view, "visible", false);
+    }
+
+    function test_repo_picker_bulk_selection_stays_within_the_filter() {
+        const view = createTemporaryQmlObject("import TodoCpp; GitRepoPicker {}", host);
+        const list = field(view, "git-repo-choices");
+        const filter = field(view, "git-repo-filter");
+        view.choices = Array.from({length: 8}, (_, i) => ({
+            path: "/checkout/" + i, branch: i < 6 ? "release" : "fix-" + i
+        }));
+        view.selected = ["/checkout/0"];
+        view.open();
+        tryCompare(view, "opened", true);
+        filter.text = "fix-";
+        tryCompare(list, "count", 2);
+        filter.forceActiveFocus();
+        keyClick(Qt.Key_Down);
+        tryCompare(list, "activeFocus", true);
+        keyClick(Qt.Key_A, Qt.ControlModifier);
+        tryCompare(view, "allShownSelected", true);
+        compare(view.selected.join(","), "/checkout/0,/checkout/6,/checkout/7");
+        view.selectShown(false);
+        compare(view.selected.join(","), "/checkout/0");
+        keyClick(Qt.Key_Up);
+        tryCompare(filter, "activeFocus", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(filter, "text", "");
+        verify(view.opened);
+        compare(list.count, 8);
+        keyClick(Qt.Key_Escape);
+        tryCompare(view, "visible", false);
+    }
+
+    function test_working_line_keyboard_menu_closes_when_branch_changes() {
+        const line = createTemporaryQmlObject("import TodoCpp; GitWorkingLine { width: 580 }", host);
+        line.repo = paths[1];
+        line.sha = "0123456789abcdef";
+        line.branch = "fix/PAY-211";
+        const menu = field(line, "git-line-menu");
+        const action = field(line, "git-working-branch-action");
+        action.forceActiveFocus();
+        tryCompare(action, "activeFocus", true);
+        keyClick(Qt.Key_F10, Qt.ShiftModifier);
+        tryCompare(menu, "opened", true);
+        line.branch = "release";
+        tryCompare(menu, "visible", false);
+        const repo = field(line, "topbar-git-context");
+        mouseClick(repo, repo.width / 2, repo.height / 2, Qt.RightButton);
+        tryCompare(menu, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
     }
 
     function test_line_disambiguates_worktrees_and_reports_the_actual_check_state() {

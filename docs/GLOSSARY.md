@@ -17,13 +17,16 @@ For a walkthrough, see [Your first day in Tabless](TUTORIAL.md).
 | Search and commands | Поиск и команды | In-app search for items and commands. Press `Ctrl+K` or `Ctrl+P` with the default Windows or Linux bindings. |
 | Save as view | Сохранить как вид | Give the current task query a name so you can run it again. |
 | My views | Мои виды | Saved views in the sidebar. Results change as tasks change. |
-| People to talk to | С кем поговорить | Questions and follow-ups grouped by person. |
+| Search everywhere | Найти везде | Search across tasks and notes from the sidebar or switch scope in the task filter. |
+| Who to message | Кому написать | Questions and follow-ups grouped by person. |
+| Waiting on me | Ждут меня | Work that needs your response. |
+| Inbox | К разбору | Review incoming items and return to the same place after opening one. |
 
 ## Planning and recording work
 
 | English | Русский | What it means |
 | --- | --- | --- |
-| Target start | Целевое начало | When you plan to work. A timed start puts a task on the calendar grid. |
+| Planned start | Начало работы | When you plan to work in Tabless. Set a time to place the task on the calendar grid. A tracker field such as Jira’s *Target start* keeps its server name. |
 | Due date | Срок исполнения | When work is due. An unfinished task becomes overdue when its due date passes. |
 | Estimate | Оценка | How much effort you expect. Resizing a task block changes the time reserved on the calendar and keeps the estimate. |
 | Reminder | Напоминание | A request for a notification at a chosen time. |
@@ -31,9 +34,9 @@ For a walkthrough, see [Your first day in Tabless](TUTORIAL.md).
 | End of day | Итог дня | The Today action that opens **Day summary** to review timers, completed work and unfinished plans. |
 | Notes | Заметки | Markdown notes, including notes linked to meetings. |
 | Scratchpad | Черновик | A place to jot down text in the current profile. |
-| Meeting note / Open note | Заметка встречи / Открыть заметку | Create a note for the meeting or return to its existing note. |
-| Open meeting | К встрече | Go back from a linked note to the meeting occurrence. |
-| Action items → tasks | Чеклист → задачи | Turn unchecked Markdown checklist items into tasks. |
+| Create note / Open note | Создать заметку / Открыть заметку | Create a note for the meeting or return to its existing note. |
+| Open meeting | Открыть встречу | Go back from a linked note to the meeting occurrence. |
+| Create tasks from checklist | Создать задачи из чек-листа | Turn unchecked Markdown checklist items into tasks. |
 | Docs | Доки | Reference material such as pages and snippets. |
 
 ## Settings and data

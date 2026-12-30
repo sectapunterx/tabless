@@ -89,7 +89,11 @@ TestCase {
         const screens = findChild(sb, "sidebar-edit-screens");
         verify(screens.visible && findChild(sb, "sidebar-add-screen").visible);
         verify(screens.mapToItem(add, 0, 0).y >= add.height);
-        verify(today.mapToItem(screens, 0, 0).y >= screens.height);
+        // Screen editing stays by Settings. No secondary action between
+        // creation and Today, and no collision with the first footer control.
+        verify(screens.mapToItem(tasks, 0, 0).y >= tasks.height);
+        const settings = findChild(sb, "sidebar-section-settings");
+        verify(settings.mapToItem(screens, 0, 0).y >= screens.height);
     }
 
     function test_exactly_one_row_is_active() {
@@ -109,6 +113,51 @@ TestCase {
         verify(row(sb, indexOfView(id)).active);
         sb.activeSavedViewId = "";
         compare(lit(), ["tasks"]);
+    }
+
+    function fullyIn(item, viewport) {
+        const y = item.mapToItem(viewport, 0, 0).y;
+        return item.visible && item.height > 0 && y >= -0.5 && y + item.height <= viewport.height + 0.5;
+    }
+
+    function test_short_rail_tracks_custom_pages_and_keyboard_focus() {
+        Workspace.enterEdit();
+        try {
+            const id = Workspace.addCustomPage("My work", "columns", "");
+            const sb = bar(false, 420);
+            const nav = findChild(sb, "sidebar-navigation");
+            const custom = findChild(sb, "sidebar-custom-page-" + id);
+            tryVerify(() => nav.interactive && custom.height > 0);
+            sb.activeCustomPageId = id;
+            tryVerify(() => fullyIn(custom, nav));
+            sb.height = 350;
+            tryVerify(() => fullyIn(custom, nav));
+            sb.takeFocus();
+            tryVerify(() => !!sb.Window.activeFocusItem && sb.Window.activeFocusItem.parent === custom);
+            sb.activeCustomPageId = "";
+            AppController.currentView = "today";
+            const today = findChild(sb, "sidebar-section-today");
+            tryVerify(() => fullyIn(today, nav));
+        } finally {
+            Workspace.cancelDraft();
+        }
+    }
+
+    function test_shortcut_reveals_active_saved_view_in_both_scroll_areas() {
+        AppController.appSettingsJson = JSON.stringify({sidebarViewsOpen: true});
+        for (let i = 0; i < 15; ++i) mkView("Work " + i, "work" + i);
+        const sb = bar(true, 490);
+        const nav = findChild(sb, "sidebar-navigation");
+        const list = findChild(sb, "sidebar-views-list");
+        tryVerify(() => list.interactive && nav.interactive);
+        AppController.currentView = "board";
+        sb.activeSavedViewId = sb._savedViews[list.count - 1].id;
+        tryVerify(() => {
+            const chosen = list.itemAtIndex(list.count - 1);
+            return chosen && fullyIn(chosen, list) && fullyIn(chosen, nav);
+        });
+        sb.takeFocus();
+        tryVerify(() => list.itemAtIndex(list.count - 1).activeFocus);
     }
 
     function test_a_click_opens_the_place_on_its_last_view() {

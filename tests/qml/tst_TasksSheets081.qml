@@ -54,7 +54,9 @@ TestCase {
         const prof = find(bar, "query-chip-profile");
         verify(prof && prof.visible, "the board shows its profile");
         verify(find(bar, "query-save-view").visible, "Save as view is always there");
-        compare(find(bar, "topbar-search").placeholderText, I18n.t("query.placeholder"));
+        const field = find(bar, "topbar-search");
+        verify(find(bar, "task-search-scope").visible);
+        compare(field.placeholderText, I18n.t(field.width > Theme.px(164) ? "query.titleOrKey" : "query.placeholder"));
         bar.view = "list";
         verify(!find(bar, "query-chip-profile").visible, "the list has no profile chip (H2-List)");
         // The calendar has no query line while only the default is set.

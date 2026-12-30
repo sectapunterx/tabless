@@ -24,8 +24,15 @@ QQC.Popup {
     modal: true
     dim: false
     margins: Theme.spSm
-    width: Math.min(Theme.px(780), QQC.Overlay.overlay ? QQC.Overlay.overlay.width - Theme.px(32) : Theme.px(780))
-    height: Math.min(Theme.px(560), QQC.Overlay.overlay ? QQC.Overlay.overlay.height - Theme.px(80) : Theme.px(560))
+    readonly property bool roomy: !!QQC.Overlay.overlay && QQC.Overlay.overlay.width >= Theme.px(1420)
+        && QQC.Overlay.overlay.height >= Theme.px(780)
+    readonly property int maxHeight: Math.min(Theme.px(roomy ? 670 : 560),
+        QQC.Overlay.overlay ? QQC.Overlay.overlay.height - Theme.px(80) : Theme.px(560))
+    width: Theme.popupWidth(Theme.px(roomy ? 915 : 780), QQC.Overlay.overlay)
+    // Keep the search and categories still as results narrow to a row.
+    height: Math.max(1, Math.min(maxHeight, root.filteredCatalog.length > 3 ? maxHeight
+        : Theme.px(root.filteredCatalog.length === 0 ? 320 : 245)
+            + (!root.filteredCatalog.length ? 0 : catGrid.implicitHeight)))
     padding: Theme.spLg
     closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
 
@@ -80,6 +87,16 @@ QQC.Popup {
         root.elementPicked(String(item.type), dx, dy);
     }
 
+    function chooseCategory(index: int) : void {
+        const n = categories.count;
+        if (!n) return;
+        const at = (index + n) % n;
+        const button = categories.itemAt(at);
+        if (!button) return;
+        root.activeCategory = String(WP.WIDGET_CATEGORIES[at].id);
+        button.forceActiveFocus(Qt.TabFocusReason);
+    }
+
     function focusCard(index: int) : void {
         if (index < 0) { searchInput.forceActiveFocus(Qt.BacktabFocusReason); return; }
         const card = cards.itemAt(Math.min(index, cards.count - 1)) as WidgetCard;
@@ -108,14 +125,28 @@ QQC.Popup {
                 objectName: "ws-elements-search"
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                implicitHeight: Theme.px(30)
+                implicitHeight: Theme.px(root.maxHeight >= Theme.px(510) ? 36 : 30)
                 placeholderText: I18n.t("ws.elements.searchPh")
                 Accessible.name: placeholderText
                 color: Theme.text
                 placeholderTextColor: Theme.textDim
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
+                font.pixelSize: Theme.fsMd
+                selectByMouse: true
+                rightPadding: clearInput.visible ? clearInput.width + Theme.spSm : Theme.spMd
                 background: FieldFrame {}
+                IconButton {
+                    id: clearInput
+                    objectName: "ws-elements-clear"
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.rightMargin: Theme.spXs
+                    visible: searchInput.text.length > 0
+                    glyph: "×"
+                    label: I18n.t("settings.search.clear")
+                    restColor: "transparent"
+                    onActivated: { searchInput.clear(); searchInput.forceActiveFocus(); }
+                }
                 onTextChanged: root.searchQuery = text
                 Keys.onPressed: (e) => {
                     if (inputMethodComposing || e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return;
@@ -126,6 +157,13 @@ QQC.Popup {
                     if (enter && root.searchQuery.trim().length) root.pick(0);
                     else root.focusCard(0);
                 }
+            }
+            IconButton {
+                objectName: "ws-elements-close"
+                glyph: "×"
+                label: I18n.t("common.close")
+                restColor: "transparent"
+                onActivated: root.close()
             }
         }
 
@@ -146,14 +184,22 @@ QQC.Popup {
             Layout.fillWidth: true
             spacing: Theme.spXs
             Repeater {
+                id: categories
                 model: WP.WIDGET_CATEGORIES
                 delegate: PillButton {
                     id: catPill
+                    required property int index
                     required property var modelData
                     objectName: "ws-cat-" + String(catPill.modelData.id)
                     small: true
-                    primary: root.activeCategory === catPill.modelData.id
-                    solid: root.activeCategory === catPill.modelData.id && Style.fills
+                    selected: root.activeCategory === catPill.modelData.id
+                    Accessible.checkable: true
+                    Accessible.checked: selected
+                    activeFocusOnTab: activeFocus || selected
+                    Keys.onLeftPressed: root.chooseCategory(index - 1)
+                    Keys.onRightPressed: root.chooseCategory(index + 1)
+                    Keys.onUpPressed: searchInput.forceActiveFocus(Qt.BacktabFocusReason)
+                    Keys.onDownPressed: root.focusCard(0)
                     text: I18n.t(String(catPill.modelData.titleKey))
                     onClicked: root.activeCategory = String(catPill.modelData.id)
                 }
@@ -195,7 +241,7 @@ QQC.Popup {
             contentWidth: width
             contentHeight: catGrid.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
-            QQC.ScrollBar.vertical: ThinScrollBar {}
+            QQC.ScrollBar.vertical: ThinScrollBar { cue: true }
 
             GridLayout {
                 id: catGrid
@@ -220,9 +266,12 @@ QQC.Popup {
                         Layout.maximumWidth: Layout.preferredWidth
                         implicitHeight: cardCol.implicitHeight + 2 * Theme.spSm
                         radius: Theme.radiusLg
-                        color: cardCA.hovered ? Theme.surfaceCardHover : Theme.surfaceCard
-                        border.width: cardCA.hovered || cardCA.keyboardFocused ? 2 : 1
-                        border.color: cardCA.keyboardFocused ? Theme.focusRing : cardCA.hovered ? Theme.accent : Theme.border
+                        readonly property bool previewed: searchInput.activeFocus && !!root.searchQuery.trim() && card.index === 0
+                        color: cardCA.hovered ? Theme.surfaceCardHover
+                            : cardCA.keyboardFocused || previewed ? Theme.workFill : Theme.surfaceCard
+                        border.width: cardCA.keyboardFocused ? 2 : 1
+                        border.color: cardCA.keyboardFocused ? Theme.focusRing
+                            : cardCA.hovered ? Theme.accent : previewed ? Theme.workEdge : Theme.cardBorder
 
                         ColumnLayout {
                             id: cardCol
@@ -255,7 +304,7 @@ QQC.Popup {
                                     wrapMode: Text.Wrap
                                 }
                                 Rectangle {
-                                    opacity: cardCA.hovered || cardCA.keyboardFocused ? 1 : 0
+                                    opacity: cardCA.hovered || cardCA.keyboardFocused || card.previewed ? 1 : 0
                                     radius: Theme.radiusXs
                                     color: Theme.accentSoft
                                     implicitWidth: addPlus.implicitWidth + 8
@@ -264,7 +313,7 @@ QQC.Popup {
                                         id: addPlus
                                         anchors.centerIn: parent
                                         textFormat: Text.PlainText
-                                        text: "+"
+                                        text: card.previewed ? "↵" : "+"
                                         color: Theme.accentStrong
                                         font.family: Theme.fontUi
                                         font.pixelSize: Theme.fsXs
@@ -278,9 +327,9 @@ QQC.Popup {
                                 textFormat: Text.PlainText
                                 wrapMode: Text.Wrap
                                 text: I18n.t(String(card.modelData.descKey))
-                                color: Theme.textDim
+                                color: Theme.textMuted
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
+                                font.pixelSize: Theme.fsSm
                             }
                         }
 

@@ -395,12 +395,20 @@ QQC.Dialog {
     // a large file. The width is independent of line wrapping.
     readonly property bool shortText: root.preview.kind === "text" && root.pages === 1
         && Number(root.preview.lineCount || 0) <= 20 && String(root.preview.text || "").length <= 2048
+    // Size a complete short sheet independently from the current cell. A
+    // click on a neighbour or opening Find must not move the dialog.
+    readonly property bool shortTable: root.isTable && root.sheets.length === 1
+        && root.pages === 1 && root.columnPages === 1 && root.rows.length > 0
+        && root.rows.length <= 10 && Number(root.sheet.columns || 0) <= 10
     width: choosingImage ? Theme.popupWidth(Theme.px(560), parent)
                          : Math.max(1, Math.min(parent ? parent.width - 2 * frameGap : Theme.px(1100),
-                                                 Theme.px(shortText ? 780 : 1400)))
+                                                 shortTable ? Math.max(Theme.px(760), Math.min(Theme.px(1200), gridBox.naturalWidth + 2 * padding + 2))
+                                                            : Theme.px(shortText ? 780 : 1400)))
     height: choosingImage ? Theme.popupHeight(implicitHeaderHeight + 2 * padding + Math.min(7, imageChoices.length) * Theme.rowH, parent)
                           : Math.max(1, Math.min(parent ? parent.height - 2 * frameGap : Theme.px(800),
-                              shortText ? implicitHeaderHeight + 2 * padding + fileFind.implicitHeight
+                              shortTable ? implicitHeaderHeight + 2 * padding + 2 * Theme.spMd
+                                  + (Math.max(3, root.rows.length) + 2) * Theme.rowH + Theme.spSm
+                              : shortText ? implicitHeaderHeight + 2 * padding + fileFind.implicitHeight
                                   + 3 * Theme.spMd + Math.max(Theme.rowH * 2, Math.ceil(textView.contentHeight)
                                       + textView.topPadding + textView.bottomPadding) : Infinity))
     padding: compact ? Theme.spMd : Theme.inset
@@ -420,6 +428,12 @@ QQC.Dialog {
             Layout.rightMargin: root.stackActions ? root.padding : 0
             Layout.topMargin: root.padding
             spacing: Theme.spMd
+            Icon {
+                visible: !root.choosingImage
+                name: root.isImage ? "image" : root.isTable ? "list" : "doc"
+                color: Theme.accent
+                size: Theme.fsLg
+            }
             Text {
                 id: fileTitle
                 objectName: "file-viewer-title"
@@ -738,19 +752,27 @@ QQC.Dialog {
             clip: true
 
             FontMetrics { id: fm; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm }
-            // Each column as wide as its longest cell in the first rows, within bounds.
-            readonly property var widths: {
+            // Measure a bounded sample once per page. Distribute spare space
+            // without re-reading every cell when resizing the window.
+            readonly property var measuredWidths: {
                 const w = [];
                 const n = root.sheet.columns || 0;
                 for (let c = 0; c < n; c++) w.push(Theme.px(60));
                 for (let r = 0; r < Math.min(root.rows.length, 60); r++) {
                     const row = root.rows[r];
                     for (let c = 0; c < row.length; c++) {
-                        const first = String(row[c]).split("\n")[0];
-                        w[c] = Math.max(w[c], Math.min(Theme.px(340), fm.advanceWidth(first.substring(0, 60)) + 2 * Theme.spMd));
+                        const label = String(row[c]).substring(0, 80).replace(/\s*\n\s*/g, " ");
+                        w[c] = Math.max(w[c], Math.min(Theme.px(340), Math.ceil(fm.advanceWidth(label)) + 2 * Theme.spMd + 3));
                     }
                 }
                 return w;
+            }
+            readonly property real naturalWidth: measuredWidths.reduce((s, v) => s + v, 0)
+            readonly property var widths: {
+                const extra = Math.floor(width - 2 - naturalWidth);
+                const n = measuredWidths.length;
+                if (extra <= 0 || !n) return measuredWidths;
+                return measuredWidths.map((v, i) => v + Math.floor(extra / n) + (i < extra % n ? 1 : 0));
             }
             readonly property real total: widths.reduce((s, v) => s + v, 0)
 
@@ -801,6 +823,11 @@ QQC.Dialog {
                     } else return;
                     event.accepted = true;
                 }
+                function revealSelectedRow() {
+                    if (root.cellRow >= 0 && root.cellRow < count && visible && height > 0)
+                        positionViewAtIndex(root.cellRow, ListView.Contain);
+                }
+                onHeightChanged: if (root.cellRow >= 0) Qt.callLater(revealSelectedRow)
                 contentWidth: Math.max(width, gridBox.total)
                 flickableDirection: Flickable.HorizontalAndVerticalFlick
                 boundsBehavior: Flickable.StopAtBounds
@@ -820,7 +847,9 @@ QQC.Dialog {
                             width: gridBox.widths[index] || Theme.px(60)
                             height: Theme.rowH
                             readonly property bool chosen: rowItem.index === root.cellRow && index === root.cellColumn
-                            color: chosen ? Theme.accentSoft : rowItem.head ? Theme.panel : (rowItem.index % 2 === 0 ? Theme.bg : Theme.panel2)
+                            color: chosen ? Theme.workFill : rowItem.head ? Theme.panel2
+                                 : cellHover.hovered ? Theme.withAlpha(Theme.text, 0.06) : Theme.bg
+                            HoverHandler { id: cellHover }
                             border.color: chosen ? Theme.focusRing : Theme.border
                             border.width: 1
                             Text {
@@ -895,7 +924,9 @@ QQC.Dialog {
         Rectangle {
             objectName: "file-viewer-cell"
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(Theme.px(220), cellArea.implicitHeight + 2 * Theme.spSm)
+            Layout.preferredHeight: Math.min(Theme.px(220), cellArea.implicitHeight + 2 * Theme.spSm,
+                Math.max(Theme.rowH, body.height - 2 * Theme.rowH - 5 * Theme.spMd
+                    - (fileFind.visible ? fileFind.implicitHeight + 2 * Theme.spMd : 0)))
             visible: root.isTable && root.cellText.length > 0
             color: Theme.panel2
             border.color: Theme.border
@@ -997,7 +1028,7 @@ QQC.Dialog {
                 objectName: "file-find-bar"
                 parent: root.isTable ? gridBox : textBox
                 maxWidth: Math.max(1, parent.width - 2 * Theme.spMd)
-                placeholder: I18n.t(root.isTable ? "viewer.findCells" : "viewer.find")
+                placeholder: I18n.t(root.isTable && root.sheets.length > 1 ? "viewer.findCells" : "viewer.find")
                 externalSearch: root.session.length > 0
                 virtualRows: root.isTable
                 onReturnToMatch: grid.forceActiveFocus()
@@ -1014,13 +1045,13 @@ QQC.Dialog {
 
         RowLayout {
             Layout.fillWidth: true
-            visible: root.pages > 1 || root.isTable
+            visible: root.pages > 1 || (root.isTable && (!root.shortTable || !root.cellText.length))
             spacing: Theme.spXs
             Text {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
-                text: root.isTable
-                    ? I18n.t("viewer.range").arg(root.rows.length > 1 ? Number(root.preview.rowBase || 0) + 2 : 1)
+                text: root.shortTable ? I18n.t("viewer.dimensions").arg(root.rows.length).arg(root.sheet.columns)
+                    : root.isTable ? I18n.t("viewer.range").arg(root.rows.length > 1 ? Number(root.preview.rowBase || 0) + 2 : 1)
                         .arg(Number(root.preview.rowBase || 0) + root.rows.length).arg(root.sheet.total || 0)
                         .arg(Number(root.preview.firstColumn || 0) + 1)
                         .arg(Number(root.preview.firstColumn || 0) + Number(root.sheet.columns || 0))

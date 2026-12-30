@@ -934,11 +934,14 @@ Item {
     }
     property date _now: new Date()
     Timer { interval: 30000; running: root.visible && AppController.appActive; repeat: true; onTriggered: root._now = new Date() }
+    readonly property bool _blankDraft: root._noteShown && !editor.length && !!AppController.activeNoteId
+            && AppController.isFreshNote(AppController.activeNoteId)
     readonly property string _metaLine: {
         const page = root.pageId.length > 0;
         if (root.docs && !page) return "";
         // No note at all: no lonely "Note" over an empty pane (A4-25).
         if (!page && AppController.activeNoteId.length === 0) return "";
+        if (!page && root._blankDraft && root.viewMode !== "live") return I18n.t("notes.newNote");
         const ago = root.agoText(page ? root._pageUpdated : root._activeUpdated, root._now);
         const edited = ago.length > 0 ? I18n.t("know.edited").arg(ago) : "";
         // The keyboard on the drawn document, not in its text: the line
@@ -1027,7 +1030,10 @@ Item {
             return true;
         }
         const ctrlTab = (key === Qt.Key_Tab || key === Qt.Key_Backtab) && (mods & ~Qt.ShiftModifier) === Qt.ControlModifier;
-        const f6 = key === Qt.Key_F6 && (mods & ~Qt.ShiftModifier) === Qt.NoModifier;
+        // Main handles custom bindings. Release F6 when its default was changed or cleared.
+        const f6 = key === Qt.Key_F6 && (mods & ~Qt.ShiftModifier) === Qt.NoModifier
+                && ((mods & Qt.ShiftModifier) ? AppController.shortcutFor("region.prev") === "Shift+F6"
+                                              : AppController.shortcutFor("region.next") === "F6");
         if (!ctrlTab && !f6) return false;
         AppController.noteFeatureUsed("notesRegions");
         const back = key === Qt.Key_Backtab || (mods & Qt.ShiftModifier) !== 0;
@@ -1934,8 +1940,8 @@ Item {
         implicitWidth: Theme.px(32)
         implicitHeight: implicitWidth
         radius: Theme.radiusSm
-        color: noteActionArea.hovered ? Theme.panel3 : Theme.panel
-        border.color: noteActionArea.hovered ? Theme.borderStrong : Theme.border
+        color: noteActionArea.hovered ? Theme.panel3 : action.glyph === "plus" && Style.fills ? Theme.workFill : "transparent"
+        border.color: noteActionArea.hovered ? Theme.borderStrong : "transparent"
         Icon {
             anchors.centerIn: parent
             name: action.glyph
@@ -1983,14 +1989,14 @@ Item {
             visible: root._listShown
             Layout.fillWidth: root.docs && !docColumn.visible
             Layout.preferredWidth: !visible ? 0 : root.docs
-                ? Math.max(Theme.px(215), Math.min(Theme.px(262), root.width * 0.29))
-                : Math.min(Theme.px(260), root.width * 0.35)
+                ? Math.max(Theme.px(215), Math.min(Theme.px(290), root.width * 0.29))
+                : Math.min(Theme.px(root.width > Theme.px(1440) ? 300 : root.width > Theme.px(1120) ? 280 : 248), root.width * 0.35)
             Layout.fillHeight: true
             mode: root.mode
             docTab: root.docTab
             onCreatePageRequested: parentId => root.startPage(parentId, false)
             onEditPageRequested: id => root.startPage("", true, id)
-            openPageId: root.pageId
+            openPageId: root._creatingPage ? pageDraft.pageId : root.pageId
             shownKey: root.shownKey
             stepHints: root._altHeld && root._keysOn && !root.docs
             onNoteActivated: (id) => {
@@ -2057,28 +2063,39 @@ Item {
                 Layout.fillWidth: true
                 Layout.leftMargin: root._docInset + root._mdSide
                 Layout.rightMargin: root._docInset
-                Layout.topMargin: root._tightDocument ? Theme.spSm : root.docs ? Theme.spLg : Style.quiet ? Theme.px(40) : Theme.px(26)
-                Layout.bottomMargin: root.docs || root._linkedMeeting.id || root._tightDocument ? Theme.spXs : Theme.spXs + Theme.sp2xl
-                spacing: root._tightDocument ? Theme.spSm : Theme.spLg
+                Layout.topMargin: root._tightDocument ? Theme.spSm : root.docs ? Theme.spLg : Theme.px(18)
+                Layout.bottomMargin: root._tightDocument ? Theme.spXs : Theme.spSm
+                spacing: root._tightDocument ? Theme.spXs : Theme.spSm
                 Text {
+                    id: trail
                     objectName: "docs-crumb"
+                    readonly property var path: root.docs ? notesList.ancestors(root.pageId) : []
+                    readonly property var up: path.length ? path[path.length - 1] : null
                     visible: root.docs
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     textFormat: Text.PlainText
                     text: {
                         if (root._narrowDocs) return "‹ " + I18n.t(root.docTab === "snippet" ? "knowledge.snippets" : "docs.allPages");
-                        const names = notesList.ancestors(root.pageId).map(p => p.name);
+                        const names = trail.path.map(p => p.name);
                         return [I18n.t("knowledge.pages")].concat(names).join("  ›  ");
                     }
-                    color: backToList.hovered ? Theme.text : Theme.textMuted
+                    color: backToList.hovered ? Theme.accentStrong : Theme.textMuted
+                    font.underline: backToList.hovered
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
                     elide: Text.ElideMiddle
                     ClickArea {
                         id: backToList
-                        enabled: root._narrowDocs
-                        label: I18n.t(root.docTab === "snippet" ? "knowledge.snippets" : "docs.allPages")
-                        onActivated: { root._showDocList = true; notesList.focusList(); }
+                        objectName: "docs-crumb-open"
+                        enabled: root._narrowDocs || !!trail.up
+                        role: Accessible.Link
+                        label: !root._narrowDocs && trail.up ? I18n.t("docs.openParent").arg(trail.up.name)
+                            : I18n.t(root.docTab === "snippet" ? "knowledge.snippets" : "docs.allPages")
+                        onActivated: {
+                            if (!root._narrowDocs && trail.up) root.openPage(trail.up.id);
+                            else { root._showDocList = true; notesList.focusList(); }
+                        }
                     }
                 }
                 NoteAction {
@@ -2091,13 +2108,14 @@ Item {
                 PillButton {
                     objectName: "docs-page-edit"
                     visible: root.docs && !!root.pageId && !root._creatingPage
-                    text: I18n.t("knowledge.edit")
+                    text: I18n.t(root._tightDocument ? "knowledge.edit" : "docs.editPage")
                     onClicked: root.startPage("", true)
                 }
                 Item {
                     id: noteMetaSlot
                     visible: !root.docs
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     implicitHeight: findBar.visible ? findBar.implicitHeight : noteMeta.implicitHeight
                     Text {
                         id: noteMeta
@@ -2106,14 +2124,15 @@ Item {
                         anchors.fill: parent
                         textFormat: Text.PlainText
                         text: root._metaLine
-                        color: Theme.textDim
+                        font.family: Theme.fontUi
+                        color: Theme.textMuted
                         font.pixelSize: Theme.fsSm
                         elide: Text.ElideRight
                     }
                 }
                 PillButton {
                     objectName: "notes-vault-source"
-                    visible: root._noteShown && !!root._sourceFile.path
+                    visible: root._noteShown && !!root._sourceFile.path && !(root._tightDocument && findBar.opened)
                     text: I18n.t(["conflict", "missing", "review", "unreadable"].includes(root._sourceFile.status)
                         ? "notes.file.review" : root._sourceFile.watching ? "notes.file.connected" : "notes.file.title")
                     actionHint: root._sourceFile.path || ""
@@ -2121,7 +2140,7 @@ Item {
                 }
                 NoteAction {
                     objectName: "notes-list-show"
-                    visible: root._noteShown && !root._listShown
+                    visible: root._noteShown && !root._listShown && !(root._tightDocument && findBar.opened)
                     glyph: "list"
                     label: I18n.t("notes.showList")
                     shortcutId: "notes.toggleList"
@@ -2129,16 +2148,25 @@ Item {
                 }
                 NoteAction {
                     objectName: "notes-new-here"
-                    visible: root._noteShown && !root._listShown
+                    visible: root._noteShown && !root._listShown && !(root._tightDocument && findBar.opened)
                     glyph: "plus"
                     label: I18n.t("notes.newNote")
                     shortcutId: "notes.new"
                     onActivated: root.newNoteAndEdit()
                 }
                 NoteAction {
+                    objectName: "notes-find-here"
+                    visible: root._findOn && !findBar.opened && !!editor.length
+                        && (docColumn.width >= Theme.px(412) || !root._sourceFile.path)
+                    glyph: "search"
+                    label: I18n.t("notes.find.placeholder")
+                    shortcutId: "search.focus"
+                    onActivated: findBar.open()
+                }
+                NoteAction {
                     id: noteMore
                     objectName: "notes-actions"
-                    visible: root._noteShown
+                    visible: root._noteShown && !(root._tightDocument && findBar.opened)
                     glyph: "more"
                     label: I18n.t("notes.actions")
                     onActivated: noteMenu.popup(noteMore, 0, noteMore.height)
@@ -2231,21 +2259,34 @@ Item {
                 }
             }
             // ── The note's files ──────────────────────────────────────
-            Rectangle {
+            Flickable {
+                id: attachmentsViewport
                 objectName: "notes-attachments"
                 visible: root._noteAttachments.length > 0 && root._noteShown
                 Layout.fillWidth: true
-                Layout.preferredHeight: noteChips.implicitHeight + 2 * Theme.spSm
-                color: Theme.panel
-                Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: Theme.border }
+                Layout.leftMargin: root._docInset + root._mdSide
+                Layout.rightMargin: root._docInset
+                Layout.bottomMargin: Theme.spXs
+                Layout.preferredHeight: Math.min(contentHeight,
+                    Math.max(Theme.px(36), Math.min(Theme.px(84), docColumn.height * 0.18)))
+                Layout.minimumHeight: 0
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                contentWidth: width
+                contentHeight: noteChips.implicitHeight
+                ScrollBar.vertical: ThinScrollBar { cue: true }
+                onVisibleChanged: if (!visible) contentY = 0
                 AttachmentChips {
                     id: noteChips
                     objectName: "notes-attachment-chips"
-                    anchors.left: parent.left; anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: Theme.inset; anchors.rightMargin: Theme.inset
+                    width: Math.max(1, attachmentsViewport.width - Theme.spMd)
                     model: root._noteAttachments
                     onRemoveRequested: (attachmentId) => root.removeAttachmentRefs(attachmentId)
+                    onChipFocused: target => DesktopKeys.revealField(attachmentsViewport, target, Theme.spXs)
+                }
+                Connections {
+                    target: AppController
+                    function onActiveNoteChanged() { attachmentsViewport.contentY = 0; }
                 }
             }
 
@@ -2364,13 +2405,11 @@ Item {
                         Flow {
                             id: notesStarterBar
                             objectName: "notes-starter-bar"
-                            visible: root._noteShown && root.viewMode === "rich"
-                                     && AppController.isFreshNote(AppController.activeNoteId)
-                                     && editor.length === 0
+                            visible: root._blankDraft && root.viewMode === "rich"
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.top: parent.top
-                            anchors.topMargin: Theme.px(44)
+                            anchors.topMargin: Theme.px(50)
                             anchors.leftMargin: Theme.spXs
                             spacing: Theme.spSm
                             readonly property var _lastNonFresh: {
@@ -2383,53 +2422,59 @@ Item {
                                 return null;
                             }
                             Text {
-                                height: Theme.px(24)
+                                height: Theme.px(30)
                                 verticalAlignment: Text.AlignVCenter
                                 textFormat: Text.PlainText
-                                text: I18n.t("notes.tpl.label") + ":"
-                                color: Theme.textDim
+                                text: I18n.t("notes.tpl.label")
+                                color: Theme.textMuted
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
+                                font.pixelSize: Theme.fsSm
                             }
                             Repeater {
-                                readonly property bool ru: I18n.lang === "ru"
                                 model: [
-                                    { id: "meeting", label: I18n.t("notes.tpl.meeting"), body: "# " + I18n.t("notes.tpl.meeting") + " · " + I18n.fmtDate(new Date(), "weekdayDay") + (ru ? "\n\n## Повестка\n- \n\n## Решения\n- \n\n## Задачи\n- [ ] \n" : "\n\n## Agenda\n- \n\n## Decisions\n- \n\n## Action items\n- [ ] \n") },
-                                    { id: "bug", label: I18n.t("notes.tpl.bug"), body: "# " + I18n.t("notes.tpl.bug") + (ru ? "\n\n## Симптомы\n- \n\n## Причина\n- \n\n## Фикс и проверка\n- [ ] Воспроизвести\n- [ ] Исправить\n- [ ] Добавить тест\n" : "\n\n## Symptoms\n- \n\n## Root cause\n- \n\n## Fix & Verification\n- [ ] Reproduce\n- [ ] Fix\n- [ ] Add test\n") },
-                                    { id: "rfc", label: I18n.t("notes.tpl.rfc"), body: "# RFC: " + (ru ? "\n\n## Контекст\n\n## Предложение\n\n## Риски и альтернативы\n\n## План\n- [ ] \n" : "\n\n## Context\n\n## Proposal\n\n## Risks & Alternatives\n\n## Plan\n- [ ] \n") },
+                                    { id: "meeting", label: I18n.t("notes.tpl.meeting"), body: I18n.t("notes.tpl.meetingBody").arg(I18n.fmtDate(new Date(), "weekdayDay")) },
+                                    { id: "bug", label: I18n.t("notes.tpl.bug"), body: I18n.t("notes.tpl.bugBody") },
+                                    { id: "rfc", label: I18n.t("notes.tpl.rfc"), body: I18n.t("notes.tpl.rfcBody") },
                                     { id: "daily", label: I18n.t("notes.tpl.daily"), body: "" }
                                 ]
                                 delegate: Rectangle {
                                     id: tplBtn
                                     required property var modelData
                                     objectName: "notes-tpl-" + tplBtn.modelData.id
-                                    implicitWidth: tplT.implicitWidth + 2 * Theme.spMd
-                                    implicitHeight: Theme.px(24)
-                                    radius: Theme.radiusPill
+                                    implicitWidth: Math.min(notesStarterBar.width, tplT.implicitWidth + 2 * Theme.spLg)
+                                    implicitHeight: Theme.px(30)
+                                    radius: Theme.radiusMd
                                     color: tplCA.hovered ? Theme.surfaceCardHover : (Style.fills ? Theme.panel2 : "transparent")
                                     border.width: 1
                                     border.color: tplCA.hovered ? Theme.borderStrong : Theme.border
                                     Text {
                                         id: tplT
                                         anchors.centerIn: parent
+                                        width: Math.max(0, tplBtn.width - 2 * Theme.spLg)
+                                        elide: Text.ElideRight
                                         textFormat: Text.PlainText
                                         text: tplBtn.modelData.label
-                                        color: tplCA.hovered ? Theme.text : Theme.textMuted
+                                        color: Theme.text
                                         font.family: Theme.fontUi
-                                        font.pixelSize: Theme.fsXs
+                                        font.pixelSize: Theme.fsSm
                                     }
                                     ClickArea {
                                         id: tplCA
                                         label: tplBtn.modelData.label
-                                        activeFocusOnTab: false
                                         onActivated: {
                                             if (tplBtn.modelData.id === "daily") {
                                                 const dId = AppController.openDailyNote();
                                                 if (dId) AppController.activeNoteId = dId;
                                             } else {
-                                                editor.text = tplBtn.modelData.body;
+                                                if (!root._blankDraft) return;
+                                                // Insert as a single native edit so Undo restores
+                                                // the empty note. Start in the first writing slot.
+                                                const body = tplBtn.modelData.body;
+                                                editor.insert(0, body);
                                                 editor.forceActiveFocus();
-                                                editor.cursorPosition = Math.min(2, editor.length);
+                                                const first = body.indexOf("\n- ");
+                                                editor.cursorPosition = tplBtn.modelData.id === "rfc"
+                                                    ? body.indexOf("\n") : first < 0 ? editor.length : first + 3;
                                             }
                                         }
                                     }
@@ -2437,16 +2482,16 @@ Item {
                             }
                             Rectangle {
                                 visible: !!notesStarterBar._lastNonFresh
-                                implicitWidth: contT.implicitWidth + 2 * Theme.spMd
-                                implicitHeight: Theme.px(24)
-                                radius: Theme.radiusPill
+                                implicitWidth: Math.min(notesStarterBar.width, Math.min(contT.implicitWidth, Theme.px(260)) + 2 * Theme.spLg)
+                                implicitHeight: Theme.px(30)
+                                radius: Theme.radiusMd
                                 color: contCA.hovered ? Theme.accentSoft : "transparent"
                                 border.width: 1
                                 border.color: Theme.withAlpha(Theme.accent, 0.45)
                                 Text {
                                     id: contT
                                     anchors.centerIn: parent
-                                    width: Math.min(implicitWidth, Theme.px(220))
+                                    width: Math.max(0, parent.width - 2 * Theme.spLg)
                                     elide: Text.ElideRight
                                     textFormat: Text.PlainText
                                     text: notesStarterBar._lastNonFresh ? I18n.t("notes.continueLast").arg(notesStarterBar._lastNonFresh.title) : ""
@@ -2457,7 +2502,6 @@ Item {
                                 ClickArea {
                                     id: contCA
                                     label: contT.text
-                                    activeFocusOnTab: false
                                     onActivated: {
                                         if (notesStarterBar._lastNonFresh) {
                                             AppController.activeNoteId = notesStarterBar._lastNonFresh.id;
@@ -2801,12 +2845,14 @@ Item {
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.sp2xl
                     Layout.rightMargin: Theme.sp2xl
-                    Layout.alignment: Qt.AlignTop | Qt.AlignHCenter
-                    Layout.topMargin: root._short ? Theme.sp2xl : Theme.px(80)
+                    Layout.alignment: Qt.AlignVCenter | Qt.AlignHCenter
+                    Layout.bottomMargin: root._short ? 0 : Theme.px(56)
+                    glyph: snippet ? "doc" : "notebook"
+                    compact: root._short
                     readonly property bool snippet: root.docTab === "snippet"
                     readonly property bool empty: snippet ? !notesList.catalog.some(r => r.kind === "snippet") : !notesList.pages.length
                     title: I18n.t(snippet ? "knowledge.snippets" : empty ? "docs.noPages" : "knowledge.docs.noPage")
-                    line: I18n.t(empty ? (snippet ? "knowledge.snippet.new" : "docs.newPage")
+                    line: I18n.t(empty ? (snippet ? "knowledge.snippet.new" : "docs.createPage")
                                        : snippet ? "docs.pickSnippet" : "docs.pickPage")
                     lineLink: empty
                     onLineActivated: root.newNoteAndEdit()
@@ -2918,20 +2964,21 @@ Item {
         Item {
             id: linksPane
             objectName: "notes-links-pane"
-            visible: root.showBacklinks && root._noteShown
+            visible: root.showBacklinks && root._noteShown && root._hasLinks
             Layout.preferredWidth: Theme.px(root._roomForDetails ? 250 : 220)
             Layout.fillHeight: true
             Flickable {
                 anchors.fill: parent
-                anchors.topMargin: Style.quiet ? Theme.px(112) : Theme.px(60)
-                anchors.rightMargin: Theme.sp2xl
+                anchors.topMargin: root._short ? Theme.spLg : Theme.px(24)
+                anchors.leftMargin: Theme.spMd
+                anchors.rightMargin: Theme.spXl
                 clip: true
                 contentHeight: linksCol.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ThinScrollBar { cue: true }
                 ColumnLayout {
                     id: linksCol
-                    width: parent.width
+                    width: Math.max(0, parent.width - Theme.spSm)
                     spacing: 0
 
                     Loader {
@@ -2942,6 +2989,8 @@ Item {
                     }
                     Loader {
                         Layout.fillWidth: true
+                        active: root._taskRefs.length > 0
+                        visible: active
                         sourceComponent: tasksGroup
                     }
                     Loader {
@@ -2964,27 +3013,42 @@ Item {
     // ── The groups of the links column (DG-072) ──────────────────────
     component LinksHeader: Text {
         Layout.fillWidth: true
-        Layout.bottomMargin: Theme.spLg
-        color: Theme.textDim
-        // Sheet: 12px, 600 in bold, regular in quiet (R3-088).
+        Layout.bottomMargin: Theme.spSm
+        leftPadding: Theme.spMd
+        color: Theme.textMuted
+        font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
-        font.weight: Style.quiet ? Theme.fwBody : Theme.fwHeading
+        font.weight: Style.quiet ? Theme.fwBody : Theme.fwTitle
         elide: Text.ElideRight
     }
     component LinksItem: Text {
         id: linkItem
         property string tip: ""
+        property bool task: false
         signal activated()
         function escaped(value: string): string {
             return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         }
         Layout.fillWidth: true
-        Layout.bottomMargin: Theme.spLg
+        Layout.minimumWidth: 0
+        Layout.bottomMargin: Theme.spSm
+        leftPadding: Theme.spMd
+        rightPadding: Theme.spMd
+        topPadding: task ? Theme.spMd : Theme.spSm
+        bottomPadding: topPadding
         textFormat: Text.PlainText
-        color: Theme.text
-        font.pixelSize: Theme.fsMd
+        color: linkCA.hovered ? Theme.accentStrong : Theme.text
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
         font.weight: Style.quiet ? Theme.fwBody : Theme.fwTitle
-        font.underline: linkCA.hovered
+        Rectangle {
+            z: -1
+            anchors.fill: parent
+            radius: Theme.radiusMd
+            color: linkCA.hovered ? Theme.surfaceCardHover
+                : linkItem.task && Style.fills ? Theme.surfaceCard : "transparent"
+            border.color: linkCA.hovered ? Theme.borderStrong : "transparent"
+        }
         wrapMode: Text.Wrap
         maximumLineCount: 2
         elide: Text.ElideRight
@@ -3044,16 +3108,17 @@ Item {
                 delegate: LinksItem {
                     required property var modelData
                     objectName: "note-task-" + modelData.id
+                    task: true
                     readonly property string status: Style.quiet ? String(modelData.statusName).toLowerCase()
                                                                  : String(modelData.statusName)
                     // Bold: the ID bold, the column dimmed (H2-Knowledge, R3-088).
                     textFormat: Text.StyledText
                     text: (Style.quiet ? escaped(modelData.id) : "<b>" + escaped(modelData.id) + "</b>")
-                          + "<font color=\"" + (Style.quiet ? Theme.textMuted : Theme.textDim) + "\"> · " + escaped(status)
+                          + "<font color=\"" + Theme.textMuted + "\"> · " + escaped(status)
                           + (modelData.profileName.length > 0 ? " · " + escaped(modelData.profileName) : "") + "</font>"
-                          + (root._roomForDetails && modelData.title ? "<br>" + escaped(modelData.title) : "")
+                          + (modelData.title ? "<br>" + escaped(modelData.title) : "")
                     tip: modelData.id + " " + modelData.title + "\n" + modelData.folder
-                    maximumLineCount: root._roomForDetails ? 3 : 1
+                    maximumLineCount: root._roomForDetails ? 4 : 3
                     onActivated: root._activateTask(modelData)
                 }
             }
@@ -3084,6 +3149,7 @@ Item {
                 delegate: LinksItem {
                     required property var modelData
                     objectName: "note-linked-task-" + modelData.id
+                    task: true
                     text: I18n.t("notes.linkedTask").arg(modelData.id)
                     tip: text + " " + modelData.title
                     onActivated: root.taskRequested(modelData.id)

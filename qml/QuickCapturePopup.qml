@@ -113,7 +113,7 @@ Popup {
     property bool _askLines: false
     property int _prevNewlines: 0
     property string _title: ""
-    // Ctrl+Enter adds and stays open for the next item; this is what the
+    // Ctrl+Shift+Enter adds and stays open for the next item; this is what the
     // last one became, shown in place of a toast the popup would cover.
     property bool keepOpen: false
     property string _lastAdded: ""
@@ -846,7 +846,7 @@ Popup {
     background: ModalSurface {}
 
     contentItem: ColumnLayout {
-        spacing: root._compact ? Theme.spSm : Theme.spMd
+        spacing: root._compact ? Theme.spSm : Theme.spLg
         Item {
             Layout.preferredHeight: Theme.spSm
         }
@@ -870,7 +870,9 @@ Popup {
             }
             Text {
                 visible: root.standalone
+                Layout.minimumWidth: 0
                 textFormat: Text.PlainText
+                elide: Text.ElideRight
                 text: I18n.t("capture.title")
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -1010,25 +1012,30 @@ Popup {
             // "в Example ▾": the profile the task goes to; the menu opens
             // another one (the task lands in the profile the app is in).
             Item {
+                id: destination
                 objectName: "qc-profile"
-                implicitWidth: profRow.implicitWidth
+                Layout.minimumWidth: 0
+                implicitWidth: profileCaption.implicitWidth + (profileArrow.visible ? profileArrow.width + profRow.spacing : 0)
                 implicitHeight: profRow.implicitHeight
-                Layout.maximumWidth: Theme.px(220)
+                Layout.maximumWidth: Math.min(Theme.px(220), root.availableWidth * (root._compact ? 0.32 : 0.39))
                 Row {
                     id: profRow
                     spacing: Theme.spXs
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
+                        id: profileCaption
                         text: I18n.t("capture.inProfile").arg(root._targetName)
                         color: profCA.hovered || !!(root._parsed && root._parsed.profileName) ? Theme.text : Theme.textMuted
                         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsSm
                         elide: Text.ElideRight
-                        width: Math.min(implicitWidth, Theme.px(200))
+                        width: Math.min(implicitWidth, Math.max(1, destination.width - (profileArrow.visible ? profileArrow.width + profRow.spacing : 0)))
                     }
                     Icon {
+                        id: profileArrow
+                        visible: profCA.enabled
                         anchors.verticalCenter: parent.verticalCenter
                         name: "chevron-down"
                         size: Theme.iconSize - 4
@@ -1084,8 +1091,8 @@ Popup {
                 Accessible.name: I18n.t("capture.title")
                 textFormat: TextEdit.PlainText
                 placeholderText: I18n.t(root.inColumn ? "capture.columnTitle" : "quick.fieldPh")
-                // 16px medium (N/X-Oth-Capture, R3-098).
-                font.pixelSize: Theme.typeStep(2)
+                font.family: Theme.fontUi
+                font.pixelSize: root._compact ? Theme.fsMd : Theme.fsXl
                 font.weight: Theme.fwTitle
                 wrapMode: TextEdit.Wrap
                 // A line under the text, not a box (X-Oth-Capture).
@@ -1097,7 +1104,7 @@ Popup {
                     Rectangle {
                         anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                         height: 1
-                        color: inputField.activeFocus ? Theme.borderStrong : Theme.border
+                        color: inputField.activeFocus ? Theme.withAlpha(Theme.accent, 0.62) : Theme.border
                     }
                 }
                 color: Theme.text
@@ -1160,19 +1167,32 @@ Popup {
                         else root._hint = I18n.t("capture.meeting.needTime");
                         return;
                     }
+                    // Ctrl+Tab changes the editor. A visible suggestion must
+                    // not turn a partial handle or profile into a selection.
+                    if (e.key === Qt.Key_Tab && e.modifiers === Qt.ControlModifier) {
+                        e.accepted = true;
+                        if (!e.isAutoRepeat) {
+                            at.dismiss();
+                            root._requestSwitchToFull();
+                        }
+                        return;
+                    }
                     if (at.isOpen) {
-                        if (e.key === Qt.Key_Down) {
+                        if (e.key === Qt.Key_Down && e.modifiers === Qt.NoModifier) {
                             at.moveSelection(+1);
                             e.accepted = true;
                             return;
                         }
-                        if (e.key === Qt.Key_Up) {
+                        if (e.key === Qt.Key_Up && e.modifiers === Qt.NoModifier) {
                             at.moveSelection(-1);
                             e.accepted = true;
                             return;
                         }
                         // Tab takes the highlighted suggestion and stays in the field.
-                        if (e.key === Qt.Key_Tab && at.accept()) {
+                        if (e.key === Qt.Key_Tab && e.modifiers === Qt.NoModifier) {
+                            // Even a stale suggestion consumes this Tab. A
+                            // failed acceptance must not silently save a task.
+                            if (!e.isAutoRepeat) at.accept();
                             e.accepted = true;
                             return;
                         }
@@ -1234,19 +1254,14 @@ Popup {
                         if (!e.isAutoRepeat) root._submitFromKey((ctrl && shift) || (root.inColumn && !ctrl && !root._asPing && !remind.active));
                         return;
                     }
-                    // Ctrl+Tab: switch to the standard task form keeping the text.
-                    if (e.key === Qt.Key_Tab && (e.modifiers & Qt.ControlModifier)) {
-                        e.accepted = true;
-                        at.dismiss();
-                        root._requestSwitchToFull();
-                        return;
-                    }
                     // Tab: the task document with what was typed; outside the
                     // app it leaves the field, as from a one-line one.
                     // Not while the "N lines" question waits for its answer:
                     // Tab made one task of them behind it (IDIOT-SHELL-6).
-                    if (e.key === Qt.Key_Tab && root._tabTask && inputField.text.trim().length > 0) {
+                    if (e.key === Qt.Key_Tab && e.modifiers === Qt.NoModifier
+                            && root._tabTask && inputField.text.trim().length > 0) {
                         e.accepted = true;
+                        if (e.isAutoRepeat) return;
                         root._refreshPreview();
                         if (!root._tabTask) {
                             const next = inputField.nextItemInFocusChain(true);
@@ -1504,12 +1519,14 @@ Popup {
                         id: meetingBox
                         outlined: true
                         objectName: "qc-meeting"
-                        property bool checked: false
+                        checkable: true
                         visible: !!(root._preview && root._preview.start && root._preview.hasTime)
                         small: false
-                        key: I18n.t("capture.meetingKey")
-                        value: meetingBox.checked ? I18n.t("capture.meetingYes") : I18n.t("capture.meetingNo")
-                        valueColor: meetingBox.checked ? Theme.text : Theme.textMuted
+                        value: I18n.t("calendar.meeting")
+                        icon: meetingBox.checked ? "check" : "plus"
+                        tone: meetingBox.checked && Style.fills ? Theme.accent : "transparent"
+                        hint: I18n.t(meetingBox.checked ? "capture.meeting.taskOnly" : "capture.meeting.include")
+                            .arg(AppController.keyText("Ctrl+M"))
                         onClicked: meetingBox.checked = !meetingBox.checked
                     }
                     PropertyChip {
@@ -1677,7 +1694,7 @@ Popup {
                 CheckBox {
                     objectName: "qc-line-meeting-" + previewLine.index
                     visible: !!previewLine.modelData.canBook
-                    text: I18n.t("capture.meetingKey") + (previewLine.index === root._batchCursor
+                    text: I18n.t("calendar.meeting") + (previewLine.index === root._batchCursor
                           ? " · " + AppController.keyText("Ctrl+M") : "")
                     checked: !!previewLine.modelData.book
                     onToggled: root._batchRows[previewLine.index].book = checked
@@ -1716,15 +1733,19 @@ Popup {
 
         GridLayout {
             readonly property bool stack: root.width < Theme.px(root._askLines ? 465 : 345)
+                || (!root._askLines && literalButton.visible
+                    && literalButton.implicitWidth + createButton.implicitWidth + 2 * root.gutter + 3 * Theme.spMd > root.width)
             Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter; Layout.fillWidth: true
             Layout.bottomMargin: root._askLines || ((root.inColumn || remind.active) && !root._branch) ? Theme.spLg : 0
             columns: stack ? 1 : 4
             columnSpacing: Theme.spMd
             rowSpacing: Theme.spSm
             PillButton {
+                id: literalButton
                 objectName: "qc-literal"
                 visible: root._hasReading && inputField.length > 0
-                text: I18n.t(root._literal ? "capture.parseText" : "capture.keepText")
+                text: I18n.t(root._literal ? "capture.parseText" : "capture.noParsing")
+                actionHint: I18n.t(root._literal ? "capture.enableParsing" : "capture.literalTaskHint")
                 small: true
                 onClicked: root._toggleLiteral()
             }
@@ -1744,14 +1765,15 @@ Popup {
                 onClicked: root._submitEachLine()
             }
             PillButton {
+                id: createButton
                 objectName: "qc-submit"
                 visible: !root._askLines
                 enabled: !root._submitting && inputField.text.trim().length > 0
                 text: I18n.t(root._pastedLines && root._lineCount() > 1 ? "capture.checkLines"
                     : root._asPing ? "capture.addPerson" : remind.active ? "capture.addReminder"
                     : meetingBox.visible && meetingBox.checked ? "capture.addMeeting" : "capture.addTask")
-                solid: true
-                keyHint: !parent.stack && !root._pastedLines
+                primary: true
+                keyHint: root.width >= Theme.px(340) && !root._pastedLines
                     ? AppController.keyText(root.inColumn && !root._asPing && !remind.active ? "Ctrl+Enter" : "Enter") : ""
                 onClicked: { at.dismiss(); root._submitFromKey(false); }
             }
@@ -1774,8 +1796,9 @@ Popup {
                         const keys = I18n.t("capture.hints").split(" · ");
                         const extra = [];
                         if (meetingBox.visible) extra.push(I18n.t("capture.hint.meeting").arg(AppController.keyText("Ctrl+M")));
+                        if (at.isOpen) extra.push(I18n.t("capture.hint.pickSuggestion"));
                         if (!root.standalone) {
-                            if (root._tabTask) extra.push(I18n.t("capture.hint.tab"));
+                            if (!at.isOpen && root._tabTask) extra.push(I18n.t("capture.hint.tab"));
                             extra.push(I18n.t("capture.hint.switch").arg(AppController.keyText("Ctrl+Tab")));
                         }
                         return keys.slice(0, keys.length - 1).concat(extra).concat(keys.slice(keys.length - 1));

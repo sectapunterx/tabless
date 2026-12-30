@@ -12,7 +12,7 @@ import TodoCpp
 ToolWindow {
     id: root
     objectName: "companion-window"
-    preferredWidth: Theme.px(440)
+    preferredWidth: Theme.px(468)
     preferredHeight: Math.min(Theme.px(560), Math.max(Theme.px(320), cardCol.implicitHeight + 2 * Theme.spXl))
     property string activeTab: "now" // "now" | "scratchpad"
     property bool _wasActive: false
@@ -28,6 +28,7 @@ ToolWindow {
     property bool showAllSteps: false
     property string quickOwner: ""
     property string quickError: ""
+    property string extractionResult: ""
     readonly property string draftKey: "companion/quick"
     function storeQuick() {
         if (!root.quickOwner || root.quickOwner !== AppController.activeProfileId) return;
@@ -47,6 +48,7 @@ ToolWindow {
         function onActiveProfileChanged() {
             switchTaskPopup.close();
             root.loadQuick();
+            root.extractionResult = "";
             root.showAllSteps = false;
         }
     }
@@ -281,12 +283,15 @@ ToolWindow {
                 Item { Layout.fillWidth: true }
                 PillButton {
                     objectName: "companion-cmd"
-                    text: I18n.shortcut("palette.open") || I18n.shortcut("palette.open.alt") || I18n.t("common.search")
+                    small: true
+                    contentItem: Icon { name: "search"; size: Theme.fsMd; color: Theme.text }
+                    shortcutId: I18n.shortcut("palette.open") ? "palette.open" : "palette.open.alt"
                     actionHint: I18n.t("companion.commandLine")
                     onClicked: { root.hide(); root.openCommandLineRequested(); }
                 }
                 PillButton {
                     objectName: "companion-open-main"
+                    small: true
                     text: I18n.t("companion.openMain")
                     onClicked: { root.hide(); root.openMainRequested(); }
                 }
@@ -304,9 +309,9 @@ ToolWindow {
                     Layout.fillWidth: true
                     implicitHeight: activeCol.implicitHeight + 2 * Theme.spLg
                     radius: Theme.radiusLg
-                    color: Theme.panel
+                    color: root.activeTask ? Theme.workFill : "transparent"
                     border.width: 1
-                    border.color: Theme.border
+                    border.color: root.activeTask ? Theme.workEdge : Theme.border
                     ColumnLayout {
                         id: activeCol
                         anchors.left: parent.left; anchors.right: parent.right
@@ -315,91 +320,65 @@ ToolWindow {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spSm
+                            StatusRing { visible: !!root.activeTask; category: focusState.task.category || "todo" }
                             Text {
+                                id: currentKey
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 textFormat: Text.PlainText
-                                text: I18n.t("companion.now")
-                                color: Theme.textDim
+                                text: root.activeTask
+                                    ? [root.activeTask.profile, root.activeTask.key || root.activeTask.id, root.activeTask.branch]
+                                        .filter(Boolean).join(" · ") : I18n.t("companion.now")
+                                elide: Text.ElideRight
+                                color: Theme.textMuted
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
+                                font.pixelSize: Theme.fsSm
+                                QQC.ToolTip.visible: truncated && keyHover.hovered
+                                QQC.ToolTip.text: text
+                                HoverHandler { id: keyHover }
                             }
-                            Item { Layout.fillWidth: true }
                             Text {
                                 visible: !!root.activeTask && (root.activeTask.elapsed > 0 || root.activeTask.isTiming)
                                 textFormat: Text.PlainText
                                 text: root.activeTask ? focusState.clockText : ""
-                                color: root.activeTask && root.activeTask.isTiming ? Theme.signalNow : Theme.textMuted
-                                font.family: Theme.fontMono
-                                font.pixelSize: Theme.fsXs
-                            }
-                            PillButton {
-                                visible: !!root.activeTask && root.activeTask.category !== "done"
-                                objectName: "companion-done-btn"
-                                text: I18n.t("taskmenu.done")
-                                actionHint: I18n.t(IntegrationActivity.completionKey(!!(root.activeTask && root.activeTask.tracked), false, false))
-                                onClicked: {
-                                    if (!root.activeTask) return;
-                                    focusState.act("done");
-                                }
+                                color: root.activeTask && root.activeTask.isTiming ? Theme.signalNowText : Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.features: Theme.tabularNums
+                                font.pixelSize: Theme.fsMd
                             }
                             PillButton {
                                 id: switchButton
                                 objectName: "companion-switch-btn"
-                                text: I18n.t("companion.switch")
+                                small: true
+                                text: I18n.t(root.activeTask ? "companion.switch" : "companion.pickTask")
+                                actionHint: I18n.t("companion.pickTimer")
                                 onClicked: switchTaskPopup.showAt(switchButton)
-                            }
-                            PillButton {
-                                visible: !!root.activeTask
-                                objectName: "companion-timer-btn"
-                                text: root.activeTask && root.activeTask.isTiming ? I18n.t("today.stopTimer") : I18n.t("today.startTimer")
-                                onClicked: {
-                                    if (!root.activeTask) return;
-                                    focusState.toggleTimer();
-                                }
                             }
                         }
                         Text {
-                            visible: !root.activeTask
-                            textFormat: Text.PlainText
-                            text: I18n.t("companion.noActive")
-                            color: Theme.textMuted
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsMd
-                        }
-                        RowLayout {
-                            visible: !!root.activeTask
+                            id: activeTaskTitle
                             Layout.fillWidth: true
-                            spacing: Theme.spSm
-                            StatusRing { category: focusState.task.category || "todo" }
-                            Text {
-                                id: activeTaskTitle
-                                Layout.fillWidth: true
-                                textFormat: Text.PlainText
-                                text: root.activeTask ? (root.activeTask.profileId !== AppController.activeProfileId
-                                        ? root.activeTask.profile + " · " : "") + (root.activeTask.title || "") : ""
-                                elide: Text.ElideRight
-                                color: Theme.text
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsMd
-                                font.weight: Theme.fwTitle
-                                ClickArea {
-                                    label: activeTaskTitle.text
-                                    onActivated: {
-                                        if (!root.activeTask) return;
-                                        const t = root.activeTask;
-                                        root.hide();
-                                        AppController.focusTaskAction("open", t.id, t.profileId);
-                                    }
+                            Layout.minimumWidth: 0
+                            textFormat: Text.PlainText
+                            text: root.activeTask ? (root.activeTask.title || root.activeTask.id) : I18n.t("companion.noActive")
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 3
+                            elide: Text.ElideRight
+                            color: root.activeTask ? Theme.text : Theme.textMuted
+                            font.family: root.activeTask ? Theme.fontDisplay : Theme.fontUi
+                            font.pixelSize: root.activeTask ? Theme.fsXl : Theme.fsMd
+                            font.weight: root.activeTask ? Theme.fwHeading : Theme.fwBody
+                            font.underline: !!root.activeTask && titleArea.hovered
+                            ClickArea {
+                                id: titleArea
+                                enabled: !!root.activeTask
+                                label: I18n.t("taskmenu.open") + " · " + activeTaskTitle.text
+                                onActivated: {
+                                    if (!root.activeTask) return;
+                                    const t = root.activeTask;
+                                    root.hide();
+                                    AppController.focusTaskAction("open", t.id, t.profileId);
                                 }
-                            }
-                            Text {
-                                textFormat: Text.PlainText
-                                text: root.activeTask
-                                      ? (String(root.activeTask.key || root.activeTask.id || "")
-                                         + (String(root.activeTask.branch || "").length > 0 ? " · " + String(root.activeTask.branch) : ""))
-                                      : ""
-                                color: Theme.textDim
-                                font.family: Theme.fontMono
-                                font.pixelSize: Theme.fsXs
                             }
                         }
                         Text {
@@ -407,13 +386,15 @@ ToolWindow {
                             visible: !!focusState.breadcrumb
                             text: focusState.breadcrumb
                             textFormat: Text.PlainText
+                            maximumLineCount: 2
+                            wrapMode: Text.Wrap
                             elide: Text.ElideRight
                             color: Theme.textMuted
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsSm
                         }
                         Repeater {
-                            model: root.showAllSteps ? root.checklist : root.checklist.slice(0, 4)
+                            model: root.showAllSteps ? root.checklist : root.checklist.slice(0, 3)
                             delegate: Item {
                                 id: ckItem
                                 required property var modelData
@@ -430,10 +411,12 @@ ToolWindow {
                                         textFormat: Text.PlainText
                                         text: String(ckItem.modelData.text || "")
                                         elide: Text.ElideRight
-                                        color: ckItem.modelData.done ? Theme.textDim : Theme.textMuted
+                                        maximumLineCount: 2
+                                        wrapMode: Text.Wrap
+                                        color: ckItem.modelData.done ? Theme.textDim : Theme.text
                                         font.strikeout: !!ckItem.modelData.done
                                         font.family: Theme.fontUi
-                                        font.pixelSize: Theme.fsSm
+                                        font.pixelSize: Theme.fsMd
                                     }
                                 }
                                 ClickArea {
@@ -449,11 +432,33 @@ ToolWindow {
                             }
                         }
                         PillButton {
-                            visible: root.checklist.length > 4
+                            visible: root.checklist.length > 3
                             small: true
                             text: root.showAllSteps ? I18n.t("companion.lessSteps")
-                                : I18n.t("week.more").arg(root.checklist.length - 4)
+                                : I18n.t("week.more").arg(root.checklist.length - 3)
                             onClicked: root.showAllSteps = !root.showAllSteps
+                        }
+                        Flow {
+                            visible: !!root.activeTask
+                            Layout.topMargin: Theme.spSm
+                            Layout.fillWidth: true
+                            spacing: Theme.spSm
+                            PillButton {
+                                objectName: "companion-timer-btn"
+                                small: true
+                                primary: !(root.nextMeeting && root.nextMeeting.url
+                                    && (root.nextMeeting.ongoing || root.nextMeeting.inMinutes <= 15))
+                                text: root.activeTask && root.activeTask.isTiming ? I18n.t("today.stopTimer") : I18n.t("today.startTimer")
+                                onClicked: if (root.activeTask) focusState.toggleTimer()
+                            }
+                            PillButton {
+                                visible: !!root.activeTask && root.activeTask.category !== "done"
+                                objectName: "companion-done-btn"
+                                small: true
+                                text: I18n.t(IntegrationActivity.taskCompletionKey(root.activeTask, false, true))
+                                actionHint: I18n.t(IntegrationActivity.taskCompletionKey(root.activeTask, false, false))
+                                onClicked: if (root.activeTask) focusState.act("done")
+                            }
                         }
                     }
                 }
@@ -462,23 +467,27 @@ ToolWindow {
                 Rectangle {
                     objectName: "companion-meeting-card"
                     Layout.fillWidth: true
-                    implicitHeight: meetCol.implicitHeight + 2 * Theme.spMd
+                    implicitHeight: meetCol.implicitHeight + (root.nextMeeting ? 2 * Theme.spMd : 0)
                     radius: Theme.radiusLg
-                    color: Theme.panel
-                    border.width: 1
+                    color: root.nextMeeting ? Theme.surfaceCard : "transparent"
+                    border.width: root.nextMeeting ? 1 : 0
                     border.color: root.nextMeeting && root.nextMeeting.ongoing ? Theme.signalNow : Theme.border
                     ColumnLayout {
                         id: meetCol
                         anchors.left: parent.left; anchors.right: parent.right
-                        anchors.top: parent.top; anchors.margins: Theme.spMd
+                        anchors.top: parent.top; anchors.margins: root.nextMeeting ? Theme.spMd : 0
                         spacing: Theme.spXs
                         RowLayout {
+                            visible: !!root.nextMeeting
                             Layout.fillWidth: true
                             spacing: Theme.spSm
                             Text {
                                 textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: I18n.t("companion.nextMeeting")
-                                color: Theme.textDim
+                                wrapMode: Text.Wrap
+                                color: Theme.textMuted
                                 font.family: Theme.fontUi
                                 font.pixelSize: Theme.fsXs
                             }
@@ -511,6 +520,8 @@ ToolWindow {
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText
                                 text: root.nextMeeting ? (root.nextMeeting.time + " · " + root.nextMeeting.title) : ""
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 3
                                 elide: Text.ElideRight
                                 color: Theme.text
                                 font.family: Theme.fontUi
@@ -519,7 +530,9 @@ ToolWindow {
                             PillButton {
                                 objectName: "companion-meeting-note"
                                 visible: !!root.nextMeeting
+                                small: true
                                 text: I18n.t("today.note")
+                                actionHint: I18n.t("today.meetingNote")
                                 onClicked: {
                                     const current = focusState.currentMeeting();
                                     if (!current) return;
@@ -533,8 +546,8 @@ ToolWindow {
                             PillButton {
                                 objectName: "companion-meeting-join"
                                 visible: !!root.nextMeeting && String(root.nextMeeting.url || "").length > 0
-                                primary: true
-                                solid: Style.fills
+                                small: true
+                                primary: !!root.nextMeeting && (root.nextMeeting.ongoing || root.nextMeeting.inMinutes <= 15)
                                 text: I18n.t("today.join")
                                 onClicked: {
                                     if (focusState.joinMeeting()) root.hide();
@@ -639,7 +652,8 @@ ToolWindow {
                             font.pixelSize: Theme.fsSm
                             wrapMode: TextEdit.Wrap
                             selectByMouse: true
-                            ScratchpadBinding { id: scratchBinding; editor: scratchField }
+                            onTextChanged: root.extractionResult = ""
+                            ScratchpadBinding { id: scratchBinding; editor: scratchField; inlineFeedback: true }
                             Component.onDestruction: scratchBinding.flush()
                         }
                     }
@@ -647,26 +661,38 @@ ToolWindow {
                 PillButton {
                     objectName: "companion-legacy-scratchpad"
                     visible: !!scratchBinding.candidate && !scratchBinding.dirty
+                    Layout.maximumWidth: cardCol.width
                     text: I18n.t("companion.resumePinned").arg(scratchBinding.candidate)
+                    actionHint: text
                     onClicked: {
                         AppController.usePinnedScratchpad(scratchBinding.document);
                         scratchBinding.reload();
                     }
                 }
-                RowLayout {
+                Text {
+                    Layout.fillWidth: true
+                    text: root.extractionResult || I18n.t("companion.extractHint")
+                    textFormat: Text.PlainText
+                    color: root.extractionResult ? Theme.text : Theme.textMuted
+                    wrapMode: Text.Wrap
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                }
+                Flow {
                     Layout.fillWidth: true
                     spacing: Theme.spSm
                     PillButton {
                         objectName: "companion-extract-tasks"
+                        small: true
                         text: I18n.t("companion.extractTasks")
                         onClicked: {
-                            scratchBinding.extract();
+                            root.extractionResult = scratchBinding.extract();
                             focusState.refresh();
                         }
                     }
-                    Item { Layout.fillWidth: true }
                     PillButton {
                         objectName: "companion-open-notes"
+                        small: true
                         text: I18n.t("companion.openInNotes")
                         onClicked: {
                             if (!scratchBinding.flush()) return;
@@ -685,7 +711,7 @@ ToolWindow {
         id: switchTaskPopup
         objectName: "companion-switch-popup"
         openOnly: true
-        title: I18n.t("today.startTimer")
+        title: I18n.t("companion.pickTimer")
         selectedId: root.activeTask && root.activeTask.profileId === AppController.activeProfileId
             ? root.activeTask.id : ""
         onPicked: id => timerChoice.start(id, false)

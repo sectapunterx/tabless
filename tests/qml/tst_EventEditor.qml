@@ -55,6 +55,50 @@ TestCase {
         }
     }
 
+    function test_panel_keeps_actions_in_reach_and_picker_preserves_duration() {
+        const ed = make('import TodoCpp; EventEditor { width: 410; height: 395 }');
+        const base = new Date(2032, 0, 7);
+        const event = AppController.newEventDraft(10.25, base);
+        event.title = "Review quarter-hour schedule";
+        event.url = "https://meet.example.invalid/abc";
+        event.end = 11;
+        event.notes = "Topic\n".repeat(80);
+        AppController.saveEvent(event);
+        try {
+            ed.showForId(event.id);
+            const day = findChild(ed, "event-change-day");
+            const picker = findChild(ed, "event-day-picker");
+            const scroll = findChild(ed, "event-scroll");
+            const close = findChild(ed, "event-close");
+            const note = findChild(ed, "event-meeting-note");
+            const join = findChild(ed, "event-join");
+            tryVerify(() => day.visible && day.width > 0 && join.visible && note.visible && scroll.height > 0);
+            waitForRendering(day);
+            mouseClick(day);
+            tryCompare(picker, "opened", true);
+            compare(picker.minute, 15);
+            keyClick(Qt.Key_Right);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => !picker.visible && ed.opened);
+            const moved = AppController.eventById(event.id);
+            compare(Qt.formatDate(moved.date, "yyyy-MM-dd"), "2032-01-08");
+            compare(moved.start, 10.25);
+            compare(moved.end, 11);
+            scroll.contentY = scroll.contentHeight - scroll.height;
+            verify(scroll.contentY > 0);
+            for (const control of [close, note, join]) {
+                const pos = control.mapToItem(ed, 0, 0);
+                verify(pos.x >= 0 && pos.x + control.width <= ed.width && pos.y >= 0
+                       && pos.y + control.height <= ed.height, control.objectName + " clipped");
+                verify(pos.y + control.height <= scroll.y || pos.y >= scroll.y + scroll.height);
+            }
+        } finally {
+            ed.close();
+            AppController.deleteEvent(event.id);
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_smoke_load() {
         const ed = make('import TodoCpp; EventEditor { }');
         compare(ed.eventId, "");
@@ -485,6 +529,73 @@ TestCase {
         }
     }
 
+    function test_pasted_meeting_time_keeps_the_title_and_the_actual_end() {
+        const cap = make('import TodoCpp; EventCapture { }');
+        const day = new Date(2032, 0, 7);
+        cap.slot = {date:day, start:9, end:10};
+        const title = "Презентация платёжного API — PAY-211";
+        for (const range of ["12:15–12:45", "12:15 — 12:45", "12:15-12:45"]) {
+            const result = cap.read(title + " " + range);
+            compare(result.title, title);
+            compare(result.start, 12.25);
+            compare(result.end, 12.75);
+            verify(result.words.includes(range));
+        }
+        const preserved = cap.read("Чекпоинт PAY-321 #billing @max 12:15–12:45");
+        compare(preserved.title, "Чекпоинт PAY-321 #billing @max");
+        compare(preserved.start, 12.25);
+        compare(preserved.end, 12.75);
+        const overnight = cap.read("Дежурство 22:30 – 01:15");
+        compare(overnight.title, "Дежурство");
+        compare(overnight.start, 22.5);
+        compare(overnight.end, 1.25);
+        compare(overnight.endDate.getDate(), 8);
+    }
+
+    function test_meeting_chip_changes_the_slot_or_selects_the_typed_time() {
+        const owner = AppController.activeProfileId;
+        const cap = make('import TodoCpp; EventCapture { }');
+        const before = AppController.captureDraftFor(owner, cap._draftKey);
+        const day = new Date(2032, 0, 7);
+        const input = findChild(cap.contentItem, "event-capture-input");
+        const chip = findChild(cap.contentItem, "event-capture-when");
+        const picker = findChild(cap, "event-capture-picker");
+        verify(input && chip && picker);
+        try {
+            AppController.saveCaptureDraft(owner, {}, cap._draftKey);
+            cap.openAt({date:day, start:14.5, end:15.25});
+            tryCompare(cap, "opened", true);
+            tryCompare(input, "activeFocus", true);
+            input.text = "Review PAY-341";
+            verify(!cap.parsed.fromLine && cap.parsed.title === input.text);
+            tryVerify(() => chip.visible && chip.width > 0 && chip.height > 0);
+            waitForRendering(chip);
+            mouseClick(chip);
+            tryCompare(picker, "opened", true);
+            compare(picker.hour, 14);
+            compare(picker.minute, 30);
+            keyClick(Qt.Key_Right);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => !picker.visible && input.activeFocus);
+            compare(input.text, "Review PAY-341");
+            compare(cap.parsed.date.getDate(), 8);
+            compare(cap.parsed.start, 14.5);
+            compare(cap.parsed.end, 15.25);
+            input.text += " 11:15–11:45";
+            tryVerify(() => cap.parsed.start === 11.25 && cap.parsed.fromLine);
+            waitForRendering(chip);
+            mouseClick(chip);
+            tryVerify(() => input.activeFocus && input.selectedText === "11:15–11:45");
+            compare(picker.visible, false);
+            compare(cap.parsed.title, "Review PAY-341");
+            compare(cap.parsed.end, 11.75);
+        } finally {
+            cap.close();
+            tryCompare(cap, "visible", false);
+            AppController.saveCaptureDraft(owner, before, cap._draftKey);
+        }
+    }
+
     function test_one_line_input_makes_the_meeting() {
         const cap = make('import TodoCpp; EventCapture { }');
         const day = new Date();
@@ -607,6 +718,8 @@ TestCase {
         const join = findChild(ed, "event-join");
         compare(call.text, d.conferenceUrl);
         compare(join.target, call.text);
+        verify(join.activeFocusOnTab);
+        compare(join.Accessible.name, I18n.t("event.join") + " · " + d.conferenceUrl);
         compare(page.text, d.url);
         verify(call.readOnly && page.readOnly);
         verify(findChild(ed, "event-document").visible);

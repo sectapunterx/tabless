@@ -28,18 +28,29 @@ Popup {
     readonly property bool _quiet: !Style.fills
     readonly property bool _cardShown: root.syntaxShown && !root._quiet
     readonly property int _lineW: root._quiet ? Theme.px(620) : Theme.px(700)
-    readonly property int _cardW: Theme.px(320)
-    readonly property real _avail: Overlay.overlay ? Overlay.overlay.width - 2 * Theme.sp3xl : 960
-    readonly property bool _cardFits: root._cardShown && root._avail >= root._lineW + root._cardW + Theme.sp2xl
-    width: Math.min(root._avail, root._lineW + (root._cardFits ? root._cardW + Theme.sp2xl : 0))
-    x: Overlay.overlay ? Math.round((Overlay.overlay.width - root.width) / 2) : 0
-    y: root._quiet ? Theme.px(130) : Theme.px(100)
-    height: root.contentItem ? root.contentItem.implicitHeight : Theme.px(520)
-    // The results scroll past this; the line grows with them up to it.
-    readonly property real _listMax: Math.max(Theme.px(160), Math.min(Theme.px(480),
-        (Overlay.overlay ? Overlay.overlay.height : 900) - root.y - Theme.px(160)))
+    readonly property int _cardW: Theme.px(348)
+    readonly property real _windowHeight: (Overlay.overlay && Overlay.overlay.height > 1)
+        ? Overlay.overlay.height : (root.parent && root.parent.height) || 800
+    readonly property real _gutter: Math.min(Theme.sp3xl, Math.round(root._windowHeight / 30))
+    readonly property real _windowWidth: (Overlay.overlay && Overlay.overlay.width > 1)
+        ? Overlay.overlay.width : (root.parent && root.parent.width) || 960
+    readonly property real _avail: Math.max(1, root._windowWidth - 2 * root._gutter)
+    readonly property bool _cardFits: root._cardShown && root._avail >= Theme.px(600) + root._cardW
+    width: Math.min(root._avail, root._lineW + (root._cardFits ? root._cardW : 0))
+    x: Math.max(0, Math.round((root._windowWidth - root.width) / 2))
+    // Popup.y is the final position after Qt fits the popup into its window.
+    // Compute the requested inset independently so a resize cannot feed back.
+    readonly property real _topInset: Math.min(Theme.px(root._quiet ? 130 : 90),
+        Math.max(root._gutter, (root._windowHeight - Theme.px(540)) / 3))
+    y: root._topInset
+    readonly property real _resultsHeight: Math.min(root._listMax, root._matches.length === 0 ? Theme.px(120)
+        : Math.max(Theme.px(36), resultsView.contentHeight) + resultsView.topMargin + resultsView.bottomMargin)
+    height: Math.min(root._heightLimit, Math.max(inputRow.implicitHeight + root._resultsHeight + footer.implicitHeight,
+        root._cardFits ? Math.min(Theme.px(510), Math.max(Theme.px(306), side.contentHeight)) : 0))
+    readonly property real _heightLimit: Math.max(1, root._windowHeight - root._topInset - root._gutter)
+    readonly property real _listMax: Math.max(1, Math.min(Theme.px(464),
+                root._heightLimit - inputRow.implicitHeight - footer.implicitHeight))
 
-    // Dimmed backdrop so the underlying app stays visible behind the popup.
     Overlay.modal: ModalScrim {}
 
     signal openTask(string taskId)
@@ -203,11 +214,16 @@ Popup {
     }
     function _toggleSelectedDone(taskId) {
         if (!root._localTask(taskId)) return;
-        const idx = root._selectedIdx;
+        const oldIndex = root._selectedIdx;
         AppController.toggleDone([taskId]);
         root._entries = AppController.commandPaletteEntries().concat(root._commands());
         root._rebuild();
-        if (idx >= 0 && idx < root._matches.length) root._selectedIdx = idx;
+        // A status change can reorder results or remove this task from the filter.
+        // Never select the next bulk action after completing the only match.
+        const same = root._matches.findIndex(e => e.taskId === taskId && e.kind === "task"
+                && (!e.profileId || e.profileId === AppController.activeProfileId));
+        root._selectedIdx = same >= 0 ? same : root._matches.findIndex((e, i) =>
+                i >= oldIndex && e.kind === "task" && !e.off);
         root._previewRev++;
     }
     function _toggleSelectedTimer(taskId) {
@@ -732,16 +748,11 @@ Popup {
         return t === k ? "" : t;
     }
 
-    // "сегодня", "завтра", "вчера", else "9 окт" ("" for no date).
-    function _dayWord(d) {
-        if (!(d && d.getTime && !isNaN(d.getTime()))) return "";
-        const a = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-        const n = new Date();
-        const k = Math.round((a - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 86400000);
-        if (k === 0) return I18n.t("common.today").toLowerCase();
-        if (k === 1) return I18n.t("common.tomorrow").toLowerCase();
-        if (k === -1) return I18n.t("common.yesterday").toLowerCase();
-        return I18n.fmtDate(d, "dayMonth");
+    function _dateLabel(task, plan) {
+        const d = plan ? task.scheduledAt : task.dueAt;
+        const timed = plan ? task.scheduledHasTime : task.dueHasTime;
+        const label = TaskDates.cardText(d, !!timed, AppController.today, plan);
+        return label ? I18n.t(plan ? "cmd.found.plan" : "cmd.found.due").arg(label) : "";
     }
     // A key as the sheets write it: Enter is ↵, one letter is lower case.
     function _k(keys) {
@@ -948,6 +959,10 @@ Popup {
             root._statusCatalog = null;
             if (root.visible) root.close();
         }
+        function onTimerStateChanged() {
+            if (root.visible && root._showPreview && root._selectedEntry.kind === "task")
+                root._previewRev++;
+        }
         function onErrorMemoryReady(token: string, page: var) { root._receiveMemory(token, page); }
     }
     function _cancelMemory() {
@@ -1147,10 +1162,8 @@ Popup {
             const found = [];
             for (const t of (page.total ? p.tasks.slice(0, 4) : p.tasks)) {
                 // The row ends with when it is due or planned (H2-Command).
-                const full = AppController.taskById(t.id);
-                const day = full && full.id ? root._dayWord(full.dueAt || full.scheduledAt) : "";
-                const when = day ? I18n.t(full.dueAt ? "cmd.found.due" : "cmd.found.plan").arg(day) : "";
-                found.push({ kind: "task", taskId: t.id, profileId: AppController.activeProfileId, label: (t.key || t.id) + " · " + t.title,
+                const when = root._quiet || t.archived ? "" : root._dateLabel(t, false) || root._dateLabel(t, true);
+                found.push({ kind: "task", taskId: t.id, profileId: AppController.activeProfileId, key: t.key, label: (t.key || t.id) + " · " + t.title,
                              sub: root._quiet ? "" : (t.archived ? I18n.t("cmd.archived") : when),
                              archived: t.archived, category: t.category, keys: "" });
             }
@@ -1171,7 +1184,7 @@ Popup {
                 const hasTracker = open.length > 0 && !!AppController.estimateSummary(open).tracked;
                 if (open.length > 0) {
                     const key = hasTracker ? "cmd.doneFoundHere" : "cmd.doneFound";
-                    acts.push(root._taskAction("doneFound", open, key, "task.done",
+                    acts.push(root._taskAction("doneFound", open, key, "",
                                                { label: I18n.count(open.length, key) }));
                 }
                 const allBlocked = found.length > 0 && found.every(e => e.category === "blocked" && !e.archived);
@@ -1265,7 +1278,7 @@ Popup {
                     const p2 = AppController.commandLine(swapped, 20);
                     const alt = [];
                     for (const t of p2.tasks)
-                        alt.push({ kind: "task", taskId: t.id, label: (t.key || t.id) + " · " + t.title, sub: "",
+                        alt.push({ kind: "task", taskId: t.id, key: t.key, label: (t.key || t.id) + " · " + t.title, sub: "",
                                    archived: t.archived, category: t.category, keys: "" });
                     const altWords = p2.text || "";
                     if (altWords.length > 0)
@@ -1472,220 +1485,378 @@ Popup {
         onActivatedAmbiguously: root.close()
     }
 
-    background: Item {}
+    background: ModalSurface {}
 
     contentItem: RowLayout {
-        spacing: Theme.sp2xl
+        spacing: 0
 
         Item {
-            Layout.preferredWidth: root._lineW
+            Layout.minimumWidth: 0
             Layout.fillWidth: true
-            Layout.alignment: Qt.AlignTop
-            implicitHeight: lineCol.implicitHeight
-            Layout.preferredHeight: lineCol.implicitHeight
-            ModalSurface { anchors.fill: parent }
+            Layout.fillHeight: true
 
-        ColumnLayout {
-            id: lineCol
-            anchors.fill: parent
-            spacing: 0
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 0
 
-            // The line: › then the chips, then the field.
-            Item {
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(Theme.px(52), inputFlow.implicitHeight + 2 * Theme.spXl)
-                Rectangle {
-                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                    height: 1; color: Theme.border
-                }
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: root._quiet ? Theme.px(18) : Theme.sp2xl
-                    anchors.rightMargin: Theme.sp2xl
-                    spacing: Theme.spMd
-                    PillButton {
-                        objectName: "cmd-back-to-results"
-                        visible: !!root._withinDocument
-                        small: true
-                        text: "‹ " + I18n.t("cmd.text.allResults")
-                        keyHint: "Esc"
-                        onClicked: root._leaveSections()
+                // Keep the caret on screen as long filters wrap onto more lines.
+                Item {
+                    Layout.fillWidth: true
+                    id: inputRow
+                    implicitHeight: Math.max(Theme.px(52), queryArea.implicitHeight + 2 * Theme.spXl)
+                    Rectangle {
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                        height: 1; color: Theme.border
                     }
-                    Icon {
-                        objectName: "cmd-prompt"
-                        visible: !root._withinDocument && (!root._quiet || root._commandsOnly())
-                        name: "chevron-right"
-                        size: Theme.iconSize - 2
-                        color: Theme.textMuted
-                    }
-                    Flow {
-                        id: inputFlow
-                        Layout.fillWidth: true
-                        Layout.alignment: Qt.AlignVCenter
-                        spacing: Theme.spSm
-                        Repeater {
-                            id: chipRep
-                            model: root.chips
-                            delegate: PropertyChip {
-                                id: chip
-                                required property var modelData
-                                required property int index
-                                objectName: "cmd-chip-" + chip.index
-                                small: !root._quiet
-                                removable: true
-                                // Plain chips; × only under the pointer (sheet H2/Q-Command, R4-078).
-                                removeOnHover: true
-                                key: root.chipKey(chip.modelData)
-                                value: root.chipValue(chip.modelData)
-                                tone: root.chipTone(chip.modelData)
-                                onRemoved: root.removeChip(chip.index)
-                            }
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: root._quiet ? Theme.px(18) : Theme.sp2xl
+                        anchors.rightMargin: Theme.sp2xl
+                        spacing: Theme.spMd
+                        PillButton {
+                            objectName: "cmd-back-to-results"
+                            visible: !!root._withinDocument
+                            small: true
+                            text: "‹ " + I18n.t("cmd.text.allResults")
+                            keyHint: "Esc"
+                            onClicked: root._leaveSections()
                         }
-                        TextField {
-                            id: searchField
-                            objectName: "cmd-field"
-                            ContextMenu.menu: TextEditMenu { editor: searchField }
-                            // The rest of the chips' row, or a row of its own.
-                            readonly property Item _lastChip: chipRep.count > 0 ? chipRep.itemAt(chipRep.count - 1) : null
-                            readonly property real _after: _lastChip ? _lastChip.x + _lastChip.width + inputFlow.spacing : 0
-                            width: inputFlow.width - _after >= Theme.px(200) ? inputFlow.width - _after : inputFlow.width
-                            height: root._quiet ? Theme.chipH : Theme.chipHSmall
-                            topPadding: 0; bottomPadding: 0
-                            leftPadding: Theme.sp2xs
-                            verticalAlignment: TextInput.AlignVCenter
-                            placeholderText: root.chips.length > 0 ? "" : I18n.t("cmd.placeholder")
-                            background: Item {}
-                            color: Theme.text
-                            placeholderTextColor: Theme.textDim
-                            font.pixelSize: root._quiet ? Theme.typeStep(1) : Theme.typeStep(2)
-                            selectByMouse: true
-                            onTextChanged: {
-                                if (root._sync) return;
-                                root._withinDocument = null;
-                                root.textOffset = 0;
-                                if (!root.commitTokens(false)) root._rebuild();
-                            }
-                            Keys.onDownPressed: root._move(1)
-                            Keys.onUpPressed: root._move(-1)
-                            Keys.onTabPressed: (event) => {
-                                root.commitTokens(true);
-                                event.accepted = true;
-                            }
-                            Keys.onPressed: (event) => {
-                                if (root._withinDocument && (event.key === Qt.Key_Escape
-                                        || (event.key === Qt.Key_Left && event.modifiers === Qt.AltModifier))) {
-                                    root._leaveSections();
-                                    event.accepted = true;
-                                    return;
-                                }
-                                if (event.key === Qt.Key_Right && root._selectedEntry && root._selectedEntry.sectionCount
-                                        && (event.modifiers === Qt.AltModifier || (event.modifiers === Qt.NoModifier
-                                            && !searchField.selectedText && searchField.cursorPosition === searchField.length))) {
-                                    root._showSections(root._selectedEntry);
-                                    event.accepted = true;
-                                    return;
-                                }
-                                const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
-                                if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
-                                    const step = event.key === Qt.Key_PageUp ? -1 : 1;
-                                    if ((event.modifiers & Qt.ControlModifier) && root.memoryMode)
-                                        root._pageMemory(root.memoryOffset + step * root.memoryPageSize);
-                                    else if (event.modifiers & Qt.ControlModifier)
-                                        root._pageText(root.textOffset + step * root.textPageSize);
-                                    else root._move(step * 5);
-                                    event.accepted = true;
-                                } else if (enter && (event.modifiers & Qt.ControlModifier)) {
-                                    root.showAllAsList();
-                                    event.accepted = true;
-                                } else if (enter) {
-                                    root.activateSelected();
-                                    event.accepted = true;
-                                } else if (event.key === Qt.Key_D && (event.modifiers & Qt.ControlModifier)
-                                           && root._selectedEntry && root._selectedEntry.kind === "task") {
-                                    root._toggleSelectedDone(root._selectedEntry.taskId);
-                                    event.accepted = true;
-                                } else if (event.key === Qt.Key_T && (event.modifiers & Qt.ControlModifier)
-                                           && root._selectedEntry && root._selectedEntry.kind === "task") {
-                                    root._toggleSelectedTimer(root._selectedEntry.taskId);
-                                    event.accepted = true;
-                                } else if (event.key === Qt.Key_S && (event.modifiers & Qt.ControlModifier)) {
-                                    root.requestQuery("save");
-                                    event.accepted = true;
-                                } else if (event.key === Qt.Key_Backspace && searchField.text.length === 0
-                                           && root.chips.length > 0) {
-                                    root.removeChip(root.chips.length - 1);
-                                    event.accepted = true;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Results, in groups.
-            ListView {
-                id: resultsView
-                objectName: "cmd-results"
-                Layout.fillWidth: true
-                Layout.preferredHeight: root._matches.length === 0 ? Theme.px(120)
-                                      : Math.min(resultsView.contentHeight + resultsView.topMargin + resultsView.bottomMargin,
-                                                 root._listMax)
-                clip: true
-                model: root._rows
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ThinScrollBar {}
-                topMargin: Theme.spSm
-                bottomMargin: Theme.spSm
-                Connections {
-                    target: root
-                    function on_SelectedIdxChanged() {
-                        const e = root._matches[root._selectedIdx];
-                        if (!e) return;
-                        const i = root._rows.indexOf(e);
-                        if (i >= 0) resultsView.positionViewAtIndex(i, ListView.Contain);
-                    }
-                }
-
-                delegate: Item {
-                    id: rowItem
-                    required property var modelData
-                    readonly property bool selected: !rowItem.modelData.header && rowItem.modelData._idx === root._selectedIdx
-                    // Nothing found: two centred lines, not a row (R3-135).
-                    readonly property bool isCreate: rowItem.modelData.kind === "create"
-                    width: ListView.view.width
-                    height: rowItem.modelData.header ? headText.implicitHeight + Theme.spLg + Theme.spXs
-                          : rowItem.isCreate ? Theme.px(120) - 2 * Theme.spSm
-                          : Math.max(Theme.px(36), rowTitle.implicitHeight + 2 * Theme.spMd)
-                    Column {
-                        objectName: "cmd-nothing"
-                        visible: rowItem.isCreate
-                        anchors.centerIn: parent
-                        width: parent.width - 2 * Theme.sp2xl
-                        spacing: Theme.spXs
-                        Text {
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            text: rowItem.isCreate ? I18n.t("cmd.nothingFor").arg(rowItem.modelData.text) : ""
-                            textFormat: Text.PlainText
-                            elide: Text.ElideMiddle
+                        Icon {
+                            objectName: "cmd-prompt"
+                            visible: !root._withinDocument && (!root._quiet || root._commandsOnly())
+                            name: root._commandsOnly() ? "chevron-right" : "search"
+                            size: Theme.iconSize
                             color: Theme.textMuted
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsMd
                         }
+                        Flickable {
+                            id: queryArea
+                            objectName: "cmd-input-area"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitHeight: Math.min(inputFlow.implicitHeight, Math.max(searchField.height, root._heightLimit / 4))
+                            clip: true
+                            contentHeight: inputFlow.implicitHeight
+                            contentWidth: width
+                            boundsBehavior: Flickable.StopAtBounds
+                            interactive: contentHeight > height
+                            flickableDirection: Flickable.VerticalFlick
+                            onContentHeightChanged: Qt.callLater(keepCaretVisible)
+                            onHeightChanged: Qt.callLater(keepCaretVisible)
+                            function keepCaretVisible() {
+                                if (searchField.activeFocus)
+                                    contentY = Math.max(0, contentHeight - height);
+                            }
+                            ScrollBar.vertical: ThinScrollBar {}
+                            Flow {
+                                id: inputFlow
+                                width: queryArea.width
+                                spacing: Theme.spSm
+                                Repeater {
+                                    id: chipRep
+                                    model: root.chips
+                                    delegate: PropertyChip {
+                                        id: chip
+                                        required property var modelData
+                                        required property int index
+                                        objectName: "cmd-chip-" + chip.index
+                                        width: Math.min(implicitWidth, Math.max(0, inputFlow.width))
+                                        small: !root._quiet
+                                        removable: true
+                                        // Plain chips; × only under the pointer (sheet H2/Q-Command, R4-078).
+                                        removeOnHover: true
+                                        key: root.chipKey(chip.modelData)
+                                        value: root.chipValue(chip.modelData)
+                                        tone: root.chipTone(chip.modelData)
+                                        onRemoved: root.removeChip(chip.index)
+                                    }
+                                }
+                                TextField {
+                                    id: searchField
+                                    objectName: "cmd-field"
+                                    ContextMenu.menu: TextEditMenu { editor: searchField }
+                                    // The rest of the chips' row, or a row of its own.
+                                    readonly property Item _lastChip: chipRep.count > 0 ? chipRep.itemAt(chipRep.count - 1) : null
+                                    readonly property real _after: _lastChip ? _lastChip.x + _lastChip.width + inputFlow.spacing : 0
+                                    width: inputFlow.width - _after >= Theme.px(200) ? inputFlow.width - _after : inputFlow.width
+                                    height: root._quiet ? Theme.chipH : Theme.chipHSmall
+                                    topPadding: 0; bottomPadding: 0
+                                    leftPadding: Theme.sp2xs
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    placeholderText: root.chips.length > 0 ? "" : I18n.t("cmd.placeholder")
+                                    background: Item {}
+                                    color: Theme.text
+                                    placeholderTextColor: Theme.textDim
+                                    font.pixelSize: root._quiet ? Theme.typeStep(1) : Theme.typeStep(2)
+                                    selectByMouse: true
+                                    onActiveFocusChanged: if (activeFocus) queryArea.keepCaretVisible()
+                                    onTextChanged: {
+                                        if (root._sync) return;
+                                        queryArea.keepCaretVisible();
+                                        root._withinDocument = null;
+                                        root.textOffset = 0;
+                                        if (!root.commitTokens(false)) root._rebuild();
+                                    }
+                                    Keys.onDownPressed: root._move(1)
+                                    Keys.onUpPressed: root._move(-1)
+                                    Keys.onTabPressed: (event) => {
+                                        event.accepted = root.commitTokens(true);
+                                    }
+                                    Keys.onPressed: (event) => {
+                                        if (root._withinDocument && (event.key === Qt.Key_Escape
+                                                || (event.key === Qt.Key_Left && event.modifiers === Qt.AltModifier))) {
+                                            root._leaveSections();
+                                            event.accepted = true;
+                                            return;
+                                        }
+                                        if (event.key === Qt.Key_Right && root._selectedEntry && root._selectedEntry.sectionCount
+                                                && (event.modifiers === Qt.AltModifier || (event.modifiers === Qt.NoModifier
+                                                    && !searchField.selectedText && searchField.cursorPosition === searchField.length))) {
+                                            root._showSections(root._selectedEntry);
+                                            event.accepted = true;
+                                            return;
+                                        }
+                                        if (searchField.inputMethodComposing) return;
+                                        const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
+                                        if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                                            const step = event.key === Qt.Key_PageUp ? -1 : 1;
+                                            if ((event.modifiers & Qt.ControlModifier) && root.memoryMode)
+                                                root._pageMemory(root.memoryOffset + step * root.memoryPageSize);
+                                            else if (event.modifiers & Qt.ControlModifier)
+                                                root._pageText(root.textOffset + step * root.textPageSize);
+                                            else root._move(step * 5);
+                                            event.accepted = true;
+                                        } else if (enter && (event.modifiers & Qt.ControlModifier)) {
+                                            root.showAllAsList();
+                                            event.accepted = true;
+                                        } else if (enter) {
+                                            root.activateSelected();
+                                            event.accepted = true;
+                                        } else if (event.key === Qt.Key_D && (event.modifiers & Qt.ControlModifier)
+                                                   && root._selectedEntry && root._selectedEntry.kind === "task") {
+                                            if (!event.isAutoRepeat) root._toggleSelectedDone(root._selectedEntry.taskId);
+                                            event.accepted = true;
+                                        } else if (event.key === Qt.Key_T && (event.modifiers & Qt.ControlModifier)
+                                                   && root._selectedEntry && root._selectedEntry.kind === "task") {
+                                            if (!event.isAutoRepeat) root._toggleSelectedTimer(root._selectedEntry.taskId);
+                                            event.accepted = true;
+                                        } else if (event.key === Qt.Key_S && (event.modifiers & Qt.ControlModifier)) {
+                                            root.requestQuery("save");
+                                            event.accepted = true;
+                                        } else if (event.key === Qt.Key_Backspace && searchField.text.length === 0
+                                                   && root.chips.length > 0) {
+                                            root.removeChip(root.chips.length - 1);
+                                            event.accepted = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Results, in groups.
+                ListView {
+                    id: resultsView
+                    objectName: "cmd-results"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumHeight: 0
+                    Layout.preferredHeight: root._resultsHeight
+                    clip: true
+                    model: root._rows
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ThinScrollBar {}
+                    topMargin: Theme.spSm
+                    bottomMargin: Theme.spSm
+                    Connections {
+                        target: root
+                        function on_SelectedIdxChanged() {
+                            const e = root._matches[root._selectedIdx];
+                            if (!e) return;
+                            const i = root._rows.indexOf(e);
+                            if (i >= 0) resultsView.positionViewAtIndex(i, ListView.Contain);
+                        }
+                    }
+
+                    delegate: Item {
+                        id: rowItem
+                        required property var modelData
+                        readonly property bool selected: !rowItem.modelData.header && rowItem.modelData._idx === root._selectedIdx
+                        // Nothing found: two centred lines, not a row (R3-135).
+                        readonly property bool isCreate: rowItem.modelData.kind === "create"
+                        readonly property bool narrow: width < Theme.px(516)
+                        readonly property string secondary: rowItem.modelData.note || rowItem.modelData.sub || ""
+                        width: ListView.view.width
+                        height: rowItem.modelData.header ? headText.implicitHeight + Theme.spLg + Theme.spXs
+                              : rowItem.isCreate ? Theme.px(120) - 2 * Theme.spSm
+                              : Math.max(Theme.px(36), rowTitle.implicitHeight + 2 * Theme.spMd)
+                        Column {
+                            objectName: "cmd-nothing"
+                            visible: rowItem.isCreate
+                            anchors.centerIn: parent
+                            width: Math.max(0, parent.width - 2 * Theme.sp2xl)
+                            spacing: Theme.spXs
+                            Text {
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                text: rowItem.isCreate ? I18n.t("cmd.nothingFor").arg(rowItem.modelData.text) : ""
+                                textFormat: Text.PlainText
+                                elide: Text.ElideMiddle
+                                color: Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsMd
+                            }
+                            Text {
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                text: rowItem.isCreate ? I18n.t("cmd.createLine").arg(AppController.keyText("Return")).arg(rowItem.modelData.text) : ""
+                                textFormat: Text.PlainText
+                                elide: Text.ElideMiddle
+                                color: createCA.hovered ? Theme.textMuted : Theme.textDim
+                                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsMd
+                                ClickArea {
+                                    id: createCA
+                                    label: parent.text
+                                    onActivated: {
+                                        root._selectedIdx = rowItem.modelData._idx;
+                                        root.activateSelected();
+                                    }
+                                }
+                            }
+                        }
+
                         Text {
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            text: rowItem.isCreate ? I18n.t("cmd.createLine").arg(AppController.keyText("Return")).arg(rowItem.modelData.text) : ""
+                            id: headText
+                            visible: rowItem.modelData.header === true
+                            anchors.left: parent.left; anchors.leftMargin: Theme.sp2xl
+                            anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.spXs
                             textFormat: Text.PlainText
-                            elide: Text.ElideMiddle
-                            color: createCA.hovered ? Theme.textMuted : Theme.textDim
-                            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                            anchors.right: parent.right; anchors.rightMargin: Theme.sp2xl
+                            elide: Text.ElideRight
+                            text: rowItem.modelData.header ? rowItem.modelData.label : ""
+                            color: root._quiet ? Theme.textDim : Theme.textMuted
                             font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsMd
-                            ClickArea {
-                                id: createCA
-                                label: parent.text
-                                onActivated: {
+                            font.pixelSize: Theme.fsXs
+                        }
+                        Rectangle {
+                            visible: !rowItem.modelData.header && !rowItem.isCreate
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.spSm; anchors.rightMargin: Theme.spSm
+                            radius: Theme.radiusMd
+                            color: rowItem.selected ? Theme.rowHighlight : "transparent"
+                            // The selected row's marker (bold): a bright line on
+                            // its left edge, 3:1 against the panel.
+                            Rectangle {
+                                objectName: "palette-row-marker"
+                                visible: rowItem.selected && !root._quiet
+                                anchors.left: parent.left
+                                anchors.top: parent.top; anchors.bottom: parent.bottom
+                                width: 2
+                                color: Theme.focusRing
+                            }
+                            RowLayout {
+                                z: 1
+                                anchors.fill: parent
+                                anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
+                                spacing: Theme.spMd
+                                Column {
+                                    id: rowTitle
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    spacing: Theme.sp2xs
+                                    Text {
+                                        id: rowLabel
+                                        width: parent.width
+                                        text: rowItem.modelData.label || ""
+                                        textFormat: Text.PlainText
+                                        color: rowItem.modelData.off || rowItem.modelData.archived ? Theme.textDim
+                                             : rowItem.selected || !root._quiet ? Theme.text : Theme.textMuted
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsMd
+                                        font.weight: rowItem.modelData.kind === "task" && !root._quiet ? Theme.fwTitle : Theme.fwBody
+                                        elide: Text.ElideRight
+                                        maximumLineCount: rowItem.narrow ? 2 : 1
+                                        wrapMode: rowItem.narrow ? Text.Wrap : Text.NoWrap
+                                    }
+                                    Text {
+                                        visible: text.length > 0
+                                        width: parent.width
+                                        textFormat: Text.StyledText
+                                        text: rowItem.modelData._snippet || ""
+                                        color: Theme.textMuted
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsSm
+                                        elide: Text.ElideRight
+                                        maximumLineCount: 1
+                                    }
+                                    Text {
+                                        visible: rowItem.narrow && !!text
+                                        width: parent.width
+                                        textFormat: Text.PlainText
+                                        text: rowItem.secondary
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsXs
+                                        color: Theme.textMuted
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                                Text {
+                                    visible: !rowItem.narrow && !!text
+                                    Layout.maximumWidth: Math.min(Theme.px(260), rowItem.width * 0.3)
+                                    textFormat: Text.PlainText
+                                    text: rowItem.secondary
+                                    color: Theme.textMuted
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsXs
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    visible: !!rowItem.modelData.kind && rowItem.modelData.kind !== "task"
+                                             && rowItem.modelData.kind !== "action" && rowItem.modelData.kind !== "command"
+                                             && rowItem.modelData.kind !== "more" && rowItem.modelData.kind !== "create"
+                                             && rowItem.modelData.kind !== "note" && rowItem.modelData.kind !== "docPage"
+                                             && rowItem.modelData.kind !== "event"
+                                    textFormat: Text.PlainText
+                                    text: rowItem.modelData.kind ? root._kindLabel(rowItem.modelData.kind) : ""
+                                    color: Theme.textDim
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsXs
+                                }
+                                PillButton {
+                                    objectName: "cmd-matching-sections"
+                                    visible: Number(rowItem.modelData.sectionCount || 0) > 1
+                                    small: true
+                                    text: visible ? I18n.count(rowItem.modelData.sectionCount, "cmd.text.sections") + " ›" : ""
+                                    actionHint: I18n.t("cmd.text.sectionsTip")
+                                    keyHint: rowItem.narrow ? "" : "→"
+                                    onClicked: root._showSections(rowItem.modelData)
+                                }
+                                // Shortcuts stay stable as selection moves.
+                                Text {
+                                    Layout.minimumWidth: 0
+                                    Layout.maximumWidth: Math.max(0, rowItem.width * 0.21)
+                                    elide: Text.ElideRight
+                                    horizontalAlignment: Text.AlignRight
+                                    textFormat: Text.PlainText
+                                    text: root._k(rowItem.modelData.keys)
+                                    visible: !rowItem.modelData.sectionCount && text.length > 0 && !rowItem.narrow
+                                    color: root._quiet ? Theme.textDim : Theme.textMuted
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: Theme.fsXs
+                                }
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                enabled: !rowItem.modelData.off
+                                // A rebuilt list can appear under a stationary mouse after typing.
+                                // Only a deliberate move should replace a keyboard selection.
+                                onPositionChanged: root._selectedIdx = rowItem.modelData._idx
+                                onClicked: {
                                     root._selectedIdx = rowItem.modelData._idx;
                                     root.activateSelected();
                                 }
@@ -1693,203 +1864,108 @@ Popup {
                         }
                     }
 
+                    // Empty state: nothing typed yet, or nothing found.
+                    EmptyState {
+                        objectName: "palette-empty"
+                        visible: root._matches.length === 0
+                        anchors.centerIn: parent
+                        width: Math.min(parent.width - 2 * Theme.sp3xl, Theme.px(380))
+                        compact: true
+                        title: root.memoryMode ? I18n.t("cmd.group.errorMemory") :
+                               searchField.text.length === 0 ? I18n.t("palette.empty.start") : I18n.t("palette.empty.miss")
+                        line: root.memoryMode ? I18n.t(root.memoryBusy ? "cmd.memory.working"
+                                : root._memoryQuery ? "cmd.memory.none" : "cmd.memory.empty") :
+                              searchField.text.length === 0 ? "" : I18n.t("palette.empty.missHint")
+                    }
+                }
+
+                // The footer. Bold: the keys (↵ выполнить · Tab · Ctrl ↵);
+                // quiet: the language in one line. Tab's offer replaces both.
+                Item {
+                    Layout.fillWidth: true
+                    id: footer
+                    implicitHeight: footText.implicitHeight + (root._quiet ? Theme.spMd + Theme.spLg : 2 * Theme.spMd)
+                    Rectangle {
+                        visible: !root._quiet
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                        height: 1; color: Theme.border
+                    }
                     Text {
-                        id: headText
-                        visible: rowItem.modelData.header === true
-                        anchors.left: parent.left; anchors.leftMargin: Theme.sp2xl
-                        anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.spXs
-                        textFormat: Text.PlainText
+                        id: footText
+                        objectName: "cmd-hints"
+                        anchors.left: parent.left; anchors.leftMargin: root._quiet ? Theme.px(18) : Theme.sp2xl
                         anchors.right: parent.right; anchors.rightMargin: Theme.sp2xl
-                        elide: Text.ElideRight
-                        text: rowItem.modelData.header ? rowItem.modelData.label : ""
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.verticalCenterOffset: root._quiet ? -Theme.spXs : 0
+                        readonly property var pending: root._parse.tokens
+                            ? root._parse.tokens.filter(t => !root.chips.some(c => c.clause === t.clause)) : []
+                        function k(key) {
+                            return "<b><font face=\"" + Theme.fontMono + "\" color=\"" + Theme.text + "\">" + key + "</font></b>";
+                        }
+                        textFormat: pending.length > 0 ? Text.PlainText : Text.StyledText
+                        text: pending.length > 0
+                              ? I18n.t("cmd.tabHint").arg(pending.map(t => root.chipKey(t) + " " + root.chipValue(t)).join(" · "))
+                              : root._quiet ? I18n.t("cmd.quietHint").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+                              : hints()
+                        function hints() {
+                            const e = root._selectedEntry;
+                            const hints = [];
+                            if (e && !e.off && e.kind !== "create") {
+                                const opens = ["task", "note", "event", "person", "docPage", "setting"].includes(e.kind);
+                                hints.push(k("↵") + " " + I18n.t(opens ? "cmd.hint.open" : "cmd.hint.run"));
+                            }
+                            if (root._parse.query && Number(root._parse.total) > 0)
+                                hints.push(k(root._k(AppController.keyText("Ctrl+Return"))) + " " + I18n.t("cmd.hint.list"));
+                            if (!hints.length || (e && e.kind === "create"))
+                                hints.push(k("Esc") + " " + I18n.t(root._withinDocument ? "cmd.hint.back" : "cmd.hint.close"));
+                            return hints.join("&nbsp;&nbsp;&nbsp;&nbsp;");
+                        }
                         color: root._quiet ? Theme.textDim : Theme.textMuted
                         font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
+                        font.pixelSize: Theme.fsSm
+                        elide: Text.ElideRight
                     }
-                    Rectangle {
-                        visible: !rowItem.modelData.header && !rowItem.isCreate
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.spSm; anchors.rightMargin: Theme.spSm
-                        radius: Theme.radiusMd
-                        color: rowItem.selected ? Theme.rowHighlight : "transparent"
-                        // The selected row's marker (bold): a bright line on
-                        // its left edge, 3:1 against the panel.
-                        Rectangle {
-                            objectName: "palette-row-marker"
-                            visible: rowItem.selected && !root._quiet
-                            anchors.left: parent.left
-                            anchors.top: parent.top; anchors.bottom: parent.bottom
-                            width: 2
-                            color: Theme.focusRing
-                        }
-                        RowLayout {
-                            z: 1
-                            anchors.fill: parent
-                            anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
-                            spacing: Theme.spMd
-                            Column {
-                                id: rowTitle
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: Math.min(Theme.px(176), rowItem.width * 0.45)
-                                spacing: Theme.sp2xs
-                                Text {
-                                id: rowLabel
-                                width: parent.width
-                                text: rowItem.modelData.label || ""
-                                textFormat: Text.PlainText
-                                color: rowItem.modelData.off || rowItem.modelData.archived ? Theme.textDim
-                                     : rowItem.selected || !root._quiet ? Theme.text : Theme.textMuted
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsMd
-                                font.weight: rowItem.modelData.kind === "task" && !root._quiet ? Theme.fwTitle : Theme.fwBody
-                                elide: Text.ElideRight
-                                }
-                                Text {
-                                    visible: text.length > 0
-                                    width: parent.width
-                                    textFormat: Text.StyledText
-                                    text: rowItem.modelData._snippet || ""
-                                    color: Theme.textMuted
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsSm
-                                    elide: Text.ElideRight
-                                    maximumLineCount: 1
-                                }
-                            }
-                            Text {
-                                visible: text.length > 0
-                                Layout.maximumWidth: Math.min(Theme.px(260), rowItem.width * 0.3)
-                                textFormat: Text.PlainText
-                                text: rowItem.modelData.note || rowItem.modelData.sub || ""
-                                color: Theme.textMuted
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                visible: !!rowItem.modelData.kind && rowItem.modelData.kind !== "task"
-                                         && rowItem.modelData.kind !== "action" && rowItem.modelData.kind !== "command"
-                                         && rowItem.modelData.kind !== "more" && rowItem.modelData.kind !== "create"
-                                         && rowItem.modelData.kind !== "note" && rowItem.modelData.kind !== "docPage"
-                                         && rowItem.modelData.kind !== "event"
-                                textFormat: Text.PlainText
-                                text: rowItem.modelData.kind ? root._kindLabel(rowItem.modelData.kind) : ""
-                                color: Theme.textDim
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
-                            }
-                            PillButton {
-                                objectName: "cmd-matching-sections"
-                                visible: Number(rowItem.modelData.sectionCount || 0) > 1
-                                small: true
-                                text: visible ? I18n.count(rowItem.modelData.sectionCount, "cmd.text.sections") + " ›" : ""
-                                actionHint: I18n.t("cmd.text.sectionsTip")
-                                keyHint: "→"
-                                onClicked: root._showSections(rowItem.modelData)
-                            }
-                            // The key column: right-aligned, as wide as "Ctrl S".
-                            Text {
-                                Layout.minimumWidth: root._quiet ? 0 : Theme.px(56)
-                                horizontalAlignment: Text.AlignRight
-                                textFormat: Text.PlainText
-                                text: root._k(rowItem.modelData.keys
-                                              || (rowItem.modelData.kind === "task" && (rowItem.selected || !root._quiet)
-                                                  ? AppController.keyText("Return") : ""))
-                                visible: !rowItem.modelData.sectionCount && (text.length > 0 || !root._quiet)
-                                color: root._quiet ? Theme.textDim : Theme.textMuted
-                                font.family: Theme.fontMono
-                                font.pixelSize: Theme.fsXs
-                            }
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onEntered: if (!rowItem.modelData.off) root._selectedIdx = rowItem.modelData._idx
-                            onClicked: {
-                                root._selectedIdx = rowItem.modelData._idx;
-                                root.activateSelected();
-                            }
-                        }
-                    }
-                }
-
-                // Empty state: nothing typed yet, or nothing found.
-                EmptyState {
-                    objectName: "palette-empty"
-                    visible: root._matches.length === 0
-                    anchors.centerIn: parent
-                    width: Math.min(parent.width - 2 * Theme.sp3xl, Theme.px(380))
-                    compact: true
-                    title: root.memoryMode ? I18n.t("cmd.group.errorMemory") :
-                           searchField.text.length === 0 ? I18n.t("palette.empty.start") : I18n.t("palette.empty.miss")
-                    line: root.memoryMode ? I18n.t(root.memoryBusy ? "cmd.memory.working"
-                            : root._memoryQuery ? "cmd.memory.none" : "cmd.memory.empty") :
-                          searchField.text.length === 0 ? "" : I18n.t("palette.empty.missHint")
-                }
-            }
-
-            // The footer. Bold: the keys (↵ выполнить · Tab · Ctrl ↵);
-            // quiet: the language in one line. Tab's offer replaces both.
-            Item {
-                Layout.fillWidth: true
-                Layout.preferredHeight: footText.implicitHeight + (root._quiet ? Theme.spMd + Theme.spLg : 2 * Theme.spMd)
-                Rectangle {
-                    visible: !root._quiet
-                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                    height: 1; color: Theme.border
-                }
-                Text {
-                    id: footText
-                    objectName: "cmd-hints"
-                    anchors.left: parent.left; anchors.leftMargin: root._quiet ? Theme.px(18) : Theme.sp2xl
-                    anchors.right: parent.right; anchors.rightMargin: Theme.sp2xl
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.verticalCenterOffset: root._quiet ? -Theme.spXs : 0
-                    readonly property var pending: root._parse.tokens
-                        ? root._parse.tokens.filter(t => !root.chips.some(c => c.clause === t.clause)) : []
-                    function k(key) {
-                        return "<b><font face=\"" + Theme.fontMono + "\" color=\"" + Theme.text + "\">" + key + "</font></b>";
-                    }
-                    textFormat: pending.length > 0 ? Text.PlainText : Text.StyledText
-                    text: pending.length > 0
-                          ? I18n.t("cmd.tabHint").arg(pending.map(t => root.chipKey(t) + " " + root.chipValue(t)).join(" · "))
-                          : root._quiet ? I18n.t("cmd.quietHint").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-                          : footText.k("↵") + " " + I18n.t("cmd.hint.run") + "&nbsp;&nbsp;&nbsp;&nbsp;"
-                            + footText.k("Tab") + " " + I18n.t("cmd.hint.tab") + "&nbsp;&nbsp;&nbsp;&nbsp;"
-                            + footText.k(root._k(AppController.keyText("Ctrl+Return"))) + " " + I18n.t("cmd.hint.list")
-                    color: root._quiet ? Theme.textDim : Theme.textMuted
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                    elide: Text.ElideRight
                 }
             }
         }
-        }
 
-        // "Один язык везде": its own card beside the line (bold only);
-        // when searching tasks or notes, turns into a live preview with quick actions.
-        Item {
+        // Keep the search field and the selected row in place as the pointer
+        // crosses from results into a preview, even for long notes and checklists.
+        Flickable {
+            id: side
             objectName: "cmd-syntax"
             visible: root._cardFits
             Layout.preferredWidth: root._cardW
-            Layout.alignment: Qt.AlignTop
-            Layout.preferredHeight: (root._showPreview ? prevCol.implicitHeight : synCol.implicitHeight) + 2 * Theme.sp2xl
+            Layout.minimumWidth: root._cardW
+            Layout.fillHeight: true
+            Layout.topMargin: 1
+            Layout.bottomMargin: 1
+            contentWidth: width
+            contentHeight: (root._showPreview ? prevCol.implicitHeight : synCol.implicitHeight) + 2 * Theme.sp2xl
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            ScrollBar.vertical: ThinScrollBar {}
+            Connections {
+                target: root
+                function on_SelectedEntryChanged() { side.contentY = 0; }
+            }
             Rectangle {
-                anchors.fill: parent
-                color: Theme.panel2
-                radius: Theme.modalRadius
-                border.width: 1
-                border.color: Theme.border
+                x: 0
+                y: side.contentY
+                width: 1
+                height: side.height
+                color: Theme.border
             }
             ColumnLayout {
                 id: prevCol
                 objectName: "cmd-preview"
                 visible: root._showPreview
-                anchors.fill: parent
-                anchors.margins: Theme.sp2xl
-                spacing: Theme.spMd
-                readonly property var entry: root._selectedEntry || ({})
+                x: Theme.sp2xl
+                y: Theme.sp2xl
+                width: Math.max(0, side.width - 2 * Theme.sp2xl)
+                spacing: Theme.spLg
+                readonly property var entry: root._cardFits && root._showPreview && root._selectedEntry || ({})
                 readonly property bool isTask: entry.kind === "task" && (!entry.profileId || entry.profileId === AppController.activeProfileId)
                 readonly property bool isNote: entry.kind === "note"
                 readonly property var taskData: {
@@ -1907,61 +1983,86 @@ Popup {
                 readonly property bool isDone: isTask && taskData.id
                                                ? AppController.statusCategory(taskData.status || "") === "done"
                                                : false
-                Text {
-                    textFormat: Text.PlainText
-                    text: prevCol.taskData.reminder ? I18n.t("eventLog.src.reminder") + " · "
-                          + TaskDates.reminderText(prevCol.taskData.remindAt, AppController.today)
-                        : prevCol.isTask ? I18n.t("cmd.preview.task") : I18n.t("cmd.preview.note")
-                    color: Theme.textDim
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsXs
+                readonly property string columnName: {
+                    if (!prevCol.isTask || !prevCol.taskData.status) return "";
+                    const status = AppController.statuses.find(st => st.id === prevCol.taskData.status);
+                    return status ? status.name : String(prevCol.taskData.status);
+                }
+                readonly property string due: prevCol.isTask ? root._dateLabel(prevCol.taskData, false) : ""
+                readonly property string plan: prevCol.isTask && !TaskDates.sameSlot(prevCol.taskData.dueAt,
+                    prevCol.taskData.dueHasTime, prevCol.taskData.scheduledAt, prevCol.taskData.scheduledHasTime)
+                    ? root._dateLabel(prevCol.taskData, true) : ""
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spSm
+                    StatusRing {
+                        visible: prevCol.isTask && !!prevCol.taskData.status
+                        category: visible ? AppController.statusCategory(prevCol.taskData.status) : "todo"
+                        size: Theme.fsSm
+                    }
+                    Text {
+                        objectName: "cmd-preview-meta"
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: prevCol.taskData.reminder ? I18n.t("eventLog.src.reminder") + " · "
+                                  + TaskDates.reminderText(prevCol.taskData.remindAt, AppController.today)
+                            : prevCol.isTask ? [prevCol.entry.key || prevCol.taskData.externalKey || prevCol.taskData.id,
+                                  prevCol.taskData.archived ? I18n.t("cmd.archived") : prevCol.columnName].filter(Boolean).join("  ·  ")
+                            : prevCol.entry.sub || I18n.t("cmd.preview.note")
+                        color: Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        elide: Text.ElideMiddle
+                    }
+                    Text {
+                        visible: prevCol.isTask && Theme.priorityShown(prevCol.taskData.priority)
+                        textFormat: Text.PlainText
+                        text: prevCol.taskData.priority || ""
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.fsSm
+                        color: Theme.priorityInk(text)
+                    }
                 }
                 Text {
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
-                    text: prevCol.isTask
-                          ? ((prevCol.taskData.key || prevCol.taskData.id || "") + (prevCol.taskData.title ? " · " + prevCol.taskData.title : ""))
-                          : (prevCol.entry.label || "")
+                    text: prevCol.isTask ? prevCol.taskData.title || prevCol.entry.label || "" : prevCol.entry.label || ""
                     wrapMode: Text.Wrap
-                    maximumLineCount: 2
+                    maximumLineCount: 3
                     elide: Text.ElideRight
                     color: Theme.text
                     font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsMd
+                    font.pixelSize: Theme.fsLg
                     font.weight: Theme.fwHeading
                 }
-                Flow {
-                    Layout.fillWidth: true
-                    visible: prevCol.isTask && !!prevCol.taskData.id
-                    spacing: Theme.spXs
-                    PropertyChip {
-                        small: true
-                        visible: !!(prevCol.taskData.status)
-                        key: I18n.t("query.key.status")
-                        value: {
-                            const id = prevCol.taskData.status;
-                            if (!id) return "";
-                            const status = AppController.statuses.find(st => st.id === id);
-                            return status ? status.name : String(id);
+                Repeater {
+                    model: [prevCol.due, prevCol.plan, String(prevCol.taskData.branch || "")]
+                    delegate: RowLayout {
+                        id: fact
+                        required property int index
+                        required property string modelData
+                        objectName: "cmd-preview-fact-" + index
+                        visible: fact.modelData.length > 0
+                        Layout.fillWidth: true
+                        spacing: Theme.spSm
+                        Icon {
+                            name: fact.index === 0 ? "flag" : fact.index === 1 ? "calendar" : "branch"
+                            size: Theme.fsSm
+                            color: factLabel.color
                         }
-                    }
-                    PropertyChip {
-                        small: true
-                        visible: !!(prevCol.taskData.priority)
-                        key: I18n.t("query.key.priority")
-                        value: prevCol.taskData.priority || ""
-                    }
-                    PropertyChip {
-                        small: true
-                        visible: !!(prevCol.taskData.branch)
-                        key: I18n.t("cmd.preview.branch")
-                        value: prevCol.taskData.branch || ""
-                    }
-                    PropertyChip {
-                        small: true
-                        visible: !!(prevCol.taskData.dueAt)
-                        key: I18n.t("cmd.preview.due")
-                        value: prevCol.taskData.dueAt ? I18n.fmtDate(new Date(prevCol.taskData.dueAt), "short") : ""
+                        Text {
+                            id: factLabel
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: fact.modelData
+                            font.family: fact.index === 2 ? Theme.fontMono : Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                            elide: fact.index === 2 ? Text.ElideMiddle : Text.ElideRight
+                            color: fact.index === 0 && !prevCol.isDone && !prevCol.taskData.archived
+                                   && TaskDates.daysFrom(prevCol.taskData.dueAt, AppController.today) < 0
+                                   ? Theme.danger : Theme.textMuted
+                            Accessible.name: fact.index === 2 ? I18n.t("cmd.preview.branch") + " " + text : text
+                        }
                     }
                 }
                 Text {
@@ -1979,16 +2080,25 @@ Popup {
                 ColumnLayout {
                     Layout.fillWidth: true
                     visible: prevCol.isTask && prevCol.checklistItems.length > 0
-                    spacing: Theme.sp2xs
+                    spacing: Theme.spSm
                     Text {
+                        Layout.fillWidth: true
                         textFormat: Text.PlainText
-                        text: I18n.t("cmd.preview.checklist")
-                        color: Theme.textDim
+                        text: I18n.t("cmd.preview.checklist") + "  " + prevCol.checklistItems.filter(c => c.done).length
+                              + "/" + prevCol.checklistItems.length
+                        elide: Text.ElideRight
+                        color: Theme.textMuted
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsXs
                     }
                     Repeater {
-                        model: prevCol.checklistItems.slice(0, 3)
+                        // Include the first unfinished step even after a long run of completed ones.
+                        model: {
+                            const items = prevCol.checklistItems;
+                            const next = items.findIndex(c => !c.done);
+                            const start = Math.max(0, Math.min(next - 1, items.length - 3));
+                            return items.slice(start, start + 3);
+                        }
                         delegate: Text {
                             id: pvStep
                             required property var modelData
@@ -2009,7 +2119,7 @@ Popup {
                             }
                             color: pvStep.modelData.done ? Theme.textDim : Theme.textMuted
                             font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsXs
+                            font.pixelSize: Theme.fsSm
                             elide: Text.ElideRight
                         }
                     }
@@ -2032,19 +2142,21 @@ Popup {
                     spacing: Theme.spXs
                     PillButton {
                         primary: true
-                        solid: Style.fills
                         small: true
+                        objectName: "cmd-preview-open"
                         text: I18n.t("cmd.preview.open")
                         onClicked: root.activateSelected()
                     }
                     PillButton {
-                        visible: prevCol.isTask
+                        objectName: "cmd-preview-done"
+                        visible: prevCol.isTask && !!prevCol.taskData.id
                         small: true
                         text: I18n.t(IntegrationActivity.taskCompletionKey(prevCol.taskData, prevCol.isDone, true))
                         onClicked: root._toggleSelectedDone(prevCol.entry.taskId)
                     }
                     PillButton {
-                        visible: prevCol.isTask
+                        objectName: "cmd-preview-timer"
+                        visible: prevCol.isTask && !!prevCol.taskData.id
                         small: true
                         text: prevCol.taskData.isTiming ? I18n.t("cmd.preview.timerStop") : I18n.t("cmd.preview.timerStart")
                         onClicked: root._toggleSelectedTimer(prevCol.entry.taskId)
@@ -2054,8 +2166,9 @@ Popup {
             ColumnLayout {
                 id: synCol
                 visible: !root._showPreview
-                anchors.fill: parent
-                anchors.margins: Theme.sp2xl
+                x: Theme.sp2xl
+                y: Theme.sp2xl
+                width: Math.max(0, side.width - 2 * Theme.sp2xl)
                 spacing: 0
                 Text {
                     textFormat: Text.PlainText
@@ -2089,7 +2202,8 @@ Popup {
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: Theme.spLg
                             Text {
-                                Layout.preferredWidth: Theme.px(120)
+                                Layout.preferredWidth: Theme.px(128)
+                            wrapMode: Text.Wrap
                                 textFormat: Text.PlainText
                                 text: I18n.t("cmd.syntax." + syn.modelData + ".example")
                                 color: Theme.text

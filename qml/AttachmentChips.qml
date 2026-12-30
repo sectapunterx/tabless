@@ -22,6 +22,7 @@ Flow {
     // What "remove" means for the caller: the task editor detaches the file,
     // the notes editor takes the link out of the text.
     signal removeRequested(string attachmentId, string name)
+    signal chipFocused(Item target)
 
     spacing: Theme.spSm
 
@@ -91,7 +92,7 @@ Flow {
             readonly property bool broken: !modelData.exists
             objectName: "att-chip-" + attId
             radius: Theme.radiusMd
-            color: chipHover.hovered ? Theme.panel3 : Theme.panel2
+            color: chipHover.hovered ? Theme.surfaceCardHover : Theme.surfaceCard
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             border.color: chip.broken ? Theme.danger : Theme.border
             border.width: 1
@@ -100,6 +101,7 @@ Flow {
             implicitWidth: Math.min(root.width > 0 ? root.width : Infinity, chipRow.implicitWidth + 2 * Theme.spMd)
             implicitHeight: chipRow.implicitHeight + 2 * Theme.spXs
             activeFocusOnTab: true
+            onActiveFocusChanged: if (activeFocus) root.chipFocused(chip)
             Accessible.role: Accessible.Button
             Accessible.name: chip.broken ? I18n.t("att.chip.missing").arg(chip.attName)
                                          : chip.attName + ", " + String(modelData.sizeText || "")
@@ -173,7 +175,7 @@ Flow {
                 spacing: chip.compact ? Theme.spXs : Theme.spSm
                 Icon {
                     name: chip.broken ? "warning" : (chip.modelData.isImage ? "image" : "doc")
-                    color: chip.broken ? Theme.danger : Theme.textMuted
+                    color: chip.broken ? Theme.danger : chipHover.hovered ? Theme.accentStrong : Theme.textMuted
                     size: Theme.px(15)
                 }
                 Text {
@@ -182,6 +184,8 @@ Flow {
                     text: chip.attName
                     textFormat: Text.PlainText
                     color: chip.broken ? Theme.danger : Theme.text
+                    font.family: Theme.fontUi
+                    font.weight: Theme.fwTitle
                     font.pixelSize: Theme.fsSm
                     font.strikeout: chip.broken
                     elide: Text.ElideMiddle
@@ -193,7 +197,7 @@ Flow {
                     visible: !chip.compact || chip.broken
                     textFormat: Text.PlainText
                     text: chip.broken ? I18n.t("att.chip.missingShort") : String(chip.modelData.sizeText || "")
-                    color: chip.broken ? Theme.danger : Theme.textDim
+                    color: chip.broken ? Theme.danger : Theme.textMuted
                     font.features: Theme.tabularNums
                     font.pixelSize: Theme.fsXs
                 }

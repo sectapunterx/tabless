@@ -27,6 +27,7 @@ SmallDialog {
                                  ? ({ ok: true, unchanged: true })
                                  : AppController.parsePingWhen(whenField.text)
 
+    preferredWidth: Theme.px(488)
     title: I18n.t(root.isNew ? "editor.person.new" : "editor.person.edit")
     fact: [root.draft.role || "", !root.isNew && root.draft.id ? "@" + root.draft.id : "",
            root._restored ? I18n.t("person.restored") : ""].filter(Boolean).join(" · ")
@@ -46,6 +47,15 @@ SmallDialog {
         autoRepeat: false
         enabled: root.opened && !discard.visible
         onActivated: root.dismissTop()
+    }
+
+    Shortcut {
+        sequences: ["Ctrl+Return", "Ctrl+Enter"]
+        autoRepeat: false
+        enabled: root.opened && !discard.visible && root.activeFocus
+                 && !nameField.input.inputMethodComposing && !questionField.input.inputMethodComposing
+                 && !whenField.input.inputMethodComposing
+        onActivated: root._save()
     }
 
     DiscardPrompt {
@@ -70,9 +80,12 @@ SmallDialog {
     }
     function _checkpoint(clear = false) {
         if (!root._key || root._owner !== AppController.activeProfileId) return;
-        const focus = nameField.input.activeFocus ? nameField : whenField.input.activeFocus ? whenField : questionField;
+        const field = nameField.input.activeFocus ? nameField.fieldName : whenField.input.activeFocus
+                    ? whenField.fieldName : questionField.fieldName;
+        const cursor = nameField.input.activeFocus ? nameField.input.cursorPosition : whenField.input.activeFocus
+                     ? whenField.input.cursorPosition : questionField.input.cursorPosition;
         const text = !clear && root.dirty ? JSON.stringify({before: root._before, name: nameField.text,
-            question: questionField.text, when: whenField.text, field: focus.fieldName, cursor: focus.input.cursorPosition}) : "";
+            question: questionField.text, when: whenField.text, field, cursor}) : "";
         if (text === root._stored) return;
         if ((AppController.captureDraftFor(root._owner, root._key).text || "") !== root._stored) return;
         if (AppController.saveCaptureDraft(root._owner, text ? {text} : {}, root._key, root._stored))
@@ -147,12 +160,15 @@ SmallDialog {
         _error = "";
         open();
         if (saved) {
-            const input = saved.field === nameField.fieldName ? nameField.input
-                : saved.field === whenField.fieldName ? whenField.input : questionField.input;
-            input.forceActiveFocus();
-            input.cursorPosition = Math.min(input.length, Math.max(0, saved.cursor ?? input.length));
+            _restoreInput(saved.field === nameField.fieldName ? nameField.input :
+                          saved.field === whenField.fieldName ? whenField.input : questionField.input, saved.cursor);
         } else if ((draft.name || "").length > 0) questionField.focusField();
         else nameField.focusField();
+    }
+
+    function _restoreInput(input, cursor) {
+        input.forceActiveFocus();
+        input.cursorPosition = Math.min(input.length, Math.max(0, cursor ?? input.length));
     }
 
     function _save() {
@@ -169,7 +185,8 @@ SmallDialog {
         const w = root._when;
         if (!root.isNew && (!current.id || current._profileId !== root._owner
                 || (editedName && now.name !== old.name && now.name !== name)
-                || (editedQuestion && now.question !== old.question && now.question !== questionField.text.trim())
+                || (editedQuestion && ((now.question !== old.question && now.question !== questionField.text.trim())
+                    || (old.owed !== undefined && now.owed !== old.owed)))
                 || (!w.unchanged && (now.remind !== old.remind || now.timed !== old.timed || now.state !== old.state)))) {
             root._error = I18n.t("person.staleQuestion");
             return;
@@ -228,12 +245,65 @@ SmallDialog {
         onAccepted: questionField.focusField()
         onTextChanged: root._error = ""
     }
-    DialogField {
+    ColumnLayout {
         id: questionField
-        fieldName: "pe-question"
-        label: I18n.t(root.draft.replyOwed ? "person.ownReply" : "editor.label.question")
-        onAccepted: whenField.focusField()
-        onTextChanged: root._error = ""
+        Layout.fillWidth: true
+        spacing: Theme.spXs
+        readonly property string fieldName: "pe-question"
+        readonly property alias input: question
+        property alias text: question.text
+        function focusField() {
+            question.forceActiveFocus();
+            question.selectAll();
+        }
+
+        Text {
+            id: questionLabel
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: I18n.t(root._before.owed ? "person.ownReply" : "editor.label.question")
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsXs
+        }
+        QQC.ScrollView {
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.max(Theme.px(62), Math.min(Theme.px(125), question.contentHeight + 2 * Theme.spMd))
+            QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
+
+            QQC.TextArea {
+                id: question
+                objectName: questionField.fieldName
+                Accessible.name: questionLabel.text
+                QQC.ContextMenu.menu: TextEditMenu { editor: question }
+                textFormat: TextEdit.PlainText
+                placeholderText: I18n.t("people.questionOptional")
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+                wrapMode: TextEdit.Wrap
+                color: Theme.text
+                placeholderTextColor: Theme.textDim
+                selectByMouse: true
+                selectionColor: Theme.accentSoft
+                selectedTextColor: Theme.text
+                padding: Theme.spMd
+                background: FieldFrame { control: question; color: "transparent" }
+                onTextChanged: root._error = ""
+                Keys.onPressed: event => {
+                    if (question.inputMethodComposing || (event.modifiers & Qt.ShiftModifier)) return;
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        event.accepted = true;
+                        if (event.isAutoRepeat) return;
+                        if (event.modifiers & Qt.ControlModifier) root._save();
+                        else whenField.focusField();
+                    } else if (event.key === Qt.Key_Tab && !event.modifiers) {
+                        event.accepted = true;
+                        whenField.focusField();
+                    }
+                }
+            }
+        }
     }
     DialogField {
         id: whenField
@@ -243,8 +313,10 @@ SmallDialog {
         onAccepted: root._save()
         onTextChanged: root._error = ""
     }
-    // What the field was read as, before it is saved.
+    // Show one error by the field. The preview also explains when a new
+    // reminder will return the contact to the personal follow-up list.
     Text {
+        id: whenPreview
         objectName: "pe-when-read"
         visible: text.length > 0
         Layout.fillWidth: true
@@ -254,16 +326,17 @@ SmallDialog {
             if (w.unchanged || w.empty) return "";
             if (!w.ok) return I18n.t(w.error === "past" ? "editor.person.err.past" : "editor.person.err.when");
             return "→ " + w.label + (w.hasTime ? "" : " · " + I18n.t("editor.person.noTime"))
-                   + (w.rolled ? " · " + I18n.t("editor.person.rolled") : "");
+                   + (w.rolled ? " · " + I18n.t("editor.person.rolled") : "")
+                   + (!root.isNew && root._before.state !== "todo" ? "\n" + I18n.t("people.backToList") : "");
         }
-        color: root._when.ok ? Theme.textDim : Theme.warning
+        color: root._when.ok ? Theme.textMuted : Theme.warning
         font.family: Theme.fontUi
-        font.pixelSize: Theme.fsXs
+        font.pixelSize: Theme.fsSm
         wrapMode: Text.Wrap
     }
     Text {
         objectName: "pe-error"
-        visible: root._error.length > 0
+        visible: root._error.length > 0 && root._error !== whenPreview.text
         Layout.fillWidth: true
         textFormat: Text.PlainText
         text: root._error
@@ -283,7 +356,8 @@ SmallDialog {
             objectName: "pe-save"
             primary: true
             solid: Style.fills
-            text: I18n.t("editor.btn.save")
+            text: I18n.t(root.isNew ? "people.addContact" : "editor.btn.save")
+            actionHint: text + " · " + AppController.keyText("Ctrl+Enter")
             onClicked: root._save()
         }
     ]

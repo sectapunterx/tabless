@@ -73,6 +73,8 @@ TestCase {
             verifyState(board, "board");
             verify(AppController.setShortcut("task.new", ""));
             compare(board.line, I18n.t("keys.row.newTask"));
+            compare(board.keyHint, "");
+            verify(board.primaryAction);
             let created = [];
             let archived = 0;
             b.createInStatus.connect(status => created.push("board-" + status));
@@ -210,7 +212,7 @@ TestCase {
         const s = findChild(b, "board-empty-state");
         verify(s !== null);
         verify(s.title.length > 0 && s.line.length > 0, "the whole-board state says what to press");
-        verify(s.line.indexOf(AppController.shortcutText("task.new")) >= 0 || AppController.tasks.rowCount() > 0);
+        compare(s.keyHint, AppController.shortcutText(s.shortcutId));
     }
 
     // EYE-4: a board with no cards says so once. Every column used to add
@@ -234,6 +236,10 @@ TestCase {
                 for (let i = 0; i < kids.length; i++) walk(kids[i]);
             })(b);
             verify(cols > 0, "no columns on the board");
+            const open = AppController.statuses.filter(st => !b.isDoneColumn(st.id) && !b.collapsed[st.id]);
+            verify(open.length > 0);
+            tryVerify(() => open.every(st => !b.isFolded(st.id)), 2000, "a blank board has only vertical labels");
+            verify(!b.isAutoStrip(open[0].id), "the first column should remain available for the first task");
             compare(shown.length, 0, "columns still say they are empty under the board's state");
         } finally {
             AppController.deleteProfile(pid);
@@ -286,6 +292,28 @@ TestCase {
     // FUNC-1: a search that hides every card says so once, for the board,
     // like the other views — not "Nothing here yet" in every column, nor an
     // invitation to drag a card into a column the search emptied.
+    function test_long_filter_leaves_reset_reachable_in_both_task_views() {
+        for (const kind of ["KanbanBoard", "TaskListView"]) {
+            const v = make("import TodoCpp; " + kind + " { width: 355; height: 292 }");
+            v.searchText = tc.nothing.repeat(90);
+            const s = findChild(v, kind === "KanbanBoard" ? "board-empty-state" : "list-empty");
+            verifyState(s, kind);
+            const title = findChild(s, "empty-state-title");
+            tryVerify(() => title.truncated && title.lineCount <= 3);
+            const button = findChild(s, "empty-state-link");
+            tryVerify(() => button && button.visible && button.height > 0);
+            compare(button.keyHint, "Esc");
+            const pt = button.mapToItem(v, 0, 0);
+            verify(pt.x >= 0 && pt.y >= 0 && pt.x + button.width <= v.width + 1
+                   && pt.y + button.height <= v.height + 1, kind + " clipped its reset button");
+            let resets = 0;
+            v.resetFilterRequested.connect(() => ++resets);
+            activate(s, kind === "KanbanBoard");
+            compare(resets, 1);
+            v.visible = false;
+        }
+    }
+
     function test_board_search_finds_nothing() {
         const d = AppController.newTaskDraft("todo");
         d._isNew = true; d.id = "EMPTY-FUNC1"; d.title = "func1 probe";
@@ -298,7 +326,8 @@ TestCase {
             verifyState(s, "board search");
             // DG-160: one plain line naming the filter, and the way back.
             compare(s.title, I18n.t("view.empty.noMatchFor").arg(tc.nothing));
-            compare(s.line, I18n.t("view.empty.resetFilter"));
+            compare(s.line, I18n.t("query.resetFilters"));
+            compare(s.keyHint, "Esc");
             verify(b.nothingFound);
             verify(!findChild(b, "board-empty"), "no card behind the empty state (R3-131)");
             const spy = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "resetFilterRequested" }', b);

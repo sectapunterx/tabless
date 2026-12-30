@@ -61,6 +61,10 @@ TestCase {
         tryVerify(() => !confirm.visible && retry.activeFocus);
         mouseClick(retry);
         tryVerify(() => confirm.opened);
+        banner.recovery = { busy: false, edited: true, key: "review", path: "C:/backup/another-profile.json" };
+        tryVerify(() => !confirm.visible && retry.visible && !accept.enabled);
+        mouseClick(retry);
+        tryVerify(() => confirm.opened);
         banner.recovery = { busy: false, edited: true, key: "", path: "" };
         tryVerify(() => !confirm.visible && copy.visible && !accept.enabled && !retry.visible);
         banner.state_ = "tooNew";

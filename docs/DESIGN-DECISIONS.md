@@ -14,6 +14,12 @@ for changes to windows, input or navigation.
   readable title, its source and enough context to identify the ticket. Keep
   the next step optional. A compact list should still align dates down a
   column and distinguish a plan from a deadline, even on the same day.
+  Keep the issue number visible when shortening a repository path. Copying
+  a key must always use the full key.
+- **Search** keeps the typed query when the user changes scope. Show the
+  filter in words when reading it and the exact expression while editing.
+  Preserve alternatives, negation and grouping. Save a view's name and
+  filter together so one Undo restores both.
 - A subtask can be in a different column from its parent. Show the relationship
   without changing either status. For a parent on the board, a single click
   locates and highlights the card. A double click also opens it. Keep the card

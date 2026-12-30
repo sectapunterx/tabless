@@ -43,6 +43,13 @@ TestCase {
         const grid = findChild(viewer.contentItem, "file-viewer-grid");
         verify(grid !== null);
         tryCompare(grid, "count", 3);
+        verify(viewer.height < viewer.parent.height * 0.75, "a three-row sheet should not fill the screen");
+        tryVerify(() => grid.itemAtIndex(0) && Math.abs(grid.itemAtIndex(0).width - grid.width) <= 1);
+        const frame = viewer.height;
+        viewer.selectCell(1, 2, 0);
+        tryCompare(viewer, "cellText", "line one\nline two");
+        compare(viewer.height, frame);
+        tryVerify(() => grid.height > 0 && grid.indexAt(15, grid.contentY + grid.height / 2) >= 0);
         viewer.close();
     }
 

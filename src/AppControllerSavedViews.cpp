@@ -139,7 +139,9 @@ bool AppController::updateSavedView(const QString& id, const QVariantMap& state)
   }
   SavedView v = heap::savedviews::fromState(state);
   v.id = m_savedViews.at(i).id;
-  v.name = m_savedViews.at(i).name;
+  // Editing a name and a query in one dialog is one undoable operation.
+  const QString wanted = state.value(QStringLiteral("name")).toString().simplified();
+  v.name = wanted.isEmpty() ? m_savedViews.at(i).name : heap::savedviews::uniqueName(m_savedViews, wanted, id);
   if(v == m_savedViews.at(i)) {
     return false;
   }

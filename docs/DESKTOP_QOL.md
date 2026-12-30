@@ -34,7 +34,14 @@ Check `Ctrl+/` for your bindings on other systems or with a custom keymap.
 - [ ] Edit a Docs page, begin switching profiles and cancel the switch at
   the prompt. Verify the draft is intact. Save, switch and open the same-named
   task through **Search and commands**. Check which profile owns the result.
-- [ ] In Calendar week view, drag a task and resize it. Check its target start,
+- [ ] Save an expression with `remote:"On Hold" OR remote:Review`. Confirm
+  that the preview says either status qualifies. Edit the expression before
+  saving and check that the board shows that filter immediately. Rename the
+  view and change the filter in one edit. Undo once and check both values.
+- [ ] Search for a ticket on the board, then switch to global search. Check
+  that the text survives both changes of scope. Copy a shortened repository
+  key from a narrow card and compare it with the original key.
+- [ ] In Calendar week view, drag a task and resize it. Check its planned start,
   reserved time, estimate and due date. Undo the resize and then the move.
   Only the last two edits should be reversed.
 - [ ] In Workspace Studio, scroll a screen before editing it. Scrolling alone

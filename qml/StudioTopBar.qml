@@ -61,11 +61,11 @@ Rectangle {
         implicitWidth: tb.iconOnly ? Theme.px(32) : tbRow.implicitWidth + 2 * (tb.compact ? Theme.spSm : Theme.spMd)
         radius: Theme.radiusMd
         color: tb.accent ? Theme.accent
-             : (tb.active ? Theme.accentSoft
+             : (tb.active ? Theme.workFill
              : (tbCA.hovered ? Theme.surfaceCardHover : Theme.surfaceCard))
         border.width: 1
         border.color: tb.accent ? Theme.accent
-                    : (tb.active ? Theme.accent : (tbCA.hovered ? Theme.borderStrong : Theme.border))
+                    : (tb.active ? Theme.workEdge : (tbCA.hovered ? Theme.borderStrong : Theme.border))
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
 
@@ -165,10 +165,12 @@ Rectangle {
         const pt = anchorBtn.mapToItem(ov, 0, 0);
         const gap = Theme.spSm;
         const below = pt.y + anchorBtn.height + Theme.spXs;
-        const above = pt.y - Theme.spXs - pop.height;
-        const target = below + pop.height + gap > ov.height && above >= gap ? above : below;
+        // Filtered results may have left the catalogue short on the previous visit.
+        const h = pop === elemPop ? elemPop.maxHeight : pop.height;
+        const above = pt.y - Theme.spXs - h;
+        const target = below + h + gap > ov.height && above >= gap ? above : below;
         pop.x = Math.max(gap, Math.min(ov.width - pop.width - gap, pt.x)) - pt.x;
-        pop.y = Math.max(gap, Math.min(ov.height - pop.height - gap, target)) - pt.y;
+        pop.y = Math.max(gap, Math.min(ov.height - h - gap, target)) - pt.y;
         pop.open();
     }
 
@@ -235,6 +237,7 @@ Rectangle {
             objectName: "ws-btn-elements"
             iconName: "plus"
             label: I18n.t("ws.studio.add")
+            tip: I18n.t("ws.addWidget")
             iconOnly: root.compactBar
             active: elemPop.visible
             onClicked: root._togglePopup(elemPop, elemBtn)
@@ -451,8 +454,8 @@ Rectangle {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Theme.spXs
-                    PillButton { id: sideLeft; Layout.fillWidth: true; small: true; primary: !Workspace.sidebarRight; solid: primary && Style.fills; text: I18n.t("ws.sidebar.left"); onClicked: Workspace.setShell("sidebarPosition", "left") }
-                    PillButton { id: sideRight; Layout.fillWidth: true; small: true; primary: Workspace.sidebarRight; solid: primary && Style.fills; text: I18n.t("ws.sidebar.right"); onClicked: Workspace.setShell("sidebarPosition", "right") }
+                    PillButton { id: sideLeft; Layout.fillWidth: true; small: true; selected: !Workspace.sidebarRight; Accessible.checkable: true; Accessible.checked: selected; text: I18n.t("ws.sidebar.left"); onClicked: Workspace.setShell("sidebarPosition", "left") }
+                    PillButton { id: sideRight; Layout.fillWidth: true; small: true; selected: Workspace.sidebarRight; Accessible.checkable: true; Accessible.checked: selected; text: I18n.t("ws.sidebar.right"); onClicked: Workspace.setShell("sidebarPosition", "right") }
                 }
 
                 Text { textFormat: Text.PlainText; text: I18n.t("ws.sidebar.sections"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
@@ -498,8 +501,9 @@ Rectangle {
                         spacing: Theme.sp2xs
                         PillButton {
                             Layout.fillWidth: true; small: true
-                            primary: root.activeCustomPageId === cpRow.modelData.id
-                            solid: primary && Style.fills
+                            selected: root.activeCustomPageId === cpRow.modelData.id
+                            Accessible.checkable: true
+                            Accessible.checked: selected
                             text: cpRow.modelData.title
                             onClicked: {
                                 sidebarPop.close();
@@ -695,8 +699,9 @@ Rectangle {
                 objectName: "ws-look-" + options.setting + "-" + choice.modelData
                 Layout.fillWidth: true
                 small: true
-                primary: Workspace.shell[options.setting] === choice.modelData
-                solid: primary && Style.fills
+                selected: Workspace.shell[options.setting] === choice.modelData
+                Accessible.checkable: true
+                Accessible.checked: selected
                 text: I18n.t(options.labelKey + "." + choice.modelData)
                 onClicked: Workspace.setShell(options.setting, choice.modelData)
             }

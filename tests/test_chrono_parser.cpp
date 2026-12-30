@@ -491,6 +491,32 @@ TEST_F(Chrono, RangePm) {
   EXPECT_EQ(r.end.time(), QTime(15, 0));
 }
 
+TEST_F(Chrono, CalendarDashesStayInsideTimeRanges) {
+  for(const QString& text : {QStringLiteral("12:15–12:45"),
+                             QStringLiteral("12:15 — 12:45"),
+                             QStringLiteral("12:15\u202f–\u202f12:45"),
+                             QStringLiteral("12:15‑12:45")}) {
+    const auto r = parserRu.parse(text, kRef);
+    EXPECT_OK(r);
+    EXPECT_TIME(r, 12, 15);
+    EXPECT_EQ(r.end.time(), QTime(12, 45));
+    EXPECT_EQ(r.consumed, text);
+  }
+  const auto night = parserEn.parse(QStringLiteral("11pm — 1am"), kRef);
+  EXPECT_TIME(night, 23, 0);
+  EXPECT_EQ(night.end, QDateTime(night.start.date().addDays(1), QTime(1, 0)));
+  const auto dated = parserEn.parse(QStringLiteral("2026-10-12 9–10"), kRef);
+  EXPECT_DATE(dated, 2026, 10, 12);
+  EXPECT_TIME(dated, 9, 0);
+  EXPECT_EQ(dated.end.time(), QTime(10, 0));
+  const auto standalone = parserEn.parse(QStringLiteral("9–10"), kRef);
+  EXPECT_TIME(standalone, 9, 0);
+  EXPECT_EQ(standalone.end.time(), QTime(10, 0));
+  for(const char* label : {"merge feature–12–3", "fix-2–4", "steps 2–4", "temperature −5", "offset -3", "2026-13-01"}) {
+    EXPECT_FALSE(parserEn.parse(QString::fromUtf8(label), kRef).ok) << label;
+  }
+}
+
 TEST_F(Chrono, RangeFromTo) {
   auto r = parserEn.parse("from 14:00 to 15:00", kRef);
   EXPECT_OK(r);

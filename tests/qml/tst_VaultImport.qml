@@ -60,6 +60,30 @@ TestCase {
         tryCompare(d, "visible", false);
     }
 
+    function test_select_all_respects_visible_files_and_filter_text() {
+        const d = make();
+        const filter = findChild(d.contentItem, "vault-import-search");
+        const list = findChild(d.contentItem, "vault-import-files");
+        tryCompare(filter, "activeFocus", true);
+        d.choose("none", "");
+        compare(d.selectedCount, 0);
+        filter.text = "other/";
+        tryCompare(list, "count", 1);
+        keySequence(StandardKey.SelectAll);
+        compare(filter.selectedText, "other/");
+        compare(d.selectedCount, 0);
+        keyClick(Qt.Key_Down);
+        tryCompare(list, "activeFocus", true);
+        keySequence(StandardKey.SelectAll);
+        compare(d.selectedCount, 1);
+        verify(list.currentItem.entry.checked);
+        keyClick(Qt.Key_Escape);
+        tryCompare(filter, "text", "");
+        compare(d.selectedCount, 1);
+        verify(!d.submitted);
+        d.close();
+    }
+
     function test_closeDiscardsChoicesWithoutSubmitting() {
         const d = make();
         const close = findChild(d.header, "vault-import-close");

@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
 import TodoCpp
@@ -17,9 +18,9 @@ Button {
     property string keyHint: ""
     // Smaller padding and type (the meta column's "Пауза t").
     property bool small: false
-    // The one filled button of a screen: neutral fill, dark label
-    // (H2-Task "Готово d"). Never the accent (DG-005).
+    // A solid neutral variant remains available for explicitly styled actions.
     property bool solid: false
+    readonly property bool accentFill: primary && !danger && !selected && Style.fills
     // A Button's clicked() is the same for Space and the mouse; a pill only
     // takes focus from Tab, so the pointer over it means it was clicked.
     onClicked: if (root.shortcutId.length > 0 && root.hovered && !root.visualFocus) AppController.noteMouseAction(root.shortcutId)
@@ -49,14 +50,22 @@ Button {
     property string actionHint: ""
     readonly property string shortcutHint: root.keyHint || (root.shortcutId ? I18n.shortcut(root.shortcutId) : "")
     Accessible.name: root.actionHint || root.text
+    Accessible.description: root.shortcutHint
     property bool _tipDismissed: false
     readonly property bool _tipTarget: root.visible && root.enabled && (root.hovered || root.visualFocus)
     on_TipTargetChanged: _tipDismissed = false
     onPressedChanged: if (pressed) _tipDismissed = true
     ToolTip.visible: root._tipTarget && !root._tipDismissed
-                     && (root.actionHint.length > 0 || (root.shortcutId.length > 0 && root.shortcutHint.length > 0))
+                     && (root.actionHint.length > 0 || (caption && caption.truncated) || (hint.active && !root.hintFits)
+                         || (root.shortcutId.length > 0 && root.shortcutHint.length > 0))
     ToolTip.delay: 500
     ToolTip.text: (root.actionHint || root.text) + (root.shortcutHint ? "  " + root.shortcutHint : "")
+    // A constrained dialog can hide a shortcut, but must never display a
+    // different (truncated) shortcut or interpret a branch name as markup.
+    readonly property real _trailing: hint.active ? hint.implicitWidth + Theme.spSm : 0
+    readonly property bool hintFits: hint.active && availableWidth >= implicitContentWidth + root._trailing - 0.5
+    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
+        Math.ceil(implicitContentWidth + leftPadding + rightPadding + root._trailing))
     rightPadding: root.small ? Theme.spLg : Theme.spXl
 
     // Every hand-rolled button in the app switches the cursor; this one is a
@@ -73,13 +82,12 @@ Button {
 
     background: Rectangle {
         radius: Theme.radiusMd
-        // Outlined, never filled (DG-005, X/N-Dlg-Small): the primary
-        // action has the brighter line, a selected one the segment's look.
-        color: root.solid ? (root.hovered ? Theme.textMuted : Theme.text)
+        color: root.accentFill ? (root.hovered ? Theme.accentHover : Theme.accent)
+              : root.solid ? (root.hovered ? Theme.textMuted : Theme.text)
               : root.selected ? Theme.segmentSelected
               : root.hovered ? Theme.withAlpha(Theme.text, 0.05) : "transparent"
         Behavior on color { enabled: root.hovered; ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-        border.color: root.solid ? "transparent"
+        border.color: root.solid || root.accentFill ? "transparent"
                    : root.danger  ? Theme.withAlpha(Theme.danger, root.hovered ? 0.7 : 0.45)
                    : root.primary ? (root.hovered ? Theme.textDim : Theme.buttonLinePrimary)
                    : root.selected ? (Style.fills ? "transparent" : Theme.segmentSelectedLine)
@@ -94,15 +102,33 @@ Button {
             visible: root.visualFocus
         }
     }
+    Loader {
+        id: hint
+        objectName: "pill-shortcut"
+        active: root.keyHint.length > 0
+        visible: root.hintFits
+        anchors.verticalCenter: parent.verticalCenter
+        x: root.leftPadding + Math.round((root.availableWidth + root.implicitContentWidth - root._trailing) / 2) + Theme.spSm
+        sourceComponent: Text {
+            textFormat: Text.PlainText
+            text: root.keyHint
+            font.family: Theme.fontUi
+            font.pixelSize: root.small ? Theme.fsXs : Theme.fsSm
+            color: root.accentFill ? Theme.textOnAccent : root.solid ? Theme.bg : Theme.textMuted
+            Accessible.ignored: true
+        }
+    }
     contentItem: Text {
-        text: root.keyHint.length === 0 ? root.text
-            : root.text + "&nbsp;&nbsp;<font face=\"" + Theme.fontMono + "\" color=\""
-              + (root.solid ? Theme.withAlpha(Theme.bg, 0.6) : Theme.textMuted) + "\">" + root.keyHint + "</font>"
-        textFormat: root.keyHint.length === 0 ? Text.PlainText : Text.StyledText
+        id: caption
+        text: root.text
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        transform: Translate { x: root.hintFits ? -Math.round(root._trailing / 2) : 0 }
         font.family: Theme.fontUi
         font.pixelSize: root.small ? Theme.fsSm : Theme.fsMd
-        font.weight: root.solid ? Theme.fwHeading : root.selected ? Theme.segmentSelectedWeight : Theme.fwBody
-        color: root.solid ? Theme.bg
+        font.weight: root.solid || root.accentFill ? Theme.fwHeading : root.selected ? Theme.segmentSelectedWeight : Theme.fwBody
+        color: root.accentFill ? Theme.textOnAccent
+             : root.solid ? Theme.bg
              : root.danger ? Theme.danger
              : root.primary || root.selected || root.hovered ? Theme.buttonTextPrimary : Theme.buttonText
         horizontalAlignment: Text.AlignHCenter

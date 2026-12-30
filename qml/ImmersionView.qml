@@ -7,22 +7,13 @@ import TodoCpp
 // Focus mode on screen (APP-160, X-Ntf-Focus / DG-132): one task over the
 // whole window, everything else waits. Meetings still remind.
 //
-//   погружение · 3 события подождут                     Esc — выйти
-//
-//            ◑ APP-101
-//            Обход ограничения попыток входа
-//            ☑ Нормализовать ключ лимитера
-//            ☐ Тест на смешанный регистр и юникод
-//
-//   0:42  ⏸ T                    следующая встреча через 1 ч 18 мин  Готово D
-//
 // Esc leaves, T pauses or resumes the timer, D marks the task done (and so
 // ends the session). A checklist item is ticked with a click.
 FocusScope {
     id: root
     objectName: "immersion-view"
     property bool compactMode: false
-    readonly property bool tight: width < Theme.px(800)
+    readonly property bool tight: width < Theme.px(930)
     readonly property int inset: tight || height < Theme.px(520) ? Theme.spLg : Theme.sp3xl
     signal compactRequested()
     visible: AppController.immersion && !root.compactMode
@@ -87,14 +78,14 @@ FocusScope {
 
     Text {
         objectName: "immersion-head"
-        anchors.left: parent.left; anchors.top: parent.top
+        anchors.left: parent.left; anchors.verticalCenter: headActions.verticalCenter
         anchors.right: headActions.left
-        anchors.leftMargin: root.inset; anchors.topMargin: root.inset; anchors.rightMargin: Theme.spMd
+        anchors.leftMargin: root.inset; anchors.rightMargin: Theme.spMd
         elide: Text.ElideRight
         textFormat: Text.PlainText
         text: AppController.immersionHeldCount > 0
-              ? I18n.t("immersion.head") + " · " + I18n.count(AppController.immersionHeldCount, "immersion.heldN")
-              : I18n.t("immersion.head")
+              ? I18n.t("immersion.on") + " · " + I18n.count(AppController.immersionHeldCount, "immersion.heldN")
+              : I18n.t("immersion.on")
         color: Theme.textMuted
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
@@ -103,28 +94,19 @@ FocusScope {
         id: headActions
         anchors.right: parent.right; anchors.top: parent.top
         anchors.rightMargin: root.inset; anchors.topMargin: root.inset
-        spacing: root.tight ? Theme.spMd : Theme.spXl
-        Text {
-            id: compactText
+        spacing: Theme.spMd
+        PillButton {
             objectName: "immersion-compact"
-            textFormat: Text.PlainText
+            small: true
             text: I18n.t("focuspill.compact")
-            color: compactCA.hovered ? Theme.text : Theme.textMuted
-            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
-            ClickArea { id: compactCA; label: compactText.text; onActivated: root.compactRequested() }
+            onClicked: root.compactRequested()
         }
-        Text {
-            id: exitText
+        PillButton {
             objectName: "immersion-exit"
-            textFormat: Text.PlainText
+            small: true
             text: I18n.t("immersion.escExit")
-            color: exitCA.hovered ? Theme.text : Theme.textMuted
-            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
-            ClickArea { id: exitCA; label: exitText.text; onActivated: AppController.stopImmersion() }
+            actionHint: I18n.t("immersion.exit")
+            onClicked: AppController.stopImmersion()
         }
     }
 
@@ -152,8 +134,8 @@ FocusScope {
             id: focusContent
             x: (focusBody.width - width) / 2
             y: Math.max(0, (focusBody.height - implicitHeight) / 2)
-            width: Math.min(focusBody.width - 2 * root.inset, Theme.px(640))
-            spacing: Theme.spMd
+            width: Math.min(focusBody.width - 2 * root.inset, Theme.px(688))
+            spacing: root.tight ? Theme.spMd : Theme.spLg
 
             RowLayout {
                 Layout.fillWidth: true
@@ -167,7 +149,7 @@ FocusScope {
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
-                    text: [root.task.profile, root.taskId].filter(Boolean).join(" · ")
+                    text: [root.task.profile, root.task.key || root.taskId].filter(Boolean).join(" · ")
                     color: Theme.textMuted
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
@@ -179,10 +161,10 @@ FocusScope {
                 text: root.hasTask ? (root.task.title || root.taskId) : I18n.t("immersion.noTask")
                 textFormat: Text.PlainText
                 color: root.hasTask ? Theme.text : Theme.textMuted
-                font.family: Theme.fontUi
-                // N/X-Ntf-Focus: 30px/500 (R4-014).
-                font.pixelSize: Theme.px(30)
-                font.weight: Theme.fwTitle
+                font.family: Theme.fontDisplay
+                font.pixelSize: root.tight ? Theme.fsDayTitleSmall : Theme.fsDayTitle
+                font.weight: Theme.fwHeading
+                Accessible.role: Accessible.Heading
                 wrapMode: Text.Wrap
             }
             Text {
@@ -204,7 +186,7 @@ FocusScope {
                 id: steps
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.spSm
-                readonly property int lineHeight: Math.max(Theme.fsMd + Theme.spSm, Theme.px(24))
+                readonly property int lineHeight: Math.max(Theme.fsLg + Theme.spMd, Theme.px(34))
                 Layout.preferredHeight: Math.min(steps.lineHeight * count, Math.max(0, root.height * 0.35))
                 visible: count > 0
                 boundsBehavior: Flickable.StopAtBounds
@@ -220,44 +202,29 @@ FocusScope {
                     height: steps.lineHeight
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: Math.max(0, (Number(item.modelData.level) || 1) - 1) * Theme.spXl
+                        anchors.leftMargin: Math.min(steps.width * 0.4, Math.max(0, (Number(item.modelData.level) || 1) - 1) * Theme.spXl)
+                        anchors.rightMargin: Theme.spMd
                         spacing: Theme.spMd
-                        Rectangle {
+                        ChecklistMark {
                             objectName: "immersion-check-box"
-                            implicitWidth: Theme.px(13); implicitHeight: Theme.px(13)
-                            radius: Theme.radiusXs
-                            color: item.modelData.done ? Theme.accent : "transparent"
-                            border.width: 1
-                            border.color: item.modelData.done ? Theme.accent : Theme.textMuted
-                            // The tick, drawn: two strokes.
-                            Rectangle {
-                                visible: item.modelData.done
-                                x: parent.width * 0.22; y: parent.height * 0.5
-                                width: parent.width * 0.28; height: 1.5
-                                rotation: 45; transformOrigin: Item.Left
-                                color: Theme.textOnAccent
-                            }
-                            Rectangle {
-                                visible: item.modelData.done
-                                x: parent.width * 0.40; y: parent.height * 0.70
-                                width: parent.width * 0.48; height: 1.5
-                                rotation: -50; transformOrigin: Item.Left
-                                color: Theme.textOnAccent
-                            }
+                            size: Theme.px(13)
+                            done: !!item.modelData.done
                         }
                         Text {
+                            id: stepText
                             text: item.modelData.text
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
                             color: item.modelData.done ? Theme.textMuted : Theme.text
                             font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsMd
+                            font.pixelSize: Theme.fsLg
                             font.strikeout: item.modelData.done
                         }
                     }
                     ClickArea {
                         label: item.modelData.text
+                        showTip: stepText.truncated
                         role: Accessible.CheckBox
                         checkable: true
                         checked: !!item.modelData.done
@@ -330,22 +297,19 @@ FocusScope {
             spacing: Theme.sp2xs
             PillButton {
                 small: true
-                primary: root.timeboxMinutes === 0
-                solid: root.timeboxMinutes === 0 && Style.fills
+                selected: root.timeboxMinutes === 0
                 text: I18n.t("focus.timebox.free")
                 onClicked: focusState.setTimebox(0)
             }
             PillButton {
                 small: true
-                primary: root.timeboxMinutes === 25
-                solid: root.timeboxMinutes === 25 && Style.fills
+                selected: root.timeboxMinutes === 25
                 text: I18n.t("focus.timebox.25")
                 onClicked: focusState.setTimebox(25)
             }
             PillButton {
                 small: true
-                primary: root.timeboxMinutes === 50
-                solid: root.timeboxMinutes === 50 && Style.fills
+                selected: root.timeboxMinutes === 50
                 text: I18n.t("focus.timebox.50")
                 onClicked: focusState.setTimebox(50)
             }
@@ -356,8 +320,7 @@ FocusScope {
                 onClicked: focusState.extendTimebox(10)
             }
         }
-        // Pause / resume, with its key. The glyph is drawn (two bars or a
-        // triangle) until the shared Icon component lands.
+        // The timer key follows the active keyboard scheme.
         PillButton {
             objectName: "immersion-pause"
             visible: root.hasTask
@@ -365,6 +328,7 @@ FocusScope {
             Layout.column: root.tight ? 1 : 2
             small: true
             shortcutId: "task.timer"
+            keyHint: !root.tight ? I18n.shortcut("task.timer") : ""
             text: root.task.isTiming ? I18n.t("taskdoc.pause") : I18n.t("taskcard.startTimer")
             onClicked: root.toggleTimer()
         }
@@ -397,41 +361,19 @@ FocusScope {
                 onClicked: focusState.joinMeeting()
             }
         }
-        Item {
+        PillButton {
             objectName: "immersion-done"
             Layout.row: 0
             Layout.column: root.tight ? 2 : 4
             Layout.alignment: Qt.AlignRight
-            // No task: nothing to mark done, so no "Готово D" (A1-24).
-            visible: root.taskId.length > 0 && root.task.category !== "done"
-            implicitWidth: doneBtn.implicitWidth
-            implicitHeight: doneBtn.implicitHeight
-        Row {
-            id: doneBtn
-            spacing: Theme.spXs
-            Text {
-                textFormat: Text.PlainText
-                text: I18n.t("taskmenu.done")
-                color: Theme.text
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsMd
-                font.underline: doneCA.hovered
-            }
-            // "Готово D": the key in the body font, the same size (R4-015).
-            Text {
-                // The keymap's Done key, as the scheme writes it.
-                textFormat: Text.PlainText
-                text: I18n.shortcut("task.done")
-                color: Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsMd
-            }
-        }
-            ClickArea {
-                id: doneCA
-                label: I18n.t(IntegrationActivity.completionKey(!!root.task.tracked, false, false))
-                onActivated: root.done()
-            }
+            visible: root.hasTask && root.task.category !== "done"
+            small: true
+            primary: true
+            text: I18n.t(IntegrationActivity.taskCompletionKey(root.task, false, true))
+            actionHint: I18n.t(IntegrationActivity.taskCompletionKey(root.task, false, false))
+            shortcutId: "task.done"
+            keyHint: !root.tight ? I18n.shortcut("task.done") : ""
+            onClicked: root.done()
         }
     }
 }

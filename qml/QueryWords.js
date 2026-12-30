@@ -432,13 +432,43 @@ function clause(raw) {
     return { key: (neg ? I18n.t("query.not") + " " : "") + key, value: value, neg: neg };
 }
 
-// The whole filter as words for an empty state: clauses as "key value",
-// plain words as typed, priorities picked in the bar last.
-function label(searchText, priorities) {
-    const parts = tokens(searchText).map(raw => {
-        const c = clause(raw);
-        return c ? c.key + " " + c.value : raw;
-    });
-    for (const p of priorities || []) parts.push(String(p).toUpperCase());
-    return parts.join(" · ");
+// Empty states and saved views share the same reading of the filter.
+// The short form drops field names, but never negation, grouping or OR.
+function label(searchText, priorities, shortForm) {
+    const words = expressionTokens(searchText);
+    for (const p of priorities || []) words.push(String(p).toUpperCase());
+    let out = "", join = "", previousKey = "";
+    const either = " " + I18n.t("query.or").toLowerCase() + " ";
+    for (const raw of words) {
+        if (isOr(raw)) {
+            join = either;
+            continue;
+        }
+        if (raw === "AND" || raw === "И") continue;
+        if (raw === ")") { out += ")"; previousKey = ""; continue; }
+        if (raw === "(" || raw === "-(") {
+            out += join + (raw === "-(" ? I18n.t("query.not") + " (" : "(");
+            join = "";
+            previousKey = "";
+            continue;
+        }
+        const item = !/^https?:/i.test(raw) ? clause(raw) : null;
+        let part = raw;
+        if (item) {
+            const valueOnly = shortForm || item.key === I18n.t("query.key.is")
+                           || (join === either && previousKey === item.key && !item.neg);
+            if (valueOnly) part = (item.neg ? I18n.t("query.not") + " " : "") + item.value;
+            else if (item.neg && /^-(priority|приоритет|status|колонка|статус|remote|трекер):/i.test(raw))
+                part = I18n.t("query.excluding").arg(item.value);
+            else if (item.key !== I18n.t("query.key.other")) part = item.key + " " + item.value;
+        } else if (shortForm) {
+            part = raw.replace(/^"|"$/g, "");
+            if (/^p[0-3]$/i.test(part)) part = part.toUpperCase();
+        }
+        if (!part) continue;
+        out += join + part;
+        previousKey = item ? item.key : "";
+        join = " · ";
+    }
+    return out || String(searchText || "");
 }

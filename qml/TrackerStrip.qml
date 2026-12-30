@@ -282,9 +282,9 @@ Flickable {
         Layout.maximumWidth: Theme.px(1120)
         implicitHeight: content.implicitHeight + 2 * (root.compact ? Theme.spSm : Theme.spMd)
         radius: Theme.radiusMd
-        color: "transparent"
+        color: firstAction && firstAction.keyboardFocused ? Theme.workFill : "transparent"
         border.width: 1
-        border.color: Theme.border
+        border.color: firstAction && firstAction.keyboardFocused ? Theme.workEdge : Theme.border
         RowLayout {
             id: content
             anchors.fill: parent
@@ -384,14 +384,14 @@ Flickable {
         property string detail: ""
         readonly property alias ca: click
         signal run()
-        Layout.minimumHeight: Theme.px(24)
+        Layout.minimumHeight: Theme.chipH
         verticalAlignment: Text.AlignVCenter
         textFormat: Text.PlainText
         color: click.hovered || click.keyboardFocused ? Theme.text : Theme.link
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsMd
         font.weight: Theme.fwTitle
-        font.underline: true
+        font.underline: click.hovered || click.keyboardFocused
         ClickArea {
             id: click
             objectName: link.objectName + "-open"

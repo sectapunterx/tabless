@@ -44,10 +44,10 @@ ToolWindow {
 
     Rectangle {
         anchors.fill: parent
-        radius: root.checklistOpen && root.checklist.length > 0 ? Theme.radiusLg : height / 2
-        color: Theme.bg
+        radius: pillCkCol.visible || pillStatus.visible ? Theme.radiusLg : height / 2
+        color: Theme.surfaceCard
         border.width: 1
-        border.color: root.timeboxFinished ? Theme.signalNow : Theme.borderStrong
+        border.color: root.timeboxFinished ? Theme.signalNow : Theme.workEdge
 
         focus: true
         Keys.onPressed: (e) => {
@@ -84,18 +84,15 @@ ToolWindow {
                     anchors.fill: parent
                     anchors.leftMargin: Theme.spLg
                     anchors.rightMargin: Theme.spMd
-                    spacing: Theme.spMd
+                    spacing: Theme.spSm
 
-                    StatusRing { category: root.task.category || "todo" }
+                    StatusRing { visible: root.hasTask; category: root.task.category || "todo" }
 
                     Text {
                         id: taskTitle
                         Layout.fillWidth: true
                         Layout.minimumWidth: Theme.px(30)
-                        Layout.maximumWidth: Theme.px(200)
-                        QQC.ToolTip.visible: taskTitle.truncated && taskHover.hovered
-                        QQC.ToolTip.text: taskTitle.text
-                        HoverHandler { id: taskHover }
+                        Layout.maximumWidth: Theme.px(230)
                         textFormat: Text.PlainText
                         text: {
                             if (root.hasTask) return (root.task.profileId !== AppController.activeProfileId
@@ -108,6 +105,13 @@ ToolWindow {
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsSm
                         font.weight: Theme.fwTitle
+                        font.underline: titleArea.hovered
+                        ClickArea {
+                            id: titleArea
+                            label: I18n.t("focus.expand") + " · " + taskTitle.text
+                            showTip: taskTitle.truncated
+                            onActivated: root.expandRequested()
+                        }
                     }
 
                     Text {
@@ -115,12 +119,20 @@ ToolWindow {
                         visible: root.checklist.length > 0
                         textFormat: Text.PlainText
                         text: root.ckDone + "/" + root.checklist.length
+                        rightPadding: Theme.fsSm + Theme.spXs
+                        Icon {
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: root.checklistOpen ? "chevron-up" : "chevron-down"
+                            color: pillCkText.color
+                            size: Theme.fsSm
+                        }
                         color: pillCkCA.hovered ? Theme.text : Theme.textDim
                         font.family: Theme.fontMono
                         font.pixelSize: Theme.fsXs
                         ClickArea {
                             id: pillCkCA
-                            label: I18n.t("focus.pill.checklist")
+                            label: I18n.t("focus.pill.checklist") + " · " + pillCkText.text
                             checkable: true
                             checked: root.checklistOpen
                             onActivated: root.checklistOpen = !root.checklistOpen
@@ -134,6 +146,7 @@ ToolWindow {
                             ? root.nextMeeting.time + " · " + (root.nextMeeting.location || root.nextMeeting.title)
                             : I18n.t("focus.pill.nextIn").arg(I18n.fmtMinutes(Number(root.nextMeeting.inMinutes || 0)))
                         Layout.maximumWidth: Theme.px(160)
+                        Layout.minimumWidth: 0
                         elide: Text.ElideRight
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -144,7 +157,6 @@ ToolWindow {
                         visible: root.nextSoon && !!root.nextMeeting && String(root.nextMeeting.url || "").length > 0
                         small: true
                         primary: true
-                        solid: Style.fills
                         text: I18n.t("today.join")
                         actionHint: root.nextMeeting ? root.nextMeeting.title : ""
                         onClicked: root.session.joinMeeting()
@@ -154,8 +166,8 @@ ToolWindow {
                         objectName: "focus-pill-clock"
                         textFormat: Text.PlainText
                         text: (root.hasTask && !root.task.isTiming ? I18n.t("focus.paused") + " · " : "") + root.session.clockText
-                        color: Theme.signalNow
-                        font.family: Theme.fontMono
+                        color: root.hasTask && !root.task.isTiming ? Theme.textMuted : Theme.signalNowText
+                        font.family: Theme.fontUi
                         font.features: Theme.tabularNums
                         font.pixelSize: Theme.fsSm
                     }
@@ -163,7 +175,8 @@ ToolWindow {
                     PillButton {
                         objectName: "focus-pill-timer"
                         visible: root.hasTask
-                        text: root.task.isTiming ? "⏸" : "▶"
+                        small: true
+                        contentItem: Icon { name: root.task.isTiming ? "pause" : "timer"; size: Theme.fsMd; color: Theme.text }
                         actionHint: I18n.t(root.task.isTiming ? "taskdoc.pause" : "today.startTimer")
                         Accessible.name: actionHint
                         shortcutId: "task.timer"
@@ -172,7 +185,8 @@ ToolWindow {
 
                     PillButton {
                         objectName: "focus-pill-expand"
-                        text: "⤢"
+                        small: true
+                        contentItem: Icon { name: "expand"; size: Theme.fsMd; color: Theme.text }
                         actionHint: I18n.t("focus.expand")
                         Accessible.name: actionHint
                         onClicked: root.expandRequested()
@@ -180,7 +194,8 @@ ToolWindow {
 
                     PillButton {
                         objectName: "focus-pill-exit"
-                        text: "×"
+                        small: true
+                        contentItem: Icon { name: "close"; size: Theme.fsMd; color: Theme.text }
                         actionHint: I18n.t("immersion.exit")
                         Accessible.name: actionHint
                         onClicked: root.exitRequested()

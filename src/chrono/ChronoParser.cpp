@@ -353,7 +353,7 @@ class ChronoParser::Impl {
         ++j;
       }
       TimeMatch maybe;
-      if(tryRangeOrSingleTime(toks, j, primary, fallback, /*allowBareHour=*/consumedAt, maybe)) {
+      if(tryRangeOrSingleTime(toks, j, primary, fallback, /*allowBareHour=*/consumedAt, maybe, /*afterDate=*/true)) {
         tm = maybe;
         timeOk = true;
         out.timeFirst = tm.firstTok;
@@ -2264,14 +2264,27 @@ class ChronoParser::Impl {
                             const ChronoLocale* primary,
                             const ChronoLocale* fallback,
                             bool allowBareHour,
-                            TimeMatch& out) const {
+                            TimeMatch& out,
+                            bool afterDate = false) const {
     if(tryNamedTime(toks, i, primary, fallback, out)) {
       clockAfterDayPart(toks, primary, fallback, out.time.hour() * 60 + out.time.minute(), out);
       return true;
     }
+    // Meeting labels and pasted calendar times use typographic dashes.
+    // Keep them as punctuation everywhere else (ISO dates, offsets, titles).
+    const auto rangeDash = [](const Token& t) {
+      if(t.kind == TokenKind::Dash) {
+        return true;
+      }
+      if(t.kind != TokenKind::Punct || t.text.size() != 1) {
+        return false;
+      }
+      const auto c = t.text.front().unicode();
+      return c >= 0x2010 && c <= 0x2014;
+    };
     // A number inside a dashed run ("2026-13-01") is a date that failed to
     // validate, not a "13-01" time range.
-    if(i >= 2 && toks[i - 1].kind == TokenKind::Dash && toks[i - 2].kind == TokenKind::Number) {
+    if(i >= 2 && rangeDash(toks[i - 1]) && toks[i - 2].kind == TokenKind::Number) {
       return false;
     }
     // A number glued to a word ("v1-2") or hanging off one by a glued dash
@@ -2283,26 +2296,26 @@ class ChronoParser::Impl {
       if(toks[i - 1].kind == TokenKind::Word && glued(i - 1, i)) {
         return false;
       }
-      if(i >= 2 && toks[i - 1].kind == TokenKind::Dash && glued(i - 1, i) && glued(i - 2, i - 1) && toks[i - 2].kind != TokenKind::Punct) {
+      if(i >= 2 && rangeDash(toks[i - 1]) && glued(i - 1, i) && glued(i - 2, i - 1) && toks[i - 2].kind != TokenKind::Punct) {
         return false;
       }
     }
-    if(i + 4 < toks.size() && toks[i].kind == TokenKind::Number && toks[i + 1].kind == TokenKind::Dash &&
-       toks[i + 2].kind == TokenKind::Number && toks[i + 3].kind == TokenKind::Dash && toks[i + 4].kind == TokenKind::Number) {
+    if(i + 4 < toks.size() && toks[i].kind == TokenKind::Number && rangeDash(toks[i + 1]) && toks[i + 2].kind == TokenKind::Number &&
+       rangeDash(toks[i + 3]) && toks[i + 4].kind == TokenKind::Number) {
       return false;
     }
     // Try first time. For range form "N-M", allow bare hour.
     TimeMatch first;
     // Detect range "N - M[pm/am/:MM]" by lookahead.
-    const bool isRangeShape = (i + 2 < toks.size() && toks[i].kind == TokenKind::Number && toks[i + 1].kind == TokenKind::Dash &&
-                               toks[i + 2].kind == TokenKind::Number);
+    const bool isRangeShape =
+        (i + 2 < toks.size() && toks[i].kind == TokenKind::Number && rangeDash(toks[i + 1]) && toks[i + 2].kind == TokenKind::Number);
 
     if(!tryTimeOfDay(toks, i, primary, fallback, /*allowBareHour=*/(allowBareHour || isRangeShape), first)) {
       return false;
     }
 
     // Range?
-    if(first.lastTok + 1 < toks.size() && toks[first.lastTok + 1].kind == TokenKind::Dash) {
+    if(first.lastTok + 1 < toks.size() && rangeDash(toks[first.lastTok + 1])) {
       TimeMatch second;
       if(tryTimeOfDay(toks,
                       first.lastTok + 2,
@@ -2310,6 +2323,12 @@ class ChronoParser::Impl {
                       fallback,
                       /*allowBareHour=*/true,
                       second)) {
+        // "steps 2–4" in a title is ambiguous. For two bare numbers with a
+        // typographic dash require a date, an "at", or a standalone range.
+        if(first.bare && second.bare && !afterDate && !allowBareHour && toks[first.lastTok + 1].kind != TokenKind::Dash &&
+           (i != 0 || (second.lastTok + 1 < toks.size() && toks[second.lastTok + 1].kind != TokenKind::End))) {
+          return false;
+        }
         out = first;
         resolveRange(first, second, out);
         out.lastTok = second.lastTok;

@@ -174,13 +174,6 @@ ColumnLayout {
 
     // Popovers always show the list. The sidebar remembers its last choice.
     property bool open: root.inPopover || AppController.appSettings.sidebarPingsOpen === true
-    // "AS" for "Anton S.", "K" for "kirill": the avatar's letters.
-    function initials(name) {
-        const words = String(name || "").replace(/^@+/, "").trim().split(/[\s._\/-]+/).filter(w => w.length > 0);
-        if (words.length === 0) return "";
-        const a = words[0].charAt(0);
-        return (words.length > 1 ? a + words[1].charAt(0) : a).toUpperCase();
-    }
     // A PR link from the forge is opened only when it is an https page.
     function isWebUrl(u) {
         return /^https:\/\/[^\s\/]+/i.test(String(u || ""));
@@ -277,8 +270,9 @@ ColumnLayout {
                       : row.modelData.kind === "owner" ? "sidebar-owner-ping" : "sidebar-review-ping"
             Layout.fillWidth: true
             implicitHeight: rowCol.implicitHeight + 2 * Theme.spMd
-            radius: Theme.radiusSm
-            color: row.active ? Theme.surfaceCardHover : "transparent"
+            radius: Theme.radiusMd
+            color: row.active ? Theme.workFill : "transparent"
+            border.color: row.active ? Theme.workEdge : "transparent"
             readonly property string st: row.modelData.state
             readonly property bool waiting: row.st === "pinged"
             readonly property bool replied: row.st === "replied"
@@ -339,9 +333,9 @@ ColumnLayout {
                                                                                               : "sidebar-review-ping-open"
                 anchors.margins: root.inPopover && rowCA.keyboardFocused && AppController.keyboardNavigation ? 4 : 0
                 label: [row.displayName, row.sub].filter(Boolean).join(" · ")
-                tip: [row.address, row.sub].filter(Boolean).join(" · ")
+                tip: [row.displayName, row.address, row.sub].filter(Boolean).join(" · ")
                 showTip: rowCA.hovered && !personMenu.visible && !personMenu.confirmation.visible
-                         && !row.hasFocus && (question.truncated || !!row.address)
+                         && !row.hasFocus && (nameLabel.truncated || question.truncated || !!row.address)
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 onActivated: row.open()
                 onContextRequested: if (row.person) personMenu.openFor(row.d)
@@ -398,30 +392,24 @@ ColumnLayout {
                 anchors.left: parent.left; anchors.right: parent.right
                 anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
                 anchors.verticalCenter: parent.verticalCenter
-                readonly property bool compact: root.inPopover && row.width < Theme.px(216)
+                readonly property bool compact: root.inPopover && row.width < Theme.px(240)
                 readonly property bool initialsFit: !compact || row.width >= Theme.px(144)
                 columns: compact ? (initialsFit ? 2 : 1) : 3
-                columnSpacing: compact ? Theme.spSm : Theme.spLg
+                columnSpacing: compact ? Theme.spSm : Theme.spMd
                 rowSpacing: Theme.spXs
                 // The initials, and the state as a small badge on the corner.
                 Item {
                     visible: rowCol.initialsFit
                     Layout.alignment: Qt.AlignTop
-                    implicitWidth: Theme.px(24); implicitHeight: Theme.px(24)
-                    Rectangle {
+                    implicitWidth: Theme.px(rowCol.compact ? 24 : 30)
+                    implicitHeight: implicitWidth
+                    AuthorAvatar {
                         anchors.fill: parent
-                        radius: width / 2
-                        color: Theme.panel3
-                        Text {
-                            objectName: "sidebar-ping-initials"
-                            anchors.centerIn: parent
-                            textFormat: Text.PlainText
-                            text: root.initials(row.modelData.name)
-                            color: Theme.textMuted
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsXs
-                            font.weight: Theme.fwTitle
-                        }
+                        initialsName: "sidebar-ping-initials"
+                        personName: row.modelData.name || ""
+                        surface: row.active ? Theme.workFill : root.inPopover ? Theme.popupFill : Theme.surfaceNav
+                        fill: row.active ? Theme.workEdge : Theme.panel3
+                        ink: Theme.text
                     }
                     // A ring of the sidebar's colour around a 9px badge:
                     // hollow = write, half = waiting, full = answered.
@@ -434,7 +422,7 @@ ColumnLayout {
                         radius: width / 2
                         x: parent.width - width + gap
                         y: parent.height - height + gap
-                        color: root.inPopover ? Theme.popupFill : Theme.surfaceNav
+                        color: row.active ? Theme.workFill : root.inPopover ? Theme.popupFill : Theme.surfaceNav
                         readonly property color ink: row.waiting ? Theme.infoMuted : Theme.textDim
                         Rectangle {
                             id: badgeDot
@@ -472,8 +460,10 @@ ColumnLayout {
                         columnSpacing: Theme.spMd
                         rowSpacing: Theme.sp2xs
                         Text {
+                            id: nameLabel
                             objectName: "sidebar-ping-name"
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: row.displayName
                             textFormat: Text.PlainText
                             wrapMode: row.modelData.sameName || rowCol.compact ? Text.Wrap : Text.NoWrap
@@ -481,7 +471,8 @@ ColumnLayout {
                             elide: Text.ElideRight
                             color: Theme.text
                             font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsSm
+                            font.pixelSize: rowCol.compact ? Theme.fsSm : Theme.fsMd
+                            font.weight: Theme.fwHeading
                         }
                         Text {
                             objectName: "sidebar-ping-age"
@@ -500,13 +491,13 @@ ColumnLayout {
                         Layout.fillWidth: true
                         text: row.sub
                         textFormat: Text.PlainText
-                        wrapMode: row.hasFocus || rowCol.compact ? Text.Wrap : Text.NoWrap
-                        maximumLineCount: row.hasFocus ? 3 : rowCol.compact ? 2 : 1
+                        wrapMode: root.inPopover || row.hasFocus ? Text.Wrap : Text.NoWrap
+                        maximumLineCount: row.hasFocus ? 3 : root.inPopover ? 2 : 1
                         elide: Text.ElideRight
                         // An ask whose time has come says so.
-                        color: row.person && row.st === "todo" && row.d.overdue ? Theme.danger : Theme.textDim
+                        color: row.person && row.st === "todo" && row.d.overdue ? Theme.danger : Theme.textMuted
                         font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
+                        font.pixelSize: root.inPopover && !rowCol.compact ? Theme.fsSm : Theme.fsXs
                     }
                 }
                 PillButton {
@@ -523,7 +514,7 @@ ColumnLayout {
                         const back = I18n.t("waits.gone.back");
                         return back.charAt(0).toUpperCase() + back.slice(1);
                     }
-                    actionHint: I18n.t("people.localAction")
+                    actionHint: text + " · " + I18n.t("people.localAction")
                     Accessible.name: moveButton.text + " · " + row.modelData.name
                     onClicked: if (root.matches(row.modelData)) root.move(row.d.id, row.index, row.st === "todo" ? "pinged" : "todo", moveButton.activeFocus)
                 }

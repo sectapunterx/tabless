@@ -2,7 +2,6 @@
 // strip and first load, the sync indicator words, the timer and update lines
 // in the sidebar, what's new once after an update.
 import QtQuick
-import QtQuick.Controls
 import QtTest
 import TodoCpp
 import "../../qml/WhatsNew.js" as WhatsNew
@@ -60,8 +59,12 @@ TestCase {
         // Every row starts on the local value: nothing changes by itself.
         compare(dlg.pickOf("status"), "mine");
         compare(dlg.pickOf("title"), "mine");
+        verify(!dlg.savesText);
+        verify(findChild(dlg.contentItem, "sync-conflict-theirs-status").text.includes("In review"));
         mouseClick(findChild(dlg.contentItem, "sync-conflict-theirs-title"));
         compare(dlg.pickOf("title"), "theirs");
+        verify(dlg.savesText);
+        verify(findChild(dlg.contentItem, "sync-conflict-unchanged").text.includes(I18n.t("conflict.keptInNotes")));
         // The keyboard picks too: Right takes the tracker's side of the row.
         keyClick(Qt.Key_Right);
         compare(dlg.pickOf(dlg.rows[dlg._row].field), "theirs");
@@ -70,6 +73,33 @@ TestCase {
             verify(findChild(dlg.contentItem, n) !== null, n);
         mouseClick(findChild(dlg.contentItem, "sync-conflict-later"));
         tryCompare(dlg, "visible", false);
+    }
+
+    function test_conflict_confirmation_tracks_status_and_orphaned_ticket() {
+        const d = createTemporaryQmlObject('import TodoCpp; SyncConflictDialog {}', host);
+        const t = conflictTask();
+        // Keep the synthetic ticket and the real permission model in sync.
+        // This fixture never invokes apply(), and cleanup restores the settings.
+        AppController.setTrackerWriteEnabled(t.ticket.provider, true);
+        verify(IntegrationActivity.canPublishStatus(t.ticket));
+        d.showFor(t);
+        tryCompare(d, "opened", true);
+        verify(d.writable);
+        const apply = findChild(d.contentItem, "sync-conflict-apply");
+        const notice = findChild(d.contentItem, "sync-conflict-status-action");
+        verify(d.sendsStatus && notice.visible);
+        compare(apply.text, I18n.t("conflict.applyAndSend"));
+        verify(notice.text.includes("APP-101"));
+        d.setPick("status", "theirs");
+        verify(!d.sendsStatus && !notice.visible);
+        compare(apply.text, I18n.t("conflict.apply"));
+        d.setPick("status", "mine");
+        d.task = Object.assign({}, t, { ticket: Object.assign({}, t.ticket, { outOfScope: true }) });
+        verify(!d.sendsStatus && notice.visible);
+        compare(apply.text, I18n.t("conflict.apply"));
+        compare(notice.text, I18n.t("conflict.heldStatus").arg(d._tracker));
+        verify(d.comparison(t) !== d.comparison(d.task));
+        d.close();
     }
 
     function test_bulk_choices_wait_for_apply_and_long_bodies_can_be_compared() {
@@ -119,6 +149,37 @@ TestCase {
         compare(dlg.folderUrl("/tmp/work #1"), "file:///tmp/work%20%231");
         compare(dlg.folderUrl("C:/A #2"), "file:///C:/A%20%232");
         compare(dlg.folderUrl("//server/path"), "file://server/path");
+    }
+
+    function test_startup_recovery_keeps_data_first_and_confirms_older_snapshots() {
+        const d = createTemporaryQmlObject('import TodoCpp; DamagedFileDialog {}', host);
+        d.args = ["state-corrupt.json"];
+        d.snapshots = Array.from({ length: 14 }, (_, i) =>
+            ({ name: "history-" + i, at: "2020-06-08T10:00:00", tasks: i + 1, notes: 0 }));
+        d.open();
+        tryCompare(d, "opened", true);
+        const choices = findChild(d.contentItem, "damaged-file-choices");
+        const list = findChild(d.contentItem, "damaged-file-options");
+        tryCompare(choices, "activeFocus", true);
+        compare(d.picked, 0);
+        verify(!d.optionAt(d.picked).name);
+        compare(list.count, 15);
+        keyClick(Qt.Key_End);
+        tryCompare(d, "picked", 14);
+        tryVerify(() => list.currentItem && list.currentItem.option.name === "history-13");
+        tryVerify(() => list.currentItem.y < list.contentY + list.height);
+        keyClick(Qt.Key_Return);
+        const confirm = findChild(d, "damaged-file-confirm");
+        tryCompare(confirm, "opened", true);
+        tryCompare(findChild(confirm.contentItem, "damaged-file-cancel"), "activeFocus", true);
+        compare(d.restoreTicket, 0);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !confirm.visible && d.opened && choices.activeFocus);
+        compare(d.restoreTicket, 0);
+        keyClick(Qt.Key_Home);
+        compare(d.picked, 0);
+        keyClick(Qt.Key_Return);
+        tryCompare(d, "visible", false);
     }
 
     function test_long_storage_error_keeps_save_copy_reachable() {

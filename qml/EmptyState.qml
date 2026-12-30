@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.impl
 import TodoCpp
@@ -15,8 +16,12 @@ Column {
     property string title: ""
     property string line: ""
     property bool compact: false
-    // The line as a link ("сбросить фильтр · Esc", DG-160).
-    property bool lineLink: false
+    // A whole view has room for a button. A tray can use the same action as a link.
+    property bool lineButton: false
+    property bool primaryAction: false
+    property bool lineLink: lineButton
+    property string shortcutId: ""
+    property string keyHint: shortcutId.length ? I18n.shortcut(shortcutId) : ""
     // A quiet fact under the line ("In other profiles: 6 in Personal").
     property string hint: ""
     signal lineActivated()
@@ -56,15 +61,17 @@ Column {
         horizontalAlignment: Text.AlignHCenter
         textFormat: Text.PlainText
         text: root.title
-        // N/X-Err-Empty: one plain line in the muted text, then the key.
-        color: root.compact ? Theme.textDim : Theme.textMuted
-        font.pixelSize: root.compact ? Theme.fsSm : Theme.fsMd
-        font.weight: Theme.fwBody
+        // A pasted search can be pages long. Keep its action within reach.
+        maximumLineCount: root.lineButton ? 3 : undefined
+        elide: root.lineButton ? Text.ElideRight : Text.ElideNone
+        color: root.lineButton ? Theme.text : root.compact ? Theme.textDim : Theme.textMuted
+        font.pixelSize: root.compact ? Theme.fsSm : root.lineButton ? Theme.fsLg : Theme.fsMd
+        font.weight: root.lineButton ? Theme.fwHeading : Theme.fwBody
         wrapMode: Text.Wrap
     }
     Text {
         objectName: "empty-state-line"
-        visible: root.line.length > 0
+        visible: !root.lineButton && root.line.length > 0
         width: root.width
         horizontalAlignment: Text.AlignHCenter
         textFormat: Text.PlainText
@@ -76,12 +83,26 @@ Column {
         wrapMode: Text.Wrap
         ClickArea {
             id: lineCA
-            objectName: "empty-state-link"
+            objectName: root.lineButton ? "" : "empty-state-link"
             visible: root.lineLink
             label: root.line
             role: Accessible.Link
             showTip: false
             onActivated: root.lineActivated()
+        }
+    }
+    Loader {
+        anchors.horizontalCenter: parent.horizontalCenter
+        active: root.lineButton && root.visible && root.line.length > 0
+        visible: active
+        sourceComponent: PillButton {
+            objectName: "empty-state-link"
+            width: Math.min(implicitWidth, root.width)
+            primary: root.primaryAction
+            text: root.line
+            shortcutId: root.shortcutId
+            keyHint: root.keyHint
+            onClicked: root.lineActivated()
         }
     }
     Text {

@@ -152,10 +152,12 @@ ToolWindow {
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
                     text: I18n.t("devtools.title")
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: text
                     wrapMode: Text.Wrap
                     color: Theme.text
                     font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsMd
+                    font.pixelSize: Theme.fsLg
                     font.weight: Theme.fwTitle
                 }
                 PillButton {
@@ -191,7 +193,23 @@ ToolWindow {
                 font.family: Theme.fontMono
                 font.pixelSize: Theme.fsMd
                 padding: Theme.spMd
+                rightPadding: resetInput.visible ? resetInput.width + Theme.spMd : Theme.spMd
                 background: FieldFrame {}
+                IconButton {
+                    id: resetInput
+                    objectName: "devtools-clear"
+                    visible: input.text.length > 0 && !input.inputMethodComposing
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.spXs
+                    label: I18n.t("devtools.clear")
+                    glyph: "×"
+                    onActivated: {
+                        // Allow Undo to restore an accidentally cleared expression.
+                        input.remove(0, input.length);
+                        input.forceActiveFocus(Qt.TabFocusReason);
+                    }
+                }
                 onTextChanged: {
                     if (!evalTimer.running) root._lastBodyHeight = viewport.height;
                     root.error = "";
@@ -319,8 +337,8 @@ ToolWindow {
                             Layout.fillWidth: true
                             implicitHeight: summary.implicitHeight + 2 * Theme.spMd
                             radius: Theme.radiusSm
-                            color: row.chosen || copyAction.hovered ? Theme.panel3 : Theme.panel2
-                            border.color: row.chosen ? Theme.accent : Theme.border
+                            color: row.chosen || copyAction.hovered ? Theme.workFill : Theme.panel2
+                            border.color: row.chosen ? Theme.workEdge : Theme.border
                             border.width: 1
                             ColumnLayout {
                                 id: summary

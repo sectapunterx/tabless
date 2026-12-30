@@ -540,6 +540,42 @@ TestCase {
         return out;
     }
 
+    function test_scheduled_task_with_label_and_priority_takes_one_enter_data() {
+        return [
+            { tag: "en", title: "Review the refund fix", when: "tomorrow" },
+            { tag: "ru", title: "Проверить возврат", when: "завтра" }
+        ];
+    }
+
+    function test_scheduled_task_with_label_and_priority_takes_one_enter(data) {
+        const owner = AppController.activeProfileId;
+        const keep = AppController.captureDraftFor(owner);
+        let id = "";
+        try {
+            AppController.saveCaptureDraft(owner, {});
+            const qc = open();
+            qc.captured.connect((title, body, taskId) => id = taskId);
+            const target = new Date();
+            target.setDate(target.getDate() + 1);
+            target.setHours(10, 0, 0, 0);
+            type(qc, data.title + " #api p1 " + data.when + " 10:00");
+            tryCompare(qc, "_title", data.title);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => !!id);
+            const saved = AppController.taskById(id);
+            compare(saved.title, data.title);
+            compare(saved.priority, "P1");
+            compare(saved.labels.length, 1);
+            compare(saved.labels[0].id, "api");
+            verify(saved.scheduledHasTime);
+            compare(saved.scheduledAt.getTime(), target.getTime());
+        } finally {
+            if (id) AppController.deleteTask(id);
+            AppController.saveCaptureDraft(owner, keep);
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_a_repeat_has_its_chip_before_enter() {
         const qc = open();
         type(qc, "Отчёт каждый понедельник");
@@ -591,13 +627,20 @@ TestCase {
         const box = findChild(qc.contentItem, "qc-meeting");
         verify(box.visible);
         verify(!box.checked);
+        verify(box.checkable);
+        compare(box.icon, "plus");
+        const action = findChild(qc, "qc-submit");
+        compare(action.text, I18n.t("capture.addTask"));
         verify(hints(qc).indexOf(I18n.t("capture.hint.meeting").arg(AppController.keyText("Ctrl+M"))) >= 0,
                "the hint line does not name the meeting key");
         verify(hints(qc).indexOf(I18n.t("capture.hint.tab")) >= 0, "the hint line does not name Tab");
         keyClick(Qt.Key_M, Qt.ControlModifier);
         verify(box.checked, "Ctrl M did not tick the meeting");
+        compare(box.icon, "check");
+        compare(action.text, I18n.t("capture.addMeeting"));
         keyClick(Qt.Key_M, Qt.ControlModifier);
         verify(!box.checked, "Ctrl M did not untick it");
+        compare(action.text, I18n.t("capture.addTask"));
         compare(findChild(qc, "qc-input").text, "call with anna capturereading tomorrow 9:00-10:00", "Ctrl M typed into the line");
         // With no time there is no meeting: Ctrl M says why.
         type(qc, "capturereading no time");
@@ -605,6 +648,73 @@ TestCase {
         verify(!box.visible);
         compare(qc._hint, I18n.t("capture.meeting.needTime"));
         qc.close();
+    }
+
+    function test_shift_up_selects_the_line_while_a_suggestion_is_visible() {
+        const owner = AppController.activeProfileId;
+        const taskDraft = AppController.captureDraftFor(owner);
+        const noteDraft = AppController.quickNoteDraft();
+        const raw = "Review @samprobe";
+        let dialog = null;
+        try {
+            AppController.saveCaptureDraft(owner, {});
+            AppController.setQuickNoteDraft("", "", "", owner);
+            for (const note of [false, true]) {
+                dialog = createTemporaryQmlObject(note ? 'import TodoCpp; QuickCaptureNotesPopup {}'
+                                                        : 'import TodoCpp; QuickCapturePopup {}', host);
+                dialog.open();
+                tryCompare(dialog, "opened", true);
+                const field = findChild(dialog, note ? "quicknote-editor" : "qc-input");
+                const suggestions = findChild(dialog, "mention-autocomplete");
+                field.forceActiveFocus();
+                field.text = raw;
+                field.cursorPosition = raw.length;
+                tryVerify(() => suggestions.isOpen);
+                keyClick(Qt.Key_Up, Qt.ShiftModifier);
+                compare(field.selectedText, raw);
+                compare(field.text, raw);
+                dialog.close();
+                tryCompare(dialog, "visible", false);
+            }
+        } finally {
+            if (dialog) dialog.close();
+            AppController.saveCaptureDraft(owner, taskDraft);
+            AppController.setQuickNoteDraft(noteDraft.text || "", noteDraft.attachId || "", noteDraft.label || "",
+                                            owner, !!noteDraft.forceNew, noteDraft.targetId || "");
+        }
+    }
+
+    function test_ctrl_tab_keeps_a_partial_mention_when_switching_to_the_form() {
+        const owner = AppController.activeProfileId;
+        const previous = AppController.captureDraftFor(owner);
+        const draft = AppController.newPersonDraft();
+        draft.name = "Viktorcapswitch";
+        draft.id = AppController.suggestPersonId(draft.name);
+        draft.state = "idle";
+        verify(AppController.savePerson(draft));
+        let qc = null;
+        try {
+            AppController.saveCaptureDraft(owner, {});
+            qc = open();
+            const typed = "Ask @viktorcapsw";
+            const before = AppController.tasks.rowCount();
+            const suggestions = findChild(qc, "mention-autocomplete");
+            const switched = [];
+            qc.switchToFullRequested.connect(text => switched.push(text));
+            type(qc, typed);
+            tryVerify(() => suggestions.isOpen);
+            tryVerify(() => hints(qc).includes(I18n.t("capture.hint.pickSuggestion")));
+            verify(!hints(qc).includes(I18n.t("capture.hint.tab")));
+            keyClick(Qt.Key_Tab, Qt.ControlModifier);
+            tryCompare(qc, "visible", false);
+            compare(switched.length, 1);
+            compare(switched[0], typed);
+            compare(AppController.tasks.rowCount(), before);
+        } finally {
+            if (qc) qc.close();
+            AppController.deletePerson(draft.id);
+            AppController.saveCaptureDraft(owner, previous);
+        }
     }
 
     // Dogfood 2026-10-16: Enter on "@vik" with Viktor in the list picks

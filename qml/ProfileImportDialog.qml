@@ -12,7 +12,7 @@ import TodoCpp
 SmallDialog {
     id: root
     objectName: "profile-import-dialog"
-    width: Theme.popupWidth(Theme.px(520), Overlay.overlay)
+    preferredWidth: Theme.px(576)
     property bool reading: false
     readonly property bool applying: AppController.profileTransfer.applying
     readonly property bool canApply: !root.reading && !root.applying && !root.preview.error && !!root.preview.hash
@@ -23,7 +23,14 @@ SmallDialog {
     property var preview: ({})
     // "new" | "merge"
     property string choice: "new"
-    readonly property bool canMerge: root.canApply && !root.preview.mergeConflict
+    readonly property bool hasNamesake: !!root.preview.name && (AppController.profiles || []).some(p =>
+        String(p.name || "").trim().toLowerCase() === String(root.preview.name).trim().toLowerCase())
+    readonly property bool targetChanged: !!root.preview.activeId && (root.preview.activeId !== AppController.activeProfileId
+        || !(AppController.profiles || []).some(p => p.id === root.preview.activeId && p.name === root.preview.activeName))
+    readonly property string newLabel: I18n.t(root.hasNamesake ? "profileImport.newCopy" : "profileImport.asNew")
+                                       .arg(root.preview.name || "Imported")
+    readonly property string mergeLabel: I18n.t("profileImport.merge").arg(root.preview.activeName || "")
+    readonly property bool canMerge: root.canApply && !root.preview.mergeConflict && !root.targetChanged
     readonly property bool storageBlocked: ["tooNew", "unreadable", "writeFailed"].includes(AppController.storageState)
 
     title: I18n.t("profileImport.title")
@@ -34,20 +41,20 @@ SmallDialog {
 
     function factText(p) {
         if (!p || p.error) return p && p.error ? String(p.error) : "";
-        const parts = [String(p.file || "")];
-        if (p.version && !p.recoveryId) parts.push(I18n.t("profileImport.version").arg(p.version));
+        const source = [String(p.file || "")];
+        if (p.version && !p.recoveryId) source.push(I18n.t("profileImport.version").arg(p.version));
+        const parts = [source.filter(Boolean).join(" · ")];
         const records = [];
-        if (p.tasks || !p.recoveryId) records.push(I18n.count(p.tasks || 0, "profileImport.tasksN"));
-        if (p.notes || !p.recoveryId) records.push(I18n.count(p.notes || 0, "profileImport.notesN"));
-        if (p.views || !p.recoveryId) records.push(I18n.count(p.views || 0, "profileImport.viewsN"));
-        if (records.length) parts.push(records.join(", "));
-        const extra = [];
-        for (const k of ["docs", "links", "snippets", "contacts", "people", "events", "attachments", "timers"]) {
-            if (Number(p[k]) > 0) extra.push(I18n.t("profileImport." + k).arg(p[k]));
+        if (p.tasks) records.push(I18n.count(p.tasks || 0, "profileImport.tasksN"));
+        if (p.notes) records.push(I18n.count(p.notes || 0, "profileImport.notesN"));
+        if (p.views) records.push(I18n.count(p.views || 0, "profileImport.viewsN"));
+        for (const k of ["docs", "links", "snippets", "contacts", "people", "events", "attachments"]) {
+            if (Number(p[k]) > 0) records.push(I18n.count(p[k], "profileImport." + k));
         }
-        if (extra.length) parts.push(extra.join(" · "));
-        if (!records.length && !extra.length) parts.push(I18n.count(0, "profileImport.tasksN"));
-        let message = parts.join(" · ");
+        if (records.length) parts.push(records.join(" · "));
+        if (Number(p.timers) > 0) parts.push(I18n.t("profileImport.timers").arg(p.timers));
+        if (!records.length && !p.timers) parts.push(I18n.count(0, "profileImport.tasksN"));
+        let message = parts.filter(Boolean).join("\n");
         if (p.standalone) message += "\n" + I18n.t("profileImport.standalone").arg(p.standalone);
         if (p.mergeConflict) message += "\n" + I18n.t("profileImport.linkedConflict").arg(p.mergeConflict);
         return message;
@@ -75,7 +82,7 @@ SmallDialog {
     }
 
     function openFor(url) {
-        if (root.applying) return;
+        if (root.applying || root.reading) return;
         root.problem = "";
         root.fileUrl = url;
         root.choice = "new";
@@ -84,7 +91,8 @@ SmallDialog {
     }
 
     function run() {
-        if (!root.canApply || root.storageBlocked || !root.opened || (root.choice === "merge" && !root.canMerge)) return;
+        if (!root.canApply || root.storageBlocked || root.targetChanged || !root.opened || (root.choice === "merge" && !root.canMerge)
+                || (root.choice !== "merge" && root.choice !== "new")) return;
         if (!AppController.profileTransfer.apply(root.choice === "merge"))
             root.problem = I18n.t("profileImport.busy");
     }
@@ -123,9 +131,10 @@ SmallDialog {
 
     Text {
         objectName: "profile-import-problem"
-        visible: root.canApply && (root.storageBlocked || root.problem.length > 0)
+        visible: root.canApply && (root.storageBlocked || root.targetChanged || root.problem.length > 0)
         Layout.fillWidth: true
-        text: root.storageBlocked ? I18n.t("profileImport.storageBlocked") : root.problem
+        text: root.storageBlocked ? I18n.t("profileImport.storageBlocked")
+              : root.targetChanged ? I18n.t("profileImport.targetChanged") : root.problem
         textFormat: Text.PlainText
         color: Theme.warning
         font.pixelSize: Theme.fsSm
@@ -170,6 +179,7 @@ SmallDialog {
         objectName: "profile-import-choices"
         Layout.fillWidth: true
         visible: root.canApply
+        enabled: !root.targetChanged && !root.storageBlocked
         spacing: Theme.spXs
         focus: true
         activeFocusOnTab: true
@@ -177,6 +187,11 @@ SmallDialog {
         Accessible.name: root.title
         Keys.onUpPressed: root.choice = "new"
         Keys.onDownPressed: if (root.canMerge) root.choice = "merge"
+        Keys.onPressed: event => {
+            if (event.modifiers || (event.key !== Qt.Key_Home && event.key !== Qt.Key_End)) return;
+            event.accepted = true;
+            root.choice = event.key === Qt.Key_End && root.canMerge ? "merge" : "new";
+        }
         Keys.onReturnPressed: (event) => { if (!event.isAutoRepeat) root.run(); }
         Keys.onEnterPressed: (event) => { if (!event.isAutoRepeat) root.run(); }
         Repeater {
@@ -185,21 +200,26 @@ SmallDialog {
                 id: opt
                 required property string modelData
                 readonly property bool on: root.choice === opt.modelData
-                readonly property string label: opt.modelData === "new"
-                    ? I18n.t("profileImport.asNew").arg(root.preview.name || "")
-                    : I18n.t("profileImport.merge").arg(root.preview.activeName || "")
+                readonly property string label: opt.modelData === "new" ? root.newLabel : root.mergeLabel
                 objectName: "profile-import-" + opt.modelData
                 enabled: opt.modelData === "new" || root.canMerge
                 opacity: enabled ? 1 : 0.56
                 Layout.fillWidth: true
-                implicitHeight: Math.max(Theme.chipH, optText.implicitHeight + Theme.spXs)
+                implicitHeight: Math.max(Theme.px(44), optText.implicitHeight + 2 * Theme.spMd)
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.radiusMd
+                    color: opt.on ? Theme.workFill : selectOption.hovered ? Theme.rowHighlight : "transparent"
+                    border.color: opt.on ? Theme.workEdge : Theme.border
+                }
                 FocusRing { visible: opt.on && choices.activeFocus && AppController.keyboardNavigation }
                 RowLayout {
                     anchors.fill: parent
+                    anchors.leftMargin: Theme.spMd
+                    anchors.rightMargin: Theme.spMd
                     spacing: Theme.spMd
                     Rectangle {
-                        Layout.alignment: Qt.AlignTop
-                        Layout.topMargin: Theme.sp2xs
+                        Layout.alignment: Qt.AlignVCenter
                         implicitWidth: Theme.px(14); implicitHeight: Theme.px(14)
                         radius: width / 2
                         color: "transparent"
@@ -210,8 +230,9 @@ SmallDialog {
                     Text {
                         id: optText
                         Layout.fillWidth: true
-                        Layout.alignment: Qt.AlignTop
+                        Layout.alignment: Qt.AlignVCenter
                         textFormat: Text.PlainText
+                        font.weight: opt.on ? Theme.fwHeading : Theme.fwBody
                         text: opt.label
                         color: Theme.text
                         font.family: Theme.fontUi
@@ -220,6 +241,7 @@ SmallDialog {
                     }
                 }
                 ClickArea {
+                    id: selectOption
                     label: opt.label
                     role: Accessible.RadioButton
                     checkable: true
@@ -230,9 +252,14 @@ SmallDialog {
             }
         }
         Text {
+            objectName: "profile-import-consequence"
             Layout.fillWidth: true
-            visible: root.choice === "merge" && root.preview.kept > 0
-            text: I18n.t("profileImport.kept").arg(root.preview.kept || 0)
+            Layout.topMargin: Theme.spXs
+            visible: !root.targetChanged && !root.storageBlocked
+            text: root.choice === "new"
+                ? I18n.t(root.hasNamesake ? "profileImport.numberedCopy" : "profileImport.keepProfiles")
+                : root.preview.kept > 0 ? I18n.t("profileImport.kept").arg(root.preview.kept)
+                : I18n.t("profileImport.mergeScope")
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.textMuted
@@ -271,14 +298,12 @@ SmallDialog {
         PillButton {
             objectName: "profile-import-go"
             small: root.width < Theme.px(400)
-            text: !root.preview.recoveryId ? I18n.t("profileImport.go")
-                  : I18n.t(root.choice === "new" ? "editor.btn.create" : "common.add")
-            actionHint: !root.preview.recoveryId ? "" : root.choice === "new"
-                        ? I18n.t("profileImport.asNew").arg(root.preview.name || "")
-                        : I18n.t("profileImport.merge").arg(root.preview.activeName || "")
+            text: !root.canApply ? I18n.t("profileImport.go") : I18n.t(root.choice === "new"
+                  ? "profile.createAndOpen" : "profileImport.mergeAction")
+            actionHint: !root.canApply ? "" : root.choice === "new" ? root.newLabel : root.mergeLabel
             primary: true
             solid: Style.fills
-            enabled: root.canApply && !root.storageBlocked
+            enabled: root.canApply && !root.storageBlocked && !root.targetChanged && (root.choice === "new" || root.canMerge)
             onClicked: root.run()
         }
     ]

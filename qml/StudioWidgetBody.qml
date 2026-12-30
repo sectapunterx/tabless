@@ -145,7 +145,7 @@ Item {
         }
         color: late ? Theme.danger : days <= 1 && task && task.category !== "done" ? Theme.warning : Theme.textMuted
         font.family: Theme.fontUi
-        font.pixelSize: root.fs(Theme.fsXs)
+        font.pixelSize: root.fs(Theme.fsSm)
         wrapMode: Text.Wrap
     }
 
@@ -238,9 +238,9 @@ Item {
                     Layout.fillWidth: true
                     implicitHeight: tRow.implicitHeight + 2 * Theme.spSm
                     radius: Theme.radiusMd
-                    color: tCA.hovered ? Theme.surfaceCardHover : Theme.bg2
+                    color: tCA.hovered ? Theme.surfaceCardHover : modelData.isTiming && Style.fills ? Theme.workFill : Theme.bg2
                     border.width: 1
-                    border.color: tCA.hovered ? Theme.borderStrong : Theme.border
+                    border.color: tCA.hovered ? Theme.borderStrong : modelData.isTiming && Style.fills ? Theme.workEdge : Theme.border
                     GridLayout {
                         id: tRow
                         readonly property bool compact: tItem.width < Theme.px(172)
@@ -275,7 +275,7 @@ Item {
                             text: tItem.modelData.title || ""
                             color: Theme.text
                             font.family: Theme.fontUi
-                            font.pixelSize: root.fs(Theme.fsSm)
+                            font.pixelSize: root.fs(tRow.compact ? Theme.fsSm : Theme.fsMd)
                             font.weight: Theme.fwTitle
                             wrapMode: Text.Wrap
                             maximumLineCount: 2
@@ -411,7 +411,8 @@ Item {
                             color: mbCol.result.error ? Theme.warning : root.widgetAccent
                             wrapMode: Text.Wrap
                             maximumLineCount: mbCol.result.error ? 4 : 2
-                            font.pixelSize: root.fs(Theme.fsXs)
+                            font.family: Theme.fontUi
+                            font.pixelSize: root.fs(Theme.fsSm)
                             font.weight: Theme.fwHeading
                             elide: Text.ElideRight
                         }
@@ -423,7 +424,7 @@ Item {
                             clip: true
                             boundsBehavior: Flickable.StopAtBounds
                             model: mbCol.colTasks
-                            QQC.ScrollBar.vertical: QQC.ScrollBar {}
+                            QQC.ScrollBar.vertical: ThinScrollBar { cue: true }
                             delegate: Rectangle {
                                 id: mbCard
                                 required property var modelData
@@ -434,14 +435,7 @@ Item {
                                 Column {
                                     id: taskLines
                                     anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: Theme.spXs }
-                                    Text {
-                                        width: parent.width
-                                        textFormat: Text.PlainText
-                                        text: mbCard.modelData.key || mbCard.modelData.id
-                                        color: Theme.textMuted
-                                        elide: Text.ElideRight
-                                        font.pixelSize: root.fs(Theme.fsXs)
-                                    }
+                                    spacing: Theme.sp2xs
                                     Text {
                                         width: parent.width
                                         textFormat: Text.PlainText
@@ -450,7 +444,18 @@ Item {
                                         maximumLineCount: 2
                                         wrapMode: Text.Wrap
                                         elide: Text.ElideRight
-                                        font.pixelSize: root.fs(Theme.fsSm)
+                                        font.family: Theme.fontUi
+                                        font.weight: Theme.fwTitle
+                                        font.pixelSize: root.fs(mbCard.width > Theme.px(185) ? Theme.fsMd : Theme.fsSm)
+                                    }
+                                    Text {
+                                        width: parent.width
+                                        textFormat: Text.PlainText
+                                        text: mbCard.modelData.key || mbCard.modelData.id
+                                        color: Theme.textMuted
+                                        elide: Text.ElideRight
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: root.fs(Theme.fsXs)
                                     }
                                 }
                                 TaskHit {
@@ -512,8 +517,8 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             radius: Theme.radiusMd
-            color: pinHit.hovered ? Theme.surfaceCardHover : Theme.bg2
-            border.color: Theme.border
+            color: pinHit.hovered ? Theme.surfaceCardHover : Style.fills ? Theme.workFill : Theme.bg2
+            border.color: Style.fills ? Theme.workEdge : Theme.border
             TaskHit {
                 id: pinHit
                 ticket: ptCol.pt ? ptCol.tid : ""
@@ -780,7 +785,7 @@ Item {
         clip: true
         spacing: Theme.spXs
         boundsBehavior: Flickable.StopAtBounds
-        QQC.ScrollBar.vertical: QQC.ScrollBar {}
+        QQC.ScrollBar.vertical: ThinScrollBar { cue: true }
         readonly property int offset: Number(root.wCfg.dayOffset || 0)
         readonly property var day: {
             const base = AppController.today;
@@ -804,13 +809,26 @@ Item {
             }
             return out.sort((a,b) => a.start-b.start);
         }
-        Text {
+        ColumnLayout {
             visible: !agenda.count
             width: parent.width
-            text: I18n.t("ws.widget.dayEmpty")
-            wrapMode: Text.Wrap
-            color: Theme.textDim
-            font.pixelSize: root.fs(Theme.fsSm)
+            spacing: Theme.spSm
+            Text {
+                Layout.fillWidth: true
+                visible: !root.enabled || agenda.height > implicitHeight + openDay.implicitHeight + Theme.spSm
+                text: I18n.t("ws.widget.dayEmpty")
+                wrapMode: Text.Wrap
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: root.fs(Theme.fsMd)
+            }
+            WidgetAction {
+                id: openDay
+                objectName: "studio-plan-open-day"
+                visible: root.enabled
+                text: I18n.t("ws.widget.openDay")
+                onClicked: root.openDayRequested(agenda.day)
+            }
         }
         WorkItemPicker {
             id: slotPicker
@@ -827,13 +845,14 @@ Item {
             readonly property var block: modelData.block || ({})
             readonly property bool free: modelData.kind === "free"
             readonly property bool event: modelData.kind === "meeting"
-            readonly property string url: event ? AppController.meetingJoinUrl(block.id) : ""
+            readonly property string url: event && root.enabled ? AppController.meetingJoinUrl(block.id) : ""
             objectName: "studio-plan-" + (block.id || "free")
-            width: agenda.width
-            height: Math.max(Theme.px(36), fields.implicitHeight + 2 * Theme.spXs)
+            width: Math.max(1, agenda.width - Theme.spXs)
+            height: Math.max(Theme.px(36), fields.implicitHeight + 2 * Theme.spSm)
             radius: Theme.radiusMd
-            color: dCA.hovered ? Theme.surfaceCardHover : event ? Theme.meetingFill : free ? "transparent" : Theme.bg2
-            border.color: free ? "transparent" : Theme.border
+            color: dCA.hovered || taskTouch.hovered ? Theme.surfaceCardHover :
+                block.ongoing && Style.fills ? Theme.workFill : event ? Theme.meetingFill : free ? "transparent" : Theme.bg2
+            border.color: block.ongoing ? Theme.workEdge : free ? "transparent" : Theme.border
             ClickArea {
                 id: dCA
                 visible: dRow.event || dRow.free
@@ -848,6 +867,7 @@ Item {
                 }
             }
             TaskHit {
+                id: taskTouch
                 visible: !dRow.event && !dRow.free
                 ticket: visible ? String(dRow.block.id || "") : ""
                 label: (stamp.text + " " + subject.text).trim()
@@ -855,40 +875,49 @@ Item {
             GridLayout {
                 id: fields
                 anchors.fill: parent
-                anchors.leftMargin: Theme.spSm
-                anchors.rightMargin: Theme.spSm
-                readonly property bool stacked: dRow.width < Theme.px(dRow.url ? 300 : 180)
-                columns: stacked ? 1 : 3
+                anchors.margins: Theme.spSm
+                readonly property bool stacked: dRow.width < Theme.px(dRow.url ? 292 : 212)
+                columns: stacked ? (dRow.url ? 2 : 1) : 3
                 rowSpacing: Theme.sp2xs
                 columnSpacing: Theme.spSm
                 Text {
                     id: stamp
                     objectName: "studio-plan-time"
+                    Layout.row: 0
+                    Layout.column: 0
                     Layout.maximumWidth: fields.width
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
                     text: dRow.modelData.start >= 0 ? Theme.fmtHour(dRow.modelData.start)
                         : I18n.t(dRow.event ? "today.allDay" : "today.noTime")
-                    color: Theme.textMuted
+                    color: dRow.block.ongoing ? root.widgetAccent : Theme.textMuted
                     font.family: Theme.fontMono
-                    font.pixelSize: root.fs(Theme.fsXs)
+                    font.pixelSize: root.fs(Theme.fsSm)
                 }
                 Text {
                     id: subject
+                    Layout.row: fields.stacked ? 1 : 0
+                    Layout.column: fields.stacked ? 0 : 1
+                    Layout.columnSpan: fields.stacked ? fields.columns : 1
                     objectName: "studio-plan-title"
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
                     text: dRow.free ? I18n.t("today.free").arg(I18n.fmtMinutes(Math.round((dRow.modelData.end-dRow.modelData.start)*60)))
                                     : String(dRow.block.title || dRow.block.id)
-                    maximumLineCount: fields.stacked ? 2 : 1
+                    maximumLineCount: 2
                     wrapMode: Text.Wrap
                     color: dRow.free ? Theme.textMuted : Theme.text
-                    font.pixelSize: root.fs(Theme.fsSm)
+                    font.family: Theme.fontUi
+                    font.weight: dRow.block.ongoing ? Theme.fwTitle : Theme.fwBody
+                    font.pixelSize: root.fs(Theme.fsMd)
                     elide: Text.ElideRight
                 }
                 WidgetAction {
                     objectName: "studio-join-" + String(dRow.block.id || "")
-                    Layout.maximumWidth: fields.width
+                    Layout.row: 0
+                    Layout.column: fields.columns - 1
+                    Layout.alignment: Qt.AlignRight
+                    Layout.maximumWidth: fields.stacked ? Math.round(fields.width * 0.53) : fields.width
                     visible: !!dRow.url
                     small: true
                     text: I18n.t("today.join")
@@ -907,7 +936,7 @@ Item {
             // Align with minute boundaries and wake immediately after a pause.
             interval: (root.wCfg.showSeconds ? 1000 : 60000) - clockRoot.nowDt.getTime() % (root.wCfg.showSeconds ? 1000 : 60000)
             repeat: true
-            running: clockRoot.visible && AppController.appActive
+            running: clockRoot.visible && root.inViewport && AppController.appActive
             onRunningChanged: if (running) clockRoot.nowDt = new Date()
             onTriggered: clockRoot.nowDt = new Date()
         }
@@ -1277,17 +1306,31 @@ Item {
                 Keys.onPressed: (event) => { DesktopKeys.atEdge(wScratch, event); }
                 QQC.ContextMenu.menu: TextEditMenu { editor: wScratch }
                 background: Rectangle { radius: Theme.radiusMd; color: Theme.bg2; border.width: 1; border.color: Theme.border }
-                color: Theme.text; placeholderText: I18n.t("companion.scratchpad.hint"); placeholderTextColor: Theme.textDim
+                color: Theme.text
+                FontMetrics { id: scratchMetrics; font: wScratch.font }
+                placeholderText: {
+                    const room = root.width - 2 * padding;
+                    const first = I18n.t("companion.scratchpad.hint");
+                    const hint = scratchMetrics.advanceWidth(first) <= room ? first : I18n.t("companion.scratchpad.short");
+                    const example = I18n.t("companion.scratchpad.taskLine");
+                    const twoLines = root.height >= 2 * scratchMetrics.lineSpacing + Theme.px(48);
+                    return root.wCfg.showExtract !== false && twoLines && scratchMetrics.advanceWidth(example) <= room
+                         ? hint + "\n" + example : hint;
+                }
+                placeholderTextColor: Theme.textDim
                 font.family: root.wCfg.monoFont !== false ? Theme.fontMono : Theme.fontUi
-                font.pixelSize: root.fs(Theme.fsXs); wrapMode: TextEdit.Wrap; selectByMouse: true
+                padding: Theme.spSm
+                font.pixelSize: root.fs(Theme.fsSm); wrapMode: TextEdit.Wrap; selectByMouse: true
                 objectName: "studio-scratchpad-input"
                 ScratchpadBinding { id: scratchBinding; editor: wScratch }
                 Component.onDestruction: scratchBinding.flush()
             }
         }
         WidgetAction {
-            visible: root.wCfg.showExtract !== false
+            visible: root.wCfg.showExtract !== false && root.enabled
+            enabled: !!wScratch.text.trim()
             small: true; text: I18n.t("companion.extractTasks")
+            actionHint: I18n.t("companion.extractHint")
             onClicked: scratchBinding.extract()
         }
     }

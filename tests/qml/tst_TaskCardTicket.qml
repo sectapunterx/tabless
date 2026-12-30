@@ -84,7 +84,14 @@ TestCase {
         card.showNextStep = true;
         verify(find(card, "tc-plan-step").visible);
         waitForRendering(card);
-        verify(find(card, "tc-header").y < find(card, "tc-parent").y);
+        const title = find(card, "tc-title");
+        const step = find(card, "tc-plan-step");
+        const source = find(card, "tc-header");
+        const parentRow = find(card, "tc-parent");
+        // Compare in card coordinates: the source is nested in an adaptive footer.
+        verify(title.mapToItem(card, 0, title.height).y <= step.mapToItem(card, 0, 0).y);
+        verify(step.mapToItem(card, 0, step.height).y <= source.mapToItem(card, 0, 0).y);
+        verify(source.mapToItem(card, 0, source.height).y <= parentRow.mapToItem(card, 0, 0).y);
         const requests = [];
         let opened = false;
         card.clicked.connect(() => { opened = true; });
@@ -101,6 +108,72 @@ TestCase {
     }
 
     // HEAP-117's headline: a GitHub-synced card shows a GitHub badge and #1234.
+    function test_a_clock_never_disappears_when_the_key_and_date_share_a_line() {
+        const lang = AppController.language;
+        const t = ghTicket();
+        t.ticket = { provider: "jira", key: "PAY-211" };
+        const at = new Date(AppController.today);
+        at.setHours(17, 0, 0, 0);
+        const card = make(t);
+        const foot = find(card, "tc-foot");
+        try {
+            for (const language of ["ru", "en"]) {
+                AppController.language = language;
+                for (const field of ["due", "plan"]) {
+                    const stamp = field === "due"
+                        ? {deadline: at, dueAt: at, dueHasTime: true}
+                        : {scheduledAt: at, scheduledHasTime: true};
+                    card.task = Object.assign({}, t, stamp);
+                    const caption = find(card, field === "due" ? "tc-due" : "tc-scheduled");
+                    let stacked = false;
+                    let paired = false;
+                    for (let w = 194; w <= 346; w += 8) {
+                        card.width = Theme.px(w);
+                        waitForRendering(card, 250);
+                        paired = paired || foot.paired;
+                        stacked = stacked || !foot.paired;
+                        verify(caption.visible && !caption.truncated && caption.text.includes(I18n.fmtTime(at)),
+                               language + " " + field + " at " + w + " px lost time: " + caption.text);
+                    }
+                    verify(stacked && paired, "both date placements were exercised");
+                }
+            }
+        } finally {
+            card.destroy();
+            AppController.language = lang;
+        }
+    }
+
+    function test_long_ticket_keeps_the_number_and_preserves_the_whole_address() {
+        const ticket = ghTicket();
+        const key = "core/backend/billing/platform/payments/gateway#1234";
+        ticket.ticket.displayKey = key;
+        const card = make(ticket);
+        card.width = Theme.px(208);
+        const item = find(card, "tc-key");
+        const button = find(card, "tc-key-copy");
+        tryCompare(item, "text", "…/gateway#1234");
+        waitForRendering(card);
+        compare(item.fullKey, key);
+        verify(button.tip.indexOf(key) >= 0);
+        const base = item.mapToItem(card, 0, 0);
+        verify(base.x >= 0 && base.x + item.width <= card.width);
+        const initial = card.height;
+        mouseMove(card, Math.round(card.width / 2), 8);
+        waitForRendering(card);
+        compare(card.height, initial);
+        compare(item.text, "…/gateway#1234");
+        card.width = Theme.px(142);
+        tryCompare(find(card, "tc-title"), "maximumLineCount", 4);
+        tryVerify(() => !item.truncated && /#1234$/.test(item.text));
+        compare(item.fullKey, key);
+        verify(button.tip.indexOf(key) >= 0);
+        card.width = Theme.px(532);
+        tryCompare(item, "text", key);
+        tryVerify(() => !item.abbreviated && !item.truncated);
+        card.destroy();
+    }
+
     function test_github_card_shows_badge_and_hash_key() {
         const card = make(ghTicket());
         const badge = find(card, "tc-badge");

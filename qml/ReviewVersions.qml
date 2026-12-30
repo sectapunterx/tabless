@@ -187,7 +187,7 @@ PillButton {
         anchors.centerIn: QQC.Overlay.overlay
         margins: Theme.spSm
         padding: Theme.inset
-        width: Theme.popupWidth(Theme.px(570), QQC.Overlay.overlay)
+        width: Theme.popupWidth(Theme.px(640), QQC.Overlay.overlay)
         height: Theme.popupHeight(historyBody.implicitHeight + 2 * padding, QQC.Overlay.overlay)
         closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
         QQC.Overlay.modal: ModalScrim {}
@@ -202,6 +202,10 @@ PillButton {
         property string issue: ""
         readonly property string toHead: to ? to.sha : picker.version.head || ""
         readonly property bool complete: !!from && from.sha !== toHead && !picker.locked && !picker.waiting
+        function focusFilter() {
+            filterField.forceActiveFocus(Qt.ShortcutFocusReason);
+            filterField.selectAll();
+        }
         function reset() {
             filterField.clear();
             history.pickingTo = false;
@@ -249,7 +253,7 @@ PillButton {
             if (history.to) options.to = history.to;
             picker.fetch(options, 1, false);
         }
-        onOpened: filterField.forceActiveFocus(Qt.ShortcutFocusReason)
+        onOpened: history.focusFilter()
         onAboutToHide: {
             if (picker.pending?.inPopup) picker.cancel();
         }
@@ -257,7 +261,20 @@ PillButton {
 
         contentItem: ColumnLayout {
             id: historyBody
-            spacing: Theme.spSm
+            spacing: Theme.spMd
+            Keys.onShortcutOverride: event => {
+                if (event.matches(StandardKey.Find)) event.accepted = true;
+            }
+            Keys.onPressed: event => {
+                if (event.matches(StandardKey.Find)) {
+                    event.accepted = true;
+                    history.focusFilter();
+                } else if (history.compareMode && (event.modifiers & Qt.ControlModifier)
+                           && (event.key === Qt.Key_Enter || event.key === Qt.Key_Return)) {
+                    event.accepted = true;
+                    if (!event.isAutoRepeat) history.comparePair();
+                }
+            }
             RowLayout {
                 Layout.fillWidth: true
                 Text {
@@ -284,7 +301,8 @@ PillButton {
                     objectName: "review-history-from"
                     small: true
                     selected: !history.pickingTo
-                    text: history.from ? picker.shortId(history.from.sha) : I18n.t("review.compareFrom")
+                    text: I18n.t("review.compareFrom") + (history.from ? " · " + picker.shortId(history.from.sha) : "")
+                    actionHint: history.from ? [history.from.title,history.from.sha].filter(Boolean).join("\n") : text
                     onClicked: history.pickingTo = false
                 }
                 Text {
@@ -297,19 +315,32 @@ PillButton {
                     objectName: "review-history-to"
                     small: true
                     selected: history.pickingTo
-                    text: history.to ? picker.shortId(history.to.sha) : I18n.t("review.toHead")
+                    text: history.to ? I18n.t("review.compareTo") + " · " + picker.shortId(history.to.sha) : I18n.t("review.toHead")
+                    actionHint: [history.to?.title,history.toHead].filter(Boolean).join("\n")
                     onClicked: {
                         history.pickingTo = !history.pickingTo;
                         if (history.pickingTo) filterField.clear();
                     }
                 }
                 Item { Layout.fillWidth: true }
-                PillButton {
-                    visible: picker.provider === "gitlab"
-                    small: true
+                RowLayout {
+                    visible: picker.provider === "gitlab" && history.compareMode
                     enabled: !picker.waiting && !picker.locked
-                    text: I18n.t(history.source === "commits" ? "review.versions" : "review.commits")
-                    onClicked: history.switchList(history.source === "commits" ? "versions" : "commits")
+                    spacing: Theme.spXs
+                    PillButton {
+                        objectName: "review-history-versions"
+                        small: true
+                        text: I18n.t("review.versions")
+                        selected: history.source === "versions"
+                        onClicked: if (!selected) history.switchList("versions")
+                    }
+                    PillButton {
+                        objectName: "review-history-commits"
+                        small: true
+                        text: I18n.t("review.commits")
+                        selected: history.source === "commits"
+                        onClicked: if (!selected) history.switchList("commits")
+                    }
                 }
             }
             DesktopField {
@@ -318,6 +349,28 @@ PillButton {
                 Layout.fillWidth: true
                 placeholderText: I18n.t(history.source === "commits" ? "review.searchCommit" : "review.searchVersion")
                 Accessible.name: placeholderText
+                leftPadding: Theme.spMd * 2 + findIcon.width
+                rightPadding: clearFilter.visible ? clearFilter.width + Theme.spSm : Theme.spMd
+                Icon {
+                    id: findIcon
+                    anchors.left: parent.left
+                    anchors.leftMargin: Theme.spMd
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "search"
+                    size: Theme.fsSm
+                    color: Theme.textMuted
+                }
+                IconButton {
+                    id: clearFilter
+                    visible: !!filterField.text
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.spXs
+                    glyph: "×"
+                    restColor: "transparent"
+                    label: I18n.t("review.clearFilter")
+                    onActivated: { filterField.clear(); history.focusFilter(); }
+                }
                 onTextChanged: history.revealFirst()
                 Keys.onEscapePressed: event => {
                     event.accepted = !!text;
@@ -354,9 +407,11 @@ PillButton {
                         ? history.toHead === modelData.sha : history.from?.sha === modelData.sha)
                     width: Math.max(0, rows.width - Theme.spMd)
                     height: Theme.px(57)
-                    color: chosen || (rows.activeFocus && rows.currentIndex === index) ? Theme.rowHighlight
-                            : pick.hovered ? Theme.panel2 : "transparent"
-                    radius: Theme.radiusSm
+                    color: chosen ? Theme.workFill : rows.activeFocus && rows.currentIndex === index
+                           ? Theme.rowHighlight : pick.hovered ? Theme.surfaceCardHover : "transparent"
+                    border.color: rows.activeFocus && rows.currentIndex === index ? Theme.focusRing
+                                  : chosen ? Theme.workEdge : "transparent"
+                    radius: Theme.radiusMd
                     readonly property string subject: entry.modelData.kind === "version"
                         ? [picker.dateOf(entry.modelData.date), entry.modelData.sha === picker.version.head
                             ? I18n.t("review.toHead") : ""].filter(Boolean).join(" · ") || picker.shortId(entry.modelData.sha)
@@ -373,7 +428,8 @@ PillButton {
                             text: entry.subject
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
-                            color: entry.chosen ? Theme.accentStrong : Theme.text
+                            color: Theme.textStrong
+                            font.weight: entry.chosen ? Theme.fwHeading : Theme.fwTitle
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsMd
                         }
@@ -392,6 +448,7 @@ PillButton {
                         objectName: "review-revision-" + entry.index
                         activeFocusOnTab: false
                         label: entry.subject + " · " + entry.byline
+                        tip: entry.subject + "\n" + entry.modelData.sha
                         onActivated: {
                             rows.currentIndex = entry.index;
                             history.choose(entry.index);
@@ -413,7 +470,8 @@ PillButton {
             Text {
                 Layout.fillWidth: true
                 visible: !!text
-                text: history.issue || (history.listing.limited ? I18n.t("review.historyLimit") : "")
+                text: history.issue || (history.compareMode && history.from && history.from.sha === history.toHead
+                      ? I18n.t("review.sameRevision") : history.listing.limited ? I18n.t("review.historyLimit") : "")
                 color: history.issue ? Theme.warning : Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm

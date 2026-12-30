@@ -30,7 +30,7 @@ Popup {
     parent: Overlay.overlay
     padding: 0
     // Wide enough for a row's four answers on one line (A2-30).
-    width: Math.min(Theme.px(610), (parent ? parent.width : Theme.px(610)) - 2 * Theme.spLg)
+    width: Theme.popupWidth(Theme.px(678), Overlay.overlay)
     // Never taller than the window (A1-10, A2-30, A3-4): the leftovers
     // scroll between the facts and the timer line.
     height: Theme.popupHeight(implicitHeight, Overlay.overlay)
@@ -238,9 +238,10 @@ Popup {
             textFormat: Text.PlainText
             text: I18n.t("eod.title").arg(I18n.fmtDate(root.summary.date || new Date(), "weekdayDay"))
             color: Theme.text
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsLg
+            font.family: Theme.fontDisplay
+            font.pixelSize: Theme.fs2xl
             font.weight: Theme.fwHeading
+            wrapMode: Text.Wrap
         }
         Text {
             objectName: "end-of-day-facts"
@@ -341,7 +342,7 @@ Popup {
                                 + (taskRow.due ? " · " + I18n.t("eod.dueUnchanged") : "")
                             : ""
                         readonly property string detail: {
-                            const status = root._statusOf(taskRow.task);
+                            const status = [taskRow.task.externalKey, root._statusOf(taskRow.task)].filter(Boolean).join(" · ");
                             if (!taskRow.due) return status;
                             const dueLabel = TaskDates.daysFrom(taskRow.task.dueAt, AppController.today) < 0
                                            ? taskRow.due : I18n.t("list.due").arg(taskRow.due);
@@ -350,14 +351,18 @@ Popup {
                         }
                         objectName: "end-of-day-task-" + modelData.id
                         width: carryCol.width
-                        implicitHeight: rowBody.implicitHeight + 2 * Theme.spMd
-                        color: taskRow.current ? Theme.accentSoft : selectArea.hovered ? Theme.panel2 : "transparent"
-                        radius: Theme.radiusMd
+                        readonly property int padding: taskRow.current ? Theme.spLg : Theme.spMd
+                        implicitHeight: rowBody.implicitHeight + 2 * padding
+                        color: taskRow.current ? Theme.workFill
+                            : selectArea.hovered ? Theme.panel2 : "transparent"
+                        border.width: taskRow.current ? 1 : 0
+                        border.color: Theme.workEdge
+                        radius: Theme.radiusLg
 
                         ColumnLayout {
                             id: rowBody
                             x: Theme.spLg
-                            y: Theme.spMd
+                            y: taskRow.padding
                             width: taskRow.width - 2 * Theme.spLg
                             spacing: Theme.spMd
                             RowLayout {
@@ -388,8 +393,10 @@ Popup {
                                                 textFormat: Text.PlainText
                                                 color: Theme.text
                                                 font.family: Theme.fontUi
-                                                font.pixelSize: Theme.fsMd
+                                                font.pixelSize: taskRow.current ? Theme.fsLg : Theme.fsMd
                                                 font.weight: taskRow.current ? Theme.fwHeading : Theme.fwBody
+                                                wrapMode: Text.Wrap
+                                                maximumLineCount: taskRow.current ? 3 : 2
                                                 elide: Text.ElideRight
                                             }
                                             Text {
@@ -468,8 +475,8 @@ Popup {
                                         required property int index
                                         objectName: "end-of-day-carry-" + modelData
                                         small: true
-                                        solid: modelData === "tomorrow"
-                                        text: I18n.t(({ tomorrow: "common.tomorrow", window: "eod.window",
+                                        primary: modelData === "tomorrow"
+                                        text: I18n.t(({ tomorrow: "eod.tomorrow", window: "eod.window",
                                                         someday: "editor.someday", clear: "eod.clear" })[modelData])
                                         keyHint: ["T", "W", "S", "C"][index]
                                         onClicked: root.carry(taskRow.modelData.id, modelData)
@@ -485,14 +492,14 @@ Popup {
         Text {
             objectName: "end-of-day-keys"
             visible: root.remaining > 0
-            Layout.topMargin: Theme.spSm
+            Layout.topMargin: Theme.spMd
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
             textFormat: Text.PlainText
             text: I18n.t("eod.navigate")
             color: Theme.textDim
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
+            font.pixelSize: Theme.fsSm
             wrapMode: Text.WordWrap
         }
 

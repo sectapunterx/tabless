@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Shapes
 import TodoCpp
@@ -21,6 +22,20 @@ Item {
     property color ink: category === "blocked" ? Theme.signalUrgent : Theme.textMuted
     // A repeating task: a small arrow beside the shape, never instead of it.
     property bool repeats: false
+
+    // A tick in the solid ring reads as completion in both a toolbar and
+    // the board, without asking the user to infer what a solid dot means.
+    Loader {
+        active: root.category === "done"
+        z: 1
+        width: root.size
+        height: root.size
+        sourceComponent: Icon {
+            name: "check"
+            size: root.size
+            color: Theme.bg
+        }
+    }
 
     // The task this ring stands for, when it stands for one. A ring that
     // keeps its task and turns "done" answers with a small pop (APP-175),

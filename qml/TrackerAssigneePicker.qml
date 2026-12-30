@@ -25,7 +25,7 @@ Popup {
     property alias currentIndex: list.selection
     readonly property string query: field.text.trim()
     readonly property var rows: !root.query && root.current
-        ? [{id:"", name:I18n.t("taskdoc.edit.unassign"), unassign:true}] : root.users
+        ? [{id:"", name: I18n.t("taskdoc.edit.unassign") + " · " + root.current, unassign:true}] : root.users
     function preview() {
         return String(AppController.trackerEditPreview(root.taskId, "assignee").key || "");
     }
@@ -140,8 +140,8 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     margins: Theme.spSm
-    width: Theme.popupWidth(Theme.px(366), Overlay.overlay)
-    height: Theme.popupHeight(Math.min(implicitHeight, Theme.px(400)), Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(406), Overlay.overlay)
+    height: Theme.popupHeight(Math.min(implicitHeight, Theme.px(438)), Overlay.overlay)
     padding: Theme.spSm
     background: PopupSurface {}
 
@@ -153,12 +153,12 @@ Popup {
             Layout.fillWidth: true
             placeholderText: I18n.t("taskdoc.edit.assigneePh")
             Accessible.name: placeholderText
-            Accessible.description: stateLabel.text || String((root.rows[root.currentIndex] || {}).name || "")
+            Accessible.description: stateLabel.text || list.currentLabel || I18n.t("taskdoc.edit.assigneeHint")
             placeholderTextColor: Theme.textDim
             color: Theme.text
             selectByMouse: true
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
+            font.pixelSize: Theme.fsMd
             background: FieldFrame {}
             onInputMethodComposingChanged: root.schedule()
             Keys.onPressed: event => {
@@ -190,11 +190,22 @@ Popup {
                 textFormat: Text.PlainText
                 text: root.error || (root.searching ? I18n.t("taskdoc.edit.searching")
                     : root.query && !root.rows.length ? I18n.t("taskdoc.edit.nobody")
-                    : !root.rows.length ? I18n.t("taskdoc.edit.assigneeHint") : "")
+                    : "")
                 wrapMode: Text.Wrap
                 color: root.error ? Theme.warning : Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
+            }
+        }
+        PillButton {
+            objectName: "tracker-assignee-retry"
+            visible: !!root.error && !!root.query && !root.searching
+            text: I18n.t("ticketForm.retryRelated")
+            small: true
+            onClicked: {
+                root.error = "";
+                field.forceActiveFocus(Qt.OtherFocusReason);
+                root._ask();
             }
         }
         TrackerUserResults {

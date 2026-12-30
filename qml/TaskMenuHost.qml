@@ -103,11 +103,10 @@ Item {
     readonly property bool _isDone: !!(host._t && AppController.statusCategory(host._t.status) === "done")
     // The menu header's key: "APP-109" for a task of our own, "GitHub #482"
     // for a tracker's — the tracker's name before its key (b-15).
+    readonly property string copyKey: !host._t ? "" : String(host._ticket.displayKey || host._ticket.key || host._t.id || "")
     function headerKey(): string {
-        if (!host._t) return "";
-        if (!host._isTicket || !host._ticket.key) return String(host._t.id);
-        const name = String(host._badge.name || "");
-        return (name.length > 0 ? name + " " : "") + String(host._ticket.displayKey || host._ticket.key);
+        const name = host._isTicket ? String(host._badge.name || "") : "";
+        return (name && host.copyKey ? name + " " : "") + host.copyKey;
     }
 
     readonly property bool menuOpen: !!(host.menu && host.menu.visible)
@@ -248,6 +247,7 @@ Item {
         // The context line (X-Menus-Task): the key and the title; a
         // tracker's task names its tracker too, "GitHub #482 · …" (b-15).
         AppMenuHeader {
+            labelElide: Text.ElideRight
             text: host._t ? (host.headerKey() + " · " + host._t.title) : ""
         }
         AppMenuItem {
@@ -364,6 +364,14 @@ Item {
             }
         }
         AppMenuSeparator { objectName: "tc-menu-ticketSep"; visible: host._isTicket }
+        AppMenuSeparator { visible: !host._isTicket }
+        AppMenuItem {
+            objectName: "tc-menu-copyid"
+            shortcutId: "task.copyId"
+            text: I18n.t("taskcard.copyId")
+            enabled: host.copyKey.length > 0
+            onTriggered: if (host.copyKey) AppController.copyTaskKey(host.copyKey)
+        }
         AppMenuItem {
             objectName: "tc-menu-copylink"
             visible: host._isTicket && String(host._ticket.url || "").length > 0
@@ -402,15 +410,6 @@ Item {
             height: visible ? implicitHeight : 0
             text: I18n.t("taskcard.discardPush")
             onTriggered: taskMenu.pushActionRequested(false)
-        }
-        AppMenuSeparator { visible: !host._isTicket }
-        AppMenuItem {
-            objectName: "tc-menu-copyid"
-            visible: !host._isTicket
-            height: visible ? implicitHeight : 0
-            shortcutId: "task.copyId"
-            text: I18n.t("taskcard.copyId")
-            onTriggered: if (host._t && host._t.id) AppController.copyTaskKey(AppController.displayKey(host._t.id))
         }
         AppMenuItem {
             objectName: "tc-menu-git-context"

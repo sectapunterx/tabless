@@ -20,6 +20,7 @@ TestCase {
     property string importedProfile: ""
     property string homeProfile: ""
     function cleanup() {
+        host.height = tc.height;
         for (const id of tc.made) AppController.deleteTask(id);
         tc.made = [];
         if (tc.importedProfile.length > 0) {
@@ -43,18 +44,24 @@ TestCase {
         verify(doc !== null);
         return doc;
     }
+    // Use cleanup() on failures too. A failed geometry check must never leave
+    // the next keyboard test on a synthetic board without the "prog" status.
+    function trackImport() {
+        const imported = AppController.activeProfileId;
+        verify(imported !== tc.homeProfile, "the import did not open its profile");
+        tc.importedProfile = imported;
+    }
     // A Jira card, as a sync leaves it: id TL-…, key PLAT-101, writes off.
-    function importTicket() {
+    function importTicket(branch) {
         tc.homeProfile = AppController.activeProfileId;
         const json = JSON.stringify({ profile: {
             id: "b4-narrow", name: "B4 narrow", color: "#5cc2dd",
             statuses: [{ id: "todo", name: "To Do", color: "#888888" }, { id: "done", name: "Done", color: "#888888" }],
             tasks: [{ id: "TL-2", title: "b4 narrow ticket", status: "todo", priority: "P2",
-                      externalId: "PLAT-101", externalProvider: "jira",
+                      externalId: "PLAT-101", externalProvider: "jira", branch: branch || "",
                       externalUrl: "https://jira.example.invalid/browse/PLAT-101" }] } });
         AppController.importProfileFromJson(json, true);
-        tc.importedProfile = AppController.activeProfileId;
-        verify(tc.importedProfile !== tc.homeProfile, "the import did not open its profile");
+        trackImport();
         const m = AppController.tasks;
         const rId = m.roleOf("id"), rTitle = m.roleOf("title");
         for (let i = 0; i < m.rowCount(); i++)
@@ -220,6 +227,27 @@ TestCase {
         doc.close();
     }
 
+    function test_folding_code_leaves_the_tracker_link_and_access_scope_available() {
+        const original = AppController.appSettingsJson;
+        const id = importTicket("fix/plat-101");
+        const doc = make();
+        try {
+            doc.open(id);
+            doc.toggleMeta();
+            doc.openBlock("code");
+            const code = findChild(doc, "task-block-body-code");
+            tryVerify(() => code.visible);
+            doc.toggleBlock("code");
+            tryVerify(() => !code.visible);
+            verify(findChild(doc, "task-doc-tracker").visible);
+            verify(findChild(doc, "task-doc-all-fields").visible);
+            verify(findChild(doc, "task-doc-local-only").visible);
+        } finally {
+            doc.close();
+            AppController.appSettingsJson = original;
+        }
+    }
+
     // A4-14: Tab goes title → chips → body, not round the chips for ever.
     function test_tab_reaches_the_body() {
         const id = mkTask("b4 tab probe");
@@ -270,19 +298,16 @@ TestCase {
         return [ { tag: "480", h: 480 }, { tag: "560", h: 560 }, { tag: "760", h: 760 } ];
     }
     function test_a_long_ticket_leaves_my_notes_and_done_on_a_short_panel(d) {
-        const home = AppController.activeProfileId;
+        tc.homeProfile = AppController.activeProfileId;
         let desc = "";
-        for (let i = 1; i <= 40; i++) desc += i + ". A long tracker line that wraps on a narrow panel, number " + i + "
-
-";
+        for (let i = 1; i <= 40; i++) desc += i + ". A long tracker line that wraps on a narrow panel, number " + i + "\n\n";
         AppController.importProfileFromJson(JSON.stringify({ profile: {
             id: "b4-long-" + d.tag, name: "B4 long " + d.tag, color: "#5cc2dd",
             statuses: [{ id: "todo", name: "To Do", color: "#888888" }, { id: "done", name: "Done", color: "#888888" }],
             tasks: [{ id: "TL-7", title: "long ticket " + d.tag, status: "todo", priority: "P2", desc: desc,
                       externalId: "PLAT-707", externalProvider: "jira",
                       externalUrl: "https://jira.example.invalid/browse/PLAT-707" }] } }), true);
-        const imported = AppController.activeProfileId;
-        verify(imported !== home, "the import did not open its profile");
+        trackImport();
         const m = AppController.tasks;
         let id = "";
         for (let i = 0; i < m.rowCount(); i++)
@@ -295,7 +320,7 @@ TestCase {
         const tracker = findChild(doc, "task-doc-tracker-body");
         const body = findChild(doc, "task-doc-body");
         const done = findChild(doc, "task-doc-done-bottom");
-        tryVerify(() => tracker.height > 0 && body.height > 0, 2000);
+        tryVerify(() => tracker.height > 0 && tracker.parent.height > 0 && body.height > 0 && body.width > Theme.px(120), 2000);
         const bottom = (item) => item.mapToItem(doc, 0, item.height).y;
         verify(done.visible, "Done is folded away");
         verify(bottom(done) <= doc.height + 0.5, "Done ran off a " + d.h + " px panel: " + bottom(done));
@@ -303,28 +328,32 @@ TestCase {
         const shown = tracker.parent.height;   // the window it is folded into
         verify(shown <= doc.height * 0.62 + 0.5, "the tracker text took " + shown + " of " + doc.height);
 
+        // It must be possible to type from the bottom of the empty card,
+        // not just hit a one-line placeholder at the top.
+        const scroll = findChild(doc, "task-doc-scroll");
+        tryVerify(() => {
+            doc._keepInView(body, 0, body.height);
+            return body.mapToItem(scroll, 0, 0).y >= -0.5 && bottom(body) <= bottom(scroll) + 0.5;
+        }, 2000, "my notes could not be brought into view");
+        mouseClick(body, Math.floor(body.width / 2), Math.floor(body.height - Theme.spSm));
+        tryVerify(() => body.editor.activeFocus, 1000, "the blank note area does not accept a click");
         doc.close();
-        host.height = 760;
-        AppController.activeProfileId = home;
-        AppController.deleteProfile(imported);
     }
 
     // 0.9.4 owner: a long tracker text scrolled to its end shrank its box
     // and reopening kept it so. Now the text has no scroll of its own: the
     // task's one scroll reopens at its top, the text folded again.
     function test_a_scrolled_ticket_reopens_at_its_top() {
-        const home = AppController.activeProfileId;
+        tc.homeProfile = AppController.activeProfileId;
         let desc = "";
-        for (let i = 1; i <= 400; i++) desc += i + ". A long tracker paragraph that wraps on the panel and goes on, number " + i + "
-
-";
+        for (let i = 1; i <= 400; i++) desc += i + ". A long tracker paragraph that wraps on the panel and goes on, number " + i + "\n\n";
         AppController.importProfileFromJson(JSON.stringify({ profile: {
             id: "b4-scroll", name: "B4 scroll", color: "#5cc2dd",
             statuses: [{ id: "todo", name: "To Do", color: "#888888" }],
             tasks: [{ id: "TL-8", title: "scrolled ticket", status: "todo", priority: "P2", desc: desc,
                       externalId: "PLAT-808", externalProvider: "jira",
                       externalUrl: "https://jira.example.invalid/browse/PLAT-808" }] } }), true);
-        const imported = AppController.activeProfileId;
+        trackImport();
         const m = AppController.tasks;
         let id = "";
         for (let i = 0; i < m.rowCount(); i++)
@@ -345,7 +374,5 @@ TestCase {
         compare(scroll.contentY, 0, "reopened away from its top");
         verify(!doc.descExpanded, "reopened unfolded");
         doc.close();
-        AppController.activeProfileId = home;
-        AppController.deleteProfile(imported);
     }
 }

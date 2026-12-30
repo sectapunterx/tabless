@@ -85,6 +85,30 @@ Rectangle {
     // The count under the query ("14 tasks"), from Main.
     property int resultCount: -1
     property int completedCount: 0
+    // A board query and a global search have different result sets. Keep
+    // the local filter intact while a global search temporarily takes focus.
+    readonly property bool scoped: section === "tasks" && queryShown && _boxed && Style.fills
+    // The default scope is selectable without inserting a chip under the
+    // pointer at focus time. Explicit clauses and OR groups remain editable.
+    readonly property bool openScope: root.conditions.length === 1
+        && root.conditions[0].raw.toLowerCase() === "is:open"
+    readonly property bool plainScope: root.scoped && root.lens === "board"
+        && (root.openScope || !root.conditions.length)
+        && !QueryWords.hasLogic(searchField.text) && !root._tokens(searchField.text).some(root._isClause)
+    function setOpenScope(openOnly) {
+        if (!root.plainScope) return;
+        root._committed = openOnly ? "is:open" : "";
+        root._compose();
+        Qt.callLater(root.focusEnd);
+    }
+    readonly property bool canDock: scoped && lens === "board" && headCol.width >= Theme.px(headCol.joined ? 1000 : 580)
+                                   && !root._beyondDefault
+    property int foldedTaskWidth: 0
+    readonly property alias doneHost: doneSlot
+    property Component savedViewBadge: null
+    readonly property bool savedViewActive: root.queryShown && root._boxed && !!root.savedViewBadge
+    readonly property alias countSummary: headerCount.text
+    signal globalSearchRequested(string term)
     signal saveViewRequested()
     signal presetSelected(string query)
     readonly property var presets: [
@@ -453,7 +477,7 @@ Rectangle {
         anchors.leftMargin: root._taskish ? Theme.pagePadX : Theme.sp2xl
         anchors.rightMargin: root._taskish ? Theme.pagePadX : Theme.sp2xl
         anchors.topMargin: root._taskish ? (root.roomy ? Theme.pagePadTop : Theme.sp2xl) : Theme.spLg
-        anchors.bottomMargin: root.roomy || root.calendar ? Theme.spLg : Theme.spSm
+        anchors.bottomMargin: root.roomy || root.calendar ? Theme.spLg : root.scoped && root.viewportHeight >= Theme.px(770) ? Theme.sp2xl : Theme.spSm
     // The git "working on" line (a-11, N/X-Oth-Knowledge): over the view,
     // full width, a hairline under it. Any watched checkout can be selected,
     // even without a task or on a detached HEAD; dismiss holds until the
@@ -533,6 +557,7 @@ Rectangle {
             objectName: "view-header-lenses"
             Layout.alignment: Style.fills ? Qt.AlignVCenter : Qt.AlignBaseline
             visible: root.lenses.length > 0
+            showSymbols: headCol.width >= Theme.px(1000) && Style.fills
             model: root.lenses
             current: root.lens
             onSelected: (id) => root.lensSelected(id)
@@ -550,14 +575,25 @@ Rectangle {
             visible: !!root.option && root.section === "tasks" && Style.fills
             Layout.alignment: Qt.AlignVCenter
             implicitHeight: Theme.chipH
-            implicitWidth: optionRow.implicitWidth + 2 * Theme.spLg
+            readonly property bool iconOnly: !!root.option && root.scoped && !headRow.compact
+                && (headCol.joined || headCol.width < Theme.px(880)) && (root.option.current === "manual"
+                    || root.option.current === "tickets" || headCol.width < Theme.px(1000))
+            implicitWidth: iconOnly ? Theme.chipH : optionRow.implicitWidth + 2 * Theme.spLg
             radius: Theme.radiusMd
-            color: optionArea.hovered || optionMenu.visible ? Theme.surfaceCardHover : Theme.chipBg
+            color: optionArea.hovered || optionMenu.visible ? Theme.surfaceCardHover : iconOnly ? "transparent" : Theme.chipBg
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             border.width: 1
-            border.color: Theme.chipBorder
+            border.color: iconOnly && !Theme.highContrast ? "transparent" : Theme.chipBorder
+            Icon {
+                anchors.centerIn: parent
+                visible: optionBtn.iconOnly
+                name: "order"
+                color: optionArea.hovered || optionMenu.visible ? Theme.text : Theme.textMuted
+                size: Theme.fsLg
+            }
             Row {
                 id: optionRow
+                visible: !optionBtn.iconOnly
                 anchors.centerIn: parent
                 spacing: Theme.spXs
                 Text {
@@ -587,7 +623,7 @@ Rectangle {
             ClickArea {
                 id: optionArea
                 label: root.option ? root.option.label + " " + root.option.value : ""
-                showTip: headRow.tight || headCol.joined
+                showTip: headRow.tight || headCol.joined || optionBtn.iconOnly
                 onActivated: optionMenu.popup(optionBtn, 0, optionBtn.height + Theme.spXs)
             }
             AppMenu {
@@ -753,6 +789,7 @@ Rectangle {
             Layout.column: headRow.compact ? 1 : 6
             Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
             visible: root.queryShown && Style.counters && root.resultCount >= 0 && !headRow.tight
+                && !doneSlot.visible
                 && (!headCol.joined || headCol.width >= Theme.px(1020))
                 && (!headRow.compact || (!immersionPill.visible && (optionBtn.visible || root.calendar)))
             textFormat: Text.PlainText
@@ -771,30 +808,115 @@ Rectangle {
         Rectangle {
             id: queryRow
             objectName: "view-header-query"
-            readonly property bool tight: width < Theme.px(370)
+            readonly property bool tight: width < Theme.px(430)
             readonly property bool fullSave: width >= Theme.px(830) && root.roomy && !headCol.joined
             visible: root.queryShown && root._boxed
             Layout.fillWidth: !headCol.joined
             Layout.preferredWidth: headCol.joined ? Math.min(Theme.px(700), Math.floor(headCol.width * 0.58)) : -1
+            // Explicit preferences must fit beside the actual header,
+            // not a guessed percentage of the total width.
+            Layout.maximumWidth: headCol.joined ? Math.max(0, headCol.width - headRow.implicitWidth - headCol.columnSpacing) : Number.POSITIVE_INFINITY
             implicitHeight: Math.max(Theme.chipH + 2 * Theme.spXs, queryFlow.implicitHeight + 2 * Theme.spSm)
             Layout.minimumWidth: 0
             radius: Theme.radiusMd
-            color: Style.chipFill ? Theme.panel : "transparent"
-            border.color: searchField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
-            border.width: 1
+            color: "transparent"
+            Rectangle {
+                height: parent.height
+                width: queryRow.tight || !root.scoped ? parent.width
+                     : Math.max(0, queryTools.leftPadding + queryFlow.x + queryFlow.width)
+                radius: Theme.radiusMd
+                color: Style.chipFill ? Theme.surfaceCard : "transparent"
+                border.color: searchField.activeFocus ? Theme.focusRing : Theme.borderStrong
+                border.width: searchField.activeFocus || !Style.fills || Theme.highContrast ? 1 : 0
+            }
             RowLayout {
+                id: queryTools
+                readonly property int leftPadding: Theme.spLg * 2
                 anchors.fill: parent
-                anchors.leftMargin: Theme.spLg; anchors.rightMargin: Theme.spLg
-                spacing: Theme.spMd
+                anchors.leftMargin: Theme.spLg; anchors.rightMargin: root.scoped ? 0 : Theme.spLg
+                spacing: root.scoped ? Theme.spXl : Theme.spMd
                 // The sheets' funnel (DG-003); lights up while the text
                 // holds a clause.
                 Icon {
                     objectName: "view-header-query-icon"
-                    visible: !queryRow.tight
+                    visible: !queryRow.tight && !root.scoped
                     name: "search"
                     color: Theme.textDim
                     size: Theme.px(14)
                     Layout.alignment: Qt.AlignVCenter
+                }
+                Rectangle {
+                    id: scopeTarget
+                    objectName: "task-search-scope"
+                    visible: root.scoped
+                    implicitHeight: Theme.chipH
+                    implicitWidth: scopeRow.implicitWidth + Theme.spXs * 2
+                    color: scopeCA.hovered || scopeMenu.visible ? Theme.surfaceCardHover : "transparent"
+                    radius: Theme.radiusSm
+                    Row {
+                        id: scopeRow
+                        anchors.centerIn: parent
+                        spacing: Theme.spSm
+                        Icon {
+                            name: "search"
+                            anchors.verticalCenter: parent.verticalCenter
+                            size: Theme.fsLg
+                            color: Theme.textMuted
+                        }
+                        Text {
+                            id: scopeLabel
+                            visible: queryRow.width >= Theme.px(600)
+                            anchors.verticalCenter: parent.verticalCenter
+                            readonly property string sectionName: I18n.t(root.lens === "board" ? "query.scope.board" : "query.scope.list")
+                            text: root.plainScope && root.openScope && (searchField.activeFocus || searchField.text.trim())
+                                  ? I18n.t("query.openTasks") : sectionName
+                            width: Math.max(sectionWidth.advanceWidth, openWidth.advanceWidth)
+                            TextMetrics { id: sectionWidth; font: scopeLabel.font; text: scopeLabel.sectionName }
+                            TextMetrics { id: openWidth; font: scopeLabel.font; text: I18n.t("query.openTasks") }
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                            color: Theme.textMuted
+                        }
+                        Icon {
+                            name: "chevron-down"
+                            anchors.verticalCenter: parent.verticalCenter
+                            size: Theme.fsXs
+                            color: Theme.textDim
+                        }
+                    }
+                    ClickArea {
+                        id: scopeCA
+                        label: I18n.t("query.scope.change").arg(scopeLabel.text)
+                        onActivated: scopeMenu.popup(scopeTarget, 0, scopeTarget.height + Theme.spSm)
+                    }
+                    AppMenu {
+                        id: scopeMenu
+                        objectName: "task-search-scope-menu"
+                        AppMenuItem {
+                            objectName: "task-search-local"
+                            text: root.plainScope ? I18n.t("query.scope.allBoard") : scopeLabel.sectionName
+                            marked: root.plainScope && !root.openScope
+                            glyph: root.plainScope ? "" : root.lens === "board" ? "columns" : "list"
+                            onTriggered: root.plainScope ? root.setOpenScope(false) : Qt.callLater(root.focusSearch)
+                        }
+                        AppMenuItem {
+                            objectName: "task-search-open"
+                            visible: root.plainScope
+                            text: I18n.t("query.scope.openBoard")
+                            marked: root.openScope
+                            onTriggered: root.setOpenScope(true)
+                        }
+                        AppMenuItem {
+                            objectName: "task-search-everywhere"
+                            text: I18n.t("sidebar.findEverywhere")
+                            glyph: "search"
+                            shortcutId: "palette.open"
+                            onTriggered: {
+                                const term = searchField.text.trim();
+                                Qt.callLater(() => root.globalSearchRequested(term));
+                            }
+                        }
+                    }
                 }
                 Flow {
                     id: queryFlow
@@ -821,6 +943,7 @@ Rectangle {
                             small: true
                             removable: true
                             readonly property bool openFilter: qc.modelData.raw.toLowerCase() === "is:open"
+                            visible: !openFilter || !root.plainScope
                             key: openFilter ? "" : qc.modelData.key
                             value: openFilter ? I18n.t("query.openTasks") : qc.modelData.value
                             valueColor: qc.modelData.bad ? Theme.warning : Theme.text
@@ -873,12 +996,12 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     clip: true
-                    placeholderText: I18n.t("query.placeholder")
+                    placeholderText: I18n.t(root.scoped && width > Theme.px(164) ? "query.titleOrKey" : "query.placeholder")
                     // Keep the start of inactive expressions visible. Let
                     // the native caret scroll freely while the user types.
                     autoScroll: activeFocus
                     readonly property bool summarize: !activeFocus && text.length > 0
-                            && contentWidth > width - leftPadding - rightPadding + 1
+                            && (contentWidth > width - leftPadding - rightPadding + 1 || QueryWords.hasLogic(text))
                     color: summarize ? "transparent" : Theme.text
                     Text {
                         objectName: "query-preview"
@@ -891,7 +1014,7 @@ Rectangle {
                         verticalAlignment: Text.AlignVCenter
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
-                        text: visible ? searchField.text : ""
+                        text: searchField.summarize ? QueryWords.label(searchField.text, []) : ""
                         Accessible.ignored: true
                     }
                     QQC.ToolTip.visible: searchField.summarize && searchField.hovered
@@ -979,7 +1102,28 @@ Rectangle {
                         }
                     }
                 }
-                // Clause count is not worth showing; that it *is* a query is.
+                Item {
+                    objectName: "task-search-clear"
+                    visible: searchField.text.length > 0
+                    implicitWidth: Theme.chipHSmall
+                    implicitHeight: Theme.chipHSmall
+                    Icon {
+                        anchors.centerIn: parent
+                        name: "close"
+                        size: Theme.fsSm
+                        color: clearText.hovered ? Theme.text : Theme.textMuted
+                    }
+                    ClickArea {
+                        id: clearText
+                        label: I18n.t("query.clearText")
+                        onActivated: {
+                            searchField.clear();
+                            searchField.forceActiveFocus();
+                            root.proposing = false;
+                        }
+                    }
+                }
+                // Signal only problems that the user can fix.
                 Rectangle {
                     objectName: "search-query-badge"
                     readonly property bool bad: root.searchProblems.length > 0
@@ -988,12 +1132,13 @@ Rectangle {
                     color: bad ? Theme.withAlpha(Theme.warning, 0.14) : Theme.accentSoft
                     border.color: bad ? Theme.warning : Theme.accent
                     border.width: 1
-                    implicitWidth: qLbl.implicitWidth + 10; implicitHeight: 16
+                    implicitWidth: qLbl.implicitWidth + 2 * Theme.spSm
+                    implicitHeight: Math.max(Theme.chipHSmall, qLbl.implicitHeight + 2 * Theme.sp2xs)
                     Text {
                         id: qLbl
                         anchors.centerIn: parent
                         textFormat: Text.PlainText
-                        text: parent.bad ? "?" + root.searchProblems.length : I18n.t("topbar.searchQueryBadge")
+                        text: "?" + root.searchProblems.length
                         color: parent.bad ? Theme.warning : Theme.accentStrong
                         font.family: Theme.fontMono; font.pixelSize: Theme.fsXs
                     }
@@ -1046,6 +1191,7 @@ Rectangle {
                     id: filters
                     objectName: "view-header-presets"
                     visible: root.lens !== "calendar" && Workspace.tasksShowPresets
+                    Layout.leftMargin: root.scoped && !queryRow.tight ? Theme.spLg : 0
                     small: true
                     selected: root.filterCount > 0 || choice.visible
                     readonly property string fullLabel: I18n.t("query.filters") + (root.filterCount ? " · " + root.filterCount : "")
@@ -1119,7 +1265,26 @@ Rectangle {
                     }
                 }
                 Item {
+                    // Host the real folded column, including its keyboard
+                    // action and drop area, so status changes take one path.
+                    id: doneSlot
+                    readonly property string summary: root.countSummary
+                    objectName: "task-completed-slot"
+                    visible: root.canDock && root.foldedTaskWidth > 0
+                    implicitWidth: Math.max(root.foldedTaskWidth, Theme.px(140))
+                    implicitHeight: Theme.chipH + Theme.spSm
+                }
+                Loader {
+                    objectName: "saved-view-dock"
+                    active: root.savedViewActive && root.visible
+                    visible: active
+                    sourceComponent: root.savedViewBadge
+                    Layout.maximumWidth: Math.max(Theme.px(72), Math.min(Theme.px(172), queryRow.width * 0.23))
+                    Layout.minimumWidth: 0
+                }
+                Item {
                     objectName: "query-save-view"
+                    visible: !root.savedViewActive
                     implicitWidth: queryRow.fullSave ? saveLabel.implicitWidth : Theme.chipHSmall
                     implicitHeight: Theme.chipHSmall
                     Icon {

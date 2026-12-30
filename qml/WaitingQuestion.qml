@@ -38,6 +38,7 @@ ColumnLayout {
             visible: !!root.link
             width: Math.min(implicitWidth, parent.width)
             small: true
+            actionHint: who.text
             text: root.link ? I18n.t("waiting.label") + " · " + (root.link.days > 0
                 ? I18n.t("waiting.since").arg(root.link.name).arg(root.link.days)
                 : root.link.name + " · " + I18n.t("task.due.today")) : ""
@@ -50,7 +51,7 @@ ColumnLayout {
                 elide: Text.ElideRight
                 color: who.hovered ? Theme.buttonTextPrimary : Theme.buttonText
             }
-            onClicked: if (root.link) AppController.openPersonCard(root.link.personId)
+            onClicked: if (root.visible && root.link) AppController.openPersonCard(root.link.personId)
         }
         PillButton {
             objectName: "te-waiting-pick"
@@ -63,13 +64,15 @@ ColumnLayout {
             small: true
             visible: !!root.link
             text: I18n.t("waiting.clear")
-            onClicked: if (root.link) AppController.answerWaitingOn(root.link.personId, root.taskId, root.profileId, root.link.since)
+            actionHint: I18n.t("waiting.clearHint")
+            onClicked: if (root.visible && root.link) AppController.answerWaitingOn(root.link.personId, root.taskId, root.profileId, root.link.since)
         }
         PillButton {
             objectName: "te-waiting-stop"
             small: true
             visible: !!root.link
             text: I18n.t("waiting.stop")
+            actionHint: I18n.t("waiting.stopHint")
             onClicked: if (root.link && root.visible) AppController.clearWaitingOn(root.taskId)
         }
     }

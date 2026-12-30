@@ -35,7 +35,7 @@ QQC.Dialog {
     padding: Theme.inset
     focus: true
     modal: true
-    title: I18n.t(dialog.scan ? "branchTodos.scan" : "git.work.create")
+    title: I18n.t(dialog.scan ? "branchTodos.scan" : "git.work.branch")
     QQC.Overlay.modal: ModalScrim {}
     PopupArrival { popup: dialog }
     GitContextDialog {}
@@ -117,16 +117,26 @@ QQC.Dialog {
 
     component Info: Text {
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: Theme.text
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsMd
     }
+    component Caption: Info {
+        font.weight: Theme.fwTitle
+        font.pixelSize: Theme.fsSm
+        color: Theme.textStrong
+    }
     contentItem: DialogScrollBody {
         id: body
         Info {
             text: [dialog.request.key, dialog.request.title].filter(Boolean).join(" · ")
+            visible: !!text
+            color: Theme.textStrong
+            font.weight: Theme.fwTitle
+            font.pixelSize: Theme.fsMd
             maximumLineCount: 2
             elide: Text.ElideRight
         }
@@ -134,9 +144,15 @@ QQC.Dialog {
             visible: !!dialog.request.previous
             color: Theme.textMuted
             text: I18n.t("git.work.previous").arg(dialog.request.previous || "")
+            font.pixelSize: Theme.fsSm
+        }
+        Caption {
+            Layout.topMargin: dialog.compact ? Theme.spXs : Theme.spMd
+            text: I18n.t("git.context.repoLabel")
         }
         GitChoiceBox {
             id: repoPicker
+            Layout.minimumWidth: 0
             objectName: "git-work-repo"
             Layout.fillWidth: true
             model: dialog.request.choices || []
@@ -148,6 +164,8 @@ QQC.Dialog {
                 : !dialog.tree.sha ? I18n.t("git.work.error")
                 : [dialog.remote ? "SSH" : "", I18n.t("git.work.base").arg(dialog.tree.branch || "HEAD").arg(dialog.tree.sha.slice(0, 12))].filter(Boolean).join(" · ")
             color: dialog.pending || dialog.tree.sha ? Theme.textMuted : Theme.warning
+            font.pixelSize: Theme.fsSm
+            font.family: dialog.pending || !dialog.tree.sha ? Theme.fontUi : Theme.fontMono
         }
         PillButton {
             objectName: "git-work-retry"
@@ -156,37 +174,30 @@ QQC.Dialog {
             text: I18n.t("git.work.retry")
             onClicked: dialog.inspect(repoPicker.currentIndex)
         }
-        QQC.CheckBox {
-            id: keepChanges
-            objectName: "git-work-keep"
-            visible: !dialog.scan && dialog.dirty
-            Layout.fillWidth: true
-            text: I18n.t("git.work.keep").arg(dialog.tree.dirty || 0)
-            contentItem: Text {
-                text: keepChanges.text
-                leftPadding: (keepChanges.indicator ? keepChanges.indicator.width : Theme.px(18)) + Theme.spSm
-                color: Theme.text
-                textFormat: Text.PlainText
-                font.pixelSize: Theme.fsMd
-                verticalAlignment: Text.AlignVCenter
-                wrapMode: Text.Wrap
-            }
+        Caption {
+            id: nameCaption
+            Layout.topMargin: dialog.compact ? Theme.spXs : Theme.spMd
+            text: I18n.t(dialog.scan ? "git.work.compare" : "git.work.name")
         }
-        Info {
-            visible: dialog.scan && !!dialog.path
-            text: I18n.t("branchTodos.base")
-        }
-        QQC.TextField {
+        DesktopField {
             id: nameField
             objectName: "git-work-name"
             Layout.fillWidth: true
             font.family: Theme.fontMono
-            selectByMouse: true
-            QQC.ContextMenu.menu: TextEditMenu { editor: nameField }
-            placeholderText: I18n.t(dialog.scan ? "git.work.basePlaceholder" : "git.work.branch")
-            Accessible.name: placeholderText
+            Layout.minimumWidth: 0
+            implicitHeight: Math.max(Theme.px(36), contentHeight + 2 * Theme.spSm)
+            font.pixelSize: Theme.fsMd
+            color: Theme.text
+            leftPadding: Theme.spMd
+            rightPadding: Theme.spMd
+            placeholderText: dialog.scan ? I18n.t("git.work.basePlaceholder") : dialog.request.name || "fix/PAY-211"
+            placeholderTextColor: Theme.textMuted
+            Accessible.name: nameCaption.text
+            Accessible.description: dialog.nameError
             enabled: !!dialog.path
-            background: FieldFrame {}
+            background: FieldFrame {
+                border.color: focused ? Theme.focusRing : dialog.nameError ? Theme.warning : Theme.fieldBorder
+            }
             onTextEdited: {
                 dialog.restored = false;
                 keepChanges.checked = false;
@@ -229,6 +240,66 @@ QQC.Dialog {
             visible: !dialog.scan && !!dialog.tree.sha && !dialog.pending
             text: I18n.t(dialog.remote ? "git.work.remote" : "git.work.local")
             color: dialog.remote ? Theme.warning : Theme.textMuted
+            font.pixelSize: Theme.fsSm
+        }
+        Item {
+            id: keepRow
+            readonly property int markSize: Theme.px(19)
+            visible: !dialog.scan && dialog.dirty
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            // The label wraps independently of the CheckBox's implicit size
+            // and of the scroll bar toggling at the available height.
+            implicitHeight: Math.max(markSize, keepLabel.implicitHeight) + 2 * Theme.spMd
+            QQC.CheckBox {
+                id: keepChanges
+                objectName: "git-work-keep"
+                anchors.fill: parent
+                text: I18n.t("git.work.keep").arg(dialog.tree.dirty || 0)
+                contentItem: Item {}
+                background: Rectangle {
+                    radius: Theme.radiusMd
+                    color: keepChanges.checked ? Theme.workFill : Theme.withAlpha(Theme.warning, 0.09)
+                    border.color: keepChanges.visualFocus ? Theme.focusRing
+                        : keepChanges.checked ? Theme.workEdge : Theme.withAlpha(Theme.warning, 0.4)
+                    border.width: keepChanges.visualFocus ? 2 : 1
+                }
+                indicator: Rectangle {
+                    x: Theme.spMd
+                    anchors.verticalCenter: parent.verticalCenter
+                    implicitWidth: keepRow.markSize
+                    implicitHeight: keepRow.markSize
+                    radius: Theme.radiusSm
+                    border.color: keepChanges.checked ? Theme.accent : Theme.textMuted
+                    color: keepChanges.checked ? Theme.accent : "transparent"
+                    Icon {
+                        anchors.centerIn: parent
+                        visible: keepChanges.checked
+                        name: "check"
+                        size: Theme.fsSm
+                        color: Theme.textOnAccent
+                    }
+                }
+            }
+            Text {
+                id: keepLabel
+                x: Theme.spMd + keepRow.markSize + Theme.spSm
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(1, dialog.availableWidth - x - 2 * Theme.spMd)
+                text: keepChanges.text
+                color: Theme.text
+                textFormat: Text.PlainText
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+                wrapMode: Text.Wrap
+                Accessible.ignored: true
+            }
+        }
+        Info {
+            visible: dialog.scan && !!dialog.path
+            text: I18n.t("branchTodos.base")
+            color: Theme.textMuted
+            font.pixelSize: Theme.fsSm
         }
         QQC.CheckBox {
             id: untracked
@@ -250,7 +321,7 @@ QQC.Dialog {
             id: submit
             objectName: "git-work-submit"
             primary: true
-            text: I18n.t(dialog.scan ? "branchTodos.scan" : "git.work.create")
+            text: I18n.t(dialog.scan ? "git.work.find" : "git.work.create")
             enabled: dialog.ready
             onClicked: dialog.acceptWork()
         }

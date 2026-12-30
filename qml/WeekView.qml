@@ -1357,6 +1357,16 @@ Item {
             if (words[i].length > 0 && fm.advanceWidth(words[i]) > w + 0.5) return false;
         return true;
     }
+    // Two-line slots need not spend a whole row on the time. Share the
+    // first row when that keeps more of the title readable. Leave the time
+    // separate for short titles, long identifiers and taller appointments.
+    function inlineStart(title: string, fm: var, w: real, h: real): bool {
+        if (root.dayZoom || !Style.fills || w <= 0 || !title) return false;
+        const two = 2 * Math.ceil(fm.lineSpacing);
+        if (h < two + 2 || h >= two + eventSubMetrics.lineSpacing + 2 * Theme.sp2xs) return false;
+        return fm.advanceWidth(title) > w && fm.advanceWidth("00:00 " + title.split(/\s+/, 1)[0]) <= w
+            && root.wordsFit(title, fm, w);
+    }
     readonly property int laneAvail: gridHost.dayW - 2 * root.laneInset
     readonly property int laneFit: Overlap.capacity(root.laneAvail, root.minLaneW, 1)
     // The "+N" chips: what is folded, per day, from what hour.
@@ -1497,7 +1507,24 @@ Item {
             readonly property bool railVisible: root.chrome && root.railWanted && railFits && unscheduledRail.count > 0
             readonly property int railW: railVisible ? Theme.px(240) : 0
             // Never wider than the space there is: every day stays on screen.
-            readonly property int dayW: Math.max(40, Math.floor((width - gutterW - railW) / dayCount))
+            readonly property int dayW: Math.max(Theme.px(18), Math.floor((width - gutterW - railW) / dayCount))
+            readonly property bool stackDates: !root.dayZoom && dayW < Theme.px(62)
+            FontMetrics {
+                id: weekdayFont
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+                font.weight: Theme.fwTitle
+            }
+            // Use one size for all seven dates. Switching a two-line Text between
+            // HorizontalFit and FixedSize can re-enter line layout on a DPI change.
+            readonly property int stackedDateSize: {
+                if (!stackDates) return Theme.fsXs;
+                const labels = root.dowLabelsByJsDow;
+                const widest = labels.reduce((w, d) => Math.max(w, weekdayFont.advanceWidth(d)),
+                                             weekdayFont.advanceWidth("28"));
+                return Math.max(Theme.px(9), Math.min(Theme.fsXs,
+                                Math.floor(Theme.fsXs * Math.max(1, dayW - 1) / Math.max(1, widest))));
+            }
             // The deadline row (DG-041): a flag and a title per line, as tall
             // as the busiest day needs. The day zoom says them in its header
             // line instead (DG-051), so it has no row of its own.
@@ -1517,7 +1544,7 @@ Item {
                 return most;
             }
             // The day header (DG-042): one compact line, "пн 5".
-            readonly property int headH: root.dayZoom ? Theme.px(36) : (Style.fills ? Theme.px(38) : Theme.px(26))
+            readonly property int headH: root.dayZoom ? Theme.px(36) : (Style.fills || stackDates ? Theme.px(38) : Theme.px(26))
 
             // Sticky header band for the day-header + due-chips area
             Rectangle {
@@ -1550,6 +1577,7 @@ Item {
                         width: root.dayZoom ? headerBand.width : gridHost.dayW
                         height: headerBand.height
                         readonly property bool isToday: root.isSameDay(modelData.date, AppController.today)
+                        readonly property bool selectedDay: root.isSameDay(modelData.date, AppController.selectedDate)
                         // The cursor on a day with nothing on it (APP-276).
                         FocusRing {
                             objectName: "week-cursor-day"
@@ -1558,9 +1586,15 @@ Item {
                             visible: root.cursorVisible && root.cursorKey === "" && root.cursorDay === headCol.index
                         }
 
-                        // Today (DG-043): the bold style draws an orange line
-                        // on top of its column and tints it; the quiet one
-                        // only brightens the name.
+                        // Today keeps its timeline marker. Selection belongs to
+                        // the date the user is browsing, even on another week.
+                        Rectangle {
+                            objectName: "week-selected-day-" + headCol.index
+                            visible: !root.dayZoom && (headCol.selectedDay || headMA.containsMouse)
+                            width: parent.width
+                            height: gridHost.headH
+                            color: headCol.selectedDay ? Theme.accentSoft : Theme.panel2
+                        }
                         Rectangle {
                             objectName: "week-today-bar"
                             visible: headCol.isToday && Style.fills && !root.dayZoom
@@ -1587,8 +1621,13 @@ Item {
                                 readonly property bool cursorHere: root.cursorVisible && !root.cursorKey && root.cursorDay === headCol.index
                                 anchors.fill: parent
                                 hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
+                                cursorShape: root.dayZoom ? Qt.ArrowCursor : Qt.PointingHandCursor
+                                Accessible.role: root.dayZoom ? Accessible.StaticText : Accessible.Button
+                                Accessible.name: I18n.fmtDate(headCol.modelData.date, "longWeekday") + " · " + loadText
+                                Accessible.selected: headCol.selectedDay
+                                Accessible.onPressAction: AppController.selectedDate = headCol.modelData.date
                                 onClicked: AppController.selectedDate = headCol.modelData.date
+                                onDoubleClicked: if (!root.dayZoom && !root.chrome) root.dayRequested(headCol.modelData.date)
                                 // Below the day header, inside the grid: above
                                 // it, it covered the День/Неделя/Месяц switch
                                 // (EYES-7).
@@ -1614,7 +1653,7 @@ Item {
                                 objectName: "week-head-" + headCol.index
                                 anchors.left: parent.left
                                 anchors.verticalCenter: parent.verticalCenter
-                                anchors.leftMargin: root.dayZoom ? gridHost.gutterW : Theme.spSm
+                                anchors.leftMargin: root.dayZoom ? gridHost.gutterW : gridHost.stackDates ? 0 : Theme.spSm
                                 spacing: Theme.spXs
                                 // Bold: a small grey day name and a large
                                 // number; quiet: one small line.
@@ -1623,24 +1662,29 @@ Item {
                                     objectName: "week-head-dow"
                                     // CalendarView already names the active date in its title.
                                     visible: !root.dayZoom || root.chrome
-                                    anchors.baseline: dayNumber.baseline
+                                    anchors.baseline: gridHost.stackDates ? undefined : dayNumber.baseline
+                                    width: gridHost.stackDates ? headInfo.width : undefined
+                                    horizontalAlignment: gridHost.stackDates ? Text.AlignHCenter : Text.AlignLeft
                                     // "пт, 9 октября" (X-Oth-DayMonth).
                                     // Lower case is Russian usage; English keeps "Mon" (A2-16).
                                     textFormat: Text.PlainText
                                     text: root.dayZoom ? root._dow(headCol.modelData.date) + ", " + I18n.fmtDate(headCol.modelData.date, "longDay")
-                                        : root.dowLabelsByJsDow[headCol.modelData.date.getDay()].toLowerCase()
-                                          + (Style.fills ? "" : " " + headCol.modelData.date.getDate())
-                                    color: root.dayZoom || (headCol.isToday && !Style.fills) ? Theme.text : Theme.textDim
+                                        : root._dow(headCol.modelData.date)
+                                          + (gridHost.stackDates ? "\n" + headCol.modelData.date.getDate()
+                                             : Style.fills ? "" : " " + headCol.modelData.date.getDate())
+                                    color: headCol.selectedDay && !root.dayZoom ? Theme.accentStrong
+                                        : root.dayZoom || (headCol.isToday && !Style.fills) ? Theme.text : Theme.textMuted
                                     font.family: Theme.fontUi
-                                    font.pixelSize: root.dayZoom ? Theme.fsLg : (Style.fills ? Theme.fsXs : Theme.fsSm)
+                                    font.pixelSize: root.dayZoom ? Theme.fsLg : gridHost.stackDates ? gridHost.stackedDateSize
+                                        : Style.fills ? Theme.fsXs : Theme.fsSm
                                     font.weight: root.dayZoom || (headCol.isToday && !Style.fills) ? Theme.fwTitle : Theme.fwBody
                                 }
                                 Text {
                                     id: dayNumber
-                                    visible: !root.dayZoom && Style.fills
+                                    visible: !root.dayZoom && !gridHost.stackDates && Style.fills
                                     textFormat: Text.PlainText
                                     text: headCol.modelData.date.getDate()
-                                    color: Theme.text
+                                    color: headCol.selectedDay ? Theme.accentStrong : Theme.text
                                     font.family: Theme.fontUi
                                     font.features: Theme.tabularNums
                                     font.pixelSize: Theme.fsLg
@@ -2052,7 +2096,7 @@ Item {
                             // style tints today's column, the quiet one not.
                             Rectangle {
                                 anchors.fill: parent
-                                color: dayCol.isToday && Style.fills && !root.dayZoom ? Theme.withAlpha(Theme.text, 0.025) : "transparent"
+                                color: dayCol.isToday && Style.fills && !root.dayZoom ? Theme.withAlpha(Theme.accent, 0.045) : "transparent"
                                 Rectangle {
                                     anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
                                     width: 1
@@ -2315,10 +2359,10 @@ Item {
                             readonly property bool _cursorOn: root.cursorVisible && root.cursorDay === modelData.dayIndex && root.cursorKey === root._evKey(weEv.modelData)
                             readonly property bool readOnly: AppController.isSubscriptionEvent(modelData.id)
                             visible: !weEv._lane.folded || weEv._cursorOn
-                            // Not answered yes: "maybe" and "not answered" sit
-                            // fainter; the day panel and Today say which.
+                            // Keep titles readable. A pending invite has a
+                            // question mark; a declined one is struck through.
                             readonly property string _response: String((weEv.modelData.occ || {}).response || "")
-                            opacity: weEv._response === "tentative" || weEv._response === "needsAction" || weEv._response === "declined" ? 0.6 : 1
+                            readonly property bool pending: _response === "tentative" || _response === "needsAction"
 
                             x: gridHost.gutterW + weEv.effDayIndex * gridHost.dayW + root.laneInset + weEv._lane.x
                             y: (weEv.effStart - root.hoursStart) * root.hourH + weEv.dragDy
@@ -2332,11 +2376,11 @@ Item {
                             // blue bar, quiet keeps a faint ground and the
                             // calendar glyph; the type is not a colour.
                             radius: root.blockRadius
-                            color: Theme.meetingFill
+                            color: weEv._response === "declined" ? Theme.panel : Theme.meetingFill
                             // Quiet fills a meeting with the card colour: on the
                             // light ground it needs the edge to show its length (EYES-4).
-                            border.width: Style.chipFill ? 0 : 1
-                            border.color: Theme.cardBorder
+                            border.width: Style.chipFill && !weEv.pending && weEv._response !== "declined" ? 0 : 1
+                            border.color: weEv.pending ? Theme.meeting : Theme.cardBorder
                             // A later lane is drawn over an earlier one where
                             // they cascade; a dragged event above them all.
                             z: (weEv.dragDx !== 0 || weEv.dragDy !== 0) || weEv._lane.folded ? 7 : 5 + weEv._col / Math.max(1, weEv._cols)
@@ -2367,12 +2411,13 @@ Item {
                                 anchors.fill: parent
                                 anchors.leftMargin: weEv.slim ? (Style.fills ? 3 : 0) + root.slimPadL : (Style.fills ? Theme.spMd : Theme.spSm)
                                 anchors.rightMargin: weEv.slim ? root.slimPadR : Theme.spSm
-                                anchors.topMargin: weEv.compact ? 0 : (root.dayZoom ? Theme.spXs : Theme.sp2xs)
+                                anchors.topMargin: weEv.compact ? 0 : eventLabel.timeInline ? 1 : (root.dayZoom ? Theme.spXs : Theme.sp2xs)
                                 spacing: root.dayZoom ? Theme.sp2xs : 0
                                 clip: true
                                 // Bold: the start small on top of the title.
                                 Text {
-                                    visible: Style.fills && !weEv.compact && !root.dayZoom
+                                    id: eventStart
+                                    visible: Style.fills && !weEv.compact && !root.dayZoom && !eventLabel.timeInline
                                     textFormat: Text.PlainText
                                     text: Theme.fmtHour(weEv.effStart)
                                     color: Theme.textMuted
@@ -2405,14 +2450,25 @@ Item {
                                         font.pixelSize: Theme.fsXs
                                     }
                                     Text {
+                                        id: eventLabel
                                         objectName: "week-event-title"
                                         Layout.fillWidth: true
                                         textFormat: Text.PlainText
-                                        text: weEv.modelData.title
-                                        color: Theme.text
+                                        readonly property string caption: (weEv.pending ? "?  " : "") + weEv.modelData.title
+                                        readonly property bool timeInline: !weEv.compact && root.inlineStart(caption, eventLabelFm, evLine.width, weEv.height)
+                                        text: (timeInline ? Theme.fmtHour(weEv.effStart) + " " : "") + caption
+                                        color: weEv._response === "declined" ? Theme.textMuted : Theme.text
+                                        font.strikeout: weEv._response === "declined"
                                         font.family: Theme.fontUi
                                         font.pixelSize: root.dayZoom ? Theme.fsMd : (weEv.slim ? Theme.fsBlock : Theme.fsSm)
                                         font.weight: Style.fills && !root.dayZoom ? Theme.fwHeading : Theme.fwBody
+                                        readonly property bool single: weEv.compact || root.dayZoom || !Style.fills
+                                            || !root.wordsFit(eventLabel.text, eventLabelFm, eventLabel.width)
+                                        wrapMode: single ? Text.NoWrap : Text.WordWrap
+                                        maximumLineCount: single ? 1 : timeInline ? 2
+                                            : Math.max(1, Math.min(3, Math.floor((weEv.height - Theme.sp2xs * 2
+                                                - (eventStart.visible ? eventStart.height : 0)) / eventLabelFm.lineSpacing)))
+                                        FontMetrics { id: eventLabelFm; font: eventLabel.font }
                                         elide: Text.ElideRight
                                     }
                                     // The day: the range at the right (DG-051).
@@ -2480,6 +2536,7 @@ Item {
                                 objectName: "week-event-open"
                                 Keys.onPressed: e => eventMenu.handleKey(e, weEv.modelData.id, weEv.modelData.occ.occurrenceDate, weEv)
                                 label: weEv._range + " · " + weEv.modelData.title
+                                    + (weEv.pending || weEv._response === "declined" ? " · " + I18n.t("event.response." + weEv._response) : "")
                                 showTip: true
                                 acceptedButtons: Qt.NoButton
                                 cursorShape: Qt.ArrowCursor
@@ -2783,12 +2840,12 @@ Item {
                                 anchors.fill: parent
                                 anchors.leftMargin: wkBlock.slim ? root.slimPadL : (root.dayZoom ? Theme.spLg : Theme.spSm)
                                 anchors.rightMargin: wkBlock.slim ? root.slimPadR : (root.dayZoom ? Theme.spLg : Theme.spSm)
-                                anchors.topMargin: wkBlock.oneLine ? 0 : (root.dayZoom ? Theme.spXs : Theme.sp2xs)
+                                anchors.topMargin: wkBlock.oneLine ? 0 : blkTitle.timeInline ? 1 : (root.dayZoom ? Theme.spXs : Theme.sp2xs)
                                 spacing: root.dayZoom ? Theme.sp2xs : 0
                                 clip: true
                                 Text {
                                     id: blkStart
-                                    visible: !wkBlock.oneLine && Style.fills && !root.dayZoom
+                                    visible: !wkBlock.oneLine && Style.fills && !root.dayZoom && !blkTitle.timeInline
                                     textFormat: Text.PlainText
                                     text: Theme.fmtHour(wkBlock.effStart)
                                     color: Theme.textMuted
@@ -2797,6 +2854,7 @@ Item {
                                     font.pixelSize: Theme.fsXs
                                 }
                                 RowLayout {
+                                    id: blockLine
                                     width: parent.width
                                     height: wkBlock.oneLine ? wkBlock.height : implicitHeight
                                     spacing: Theme.spXs
@@ -2818,9 +2876,10 @@ Item {
                                         // One line when short: the time first
                                         // in bold, never a title cut through.
                                         textFormat: Text.PlainText
-                                        text: (wkBlock.oneLine && Style.fills && !root.dayZoom && width - blkTitleFm.advanceWidth("00:00 ") >= Theme.px(64)
-                                               ? Theme.fmtHour(wkBlock.effStart) + " " : "")
-                                              + (wkBlock.modelData.title || "")
+                                        readonly property string caption: wkBlock.modelData.title || ""
+                                        readonly property bool timeInline: !wkBlock.oneLine && root.inlineStart(caption, blkTitleFm, blockLine.width, wkBlock.height)
+                                        text: (timeInline || (wkBlock.oneLine && Style.fills && !root.dayZoom && width - blkTitleFm.advanceWidth("00:00 ") >= Theme.px(64))
+                                               ? Theme.fmtHour(wkBlock.effStart) + " " : "") + caption
                                         color: Theme.text
                                         font.family: Theme.fontUi
                                         font.pixelSize: root.dayZoom ? Theme.fsMd : (wkBlock.slim ? Theme.fsBlock : Theme.fsSm)
@@ -2834,7 +2893,7 @@ Item {
                                         // As many lines as the block holds whole (up to
                                         // three): a narrow lane wrapped a fourth one
                                         // cut in half by the block's bottom.
-                                        maximumLineCount: blkTitle.oneLine ? 1
+                                        maximumLineCount: blkTitle.oneLine ? 1 : timeInline ? 2
                                             : Math.max(1, Math.min(3, Math.floor((wkBlock.height - Theme.sp2xs * 2
                                                 - (blkStart.visible ? blkStart.height : 0)) / blkTitleFm.lineSpacing)))
                                         elide: Text.ElideRight

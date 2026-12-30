@@ -13,7 +13,8 @@ QQC.Popup {
     id: root
     objectName: "tools-popover"
     margins: Theme.spSm
-    width: Theme.popupWidth(Theme.px(370), QQC.Overlay.overlay)
+    readonly property bool compact: !!QQC.Overlay.overlay && QQC.Overlay.overlay.height < Theme.px(744)
+    width: Theme.popupWidth(Theme.px(compact ? 342 : 392), QQC.Overlay.overlay)
     height: Theme.popupHeight(col.implicitHeight + 2 * (padding + Theme.inset), QQC.Overlay.overlay)
     focus: true
     signal backRequested()
@@ -94,12 +95,13 @@ QQC.Popup {
         property string shortcutId: ""
         objectName: "tools-item-" + commandId.replace(/\./g, "-")
         Layout.fillWidth: true
-        implicitHeight: Math.max(Theme.px(40), innerRow.implicitHeight + 2 * Theme.spXs)
+        implicitHeight: Math.max(Theme.px(root.compact ? 34 : 43), innerRow.implicitHeight + 2 * Theme.spXs)
 
         Rectangle {
             anchors.fill: parent
             radius: Theme.radiusMd
-            color: trCA.hovered || trCA.keyboardFocused ? Theme.panel2 : "transparent"
+            color: trCA.hovered || trCA.keyboardFocused ? Theme.workFill : "transparent"
+            border.color: trCA.keyboardFocused ? Theme.workEdge : "transparent"
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         }
         RowLayout {
@@ -112,7 +114,7 @@ QQC.Popup {
                 Layout.alignment: Qt.AlignVCenter
                 name: tr.iconName
                 size: Theme.px(15)
-                color: trCA.hovered ? Theme.accentStrong : Theme.textMuted
+                color: trCA.hovered || trCA.keyboardFocused ? Theme.accentStrong : Theme.textMuted
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             }
             ColumnLayout {
@@ -124,13 +126,14 @@ QQC.Popup {
                     text: tr.title
                     color: Theme.text
                     font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                    font.weight: Theme.fwTitle
+                    font.pixelSize: Theme.fsMd
+                    font.weight: root.compact ? Theme.fwBody : Theme.fwTitle
                     wrapMode: Text.Wrap
                 }
                 Text {
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
+                    visible: !root.compact
                     text: tr.subtitle
                     color: Theme.textDim
                     font.family: Theme.fontUi
@@ -161,7 +164,7 @@ QQC.Popup {
             label: tr.title
             Accessible.description: tr.subtitle
             tip: tr.subtitle
-            showTip: false
+            showTip: root.compact
             onActivated: root._run(tr.commandId)
         }
     }

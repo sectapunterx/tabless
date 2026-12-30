@@ -307,20 +307,24 @@ TestCase {
         const st = createTemporaryQmlObject('import TodoCpp; StandupDraftDialog { }', host);
         verify(findChild(st.contentItem, "standup-draft-copy").solid);
         const push = createTemporaryQmlObject('import TodoCpp; TrackerPushConfirmDialog { }', host);
-        verify(findChild(push, "trackerPushConfirmCancel").solid);
+        const localOnly = findChild(push, "trackerPushConfirmCancel");
+        const send = findChild(push, "trackerPushConfirmSend");
+        verify(localOnly.primary && localOnly.accentFill);
+        verify(Qt.colorEqual(localOnly.background.color, Theme.accent));
+        verify(!send.primary && !send.accentFill);
         Style.apply("quiet");
-        verify(!restore.solid, "quiet stays outlined");
+        verify(!restore.solid && !localOnly.accentFill, "quiet stays outlined");
     }
 
     // ── b-09: the recap's day bars ──
-    function test_recap_bars_are_blue_in_bold_grey_in_quiet() {
+    function test_recap_bars_follow_the_selected_theme_in_bold_and_quiet() {
         const d = createTemporaryQmlObject('import TodoCpp; WeeklyRecapDialog { }', host);
         d.showNow();
         tryVerify(() => d.opened);
         let bars = [];
         tryVerify(() => { bars = all(d.contentItem, "recap-bar", []); return bars.length > 0; });
         Style.apply("bold");
-        compare(bars[0].color, Theme.info);
+        compare(bars[0].color, Theme.accent);
         Style.apply("quiet");
         compare(bars[0].color, Theme.borderStrong);
         d.close();

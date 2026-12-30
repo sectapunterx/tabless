@@ -63,10 +63,10 @@ Popup {
     property var _range: null
     property string _owner: ""
     property bool _committing: false
-    readonly property real rowHeight: Theme.px(32)
+    readonly property real rowHeight: Math.max(Theme.px(36), Theme.fsMd + 2 * Theme.spSm)
     readonly property real desiredHeight: Math.min(Math.max(_suggestions.length, 1), maxRows + 1) * rowHeight + 2 * Theme.spXs
     property real freeSpace: desiredHeight
-    width: Theme.popupWidth(Theme.px(346), Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(_trigger === "#" ? 468 : 392), Overlay.overlay)
     height: Theme.popupHeight(Math.min(desiredHeight, freeSpace), Overlay.overlay)
 
     function _text() {
@@ -167,11 +167,14 @@ Popup {
         }));
         const out = [];
         const tasks = AppController.tasks;
+        const idRole = tasks.roleOf("id");
+        const titleRole = tasks.roleOf("title");
+        const keyRole = tasks.roleOf("externalKey");
         for (let i = 0, count = Math.min(maxRows, tasks.rowCount()); i < count; ++i) {
             const idx = tasks.index(i, 0);
-            const id = String(tasks.data(idx, Qt.UserRole + 1) || "");
-            const title = String(tasks.data(idx, Qt.UserRole + 2) || "");
-            out.push({id: id, name: title});
+            const id = String(tasks.data(idx, idRole) || "");
+            const title = String(tasks.data(idx, titleRole) || "");
+            out.push({id: id, name: title, key: String(tasks.data(idx, keyRole) || id)});
         }
         return out;
     }
@@ -220,7 +223,8 @@ Popup {
         const query = r.prefix.toLowerCase();
         const live = r.trigger === "@" ? _peopleSuggestions(query)
                    : r.trigger === "+" ? _profileSuggestions(query) : _ticketSuggestions(query);
-        if (!live.some(candidate => candidate.id === pick.id && candidate.name === pick.name && !!candidate.add === !!pick.add)) {
+        if (!live.some(candidate => candidate.id === pick.id && candidate.name === pick.name && !!candidate.add === !!pick.add
+                && candidate.key === pick.key && candidate.role === pick.role)) {
             refresh();
             return false;
         }
@@ -243,7 +247,11 @@ Popup {
         }
         const insert = r.trigger + token + " ";
         if (!Mention.canCommit(target, r.start, r.end, insert)) return false;
-        if (draft && !AppController.savePerson(draft)) return false;
+        if (draft && !AppController.savePerson(draft)) {
+            AppController.showToast(I18n.t("editor.err.refused"));
+            refresh();
+            return false;
+        }
         _committing = true;
         try {
             return Mention.commit(target, r.start, r.end, insert) >= 0;
@@ -318,12 +326,23 @@ Popup {
             width: ListView.view.width - 2 * Theme.spXs
             height: ac.rowHeight
             radius: Theme.radiusSm
-            color: acRow.on ? Theme.panel3 : (rowMA.containsMouse ? Theme.withAlpha(Theme.text, 0.04) : "transparent")
+            color: acRow.on ? Theme.workFill : rowMA.containsMouse ? Theme.rowHighlight : "transparent"
+            border.color: acRow.on ? Theme.workEdge : "transparent"
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             // A person: the name, the role on the right (sheet X-Dlg-Small).
             // A task: its id and title. The add row: one dim line.
             Accessible.role: Accessible.ListItem
-            Accessible.name: [acName.text, acRole.text, acRow.modelData.role].filter(Boolean).join(" · ")
+            Accessible.name: [acName.text, acRole.text].filter(Boolean).join(" · ")
+            Accessible.selected: acRow.on
+            Accessible.onPressAction: acRow.choose()
+            function choose() {
+                ac._selectedIdx = acRow.index;
+                ac.accept(true);
+                if (ac._writable) ac.target.forceActiveFocus(Qt.OtherFocusReason);
+            }
+            ToolTip.visible: rowMA.containsMouse && (acName.truncated || acRole.truncated)
+            ToolTip.text: acRow.Accessible.name
+            ToolTip.delay: 450
             Text {
                 id: acName
                 anchors.left: parent.left
@@ -351,20 +370,16 @@ Popup {
                 text: ac._trigger === "@" && acRow.modelData.id
                         ? "@" + acRow.modelData.id
                         : (acRow.modelData.role || "")
-                color: Theme.textDim
+                color: Theme.textMuted
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+                font.pixelSize: Theme.fsSm
             }
             MouseArea {
                 id: rowMA
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    ac._selectedIdx = acRow.index;
-                    ac.accept(true);
-                    if (ac._writable) ac.target.forceActiveFocus(Qt.OtherFocusReason);
-                }
+                onClicked: acRow.choose()
             }
         }
     }

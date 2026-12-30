@@ -68,7 +68,7 @@ SmallDialog {
             objectName: "today-switch-confirm"
             primary: true
             visible: !root.stale
-            text: I18n.t("today.startTimer")
+            text: I18n.t("today.switchConfirm")
             onClicked: root.confirm()
         }
     ]

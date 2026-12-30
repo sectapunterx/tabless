@@ -64,6 +64,8 @@ ColumnLayout {
     }
     Flow {
         Layout.fillWidth: true
+        Layout.leftMargin: root.width >= Theme.px(330) ? limitDates.indicator.width + limitDates.spacing : 0
+        Layout.bottomMargin: Theme.spXs
         visible: limitDates.checked
         spacing: Theme.spSm
         PillButton {
@@ -71,7 +73,7 @@ ColumnLayout {
             objectName: "calendar-export-from"
             small: true
             actionHint: I18n.t("calendar.rangeFrom").arg(I18n.fmtDate(root.fromDay, "dayMonthYear"))
-            text: I18n.fmtDate(root.fromDay, "dayMonthYear") + " ▾"
+            text: actionHint + " ▾"
             onClicked: root.pickDate(true)
             DatePickerPopup {
                 id: picker
@@ -92,7 +94,7 @@ ColumnLayout {
             objectName: "calendar-export-to"
             small: true
             actionHint: I18n.t("calendar.rangeTo").arg(I18n.fmtDate(root.lastDay, "dayMonthYear"))
-            text: I18n.fmtDate(root.lastDay, "dayMonthYear") + " ▾"
+            text: I18n.t("calendar.rangeThrough").arg(I18n.fmtDate(root.lastDay, "dayMonthYear")) + " ▾"
             onClicked: root.pickDate(false)
         }
     }
@@ -109,6 +111,7 @@ ColumnLayout {
         id: allProfiles
         objectName: "calendar-export-everyone"
         visible: includeLocal.checked
+        Layout.leftMargin: root.width >= Theme.px(330) ? includeLocal.indicator.width + includeLocal.spacing : 0
         text: I18n.t("ics.review.all")
         onToggled: root.changed()
     }

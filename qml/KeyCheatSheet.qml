@@ -312,10 +312,24 @@ Popup {
                     Layout.maximumWidth: Theme.px(420)
                     Accessible.name: placeholderText
                     placeholderText: I18n.t("keys.sheet.search")
+                    font.family: Theme.fontUi
                     color: Theme.text
                     placeholderTextColor: Theme.textDim
                     font.pixelSize: Theme.fsMd
                     selectByMouse: true
+                    rightPadding: clearButton.visible ? clearButton.width + Theme.spSm : Theme.spMd
+                    IconButton {
+                        id: clearButton
+                        objectName: "key-sheet-clear"
+                        visible: search.text.length > 0
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.spXs
+                        anchors.verticalCenter: parent.verticalCenter
+                        glyph: "×"
+                        label: I18n.t("settings.search.clear")
+                        restColor: "transparent"
+                        onActivated: root.dismissTop()
+                    }
                     onTextChanged: flick.contentY = 0
                     background: FieldFrame {}
                     ContextMenu.menu: TextEditMenu { editor: search }
@@ -348,7 +362,7 @@ Popup {
                     text: I18n.t(root.vim ? "keys.sheet.searchHint" : "keys.sheet.searchHint.classic")
                     color: Theme.textDim
                     font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsXs
+                    font.pixelSize: Theme.fsSm
                 }
             }
         }
@@ -363,7 +377,7 @@ Popup {
             contentWidth: width
             contentHeight: cols.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ThinScrollBar {}
+            ScrollBar.vertical: ThinScrollBar { cue: true }
 
             Text {
                 objectName: "key-sheet-nothing"
@@ -379,120 +393,134 @@ Popup {
                 font.pixelSize: Theme.fsSm
             }
 
-            // A grid of four columns read row by row (N/X-Keys, R3-112):
-            // Движение | Перейти | Задача | Переместить, then Скопировать |
-            // Выделение | Вид | Поиск, then "Изменилось". Fewer columns on a
-            // narrow window; an area with nothing found takes no cell.
-            GridLayout {
+            // Groups vary widely in height. Preserve their reading order
+            // while filling the shortest column. Use the actual, wrapped
+            // rows so localisation, key remaps and zoom cannot overlap.
+            Item {
                 id: cols
-                width: flick.width - Theme.spMd
-                columnSpacing: Theme.sp2xl
-                rowSpacing: Theme.sp2xl
+                width: Math.max(1, flick.width - Theme.spMd)
                 readonly property int n: Math.max(1, Math.min(4, Math.floor((width + Theme.sp2xl) / Theme.px(290))))
-                columns: cols.n
+                readonly property int cellWidth: Math.max(1, Math.floor((width - (n - 1) * Theme.sp2xl) / n))
+                function arrange() {
+                    const used = Array(n).fill(0);
+                    for (let i = 0; i < sections.count; ++i) {
+                        const section = sections.itemAt(i);
+                        if (!section || !root._shownGroups[i]?.rows.length) continue;
+                        const column = used.indexOf(Math.min(...used));
+                        section.x = column * (cellWidth + Theme.sp2xl);
+                        section.y = used[column];
+                        used[column] += Math.ceil(section.implicitHeight) + Theme.sp2xl;
+                    }
+                    implicitHeight = Math.max(0, Math.max(...used) - Theme.sp2xl);
+                }
+                onWidthChanged: Qt.callLater(arrange)
+                onNChanged: Qt.callLater(arrange)
+                Repeater {
+                    id: sections
+                    model: root._shownGroups
+                    onItemAdded: Qt.callLater(cols.arrange)
+                    onItemRemoved: Qt.callLater(cols.arrange)
+                    delegate: ColumnLayout {
+                        id: group
+                        required property var modelData
+                        readonly property var shownRows: group.modelData.rows
+                        objectName: "key-sheet-group-" + group.modelData.id
+                        visible: group.shownRows.length > 0
+                        width: cols.cellWidth
+                        onImplicitHeightChanged: Qt.callLater(cols.arrange)
+                        spacing: 0
+                        Text {
+                            Layout.bottomMargin: Theme.spSm
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                            Accessible.role: Accessible.Heading
+                            text: root.groupTitle(group.modelData.id)
+                            color: Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsLg
+                            font.weight: Theme.fwHeading
+                        }
                         Repeater {
-                            model: root._shownGroups
-                            delegate: ColumnLayout {
-                                id: group
+                            model: group.shownRows
+                            delegate: Item {
+                                id: row
                                 required property var modelData
-                                readonly property var shownRows: group.modelData.rows
-                                objectName: "key-sheet-group-" + group.modelData.id
-                                visible: group.shownRows.length > 0
-                                Layout.alignment: Qt.AlignTop
-                                Layout.fillWidth: true
-                                Layout.preferredWidth: 1
-                                spacing: 0
-                                Text {
-                                    Layout.bottomMargin: Theme.spSm
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.Wrap
-                                    // The Vim keymap names its prefixes ("Go to — g").
-                                    textFormat: Text.PlainText
-                                    text: root.groupTitle(group.modelData.id)
-                                    color: Theme.textMuted
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsSm
+                                readonly property var keys: root.keysOf(row.modelData)
+                                readonly property real naturalKeys: Math.ceil(keysMeasure.advanceWidth)
+                                    + row.keys.length * (2 * Theme.spSm + Theme.spXs)
+                                readonly property bool stacked: row.width - naturalKeys < Theme.px(125)
+                                TextMetrics {
+                                    id: keysMeasure
+                                    text: row.keys.join("")
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: Theme.fsXs
+                                    font.weight: Theme.fwTitle
                                 }
-                                Repeater {
-                                    model: group.shownRows
-                                    delegate: Item {
-                                        id: row
-                                        required property var modelData
-                                        readonly property var keys: root.keysOf(row.modelData)
-                                        readonly property real naturalKeys: Math.ceil(keysMeasure.advanceWidth)
-                                            + row.keys.length * (2 * Theme.spSm + Theme.spXs)
-                                        readonly property bool stacked: row.width - naturalKeys < Theme.px(125)
-                                        TextMetrics {
-                                            id: keysMeasure
-                                            text: row.keys.join("")
-                                            font.family: Theme.fontMono
-                                            font.pixelSize: Theme.fsXs
-                                            font.weight: Theme.fwTitle
-                                        }
-                                        objectName: "key-sheet-row-" + (row.modelData.ids[0] || row.modelData.label)
-                                        Layout.fillWidth: true
-                                        implicitHeight: (row.stacked ? rowLabel.implicitHeight + keyRow.implicitHeight + Theme.spXs
-                                                                    : Math.max(rowLabel.implicitHeight, keyRow.implicitHeight)) + 2 * Theme.spXs
-                                        Text {
-                                            id: rowLabel
-                                            width: row.stacked ? row.width : Math.max(0, row.width - keyRow.width - Theme.spMd)
-                                            y: row.stacked ? Theme.spXs : (row.height - height) / 2
-                                            text: root._label(row.modelData)
-                                                  + (row.modelData.note ? "&nbsp;&nbsp;<font color=\"" + Theme.textDim + "\">" + I18n.t(row.modelData.note) + "</font>" : "")
-                                                  + (row.modelData.was ? "&nbsp; <font color=\"" + Theme.textDim + "\">"
-                                                                         + row.modelData.was.replace(/ /g, "&nbsp;") + "</font>" : "")
-                                            textFormat: Text.StyledText
-                                            wrapMode: Text.Wrap
-                                            color: Theme.text
-                                            font.family: Theme.fontUi
-                                            font.pixelSize: Theme.fsMd
-                                        }
-                                        Flow {
-                                            id: keyRow
-                                            width: row.stacked ? row.width : row.naturalKeys
-                                            x: row.stacked ? 0 : row.width - width + Theme.spXs
-                                            y: row.stacked ? rowLabel.y + rowLabel.height + Theme.spXs : (row.height - height) / 2
-                                            spacing: Theme.spXs
-                                            Repeater {
-                                                model: row.keys
-                                                delegate: Rectangle {
-                                                    id: cap
-                                                    required property string modelData
-                                                    implicitWidth: Math.min(keyRow.width, capText.implicitWidth + 2 * Theme.spSm)
-                                                    implicitHeight: Math.max(Theme.chipHSmall, capText.implicitHeight + 2 * Theme.spXs)
-                                                    radius: Theme.radiusSm
-                                                    // Filled caps in bold, outlined in
-                                                    // quiet, bright mono (R3-111).
-                                                    color: Style.fills ? Theme.chipBg : "transparent"
-                                                    border.color: Theme.borderStrong
-                                                    border.width: 1
-                                                    Text {
-                                                        id: capText
-                                                        anchors.centerIn: parent
-                                                        width: Math.max(0, cap.width - 2 * Theme.spSm)
-                                                        horizontalAlignment: Text.AlignHCenter
-                                                        wrapMode: Text.Wrap
-                                                        textFormat: Text.PlainText
-                                                        text: cap.modelData
-                                                        color: Theme.text
-                                                        font.family: Theme.fontMono
-                                                        font.pixelSize: Theme.fsXs
-                                                        font.weight: Theme.fwTitle
-                                                    }
-                                                }
+                                objectName: "key-sheet-row-" + (row.modelData.ids[0] || row.modelData.label)
+                                Layout.fillWidth: true
+                                implicitHeight: (row.stacked ? rowLabel.implicitHeight + keyRow.implicitHeight + Theme.spXs
+                                                            : Math.max(rowLabel.implicitHeight, keyRow.implicitHeight)) + 2 * Theme.spXs
+                                Text {
+                                    id: rowLabel
+                                    width: row.stacked ? row.width : Math.max(0, row.width - keyRow.width - Theme.spMd)
+                                    y: row.stacked ? Theme.spXs : (row.height - height) / 2
+                                    text: root._label(row.modelData)
+                                          + (row.modelData.note ? "&nbsp;&nbsp;<font color=\"" + Theme.textDim + "\">" + I18n.t(row.modelData.note) + "</font>" : "")
+                                          + (row.modelData.was ? "&nbsp; <font color=\"" + Theme.textDim + "\">"
+                                                                 + row.modelData.was.replace(/ /g, "&nbsp;") + "</font>" : "")
+                                    textFormat: Text.StyledText
+                                    wrapMode: Text.Wrap
+                                    color: Theme.text
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsMd
+                                }
+                                Flow {
+                                    id: keyRow
+                                    width: row.stacked ? row.width : row.naturalKeys
+                                    x: row.stacked ? 0 : row.width - width + Theme.spXs
+                                    y: row.stacked ? rowLabel.y + rowLabel.height + Theme.spXs : (row.height - height) / 2
+                                    spacing: Theme.spXs
+                                    Repeater {
+                                        model: row.keys
+                                        delegate: Rectangle {
+                                            id: cap
+                                            required property string modelData
+                                            implicitWidth: Math.min(keyRow.width, capText.implicitWidth + 2 * Theme.spSm)
+                                            implicitHeight: Math.max(Theme.chipHSmall, capText.implicitHeight + 2 * Theme.spXs)
+                                            radius: Theme.radiusSm
+                                            // Filled caps in bold, outlined in
+                                            // quiet, bright mono (R3-111).
+                                            color: Style.fills ? Theme.chipBg : "transparent"
+                                            border.color: Theme.borderStrong
+                                            border.width: 1
+                                            Text {
+                                                id: capText
+                                                anchors.centerIn: parent
+                                                width: Math.max(0, cap.width - 2 * Theme.spSm)
+                                                horizontalAlignment: Text.AlignHCenter
+                                                wrapMode: Text.Wrap
+                                                textFormat: Text.PlainText
+                                                text: cap.modelData
+                                                color: Theme.text
+                                                font.family: Theme.fontMono
+                                                font.pixelSize: Theme.fsXs
+                                                font.weight: Theme.fwTitle
                                             }
-                                        }
-                                        Rectangle {
-                                            anchors.left: parent.left
-                                            anchors.right: parent.right
-                                            anchors.bottom: parent.bottom
-                                            height: 1
-                                            color: Theme.border
                                         }
                                     }
                                 }
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    height: 1
+                                    color: Theme.border
+                                }
                             }
                         }
+                    }
+                }
             }
             // A row cut by the footer read as the end of the sheet: a soft
             // edge says there is more below (EYES-8).
@@ -522,7 +550,10 @@ Popup {
                 color: editCA.hovered ? Theme.text : Theme.textDim
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+                font.pixelSize: Theme.fsSm
+                font.underline: editCA.hovered || editCA.keyboardFocused
+                topPadding: Theme.spSm
+                bottomPadding: Theme.spSm
                 ClickArea {
                     id: editCA
                     objectName: "hotkeys-edit"
@@ -537,11 +568,11 @@ Popup {
                 objectName: "key-sheet-footer"
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
-                visible: !!I18n.shortcut("hotkeys.open")
+                visible: root.width >= Theme.px(550) && !!I18n.shortcut("hotkeys.open")
                 text: "· " + I18n.t("keys.sheet.footer").arg(I18n.shortcut("hotkeys.open"))
                 color: Theme.textDim
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+                font.pixelSize: Theme.fsSm
                 elide: Text.ElideRight
             }
         }

@@ -1,11 +1,10 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
 import TodoCpp
 
 // Creation is independent of the current tab. The smaller catalogues stay
 // reachable from the same place without competing with pages and links.
-GridLayout {
+Item {
     id: root
     objectName: "docs-header"
     property string tab: "page"
@@ -15,25 +14,30 @@ GridLayout {
     signal newPage()
     signal newLink()
     property bool shortWindow: false
-    // At laptop height the tabs and actions share a line when the actual
-    // translated labels fit. A wider desktop keeps its separate heading.
-    readonly property bool singleRow: shortWindow && width >= tabs.implicitWidth + actions.implicitWidth + 2 * inset + Theme.spXl
-    readonly property int inset: width < Theme.px(500) || shortWindow ? Theme.spLg : Theme.px(24)
-    readonly property bool compact: width < Theme.px(480)
-    columns: singleRow ? 2 : 1
-    columnSpacing: 0
-    rowSpacing: 0
+    readonly property int inset: width < Theme.px(500) || shortWindow ? Theme.spLg : Theme.pagePadX
+    readonly property bool compact: width < Theme.px(490)
+    readonly property bool tiny: width < Theme.px(368)
+    readonly property bool singleRow: width >= title.implicitWidth + tabs.implicitWidth + actions.implicitWidth
+                                      + 2 * inset + 2 * Theme.sp2xl
+    readonly property bool showTitle: root.singleRow || !root.compact || root.tiny
+    readonly property int rowInset: shortWindow ? Theme.spSm : Theme.px(17)
+    readonly property real firstLine: Math.max(actions.implicitHeight, root.showTitle ? title.implicitHeight : 0,
+                                                root.singleRow ? tabs.implicitHeight : 0)
+    implicitHeight: root.firstLine + 2 * root.rowInset + 1
+        + (root.singleRow ? 0 : tabs.implicitHeight + Theme.spSm)
 
     component CreateButton: Rectangle {
         id: create
         required property string label
         required property string glyph
+        property bool preferred: false
         signal activated()
-        implicitWidth: inner.implicitWidth + 2 * (root.compact ? Theme.spSm : root.shortWindow ? Theme.spLg : Theme.spXl)
+        implicitWidth: inner.implicitWidth + 2 * (root.compact ? Theme.spMd : Theme.spXl)
         implicitHeight: Math.max(Theme.px(36), inner.implicitHeight + 2 * Theme.spSm)
-        color: createCA.hovered ? Theme.panel2 : Theme.panel
+        color: createCA.hovered ? Theme.surfaceCardHover
+            : preferred && Style.fills ? Theme.workFill : "transparent"
         radius: Theme.radiusMd
-        border.color: createCA.hovered ? Theme.borderStrong : Theme.border
+        border.color: createCA.hovered ? Theme.borderStrong : preferred ? Theme.workEdge : Theme.border
         Row {
             id: inner
             anchors.centerIn: parent
@@ -41,10 +45,11 @@ GridLayout {
             Icon {
                 anchors.verticalCenter: parent.verticalCenter
                 name: create.glyph
-                size: Theme.px(16)
-                color: Theme.accentStrong
+                size: Theme.fsMd
+                color: create.preferred ? Theme.accentStrong : Theme.textMuted
             }
             Text {
+                visible: !root.tiny
                 text: create.label
                 textFormat: Text.PlainText
                 color: Theme.text
@@ -56,78 +61,65 @@ GridLayout {
         ClickArea {
             id: createCA
             label: create.label
-            showTip: false
+            showTip: root.tiny
             onActivated: create.activated()
         }
     }
 
-    GridLayout {
-        Layout.row: 0
-        Layout.column: root.singleRow ? 1 : 0
-        Layout.fillWidth: !root.singleRow
-        Layout.alignment: root.singleRow ? Qt.AlignRight : Qt.AlignLeft
-        Layout.leftMargin: root.singleRow ? 0 : root.inset
-        Layout.rightMargin: root.inset
-        Layout.topMargin: root.shortWindow ? Theme.spSm : Theme.sp2xl
-        Layout.bottomMargin: root.shortWindow ? Theme.spSm : Theme.spMd
-        columns: root.compact ? 1 : 2
-        rowSpacing: Theme.spMd
-        Text {
-            objectName: "docs-heading"
-            visible: !root.singleRow && !(root.compact && root.shortWindow)
-            Layout.fillWidth: true
-            text: I18n.t("siderail.docs")
-            textFormat: Text.PlainText
-            color: Theme.text
-            font.family: Theme.fontDisplay
-            font.weight: Theme.fwHeading
-            font.pixelSize: Theme.px(24)
-            Accessible.role: Accessible.Heading
-        }
-        Row {
-            id: actions
-            Layout.alignment: root.singleRow ? Qt.AlignRight : Qt.AlignLeft
-            spacing: Theme.spMd
-            CreateButton {
-                objectName: "knowledge-new-page"
-                label: I18n.t("docs.newPage")
-                glyph: "plus"
-                onActivated: root.newPage()
-            }
-            CreateButton {
-                objectName: "knowledge-new-ref"
-                label: I18n.t("docs.addLink")
-                glyph: "link"
-                onActivated: root.newLink()
-            }
-        }
+    Text {
+        id: title
+        objectName: "docs-heading"
+        visible: root.showTitle
+        x: root.inset
+        y: root.rowInset + (root.firstLine - height) / 2
+        width: Math.max(0, Math.min(implicitWidth, actions.x - x - Theme.spMd))
+        elide: Text.ElideRight
+        text: I18n.t("siderail.docs")
+        textFormat: Text.PlainText
+        color: Theme.textStrong
+        font.family: Theme.fontDisplay
+        font.weight: Theme.fwScreenTitle
+        font.pixelSize: root.compact ? Theme.fsXl : Theme.fsScreenTitle
+        Accessible.role: Accessible.Heading
     }
 
-    component SectionTab: Item {
+    component SectionTab: Rectangle {
         id: tabButton
         required property string label
         required property bool selected
         property int count: -1
+        property string glyph: ""
+        property alias keyTarget: tabArea
         signal activated()
-        implicitWidth: tabRow.implicitWidth
-        implicitHeight: root.singleRow ? Theme.px(36) + 2 * Theme.spSm : Theme.px(42)
+        implicitWidth: tabRow.implicitWidth + 2 * (root.compact ? Theme.spSm : Theme.spLg)
+        implicitHeight: Math.max(Theme.px(32), tabRow.implicitHeight + Theme.spSm)
+        radius: Theme.radiusSm
+        color: selected ? Theme.segmentSelected : tabArea.hovered ? Theme.rowHighlight : "transparent"
+        border.color: selected ? Theme.segmentSelectedLine : "transparent"
         Row {
             id: tabRow
             anchors.centerIn: parent
             spacing: Theme.spSm
+            Icon {
+                visible: !!tabButton.glyph && !root.compact
+                name: tabButton.glyph || "doc"
+                size: Theme.fsSm
+                anchors.verticalCenter: parent.verticalCenter
+                color: tabButton.selected ? Theme.segmentSelectedText : Theme.segmentText
+            }
             Text {
                 textFormat: Text.PlainText
                 text: tabButton.label
-                color: tabButton.selected || tabArea.hovered ? Theme.accentStrong : Theme.textDim
+                color: tabButton.selected || tabArea.hovered ? Theme.segmentSelectedText : Theme.segmentText
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsMd
-                font.weight: tabButton.selected ? Theme.fwHeading : Theme.fwBody
+                font.pixelSize: Theme.fsSm
+                font.weight: Theme.fwTitle
             }
             Text {
-                visible: tabButton.count >= 0
+                visible: tabButton.count > 0 && !root.compact
                 anchors.verticalCenter: parent.verticalCenter
                 text: tabButton.count
-                color: Theme.textDim
+                color: Theme.textMuted
                 font.family: Theme.fontUi
                 font.features: Theme.tabularNums
                 font.pixelSize: Theme.fsXs
@@ -136,76 +128,109 @@ GridLayout {
                 visible: tabButton.count < 0
                 anchors.verticalCenter: parent.verticalCenter
                 name: "chevron-down"
-                size: Theme.px(14)
-                color: Theme.textDim
+                size: Theme.fsSm
+                color: Theme.segmentText
             }
-        }
-        Rectangle {
-            visible: tabButton.selected
-            anchors.bottom: parent.bottom
-            width: parent.width
-            height: Theme.px(2)
-            color: Theme.accent
         }
         ClickArea {
             id: tabArea
-            label: tabButton.label
+            label: tabButton.label + (tabButton.count > 0 ? " · " + tabButton.count : "")
             role: tabButton.count >= 0 ? Accessible.PageTab : Accessible.Button
             showTip: false
             checkable: tabButton.count >= 0
             checked: tabButton.selected
             onActivated: tabButton.activated()
+            Keys.onLeftPressed: root.step(tabButton, -1)
+            Keys.onRightPressed: root.step(tabButton, 1)
         }
     }
 
-    Row {
+    function step(from, delta) {
+        const choices = [pages, links, more];
+        const at = choices[(choices.indexOf(from) + choices.length + delta) % choices.length];
+        if (at !== more) at.activated();
+        at.keyTarget.forceActiveFocus(Qt.TabFocusReason);
+    }
+
+    Rectangle {
         id: tabs
-        Layout.alignment: Qt.AlignLeft
-        Layout.row: root.singleRow ? 0 : 1
-        Layout.column: 0
-        Layout.leftMargin: root.inset
-        spacing: root.compact || root.shortWindow ? Theme.spLg : Theme.px(24)
-        SectionTab {
-            objectName: "docs-tab-page"
-            label: I18n.t("knowledge.pages")
-            count: root.pageCount
-            selected: root.tab === "page"
-            onActivated: root.selected("page")
-        }
-        SectionTab {
-            objectName: "docs-tab-ref"
-            label: I18n.t("knowledge.refs")
-            count: root.linkCount
-            selected: root.tab === "ref"
-            onActivated: root.selected("ref")
-        }
-        SectionTab {
-            id: more
-            objectName: "docs-tab-more"
-            label: root.tab === "snippet" ? I18n.t("knowledge.snippets")
-                 : root.tab === "contact" ? I18n.t("knowledge.contacts") : I18n.t("sidebar.more")
-            selected: root.tab === "snippet" || root.tab === "contact"
-            onActivated: moreMenu.popup(more, 0, more.height)
-            AppMenu {
-                id: moreMenu
-                AppMenuItem {
-                    objectName: "docs-tab-snippet"
-                    text: I18n.t("knowledge.snippets")
-                    onTriggered: root.selected("snippet")
-                }
-                AppMenuItem {
-                    objectName: "docs-tab-contact"
-                    text: I18n.t("knowledge.contacts")
-                    onTriggered: root.selected("contact")
+        x: root.singleRow ? title.x + title.width + Theme.sp2xl : root.inset
+        y: root.rowInset + (root.singleRow ? (root.firstLine - height) / 2 : root.firstLine + Theme.spSm)
+        implicitWidth: tabStrip.implicitWidth + 2 * Theme.spXs
+        implicitHeight: tabStrip.implicitHeight + 2 * Theme.spXs
+        color: Theme.segmentTrack
+        radius: Theme.radiusMd
+        Row {
+            id: tabStrip
+            anchors.centerIn: parent
+            spacing: Theme.sp2xs
+            SectionTab {
+                id: pages
+                objectName: "docs-tab-page"
+                glyph: "doc"
+                label: I18n.t("knowledge.pages")
+                count: root.pageCount
+                selected: root.tab === "page"
+                onActivated: root.selected("page")
+            }
+            SectionTab {
+                id: links
+                objectName: "docs-tab-ref"
+                glyph: "link"
+                label: I18n.t("knowledge.refs")
+                count: root.linkCount
+                selected: root.tab === "ref"
+                onActivated: root.selected("ref")
+            }
+            SectionTab {
+                id: more
+                objectName: "docs-tab-more"
+                label: root.tab === "snippet" ? I18n.t("knowledge.snippets")
+                     : root.tab === "contact" ? I18n.t("knowledge.contacts") : I18n.t("sidebar.more")
+                selected: root.tab === "snippet" || root.tab === "contact"
+                onActivated: moreMenu.popup(more, 0, more.height)
+                AppMenu {
+                    id: moreMenu
+                    AppMenuItem {
+                        objectName: "docs-tab-snippet"
+                        text: I18n.t("knowledge.snippets")
+                        onTriggered: root.selected("snippet")
+                    }
+                    AppMenuItem {
+                        objectName: "docs-tab-contact"
+                        text: I18n.t("knowledge.contacts")
+                        onTriggered: root.selected("contact")
+                    }
                 }
             }
         }
     }
+
+    Row {
+        id: actions
+        x: root.showTitle ? Math.max(root.inset, root.width - implicitWidth - root.inset) : root.inset
+        y: root.rowInset + (root.firstLine - height) / 2
+        spacing: Theme.spMd
+        CreateButton {
+            objectName: "knowledge-new-page"
+            label: I18n.t("docs.newPage")
+            glyph: "plus"
+            preferred: root.tab === "page"
+            onActivated: root.newPage()
+        }
+        CreateButton {
+            objectName: "knowledge-new-ref"
+            label: I18n.t("docs.addLink")
+            glyph: "link"
+            preferred: root.tab === "ref"
+            onActivated: root.newLink()
+        }
+    }
+
     Rectangle {
-        Layout.row: root.singleRow ? 1 : 2
-        Layout.column: 0
-        Layout.columnSpan: root.columns
-        Layout.fillWidth: true
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
         implicitHeight: 1
         color: Theme.border
     }

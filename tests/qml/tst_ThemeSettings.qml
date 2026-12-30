@@ -166,6 +166,16 @@ TestCase {
         alpha.forceActiveFocus(Qt.TabFocusReason);
         keyClick(Qt.Key_Left);
         verify(picker.alpha < 1);
+        const revert = findChild(picker.contentItem, "cp-revert");
+        verify(revert && revert.visible && revert.enabled);
+        mouseClick(revert);
+        tryVerify(() => hex.activeFocus && hex.selectedText === picker.original);
+        compare(picker.alpha, 1);
+        verify(!revert.enabled);
+        compare(ts.customs.length, 0);
+        alpha.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Left);
+        verify(picker.alpha < 1);
         compare(ts.customs.length, 0);
         keyClick(Qt.Key_Escape);
         tryCompare(picker, "visible", false);
