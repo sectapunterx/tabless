@@ -360,7 +360,8 @@ TEST(ProfileMoveApp, ATrackerCardRefusesWithAToast) {
   EXPECT_EQ(r.value("error").toString(), QStringLiteral("tracker"));
   EXPECT_TRUE(has(app, "jira-APP-7"));
   ASSERT_FALSE(toasts.isEmpty());
-  EXPECT_TRUE(toasts.last().contains(QStringLiteral("integration"))) << toasts.last().toStdString();
+  EXPECT_TRUE(toasts.last().contains(QStringLiteral("original profile"))) << toasts.last().toStdString();
+  EXPECT_TRUE(toasts.last().contains(QStringLiteral("APP-7"))) << toasts.last().toStdString();
   EXPECT_FALSE(app.hasPendingUndo());
 }
 

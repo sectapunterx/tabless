@@ -692,12 +692,14 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         editor: editor
         flickable: notesScroll
-        onRevealMatch: offset => {
-            if (!preview.visible || offset < 0) return;
-            root._syncOwner = "editor";
-            syncRelease.restart();
-            Qt.callLater(root._applySync, "editor", offset);
-        }
+        onRevealMatch: offset => root._queueSearchSync(offset)
+    }
+    function _queueSearchSync(offset) {
+        if (!preview.canRevealMatch || offset < 0) return;
+        root._syncOwner = "editor";
+        syncRelease.restart();
+        // Keep this separate from queued scrolls, which Qt coalesces by method.
+        Qt.callLater(root._syncSearchResult, offset);
     }
     readonly property bool _findOn: root._noteShown && root.viewMode !== "live"
     on_FindOnChanged: if (!root._findOn) findBar.dismiss()
@@ -1472,6 +1474,10 @@ Item {
         Qt.callLater(root._applySync, who);
     }
 
+    function _syncSearchResult(offset) {
+        if (!findBar.visible || findBar.current < 0 || findBar.matches[findBar.current] !== offset) return;
+        root._applySync("editor", offset);
+    }
     function _applySync(who, matchOffset) {
         if (root.viewMode !== "split" || !preview.visible) return;
         if (root._syncOwner && root._syncOwner !== who) return;
@@ -1480,6 +1486,7 @@ Item {
             // the entire prefix on every scroll near the end of a long log.
             const found = matchOffset >= 0 && findBar.visible
                 && findBar.current >= 0 && findBar.matches[findBar.current] === matchOffset;
+            if (!found && findBar.hasKeys && findBar.current >= 0 && !notesScroll.moving) return;
             const line = mdEditor.lineAtPosition(found ? matchOffset
                 : editor.positionAt(0, Math.max(0, notesScroll.contentY - editor.y)));
             if (line < 0) return;
@@ -2674,6 +2681,13 @@ Item {
                 MdView {
                     id: preview
                     objectName: "notesPreview"
+                    // When switching to split, the model can arrive before the first
+                    // layout. A zero-sized ListView ignores positionViewAtIndex().
+                    readonly property bool canRevealMatch: visible && width > 0 && height > 0 && count > 0
+                    onCanRevealMatchChanged: {
+                        if (canRevealMatch && findBar.visible && findBar.current >= 0)
+                            root._queueSearchSync(findBar.matches[findBar.current]);
+                    }
                     fromNote: true
                     linkDocument: root._loadedNoteId
                     // The drawn note beside the source (split). Text in it can

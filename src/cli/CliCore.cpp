@@ -1283,10 +1283,10 @@ QString cliText(const QString& key, const QString& language) {
       {QStringLiteral("listReminderUntimed"), {"  (reminder without a time)", "  (напоминание без времени)"}},
       {QStringLiteral("listDue"), {"  (due %1)", "  (срок %1)"}},
       {QStringLiteral("listBoth"), {"  (planned and due %1)", "  (план и срок %1)"}},
-      {QStringLiteral("sched"), {"%1 · Planned for %2", "%1 · В плане на %2"}},
-      {QStringLiteral("schedCleared"), {"%1 · Removed the planned date", "%1 · Дата в плане снята"}},
-      {QStringLiteral("due"), {"%1 · Due %2", "%1 · Срок — %2"}},
-      {QStringLiteral("dueCleared"), {"%1 · Due date removed", "%1 · Срок снят"}},
+      {QStringLiteral("sched"), {"%1: Planned for %2", "%1: В плане на %2"}},
+      {QStringLiteral("schedCleared"), {"%1: Removed the planned date", "%1: Дата в плане снята"}},
+      {QStringLiteral("due"), {"%1: Due %2", "%1: Срок — %2"}},
+      {QStringLiteral("dueCleared"), {"%1: Due date removed", "%1: Срок снят"}},
       {QStringLiteral("dueMine"), {"in Tabless only", "только в Tabless"}},
       {QStringLiteral("est"), {"%1: estimate %2", "%1: оценка %2"}},
       {QStringLiteral("estCleared"), {"%1: estimate removed", "%1: оценка снята"}},
@@ -1294,7 +1294,7 @@ QString cliText(const QString& key, const QString& language) {
       {QStringLiteral("somedayOff"), {"%1: no longer someday", "%1: больше не «когда-нибудь»"}},
       {QStringLiteral("column"), {" → %1", " → %1"}},
       {QStringLiteral("stays"), {" (stays in %1)", " (остаётся в «%1»)"}},
-      {QStringLiteral("unchanged"), {"%1 · No changes", "%1 · Без изменений"}},
+      {QStringLiteral("unchanged"), {"%1: No changes", "%1: Без изменений"}},
   };
   const auto it = kTable.constFind(key);
   if(it == kTable.constEnd()) {
