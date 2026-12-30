@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC
 import TodoCpp
+import "TaskDates.js" as TaskDates
 
 // This is an on-demand snapshot. The set of visible fields may change per
 // issue, account or project, even for two issues of the same type.
@@ -30,15 +31,7 @@ ColumnLayout {
     function formatted(field) {
         const value = String(field.value || "");
         if (!value) return "—";
-        if (field.kind === "date" || field.key === "duedate") {
-            const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-            if (m) return I18n.fmtDate(new Date(+m[1], +m[2] - 1, +m[3]), "dayMonthYear");
-        }
-        if (field.kind === "datetime") {
-            const when = new Date(value);
-            if (!isNaN(when.getTime())) return I18n.fmtDateTime(when, "dayMonthYear");
-        }
-        return value;
+        return TaskDates.fieldDate(field.key === "duedate" ? "date" : field.kind, value);
     }
     function reset() {
         search.text = "";

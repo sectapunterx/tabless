@@ -2,6 +2,21 @@
 // Not a library: it uses the I18n and AppController singletons of the file
 // that imports it.
 
+// A tracker's date-only string is a local calendar day. Parsing that same
+// string as a UTC instant would show the day before west of Greenwich.
+function fieldDate(kind, raw) {
+    const value = String(raw || "");
+    if (kind === "date") {
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+        if (m) return I18n.fmtDate(new Date(+m[1], +m[2] - 1, +m[3]), "dayMonthYear");
+    }
+    if (kind === "datetime") {
+        const when = new Date(value);
+        if (!isNaN(when.getTime())) return I18n.fmtDateTime(when, "dayMonthYear");
+    }
+    return value;
+}
+
 // Whole days from `today` to `d` (negative = past); NaN for no date.
 function daysFrom(d, today) {
     if (!d || !d.getTime || isNaN(d.getTime()) || !today || !today.getTime || isNaN(today.getTime())) return NaN;

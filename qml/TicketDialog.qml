@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic as QQC
 import QtQuick.Layouts
 import TodoCpp
+import "IssueType.js" as IssueKind
 import "PopupStack.js" as PopupStack
 
 QQC.Popup {
@@ -95,6 +96,17 @@ QQC.Popup {
     property var people: ({})
     readonly property bool customForm: root.jira && !!root.form.formScope && root.creating && !root.pending && !root.linked.linked
     property bool revealBody: false
+    property bool fromBodyTemplate: false
+    property bool fromTitleTemplate: false
+    function removeTemplates() {
+        const restoring = root.restoring;
+        root.restoring = true;
+        if (root.fromBodyTemplate) body.text = "";
+        if (root.fromTitleTemplate) summary.text = "";
+        root.fromTitleTemplate = false;
+        root.fromBodyTemplate = false;
+        root.restoring = restoring;
+    }
     readonly property bool hideBody: root.customForm && root.form.description === true && !root.form.requiresBody
                                      && !!(root.preferences.description || {}).hidden && !root.revealBody
     onCustomFormChanged: root.revealBody = false
@@ -103,6 +115,8 @@ QQC.Popup {
         const rows = Array.from(root.form.fields || []);
         if (root.form.description === true)
             rows.unshift({ key: "description", label: I18n.t("ticketForm.body"), kind: "textarea", required: !!root.form.requiresBody });
+        if (root.related)
+            rows.unshift({ key: "summary", label: I18n.t("ticketForm.title"), kind: "string", required: true });
         return rows;
     }
     function fieldOptions() {
@@ -110,6 +124,7 @@ QQC.Popup {
         const values = {};
         for (const f of root.configurable) {
             if (f.key === "description") values[f.key] = body.text;
+            else if (f.key === "summary") values[f.key] = summary.text;
             else if (details.valid(f)) values[f.key] = String(root.values[f.key] || "");
         }
         options.start(root.configurable, values, details.names, root.preferences, [root.projectKey, typeBox.currentText].filter(Boolean).join(" · "));
@@ -136,13 +151,24 @@ QQC.Popup {
             for (const key of Object.keys(root.preferences)) {
                 const saved = root.preferences[key];
                 if (!saved.value) continue;
+                if (key === "summary" && !root.related) continue;
                 const f = root.configurable.find(item => item.key === key);
                 if (!f || !f.kind || f.kind !== saved.kind || (f.schemaType || "") !== (saved.schemaType || "")) {
                     missing.push(saved.label || key);
                     continue;
                 }
+                if (key === "summary") {
+                    if (root.related && !summary.text) {
+                        summary.text = saved.value;
+                        root.fromTitleTemplate = true;
+                    }
+                    continue;
+                }
                 if (key === "description") {
-                    if (!body.text) body.text = saved.value;
+                    if (!body.text) {
+                        body.text = saved.value;
+                        root.fromBodyTemplate = true;
+                    }
                     continue;
                 }
                 if (String(next[key] || "").trim()) continue;
@@ -249,6 +275,8 @@ QQC.Popup {
         root.appliedScope = String(data.formScope || "");
         root.preferences = ({});
         root.people = data.people || {};
+        root.fromTitleTemplate = !!data.fromTitleTemplate;
+        root.fromBodyTemplate = !!data.fromBodyTemplate;
         root.typeId = String(data.type || "");
         root.values = data.values || {};
         root.draftProject = String(data.project ?? (root.related ? root.contextIssue.project : root.source.project) ?? "");
@@ -291,6 +319,8 @@ QQC.Popup {
                 stamp: root.form.stamp || ""};
         if (root.jira && (root.form.formScope || root.appliedScope)) {
             data.formScope = root.appliedScope;
+            if (root.fromTitleTemplate) data.fromTitleTemplate = true;
+            if (root.fromBodyTemplate) data.fromBodyTemplate = true;
             data.people = root.form.formScope ? root.collectPeople() : root.people;
         }
         if (root.related) {
@@ -309,6 +339,7 @@ QQC.Popup {
         root.feedback = "";
         root.clearChoices();
         if (!root.creating || root.pending || root.protectedFields) return;
+        root.removeTemplates();
         root.typeId = "";
         root.appliedScope = "";
         root.preferences = ({});
@@ -328,6 +359,7 @@ QQC.Popup {
         const type = root.requestedType;
         root.feedback = "";
         root.values = ({});
+        root.removeTemplates();
         root.typeId = type;
         root.appliedScope = "";
         root.preferences = ({});
@@ -811,7 +843,7 @@ QQC.Popup {
                             objectName: "ticket-type"
                             Accessible.name: I18n.t("ticketForm.type")
                             Layout.fillWidth: true
-                            model: root.types.map(t => t.label + (t.subtask ? " · " + I18n.t("ticketForm.child") : ""))
+                            model: root.types.map(t => t.label + (t.subtask && IssueKind.kind(t.label) !== "subtask" ? " · " + I18n.t("ticketForm.child") : ""))
                             currentIndex: root.types.findIndex(t => t.id === root.typeId)
                             onActivated: index => {
                                 if (index < 0 || root.typeId === root.types[index].id) return;
@@ -848,7 +880,10 @@ QQC.Popup {
                     onAccepted: if (!summary.input.inputMethodComposing && body.enabled) body.forceActiveFocus(Qt.TabFocusReason)
                     Connections {
                         target: summary.input
-                        function onTextEdited() { root.save(); }
+                        function onTextEdited() {
+                            root.fromTitleTemplate = false;
+                            root.save();
+                        }
                     }
                 }
                 PillButton {
@@ -871,7 +906,7 @@ QQC.Popup {
                     Accessible.name: I18n.t("ticketForm.body")
                     visible: root.showDraft && !root.hideBody && ((!root.pending && root.form.description !== false) || !!body.text)
                     Layout.fillWidth: true
-                    Layout.minimumHeight: root.pending ? 0 : Theme.px(root.compact ? 86 : 130)
+                    Layout.minimumHeight: root.pending ? 0 : Theme.px(root.compact ? 86 : root.customForm && details.fields.length > 3 ? 92 : 130)
                     readOnly: root.pending
                     textFormat: TextEdit.PlainText
                     wrapMode: TextEdit.Wrap
@@ -893,7 +928,10 @@ QQC.Popup {
                     }
                     background: FieldFrame { visible: !root.pending }
                     onCursorRectangleChanged: if (activeFocus) Qt.callLater(details.reveal)
-                    onTextChanged: root.save()
+                    onTextChanged: {
+                        if (!root.restoring) root.fromBodyTemplate = false;
+                        root.save();
+                    }
                 }
                 SelectableText {
                     Layout.fillWidth: true

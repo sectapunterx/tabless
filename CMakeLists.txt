@@ -648,6 +648,7 @@ qt_add_qml_module(heap_core
         qml/ChecklistStatusMark.qml
         qml/ChecklistMark.qml
         qml/TaskBlockHead.qml
+        qml/TrackerUserResults.qml
         qml/TrackerAssigneePicker.qml
         qml/TrackerEditConflict.qml
         qml/TaskLocalTags.qml

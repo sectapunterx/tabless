@@ -22,19 +22,10 @@ Popup {
     property string _owner: ""
     property string _ticket: ""
     property string _preview: ""
-    property int currentIndex: -1
+    property alias currentIndex: list.selection
     readonly property string query: field.text.trim()
     readonly property var rows: !root.query && root.current
         ? [{id:"", name:I18n.t("taskdoc.edit.unassign"), unassign:true}] : root.users
-    readonly property var duplicates: {
-        const labels = new Set();
-        const repeated = new Set();
-        for (const user of root.users) {
-            if (labels.has(user.name)) repeated.add(user.name);
-            labels.add(user.name);
-        }
-        return repeated;
-    }
     function preview() {
         return String(AppController.trackerEditPreview(root.taskId, "assignee").key || "");
     }
@@ -105,22 +96,6 @@ Popup {
         root.picked(r.unassign ? ({}) : ({id:String(r.id), name:String(r.name || r.id)}));
         root.close();
     }
-    function _move(d) {
-        if (root.rows.length === 0 || field.inputMethodComposing) return;
-        root.currentIndex = Math.max(0, Math.min(root.rows.length - 1, root.currentIndex + d));
-        list.positionViewAtIndex(root.currentIndex, ListView.Contain);
-    }
-    function _page(direction) {
-        if (!root.rows.length || list.height <= 0 || field.inputMethodComposing) return;
-        const edge = list.indexAt(1, list.contentY + (direction > 0 ? list.height - 1 : 1));
-        // A partly visible entry still belongs to the next page. Keep it
-        // in view instead of jumping over it when changing pages.
-        const next = edge >= 0 ? (edge === root.currentIndex ? edge + direction : edge)
-                              : direction > 0 ? root.rows.length - 1 : 0;
-        root.currentIndex = Math.max(0, Math.min(root.rows.length - 1, next));
-        list.positionViewAtIndex(root.currentIndex, direction > 0 ? ListView.Beginning : ListView.End);
-    }
-
     onQueryChanged: root.schedule()
     onOpened: field.forceActiveFocus(Qt.TabFocusReason)
     onTaskIdChanged: if (visible && taskId !== _ticket) close()
@@ -189,9 +164,9 @@ Popup {
             Keys.onPressed: event => {
                 if (field.inputMethodComposing || event.modifiers !== Qt.NoModifier) return;
                 if (event.key === Qt.Key_Down || event.key === Qt.Key_Up)
-                    root._move(event.key === Qt.Key_Down ? 1 : -1);
+                    list.moveBy(event.key === Qt.Key_Down ? 1 : -1);
                 else if (event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp)
-                    root._page(event.key === Qt.Key_PageDown ? 1 : -1);
+                    list.movePage(event.key === Qt.Key_PageDown ? 1 : -1);
                 else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                     if (!event.isAutoRepeat) root._accept();
                 } else return;
@@ -222,7 +197,7 @@ Popup {
                 font.pixelSize: Theme.fsSm
             }
         }
-        ListView {
+        TrackerUserResults {
             id: list
             objectName: "tracker-assignee-results"
             visible: root.rows.length > 0
@@ -230,66 +205,9 @@ Popup {
             Layout.fillHeight: true
             Layout.minimumHeight: 0
             Layout.preferredHeight: Math.min(Math.max(Theme.px(32), contentHeight), Theme.px(342))
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            model: root.rows
-            currentIndex: root.currentIndex
-            keyNavigationEnabled: false
-            highlightMoveDuration: 0
-            ScrollBar.vertical: ThinScrollBar {}
-            delegate: Rectangle {
-                id: who
-                required property var modelData
-                required property int index
-                readonly property string name: String(who.modelData.name || who.modelData.id || "")
-                readonly property string identity: {
-                    if (who.modelData.unassign) return "";
-                    const email = String(who.modelData.email || "");
-                    const id = String(who.modelData.id || "");
-                    return [email, !email || root.duplicates.has(who.name) ? id : ""]
-                        .filter((part, i, all) => !!part && part !== who.name && all.indexOf(part) === i).join(" · ");
-                }
-                objectName: "tracker-assignee-row-" + who.index
-                width: list.width - Theme.spSm
-                implicitHeight: whoRow.implicitHeight + 2 * Theme.spSm
-                radius: Theme.radiusSm
-                color: who.index === root.currentIndex ? Theme.rowHighlight : whoCA.hovered ? Theme.panel2 : "transparent"
-                border.width: who.index === root.currentIndex ? 1 : 0
-                border.color: Theme.focusRing
-                ColumnLayout {
-                    id: whoRow
-                    anchors.fill: parent
-                    anchors.leftMargin: Theme.spSm
-                    anchors.rightMargin: Theme.spSm
-                    spacing: Theme.sp2xs
-                    Text {
-                        Layout.fillWidth: true
-                        text: who.name
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        color: who.modelData.unassign ? Theme.textMuted : Theme.text
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        visible: !!who.identity
-                        text: who.identity
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        color: Theme.textMuted
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
-                    }
-                }
-                ClickArea {
-                    id: whoCA
-                    label: [who.name, who.identity].filter(Boolean).join(" · ")
-                    showTip: false
-                    activeFocusOnTab: false
-                    onActivated: { root.currentIndex = who.index; root._accept(); }
-                }
-            }
+            users: root.rows
+            namePrefix: "tracker-assignee-row-"
+            onChosen: index => { root.currentIndex = index; root._accept(); }
         }
     }
 }

@@ -26,7 +26,18 @@ QString addressOf(const QJsonArray& address) {
 
 QJsonObject draftOf(const QVariantMap& input) {
   QJsonObject draft;
-  for(const char* key : {"project", "title", "body", "type", "parent", "values", "relation", "epicField", "formScope", "people"}) {
+  for(const char* key : {"project",
+                         "title",
+                         "body",
+                         "type",
+                         "parent",
+                         "values",
+                         "relation",
+                         "epicField",
+                         "formScope",
+                         "people",
+                         "fromBodyTemplate",
+                         "fromTitleTemplate"}) {
     const auto name = QLatin1String(key);
     if(input.contains(name)) {
       draft.insert(name, QJsonValue::fromVariant(input.value(name)));

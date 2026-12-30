@@ -110,6 +110,197 @@ TestCase {
         dialog.close();
     }
 
+    function test_field_defaults_are_opt_in_visible_in_preview_and_do_not_replace_draft_edits() {
+        const dialog = start();
+        const api = dialog.controller;
+        dialog.request("form");
+        const meta = Object.assign(api.jiraForm(), {description:true, formScope:"work-pay-task", preferences:{
+            description:{kind:"textarea",value:"Reproduction",hidden:true},
+            team:{kind:"choice",value:"12",hidden:true},
+            person:{kind:"user",value:"u42",people:{".u42":"Robin"},hidden:true}
+        }});
+        api.ticketActionFinished("local","jira1",meta,"");
+        const fields = findChild(dialog,"ticket-fields");
+        compare(dialog.values.person,"u42");
+        compare(dialog.values.team,"12");
+        compare(fields.hidden.length,1);
+        verify(!findChild(dialog,"ticket-body").visible);
+        findChild(dialog,"ticket-reveal-description").clicked();
+        compare(findChild(dialog,"ticket-body").text,"Reproduction");
+        fields.put("due","2027-03-19");
+        verify(dialog.ready);
+        dialog.ask();
+        const confirm = findChild(dialog,"ticket-confirm");
+        tryCompare(confirm,"opened",true);
+        verify(confirm.fact.includes("Reproduction") && confirm.fact.includes("Robin (u42)") && confirm.fact.includes("2027-03-19"));
+        keyClick(Qt.Key_Escape);
+        tryCompare(confirm,"visible",false);
+        fields.put("person","");
+        fields.put("team","28");
+        findChild(dialog,"ticket-body").text = "";
+        dialog.close();
+        tryCompare(dialog,"visible",false);
+        dialog.start("local");
+        tryCompare(dialog,"opened",true);
+        dialog.request("form");
+        api.ticketActionFinished("local","jira1",meta,"");
+        compare(dialog.values.team,"28");
+        verify(!dialog.values.person);
+        compare(findChild(dialog,"ticket-body").text,"");
+        compare(api.sent.filter(s => s.action !== "form").length,0);
+        dialog.close();
+    }
+
+    function test_colliding_options_and_removed_project_fields_are_not_replayed() {
+        const dialog = start();
+        const api = dialog.controller;
+        dialog.request("form");
+        const meta = Object.assign(api.jiraForm(), {formScope:"new", preferences:{
+            team:{kind:"choice",value:"44",label:"Team"},
+            due:{kind:"date",value:"2027-02-29",label:"Due date"},
+            deleted:{kind:"string",value:"Internal",label:"Old field"},
+            person:{kind:"user",schemaType:"obsolete",value:"a",hidden:true}
+        }});
+        api.ticketActionFinished("local","jira1",meta,"");
+        verify(!!dialog.feedback && dialog.feedback.includes("Old field"));
+        compare(Object.keys(dialog.values).length,0);
+        verify(!dialog.ready);
+        const fields = findChild(dialog,"ticket-fields");
+        verify(!fields.hidden.length);
+        fields.put("team","12");
+        fields.put("due","2027-03-10");
+        verify(dialog.ready);
+        dialog.fieldOptions();
+        const options = findChild(dialog,"jira-form-options");
+        tryCompare(options,"opened",true);
+        verify(!findChild(options.contentItem,"jira-show-due").enabled);
+        findChild(options,"jira-options-reset").clicked();
+        findChild(options,"jira-options-save").clicked();
+        compare(api.sent[1].action,"defaults");
+        compare(api.sent[1].data.formScope,"new");
+        compare(api.sent[1].data.before.deleted.value,"Internal");
+        compare(api.sent[1].data.after,{});
+        api.ticketActionFinished("local","jira1",{},"Could not save");
+        verify(options.visible && !options.saving && !!options.error);
+        keyClick(Qt.Key_Escape);
+        tryCompare(options,"visible",false);
+        verify(!!dialog.preferences.deleted && dialog.visible && dialog.ready);
+        dialog.close();
+    }
+
+    function test_jira_people_and_dates_choose_by_keyboard_without_sending() {
+        const dialog = start();
+        const api = dialog.controller;
+        const fields = check(dialog);
+        findChild(fields, "ticket-optional-fields").clicked();
+        const query = findChild(fields,"ticket-query-person");
+        query.forceActiveFocus(Qt.TabFocusReason);
+        query.text = "same";
+        tryVerify(() => !!api.peopleRequest);
+        const first = api.peopleRequest;
+        query.text = "another";
+        api.jiraFormPeopleFound(first,[{name:"Other",id:"wrong"}],"");
+        const users = findChild(fields,"ticket-users-person");
+        verify(!users.visible && !dialog.ready);
+        keyClick(Qt.Key_Return);
+        tryVerify(() => first !== api.peopleRequest);
+        api.jiraFormPeopleFound(api.peopleRequest,[{name:"Alex",id:"a"},{name:"Alex",id:"b"}],"");
+        tryCompare(users,"count",2);
+        keyClick(Qt.Key_Down);
+        keyClick(Qt.Key_Return);
+        compare(dialog.values.person,"b");
+        verify(fields.summary().includes("Alex (b)") && dialog.ready);
+        const due = findChild(fields,"ticket-field-due");
+        due.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Down, Qt.AltModifier);
+        const picker = findChild(fields,"ticket-field-calendar");
+        tryCompare(picker,"opened",true);
+        keyClick(Qt.Key_Right);
+        keyClick(Qt.Key_Return);
+        tryCompare(picker,"visible",false);
+        compare(dialog.values.due,"2026-12-31");
+        compare(api.sent.length,1);
+        dialog.close();
+    }
+
+    function test_search_reaches_late_fields_and_preserves_a_hidden_entry() {
+        const dialog = start();
+        const api = dialog.controller;
+        dialog.request("form");
+        const meta = api.jiraForm();
+        meta.formScope = "large";
+        meta.fields = [];
+        for (let i=0; i<80; ++i)
+            meta.fields.push({key:"customfield_"+i,label:"Category "+i,kind:"string",required:false});
+        meta.preferences = {customfield_79:{label:"Category 79",kind:"string",hidden:true,value:"Mobile"}};
+        api.ticketActionFinished("local","jira1",meta,"");
+        const fields = findChild(dialog,"ticket-fields");
+        const search = findChild(dialog,"ticket-fields-search");
+        search.text = "category 79";
+        tryVerify(() => !!findChild(fields,"ticket-field-customfield_79"));
+        const last = findChild(fields,"ticket-field-customfield_79");
+        compare(last.text,"Mobile");
+        fields.put("customfield_79","Desktop");
+        search.text = "";
+        tryCompare(last,"visible",false);
+        verify(fields.summary().includes("Category 79 · Desktop"));
+        dialog.fieldOptions();
+        const options = findChild(dialog,"jira-form-options");
+        tryCompare(options,"opened",true);
+        findChild(options,"jira-options-search").text = "customfield_79";
+        tryVerify(() => !!findChild(options.contentItem,"jira-remember-customfield_79"));
+        findChild(options.contentItem,"jira-remember-customfield_79").clicked();
+        compare(options.entries.customfield_79.value,"Desktop");
+        verify(options.entries.customfield_79.hidden);
+        options.close();
+        dialog.close();
+    }
+
+    function test_picker_writes_a_timestamp_with_the_selected_day_and_offset() {
+        const dialog = start();
+        const api = dialog.controller;
+        dialog.request("form");
+        const meta = Object.assign(api.jiraForm(), {formScope:"with-time",fields:[
+            {key:"when",label:"Target start",kind:"datetime",required:true}
+        ]});
+        api.ticketActionFinished("local","jira1",meta,"");
+        const fields = findChild(dialog,"ticket-fields");
+        const button = findChild(fields,"ticket-pick-when");
+        button.clicked();
+        const picker = findChild(fields,"ticket-field-calendar");
+        tryCompare(picker,"opened",true);
+        picker.hour = 14;
+        picker.minute = 30;
+        picker._pick(new Date(2027, 0, 12));
+        tryCompare(picker,"visible",false);
+        const selected = dialog.values.when;
+        compare(new Date(selected).getTime(),new Date(2027,0,12,14,30).getTime());
+        verify(fields.complete && dialog.ready, "The Jira payload needs a time zone in " + selected);
+        dialog.close();
+    }
+
+    function test_switching_issue_types_drops_only_unchanged_templates() {
+        const dialog = createTemporaryObject(ticket,host);
+        const api = dialog.controller;
+        api.available = [Object.assign({}, api.available[0], {parent:"PAY-218"})];
+        dialog.start("local", {target:"jira1", key:"ROAD-15", project:"PAY", relation:"epic", summary:"Rollout"});
+        tryCompare(dialog,"opened",true);
+        const meta = Object.assign(api.jiraForm(), {description:true,formScope:"epic-task",parent:"ROAD-15",requiresParent:true,fields:[],
+            preferences:{summary:{kind:"string",value:"Verify "},description:{kind:"textarea",value:"Test case"}}});
+        api.ticketActionFinished("local",api.sent[0].source,meta,"");
+        const title = findChild(dialog,"ticket-title");
+        const body = findChild(dialog,"ticket-body");
+        compare(title.text,"Verify ");
+        compare(body.text,"Test case");
+        body.text = "What I typed";
+        dialog.change("2");
+        compare(title.text,"");
+        compare(body.text,"What I typed");
+        compare(api.sent.length,2);
+        compare(api.sent[1].action,"form");
+        dialog.close();
+    }
+
     function test_lookup_hides_private_draft_and_reopening_the_form_restores_it() {
         const dialog = start();
         const api = dialog.controller;

@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import TodoCpp
+import "TaskDates.js" as TaskDates
 
 // One local preset per Jira account, project and issue type. Nothing leaves
 // this dialog until Save, and saving never submits a ticket.
@@ -67,7 +68,8 @@ SmallDialog {
         if (f.kind === "user" || f.kind === "users") {
             return v.split(",").map(id => root.directory["." + id] || ((root.entries[f.key] || {}).people || {})["." + id] || id).join(", ");
         }
-        return v;
+        if (f.kind === "date" || f.kind === "datetime") return TaskDates.fieldDate(f.kind, v);
+        return v.replace(/\s+/g, " ").trim();
     }
     onClosed: {
         root.values = ({});
@@ -81,79 +83,95 @@ SmallDialog {
         fieldName: "jira-options-search"
         visible: root.fieldRows.length > 6
         placeholderText: I18n.t("ticketForm.findField")
-        label: I18n.t("ticketForm.findField")
+    }
+    Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        text: I18n.t("ticketForm.noResults")
+        color: Theme.textMuted
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
+        visible: !!search.text && !root.fieldRows.some(f => (f.label + " " + f.key).toLowerCase().includes(search.text.trim().toLowerCase()))
     }
     Repeater {
         model: root.fieldRows
-        delegate: GridLayout {
-            id: row
+        delegate: Loader {
+            id: slot
+            required property int index
             required property var modelData
-            readonly property var field: row.modelData
-            readonly property string current: String(root.values[field.key] || "")
-            readonly property var entry: root.entries[field.key] || ({})
-            readonly property string saved: String(row.entry.value || "")
-            readonly property bool mandatory: !!field.required || !!field.mandatory
-            readonly property bool matched: (row.field.label + " " + row.field.key).toLowerCase().includes(search.text.trim().toLowerCase())
-            readonly property bool narrow: root.availableWidth < Theme.px(470)
+            visible: (slot.modelData.label + " " + slot.modelData.key).toLowerCase().includes(search.text.trim().toLowerCase())
+            asynchronous: root.fieldRows.length > 24 && slot.index >= 10
             Layout.fillWidth: true
-            visible: row.matched
-            columns: row.narrow ? 1 : 2
-            columnSpacing: Theme.spMd
-            rowSpacing: Theme.spXs
-            ColumnLayout {
+            Layout.minimumWidth: 0
+            Layout.preferredHeight: status === Loader.Loading ? Theme.chipH + Theme.spSm : -1
+            sourceComponent: SettingRow { field: slot.modelData }
+        }
+    }
+    component SettingRow: GridLayout {
+        id: row
+        required property var field
+        readonly property string current: String(root.values[field.key] || "")
+        readonly property var entry: root.entries[field.key] || ({})
+        readonly property string saved: String(row.entry.value || "")
+        readonly property bool mandatory: !!field.required || !!field.mandatory
+        readonly property bool narrow: root.availableWidth < Theme.px(470)
+        Layout.fillWidth: true
+        columns: row.narrow ? 1 : 2
+        columnSpacing: Theme.spMd
+        rowSpacing: Theme.spXs
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            spacing: Theme.sp2xs
+            Text {
                 Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                spacing: Theme.sp2xs
-                Text {
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsMd
-                    color: Theme.text
-                    wrapMode: Text.Wrap
-                    text: row.field.label + (row.mandatory ? " *" : "")
-                }
-                Text {
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 2
-                    elide: Text.ElideRight
-                    visible: !!text
-                    color: row.saved ? Theme.accent : Theme.textMuted
-                    text: row.saved ? I18n.t("ticketForm.remembered").arg(root.describe(row.field, row.saved))
-                                    : root.describe(row.field, row.current)
-                }
+                textFormat: Text.PlainText
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+                color: Theme.text
+                wrapMode: Text.Wrap
+                text: row.field.label + (row.mandatory ? " *" : "")
             }
-            RowLayout {
-                spacing: Theme.spSm
-                PillButton {
-                    objectName: "jira-remember-" + row.field.key
-                    small: true
-                    visible: !!row.current.trim() && !!row.field.kind && row.current !== row.saved
-                    text: I18n.t(row.saved ? "ticketForm.overwriteDefault" : "ticketForm.remember")
-                    actionHint: root.describe(row.field, row.current)
-                    Accessible.name: text + " · " + row.field.label
-                    onClicked: root.change(row.field, !!row.entry.hidden, row.current)
-                }
-                PillButton {
-                    objectName: "jira-forget-" + row.field.key
-                    small: true
-                    visible: !!row.saved
-                    text: I18n.t("ticketForm.forget")
-                    Accessible.name: text + " · " + row.field.label
-                    onClicked: root.change(row.field, !!row.entry.hidden, "")
-                }
-                AppSwitch {
-                    objectName: "jira-show-" + row.field.key
-                    enabled: !row.mandatory
-                    checked: row.mandatory || !row.entry.hidden
-                    text: I18n.t("ticketForm.showField")
-                    Accessible.name: text + " · " + row.field.label
-                    onToggled: root.change(row.field, !checked, row.saved)
-                }
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                visible: !!text
+                color: row.saved ? Theme.accent : Theme.textMuted
+                text: row.saved ? I18n.t("ticketForm.remembered").arg(root.describe(row.field, row.saved))
+                                : root.describe(row.field, row.current)
+            }
+        }
+        RowLayout {
+            spacing: Theme.spSm
+            PillButton {
+                objectName: "jira-remember-" + row.field.key
+                small: true
+                visible: !!row.current.trim() && !!row.field.kind && row.current !== row.saved
+                text: I18n.t(row.saved ? "ticketForm.overwriteDefault" : "ticketForm.remember")
+                actionHint: root.describe(row.field, row.current)
+                Accessible.name: text + " · " + row.field.label
+                onClicked: root.change(row.field, !!row.entry.hidden, row.current)
+            }
+            PillButton {
+                objectName: "jira-forget-" + row.field.key
+                small: true
+                visible: !!row.saved
+                text: I18n.t("ticketForm.forget")
+                Accessible.name: text + " · " + row.field.label
+                onClicked: root.change(row.field, !!row.entry.hidden, "")
+            }
+            AppSwitch {
+                objectName: "jira-show-" + row.field.key
+                enabled: !row.mandatory
+                checked: row.mandatory || !row.entry.hidden
+                text: I18n.t("ticketForm.showField")
+                Accessible.name: text + " · " + row.field.label
+                onToggled: root.change(row.field, !checked, row.saved)
             }
         }
     }
