@@ -38,6 +38,10 @@
 AppId={#AppIdValue}
 AppName={#AppTitle}
 AppVersion={#AppVersion}
+; Use the desktop executable's numeric version even when the tag contains
+; a leading v or a prerelease suffix. Keep the full tag in the product text.
+VersionInfoVersion={#GetVersionNumbersString(AddBackslash(BundleDir) + "tabless.exe")}
+VersionInfoProductTextVersion={#AppVersion}
 AppPublisher=Tabless
 ; An upgrade keeps the existing install folder so shortcuts still work.
 DefaultDirName={autopf}\{#AppTitle}

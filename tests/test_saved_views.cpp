@@ -304,7 +304,7 @@ TEST_F(SavedViewsTest, EditingNameAndFiltersTogetherTakesOneUndo) {
   clearViews();
   const QString id = app_->saveView(QStringLiteral("Mine"), state(QStringLiteral("#old")));
   app_->saveView(QStringLiteral("Payments"), state(QStringLiteral("#billing")));
-  QSignalSpy toasts(app_.get(), &AppController::undoableToast);
+  const QSignalSpy toasts(app_.get(), &AppController::undoableToast);
   QVariantMap edited = state(QStringLiteral("remote:\"On Hold\""), QStringList{"P1"}, QStringLiteral("board"), QStringLiteral("due"));
   edited.insert(QStringLiteral("name"), QStringLiteral(" Payments "));
   ASSERT_TRUE(app_->updateSavedView(id, edited));

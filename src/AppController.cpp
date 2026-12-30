@@ -7352,12 +7352,16 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
                     {"profileName", s.profileName},
                     {"profileId", s.profileId},
                     {"profileColor", colorOf.value(s.profileId)}};
-      if(s.own && t.id == m_focusedTaskId) {
-        m["repo"] = m_focusedRepoState;
-      }
       // Only the card for the running timer, checked-out branch or first
       // in-progress task needs a next step. Don't parse every task's notes.
-      const int priority = t.timerStartedAt.isValid() ? 2 : (m.contains("repo") ? 1 : 0);
+      int priority = 0;
+      if(s.own && t.id == m_focusedTaskId) {
+        m["repo"] = m_focusedRepoState;
+        priority = 1;
+      }
+      if(t.timerStartedAt.isValid()) {
+        priority = 2;
+      }
       if(priority > leadPriority) {
         leadPriority = priority;
         leadIndex = static_cast<int>(inProgress.size());
