@@ -306,8 +306,8 @@ TEST_F(OnboardingTest, ExampleExplainsCurrentPresetsAndHowToLeaveWithoutRemoval)
     EXPECT_TRUE(guide.body.contains(QStringLiteral("Ctrl+D")));
     EXPECT_TRUE(guide.body.contains(QStringLiteral("Alt+B")));
     const bool ru = lang == SampleData::Lang::Ru;
-    const auto leave = ru ? QStringLiteral("Выйти из примера") : QStringLiteral("Leave example");
-    const auto remove = ru ? QStringLiteral("Убрать пример") : QStringLiteral("Remove the example");
+    const auto leave = ru ? QStringLiteral("Выйти из примера") : QStringLiteral("Leave sample");
+    const auto remove = ru ? QStringLiteral("Удалить пример…") : QStringLiteral("Delete sample…");
     ASSERT_TRUE(guide.body.contains(leave));
     EXPECT_GT(guide.body.indexOf(remove), guide.body.indexOf(leave));
     for(const auto& line : SampleData::captureExamples(lang)) {

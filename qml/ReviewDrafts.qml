@@ -23,10 +23,14 @@ ColumnLayout {
     readonly property bool unconfirmed: !saved.localKey && !!saved.receipt
     readonly property bool blocked: review.busy || !!request
     readonly property bool stack: width < Theme.px(600)
-    readonly property real naturalHeight: Theme.px(stack ? 208 : 145) + Math.max(Theme.px(71),
+    readonly property real naturalHeight: Theme.px(stack ? 208 : 145)
+            + (batchChoice.visible ? batchChoice.implicitHeight + box.spacing : 0) + Math.max(Theme.px(71),
             Math.min(Theme.px(400), Math.max(preview.contentHeight, list.contentHeight))) + (notice.visible ? notice.implicitHeight : 0)
     property var selected: []
-    readonly property var included: rows.filter(row => eligible(row) && selected.includes(row.thread))
+    readonly property var eligibleRows: rows.filter(row => eligible(row))
+    readonly property var checkedKeys: new Set(selected)
+    readonly property var included: eligibleRows.filter(row => checkedKeys.has(row.thread))
+    readonly property bool allIncluded: eligibleRows.length > 0 && included.length === eligibleRows.length
     property var pending: null
     property string request: ""
     property string result: ""
@@ -43,6 +47,10 @@ ColumnLayout {
         if (box.blocked || !box.eligible(row)) return;
         box.selected = box.selected.includes(row.thread)
             ? box.selected.filter(key => key !== row.thread) : box.selected.concat([row.thread]);
+    }
+    function selectLines(all) {
+        if (box.blocked) return;
+        box.selected = all ? box.eligibleRows.map(row => row.thread) : [];
     }
     function focusList() {
         list.forceActiveFocus(Qt.TabFocusReason);
@@ -136,6 +144,24 @@ ColumnLayout {
     }
 
     GridLayout {
+        id: batchChoice
+        visible: box.eligibleRows.length > 1
+        Layout.fillWidth: true
+        columns: box.width > Theme.px(420) ? 2 : 1
+        rowSpacing: Theme.spXs
+        columnSpacing: Theme.spSm
+        PillButton {
+            objectName: "review-batch-toggle-all"
+            enabled: !box.blocked
+            small: true
+            text: I18n.t(box.allIncluded ? "review.clearLineDrafts" : "review.allLineDrafts")
+            onClicked: box.selectLines(!box.allIncluded)
+        }
+        Label {
+            text: I18n.t("review.selectedLineDrafts").arg(box.included.length).arg(box.eligibleRows.length)
+        }
+    }
+    GridLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         columns: box.stack ? 1 : 2
@@ -159,7 +185,14 @@ ColumnLayout {
             keyNavigationEnabled: true
             enabled: !box.review.jumpToDraft && !box.blocked
             Accessible.name: I18n.t("review.drafts")
-            QQC.ScrollBar.vertical: QQC.ScrollBar {}
+            QQC.ScrollBar.vertical: ThinScrollBar {}
+            spacing: Theme.sp2xs
+            Keys.onPressed: event => {
+                if (event.matches(StandardKey.SelectAll) && box.eligibleRows.length) {
+                    event.accepted = true;
+                    box.selectLines(true);
+                }
+            }
             Keys.onSpacePressed: e => { if (!e.isAutoRepeat && box.saved.body) box.toggle(box.saved); }
             Keys.onReturnPressed: e => { if (!e.isAutoRepeat && box.review.original) box.review.openOriginal(); }
             Keys.onEnterPressed: e => { if (!e.isAutoRepeat && box.review.original) box.review.openOriginal(); }
@@ -167,13 +200,13 @@ ColumnLayout {
                 id: row
                 required property int index
                 required property var modelData
-                readonly property bool picked: box.selected.includes(modelData.thread) && box.eligible(modelData)
+                readonly property bool picked: box.checkedKeys.has(modelData.thread) && box.eligible(modelData)
                 readonly property bool current: ListView.isCurrentItem
                 width: list.width - Theme.spXs
                 height: rowText.implicitHeight + 2 * Theme.spSm
                 radius: Theme.radiusMd
-                color: current ? Theme.segmentSelected : pick.hovered ? Theme.surfaceCardHover : "transparent"
-                border.color: current ? (list.activeFocus ? Theme.focusRing : Theme.borderStrong) : "transparent"
+                color: current ? Theme.workFill : pick.hovered ? Theme.surfaceCardHover : "transparent"
+                border.color: current ? (list.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.workEdge) : "transparent"
                 ClickArea {
                     id: pick
                     activeFocusOnTab: false
@@ -220,7 +253,7 @@ ColumnLayout {
                             text: box.review.draftLabel(row.modelData)
                             wrapMode: Text.NoWrap
                             elide: Text.ElideMiddle
-                            color: row.current ? Theme.segmentSelectedText : Theme.text
+                            color: row.current ? Theme.textStrong : Theme.text
                             font.weight: Theme.fwTitle
                         }
                         Label {
@@ -228,7 +261,7 @@ ColumnLayout {
                             text: row.modelData.uncertain ? I18n.t("review.unconfirmed") : row.modelData.body.trim().replace(/\s+/g," ")
                             wrapMode: Text.NoWrap
                             elide: Text.ElideRight
-                            color: row.modelData.uncertain ? Theme.warning : row.current ? Theme.segmentSelectedText : Theme.textMuted
+                            color: row.modelData.uncertain ? Theme.warning : row.current ? Theme.text : Theme.textMuted
                         }
                     }
                 }
@@ -245,6 +278,8 @@ ColumnLayout {
             QQC.TextArea {
                 id: preview
                 objectName: "review-draft-preview"
+                Accessible.name: list.currentText
+                padding: Theme.spLg
                 text: box.saved.body || ""
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.Wrap
@@ -257,7 +292,11 @@ ColumnLayout {
                 onTextChanged: cursorPosition = 0
                 Keys.onPressed: event => { DesktopKeys.atEdge(preview, event); }
                 QQC.ContextMenu.menu: TextEditMenu { editor: preview }
-                background: Rectangle { color: Theme.panel2; radius: Theme.radiusMd }
+                background: Rectangle {
+                    color: Theme.surfaceCard
+                    radius: Theme.radiusMd
+                    border.color: preview.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
+                }
             }
         }
     }
@@ -302,7 +341,7 @@ ColumnLayout {
             enabled: !!box.saved.body
             onClicked: {
                 AppController.copyToClipboard(box.saved.body);
-                AppController.showToast(I18n.t("settings.theme.copied"));
+                AppController.showToast(I18n.t("review.draftCopied"));
             }
         }
         PillButton {

@@ -12,6 +12,7 @@ Rectangle {
     id: root
     objectName: "calendar-subscriptions"
     property bool embedded: false
+    signal closeRequested()
 
     Layout.fillWidth: true
     implicitHeight: col.implicitHeight + root.inset * 2
@@ -52,9 +53,9 @@ Rectangle {
         if (sameName.some(other => other.id !== s.id && other.kind === s.kind && other.user === s.user))
             labels.push(s.id);
         return labels.filter(Boolean).join(" · ");
-        }
-        function displayAddress(url) {
-            return String(url || "").split(/[?#]/)[0].replace(/^(https?:\/\/)[^/]*@/i, "$1");
+    }
+    function displayAddress(url) {
+        return String(url || "").split(/[?#]/)[0].replace(/^(https?:\/\/)[^/]*@/i, "$1");
     }
     function confirmClose(after) {
         if (discard.visible) { discard.close(); return; }
@@ -302,17 +303,34 @@ Rectangle {
         anchors.margins: root.inset
         spacing: Theme.spLg
 
-        Text {
-            textFormat: Text.PlainText
-            text: I18n.t("calsub.title")
-            color: Theme.text
-            font.pixelSize: Theme.fsLg
-            font.weight: Theme.fwTitle
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spMd
+            Icon { name: "calendar"; size: Theme.fsLg; color: Theme.accentStrong }
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: I18n.t("calsub.title")
+                color: Theme.text
+                font.pixelSize: Theme.fsLg
+                font.weight: Theme.fwHeading
+                wrapMode: Text.Wrap
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+            }
+            IconButton {
+                objectName: "calsub-close"
+                visible: root.embedded
+                glyph: "×"
+                label: I18n.t("common.close")
+                onActivated: root.closeRequested()
+            }
         }
         Text {
             Layout.fillWidth: true
             textFormat: Text.PlainText
             text: I18n.t("calsub.hint")
+            lineHeight: 1.12
             color: Theme.textMuted
             font.pixelSize: Theme.fsSm
             wrapMode: Text.WordWrap
@@ -338,7 +356,6 @@ Rectangle {
             PillButton {
                 objectName: "calsub-add-desktop"
                 text: I18n.t("calsub.addDesktop")
-                primary: true
                 onClicked: root.addDesktop()
             }
         }
@@ -353,8 +370,8 @@ Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: subLine.implicitHeight + Theme.spMd * 2
                 radius: Theme.radiusMd
-                color: Theme.panel2
-                border.color: Theme.border
+                color: subRow.modelData.busy ? Theme.workFill : Theme.panel2
+                border.color: subRow.modelData.error ? Theme.danger : subRow.modelData.busy ? Theme.workEdge : Theme.border
                 GridLayout {
                     id: subLine
                     anchors.fill: parent
@@ -382,8 +399,9 @@ Rectangle {
                             objectName: "calsub-status-" + subRow.modelData.id
                             textFormat: Text.PlainText
                             text: root.statusOf(subRow.modelData)
-                            color: subRow.modelData.error ? Theme.danger : subRow.modelData.cached ? Theme.warning : Theme.textDim
-                            font.pixelSize: Theme.fsXs
+                            color: subRow.modelData.error ? Theme.danger : subRow.modelData.cached ? Theme.warning : Theme.textMuted
+                            font.pixelSize: Theme.fsSm
+                            Accessible.role: subRow.modelData.error ? Accessible.AlertMessage : Accessible.StaticText
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
                         }
@@ -413,7 +431,7 @@ Rectangle {
                                 textFormat: Text.PlainText
                                 text: I18n.t("calsub.every")
                                 color: Theme.textDim
-                                font.pixelSize: Theme.fsXs
+                                font.pixelSize: Theme.fsSm
                             }
                             Repeater {
                                 model: root.intervalsFor(subRow.modelData)
@@ -444,7 +462,7 @@ Rectangle {
                                 textFormat: Text.PlainText
                                 text: I18n.t("calsub.liveHint")
                                 color: Theme.textDim
-                                font.pixelSize: Theme.fsXs
+                                font.pixelSize: Theme.fsSm
                                 wrapMode: Text.Wrap
                             }
                     }
@@ -472,19 +490,35 @@ Rectangle {
         }
 
         // A new one: a link, or a CalDAV server with a user and password.
-        Row {
+        // Qt rejects removing the currently focused item from the Tab chain.
+        // Leave the outgoing tab in it until focus moves to the new selection.
+        Flow {
             objectName: "calsub-kind"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
             spacing: Theme.spXs
             PillButton {
+                id: linkKind
                 objectName: "calsub-kind-link"
                 text: I18n.t("calsub.kind.link")
                 selected: root.addKind === "link"
+                activeFocusOnTab: selected || activeFocus
+                Keys.onRightPressed: {
+                    root.selectKind("caldav");
+                    if (davKind.selected) davKind.forceActiveFocus(Qt.TabFocusReason);
+                }
                 onClicked: root.selectKind("link")
             }
             PillButton {
+                id: davKind
                 objectName: "calsub-kind-caldav"
                 text: "CalDAV"
                 selected: root.addKind === "caldav"
+                activeFocusOnTab: selected || activeFocus
+                Keys.onLeftPressed: {
+                    root.selectKind("link");
+                    if (linkKind.selected) linkKind.forceActiveFocus(Qt.TabFocusReason);
+                }
                 onClicked: root.selectKind("caldav")
             }
         }
@@ -496,16 +530,16 @@ Rectangle {
 
             Text {
                 Layout.row: 0; Layout.column: 0
-                text: I18n.t("calsub.name"); color: Theme.textMuted; font.pixelSize: Theme.fsXs
+                text: I18n.t("calsub.name"); color: Theme.textMuted; font.pixelSize: Theme.fsSm
             }
             Text {
                 Layout.row: root.compact ? 2 : 0; Layout.column: root.compact ? 0 : 1
                 text: root.addKind === "caldav" ? I18n.t("calsub.dav.address") : I18n.t("calsub.link")
-                color: Theme.textMuted; font.pixelSize: Theme.fsXs
+                color: Theme.textMuted; font.pixelSize: Theme.fsSm
             }
             Text {
                 Layout.row: root.compact ? 4 : 0; Layout.column: root.compact ? 0 : 2
-                text: I18n.t("calsub.every"); color: Theme.textMuted; font.pixelSize: Theme.fsXs
+                text: I18n.t("calsub.every"); color: Theme.textMuted; font.pixelSize: Theme.fsSm
             }
 
             QQC.TextField {
@@ -625,8 +659,9 @@ Rectangle {
                 textFormat: Text.PlainText
                 text: root.addError
                 color: Theme.danger
-                font.pixelSize: Theme.fsXs
+                font.pixelSize: Theme.fsSm
                 wrapMode: Text.Wrap
+                Accessible.role: Accessible.AlertMessage
             }
             Item { Layout.fillWidth: true; visible: root.addError.length === 0 }
             PillButton {

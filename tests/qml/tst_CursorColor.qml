@@ -127,7 +127,10 @@ TestCase {
         AppController.setSelectedTaskIds([d.id]);
         tryVerify(() => mark.visible, 1000, "no check mark on a selected card");
         verify(!ring.visible, "a selected card drew the cursor ring");
-        verify(!Qt.colorEqual(card.color, Theme.panel2), "a selected card has no fill");
+        verify(!Qt.colorEqual(card.color, Theme.surfaceCard), "a selected card has no fill");
+        const selectedFill = String(card.color);
+        wait(Theme.durTap + 30);
+        compare(String(card.color), selectedFill, "a pending hover animation covered the selection");
         compare(card.border.width, 1);
         verify(!Qt.colorEqual(card.border.color, Theme.focusRing), "selection used the cursor colour");
 

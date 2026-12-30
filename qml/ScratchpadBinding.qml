@@ -10,6 +10,7 @@ QtObject {
     property var document: ({})
     property bool busy: false
     property bool dirty: false
+    property bool inlineFeedback: false
     property bool ready: false
     readonly property string candidate: String(binding.document.candidateTitle || "")
 
@@ -38,11 +39,13 @@ QtObject {
     }
 
     function extract() {
-        if (!binding.flush()) return;
+        if (!binding.flush()) return I18n.t("companion.saveFailed");
         const id = binding.document.noteId || "";
         const count = id ? AppController.extractNoteActionItems(id) : 0;
         binding.reload();
-        AppController.showToast(count > 0 ? I18n.t("companion.extracted").arg(count) : I18n.t("companion.extractNone"));
+        const message = count > 0 ? I18n.t("companion.extracted").arg(count) : I18n.t("companion.extractNone");
+        if (!binding.inlineFeedback) AppController.showToast(message);
+        return message;
     }
 
     property Timer saveTimer: Timer { interval: 400; onTriggered: binding.flush() }

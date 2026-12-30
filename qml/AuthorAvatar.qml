@@ -15,8 +15,12 @@ Item {
     property color ink: Theme.textMuted
     readonly property bool hasPicture: avatarPic.status === Image.Ready
     readonly property string initials: {
-        const words = face.personName.trim().split(/\s+/).filter(w => w.length > 0);
-        if (!words.length) return "?";
+        // A provider can supply a login or an email instead of a display
+        // name. Never use an @ sign or the mail domain as the avatar.
+        const name = face.personName.trim().replace(/^@+/, "");
+        const words = name.includes(" ") ? name.split(/\s+/).filter(Boolean)
+                                         : name.split("@")[0].split(/[._-]+/).filter(Boolean);
+        if (!words.length || name === "—") return "?";
         const a = Array.from(words[0])[0];
         const b = words.length > 1 ? Array.from(words[words.length - 1])[0] : "";
         return String(a + b).toUpperCase();
@@ -36,7 +40,7 @@ Item {
             textFormat: Text.PlainText
             color: face.ink
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
+            font.pixelSize: face.width >= Theme.px(32) ? Theme.fsSm : Theme.fsXs
             font.weight: Theme.fwHeading
         }
     }

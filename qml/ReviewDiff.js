@@ -15,6 +15,52 @@ function matchingFiles(files, input) {
     return result;
 }
 
+function directory(path) {
+    return path.substring(0, Math.max(0, path.lastIndexOf("/")));
+}
+
+// Keep one row per matching file. Directories with no visible children keep
+// their first index only as a folder header, never as a hidden selection.
+// Searching temporarily reveals matches without losing collapsed folders.
+function fileTree(files, input, folded) {
+    const groups = new Map();
+    const matches = matchingFiles(files, input);
+    for (const index of matches) {
+        const folder = directory(files[index].path || "");
+        if (!groups.has(folder)) groups.set(folder, []);
+        groups.get(folder).push(index);
+    }
+    const headings = new Map(), order = [], all = [], hidden = new Set();
+    const searching = input.trim().length > 0;
+    for (const [folder, indices] of groups) {
+        if (folder) headings.set(indices[0], folder);
+        for (const index of indices) all.push(index);
+        if (!searching && folder && folded.has(folder)) {
+            order.push(indices[0]);
+            hidden.add(indices[0]);
+        } else {
+            for (const index of indices) order.push(index);
+        }
+    }
+    return {order:order, all:all, headings:headings, hidden:hidden, searching:searching};
+}
+
+// Index addresses only. Counting discussions in the file tree must not
+// parse patches, render the whole feed or attach an earlier head by guess.
+function discussionsInFiles(threads, provider, head, moved, files) {
+    const byFile = new Map(), paths = new Map();
+    if (!head || moved || !files.length) return byFile;
+    for (const thread of threads) {
+        if (!thread.id || !thread.path || !thread.line || thread.outdated) continue;
+        const origin = location(thread, provider, head, moved, files, paths);
+        if (origin.file < 0 || origin.previous) continue;
+        if (!byFile.has(origin.file)) byFile.set(origin.file, []);
+        byFile.get(origin.file).push(thread);
+    }
+    for (const list of byFile.values()) list.sort((a, b) => a.line - b.line);
+    return byFile;
+}
+
 // A discussion never expands into a whole file. Reveal context from the
 // same hunk only, and leave the exact line available in the code reader.
 function excerpt(lines, at, expanded, side, begin) {

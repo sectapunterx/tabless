@@ -21,7 +21,7 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: Theme.spLg
     margins: Theme.spSm
-    width: Theme.popupWidth(Theme.px(400), Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(424), Overlay.overlay)
 
     // The tasks it sets (the selection, or the one under the cursor).
     property var taskIds: []
@@ -305,26 +305,31 @@ Popup {
 
     contentItem: ColumnLayout {
         spacing: Theme.spSm
-        // The card it is opened from carries the title; a selection says
-        // how many it sets.
         Text {
-            visible: root.taskIds.length > 1
+            objectName: "schedule-heading"
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: I18n.count(root.taskIds.length, "schedule.nTasks")
+            text: root._label
+            color: Theme.text
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsMd
+            font.weight: Theme.fwHeading
+            wrapMode: Text.Wrap
+            Accessible.role: Accessible.Heading
+            Accessible.name: text
+        }
+        Text {
+            visible: root.taskIds.length > 1 || (root.sequence.length === 1 && !!root.sequence[0].title)
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            text: root.taskIds.length === 1 ? String(root.sequence[0]?.title || "")
+                : I18n.count(root.taskIds.length, "schedule.nTasks")
                 + (root.parsed.state !== "ok" ? "" : " · " + I18n.t(root.due ? "schedule.sameDue"
                     : root._ordered ? "schedule.inOrder" : "schedule.sameDay"))
             color: Theme.textDim
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
             elide: Text.ElideRight
-        }
-        Text {
-            textFormat: Text.PlainText
-            text: root._label
-            color: Theme.textMuted
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
         }
         DesktopField {
             id: input
@@ -341,19 +346,23 @@ Popup {
                 color: "transparent"
                 border.color: focused ? Theme.focusRing : Theme.borderStrong
             }
-            placeholderText: root.reminder ? TaskDates.reminderText(root.reminder.remindAt, AppController.today) : ""
+            placeholderText: root.reminder ? TaskDates.reminderText(root.reminder.remindAt, AppController.today)
+                : I18n.t(root.due ? "schedule.exampleDue" : "schedule.exampleWhen")
+            placeholderTextColor: Theme.textMuted
             Accessible.name: root._label
-            onAccepted: root.apply()
+            onAccepted: if (!input.inputMethodComposing) root.apply()
             onTextEdited: root._picked = null
             Keys.onTabPressed: (event) => {
+                if (input.inputMethodComposing) { event.accepted = false; return; }
                 root.pickDate();
                 event.accepted = true;
             }
-            Keys.onDownPressed: (event) => { event.accepted = root.applyNearest(); }
+            Keys.onDownPressed: (event) => { event.accepted = !input.inputMethodComposing && root.applyNearest(); }
         }
         Text {
             objectName: "schedule-result"
             Layout.fillWidth: true
+            Accessible.role: root._stale || root._overDay ? Accessible.AlertMessage : Accessible.StaticText
             textFormat: Text.PlainText
             text: root.resultText()
             wrapMode: Text.Wrap

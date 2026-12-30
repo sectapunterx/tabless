@@ -85,9 +85,47 @@ TestCase {
         compare(fact.text, I18n.t("crash.fact").arg(I18n.fmtDateTime(new Date(2026, 9, 9, 15, 58), "dayMonthYear")) + " " + I18n.t("crash.ask"));
         verify(!/Данные целы|Your data is safe/i.test(fact.text));
         verify(!findChild(s, "splash-version").visible);
-        mouseClick(findChild(s, "splash-crash-skip"));
+        const skip = findChild(s, "splash-crash-skip");
+        const report = findChild(s, "splash-crash-report");
+        waitForRendering(s);
+        tryVerify(() => skip.width > 0 && skip.height > 0 &&
+                  (skip.x >= report.x + report.width || skip.y >= report.y + report.height));
+        mouseClick(skip, skip.width / 2, skip.height / 2, Qt.LeftButton);
         compare(fired, 1);
         verify(!AppController.lastExitUnclean);
+    }
+
+    function test_crash_actions_stay_inside_a_short_window_at_maximum_scale() {
+        const original = AppController.appSettingsJson;
+        const language = AppController.language;
+        let splash = null;
+        try {
+            const settings = JSON.parse(original || "{}");
+            settings.appearance = Object.assign({}, settings.appearance || {}, { uiScale: 1.5 });
+            AppController.appSettingsJson = JSON.stringify(settings);
+            AppController.simulateUncleanExitForTest(new Date(2026, 9, 9, 15, 58));
+            splash = make('import TodoCpp; SplashScreen { width: 420; height: 465 }');
+            for (const lang of ["ru", "en"]) {
+                AppController.language = lang;
+                const report = findChild(splash, "splash-crash-report");
+                const skip = findChild(splash, "splash-crash-skip");
+                const fact = findChild(splash, "splash-crash-fact");
+                tryVerify(() => {
+                    const pos = fact.mapToItem(splash, 0, 0);
+                    const a = report.mapToItem(splash, 0, 0);
+                    const b = skip.mapToItem(splash, 0, 0);
+                    return [report, skip].every(btn => btn.visible && btn.width > 0 && btn.height > 0)
+                        && pos.y >= 0 && pos.y + fact.height <= a.y
+                        && a.x >= 0 && a.x + report.width <= splash.width
+                        && b.x >= 0 && b.x + skip.width <= splash.width
+                        && a.y + report.height <= splash.height && b.y + skip.height <= splash.height;
+                }, 1000, lang + " report actions must remain visible");
+            }
+        } finally {
+            if (splash && splash.waiting) splash._answer(false);
+            AppController.language = language;
+            AppController.appSettingsJson = original;
+        }
     }
 
     function test_crash_choices_keep_tab_inside_and_never_submit() {

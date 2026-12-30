@@ -17,7 +17,8 @@ QQC.Popup {
     y: root.placement ? root.placement.y : 0
     padding: Theme.spLg
     margins: Theme.spSm
-    width: Theme.popupWidth(Theme.px(330), QQC.Overlay.overlay)
+    readonly property bool compact: !QQC.Overlay.overlay || QQC.Overlay.overlay.width < Theme.px(940)
+    width: Theme.popupWidth(Theme.px(root.compact ? 330 : 392), QQC.Overlay.overlay)
     height: Theme.popupHeight(implicitHeight, QQC.Overlay.overlay)
     focus: false
     modal: false
@@ -64,9 +65,9 @@ QQC.Popup {
             wrapMode: Text.Wrap
             maximumLineCount: 2
             elide: Text.ElideMiddle
-            color: Theme.textDim
+            color: Theme.textMuted
             font.family: Theme.fontMono
-            font.pixelSize: Theme.fsXs
+            font.pixelSize: root.compact ? Theme.fsXs : Theme.fsSm
             font.features: Theme.tabularNums
         }
         Text {
@@ -79,8 +80,8 @@ QQC.Popup {
             elide: Text.ElideRight
             color: Theme.text
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
-            font.weight: Theme.fwTitle
+            font.pixelSize: root.compact ? Theme.fsMd : Theme.fsLg
+            font.weight: Theme.fwHeading
         }
         Repeater {
             model: root.reasons.slice(0, root.reasonLimit)
@@ -100,6 +101,9 @@ QQC.Popup {
                 Text {
                     objectName: "sidebar-wait-detail-reason"
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    maximumLineCount: root.compact ? 1 : 2
                     text: reason.modelData.text
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
@@ -138,9 +142,10 @@ QQC.Popup {
             PillButton {
                 objectName: "wait-action-task"
                 visible: root.hasCard
+                primary: true
                 small: true
                 text: I18n.t("waits.menu.task")
-                keyHint: "Enter"
+                keyHint: Style.keyHints ? "Enter" : ""
                 focusPolicy: Qt.NoFocus
                 onClicked: root.actionRequested("task")
             }
@@ -148,7 +153,8 @@ QQC.Popup {
                 objectName: "wait-action-thread"
                 small: true
                 text: I18n.t(root.threads.length ? "waits.discuss" : "waits.request")
-                keyHint: root.hasCard ? "T" : "Enter"
+                keyHint: !Style.keyHints ? "" : root.hasCard ? "T" : "Enter"
+                primary: !root.hasCard
                 focusPolicy: Qt.NoFocus
                 onClicked: root.actionRequested("thread")
             }

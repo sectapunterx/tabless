@@ -66,6 +66,24 @@ TestCase {
 
     // The search filters the parts, in either language, and says so when
     // nothing is left.
+    function test_widget_instructions_open_the_editor_and_name_the_destination() {
+        const hc = make();
+        let route = "";
+        hc.showRequested.connect(target => route = target);
+        for (const q of ["виджеты экран", "widgets screen"]) {
+            hc.query = q;
+            tryVerify(() => hc.visibleSections.some(s => s.anchor === "help-screens"));
+            hc.scrollToAnchor("help-screens");
+            const open = findChild(hc, "help-show-help-screens");
+            tryVerify(() => open.visible && open.width > 0);
+            verify(open.text.includes(I18n.lang === "ru" ? "экран" : "screen"));
+            hc.currentAnchor = "help-screens";
+            hc.openCurrent();
+            compare(route, "workspace.customize");
+            route = "";
+        }
+    }
+
     function test_search_filters_parts() {
         const saved = AppController.language;
         AppController.language = "ru";
@@ -233,6 +251,22 @@ TestCase {
             verify(hotkeys().every((k) => k.keys.length > 0));
         } finally {
             AppController.setShortcut("task.done", original);
+        }
+    }
+
+    function test_notes_guide_follows_custom_region_keys() {
+        const hc = make();
+        const original = AppController.shortcutFor("region.next");
+        const noteText = () => hc.sections.find(s => s.anchor === "help-notes").bullets.join(" ");
+        try {
+            verify(AppController.setShortcut("region.next", "Ctrl+Alt+F9"));
+            const assigned = AppController.shortcutText("region.next");
+            tryVerify(() => assigned.length > 0 && noteText().includes(assigned));
+            verify(noteText().includes(AppController.shortcutText("region.prev")));
+            verify(AppController.setShortcut("region.next", ""));
+            tryVerify(() => !noteText().includes(assigned) && noteText().includes(I18n.t("settings.section.shortcuts.title")));
+        } finally {
+            AppController.setShortcut("region.next", original);
         }
     }
 

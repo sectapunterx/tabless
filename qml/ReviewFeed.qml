@@ -130,6 +130,7 @@ ListView {
 
     clip: true
     boundsBehavior: Flickable.StopAtBounds
+    interactive: !feed.alongside || contentHeight > height + 1
     spacing: Theme.spMd
     cacheBuffer: Theme.px(160)
     model: feed.ordered
@@ -274,12 +275,12 @@ ListView {
         readonly property bool knownFile: (context.file >= 0 || !!context.canLoad) && !feed.fetching
         readonly property var origin: feed.waits.find(t => t.id === thread.id) || null
         objectName: "review-discussion-" + thread.id
-        width: Math.max(0, feed.width - Theme.spLg)
+        width: Math.max(0, feed.width - (feed.alongside ? Theme.spSm : Theme.spLg))
         height: block.implicitHeight + 2 * Theme.spLg
-        color: card.current ? Qt.tint(Theme.panel, Theme.withAlpha(Theme.accent, 0.045)) : Theme.panel
-        radius: Theme.radiusMd
-        border.color: feed.activeFocus && ListView.isCurrentItem ? Theme.focusRing
-                      : feed.pinnedId ? "transparent" : Theme.border
+        color: card.current && !feed.alongside ? Theme.workFill : Theme.surfaceCard
+        radius: Theme.radiusLg
+        border.color: feed.activeFocus && ListView.isCurrentItem && AppController.keyboardNavigation ? Theme.focusRing
+                      : card.current && !feed.alongside ? Theme.workEdge : Theme.border
 
         ColumnLayout {
             id: block
@@ -293,6 +294,7 @@ ListView {
                 rowSpacing: Theme.spXs
                 columnSpacing: Theme.spSm
                 columns: block.width >= Theme.px(560) ? 2 : 1
+                visible: !feed.pinnedId || !!card.thread.resolved || card.mine || !!card.context.expandable || !!card.origin
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
@@ -339,7 +341,7 @@ ListView {
                     Layout.maximumWidth: block.width
                     Layout.minimumWidth: 0
                     spacing: Theme.spXs
-                    visible: !!card.context.expandable || card.canReply || card.canResolve || card.canReopen || !!card.origin
+                    visible: !!card.context.expandable || !!card.origin
                     PillButton {
                         objectName: "review-context-" + card.thread.id
                         visible: !!card.context.expandable
@@ -350,32 +352,6 @@ ListView {
                             feed.expandedCode = Object.assign({}, feed.expandedCode, {[card.thread.id]:!card.moreCode});
                             feed.locate(card.thread.id);
                         }
-                    }
-                    PillButton {
-                        objectName: "review-compose-" + card.thread.id
-                        visible: card.canReply
-                        small: true
-                        text: I18n.t(feed.target.canComment ? "review.answer" : "review.replyDraft")
-                        actionHint: feed.target.canComment ? "" : I18n.t("review.readOnly")
-                        onClicked: feed.compose(card.thread.id)
-                    }
-                    PillButton {
-                        objectName: "review-resolve-" + card.thread.id
-                        visible: card.canResolve
-                        enabled: !feed.locked && feed.blockedResolution !== card.thread.id
-                        text: I18n.t("review.resolveShort")
-                        actionHint: I18n.t("review.resolve")
-                        small: true
-                        onClicked: feed.resolve(card.thread.id)
-                    }
-                    PillButton {
-                        objectName: "review-reopen-" + card.thread.id
-                        visible: card.canReopen
-                        enabled: !feed.locked && feed.blockedResolution !== card.thread.id
-                        text: I18n.t("review.reopenShort")
-                        actionHint: I18n.t("review.reopen")
-                        small: true
-                        onClicked: feed.reopen(card.thread.id)
                     }
                     IconButton {
                         id: more
@@ -547,7 +523,8 @@ ListView {
                         && !raw.includes("  ")
                     readonly property string who: modelData.author || "—"
                     Layout.fillWidth: true
-                    Layout.leftMargin: index ? Theme.px(24) : 0
+                    readonly property int faceSize: block.width > Theme.px(435) ? Theme.px(34) : Theme.px(28)
+                    Layout.leftMargin: index && !feed.alongside && block.width > Theme.px(435) ? Theme.px(24) : 0
                     Layout.topMargin: index ? Theme.spXs : 0
                     spacing: Theme.spXs
                     PillButton {
@@ -587,17 +564,18 @@ ListView {
                                 AuthorAvatar {
                                     objectName: "review-avatar-" + String(note.modelData.id)
                                     personName: person.title
+                                    implicitWidth: note.faceSize
                                     picture: String(note.modelData.avatar || "")
                                     ink: person.tint
                                     fill: Theme.withAlpha(person.tint, Theme.dark ? 0.16 : 0.12)
-                                    surface: card.current ? Qt.tint(Theme.panel, Theme.withAlpha(Theme.accent, 0.045)) : Theme.panel
+                                    surface: card.color
                                 }
                                 Text {
                                     id: fullName
                                     objectName: "review-name-" + String(note.modelData.id)
                                     text: person.title
                                     textFormat: Text.PlainText
-                                    color: personClick.hovered ? Theme.link : Theme.text
+                                    color: personClick.hovered ? Theme.link : Theme.textStrong
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsMd
                                     font.weight: Theme.fwHeading
@@ -606,13 +584,15 @@ ListView {
                                     elide: Text.ElideRight
                                 }
                                 Text {
-                                    visible: !!person.handle && person.title !== note.who && byline.width > Theme.px(345)
-                                    text: person.handle
+                                    objectName: "review-contact-" + String(note.modelData.id)
+                                    visible: !!text && byline.width > Theme.px(345)
+                                    text: person.email && byline.width > Theme.px(440) ? person.email
+                                            : person.title !== note.who ? person.handle : ""
                                     textFormat: Text.PlainText
                                     color: Theme.textMuted
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsSm
-                                    Layout.maximumWidth: Math.max(0, byline.width * 0.28)
+                                    Layout.maximumWidth: Math.max(0, byline.width * 0.35)
                                     elide: Text.ElideRight
                                 }
                             }
@@ -632,7 +612,8 @@ ListView {
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             visible: !!note.modelData.at && byline.width > Theme.px(218)
-                            color: Theme.textDim
+                            color: Theme.textMuted
+                            horizontalAlignment: Text.AlignRight
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsXs
                             text: visible ? I18n.fmtDateTime(new Date(note.modelData.at), "dayMonth") : ""
@@ -643,7 +624,7 @@ ListView {
                     QQC.TextArea {
                         id: body
                         objectName: "review-message-" + String(note.modelData.id)
-                        Layout.leftMargin: Theme.px(28) + Theme.spMd
+                        Layout.leftMargin: note.faceSize + Theme.spMd
                         Layout.fillWidth: true
                         padding: 0
                         background: null
@@ -680,7 +661,7 @@ ListView {
                     }
                     PillButton {
                         objectName: "review-expand-note-" + String(note.modelData.id)
-                        Layout.leftMargin: Theme.px(28) + Theme.spMd
+                        Layout.leftMargin: note.faceSize + Theme.spMd
                         visible: note.longBody
                         small: true
                         text: I18n.t(note.folded ? "review.showMessage" : "review.foldMessage")
@@ -697,6 +678,53 @@ ListView {
                 onClicked: {
                     feed.showPage(card.thread, card.page - 1);
                     feed.locate(card.thread.id);
+                }
+            }
+
+            // Put actions after the conversation they affect. Changing the
+            // code excerpt or loading older replies never duplicates them.
+            Rectangle {
+                visible: actionRow.visible
+                Layout.topMargin: Theme.spXs
+                Layout.fillWidth: true
+                implicitHeight: 1
+                color: Theme.border
+            }
+            GridLayout {
+                id: actionRow
+                Layout.fillWidth: true
+                visible: card.canReply || card.canResolve || card.canReopen
+                rowSpacing: Theme.spXs
+                columnSpacing: Theme.spSm
+                columns: block.width >= Theme.px(370) ? 2 : 1
+                PillButton {
+                    objectName: "review-compose-" + card.thread.id
+                    visible: card.canReply
+                    enabled: !feed.locked
+                    small: true
+                    text: I18n.t(feed.target.canComment ? "review.answer" : "review.replyDraft")
+                    actionHint: feed.target.canComment ? "" : I18n.t("review.readOnly")
+                    onClicked: feed.compose(card.thread.id)
+                }
+                PillButton {
+                    objectName: "review-resolve-" + card.thread.id
+                    visible: card.canResolve
+                    Layout.alignment: actionRow.columns > 1 ? Qt.AlignRight : Qt.AlignLeft
+                    enabled: !feed.locked && feed.blockedResolution !== card.thread.id
+                    text: I18n.t("review.resolveShort")
+                    actionHint: I18n.t("review.resolve")
+                    small: true
+                    onClicked: feed.resolve(card.thread.id)
+                }
+                PillButton {
+                    objectName: "review-reopen-" + card.thread.id
+                    visible: card.canReopen
+                    Layout.alignment: actionRow.columns > 1 ? Qt.AlignRight : Qt.AlignLeft
+                    enabled: !feed.locked && feed.blockedResolution !== card.thread.id
+                    text: I18n.t("review.reopenShort")
+                    actionHint: I18n.t("review.reopen")
+                    small: true
+                    onClicked: feed.reopen(card.thread.id)
                 }
             }
         }

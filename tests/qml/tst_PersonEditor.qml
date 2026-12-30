@@ -132,6 +132,48 @@ TestCase {
         }
     }
 
+    function test_long_question_wraps_and_keyboard_save_keeps_line_breaks() {
+        const pid = "wrapped.contact";
+        verify(AppController.savePerson({_isNew: true, id: pid, name: "Long question", question: "Before", state: "todo"}));
+        const editor = make('import TodoCpp; PersonEditor {}');
+        try {
+            editor.showFor(AppController.personById(pid));
+            tryCompare(editor, "opened", true);
+            const input = field(editor, "pe-question");
+            const question = "Which request should we retry? ".repeat(5) + "\nWhat if the client disconnected?";
+            input.text = question;
+            input.forceActiveFocus();
+            tryVerify(() => input.lineCount > 2);
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            tryCompare(editor, "visible", false);
+            compare(AppController.personById(pid).question, question);
+        } finally {
+            editor.close();
+            AppController.deletePerson(pid);
+        }
+    }
+
+    function test_a_change_in_who_owes_the_reply_is_not_overwritten() {
+        const pid = "reply.direction";
+        verify(AppController.savePerson({_isNew: true, id: pid, name: "Contact", question: "Before", state: "todo"}));
+        const editor = make('import TodoCpp; PersonEditor {}');
+        try {
+            editor.showFor(AppController.personById(pid));
+            tryCompare(editor, "opened", true);
+            field(editor, "pe-question").text = "Local";
+            AppController.setReplyOwed(pid, AppController.activeProfileId, true);
+            verify(AppController.personById(pid).replyOwed);
+            editor._save();
+            verify(editor.opened);
+            compare(field(editor, "pe-question").text, "Local");
+            compare(AppController.personById(pid).question, "Before");
+            verify(findChild(editor, "pe-error").visible);
+        } finally {
+            editor.close();
+            AppController.deletePerson(pid);
+        }
+    }
+
     function test_another_change_to_the_question_is_not_overwritten() {
         const pid = "parallel.contact";
         verify(AppController.savePerson({_isNew: true, id: pid, name: "Same name", question: "Before", state: "todo"}));

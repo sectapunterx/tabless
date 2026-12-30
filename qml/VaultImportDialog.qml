@@ -296,6 +296,16 @@ QQC.Dialog {
                     font.pixelSize: Theme.fsMd
                     background: FieldFrame {}
                     selectByMouse: true
+                    leftPadding: vaultFilterIcon.width + 2 * Theme.spMd
+                    Icon {
+                        id: vaultFilterIcon
+                        anchors.left: parent.left
+                        anchors.leftMargin: Theme.spMd
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "search"
+                        color: Theme.textMuted
+                        size: Theme.fsMd
+                    }
                     rightPadding: clearSearch.visible ? clearSearch.width + Theme.spSm : Theme.spSm
                     onTextChanged: if (root.choosing) root.choose("", "")
                     onAccepted: root.focusFiles()
@@ -403,8 +413,16 @@ QQC.Dialog {
                     Keys.onSpacePressed: event => { if (!event.isAutoRepeat) root.toggleFile(currentIndex); }
                     Keys.onReturnPressed: event => { if (!event.isAutoRepeat) root.toggleFile(currentIndex); }
                     Keys.onEnterPressed: event => { if (!event.isAutoRepeat) root.toggleFile(currentIndex); }
+                    Keys.onShortcutOverride: event => {
+                        if (!root.moving && event.matches(StandardKey.SelectAll)) event.accepted = true;
+                    }
                     Keys.onPressed: event => {
                         if (files.count === 0) return;
+                        if (!root.moving && event.matches(StandardKey.SelectAll)) {
+                            if (!event.isAutoRepeat) root.choose(root.filtered ? "add" : "all", "");
+                            event.accepted = true;
+                            return;
+                        }
                         const page = Math.max(1, Math.floor(files.height / files.rowHeight));
                         switch (event.key) {
                         case Qt.Key_Home: files.currentIndex = 0; break;
@@ -423,7 +441,7 @@ QQC.Dialog {
                         width: files.width - Theme.spMd
                         height: files.rowHeight
                         radius: Theme.radiusSm
-                        color: current || hit.hovered ? Theme.rowHighlight : "transparent"
+                        color: current ? Theme.workFill : hit.hovered ? Theme.rowHighlight : "transparent"
                         border.color: current ? Theme.focusRing : "transparent"
                         RowLayout {
                             anchors.fill: parent
@@ -435,14 +453,14 @@ QQC.Dialog {
                                 implicitWidth: Theme.px(14)
                                 implicitHeight: implicitWidth
                                 radius: Theme.radiusXs
-                                color: fileRow.entry.checked ? Theme.text : "transparent"
-                                border.color: fileRow.entry.checked ? Theme.text : Theme.fieldBorder
+                                color: fileRow.entry.checked ? Theme.accent : "transparent"
+                                border.color: fileRow.entry.checked ? Theme.accent : Theme.fieldBorder
                                 Icon {
                                     anchors.centerIn: parent
                                     visible: !!fileRow.entry.checked
                                     name: "check"
                                     size: Theme.px(12)
-                                    color: Theme.bg
+                                    color: Theme.textOnAccent
                                 }
                             }
                             Text {
@@ -451,12 +469,17 @@ QQC.Dialog {
                                 textFormat: Text.PlainText
                                 text: fileRow.entry.path || ""
                                 elide: Text.ElideMiddle
+                                QQC.ToolTip.visible: truncated && (hit.hovered || fileRow.current)
+                                QQC.ToolTip.delay: 450
+                                QQC.ToolTip.text: text
                                 color: Theme.text
                                 font.family: Theme.fontMono
                                 font.pixelSize: Theme.fsSm
                             }
                             Text {
                                 id: status
+                                Layout.maximumWidth: Math.max(Theme.spLg, fileRow.width * 0.43)
+                                elide: Text.ElideRight
                                 textFormat: Text.PlainText
                                 text: I18n.t(fileRow.entry.action === "create" ? "notes.vault.newFile"
                                     : fileRow.entry.action === "update" ? "notes.vault.updateFile"
@@ -574,15 +597,15 @@ QQC.Dialog {
                     Rectangle {
                         implicitWidth: Theme.px(14); implicitHeight: Theme.px(14)
                         radius: Theme.radiusXs
-                        color: root.checklistTasks ? Theme.text : "transparent"
+                        color: root.checklistTasks ? Theme.accent : "transparent"
                         border.width: 1
-                        border.color: root.checklistTasks ? Theme.text : Theme.fieldBorder
+                        border.color: root.checklistTasks ? Theme.accent : Theme.fieldBorder
                         Icon {
                             anchors.centerIn: parent
                             visible: root.checklistTasks
                             name: "check"
                             size: Theme.px(12)
-                            color: Theme.bg
+                            color: Theme.textOnAccent
                         }
                     }
                     Text {

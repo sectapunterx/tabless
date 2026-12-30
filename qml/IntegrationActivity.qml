@@ -42,7 +42,7 @@ QtObject {
     // summaries a count. Only an independent reminder changes this action.
     function taskCompletionKey(task: var, done: bool, compact: bool): string {
         if (task?.reminder && !done) return "notify.action.completeReminder";
-        const tracked = !!(task?.ticket?.provider || task?.provider || task?.tracked);
+        const tracked = !!(task?.ticket?.provider || task?.externalProvider || task?.provider || task?.tracked);
         return activity.completionKey(tracked, done, compact);
     }
     function completionFor(ids: var, compact: bool): string {

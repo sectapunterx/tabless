@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
 import "EventRule.js" as EventRule
+import "Reschedule.js" as Resched
 
 // A new meeting from one line (X-Dlg-Event, DG-120): "Ретро спринта пт 16:00
 // на 1 ч каждые 2 недели". The same reading as the quick input; what it
@@ -21,7 +22,7 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: 0
-    width: Theme.popupWidth(Theme.px(500), Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(554), Overlay.overlay)
     height: Theme.popupHeight(implicitHeight, Overlay.overlay)
     readonly property bool _compact: width < Theme.px(440) || (!!Overlay.overlay && Overlay.overlay.height < Theme.px(490))
     anchors.centerIn: Overlay.overlay
@@ -45,13 +46,17 @@ Popup {
         }, root._draftKey);
     }
     Timer { id: draftTimer; interval: 500; onTriggered: root._keepDraft() }
-    onAboutToHide: root._keepDraft()
+    onAboutToHide: {
+        datePicker.close();
+        root._keepDraft();
+    }
     Connections {
         target: AppController
         function onActiveProfileChanged() {
             if (root.visible && root._owner && root._owner !== AppController.activeProfileId) root.close();
         }
         function onFlushEditorsRequested() { if (root.visible) root._keepDraft(); }
+        function onCalendarTimeZoneChanged() { if (root.visible) { root._reparse(); root._refreshPlan(); } }
     }
     // Set, not bound: the tint re-formats the text document, which re-ran a
     // binding on input.text — 44 "Binding loop detected" per few lines,
@@ -114,7 +119,7 @@ Popup {
         const ref = new Date(sd.getFullYear(), sd.getMonth(), sd.getDate(), 0, 0, 1);
         const p = String(x.text).length > 0 ? AppController.captureParse(x.text, ref, []) : ({});
         const out = {
-            title: String(p.title || x.text || "").trim(),
+            title: x.text,
             date: root.slot.date,
             start: root.slot.start,
             end: root.slot.end,
@@ -122,7 +127,8 @@ Popup {
             // "15:00 EST", "по Москве": the meeting is kept there (A6-7).
             tz: "",
             fromLine: false,
-            words: [x.ruleText, x.lengthText].concat((p.spans || []).map(sp => String(sp.text)))
+            timeWords: "",
+            words: [x.ruleText, x.lengthText]
         };
         if (root._valid(p.when)) {
             out.date = new Date(p.when.getFullYear(), p.when.getMonth(), p.when.getDate());
@@ -157,6 +163,25 @@ Popup {
             const lead = Math.round((st.getTime() - p.remind.getTime()) / 60000);
             if (lead >= 0) out.remindLead = lead;
         }
+        // captureParse also extracts task keys, priorities, mentions and
+        // labels. A standalone meeting has no such fields. Retain the original
+        // words and remove only the time or reminder the meeting will store.
+        let cursor = 0, title = "";
+        for (const span of p.spans || []) {
+            if (!(span.kind === "when" && out.fromLine || span.kind === "remind" && out.remindLead >= 0)) continue;
+            const word = String(span.text || "");
+            if (!word) continue;
+            const at = root._wordAt(x.text, word, cursor);
+            if (at < 0) continue;
+            title += x.text.slice(cursor, at) + " ";
+            cursor = at + word.length;
+            out.words.push(word);
+            if (span.kind === "when") out.timeWords = word;
+        }
+        if (cursor > 0) {
+            title = (title + x.text.slice(cursor)).replace(/\s+/g, " ").trim();
+            out.title = title.replace(/\s+[-—–,]$|^[-—–,]\s+/g, "").trim() || x.text;
+        }
         // Past midnight the meeting ends on the next day, as the editor stores
         // it, instead of being cut at 24:00 (IDIOT-CAL-11).
         if (out.end > 24) {
@@ -165,6 +190,41 @@ Popup {
         }
         return out;
     }
+    function _wordAt(text, word, start) {
+        if (!word) return -1;
+        let at = text.indexOf(word, start || 0);
+        while (at > 0 && /[#@+]/.test(text[at - 1])) at = text.indexOf(word, at + word.length);
+        return at;
+    }
+    function _editWords(words) {
+        if (input.inputMethodComposing || !root.opened) return;
+        const at = root._wordAt(input.text, words);
+        input.forceActiveFocus(Qt.TabFocusReason);
+        if (at >= 0) input.select(at, at + words.length);
+    }
+    function _editWhen() {
+        if (!root.opened || input.inputMethodComposing) return;
+        const r = root.parsed;
+        if (r.fromLine) { root._editWords(r.timeWords); return; }
+        datePicker.openAt(new Date(r.date.getFullYear(), r.date.getMonth(), r.date.getDate(), 0, Math.round(r.start * 60)), null, true);
+    }
+    DatePickerPopup {
+        id: datePicker
+        objectName: "event-capture-picker"
+        parent: Overlay.overlay
+        anchors.centerIn: Overlay.overlay
+        allowTyping: true
+        withTimes: true
+        requireTime: true
+        onPickedAt: (value, timed) => {
+            if (!timed || !root.opened || root._owner !== AppController.activeProfileId || root.parsed.fromLine) return;
+            const start = root._hours(value);
+            root.slot = {date: Resched.dayOf(value), start: start, end: start + root.slot.end - root.slot.start};
+            root._error = "";
+            if (input.text.trim()) draftTimer.restart();
+        }
+        onClosed: if (root.opened) input.forceActiveFocus(Qt.TabFocusReason)
+    }
     function markWords(raw, ws0) {
         const low = String(raw || "").toLowerCase();
         const out = [];
@@ -172,27 +232,43 @@ Popup {
         for (let i = 0; i < ws.length; i++) {
             const w = String(ws[i] || "").toLowerCase();
             if (w.length === 0) continue;
-            const at = low.indexOf(w);
+            const at = root._wordAt(low, w);
             if (at >= 0) out.push({ start: at, end: at + w.length, kind: i === 0 ? "repeat" : (i === 1 ? "length" : "when") });
         }
         return out;
     }
-    // A meeting already there at that time, as a fact, never a refusal: the
-    // schedule field says it for a task, this line said nothing (A1-8).
-    function clashWith(r) {
-        if (!r || !r.date || !root._valid(r.date)) return "";
-        const day = new Date(r.date.getFullYear(), r.date.getMonth(), r.date.getDate());
-        const a = r.start;
-        const b = r.endDate ? 24 : r.end;
-        const occ = AppController.eventOccurrences(day, day);
-        for (let i = 0; i < occ.length; i++) {
-            const e = occ[i];
-            if (e.allDay) continue;
-            if (e.start < b && e.end > a) return String(e.title || "");
-        }
-        return "";
+    // Share the planner's slices with scheduling. Recompute just once per
+    // calendar day, including the next day's slice for an overnight meeting.
+    property int _revision: 0
+    readonly property real _planDay: root.visible && root._valid(root.parsed.date)
+        ? Resched.dayOf(root.parsed.date).getTime() : NaN
+    readonly property real _endDay: root.visible && root._valid(root.parsed.endDate)
+        ? Resched.dayOf(root.parsed.endDate).getTime() : NaN
+    function _refreshPlan() { if (root.visible) ++root._revision; }
+    component BusyWatch: Connections {
+        enabled: root.visible
+        function onDataChanged() { Qt.callLater(root._refreshPlan); }
+        function onModelReset() { Qt.callLater(root._refreshPlan); }
+        function onRowsInserted() { Qt.callLater(root._refreshPlan); }
+        function onRowsRemoved() { Qt.callLater(root._refreshPlan); }
     }
-    readonly property string _clash: root.visible ? root.clashWith(root.parsed) : ""
+    BusyWatch { target: AppController.events }
+    BusyWatch { target: AppController.tasks }
+    readonly property var _occupied: {
+        root._revision;
+        return isNaN(root._planDay) ? [] : Resched.busyBlocks(AppController, new Date(root._planDay), []);
+    }
+    readonly property var _nextOccupied: {
+        root._revision;
+        return isNaN(root._endDay) ? [] : Resched.busyBlocks(AppController, new Date(root._endDay), []);
+    }
+    readonly property string _clash: {
+        if (!root.visible) return "";
+        const r = root.parsed;
+        const first = Resched.firstConflict(root._occupied, r.start, r.endDate ? 24 : r.end);
+        const overlap = first || (r.endDate && Resched.firstConflict(root._nextOccupied, 0, r.end));
+        return overlap ? String(overlap.title || I18n.t("datePicker.busy")) : "";
+    }
     function whenText(r) {
         const local = I18n.fmtDate(r.date, "weekdayDay") + " · " + AppController.eventHourLabel(r.start)
                + "–" + (r.endDate ? I18n.fmtDate(r.endDate, "weekdayDay") + " · " : "") + AppController.eventHourLabel(r.end);
@@ -240,12 +316,46 @@ Popup {
 
     contentItem: ColumnLayout {
         spacing: 0
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spXl
+            Layout.rightMargin: Theme.spLg
+            Layout.topMargin: Theme.spMd
+            spacing: Theme.spMd
+            Icon { name: "calendar"; size: Theme.fsLg; color: Theme.accentStrong }
+            Text {
+                Layout.fillWidth: true
+                text: I18n.t("event.capture.heading")
+                font.pixelSize: Theme.fsMd
+                font.weight: Theme.fwHeading
+                color: Theme.text
+                elide: Text.ElideRight
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+            }
+            Text {
+                visible: root._owner.length > 0 && AppController.profiles.length > 1
+                Layout.maximumWidth: root.width * .42
+                textFormat: Text.PlainText
+                text: visible ? AppController.profileById(root._owner).name || root._owner : ""
+                elide: Text.ElideRight
+                color: Theme.textMuted
+                font.pixelSize: Theme.fsSm
+                Accessible.name: I18n.t("capture.inProfile").arg(text)
+            }
+            IconButton {
+                objectName: "event-capture-close"
+                glyph: "×"
+                label: I18n.t("common.close")
+                onActivated: root.close()
+            }
+        }
         // A one-line text area, not a field: only a text document can colour
         // the words it understood (R3-064, X-Dlg-Event).
         ScrollView {
             Layout.fillWidth: true
-            Layout.topMargin: Theme.spLg
-            Layout.leftMargin: Theme.spLg; Layout.rightMargin: Theme.spLg
+            Layout.topMargin: Theme.spSm
+            Layout.leftMargin: Theme.spXl; Layout.rightMargin: Theme.spXl
             Layout.preferredHeight: Math.min(input.implicitHeight, Theme.rowH * (root._compact ? 2 : 3))
             clip: true
             TextArea {
@@ -318,12 +428,15 @@ Popup {
                 id: chip
                 property string label: ""
                 property string value: ""
+                property string action: ""
+                property string iconName: "pen"
+                signal activated()
                 implicitWidth: Math.min(facts.width, chipRow.implicitWidth + 2 * Theme.spMd)
                 implicitHeight: Math.max(Theme.chipH, chipRow.implicitHeight + 2 * Theme.spXs)
                 radius: Theme.radiusMd
-                color: "transparent"
+                color: chipHit.hovered || chipHit.keyboardFocused ? Theme.workFill : Theme.panel2
                 border.width: 1
-                border.color: Theme.border
+                border.color: chipHit.hovered || chipHit.keyboardFocused ? Theme.workEdge : Theme.border
                 RowLayout {
                     id: chipRow
                     anchors.centerIn: parent
@@ -340,12 +453,29 @@ Popup {
                         font.pixelSize: Theme.fsSm
                         font.weight: Theme.fwTitle
                     }
+                    Icon {
+                        visible: !!chip.action
+                        name: chip.iconName
+                        size: Theme.fsSm
+                        color: chipHit.hovered ? Theme.accentStrong : Theme.textMuted
+                    }
+                }
+                ClickArea {
+                    id: chipHit
+                    enabled: !!chip.action && !input.inputMethodComposing
+                    label: chip.label + " · " + chip.value
+                    Accessible.description: chip.action
+                    tip: chip.action
+                    onActivated: chip.activated()
                 }
             }
             Chip {
                 objectName: "event-capture-when"
                 label: I18n.t("event.capture.when")
                 value: root.whenText(root.parsed)
+                iconName: root.parsed.fromLine ? "pen" : "chevron-down"
+                action: I18n.t(root.parsed.fromLine ? "event.capture.editTiming" : "event.capture.pickTime")
+                onActivated: root._editWhen()
             }
             Text {
                 objectName: "event-capture-clash"
@@ -367,6 +497,8 @@ Popup {
                 visible: root.parsed.rule.length > 0
                 label: I18n.t("event.capture.repeat")
                 value: EventRule.describe(root.parsed.rule, root.parsed.date, I18n)
+                action: I18n.t("event.capture.editRepeat")
+                onActivated: root._editWords(root.parsed.words[0] || root.parsed.timeWords)
             }
         }
         GridLayout {

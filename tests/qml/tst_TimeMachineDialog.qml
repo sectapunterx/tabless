@@ -105,6 +105,43 @@ TestCase {
         verify(!d.updating);
     }
 
+    function test_link_selects_its_profile_instead_of_immediately_restoring() {
+        const d = make();
+        openSnapshot(d, { name: "test", day: "2026-10-05", time: "15:00", profiles: 2, tasks: 3, notes: 0 });
+        d.preview = { ok: true, totals: { tasksRemoved: 2 }, matches: 2,
+                      missing: [
+                        { kind: "task", id: "APP-1", profileId: "work", profileName: "Work" },
+                        { kind: "task", id: "APP-1", profileId: "home", profileName: "Home" }
+                      ] };
+        d.showTask("task-1");
+        const list = findChild(d.contentItem, "time-machine-items");
+        tryVerify(() => d.opened && d.detailsOpen && list.activeFocus && list.currentIndex === 1 && !!list.currentItem);
+        compare(list.currentItem.info.profileId, "home");
+        compare(list.currentItem.info.id, "APP-1");
+        d.close();
+    }
+
+    function test_existing_record_requires_a_separate_confirmation() {
+        const d = make();
+        openSnapshot(d, { name: "test", day: "2026-11-05", time: "15:00", profiles: 1, tasks: 0, notes: 0 });
+        d.preview = { ok: true, totals: { peopleChanged: 1 }, matches: 1,
+                      changed: [{ kind: "person", id: "p", title: "Ada", profileId: "work",
+                                  profileName: "Work", profileExists: true }] };
+        findChild(d.contentItem, "time-machine-individual").showSearch();
+        tryCompare(findChild(d.contentItem, "time-machine-item-search"), "activeFocus", true);
+        keyClick(Qt.Key_Down);
+        const list = findChild(d.contentItem, "time-machine-items");
+        tryCompare(list, "activeFocus", true);
+        keyClick(Qt.Key_Return);
+        const confirm = findChild(d, "time-machine-confirm-record");
+        tryCompare(confirm, "opened", true);
+        tryCompare(findChild(confirm.contentItem, "time-machine-keep-record"), "activeFocus", true);
+        verify(confirm.fact.includes("Ada") && confirm.fact.includes("Work"));
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !confirm.visible && d.opened && d.detailsOpen && list.activeFocus);
+        d.close();
+    }
+
     function test_preview_lists_what_was_deleted() {
         const d = make();
         openSnapshot(d, { name: "state-20261005-1400.json.z", day: "2026-10-05", time: "14:00", tag: "",

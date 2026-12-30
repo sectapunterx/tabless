@@ -286,13 +286,16 @@ Popup {
                 }
             }
 
-            TextField {
+            DesktopField {
                 id: dateEntry
                 objectName: "calendar-date-entry"
                 Layout.fillWidth: true
                 visible: pop.allowTyping
                 selectByMouse: true
                 placeholderText: I18n.t("calendar.typeDate")
+                font.pixelSize: Theme.fsMd
+                font.family: Theme.fontUi
+                placeholderTextColor: Theme.textMuted
                 Accessible.name: placeholderText
                 background: FieldFrame {}
                 color: text.trim().length >= 10 && !pop.typedDate(text) ? Theme.danger : Theme.text
@@ -327,6 +330,8 @@ Popup {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsMd
                     font.weight: Theme.fwHeading
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: text
                 }
                 Repeater {
                     model: [{ id: "prev", step: -1, icon: "chevron-left", key: "PgUp" },
@@ -389,19 +394,18 @@ Popup {
                             anchors.fill: parent
                             anchors.margins: Math.round(Theme.spXs / 2)
                             radius: Theme.radiusMd
-                            color: dayMA.hovered && !cell.isSel ? Theme.panel3 : "transparent"
+                            color: cell.isSel ? Theme.workFill : dayMA.hovered ? Theme.panel3 : "transparent"
                             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                             border.width: cell.isSel ? 1 : 0
-                            border.color: pop._inTimes ? Theme.borderStrong : Theme.text
+                            border.color: pop._inTimes ? Theme.workEdge : Theme.accentStrong
                         }
                         Text {
                             anchors.centerIn: parent
                             textFormat: Text.PlainText
                             text: cell.date.getDate()
-                            color: cell.inMonth ? Theme.text : Theme.textDim
-                            opacity: cell.inMonth ? 1 : 0.6
+                            color: cell.isSel ? Theme.accentStrong : cell.inMonth ? Theme.text : Theme.textDim
                             font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsSm
+                            font.pixelSize: pop._tight ? Theme.fsSm : Theme.fsMd
                             font.weight: cell.isSel ? Theme.fwTitle : Theme.fwBody
                         }
                         // Today: a short line under the number.
@@ -418,6 +422,8 @@ Popup {
                             id: dayMA
                             label: AppController.humanDate(cell.date)
                             enabled: cell.allowed
+                            checkable: true
+                            checked: cell.isSel
                             onActivated: pop._pick(cell.date)
                         }
                     }
@@ -433,6 +439,7 @@ Popup {
                     Layout.fillWidth: true
                     implicitHeight: Theme.chipH
                     radius: Theme.radiusMd
+                    opacity: todayMA.enabled ? 1 : 0.5
                     color: todayMA.hovered ? Theme.panel3 : Theme.panel2
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     border.color: Theme.border; border.width: 1
@@ -440,6 +447,7 @@ Popup {
                     ClickArea {
                         id: todayMA
                         objectName: "date-picker-today"
+                        enabled: pop._inRange(AppController.today)
                         label: I18n.t("common.today")
                         tip: I18n.t("common.today") + "  T"
                         onActivated: pop._pick(new Date())
@@ -487,7 +495,8 @@ Popup {
                     : " · " + I18n.fmtTime(new Date(2000, 0, 1, pop.hour, pop.minute)))
                 color: Theme.textMuted
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+                font.pixelSize: Theme.fsSm
+                font.weight: Theme.fwTitle
                 elide: Text.ElideRight
             }
             ListView {
@@ -508,13 +517,15 @@ Popup {
                     width: hourList.width
                     height: Theme.chipH
                     radius: Theme.radiusMd
-                    color: slot.on ? Theme.panel3 : (slotMA.hovered ? Theme.panel2 : "transparent")
+                    color: slot.on ? Theme.workFill : (slotMA.hovered ? Theme.panel2 : "transparent")
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     border.width: slot.on && pop._inTimes ? 1 : 0
-                    border.color: Theme.borderStrong
-                    Row {
+                    border.color: Theme.workEdge
+                    RowLayout {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.spSm
                         anchors.leftMargin: Theme.spSm
                         spacing: Theme.spSm
                         Text {
@@ -527,10 +538,12 @@ Popup {
                         }
                         Text {
                             visible: slot.modelData.busy
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
                             textFormat: Text.PlainText
                             text: I18n.t("datePicker.busy")
-                            color: Style.urgency ? Theme.info : Theme.textDim
-                            font.family: Theme.fontMono
+                            color: Style.urgency ? Theme.info : Theme.textMuted
+                            font.family: Theme.fontUi
                             font.pixelSize: Theme.fsSm
                         }
                     }
@@ -538,6 +551,8 @@ Popup {
                         id: slotMA
                         label: AppController.eventHourLabel(slot.modelData.hour)
                             + (slot.modelData.busy ? " · " + I18n.t("datePicker.busy") : "")
+                        checkable: true
+                        checked: slot.on
                         tip: slot.modelData.conflict || ""
                         onActivated: pop._pickHour(slot.modelData.hour)
                     }
@@ -548,15 +563,28 @@ Popup {
                 objectName: "date-picker-no-time"
                 visible: !pop.requireTime
                 Layout.fillWidth: true
-                Layout.topMargin: Theme.spSm
+                Layout.minimumHeight: Theme.chipH
+                wrapMode: Text.Wrap
+                leftPadding: Theme.spSm
+                verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
                 text: I18n.t("datePicker.noTime")
                 color: pop.hour < 0 && pop._inTimes ? Theme.text : Theme.textMuted
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-                font.weight: pop.hour < 0 && pop._inTimes ? Theme.fwTitle : Theme.fwBody
+                font.pixelSize: Theme.fsSm
+                font.weight: pop.hour < 0 ? Theme.fwTitle : Theme.fwBody
+                Rectangle {
+                    anchors.fill: parent
+                    z: -1
+                    radius: Theme.radiusMd
+                    color: pop.hour < 0 ? Theme.workFill : noTimeClick.hovered ? Theme.panel2 : "transparent"
+                    border.color: pop.hour < 0 && pop._inTimes ? Theme.workEdge : "transparent"
+                }
                 ClickArea {
+                    id: noTimeClick
                     label: noTime.text
+                    checkable: true
+                    checked: pop.hour < 0
                     onActivated: pop._pickHour(-1)
                 }
             }

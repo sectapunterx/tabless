@@ -2,13 +2,10 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import TodoCpp
-    import "ReviewAddress.js" as ReviewAddress
+import "ReviewAddress.js" as ReviewAddress
 
-// The git "working on" line (a-11, N/X-Oth-Knowledge): a plain 32px row over
-// the view with a hairline under it — "работаю над", the task's ID, the
-// branch in mono, "PR #482 · CI прошёл", ×. Only the fact and a link to the
-// task: no pill, no framed badges, no "Открыть" button (the ID opens the
-// task, the PR opens the pull request).
+// Keep the current checkout reachable without leaving the task. Click to
+// switch context, right click or use the menu key to copy its exact address.
 Item {
     id: root
     objectName: "git-working-line"
@@ -64,6 +61,58 @@ Item {
         return parts.join(" · ");
     }
 
+    readonly property string sourceIdentity: JSON.stringify(
+        [AppController.activeProfileId, root.repo, root.branch, root.sha, root.stale])
+    onSourceIdentityChanged: if (branchMenu?.visible) branchMenu.close()
+    onVisibleChanged: if (!visible && branchMenu?.visible) branchMenu.close()
+
+    function copy(value, feedback) {
+        if (!value) return;
+        AppController.copyToClipboard(value);
+        AppController.showToast(I18n.t(feedback));
+    }
+
+    AppMenu {
+        id: branchMenu
+        objectName: "git-line-menu"
+        AppMenuItem {
+            objectName: "git-line-copy-branch"
+            text: I18n.t("taskdoc.copyBranch")
+            visible: !!root.branch && root.branch !== "(detached HEAD)"
+            enabled: visible && !root.stale
+            onTriggered: root.copy(root.branch, "taskdoc.branchCopied")
+        }
+        AppMenuItem {
+            objectName: "git-line-copy-commit"
+            text: I18n.t("git.context.copyCommit")
+            visible: !!root.sha
+            enabled: visible && !root.stale
+            onTriggered: root.copy(root.sha, "git.context.commitCopied")
+        }
+        AppMenuItem {
+            objectName: "git-line-copy-path"
+            text: I18n.t("git.context.path")
+            enabled: !!root.repo
+            onTriggered: root.copy(root.repo, "git.context.pathCopied")
+        }
+    }
+
+    component ContextAction: ClickArea {
+        id: action
+        enabled: !!root.repo
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        label: I18n.t("git.context.title") + " · " + root.repo
+        onActivated: AppController.showGitContext()
+        onContextRequested: (x, y) => branchMenu.popup(action, x, y)
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Menu ||
+                (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier)) {
+                event.accepted = true;
+                if (!event.isAutoRepeat) branchMenu.popup(action, 0, height);
+            }
+        }
+    }
+
     implicitHeight: Theme.px(32)
     implicitWidth: row.implicitWidth + row.anchors.leftMargin + row.anchors.rightMargin
 
@@ -90,13 +139,10 @@ Item {
             elide: Text.ElideMiddle
             text: root.repo ? (root.stale ? "⚠  " : "") + root.shortPath(root.repo, root.paths) + "  ▾" : I18n.t("topbar.git.workingOn")
             color: root.stale ? Theme.warning : repoCA.hovered ? Theme.accentStrong : Theme.textMuted
-            ClickArea {
+            ContextAction {
                 id: repoCA
                 objectName: "topbar-git-context"
-                enabled: !!root.repo
-                label: I18n.t("git.context.title")
                 tip: root.repo + root.staleTip + "\n" + I18n.t("git.context.title")
-                onActivated: AppController.showGitContext()
             }
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsXs
@@ -111,7 +157,8 @@ Item {
             color: taskCA.hovered ? Theme.accentStrong : Theme.text
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
+            font.pixelSize: root.compact ? Theme.fsXs : Theme.fsSm
+            font.weight: Theme.fwTitle
             ClickArea {
                 id: taskCA
                 objectName: "topbar-git-open"
@@ -119,6 +166,12 @@ Item {
                 tip: label + " · " + root.taskId
                 onActivated: root.openTask()
             }
+        }
+        Icon {
+            visible: !!root.branch && !root.compact
+            size: Theme.fsSm
+            name: "branch"
+            color: Theme.textMuted
         }
         Text {
             objectName: "git-working-line-branch"
@@ -128,14 +181,15 @@ Item {
             Layout.minimumWidth: Math.min(implicitWidth, Math.max(0, root.width * 0.13))
             textFormat: Text.PlainText
             text: root.branch === "(detached HEAD)" ? "HEAD · " + root.sha.slice(0, 10) : root.branch
-            ClickArea {
-                enabled: !!root.repo
-                label: I18n.t("git.context.title")
+            ContextAction {
+                id: branchCA
+                objectName: "git-working-branch-action"
+                label: I18n.t("git.context.title") + " · " + root.branch + root.staleTip
                 tip: root.branch + (root.sha ? " · " + root.sha.slice(0, 12) : "") + root.staleTip
-                onActivated: AppController.showGitContext()
             }
             elide: Text.ElideMiddle
-            color: Theme.textMuted
+            color: branchCA.hovered ? Theme.accentStrong : Theme.textMuted
+            font.underline: branchCA.hovered
             font.family: Theme.fontMono
             font.pixelSize: Theme.fsXs
         }
@@ -146,7 +200,10 @@ Item {
             visible: root.prText.length > 0
             textFormat: Text.PlainText
             text: root.prText
-            color: prCA.hovered ? Theme.text : Theme.textMuted
+            color: root.stale ? Theme.textMuted : prCA.hovered ? Theme.accentStrong
+                : root._ci === "failing" ? Theme.dangerInk : root._ci === "passing" ? Theme.success : Theme.text
+            font.underline: prCA.hovered
+            font.weight: Theme.fwTitle
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             font.family: Theme.fontUi
             font.features: Theme.tabularNums
@@ -162,7 +219,7 @@ Item {
             }
         }
         Item { Layout.fillWidth: true }
-        // Dismiss: the × has a 20px hit area, not the glyph's own bounds.
+        // Keep the entire close target clickable.
         Item {
             Layout.preferredWidth: Theme.px(26)
             Layout.preferredHeight: Theme.px(26)

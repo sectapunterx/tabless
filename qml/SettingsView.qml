@@ -592,7 +592,7 @@ Item {
                 // key at its right (mockup 5A), in both styles.
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Theme.px(32)
+                    Layout.preferredHeight: Theme.px(root.shortPage ? 32 : 36)
                     Layout.topMargin: root.singlePane ? 0 : Theme.spLg
                     Layout.leftMargin: root.singlePane ? Theme.px(32) + Theme.spMd : 0
                     radius: Theme.radiusMd
@@ -624,7 +624,9 @@ Item {
                         color: Theme.text
                         placeholderTextColor: Theme.textDim
                         background: Item {}
-                        font.pixelSize: Theme.fsSm
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsMd
+                        selectByMouse: true
                         text: root.searchText
                         onTextChanged: root.searchText = text
                         // Enter goes straight to the first result.
@@ -633,10 +635,12 @@ Item {
                             if (event.isAutoRepeat && (event.key === Qt.Key_Enter || event.key === Qt.Key_Return))
                                 event.accepted = true;
                         }
-                        Keys.onDownPressed: {
-                            if (root.singlePane && root.showResults && root.resultRows.length && !root.sectionsOpen)
+                        Keys.onDownPressed: event => {
+                            if ((root.singlePane || (event.modifiers & Qt.ControlModifier))
+                                    && root.showResults && root.resultRows.length && !root.sectionsOpen) {
+                                resultsList.currentIndex = 0;
                                 resultsList.forceActiveFocus(Qt.TabFocusReason);
-                            else root._focusNav(root.searching ? -1 : 0);
+                            } else root._focusNav(root.searching ? -1 : 0);
                         }
                         // Esc clears the search; on an empty box it goes on
                         // to whatever Esc does around it.
@@ -653,10 +657,10 @@ Item {
                         id: clearSearchBtn
                         objectName: "settings-search-clear"
                         visible: root.searchText.length > 0
-                        width: Theme.px(20)
-                        height: Theme.px(20)
+                        width: Theme.px(24)
+                        height: width
                         anchors.right: parent.right
-                        anchors.rightMargin: Theme.spSm
+                        anchors.rightMargin: Theme.spXs
                         anchors.verticalCenter: parent.verticalCenter
                         Rectangle {
                             anchors.fill: parent
@@ -794,7 +798,7 @@ Item {
                                     text: navRow.groupHeading
                                     color: Theme.textDim
                                     font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsXs
+                                    font.pixelSize: Theme.fsSm
                                     font.weight: Theme.fwTitle
                                     elide: Text.ElideRight
                                 }
@@ -813,10 +817,9 @@ Item {
                                 onActiveFocusChanged: if (activeFocus && !root.singlePane) root._selectSection(modelData.id, false)
                                 FocusRing {}
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: Theme.px(root.shortPage ? 28 : 32)
+                                Layout.preferredHeight: Theme.px(root.shortPage ? 30 : 34)
                                 radius: Theme.radiusMd
-                                // The section in view: a filled row (mockup 5A).
-                                color: navRow.current ? Theme.panel3 : navMA.containsMouse ? Theme.panel2 : "transparent"
+                                color: navRow.current ? Theme.navSelection : navMA.containsMouse ? Theme.panel2 : "transparent"
                                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                 RowLayout {
                                     anchors.fill: parent
@@ -828,8 +831,7 @@ Item {
                                         Layout.fillWidth: true
                                         textFormat: Text.PlainText
                                         text: navRow.modelData.title
-                                        // The section in view: the text colour
-                                        // in medium weight on its fill, no bar.
+                                        font.family: Theme.fontUi
                                         color: navRow.current ? Theme.text : (navMA.containsMouse ? Theme.text : Theme.textMuted)
                                         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                         font.pixelSize: Theme.fsMd
@@ -957,7 +959,14 @@ Item {
                     Keys.onReturnPressed: event => { if (!event.isAutoRepeat) root._openResult(currentIndex); }
                     Keys.onEnterPressed: event => { if (!event.isAutoRepeat) root._openResult(currentIndex); }
                     Keys.onSpacePressed: event => { if (!event.isAutoRepeat) root._openResult(currentIndex); }
-                    Keys.onLeftPressed: root._focusNav(root.resultScope ? root._navTabIndex : -1)
+                    Keys.onLeftPressed: {
+                        if (root.singlePane) root.focusSearch();
+                        else root._focusNav(root.resultScope ? root._navTabIndex : -1);
+                    }
+                    Keys.onUpPressed: event => {
+                        if (currentIndex <= 0) root.focusSearch();
+                        else event.accepted = false;
+                    }
                     delegate: Column {
                         id: hit
                         required property var modelData
@@ -965,7 +974,9 @@ Item {
                         width: bodyCol.width
                         readonly property bool firstInGroup: index === 0 || !root.resultRows[index - 1]
                             || root.resultRows[index - 1].section !== modelData.section
-                        readonly property bool current: ListView.isCurrentItem && resultsList.activeFocus
+                        // Enter in the search field always opens the first row.
+                        readonly property bool current: resultsList.activeFocus
+                            ? ListView.isCurrentItem : settingsSearch.activeFocus && index === 0
                         Text {
                             visible: hit.firstInGroup
                             width: parent.width
@@ -973,8 +984,10 @@ Item {
                             bottomPadding: Theme.spSm
                             text: (root._sectionMeta(hit.modelData.section) || {}).title || ""
                             textFormat: Text.PlainText
+                            Accessible.role: Accessible.Heading
                             color: Theme.textMuted
-                            font.pixelSize: Theme.fsSm
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsMd
                             font.weight: Theme.fwTitle
                             elide: Text.ElideRight
                         }
@@ -983,8 +996,9 @@ Item {
                             width: parent.width
                             height: hitContent.implicitHeight + 2 * Theme.spMd
                             radius: Theme.radiusMd
-                            color: hitAction.hovered || hit.current ? Theme.panel2 : Theme.panel
-                            border.color: hit.current ? Theme.accent : Theme.border
+                            color: hit.current ? Theme.workFill : hitAction.hovered ? Theme.panel2 : Theme.surfaceCard
+                            border.color: hit.current ? (resultsList.activeFocus ? Theme.focusRing : Theme.workEdge)
+                                : Theme.cardBorder
                             RowLayout {
                                 id: hitContent
                                 anchors.left: parent.left
@@ -999,7 +1013,8 @@ Item {
                                         id: resultTitle
                                         objectName: "settings-result-title-" + hit.modelData.id
                                         Layout.fillWidth: true
-                                    text: hit.modelData.addressedTitle || hit.modelData.title
+                                        text: hit.modelData.addressedTitle || hit.modelData.title
+                                        font.family: Theme.fontUi
                                         textFormat: Text.PlainText
                                         color: Theme.text
                                         font.pixelSize: Theme.fsMd
@@ -1012,7 +1027,10 @@ Item {
                                         visible: text.length > 0
                                         text: hit.modelData.hint || ""
                                         textFormat: Text.PlainText
-                                        color: Theme.textDim
+                                        color: Theme.textMuted
+                                        font.family: Theme.fontUi
+                                        maximumLineCount: 2
+                                        wrapMode: Text.Wrap
                                         font.pixelSize: Theme.fsSm
                                         elide: Text.ElideRight
                                     }
@@ -1032,7 +1050,13 @@ Item {
                                     font.pixelSize: Theme.fsSm
                                     elide: Text.ElideRight
                                 }
-                                Icon { name: "chevron-right"; size: Theme.iconSize - 2; color: Theme.textDim }
+                                KeyHint {
+                                    id: returnKey
+                                    visible: hit.current && hit.width > Theme.px(505) && hit.modelData.kind !== "key"
+                                    keys: "Enter"
+                                    always: true
+                                }
+                                Icon { visible: !returnKey.visible; name: "chevron-right"; size: Theme.iconSize - 2; color: Theme.textMuted }
                             }
                             ClickArea {
                                 id: hitAction
@@ -1605,6 +1629,10 @@ Item {
         sectionsOpen = false;
         searchDetail = false;
         resultScope = "";
+        if (settingsSearch.activeFocus && root.showResults) {
+            resultsList.currentIndex = root.resultRows.length ? 0 : -1;
+            resultsList.positionViewAtBeginning();
+        }
         Qt.callLater(root._applySearchMarks);
     }
     onNavSelectionChanged: Qt.callLater(root._revealNavActive)
@@ -1794,9 +1822,9 @@ Item {
             textFormat: Text.PlainText
             text: block.compactTasks ? block.meta.title : block.heading
             color: Theme.text
-            // Mockups 5A / 21: the page's heading is the screen's title.
+            Accessible.role: Accessible.Heading
             font.family: Theme.fontDisplay
-            font.pixelSize: Theme.fsScreenTitle
+            font.pixelSize: root.shortPage ? Theme.fsDayTitleSmall : Theme.fsScreenTitle
             font.weight: Theme.fwHeading
             wrapMode: Text.Wrap
         }
@@ -2454,6 +2482,7 @@ Item {
     component GeneralCard: Rectangle {
         id: card
         property string title: ""
+        property string section: ""
         default property alias content: cardCol.data
         property alias trailing: trailSlot.data
         // Two equal halves in the grid: the same preferred width for both.
@@ -2477,14 +2506,40 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.spMd
-                Text {
+                Item {
                     Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: card.title
-                    color: Theme.text
-                    font.pixelSize: Theme.fsMd
-                    font.weight: root.quiet ? Theme.fwTitle : Theme.fwHeading
-                    elide: Text.ElideRight
+                    implicitHeight: Math.max(Theme.px(24), cardTitle.implicitHeight)
+                    Text {
+                        id: cardTitle
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(0, parent.width - (sectionArrow.visible ? sectionArrow.width + Theme.spXs : 0))
+                        textFormat: Text.PlainText
+                        text: card.title
+                        color: cardLink.hovered ? Theme.accent : Theme.text
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsMd
+                        font.weight: Theme.fwTitle
+                        wrapMode: Text.Wrap
+                    }
+                    Icon {
+                        id: sectionArrow
+                        visible: !!card.section
+                        x: Math.min(cardTitle.width, cardTitle.paintedWidth) + Theme.spXs
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: cardLink.hovered ? Theme.accent : Theme.textMuted
+                        name: "chevron-right"
+                        size: Theme.iconSize - 3
+                    }
+                    ClickArea {
+                        id: cardLink
+                        objectName: "settings-general-visit-" + card.section
+                        visible: !!card.section
+                        label: visible ? (root._sectionMeta(card.section) || {}).title || card.title : ""
+                        onActivated: {
+                            if (root.openSection(card.section)) Qt.callLater(root.enterPage);
+                        }
+                    }
                 }
                 Row {
                     id: trailSlot
@@ -2739,6 +2794,7 @@ Item {
 
                 GeneralCard {
                     objectName: "settings-general-theme-card"
+                    section: "appearance"
                     title: I18n.t("settings.appearance.theme")
                     SegControl {
                         pills: true
@@ -2756,6 +2812,7 @@ Item {
                 }
                 GeneralCard {
                     objectName: "settings-general-keymap-card"
+                    section: "shortcuts"
                     title: I18n.t("settings.keys.scheme")
                     SegControl {
                         pills: true
@@ -2772,6 +2829,7 @@ Item {
                 }
                 GeneralCard {
                     objectName: "settings-general-notif-card"
+                    section: "notifications"
                     title: I18n.t("settings.general.notif")
                     trailing: [
                         ToggleSwitch {
@@ -3956,6 +4014,7 @@ Item {
                             CalendarSubscriptionsCard {
                                 id: sourceCard
                                 embedded: true
+                                onCloseRequested: icsPopup.dismissTop()
                                 width: sourceScroll.contentWidth
                                 height: implicitHeight
                             }
@@ -8346,7 +8405,7 @@ Item {
                         helpReader.close();
                         AppController.currentView = target;
                     } else if (["palette.open", "profile.open", "quick-capture", "app.report",
-                                "people.open", "retro.open", "devtools.open"].indexOf(target) >= 0) {
+                                "people.open", "retro.open", "devtools.open", "workspace.customize"].indexOf(target) >= 0) {
                         helpReader.close();
                         Qt.callLater(() => root.actionRequested(target));
                     }

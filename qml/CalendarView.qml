@@ -150,18 +150,35 @@ Item {
         columns: root.trayBelow || !tray.visible ? 1 : 2
         rowSpacing: 0
         columnSpacing: 0
-        Flow {
+        // Keep creation at the same edge even when a filter, hidden layer
+        // or the optional planning tray is active. Warnings have their own
+        // line so a long calendar name can't displace the primary action.
+        GridLayout {
             id: toolsRow
+            objectName: "calendar-tools"
             Layout.columnSpan: calendarLayout.columns
             Layout.fillWidth: true
-            Layout.leftMargin: Theme.pagePadX
-            Layout.rightMargin: Theme.pagePadX
+            Layout.fillHeight: false
+            Layout.minimumWidth: 0
+            Layout.maximumWidth: Number.POSITIVE_INFINITY
+            Layout.leftMargin: split ? Theme.spMd : Theme.pagePadX
+            Layout.rightMargin: split ? Theme.spMd : Theme.pagePadX
             Layout.bottomMargin: Theme.spMd
-            spacing: Theme.spSm
+            columnSpacing: Theme.spSm
+            rowSpacing: Theme.spSm
+            columns: split ? 2 : 3
+            readonly property bool compact: width < Theme.px(760) || root.height < Theme.px(650)
+            readonly property bool split: root.width < Theme.px(485)
             PillButton {
                 id: layers
+                Layout.row: 0
+                Layout.column: 0
+                Layout.alignment: Qt.AlignLeft | Qt.AlignTop
+                // Measure against the calendar. The grid derives its own maximum from this button.
+                Layout.maximumWidth: toolsRow.split ? Math.max(0, root.width - 2 * Theme.spMd - create.implicitWidth - toolsRow.columnSpacing) : implicitWidth
                 objectName: "calendar-layers"
-                small: true
+                actionHint: I18n.t("calendar.visibilityHint")
+                small: toolsRow.compact
                 selected: layerMenu.visible || layerMenu.selectedIds.length < 4
                 text: I18n.t("calendar.layers") + (layerMenu.selectedIds.length < 4
                       ? " · " + layerMenu.selectedIds.length + "/4" : "") + " ▾"
@@ -179,57 +196,97 @@ Item {
                     onPicked: (id) => Theme.setCalendarLayer(id, !Theme.calendarLayers[id])
                 }
             }
-            PillButton {
-                objectName: "calendar-find-meeting"
-                small: true
-                shortcutId: "cal.findMeeting"
-                text: I18n.t("calendar.findMeeting")
-                onClicked: root.findMeetingRequested()
-            }
-            PillButton {
-                objectName: "calendar-task-filter"
-                visible: root.filteringTasks
-                small: true
-                text: I18n.t("calendar.taskFilter")
-                onClicked: root.resetFilterRequested()
-            }
-            PillButton {
-                id: sourceWarning
-                objectName: "calendar-source-warning"
-                visible: !!root.sourceNotice
-                small: true
-                enabled: !!root.sourceNotice && root.sourceNotice.canRefresh && !root.sourceNotice.source.busy
-                width: Math.min(implicitWidth, toolsRow.width)
-                opacity: 1
-                actionHint: text
-                text: root.sourceNotice ? root.sourceNotice.text + (root.sourceNotice.source.busy ? " · " + I18n.t("calsub.status.busy")
-                      : root.sourceNotice.canRefresh ? " ↻" : "") : ""
-                contentItem: Text {
-                    text: sourceWarning.text
-                    textFormat: Text.PlainText
-                    color: Theme.warning
-                    font.pixelSize: Theme.fsSm
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 2
-                    elide: Text.ElideRight
+            Flow {
+                id: secondary
+                Layout.column: toolsRow.split ? 0 : 1
+                Layout.columnSpan: toolsRow.split ? 2 : 1
+                Layout.row: toolsRow.split ? 1 : 0
+                Layout.fillWidth: true
+                Layout.preferredWidth: 0
+                Layout.minimumWidth: 0
+                spacing: Theme.spSm
+                readonly property bool narrow: width < Theme.px(295)
+                readonly property bool iconSearch: width < Theme.px(195) || (root.filteringTasks && narrow)
+                PillButton {
+                    objectName: "calendar-find-meeting"
+                    width: Math.min(secondary.iconSearch ? Theme.chipH : implicitWidth, Math.max(0, secondary.width))
+                    leftPadding: secondary.iconSearch ? 0 : Theme.spMd + findIcon.width + Theme.spSm
+                    Accessible.name: actionHint
+                    Icon {
+                        id: findIcon
+                        name: "search"
+                        color: Theme.textMuted
+                        size: Theme.fsSm
+                        anchors.left: parent.left
+                        anchors.leftMargin: secondary.iconSearch ? Math.floor((parent.width - width) / 2) : Theme.spMd
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    small: toolsRow.compact
+                    shortcutId: "cal.findMeeting"
+                    text: secondary.iconSearch ? "" : I18n.t(secondary.narrow ? "calendar.findShort" : "calendar.findMeeting")
+                    actionHint: I18n.t("calendar.findMeeting")
+                    onClicked: root.findMeetingRequested()
                 }
-                onClicked: if (root.sourceNotice) AppController.refreshCalendarSubscription(root.sourceNotice.source.id)
+                PillButton {
+                    objectName: "calendar-task-filter"
+                    visible: root.filteringTasks
+                    small: toolsRow.compact
+                    width: Math.min(implicitWidth, secondary.width)
+                    text: I18n.t(secondary.narrow ? "calendar.clearShort" : "calendar.taskFilter")
+                    actionHint: I18n.t("calendar.taskFilter")
+                    onClicked: root.resetFilterRequested()
+                }
+                PillButton {
+                    objectName: "calendar-tray-toggle"
+                    visible: tray.totalCount > 0
+                    small: toolsRow.compact
+                    width: Math.min(implicitWidth, secondary.width)
+                    text: secondary.narrow ? I18n.t("calendar.planShort") + " · " + tray.totalCount : actionHint
+                    actionHint: I18n.t(tray.deadlineItems.length ? "tray.plan" : "tray.title") + " · " + tray.totalCount
+                    selected: root.trayOpen
+                    onClicked: root.setTrayOpen(!root.trayOpen)
+                }
             }
             PillButton {
-                objectName: "calendar-tray-toggle"
-                visible: tray.totalCount > 0
-                small: true
-                text: I18n.t(tray.deadlineItems.length ? "tray.plan" : "tray.title") + " · " + tray.totalCount
-                selected: root.trayOpen
-                onClicked: root.setTrayOpen(!root.trayOpen)
-            }
-            PillButton {
+                id: create
                 objectName: "calendar-new-event"
-                small: true
+                Layout.column: toolsRow.split ? 1 : 2
+                Layout.row: 0
+                primary: true
+                Layout.alignment: Qt.AlignRight | Qt.AlignTop
+                small: toolsRow.compact
                 text: "+ " + I18n.t("calendar.meeting")
+                actionHint: I18n.t("calendar.empty.newNoKey")
                 shortcutId: "cal.newEvent"
                 onClicked: root.newMeetingRequested()
             }
+        }
+        PillButton {
+            id: sourceWarning
+            objectName: "calendar-source-warning"
+            visible: !!root.sourceNotice
+            small: toolsRow.compact
+            enabled: !!root.sourceNotice && root.sourceNotice.canRefresh && !root.sourceNotice.source.busy
+            Layout.columnSpan: calendarLayout.columns
+            Layout.leftMargin: Theme.pagePadX
+            Layout.rightMargin: Theme.pagePadX
+            Layout.maximumWidth: Math.max(0, calendarLayout.width - Theme.pagePadX * 2)
+            Layout.bottomMargin: Theme.spSm
+            Layout.alignment: Qt.AlignLeft
+            opacity: 1
+            actionHint: text
+            text: root.sourceNotice ? root.sourceNotice.text + (root.sourceNotice.source.busy ? " · " + I18n.t("calsub.status.busy")
+                  : root.sourceNotice.canRefresh ? " ↻" : "") : ""
+            contentItem: Text {
+                text: sourceWarning.text
+                textFormat: Text.PlainText
+                color: Theme.warning
+                font.pixelSize: Theme.fsSm
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+            onClicked: if (root.sourceNotice) AppController.refreshCalendarSubscription(root.sourceNotice.source.id)
         }
         ColumnLayout {
             Layout.fillWidth: true

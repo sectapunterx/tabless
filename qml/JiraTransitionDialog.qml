@@ -14,7 +14,7 @@ QQC.Popup {
     QQC.Overlay.modal: ModalScrim {}
     readonly property bool compact: !QQC.Overlay.overlay || QQC.Overlay.overlay.width < Theme.px(930)
                                     || QQC.Overlay.overlay.height < Theme.px(660)
-    width: Theme.popupWidth(Theme.px(root.compact ? 526 : 646), QQC.Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(root.compact ? 580 : 700), QQC.Overlay.overlay)
     height: Theme.popupHeight(Math.max(Theme.px(226), content.implicitHeight + 2 * padding), QQC.Overlay.overlay)
     padding: root.compact ? Theme.spLg : Theme.inset
     closePolicy: QQC.Popup.NoAutoClose
@@ -97,6 +97,7 @@ QQC.Popup {
     onOpened: {
         scroll.contentItem.contentY = 0;
         if (root.choices.length > 1) which.forceActiveFocus(Qt.TabFocusReason);
+        else if (details.focusKey) details.focusProblem();
         else cancel.forceActiveFocus(Qt.TabFocusReason);
     }
     onAboutToHide: discard.close()
@@ -113,6 +114,7 @@ QQC.Popup {
             root.sending = false;
             root.awaitingLateReply = false;
             root.error = error;
+            if (error) scroll.contentItem.contentY = 0;
             discard.close();
             if (!error) root.close();
             else {
@@ -153,6 +155,35 @@ QQC.Popup {
         spacing: root.compact ? Theme.spSm : Theme.spMd
         Keys.onShortcutOverride: event => { if (event.key === Qt.Key_Escape) event.accepted = true; }
         Keys.onEscapePressed: event => { if (!event.isAutoRepeat) root.dismissTop(); }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spSm
+            TicketSource { provider: "jira" }
+            Caption {
+                Layout.minimumWidth: 0
+                text: [root.form.issue, root.form.title].filter(Boolean).join(" · ")
+                font.weight: Theme.fwHeading
+                font.pixelSize: root.compact ? Theme.fsMd : Theme.fsLg
+                color: Theme.text
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                HoverHandler { id: titleHover }
+                QQC.ToolTip.visible: titleHover.hovered && truncated
+                QQC.ToolTip.text: text
+            }
+        }
+        Caption {
+            objectName: "jira-workflow-source"
+            Layout.minimumWidth: 0
+            visible: text.length > 0
+            text: [root.account, root.form.url].filter(Boolean).join(" · ")
+            maximumLineCount: 1
+            elide: Text.ElideMiddle
+            wrapMode: Text.NoWrap
+            HoverHandler { id: addressHover }
+            QQC.ToolTip.visible: addressHover.hovered && truncated
+            QQC.ToolTip.text: text
+        }
         QQC.ScrollView {
             id: scroll
             objectName: "jira-workflow-scroll"
@@ -175,17 +206,6 @@ QQC.Popup {
                     visible: !!root.error
                     text: root.error
                     color: Theme.warning
-                }
-                Caption {
-                    text: [root.form.issue, root.form.title].filter(Boolean).join(" · ")
-                    font.weight: Theme.fwTitle
-                    font.pixelSize: Theme.fsMd
-                    color: Theme.text
-                }
-                Caption {
-                    objectName: "jira-workflow-source"
-                    visible: text.length > 0
-                    text: [root.account, root.form.url].filter(Boolean).join("\n")
                 }
                 AppComboBox {
                     id: which
@@ -214,6 +234,8 @@ QQC.Popup {
                         : [root.form.from, root.selected.status].filter(Boolean).join(" → ")
                           + (!which.visible && root.selected.label && root.selected.label !== root.selected.status
                              ? " · " + root.selected.label : "")
+                    font.pixelSize: Theme.fsMd
+                    font.weight: Theme.fwTitle
                     color: !root.choices.length ? Theme.warning : Theme.text
                 }
                 SelectableText {
@@ -251,6 +273,17 @@ QQC.Popup {
         Caption {
             visible: !root.stale && (root.sending || !!details.feedback)
             text: root.sending ? I18n.t("ticketForm.wait") : details.feedback
+            readonly property bool canFocus: !root.sending && !root.stale && !!details.focusKey
+            color: canFocus ? Theme.link : Theme.textMuted
+            font.underline: jump.hovered || jump.keyboardFocused
+            ClickArea {
+                id: jump
+                objectName: "jira-workflow-focus-problem"
+                enabled: parent.canFocus
+                label: parent.text
+                tip: label
+                onActivated: details.focusProblem()
+            }
             maximumLineCount: 2
             elide: Text.ElideRight
         }

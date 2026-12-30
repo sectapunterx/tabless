@@ -196,7 +196,7 @@ TestCase {
         capture.close();
     }
 
-    function test_block_p0_finds_one_task_and_d_closes_it() {
+    function test_block_p0_finds_one_task_and_enter_completes_only_the_found_set() {
         const cmd = openLine();
         type("block p0 cmdlprobe");
         tryVerify(function () { return cmd.chips.length === 2; }, 1000, "chips: " + JSON.stringify(cmd.chips));
@@ -207,7 +207,7 @@ TestCase {
         compare(cmd._matches[0].taskId, "CMDL-1");
         const done = indexOfAction(cmd, "doneFound");
         verify(done > 0, "no Mark done row");
-        compare(cmd._matches[done].keys, AppController.shortcutText("task.done"));
+        compare(cmd._matches[done].keys, "", "the board shortcut acts on the selection, not on all matches");
         compare(cmd._matches[done].label, I18n.count(1, "cmd.doneFound"));
         while (cmd._selectedIdx < done) keyClick(Qt.Key_Down);
         keyClick(Qt.Key_Return);

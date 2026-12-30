@@ -52,7 +52,23 @@ TestCase {
         compare(b.contentItem.text, "Create");
     }
 
-    // DG-005 (X/N-Dlg-Small): every button is outlined, none is filled.
+    function test_shortcut_yields_to_the_label_without_interpreting_markup() {
+        const b = make('import TodoCpp; PillButton { text: "Send <b> & <tag>"; keyHint: "Ctrl+<"; width: 420; height: 38 }');
+        const hint = findChild(b, "pill-shortcut");
+        compare(b.contentItem.textFormat, Text.PlainText);
+        compare(b.contentItem.text, b.text);
+        tryVerify(() => !!hint.item && hint.visible);
+        compare(hint.item.text, "Ctrl+<");
+        const natural = b.implicitWidth;
+        b.width = natural - Theme.spSm;
+        tryVerify(() => !hint.visible && !b.contentItem.truncated);
+        compare(b.implicitWidth, natural);
+        compare(b.Accessible.description, "Ctrl+<");
+        b.width = natural;
+        tryVerify(() => hint.visible && !b.contentItem.truncated);
+        verify(hint.mapToItem(b, hint.width, 0).x <= b.width);
+    }
+
     // Neutral: the quiet line and the muted label.
     function test_neutral_style() {
         const b = make('import TodoCpp; PillButton { text: "n"; width: 120; height: 32 }');
@@ -66,13 +82,23 @@ TestCase {
         compare(b.contentItem.font.weight, Theme.fwBody);
         compare(b.contentItem.font.pixelSize, Theme.fsMd);
     }
-    // Primary: the brighter line and the bright label — never a lavender fill.
+    // Primary uses the theme accent in filled layouts and the stronger line in quiet mode.
     function test_primary_style() {
         const b = make('import TodoCpp; PillButton { text: "p"; primary: true }');
         parkCursor();
-        verify(Qt.colorEqual(b.background.color, "#00000000"), "primary is not filled");
-        verify(Qt.colorEqual(b.background.border.color, Theme.buttonLinePrimary), "primary has the brighter line");
-        verify(Qt.colorEqual(b.contentItem.color, Theme.buttonTextPrimary), "primary label is the bright text");
+        const before = AppController.appSettingsJson;
+        try {
+            Style.apply("bold");
+            verify(Qt.colorEqual(b.background.color, Theme.accent));
+            verify(Qt.colorEqual(b.contentItem.color, Theme.textOnAccent));
+            compare(b.background.border.color.a, 0);
+            Style.apply("quiet");
+            compare(b.background.color.a, 0);
+            verify(Qt.colorEqual(b.background.border.color, Theme.buttonLinePrimary));
+            verify(Qt.colorEqual(b.contentItem.color, Theme.buttonTextPrimary));
+        } finally {
+            AppController.appSettingsJson = before;
+        }
     }
     // Danger: a danger line and a danger label.
     function test_danger_style() {
@@ -94,7 +120,7 @@ TestCase {
         const b = make('import TodoCpp; PillButton { text: "flip"; width: 120; height: 32 }');
         parkCursor();
         b.primary = true;
-        verify(Qt.colorEqual(b.background.border.color, Theme.buttonLinePrimary), "flip to primary must restyle");
+        verify(Qt.colorEqual(b.background.color, Style.fills ? Theme.accent : "#00000000"), "flip to primary must restyle");
         b.primary = false;
         b.danger = true;
         verify(Qt.colorEqual(b.contentItem.color, Theme.danger), "flip to danger must restyle");

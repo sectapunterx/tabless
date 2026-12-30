@@ -26,7 +26,7 @@ Popup {
     padding: 0
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
-    width: Theme.popupWidth(Theme.px(hasText ? 920 : 720), Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(hasText ? 996 : 786), Overlay.overlay)
     height: Theme.popupHeight(implicitHeight, Overlay.overlay)
     readonly property bool compact: width < Theme.px(730) || (parent && parent.height < Theme.px(620))
     readonly property bool narrow: width < Theme.px(560)
@@ -48,8 +48,32 @@ Popup {
     property bool writable: false
     property bool expanded: false
     readonly property bool hasText: rows.some(r => r.field === "body" || r.field === "title")
-    readonly property bool sendsStatus: writable && rows.some(r => r.field === "status") && pickOf("status") === "mine"
+    readonly property bool keepsStatus: writable && IntegrationActivity.canPublishStatus(_ticket)
+                                         && rows.some(r => r.field === "status") && pickOf("status") === "mine"
+    readonly property bool sendsStatus: keepsStatus && !IntegrationActivity.columnLock(_ticket)
     readonly property string destination: [_tracker, _ticket.project, _ticket.key].filter(Boolean).join(" · ")
+    readonly property bool savesText: rows.some(r => root.pickOf(r.field) === "theirs" && (
+         (r.field === "title" && !!root._ticket.remoteTitle && root.task.title !== root._ticket.remoteTitle)
+         || (r.field === "body" && !!String(root.task.desc || "").trim() && root.task.desc !== (root._ticket.remoteBody || ""))))
+
+    function copyValue(row, side) {
+        if (!row || root.owner !== AppController.activeProfileId || !root.visible) return;
+        const raw = side === "theirs" ? (row.remoteStatus || row.rawTheirs) : row.rawMine;
+        const value = raw === undefined ? row[side] : raw;
+        if (!value) {
+            AppController.showToast(I18n.t("conflict.emptyValue"));
+            return;
+        }
+        AppController.copyToClipboard(String(value));
+        AppController.showToast(I18n.t("conflict.copied").arg(row.label));
+    }
+    function mappedStatus(ticket) {
+        const name = root.statusName(ticket.remoteColumn);
+        const remote = String(ticket.remoteStatus || "").trim();
+        if (!remote) return name;
+        if (name.toLowerCase() === remote.toLowerCase()) return remote;
+        return ticket.remoteColumn ? remote + " → " + name : remote;
+    }
 
     function showFor(t) {
         root.owner = AppController.activeProfileId;
@@ -77,7 +101,7 @@ Popup {
         const k = t.ticket || {};
         return JSON.stringify([t.id, t.status, t.title, t.desc, t.priority, k.provider,
             k.key, k.project, k.issueType, k.url, k.conflicts, k.remoteStatus,
-            k.remoteColumn, k.remoteTitle, k.remoteBody, k.remotePriority]);
+            k.remoteColumn, k.remoteTitle, k.remoteBody, k.remotePriority, k.gone, k.outOfScope, k.review]);
     }
 
     function statusName(id) {
@@ -107,17 +131,18 @@ Popup {
         if (theirs.length > 0) return I18n.t("conflict.whenTheirs").arg(root._tracker).arg(theirs);
         return I18n.t("conflict.pick");
     }
-    // What the choice never touches: the person's own layer.
+    // A selected remote title or description archives the replaced text in this card's personal notes.
     readonly property string unchanged: {
         const t = root.task || ({});
-        const parts = [I18n.t("conflict.unchanged.notes")];
+        const parts = root.savesText ? [] : [I18n.t("conflict.unchanged.notes")];
         const due = t.dueAt;
         if (due && due.getTime && !isNaN(due.getTime()))
             parts.push(I18n.t("conflict.unchanged.due").arg(I18n.fmtDate(due, "weekdayDay")));
         const labels = (t.labels || []).map(l => l.id || l.name || String(l)).filter(s => s.length > 0);
         if (labels.length > 0) parts.push(I18n.t("conflict.unchanged.labels").arg(labels.join(", ")));
         parts.push(I18n.t("conflict.unchanged.links"));
-        return I18n.t("conflict.unchanged").arg(parts.join(", "));
+        return (root.savesText ? I18n.t("conflict.keptInNotes") + "\n" : "")
+            + I18n.t("conflict.unchanged").arg(parts.join(", "));
     }
 
     // One row per conflicting field: what Tabless has, what the tracker has.
@@ -143,6 +168,7 @@ Popup {
             else if (f === "status")
                 out.push({ field: f, label: I18n.t("ticket.conflict.status"),
                            mine: root.statusName(t.status), theirs: root.statusName(k.remoteColumn),
+                           displayTheirs: root.mappedStatus(k), remoteStatus: String(k.remoteStatus || ""),
                            mineCat: AppController.statusCategory(t.status || ""),
                            theirsCat: AppController.statusCategory(k.remoteColumn || "") });
         }
@@ -175,6 +201,9 @@ Popup {
     // The task map is a snapshot; the dialog follows the live row.
     Connections {
         target: AppController
+        function onActiveProfileChanged() {
+            if (root.visible && root.owner !== AppController.activeProfileId) root.close();
+        }
         function onTrackerConflictResolved(taskId) {
             if (!root.opened || !root.task || taskId !== root.task.id) return;
             root.close();
@@ -206,8 +235,8 @@ Popup {
             text: I18n.t("conflict.title").arg(root._ticket.displayKey || root._ticket.key || root.task.id || "").arg(root._tracker)
             textFormat: Text.PlainText
             color: Theme.text
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsLg
+            font.family: Theme.fontDisplay
+            font.pixelSize: root.compact ? Theme.fsLg : Theme.typeStep(2)
             font.weight: Theme.fwHeading
             wrapMode: Text.Wrap
         }
@@ -260,15 +289,17 @@ Popup {
                     required property string modelData
                     readonly property bool mine: modelData === "mine"
                     width: grid.cellW
-                    height: pickAll.visible ? pickAll.implicitHeight : heading.implicitHeight
+                    height: Math.max(heading.implicitHeight, pickAll.visible ? pickAll.implicitHeight : 0)
                     Text {
                         id: heading
-                        visible: !pickAll.visible
-                        width: parent.width
+                        visible: !pickAll.visible || !root.compact
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(0, parent.width - (pickAll.visible ? pickAll.width + Theme.spSm : 0))
                         leftPadding: Theme.spMd
                         textFormat: Text.PlainText
                         text: side.mine ? I18n.t("conflict.mine") : I18n.t("conflict.theirs").arg(root._tracker)
-                        color: Theme.textMuted
+                        color: Theme.text
+                        font.weight: Theme.fwHeading
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsSm
                         wrapMode: Text.Wrap
@@ -277,8 +308,13 @@ Popup {
                         id: pickAll
                         objectName: "sync-conflict-all-" + side.modelData
                         visible: root.rows.length > 1
+                        anchors.right: root.compact ? undefined : parent.right
+                        anchors.rightMargin: Theme.spSm
+                        width: Math.min(implicitWidth, parent.width)
                         small: true
-                        text: side.mine ? I18n.t("conflict.allMine") : I18n.t("conflict.allTheirs").arg(root._tracker)
+                        text: !root.compact ? I18n.t("conflict.selectColumn")
+                              : side.mine ? I18n.t("conflict.allMine") : I18n.t("conflict.allTheirs").arg(root._tracker)
+                        actionHint: side.mine ? I18n.t("conflict.allMine") : I18n.t("conflict.allTheirs").arg(root._tracker)
                         onClicked: root.pickAll(side.modelData)
                     }
                 }
@@ -324,7 +360,16 @@ Popup {
             Keys.onDownPressed: { root._row = Math.min(root.rows.length - 1, root._row + 1); reveal(); }
             Keys.onLeftPressed: choose(root._row, "mine")
             Keys.onRightPressed: choose(root._row, "theirs")
+            Keys.onShortcutOverride: event => {
+                if (event.matches(StandardKey.Copy)) event.accepted = true;
+            }
             Keys.onPressed: event => {
+                if (event.matches(StandardKey.Copy)) {
+                    event.accepted = true;
+                    const entry = root.rows[root._row];
+                    if (entry && !event.isAutoRepeat) root.copyValue(entry, root.pickOf(entry.field));
+                    return;
+                }
                 if (event.modifiers !== Qt.NoModifier
                         || ![Qt.Key_PageDown, Qt.Key_PageUp, Qt.Key_Home, Qt.Key_End].includes(event.key)) return;
                 const end = Math.max(0, contentHeight - height);
@@ -383,6 +428,8 @@ Popup {
                             width: grid.cellW
                             height: row.height - row.labelHeight
                             field: row.modelData.label
+                            entry: row.modelData
+                            source: "mine"
                             side: I18n.t("conflict.mine")
                             text: root.expanded && row.modelData.rawMine !== undefined ? row.modelData.rawMine || "—" : row.modelData.mine
                             category: row.modelData.mineCat || ""
@@ -398,8 +445,12 @@ Popup {
                             width: grid.cellW
                             height: row.height - row.labelHeight
                             field: row.modelData.label
+                            entry: row.modelData
+                            source: "theirs"
                             side: I18n.t("conflict.theirs").arg(root._tracker)
-                            text: root.expanded && row.modelData.rawTheirs !== undefined ? row.modelData.rawTheirs || "—" : row.modelData.theirs
+                            text: root.expanded && row.modelData.rawTheirs !== undefined
+                                  ? row.modelData.rawTheirs || "—"
+                                  : row.modelData.displayTheirs || row.modelData.theirs
                             category: row.modelData.theirsCat || ""
                             picked: row.pick === "theirs"
                             cursor: row.cursor && picked
@@ -415,7 +466,7 @@ Popup {
                     textFormat: Text.PlainText
                     color: Theme.textMuted
                     font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsXs
+                    font.pixelSize: Theme.fsSm
                     wrapMode: Text.Wrap
                 }
             }
@@ -426,8 +477,9 @@ Popup {
             Layout.topMargin: Theme.spMd
             Layout.leftMargin: root.inset
             Layout.rightMargin: root.inset
-            visible: root.sendsStatus
-            text: I18n.t("conflict.sendStatus").arg(root.statusName(root.task.status)).arg(root.destination)
+            visible: root.keepsStatus
+            text: root.sendsStatus ? I18n.t("conflict.sendStatus").arg(root.statusName(root.task.status)).arg(root.destination)
+                                   : I18n.t("conflict.heldStatus").arg(root._tracker)
             textFormat: Text.PlainText
             font.pixelSize: Theme.fsSm
             color: Theme.text
@@ -449,7 +501,7 @@ Popup {
                 text: I18n.t(root.sendsStatus ? "conflict.applyAndSend" : "conflict.apply")
                 primary: true
                 solid: Style.fills
-                keyHint: root.narrow ? "" : "↵"
+                keyHint: root.narrow || !Style.keyHints || (root.sendsStatus && !activeFocus) ? "" : "↵"
                 onClicked: root.apply()
             }
         }
@@ -459,6 +511,8 @@ Popup {
         id: cell
         required property string field
         required property string side
+        required property string source
+        required property var entry
         property string text: ""
         property string category: ""
         property bool picked: false
@@ -470,9 +524,9 @@ Popup {
             anchors.fill: parent
             anchors.topMargin: 1
             radius: Theme.radiusMd
-            color: cell.picked ? Theme.panel3 : (action.hovered ? Theme.panel2 : "transparent")
+            color: cell.picked ? Theme.workFill : (action.hovered ? Theme.rowHighlight : "transparent")
             border.width: cell.cursor ? 2 : cell.picked ? 1 : 0
-            border.color: cell.cursor ? Theme.focusRing : Theme.buttonLinePrimary
+            border.color: cell.cursor ? Theme.focusRing : Theme.workEdge
         }
         RowLayout {
             anchors.top: parent.top
@@ -514,7 +568,16 @@ Popup {
             checked: cell.picked
             label: [cell.field, cell.side, cell.text].join(" · ")
             showTip: false
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onContextRequested: (x, y) => copyMenu.popup(action, x, y)
             onActivated: cell.chosen()
+        }
+        AppMenu {
+            id: copyMenu
+            AppMenuItem {
+                text: I18n.t("conflict.copyValue").arg(cell.field)
+                onTriggered: root.copyValue(cell.entry, cell.source)
+            }
         }
     }
 }

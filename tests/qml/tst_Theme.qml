@@ -88,22 +88,26 @@ TestCase {
     // still carries an old seeded default ("IBM Plex Sans", or the upstream
     // "Golos Text" / "JetBrains Mono" of 0.6.0) gets the bundled "Tabless ..."
     // faces; a font the user picked stays in front.
-    // 0.9.3 (owner): Inter for the text, Golos Text kept for headings. A
-    // 0.9.x install saved "Tabless Golos Text" as its UI font: it gets Inter
-    // too. A face the user picked is used for the headings as well.
-    function test_headings_keep_golos() {
+    // A saved font choice takes precedence over the new default, including
+    // when the user explicitly picked the previous default.
+    function test_headings_follow_the_selected_face() {
         const saved = AppController.appSettingsJson;
         try {
             AppController.appSettingsJson = JSON.stringify({ appearance: { fontUI: "Tabless Golos Text" } });
+            compare(Theme.fontUi, "Tabless Onest");
+            compare(Theme.fontDisplay, "Tabless Onest");
+            AppController.appSettingsJson = JSON.stringify({ appearance: { fontFace: "inter" } });
             compare(Theme.fontUi, "Tabless Inter");
             compare(Theme.fontDisplay, "Tabless Golos Text");
+            AppController.appSettingsJson = JSON.stringify({ appearance: { fontFace: "golos" } });
+            compare(Theme.fontUi, "Tabless Golos Text");
             AppController.appSettingsJson = JSON.stringify({ appearance: { fontUI: "Tabless JetBrains Mono" } });
             compare(Theme.fontDisplay, "Tabless JetBrains Mono");
         } finally {
             AppController.appSettingsJson = saved;
         }
     }
-    function test_fontui_defaults_to_bundled_golos() {
+    function test_fontui_defaults_to_bundled_onest() {
         const saved = AppController.appSettingsJson;
         AppController.appSettingsJson = JSON.stringify({});
         const fresh = Theme.fontUi;
@@ -130,28 +134,28 @@ TestCase {
 
         // One family each: Qt reads font.family as a single name, so a
         // "A, B, sans-serif" list matched nothing and drew in the system font.
-        compare(fresh, "Tabless Inter");
+        compare(fresh, "Tabless Onest");
         compare(freshMono, "Tabless JetBrains Mono");
-        compare(seeded, "Tabless Inter");
-        compare(seeded060, "Tabless Inter");
+        compare(seeded, "Tabless Onest");
+        compare(seeded060, "Tabless Onest");
         compare(seeded060Mono, "Tabless JetBrains Mono");
-        compare(legacy, "Tabless Inter");
-        compare(seeded080, "Tabless Inter");
+        compare(legacy, "Tabless Onest");
+        compare(seeded080, "Tabless Onest");
         compare(seeded080Mono, "Tabless JetBrains Mono");
         compare(custom, "Tabless JetBrains Mono");
-        compare(missing, "Tabless Inter");
+        compare(missing, "Tabless Onest");
         compare(missingMono, "Tabless JetBrains Mono");
     }
 
     // quick_test_main registers the bundled fonts as main() does, so a Text
     // set in Theme's fonts really draws in them, at the weights the UI uses;
-    // a Text with no family of its own gets Golos Text too (the application
+    // a Text with no family of its own gets Inter (the application
     // font), not the system UI font.
     Text { id: uiProbe; text: "Ж"; font.family: Theme.fontUi; font.weight: Font.DemiBold }
     Text { id: monoProbe; text: "0"; font.family: Theme.fontMono; font.weight: Font.Medium }
     Text { id: plainProbe; text: "a" }
     function test_bundled_fonts_resolve() {
-        compare(uiProbe.fontInfo.family, "Tabless Inter");
+        compare(uiProbe.fontInfo.family, "Tabless Onest");
         compare(uiProbe.fontInfo.weight, Font.DemiBold);
         compare(monoProbe.fontInfo.family, "Tabless JetBrains Mono");
         compare(monoProbe.fontInfo.weight, Font.Medium);
@@ -456,7 +460,10 @@ TestCase {
             // A heap 2 theme names its own card, a few L* above the ground
             // (the mockup's #13161b on #0c0e11); the others derive 8–10.
             const own = t.colors.card !== undefined;
-            if (own ? (dL < 2 || dL > 6) : (dL < 8 || dL > 10))
+            // The borderless default desk separates columns by a 7 L*
+            // step. Keep that deliberate contrast on high-DPI screens.
+            if (t.id === "heap-ink" ? (dL < 6.5 || dL > 7.5)
+                : own ? (dL < 2 || dL > 6) : (dL < 8 || dL > 10))
                 fails.push(t.id + ": card is " + dL.toFixed(1) + " L* above bg");
             if (Theme.cardBorder.a !== 0) fails.push(t.id + ": dark card has a border");
         }
@@ -590,12 +597,12 @@ TestCase {
         AppController.appSettingsJson = saved;
         AppController.theme = savedTheme;
 
-        compare(d.bg, "#141414");
-        compare(d.panel, "#1b1b1b");
+        compare(d.bg, "#17171b");
+        compare(d.panel, "#202026");
         compare(d.accent, "#b1a7f0");
         const logo = createTemporaryQmlObject('import TodoCpp; BrandLogo { theme: "dark" }', host);
         verify(Qt.colorEqual(d.accent, logo._bar));
-        compare(d.p0, "#ef6b63");
+        compare(d.p0, "#ff8982");
         compare(d.stDone, "#6fcf97");
         const classic = Presets._DARK_BASE.colors;
         compare(classic.bg, String(Brand.bg));

@@ -421,6 +421,104 @@ TestCase {
         }
     }
 
+    function test_workday_has_one_copy_of_the_current_task_and_a_live_next_step() {
+        const saved = AppController.appSettingsJson;
+        const day = AppController.today;
+        const task = AppController.newTaskDraft("prog");
+        try {
+            Style.apply("bold");
+            AppController.selectedDate = day;
+            task._isNew = true;
+            task.title = "Retry a payment";
+            task.scheduledAt = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 11, 0);
+            task.scheduledHasTime = true;
+            task.dueAt = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 17, 0);
+            task.dueHasTime = true;
+            verify(AppController.saveTask(task));
+            tc.tasks.push(task.id);
+            AppController.addChecklistItems(task.id, "", "Compare keys\nSimulate timeout");
+            AppController.startTaskTimer(task.id);
+            const view = createTemporaryQmlObject('import TodoCpp; TodayView { width: 1300; height: 800 }', host);
+            tryVerify(() => view.workday && !!view.leadPlan);
+            compare(view.lead.id, task.id);
+            compare(view.leadDeadline.id, task.id);
+            verify(!view.planRows.some(r => r.block.id === task.id));
+            verify(!view.agendaRows.some(r => r.kind === "task" && r.block.id === task.id));
+            verify(!view.dlRows.some(r => r.kind === "task" && r.task.id === task.id));
+            compare(view._items().filter(it => it.id === task.id).length, 1);
+            view.moveCursor(0, 0);
+            compare(view.cursorTaskId, task.id);
+            compare(view._cursorItem().block.start, 11);
+            const next = findChild(view, "today-lead-step");
+            tryCompare(next, "text", "Compare keys");
+            findChild(view, "today-lead-step-check").activated();
+            tryCompare(next, "text", "Simulate timeout");
+            verify(AppController.taskChecklist(task.id)[0].done);
+            const opened = [];
+            view.taskNoteRequested.connect((id, profile) => opened.push([id, profile]));
+            findChild(view, "today-lead-note").clicked();
+            compare(opened.length, 1);
+            compare(opened[0][0], task.id);
+            compare(opened[0][1], AppController.activeProfileId);
+            // A narrower work area uses one chronological list. Switching
+            // layouts must never lose a pending capture or a scheduled block.
+            const input = findChild(view, "today-inline-add");
+            const before = input.text;
+            try {
+                input.text = "Follow up on the timeout";
+                view.width = Theme.px(790);
+                tryCompare(view, "workday", false);
+                tryVerify(() => view.agendaRows.some(r => r.kind === "task" && r.block.id === task.id));
+                tryVerify(() => {
+                    const edit = findChild(view, "today-inline-add");
+                    return edit && edit.visible && edit.text === "Follow up on the timeout";
+                });
+            } finally {
+                const restored = findChild(view, "today-inline-add");
+                if (restored) restored.text = before;
+            }
+        } finally {
+            AppController.stopTaskTimer(task.id);
+            AppController.appSettingsJson = saved;
+        }
+    }
+
+    function test_workday_inbox_filters_by_owner_and_state_without_opening_stale_items() {
+        const saved = AppController.appSettingsJson;
+        try {
+            Style.apply("bold");
+            AppController.selectedDate = AppController.today;
+            const task = AppController.newTaskDraft("prog");
+            task.title = "Payment retry";
+            verify(AppController.saveTask(task));
+            tc.tasks.push(task.id);
+            const view = createTemporaryQmlObject('import TodoCpp; TodayView { width: 1200; height: 630 }', host);
+            const entry = { id: "inbox-probe", revision: "missing", profile: AppController.activeProfileId,
+                kind: "thread", title: "Check retries", taskId: task.id };
+            view.inboxEvents = [ Object.assign({}, entry, { id: "foreign", profile: "other-profile" }),
+                Object.assign({}, entry, { id: "later", later: true }),
+                Object.assign({}, entry, { id: "read", read: true }),
+                Object.assign({}, entry, { id: "closed", closed: true }),
+                entry, Object.assign({}, entry, { id: "pipeline", kind: "ci", state: "failed" }),
+                Object.assign({}, entry, { id: "third" }) ];
+            tryVerify(() => view.dayInbox.length === 2);
+            compare(view.dayInbox[0].id, entry.id);
+            compare(view.dayInbox[1].id, "pipeline");
+            let inbox = 0, opened = 0;
+            view.inboxRequested.connect(() => inbox++);
+            view.inboxEntryRequested.connect(() => opened++);
+            view.openDayEntry(view.inboxEvents[0]);
+            compare(inbox, 0);
+            view.openDayEntry(view.dayInbox[0]);
+            compare(opened, 0);
+            compare(inbox, 1);
+            view.activeView = false;
+            compare(view.dayInbox.length, 0);
+        } finally {
+            AppController.appSettingsJson = saved;
+        }
+    }
+
     // a-18 (H2-Today): the in-progress card reads ID · PR · CI · timer; the
     // branch name is never on it, PR or not (no branch on cards).
     function test_the_lead_card_never_names_the_branch() {
@@ -491,13 +589,13 @@ TestCase {
     // hours, which saveEvent keeps as they are; DayPlan's tests pin the edges.
     function test_a_meeting_going_on_is_now() {
         const n = new Date();
-        if (n.getHours() >= 22) skip("the meeting would cross midnight");
         const today = AppController.today;
         const ev = AppController.newEventDraft(n.getHours(), today);
         ev.title = "ongoing probe";
         ev.url = "https://talk.example.com/j/123";
         ev.start = n.getHours();
-        ev.end = n.getHours() + 2;
+        // Keep the join target test live on evening CI runs as well.
+        ev.end = Math.min(24, n.getHours() + 2);
         ev.date = today;
         AppController.saveEvent(ev);
         tc.events.push(ev.id);

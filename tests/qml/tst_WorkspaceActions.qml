@@ -186,6 +186,17 @@ TestCase {
         compare(title.text, "Work 126");
     }
 
+    function test_empty_day_plan_opens_the_displayed_day() {
+        const plan = widget("dayPlan", {showTasks:false, showMeetings:false, showFreeSlots:false, dayOffset:1});
+        const open = findChild(plan, "studio-plan-open-day");
+        tryVerify(() => open && open.visible && open.enabled);
+        let picked = "";
+        plan.openDayRequested.connect(date => picked = Qt.formatDate(date, "yyyy-MM-dd"));
+        mouseClick(open);
+        const day = AppController.today;
+        compare(picked, Qt.formatDate(new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1), "yyyy-MM-dd"));
+    }
+
     function test_03_single_column_and_addresses_survive_loading() {
         const w = widget("miniBoard",{statuses:["testing"]});
         verify(!!findChild(w,"studio-column-testing"));
@@ -554,6 +565,21 @@ TestCase {
                 field.text = title.split(" ").reverse().join("   ");
                 verify(popup.filteredCatalog.some(item => item.type === "dayPlan"), field.text);
             }
+            const clear = findChild(popup, "ws-elements-clear");
+            tryVerify(() => clear && clear.visible);
+            mouseClick(clear);
+            tryVerify(() => field.activeFocus && field.text.length === 0);
+            // Repeater delegates live in the popup’s visual tree.
+            const all = findChild(popup.contentItem, "ws-cat-all");
+            const tasks = findChild(popup.contentItem, "ws-cat-tasks");
+            verify(all && all.visible && tasks && tasks.visible);
+            all.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            tryVerify(() => tasks.selected && tasks.activeFocus && !all.selected);
+            verify(popup.filteredCatalog.every(item => item.category === "tasks"));
+            keyClick(Qt.Key_Up);
+            verify(field.activeFocus);
+            field.text = "календарь";
             keyClick(Qt.Key_Escape);
             tryCompare(popup, "visible", false);
             verify(Workspace.editMode && Workspace.dirty);

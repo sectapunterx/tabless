@@ -383,7 +383,10 @@ Item {
                         const leaveBack = event.key === Qt.Key_Escape && mods === Qt.NoModifier;
                         const ctrlTab = (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)
                                         && (mods & Qt.ControlModifier);
-                        const f6 = event.key === Qt.Key_F6 && (mods & ~Qt.ShiftModifier) === Qt.NoModifier;
+                        // Main handles custom bindings. Release F6 when its default was changed or cleared.
+                        const f6 = event.key === Qt.Key_F6 && (mods & ~Qt.ShiftModifier) === Qt.NoModifier
+                                && ((mods & Qt.ShiftModifier) ? AppController.shortcutFor("region.prev") === "Shift+F6"
+                                                              : AppController.shortcutFor("region.next") === "F6");
                         if (leaveBack || ctrlTab || f6) {
                             const back = leaveBack || event.key === Qt.Key_Backtab || (mods & Qt.ShiftModifier);
                             const next = area.nextItemInFocusChain(!back);

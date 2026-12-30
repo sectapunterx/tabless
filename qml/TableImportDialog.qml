@@ -191,15 +191,15 @@ QQC.Dialog {
             Rectangle {
                 implicitWidth: Theme.px(14); implicitHeight: Theme.px(14)
                 radius: Theme.radiusXs
-                color: check.checked ? Theme.text : "transparent"
+                color: check.checked ? Theme.accent : "transparent"
                 border.width: 1
-                border.color: check.checked ? Theme.text : Theme.fieldBorder
+                border.color: check.checked ? Theme.accent : Theme.fieldBorder
                 Icon {
                     anchors.centerIn: parent
                     visible: check.checked
                     name: "check"
                     size: Theme.px(12)
-                    color: Theme.bg
+                    color: Theme.textOnAccent
                 }
             }
             Text {
@@ -208,7 +208,7 @@ QQC.Dialog {
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 text: check.text
-                color: Theme.textMuted
+                color: Theme.text
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsMd
             }
@@ -230,9 +230,9 @@ QQC.Dialog {
         implicitWidth: Math.min(Math.max(1, scrolling.availableWidth), chipText.implicitWidth + 2 * Theme.spMd)
         implicitHeight: chipText.implicitHeight + 2 * Theme.spXs
         radius: Theme.radiusMd
-        color: chip.on ? Theme.panel3 : "transparent"
+        color: chip.on ? Theme.workFill : "transparent"
         border.width: 1
-        border.color: chip.on ? Theme.borderStrong : Theme.border
+        border.color: chip.on ? Theme.workEdge : Theme.border
         Text {
             id: chipText
             anchors.centerIn: parent
@@ -240,7 +240,8 @@ QQC.Dialog {
             elide: Text.ElideMiddle
             textFormat: Text.PlainText
             text: chip.text
-            color: chip.on ? Theme.text : Theme.textMuted
+            color: chip.on ? Theme.textStrong : Theme.textMuted
+            font.weight: chip.on ? Theme.fwTitle : Theme.fwBody
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
         }
@@ -403,11 +404,13 @@ QQC.Dialog {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(previewCol.implicitHeight, Theme.px(240)) + 2
                 radius: Theme.radiusMd
-                color: "transparent"
+                color: Theme.bg
                 border.width: 1
                 border.color: Theme.border
                 clip: true
                 Flickable {
+                    id: tableViewport
+                    objectName: "table-import-viewport"
                     anchors.fill: parent
                     anchors.margins: 1
                     contentWidth: Math.max(width, previewCol.implicitWidth)
@@ -417,6 +420,8 @@ QQC.Dialog {
                     QQC.ScrollBar.horizontal: ThinScrollBar {}
                     Column {
                         id: previewCol
+                        readonly property int columns: Math.max(1, (root.preview.rows || [])[0]?.length || 0)
+                        readonly property int cellWidth: Math.max(Theme.px(128), Math.floor(tableViewport.width / columns))
                         Repeater {
                             model: (root.preview.rows || []).slice(0, 51)
                             delegate: Row {
@@ -427,7 +432,7 @@ QQC.Dialog {
                                     model: prow.modelData
                                     delegate: Text {
                                         required property var modelData
-                                        width: Theme.px(128)
+                                        width: previewCol.cellWidth
                                         leftPadding: Theme.spMd
                                         rightPadding: Theme.spMd
                                         topPadding: Theme.spXs
@@ -435,10 +440,16 @@ QQC.Dialog {
                                         textFormat: Text.PlainText
                                         text: String(modelData)
                                         elide: Text.ElideRight
-                                        color: prow.index === 0 ? Theme.textMuted : Theme.text
+                                        color: prow.index === 0 ? Theme.textStrong : Theme.text
                                         font.family: prow.index === 0 ? Theme.fontUi : Theme.fontMono
                                         font.pixelSize: Theme.fsSm
                                         font.weight: prow.index === 0 ? Theme.fwTitle : Theme.fwBody
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            z: -1
+                                            color: prow.index === 0 ? Theme.panel2 : "transparent"
+                                            border.color: Theme.withAlpha(Theme.border, 0.6)
+                                        }
                                     }
                                 }
                             }
@@ -551,16 +562,16 @@ QQC.Dialog {
                 checked: root.keepOriginal
                 onToggled: root.keepOriginal = !root.keepOriginal
             }
-            PillButton {
-                objectName: "table-import-original-only"
-                small: root.width < Theme.px(500)
-                visible: !!root.preview.canAttach
-                enabled: !root.loading
-                text: I18n.t("tableImport.fileOnly")
-                onClicked: root.run(false, true)
+            Rectangle {
+                visible: root.canInsert
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.spXs
+                Layout.bottomMargin: Theme.spXs
+                implicitHeight: 1
+                color: Theme.border
             }
-
-            // Where it goes.
+            // The chosen destination applies to the converted table and to
+            // the alternative actions in the footer.
             Flow {
                 visible: root.canInsert
                 Layout.fillWidth: true
@@ -582,6 +593,15 @@ QQC.Dialog {
     }
 
     footer: DialogFooter {
+        topGap: Theme.spSm
+        PillButton {
+            objectName: "table-import-original-only"
+            small: root.width < Theme.px(500)
+            visible: !!root.preview.canAttach
+            enabled: !root.loading && !root.submitted
+            text: I18n.t("tableImport.fileOnly")
+            onClicked: root.run(false, true)
+        }
         PillButton {
             objectName: "table-import-as-text"
             small: root.width < Theme.px(500)

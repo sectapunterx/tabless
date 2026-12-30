@@ -344,6 +344,32 @@ ColumnLayout {
     }
 
     // One item: the chip (a button when editable), the text, its details.
+    // Enter and the visible button both open the existing write preview.
+    // Leaving the editor parks a draft without requesting a server update.
+    component EditControls: Flow {
+        id: actions
+        required property bool changed
+        required property string prefix
+        signal finish(bool review)
+        spacing: Theme.spXs
+        PillButton {
+            objectName: actions.prefix + "-review"
+            text: I18n.t("taskdoc.edit.review")
+            primary: true
+            small: true
+            enabled: actions.changed
+            onClicked: actions.finish(true)
+        }
+        PillButton {
+            objectName: actions.prefix + "-park"
+            text: I18n.t("editor.desc.collapse")
+            actionHint: I18n.t("ticket.smart.park")
+            small: true
+            onClicked: actions.finish(false)
+        }
+        Keys.onEscapePressed: e => { if (!e.isAutoRepeat) actions.finish(false); }
+    }
+
     component ChecklistRow: Item {
         id: row
         required property int index
@@ -425,7 +451,7 @@ ColumnLayout {
                 wrapMode: Text.Wrap
                 color: Theme.textMuted
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+                font.pixelSize: Theme.fsSm
                 font.weight: Theme.fwHeading
             }
             RowLayout {
@@ -477,6 +503,7 @@ ColumnLayout {
                     objectName: "smart-cl-text-" + row.index
                     visible: !row.editing
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: String(row.item.text || "")
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
@@ -484,6 +511,14 @@ ColumnLayout {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsMd
                     font.strikeout: row.finished
+                    HoverHandler {
+                        id: editHover
+                        enabled: root.editable
+                        cursorShape: Qt.IBeamCursor
+                    }
+                    QQC.ToolTip.visible: editHover.hovered && root.editable
+                    QQC.ToolTip.delay: 650
+                    QQC.ToolTip.text: I18n.t("ticket.smart.editHint")
                     TapHandler {
                         enabled: root.editable
                         onDoubleTapped: root.startEdit(row.srcIndex)
@@ -491,6 +526,8 @@ ColumnLayout {
                 }
                 DesktopField {
                     id: itemField
+                    Accessible.name: I18n.t("ticket.smart.editItem")
+                    Layout.minimumWidth: 0
                     objectName: "smart-cl-edit-" + row.index
                     visible: row.editing
                     Layout.fillWidth: true
@@ -518,9 +555,21 @@ ColumnLayout {
                     // control or another ticket must never request a write.
                     Keys.onReturnPressed: (e) => { itemField.finish(true); e.accepted = true; }
                     Keys.onEnterPressed: (e) => { itemField.finish(true); e.accepted = true; }
-                    // Esc leaves the edit and nothing is sent; the next Esc
+                    // Esc leaves the draft here; the next Esc
                     // is the document's again.
                     Keys.onEscapePressed: (e) => { itemField.finish(false); e.accepted = true; }
+                }
+            }
+            Loader {
+                active: row.editing
+                visible: active
+                Layout.fillWidth: true
+                Layout.leftMargin: row.width > Theme.px(500) ? root._chipColumn + Theme.spLg : 0
+                Layout.bottomMargin: Theme.spMd
+                sourceComponent: EditControls {
+                    prefix: "smart-cl-edit-" + row.index
+                    changed: !!itemField.text.trim() && itemField.text.trim() !== String(row.item.text || "")
+                    onFinish: review => itemField.finish(review)
                 }
             }
             // "> details" lines under an item ("Ждём схему от Finance").
@@ -536,7 +585,7 @@ ColumnLayout {
                 wrapMode: Text.Wrap
                 color: Theme.textMuted
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+                font.pixelSize: Theme.fsSm
             }
         }
         onEditingChanged: if (row.editing) {
@@ -656,6 +705,7 @@ ColumnLayout {
         }
         DesktopField {
             id: addField
+            Accessible.name: I18n.t("taskdoc.edit.addItemPh")
             objectName: "smart-cl-add-field"
             visible: root.adding
             width: parent.width
@@ -682,6 +732,13 @@ ColumnLayout {
             // Esc leaves the new item unsent; the next Esc is the document's.
             Keys.onEscapePressed: (e) => { addField.finish(false); e.accepted = true; }
         }
+    }
+    EditControls {
+        visible: root.adding && root.editable
+        Layout.fillWidth: true
+        prefix: "smart-cl-add"
+        changed: !!addField.text.trim()
+        onFinish: review => addField.finish(review)
     }
     onAddingChanged: if (root.adding) Qt.callLater(() => {
         if (root && root.adding) { addField.forceActiveFocus(); root.revealRequested(addField); }

@@ -726,8 +726,9 @@ FocusScope {
                 textFormat: Text.PlainText
                 text: root.page ? (root.page.title || "") : ""
                 color: Theme.text
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsScreenTitle
+                Accessible.role: Accessible.Heading
+                font.family: Theme.fontDisplay
+                font.pixelSize: root.width < Theme.px(650) ? Theme.fsDayTitleSmall : Theme.fsScreenTitle
                 font.weight: Theme.fwScreenTitle
                 elide: Text.ElideRight
             }
@@ -735,12 +736,14 @@ FocusScope {
             PillButton {
                 objectName: "ws-show-original"
                 visible: !!root.page && !!root.page.builtin
+                small: root.width < Theme.px(650)
                 text: I18n.t("ws.openOriginal")
                 onClicked: root.originalRequested()
             }
             PillButton {
                 id: customizeButton
                 objectName: "custom-page-customize"
+                small: root.width < Theme.px(650)
                 text: I18n.t("ws.customizeBtn")
                 onClicked: root.openCustomizerRequested()
             }
@@ -770,17 +773,17 @@ FocusScope {
                 objectName: "custom-page-empty-recovery"
                 anchors.fill: parent
                 visible: Workspace.editMode
-                color: Theme.withAlpha(Theme.accent, 0.025)
-                border.color: Theme.border
+                color: Style.fills ? Theme.withAlpha(Theme.workFill, 0.28) : "transparent"
+                border.color: Style.fills ? Theme.workEdge : Theme.border
                 radius: Theme.radiusXl
                 clip: true
                 ColumnLayout {
                     anchors.centerIn: parent
-                    width: Math.min(parent.width - Theme.sp2xl, Theme.px(380))
+                    width: Math.max(1, Math.min(parent.width - Theme.sp2xl, Theme.px(420)))
                     spacing: Theme.spMd
                     Icon {
                         Layout.alignment: Qt.AlignHCenter
-                        visible: emptyCanvas.height > Theme.px(230)
+                        visible: emptyCanvas.height > Theme.px(240) && emptyCanvas.width > Theme.px(250)
                         name: "layout"
                         size: Theme.px(36)
                         color: Theme.accentStrong
@@ -792,27 +795,28 @@ FocusScope {
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap
                         text: I18n.t("ws.empty.title")
+                        Accessible.role: Accessible.Heading
                         color: Theme.text
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsLg
+                        font.family: Theme.fontDisplay
+                        font.pixelSize: Theme.fsXl
                         font.weight: Theme.fwHeading
                     }
                     Text {
-                        visible: emptyCanvas.height > Theme.px(180)
+                        visible: emptyCanvas.height > Theme.px(180) && emptyCanvas.width > Theme.px(220)
                         Layout.fillWidth: true
                         textFormat: Text.PlainText
                         horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         text: I18n.t("ws.empty.desc")
                         color: Theme.textMuted
                         font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
+                        font.pixelSize: Theme.fsMd
                     }
                     PillButton {
                         objectName: "ws-recovery-add"
                         Layout.alignment: Qt.AlignHCenter
+                        Layout.topMargin: Theme.spSm
                         primary: true
-                        solid: Style.fills
                         text: "+ " + I18n.t("ws.addWidget")
                         onClicked: root.addElementAtRequested(0, 0)
                     }
@@ -1088,7 +1092,9 @@ FocusScope {
                                         }
                                         color: Theme.text
                                         font.family: Theme.fontUi
-                                        font.pixelSize: Math.round(Theme.fsMd * root._fontScaleVal(card.wStyle))
+                                        font.pixelSize: Math.round((card.width > Theme.px(285) && card.height > Theme.px(135)
+                                            ? Theme.fsLg : Theme.fsMd) * root._fontScaleVal(card.wStyle))
+                                        Accessible.role: Accessible.Heading
                                         font.weight: Theme.fwHeading
                                     }
                                     PillButton {
@@ -1119,7 +1125,7 @@ FocusScope {
                                     Layout.fillHeight: true
                                     pageId: root.pageId
                                     widget: card.wData
-                                    inViewport: root.visible && (card.expanded || card.wData.type !== "note" ||
+                                    inViewport: root.visible && (card.expanded || !["note", "clock"].includes(card.wData.type) ||
                                         (gridScroll.viewport && card.y + card.height > gridScroll.viewport.contentY
                                          && card.y < gridScroll.viewport.contentY + gridScroll.viewport.height))
                                     rev: root._rev

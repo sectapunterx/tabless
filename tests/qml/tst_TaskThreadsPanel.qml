@@ -113,6 +113,51 @@ TestCase {
         for (let i=0; i<doc.length; ++i) compare(doc.lineAt(doc.offset(i)), i);
     }
 
+    function test_review_keeps_the_active_diff_and_bounds_cached_contexts() {
+        const dialog = createTemporaryQmlObject("import TodoCpp; ReviewDialog {}", host);
+        dialog.version = { files:Array.from({length: 40}, (_, i) => ({
+            path: "src/file" + i + ".cpp", patch: "@@ -1 +1 @@\n-old\n+new" + i
+        })) };
+        dialog.fileIndex = 0;
+        const active = dialog.fileRows(0);
+        for (let i = 1; i < dialog.files.length; ++i) dialog.fileRows(i);
+        compare(dialog.parsedFiles.size, dialog.fileCacheLimit);
+        verify(dialog.fileRows(0) === active);
+        verify(!dialog.parsedFiles.has(1));
+        compare(dialog.fileRows(1).row(2).text, "+new1");
+        dialog.version = { files:[] };
+        compare(dialog.parsedFiles.size, 0);
+        dialog.version = { files:[{path:"src/replaced.cpp", patch:"@@ -1 +1 @@\n-old\n+replacement"}] };
+        compare(dialog.fileRows(0).row(2).text, "+replacement");
+    }
+
+    function test_file_tree_keeps_server_indices_and_unambiguous_thread_targets() {
+        const files = [{path:"src/lib/a.cpp"}, {path:"tests/retry.cpp"},
+                       {path:"src/lib/b.cpp",oldPath:"src/legacy.cpp"}, {path:"README.md"}];
+        const folded = new Set(["src/lib"]);
+        const tree = Diff.fileTree(files, "", folded);
+        compare(tree.order, [0,1,3]);
+        compare(tree.all, [0,2,1,3]);
+        verify(tree.hidden.has(0));
+        compare(tree.headings.get(0), "src/lib");
+        const search = Diff.fileTree(files, "legacy", folded);
+        compare(search.order, [2]);
+        verify(search.searching && !search.hidden.size && folded.has("src/lib"));
+        compare(files.map(f => f.path), ["src/lib/a.cpp","tests/retry.cpp","src/lib/b.cpp","README.md"]);
+
+        const notes = [{id:"before", side:"LEFT", path:"src/legacy.cpp", line:8, diffHead:"h1"},
+                       {id:"after", side:"RIGHT", path:"src/lib/b.cpp", line:6, diffHead:"h1"},
+                       {id:"stale", side:"RIGHT", path:"src/lib/b.cpp", line:5, diffHead:"h0"},
+                       {id:"old", side:"RIGHT", path:"src/lib/a.cpp", line:3, outdated:true},
+                       {id:"general", line:0}];
+        const current = Diff.discussionsInFiles(notes, "gitlab", "h1", false, files);
+        compare(current.size, 1);
+        compare(current.get(2).map(t => t.id), ["after", "before"]);
+        compare(Diff.discussionsInFiles(notes, "gitlab", "h1", true, files).size, 0);
+        const duplicate = files.concat([{path:"src/lib/b.cpp",oldPath:"src/legacy.cpp"}]);
+        compare(Diff.discussionsInFiles(notes, "gitlab", "h1", false, duplicate).size, 0);
+    }
+
     Component {
         id: patchSurface
         ReviewPatch {
@@ -306,6 +351,39 @@ TestCase {
         tryVerify(() => code.activeFocus && !patch.finding);
     }
 
+    function test_in_code_discussion_preserves_offsets_selection_and_last_line() {
+        const patch = createTemporaryObject(patchSurface, host);
+        waitForRendering(patch);
+        const code = findChild(patch, "review-code");
+        const dock = findChild(patch, "review-inlay");
+        tryVerify(() => patch.ready && !!code && !!dock);
+        const source = code.text;
+        const begin = source.indexOf("prepare");
+        const end = source.indexOf("done");
+        code.select(begin, end);
+        const selection = code.selectedText;
+        const originalY = code.positionToRectangle(end).y;
+        const canUndo = code.canUndo;
+        patch.discussionHeight = 82;
+        patch.discussionRow = 2;
+        tryVerify(() => dock.visible && dock.height === 82 && code.positionToRectangle(end).y >= originalY + 82);
+        compare(code.text, source);
+        compare(code.selectedText, selection);
+        compare(code.selectionStart, begin);
+        compare(code.selectionEnd, end);
+        compare(code.canUndo, canUndo);
+        verify(dock.y + dock.height <= code.y + code.positionToRectangle(source.indexOf("retry")).y);
+        patch.discussionRow = 4;
+        tryVerify(() => dock.visible && code.positionToRectangle(end).y === originalY);
+        verify(dock.y > code.y + originalY);
+        compare(code.selectedText, selection);
+        patch.discussionRow = -1;
+        tryVerify(() => !dock.visible && patch.spacedAt === -1);
+        compare(code.text, source);
+        compare(code.canUndo, canUndo);
+        compare(code.selectedText, selection);
+    }
+
     function test_switch_file_and_language_without_showing_an_old_diff() {
         const patch = createTemporaryObject(patchSurface, host);
         const code = findChild(patch, "review-code");
@@ -383,6 +461,40 @@ TestCase {
         verify(first && first.visible && first.enabled);
         mouseClick(first);
         compare(pane.choice, "RIGHT/1");
+    }
+
+    function test_large_patch_virtual_inlay_migrates_with_the_native_text_window() {
+        const pane = createTemporaryObject(patchSurface, host);
+        const code = findChild(pane, "review-code");
+        const scroll = findChild(pane, "review-diff");
+        pane.lines = ReviewIndex.parse("@@ -1 +1,6000 @@\n-void obsolete();\n" +
+            Array.from({length:6000}, (_, i) => "+void run_" + i + "() {}").join("\n"));
+        waitForRendering(pane);
+        tryVerify(() => pane.ready && pane.windowed);
+        const cleanHeight = scroll.contentHeight;
+        const before = code.positionToRectangle(pane.doc.offset(6)).y;
+        pane.discussionRow = 5;
+        pane.discussionHeight = 104;
+        tryVerify(() => pane.inlay && pane.discussionDock.visible && code.positionToRectangle(pane.doc.offset(6)).y >= before + 104);
+        compare(scroll.contentHeight, cleanHeight + pane.roomHeight);
+        pane.selectDocument();
+        scroll.contentY = scroll.contentHeight - scroll.height;
+        tryVerify(() => pane.firstRow > 5900 && !pane.discussionDock.visible);
+        compare(pane.farAnchor, 0);
+        compare(pane.farCursor, pane.doc.chars);
+        verify(code.length < pane.doc.chars / 3);
+        compare(pane.virtualRow(pane.virtualY(5900) + Theme.spSm), 5900);
+        scroll.contentY = 0;
+        tryVerify(() => pane.discussionDock.visible && code.positionToRectangle(pane.doc.offset(6)).y >= before + 104);
+        compare(pane.farCursor, pane.doc.chars);
+        pane.discussionRow = 5835;
+        pane.revealDiscussion();
+        tryVerify(() => pane.discussionDock.visible && pane.begin > 5300);
+        compare(pane.spacedAt, pane.doc.offset(5835) - pane.firstOffset);
+        verify(pane.discussionDock.y + pane.discussionDock.height <= scroll.contentY + scroll.height + 1);
+        pane.discussionRow = -1;
+        tryVerify(() => !pane.discussionDock.visible && pane.spacedAt === -1);
+        compare(scroll.contentHeight, cleanHeight);
     }
 
     function test_large_patch_scroll_find_and_selection_keep_absolute_addresses() {
@@ -565,6 +677,11 @@ TestCase {
             tryVerify(() => sent.visible && sent.width > 40, 1000, "Reply name at " + w);
             compare(sent.text, "Alex Knox");
         }
+        const contact = findChild(first, "review-contact-a1");
+        tryVerify(() => contact.visible && contact.text === "ir@example.invalid");
+        const reply = findChild(first, "review-compose-a");
+        const last = findChild(first, "review-message-a2");
+        tryVerify(() => reply.visible && reply.mapToItem(first, 0, 0).y >= last.mapToItem(first, 0, last.height).y);
         mouseClick(person, 14, person.height / 2);
         tryCompare(menu, "opened", true);
         compare(menu.email, "ir@example.invalid");

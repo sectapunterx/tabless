@@ -422,6 +422,41 @@ see [[Frame target B5]]");
         compare(tc.win.regionShown, "", "the frame stayed after a resize hid the column");
     }
 
+    function test_remapped_regions_release_f6_in_the_note_editor() {
+        const body = "# Shortcut probe\n\nKeep this selection";
+        const id = note("Shortcut probe", body);
+        note("Shortcut source", "[[Shortcut probe]]");
+        openNote(id);
+        const editor = byName("notesEditor");
+        let view = editor;
+        while (view && typeof view._switchNoteMode !== "function") view = view.parent;
+        verify(!!view);
+        const mode = view.viewMode;
+        const forward = AppController.shortcutFor("region.next");
+        const back = AppController.shortcutFor("region.prev");
+        try {
+            verify(AppController.setShortcut("region.next", "Ctrl+Alt+F9"));
+            verify(AppController.setShortcut("region.prev", ""));
+            view._switchNoteMode("edit");
+            tryCompare(editor, "visible", true);
+            editor.forceActiveFocus();
+            tryCompare(editor, "activeFocus", true);
+            editor.select(2, 10);
+            keyClick(Qt.Key_F6);
+            verify(editor.activeFocus);
+            keyClick(Qt.Key_F6, Qt.ShiftModifier);
+            verify(editor.activeFocus);
+            compare(editor.selectedText, "Shortcut");
+            keyClick(Qt.Key_F9, Qt.ControlModifier | Qt.AltModifier);
+            tryVerify(() => inside("notes-links-pane"));
+            compare(AppController.noteBody(id), body);
+        } finally {
+            AppController.setShortcut("region.next", forward);
+            AppController.setShortcut("region.prev", back);
+            view._switchNoteMode(mode);
+        }
+    }
+
     function test_f6_walks_the_parts_of_knowledge() {
         const target = note("F6 target", "# F6 target\n\nx");
         const id = note("F6 probe", "# F6 probe\n\nsee [[F6 target]]");

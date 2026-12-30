@@ -223,6 +223,90 @@ TestCase {
         }
     }
 
+    Component {
+        id: entryFixture
+        ReviewEntry {
+            taskId: "example"
+            target: ({project:"payments/gateway/core",provider:"gitlab",ref:"!278",branch:"fix/PAY-278-timeout",
+                      targetBranch:"develop",threadCount:108,canReadCi:true})
+            ciText: I18n.t("ci.state.failed")
+            ciState: "failed"
+            cached: false
+            ciHint: ""
+            localBranchName: "feature/PAY-278"
+            property string opened: ""
+            onRequested: section => opened = section
+        }
+    }
+
+    function test_entry_keeps_local_and_remote_branches_and_click_targets_apart() {
+        const card = createTemporaryObject(entryFixture, host, {width:362});
+        const branch = findChild(card, "review-branch-name");
+        const local = findChild(card, "review-local-branch");
+        const changes = findChild(card, "task-ci-review");
+        const comments = findChild(card, "task-review-discussions");
+        verify(branch && local && changes && comments);
+        for (const width of [362, 251, 762, 320]) {
+            card.width = width;
+            waitForRendering(card);
+            const geometry = [width, branch.width, local.visible, local.width, changes.width, comments.width,
+                              comments.mapToItem(card,comments.width,comments.height).x];
+            tryVerify(() => branch.width > 40 && local.visible && local.width > 35 && !overlaps(
+                Qt.rect(changes.x, changes.y, changes.width, changes.height),
+                Qt.rect(comments.x, comments.y, comments.width, comments.height))
+                && changes.width > 90 && comments.width > 90
+                && comments.mapToItem(card,comments.width,comments.height).x <= card.width,
+                1200, "Review entry, branches, buttons and right edge " + geometry.join(", "));
+            compare(branch.text, "fix/PAY-278-timeout → develop");
+            compare(local.text, card.localBranchName);
+        }
+        mouseClick(changes);
+        compare(card.opened, "files");
+        mouseClick(comments);
+        compare(card.opened, "conversation");
+        mouseClick(findChild(card, "task-review-ci"));
+        compare(card.opened, "ci");
+        const source = findChild(card, "review-entry-external");
+        verify(source.visible);
+        card.linkInHeader = true;
+        tryVerify(() => !source.visible);
+        verify(changes.visible && comments.visible && branch.visible && local.visible);
+        card.linkInHeader = false;
+        tryVerify(() => source.visible);
+        card.localBranchName = card.target.branch;
+        tryVerify(() => !local.visible);
+    }
+
+    function test_ci_jobs_are_paged_with_one_log_below_the_selected_job() {
+        const p = createTemporaryQmlObject('import TodoCpp; TaskCiPanel { width: 325 }', host);
+        p.taskId = "fixture";
+        p.visible = true;
+        const jobs = Array.from({length: 55}, (_,index) => ({
+            id:String(index), name:"linux-release · " + index, hasLog:true, seconds:42
+        }));
+        AppController.ciJobsLoaded("fixture", jobs, "");
+        const log = findChild(p, "task-ci-log");
+        compare(p.jobs.length, 55);
+        compare(p.throughJob, p.jobsPerPage);
+        compare(p.jobTime(42), I18n.t("ci.dur.s").arg(42));
+        verify(!findChild(p, "task-ci-job-52"));
+        p.logJob = "2";
+        AppController.ciLogLoaded("fixture", "2", "failure", "");
+        const first = findChild(p, "task-ci-job-2");
+        tryVerify(() => log.visible && first && p.openRow === first.parent && log.parent === p.openRow);
+        p.showPage(p.jobsPerPage);
+        tryVerify(() => !log.visible && !findChild(p, "task-ci-job-2"));
+        compare(p.logJob,"");
+        p.logJob = "13";
+        p.logLoading = true;
+        p.openLog(jobs[13]);
+        verify(!p.logJob && !p.logLoading);
+        AppController.ciLogLoaded("fixture", "13", "late answer", "");
+        compare(p.logText,"");
+        p.showPage(0);
+        tryVerify(() => !!findChild(p, "task-ci-job-2"));
+    }
+
     function test_ci_excerpt_is_selectable_searchable_and_stays_plain_text() {
         const panel = createTemporaryQmlObject('import TodoCpp; TaskCiPanel { width: 475; inspectFailure:true }', host);
         panel.taskId = "fixture";

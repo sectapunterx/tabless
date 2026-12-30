@@ -78,48 +78,114 @@ Item {
             choices.currentIndex = 0;
             noteTargetPicker.open();
         }
-        onOpened: choices.forceActiveFocus(Qt.TabFocusReason)
+        onOpened: {
+            choices.positionViewAtBeginning();
+            choices.forceActiveFocus(Qt.TabFocusReason);
+        }
         contentItem: ListView {
             id: choices
+            objectName: "note-target-choices"
             clip: true
             keyNavigationWraps: true
+            boundsBehavior: Flickable.StopAtBounds
+            Accessible.role: Accessible.List
+            Accessible.name: I18n.t(choices.model?.[0]?.profileId ? "notes.link.chooseTask" : "notes.link.chooseNote")
+            header: Text {
+                width: choices.width
+                text: choices.Accessible.name
+                padding: Theme.spMd
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                font.weight: Theme.fwTitle
+                color: Theme.textMuted
+                wrapMode: Text.Wrap
+            }
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Home) {
+                    choices.currentIndex = 0;
+                    choices.positionViewAtBeginning();
+                } else if (event.key === Qt.Key_End) choices.currentIndex = choices.count - 1;
+                else return;
+                event.accepted = true;
+            }
             Keys.onReturnPressed: event => { if (!event.isAutoRepeat) noteTargetPicker.pick(choices.model[choices.currentIndex]); }
             Keys.onEnterPressed: event => { if (!event.isAutoRepeat) noteTargetPicker.pick(choices.model[choices.currentIndex]); }
-            ScrollBar.vertical: ThinScrollBar {}
+            ScrollBar.vertical: ThinScrollBar { cue: true }
             delegate: Rectangle {
                 id: option
                 required property var modelData
                 required property int index
+                readonly property bool task: !!modelData.profileId
+                readonly property bool current: ListView.isCurrentItem
+                // The profile and path, or a note preview, distinguish
+                // namesakes. The stable ID remains available in the tooltip.
+                readonly property string preview: {
+                    if (task || !modelData.id) return "";
+                    const notes = AppController.notes;
+                    const at = notes.indexOfId(modelData.id);
+                    return at < 0 ? "" : notes.data(notes.index(at, 0), notes.roleOf("excerpt")) || "";
+                }
                 width: choices.width
-                height: Math.max(Theme.px(55), rowText.implicitHeight + 2 * Theme.spSm)
-                radius: Theme.radiusSm
-                color: ListView.isCurrentItem || chooseLink.hovered ? Theme.rowHighlight : "transparent"
+                height: Math.max(Theme.px(55), rowText.implicitHeight + 2 * Theme.spMd)
+                radius: Theme.radiusMd
+                color: current ? Theme.workFill : chooseLink.hovered ? Theme.rowHighlight : "transparent"
+                border.color: current ? Theme.workEdge : "transparent"
+                Icon {
+                    id: marker
+                    x: Theme.spMd
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: option.task ? "type-task" : "notebook"
+                    color: option.current ? Theme.accent : Theme.textMuted
+                    size: Theme.fsLg
+                }
                 Column {
                     id: rowText
                     anchors.verticalCenter: parent.verticalCenter
-                    x: Theme.spMd
-                    width: parent.width - 2 * Theme.spMd
+                    x: marker.x + marker.width + Theme.spMd
+                    width: Math.max(1, parent.width - x - 2 * Theme.spMd)
+                    spacing: Theme.sp2xs
                     Text {
+                        id: choiceTitle
+                        objectName: "note-target-title-" + option.index
                         width: parent.width
                         textFormat: Text.PlainText
-                        text: option.modelData.title + " · " + (option.modelData.key || option.modelData.id)
+                        text: (option.task && option.modelData.key ? option.modelData.key + "  " : "")
+                            + (option.modelData.title || option.modelData.id)
+                        font.family: Theme.fontUi
                         font.pixelSize: Theme.fsMd
-                        color: Theme.text
-                        elide: Text.ElideMiddle
+                        font.weight: Theme.fwTitle
+                        color: Theme.textStrong
+                        elide: Text.ElideRight
                     }
                     Text {
+                        id: location
+                        objectName: "note-target-location-" + option.index
                         width: parent.width
                         textFormat: Text.PlainText
-                        text: option.modelData.folder || "/"
+                        text: option.modelData.folder || (option.task ? option.modelData.profileName : I18n.t("notes.noFolder"))
+                        font.family: Theme.fontUi
                         font.pixelSize: Theme.fsSm
                         color: Theme.textMuted
                         elide: Text.ElideMiddle
                     }
+                    Text {
+                        visible: !!text && text !== choiceTitle.text
+                        width: parent.width
+                        textFormat: Text.PlainText
+                        text: option.preview
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        color: Theme.text
+                        elide: Text.ElideRight
+                    }
                 }
                 ClickArea {
                     id: chooseLink
-                    label: option.modelData.title + " " + (option.modelData.key || option.modelData.id)
-                           + " " + (option.modelData.folder || "/")
+                    activeFocusOnTab: false
+                    role: Accessible.ListItem
+                    Accessible.selected: option.current
+                    label: [choiceTitle.text, location.text, option.preview].filter(Boolean).join(" · ")
+                    tip: [choiceTitle.text, location.text, option.modelData.id].filter(Boolean).join("\n")
                     onActivated: noteTargetPicker.pick(option.modelData)
                 }
             }

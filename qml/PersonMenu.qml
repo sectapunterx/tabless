@@ -65,7 +65,9 @@ AppMenu {
         id: confirm
         objectName: "person-delete-confirm"
         parent: QQC.Overlay.overlay
+        preferredWidth: Theme.px(476)
         title: I18n.t("people.confirmDelete")
+        factColor: Theme.textMuted
         fact: [menu.person.name, menu.person.id ? "@" + menu.person.id : "", menu.person.question].filter(Boolean).join(" · ")
         onOpened: keep.forceActiveFocus(Qt.TabFocusReason)
         buttons: [
@@ -144,7 +146,7 @@ AppMenu {
     }
     AppMenuItem {
         objectName: "person-menu-edit"
-        text: I18n.t("people.menu.question")
+        text: I18n.t("people.menu.edit")
         onTriggered: if (menu.valid()) menu.editRequested(menu.person.id)
     }
     AppMenuItem {

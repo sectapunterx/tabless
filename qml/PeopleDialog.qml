@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
 import "TaskDates.js" as TaskDates
+import "DesktopKeys.js" as DesktopKeys
 
 // "Кому написать" in full (DG-002, sheet X/N-Oth-Archive-People): the people
 // something is pending on, one of them open beside the list. It replaces the
@@ -20,11 +21,11 @@ Dialog {
     focus: true
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
-    padding: Theme.inset
+    padding: root.compact ? Theme.spLg : Theme.inset
     readonly property bool compact: !!parent && (parent.width < Theme.px(1000) || parent.height < Theme.px(660))
-    readonly property bool stacked: !list.count || root.availableWidth < Theme.px(620)
-    width: Theme.popupWidth(Theme.px(!list.count ? 492 : root.compact ? 770 : 896), Overlay.overlay)
-    height: Theme.popupHeight(Math.min(Math.max(implicitHeight, Theme.px(240)), Theme.px(root.compact ? 510 : 660)), Overlay.overlay)
+    readonly property bool stacked: !list.count || root.availableWidth < Theme.px(678)
+    width: Theme.popupWidth(Theme.px(!list.count ? 528 : root.compact ? 862 : 1000), Overlay.overlay)
+    height: Theme.popupHeight(Math.min(Math.max(implicitHeight, Theme.px(240)), Theme.px(root.compact ? 560 : 686)), Overlay.overlay)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     signal editRequested(string id)
@@ -94,17 +95,20 @@ Dialog {
     }
     // Keep the role on short rows. When names collide the handle needs
     // its own line so the right person can be picked before opening them.
-    readonly property var namesakes: {
+    property var namesakes: new Set()
+    function refreshNamesakes() {
+        // ListView can create or remove delegates while its proxy updates.
+        // Publish the completed set once, outside that layout pass.
+        if (!root.visible) return;
         const duplicate = new Set();
-        if (!root.visible || root._rev < 0) return duplicate;
         const m = AppController.activePeople;
         const names = new Set();
         for (let i = 0; i < list.count; ++i) {
-            const name = m.data(m.index(i, 0), Qt.UserRole + 2);
+            const name = String(m.data(m.index(i, 0), Qt.UserRole + 2) || "").trim().toLowerCase();
             if (names.has(name)) duplicate.add(name);
             names.add(name);
         }
-        return duplicate;
+        root.namesakes = duplicate;
     }
     // The list excludes idle contacts. Follow the explicit person, even
     // while they have no pending question or another row has disappeared.
@@ -115,9 +119,23 @@ Dialog {
         list.currentIndex = index;
         list.positionViewAtIndex(index, ListView.Contain);
     }
+    function jumpPage(direction) {
+        if (!list.count) return;
+        const offset = direction > 0 ? Math.max(0, list.height - 2) : 1;
+        const at = list.indexAt(1, list.contentY + offset);
+        // Spacing between rows may be under the edge. Step a viewport
+        // without ever changing the highlight separately from the contact.
+        const estimate = Math.max(1, Math.floor(list.height / Math.max(1, list.contentHeight / list.count)));
+        const target = at < 0 || at === list.currentIndex ? list.currentIndex + direction * estimate : at;
+        root.selectRow(Math.max(0, Math.min(list.count - 1, target)));
+    }
     function restoreRow() {
         if (!root.visible) return;
-        if (root.currentId && root.current.id) list.currentIndex = root.rowOf(root.currentId);
+        root.refreshNamesakes();
+        if (root.currentId && root.current.id) {
+            list.currentIndex = root.rowOf(root.currentId);
+            if (list.currentIndex >= 0 && list.activeFocus) list.positionViewAtIndex(list.currentIndex, ListView.Contain);
+        }
         else if (list.count) root.selectRow(Math.max(0, list.currentIndex));
         else root.currentId = "";
     }
@@ -139,7 +157,7 @@ Dialog {
 
     Connections {
         target: AppController.people
-        function onDataChanged() { root._rev++; }
+        function onDataChanged() { root._rev++; if (root.opened) Qt.callLater(root.restoreRow); }
         function onRowsRemoved() { root._rev++; Qt.callLater(root.restoreRow); }
         function onRowsInserted() { root._rev++; Qt.callLater(root.restoreRow); }
         function onModelReset() { root._rev++; Qt.callLater(root.restoreRow); }
@@ -189,7 +207,7 @@ Dialog {
                 size: Theme.fsMd
                 color: closeClick.hovered ? Theme.text : Theme.textMuted
             }
-            ClickArea { id: closeClick; label: I18n.t("common.close"); onActivated: root.close() }
+            ClickArea { id: closeClick; label: I18n.t("common.close"); tip: label + " · Esc"; onActivated: root.close() }
         }
     }
     background: ModalSurface {}
@@ -209,6 +227,7 @@ Dialog {
         PersonMenu {
             id: rowMenu
             showLinks: false
+            showDone: true
             onEditRequested: (id) => root.editRequested(id)
         }
 
@@ -220,7 +239,9 @@ Dialog {
             rowSpacing: Theme.spSm
 
             ColumnLayout {
-                Layout.preferredWidth: 1
+                Layout.preferredWidth: root.stacked ? 1 : Theme.px(374)
+                Layout.minimumWidth: root.stacked ? 0 : Theme.px(272)
+                Layout.maximumWidth: root.stacked ? -1 : Theme.px(418)
                 Layout.fillWidth: true
                 Layout.fillHeight: !root.stacked || !root.current.id
                 spacing: Theme.spSm
@@ -230,27 +251,54 @@ Dialog {
                     objectName: "people-dialog-add"
                     Layout.fillWidth: true
                     text: I18n.t("people.findOrAdd")
-                    keyHint: AppController.keyText("Ctrl+F")
+                    actionHint: text + " · " + AppController.keyText("Ctrl+F")
+                    Layout.minimumWidth: 0
+                    contentItem: RowLayout {
+                        spacing: Theme.spSm
+                        Icon { name: "search"; size: Theme.fsMd; color: Theme.textMuted }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: findPerson.text
+                            textFormat: Text.PlainText
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                            color: Theme.text
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            visible: Style.keyHints && findPerson.width >= Theme.px(251)
+                            text: AppController.keyText("Ctrl+F")
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.fsXs
+                            color: Theme.textMuted
+                        }
+                    }
                     onClicked: root.addRequested()
                 }
 
+                FontMetrics { id: contactType; font.family: Theme.fontUi; font.pixelSize: Theme.fsMd; font.weight: Theme.fwTitle }
+                FontMetrics { id: detailType; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm }
                 ListView {
                     id: list
                     objectName: "people-dialog-list"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    // "+ человек" follows the last person, not the dialog's
-                    // bottom (R4-042); a long list still scrolls.
+                    // Keep the selected person's details reachable below a compact list.
                     Layout.maximumHeight: !list.count && root.current.id ? 0
                                           : root.stacked && root.current.id
                                           ? Math.min(Theme.px(144), Math.max(list.contentHeight, Theme.px(60)))
                                           : Math.max(list.contentHeight, Theme.px(120))
                     Layout.preferredHeight: Layout.maximumHeight
                     clip: true
-                    spacing: Theme.sp2xs
+                    spacing: Theme.spXs
                     model: AppController.activePeople
+                    onCountChanged: if (root.visible) Qt.callLater(root.restoreRow)
                     boundsBehavior: Flickable.StopAtBounds
-                    keyNavigationEnabled: true
+                    keyNavigationEnabled: false
+                    highlightMoveDuration: 0
+                    pixelAligned: true
+                    ScrollBar.vertical: ThinScrollBar { cue: true }
                     activeFocusOnTab: true
                     Accessible.role: Accessible.List
                     Accessible.name: I18n.t("today.people")
@@ -270,6 +318,9 @@ Dialog {
                         } else if (e.key === Qt.Key_Menu || (e.key === Qt.Key_F10 && (e.modifiers & Qt.ShiftModifier))) {
                             if (!e.isAutoRepeat && root.currentId) rowMenu.openFor(root.current, list.currentItem || list);
                             e.accepted = true;
+                        } else if (e.key === Qt.Key_PageUp || e.key === Qt.Key_PageDown) {
+                            root.jumpPage(e.key === Qt.Key_PageDown ? 1 : -1);
+                            e.accepted = true;
                         } else if (e.key === Qt.Key_Home || e.key === Qt.Key_End) {
                             root.selectRow(e.key === Qt.Key_Home ? 0 : list.count - 1);
                             e.accepted = true;
@@ -281,6 +332,9 @@ Dialog {
                             } else if (st === "pinged" && root.linkedTasks.length > 1) {
                                 const first = linkedRows.itemAt(0) as LinkedTask;
                                 if (first) first.answerButton.forceActiveFocus(Qt.TabFocusReason);
+                            } else if (st === "pinged" && root.linkedTasks.length === 1) {
+                                const task = root.linkedTasks[0];
+                                AppController.answerWaitingOn(root.currentId, task.id, task.profileId, task.since);
                             } else if (st === "todo" || st === "pinged") {
                                 // A reply is the end: only Backspace moves it.
                                 AppController.setPersonState(root.currentId, st === "pinged" ? "replied" : "pinged");
@@ -317,57 +371,73 @@ Dialog {
                     delegate: Rectangle {
                         id: row
                         required property int index
-                        required property string id
+                        readonly property string contactId: String(row.model.id || "")
                         required property string name
                         required property string role
                         required property string question
                         required property var model
-                        readonly property bool on: row.id === root.currentId
-                        readonly property bool namesake: root.namesakes.has(row.name)
-                        readonly property bool owed: root._rev >= 0 && row.model.state === "todo" && !!AppController.personById(row.id).replyOwed
+                        readonly property bool on: row.contactId === root.currentId
+                        readonly property bool namesake: root.namesakes.has(row.name.trim().toLowerCase())
+                        readonly property bool owed: root._rev >= 0 && row.model.state === "todo" && !!AppController.personById(row.contactId).replyOwed
                         width: ListView.view ? ListView.view.width : 0
-                        implicitHeight: col.implicitHeight + 2 * (root.compact ? Theme.spSm : Theme.spMd)
+                        // The list sizes itself to its content. Do not feed delegate layout or
+                        // inherited visibility back into the list during a model reset.
+                        readonly property bool hasDetail: row.question.length > 0 || !!row.role || !row.namesake
+                        readonly property int detailLines: (row.namesake ? 1 : 0) + (row.hasDetail ? 1 : 0)
+                        implicitHeight: Math.max(Theme.px(34), Math.ceil(contactType.height)
+                                         + row.detailLines * (Math.ceil(detailType.height) + Theme.sp2xs))
+                                      + 2 * (root.compact ? Theme.spSm : Theme.spMd)
                         radius: Theme.radiusMd
-                        color: row.on ? Theme.panel2 : (hov.hovered ? Theme.withAlpha(Theme.text, 0.03) : "transparent")
+                        color: row.on ? Theme.workFill : hov.hovered ? Theme.rowHighlight : "transparent"
                         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                         Accessible.role: Accessible.ListItem
-                        Accessible.name: [row.name, row.role, "@" + row.id, row.question].filter(Boolean).join(", ")
-                        border.color: row.on && list.activeFocus ? Theme.accent : "transparent"
+                        Accessible.name: [row.name, row.role, "@" + row.contactId, row.question].filter(Boolean).join(", ")
+                        Accessible.selected: row.on
+                        border.color: row.on && list.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : row.on ? Theme.workEdge : "transparent"
                         border.width: 1
                         HoverHandler { id: hov }
+                        AuthorAvatar {
+                            id: face
+                            visible: row.width >= Theme.px(274)
+                            anchors.left: parent.left
+                            anchors.leftMargin: Theme.spMd
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Theme.px(34)
+                            height: width
+                            personName: row.name
+                            surface: row.color
+                            fill: row.on ? Theme.workEdge : Theme.panel3
+                            ink: Theme.text
+                        }
                         ColumnLayout {
-                            id: col
                             anchors.left: parent.left; anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
-                            anchors.leftMargin: Theme.spLg; anchors.rightMargin: Theme.spLg
+                            anchors.leftMargin: face.visible ? face.width + 2 * Theme.spMd : Theme.spMd
+                            anchors.rightMargin: Theme.spLg
                             spacing: Theme.sp2xs
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: Theme.spSm
-                                // Names in body weight (R4-040).
                                 Text {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     textFormat: Text.PlainText
-                                    Layout.maximumWidth: Theme.px(root.compact ? 132 : 188)
                                     elide: Text.ElideRight
                                     text: row.name
+                                    maximumLineCount: 1
                                     color: Theme.text
+                                    font.family: Theme.fontUi
+                                    font.weight: Theme.fwTitle
                                     font.pixelSize: Theme.fsMd
                                 }
                                 Text {
-                                    Layout.fillWidth: true
                                     textFormat: Text.PlainText
-                                    text: row.role || (row.namesake ? "" : "@" + row.id)
+                                    text: row.owed ? I18n.t("people.owed") : root._stateText(row.model.state, null)
                                     elide: Text.ElideRight
-                                    color: Theme.textDim
+                                    Layout.maximumWidth: Math.max(0, row.width * 0.36)
+                                    color: row.owed || row.model.state === "todo" ? Theme.accentStrong : Theme.textMuted
+                                    font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsXs
-                                }
-                                Text {
-                                    textFormat: Text.PlainText
-                                    text: row.owed ? I18n.t("people.owed") : root._stateText(row.model.state, root.compact ? null : row.model.stateAt)
-                                    elide: Text.ElideRight
-                                    Layout.maximumWidth: Theme.px(root.compact ? 115 : 164)
-                                    color: Theme.textDim
-                                    font.pixelSize: Theme.fsSm
                                 }
                             }
                             Text {
@@ -375,25 +445,27 @@ Dialog {
                                 Layout.fillWidth: true
                                 visible: row.namesake
                                 textFormat: Text.PlainText
-                                text: "@" + row.id
+                                text: "@" + row.contactId
                                 elide: Text.ElideMiddle
                                 color: Theme.textMuted
                                 font.pixelSize: Theme.fsSm
                             }
                             Text {
                                 Layout.fillWidth: true
-                                visible: row.question.length > 0
+                                visible: row.hasDetail
                                 textFormat: Text.PlainText
-                                text: row.question
+                                text: row.question || row.role || (row.namesake ? "" : "@" + row.contactId)
                                 elide: Text.ElideRight
-                                // N-Oth-Archive-People: 13 px, dim (R4-039).
-                                color: Theme.textDim
-                                font.pixelSize: Theme.fsMd
+                                maximumLineCount: 1
+                                color: Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsSm
                             }
                         }
                         ClickArea {
                             activeFocusOnTab: false
                             label: row.Accessible.name
+                            tip: [row.name, "@" + row.contactId, row.role].filter(Boolean).join(" · ")
                             onActivated: { root.selectRow(row.index); list.forceActiveFocus(Qt.MouseFocusReason); }
                         }
                         TapHandler {
@@ -417,7 +489,9 @@ Dialog {
 
             ScrollView {
                 id: details
-                Layout.preferredWidth: 1
+                Layout.minimumWidth: 0
+                Layout.minimumHeight: 0
+                Layout.preferredWidth: root.stacked ? 1 : Theme.px(484)
                 Layout.preferredHeight: root.stacked ? Theme.px(280) : implicitHeight
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -426,15 +500,34 @@ Dialog {
                 contentWidth: availableWidth
                 contentHeight: detailColumn.implicitHeight
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ScrollBar.vertical: ThinScrollBar { cue: true }
+                function revealAction() {
+                    if (root.visible && details.activeFocus)
+                        DesktopKeys.revealField(details.contentItem, details.Window.activeFocusItem, Theme.spMd);
+                }
+                Connections {
+                    target: details.Window.window
+                    enabled: root.visible
+                    function onActiveFocusItemChanged() { Qt.callLater(details.revealAction); }
+                }
 
                 ColumnLayout {
                     id: detailColumn
-                    width: details.availableWidth - Theme.spSm
+                    width: Math.max(0, details.availableWidth - Theme.spSm)
                     spacing: Theme.spSm
 
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: Theme.spXs
+                        spacing: Theme.spSm
+                        AuthorAvatar {
+                            visible: detailColumn.width >= Theme.px(318)
+                            Layout.preferredWidth: Theme.px(40)
+                            Layout.preferredHeight: Theme.px(40)
+                            personName: root.current.name || ""
+                            surface: Theme.panel
+                            fill: Theme.workFill
+                            ink: Theme.text
+                        }
                         SelectableText {
                             objectName: "people-dialog-name"
                             Layout.fillWidth: true
@@ -462,6 +555,23 @@ Dialog {
                                 onActivated: rowMenu.copyContact(root.current)
                             }
                         }
+                        Item {
+                            Layout.preferredWidth: Theme.px(28)
+                            Layout.preferredHeight: Theme.px(28)
+                            Icon {
+                                anchors.centerIn: parent
+                                name: "more"
+                                size: Theme.fsLg
+                                color: contactMenu.hovered ? Theme.text : Theme.textMuted
+                            }
+                            ClickArea {
+                                id: contactMenu
+                                objectName: "people-dialog-more"
+                                label: I18n.t("people.contactActions")
+                                tip: label
+                                onActivated: rowMenu.openFor(root.current, contactMenu)
+                            }
+                        }
                     }
                     SelectableText {
                         objectName: "people-dialog-identity"
@@ -480,16 +590,18 @@ Dialog {
                         visible: text.length > 0
                         textFormat: Text.PlainText
                         text: root.currentStateText
-                        color: root.current.state === "pinged" ? Theme.textMuted : Theme.text
+                        color: Theme.text
                         font.pixelSize: Theme.fsSm
+                        font.weight: Theme.fwHeading
                     }
                     Text {
                         Layout.topMargin: Theme.spMd
                         visible: (root.current.question || "").length > 0
                         textFormat: Text.PlainText
                         text: I18n.t(root.current.replyOwed ? "person.ownReply" : root.current.state === "todo" ? "people.dialog.ask" : "people.myQuestion")
-                        color: Theme.textDim
-                        font.pixelSize: Theme.fsXs
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fsSm
+                        font.weight: Theme.fwHeading
                     }
                     SelectableText {
                         objectName: "people-dialog-question"
@@ -500,6 +612,83 @@ Dialog {
                         wrapMode: TextEdit.Wrap
                         color: Theme.text
                         font.pixelSize: Theme.fsMd
+                    }
+                    // What can happen next from where they are (dogfood
+                    // 2026-10-20): write → wait for the reply → replied; a wait
+                    // or a reply can go back to "write".
+                    Flow {
+                        Layout.fillWidth: true
+                        Layout.topMargin: Theme.spMd
+                        spacing: Theme.spSm
+                        PillButton {
+                            objectName: "people-dialog-wrote"
+                            visible: root.current.state === "todo"
+                            small: true
+                            text: I18n.t(root.current.replyOwed ? "people.answered" : "people.localWrite")
+                            primary: true
+                            actionHint: I18n.t("people.localAction")
+                            onClicked: AppController.setPersonState(root.currentId, "pinged")
+                        }
+                        PillButton {
+                            objectName: "people-written-no-reply"
+                            small: true
+                            visible: root.current.state === "todo" && !root.current.replyOwed
+                            text: I18n.t("people.localDone")
+                            onClicked: AppController.finishWriting(root.currentId, root.current._profileId)
+                        }
+                        PillButton {
+                            objectName: "people-dialog-replied"
+                            small: true
+                            visible: root.current.state === "pinged" && !root.linkedTasks.length
+                            text: I18n.t("people.gotReply")
+                            primary: true
+                            onClicked: AppController.setPersonState(root.currentId, "replied")
+                        }
+                        // Back on "Кому написать" (APP-321).
+                        PillButton {
+                            objectName: "people-dialog-todo"
+                            small: true
+                            visible: root.current.state !== "todo"
+                            text: I18n.t(root.current.state === "idle" ? "people.detail.todo" : "people.dialog.again")
+                            primary: root.current.state !== "pinged"
+                            onClicked: AppController.setPersonState(root.currentId, "todo")
+                        }
+                        PillButton {
+                            objectName: "people-dialog-edit"
+                            small: true
+                            text: I18n.t("people.editContact")
+                            actionHint: text + " · Enter"
+                            onClicked: root.editRequested(root.currentId)
+                        }
+                        PillButton {
+                            objectName: "people-dialog-dismiss"
+                            visible: root.current.state !== "idle"
+                            small: true
+                            text: I18n.t("people.menu.dismiss")
+                            actionHint: text + " · Del"
+                            onClicked: AppController.donePersonPing(root.currentId)
+                        }
+                    }
+                    PillButton {
+                        objectName: "people-dialog-defer"
+                        visible: !!root.current.canDefer
+                        small: true
+                        text: I18n.t("people.remindNext")
+                        onClicked: AppController.deferPing(root.currentId, root.current._profileId)
+                    }
+                    Text {
+                        objectName: "people-dialog-keys"
+                        Layout.fillWidth: true
+                        visible: Style.keyHints && list.activeFocus && AppController.keyboardNavigation && root.currentId.length > 0
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        text: root.current.state === "pinged" ? I18n.t(root.linkedTasks.length < 2 ? "people.keys.gotReply" : "people.keys.select")
+                                                                        .arg(AppController.keyText("Ctrl+Enter"))
+                              : root.current.state === "todo" ? I18n.t(root.current.replyOwed ? "people.keys.owe" : "people.keys.ask")
+                                                                     .arg(AppController.keyText("Ctrl+Enter"))
+                              : I18n.t(root.current.state === "idle" ? "people.keys.idle" : "people.keys.other")
+                        color: Theme.textDim
+                        font.pixelSize: Theme.fsXs
                     }
                     Repeater {
                         model: root.visibleConversations
@@ -518,12 +707,23 @@ Dialog {
                                 wrapMode: TextEdit.Wrap
                             }
                             PillButton {
+                                id: openChat
                                 objectName: "people-open-mattermost"
                                 Layout.maximumWidth: detailColumn.width
                                 small: true
                                 visible: !route.modelData.reason
                                 enabled: !route.modelData.reason
                                 text: I18n.t("people.openChat") + " · " + root.channelLabel(route.modelData)
+                                contentItem: Text {
+                                    text: openChat.text
+                                    textFormat: Text.PlainText
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsSm
+                                    font.weight: Theme.fwHeading
+                                    elide: Text.ElideRight
+                                    color: openChat.hovered ? Theme.buttonTextPrimary : Theme.buttonText
+                                    verticalAlignment: Text.AlignVCenter
+                                }
                                 onClicked: conversation.showFor(route.modelData, "")
                             }
                             Text {
@@ -563,8 +763,9 @@ Dialog {
                         visible: root.linkedTasks.length > 0
                         textFormat: Text.PlainText
                         text: I18n.t("people.dialog.tasks")
-                        color: Theme.textDim
-                        font.pixelSize: Theme.fsXs
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fsSm
+                        font.weight: Theme.fwHeading
                     }
                     Repeater {
                         id: linkedRows
@@ -581,8 +782,10 @@ Dialog {
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText
                                 text: (lt.modelData.key ? lt.modelData.key + " · " : "") + lt.modelData.title
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 2
                                 elide: Text.ElideRight
-                                color: ltCA.hovered ? Theme.text : Theme.textMuted
+                                color: ltCA.hovered ? Theme.accent : Theme.text
                                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                 font.pixelSize: Theme.fsMd
                                 lineHeight: Math.round(font.pixelSize * 1.7)
@@ -590,13 +793,16 @@ Dialog {
                                 ClickArea {
                                     id: ltCA
                                     label: lt.modelData.title
+                                tip: parent.truncated ? parent.text : ""
                                     onActivated: { root.close(); root.taskRequested(lt.modelData.id); }
                                 }
                             }
                             PillButton {
                                 id: answer
                                 objectName: "people-answer-" + lt.modelData.id
-                                text: I18n.t("waiting.clear")
+                                text: I18n.t("people.markAnswer")
+                                small: true
+                                primary: root.linkedTasks.length === 1 && root.current.state === "pinged"
                                 onClicked: AppController.answerWaitingOn(root.currentId, lt.modelData.id, lt.modelData.profileId, lt.modelData.since)
                             }
                         }
@@ -606,8 +812,9 @@ Dialog {
                         visible: root.meetings.length > 0
                         textFormat: Text.PlainText
                         text: I18n.t("people.dialog.meetings")
-                        color: Theme.textDim
-                        font.pixelSize: Theme.fsXs
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fsSm
+                        font.weight: Theme.fwHeading
                     }
                     Repeater {
                         model: root.meetings
@@ -618,8 +825,10 @@ Dialog {
                             Layout.fillWidth: true
                             textFormat: Text.PlainText
                             text: root.meetingWhen(mt.modelData) + " · " + mt.modelData.title
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
                             elide: Text.ElideRight
-                            color: mtCA.hovered ? Theme.text : Theme.textMuted
+                            color: mtCA.hovered ? Theme.accent : Theme.text
                             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                             font.pixelSize: Theme.fsMd
                             lineHeight: Math.round(font.pixelSize * 1.7)
@@ -627,97 +836,9 @@ Dialog {
                             ClickArea {
                                 id: mtCA
                                 label: mt.modelData.title
+                                tip: parent.truncated ? parent.text : ""
                                 onActivated: { root.close(); root.meetingRequested(mt.modelData.id, mt.modelData.occurrence); }
                             }
-                        }
-                    }
-                    // What can happen next from where they are (dogfood
-                    // 2026-10-20): write → wait for the reply → replied; a wait
-                    // or a reply can go back to "write".
-                    Flow {
-                        Layout.fillWidth: true
-                        Layout.topMargin: Theme.spMd
-                        spacing: Theme.spSm
-                        PillButton {
-                            objectName: "people-dialog-wrote"
-                            visible: root.current.state === "todo"
-                            small: true
-                            text: I18n.t(root.current.replyOwed ? "people.answered" : "people.localWrite")
-                            primary: true
-                            actionHint: I18n.t("people.localAction")
-                            onClicked: AppController.setPersonState(root.currentId, "pinged")
-                        }
-                        PillButton {
-                            objectName: "people-written-no-reply"
-                            small: true
-                            visible: root.current.state === "todo" && !root.current.replyOwed
-                            text: I18n.t("people.localDone")
-                            onClicked: AppController.finishWriting(root.currentId, root.current._profileId)
-                        }
-                        PillButton {
-                            objectName: "people-toggle-owed"
-                            small: true
-                            visible: root.current.state === "todo"
-                            text: I18n.t(root.current.replyOwed ? "people.markQuestion" : "people.markOwed")
-                            onClicked: AppController.setReplyOwed(root.currentId, root.current._profileId, !root.current.replyOwed)
-                        }
-                        PillButton {
-                            objectName: "people-dialog-replied"
-                            visible: root.current.state === "pinged" && root.linkedTasks.length < 2
-                            text: I18n.t("people.gotReply")
-                            primary: true
-                            onClicked: AppController.setPersonState(root.currentId, "replied")
-                        }
-                        // Back on "Кому написать" (APP-321).
-                        PillButton {
-                            objectName: "people-dialog-todo"
-                            visible: root.current.state !== "todo"
-                            text: I18n.t(root.current.state === "idle" ? "people.detail.todo" : "people.dialog.again")
-                            onClicked: AppController.setPersonState(root.currentId, "todo")
-                        }
-                    }
-                    PillButton {
-                        objectName: "people-dialog-defer"
-                        visible: !!root.current.canDefer
-                        small: true
-                            text: I18n.t("people.remindNext")
-                        onClicked: AppController.deferPing(root.currentId, root.current._profileId)
-                    }
-                    Text {
-                        objectName: "people-dialog-keys"
-                        Layout.fillWidth: true
-                        visible: Style.keyHints && list.activeFocus && root.currentId.length > 0
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        text: root.current.state === "pinged" ? I18n.t(root.linkedTasks.length < 2 ? "people.keys.gotReply" : "people.keys.select")
-                                                                        .arg(AppController.keyText("Ctrl+Enter"))
-                              : root.current.state === "todo" ? I18n.t(root.current.replyOwed ? "people.keys.owe" : "people.keys.ask")
-                                                                     .arg(AppController.keyText("Ctrl+Enter"))
-                              : I18n.t(root.current.state === "idle" ? "people.keys.idle" : "people.keys.other")
-                        color: Theme.textDim
-                        font.pixelSize: Theme.fsXs
-                    }
-                    RowLayout {
-                        Layout.topMargin: Theme.spSm
-                        spacing: Theme.spLg
-                        Text {
-                            objectName: "people-dialog-edit"
-                            textFormat: Text.PlainText
-                            text: I18n.t("people.menu.edit")
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fsSm
-                            font.underline: true
-                            ClickArea { label: I18n.t("people.menu.edit"); onActivated: root.editRequested(root.currentId) }
-                        }
-                        Text {
-                            objectName: "people-dialog-dismiss"
-                            visible: root.current.state !== "idle"
-                            textFormat: Text.PlainText
-                            text: I18n.t("people.menu.dismiss")
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fsSm
-                            font.underline: true
-                            ClickArea { label: I18n.t("people.menu.dismiss"); onActivated: AppController.donePersonPing(root.currentId) }
                         }
                     }
                     Text {
@@ -725,8 +846,9 @@ Dialog {
                         Layout.topMargin: Theme.spMd
                         text: I18n.t("people.history")
                         textFormat: Text.PlainText
-                        color: Theme.textDim
-                        font.pixelSize: Theme.fsXs
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fsSm
+                        font.weight: Theme.fwHeading
                     }
                     Repeater {
                         model: root.history

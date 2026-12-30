@@ -114,7 +114,29 @@ TestCase {
         tryVerify(focusIsInView, 2000, "focus after switching to the week: " + typeName(tc.win.activeFocusItem));
     }
 
-    // …but a query being typed in the header search stays where it is.
+    function test_escape_on_a_notification_resumes_the_query_instead_of_clearing_it() {
+        const field = search();
+        field.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Q);
+        const typed = field.text;
+        verify(typed.length > 0);
+        const notify = findChild(tc.win.contentItem, "toast");
+        verify(!!notify);
+        notify.clear();
+        let ran = false;
+        notify.showWithAction("Try again later", "Retry", 20, () => { ran = true; }, "warning");
+        const close = findChild(notify.cardsItem, "toast-dismiss");
+        verify(!!close && close.visible);
+        close.forceActiveFocus(Qt.TabFocusReason);
+        tryVerify(() => close.activeFocus);
+        keyClick(Qt.Key_Escape);
+        tryCompare(notify, "count", 0);
+        tryVerify(() => field.activeFocus);
+        compare(field.text, typed);
+        verify(!ran);
+    }
+
+    // A view change should not drop a query that is still being typed.
     function test_view_switch_leaves_a_typed_query_alone() {
         const s = search();
         s.forceActiveFocus();

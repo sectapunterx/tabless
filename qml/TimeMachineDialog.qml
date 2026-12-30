@@ -6,21 +6,9 @@ import QtQuick.Controls
 import TodoCpp
 import "ArmGuard.js" as ArmGuard
 
-// The time machine (APP-162, X-Dlg-TimeMachine): the snapshots in
-// <dataDir>/history, and a way back to any of them. First what would change,
-// then the restore; the current state is saved as a snapshot before it.
-//
-//   Снимки · 14 за 2 недели │ Вчера, 18:40
-//   Сегодня                 │ ежечасный · профиль Example
-//     09:12 · ежечасный 15  │ Если восстановить, по сравнению с сейчас
-//   Вчера                   │ Задачи     вернутся 1 удалённая (APP-099) …
-//     18:40 · …        14   │ Изменения  5 задач — статусы и сроки как тогда
-//                           │ [Открыть копией в новом профиле] [Показать файл]
-//                           │                     [Восстановить эту версию…]
-//
-// Keyboard: the list has focus on open, Up/Down picks a moment, Tab walks the
-// actions, Esc closes. A deleted task's id in the diff brings back that one
-// task (undoable); restoring everything asks twice and snapshots first.
+// Browse snapshots without changing the open workspace. A link in the
+// comparison reveals one matching record. Replacing an edited record and
+// restoring all profiles are separate explicit actions.
 Popup {
     PopupArrival { popup: root }
     id: root
@@ -35,7 +23,7 @@ Popup {
     readonly property bool stacked: !empty && width < Theme.px(680)
     width: Theme.popupWidth(Theme.px(empty ? 440 : 1100), Overlay.overlay)
     readonly property bool compact: width < Theme.px(980) || height < Theme.px(560)
-    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    closePolicy: root.restoring || replaceItem.visible ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     property var snapshots: []
     property var preview: ({})
@@ -46,6 +34,9 @@ Popup {
     property int previewTicket: 0
     property bool reading: false
     readonly property bool updating: restoring || listTicket > 0 || reading || previewDebounce.running
+    readonly property bool hasRecords: !!root.preview.matches
+           || (root.preview.missing || []).length > 0 || (root.preview.changed || []).length > 0
+           || (root.preview.nowOnly || []).length > 0
     readonly property bool previewReady: !!current && preview.ok === true && (!preview.name || preview.name === current.name)
     height: empty ? Theme.popupHeight(listPane.implicitHeight + 2 * Theme.spLg, Overlay.overlay)
                   : Math.max(100, Math.min(Theme.px(680), (parent ? parent.height : 800) - Theme.sp2xl))
@@ -126,6 +117,7 @@ Popup {
     }
     function loadPreview() {
         previewDebounce.stop();
+        replaceItem.close();
         if (root.restoring || root.listTicket) return;
         restoreAllBtn.armed = false;
         if (!root.current) {
@@ -137,6 +129,7 @@ Popup {
     }
     function releasePreview() {
         previewDebounce.stop();
+        replaceItem.close();
         if (root.previewTicket) AppController.releaseSnapshotPreview(root.previewTicket);
         root.previewTicket = 0;
         root.reading = false;
@@ -163,7 +156,13 @@ Popup {
     }
     function setData(key, value) {
         let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
+        try {
+            s = JSON.parse(AppController.appSettingsJson || "{}");
+            if (!s || Array.isArray(s) || typeof s !== "object") throw Error("settings");
+        } catch (e) {
+            AppController.showToast(I18n.t("tm.keepFailed"));
+            return;
+        }
         const d = Object.assign({}, s.data || {});
         d[key] = value;
         s.data = d;
@@ -268,11 +267,75 @@ Popup {
         const m = root._missingTasks[Number(link.slice(5))];
         return m && m.id && m.profileId && m.profileExists !== false ? m : null;
     }
-    function restoreTask(link) {
-        const m = root.taskForLink(link);
-        if (!m || !root.opened) return;
-        AppController.restoreSnapshotItem(root.current.name, "task", m.profileId, m.id);
-        root.loadPreview();
+    function showTask(link) {
+        const task = root.taskForLink(link);
+        if (!task || !root.opened || root.restoring) return;
+        restoreAllBtn.armed = false;
+        root.detailsOpen = true;
+        const ticket = root.previewTicket;
+        Qt.callLater(() => {
+            if (!root.opened || !root.detailsOpen || root.updating || root.previewTicket !== ticket) return;
+            const index = restoreItems.model.findIndex(e => e.state === "missing" && e.row.kind === "task"
+                  && e.row.profileId === task.profileId && e.row.id === task.id);
+            if (index < 0) return;
+            restoreItems.currentIndex = index;
+            restoreItems.forceActiveFocus(Qt.TabFocusReason);
+            restoreItems.positionViewAtIndex(index, ListView.Contain);
+            Qt.callLater(rightScroll.reveal);
+        });
+    }
+
+    // Undo is available after restoring a single record. An existing newer
+    // version still needs a clear choice before it is replaced.
+    SmallDialog {
+        id: replaceItem
+        objectName: "time-machine-confirm-record"
+        parent: Overlay.overlay
+        preferredWidth: Theme.px(476)
+        property var item: ({})
+        property int ticket: 0
+        property string snapshot: ""
+        title: I18n.t("tm.replaceTitle")
+        fact: [item.profileName, item.title || item.id].filter(Boolean).join(" · ") + "\n\n"
+              + I18n.t("tm.replaceScope").arg(root.current ? root.dayLabel(root.current.day) + ", " + root.current.time : "")
+        factColor: Theme.textMuted
+        function ask(row) {
+            if (!root.previewReady || root.updating || visible) return;
+            item = row;
+            snapshot = root.current.name;
+            ticket = root.previewTicket;
+            open();
+        }
+        onOpened: keepCurrent.forceActiveFocus(Qt.TabFocusReason)
+        onClosed: {
+            item = ({});
+            snapshot = "";
+            if (root.opened && restoreItems.visible) restoreItems.forceActiveFocus(Qt.TabFocusReason);
+        }
+        buttons: [
+            PillButton {
+                id: keepCurrent
+                objectName: "time-machine-keep-record"
+                text: I18n.t("common.cancel")
+                onClicked: replaceItem.close()
+            },
+            PillButton {
+                objectName: "time-machine-replace-record"
+                text: I18n.t("tm.restoreVersion")
+                danger: true
+                onClicked: {
+                    if (!replaceItem.opened) return;
+                    const entry = replaceItem.item;
+                    const canRestore = root.opened && root.previewReady && !root.updating && root.current.name === replaceItem.snapshot
+                        && root.previewTicket === replaceItem.ticket && (root.preview.changed || []).filter(r =>
+                            r.kind === entry.kind && r.profileId === entry.profileId && r.id === entry.id).length === 1;
+                    replaceItem.close();
+                    if (!canRestore) return;
+                    AppController.restoreSnapshotItem(root.current.name, entry.kind, entry.profileId || "", entry.id);
+                    root.loadPreview();
+                }
+            }
+        ]
     }
     // More than one profile requires an explicit choice from the copy menu.
     function openAsCopy(profileId) {
@@ -353,7 +416,8 @@ Popup {
                 wrapMode: Text.Wrap
                 color: Theme.textMuted
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+                font.pixelSize: root.stacked ? Theme.fsSm : Theme.fsMd
+                font.weight: Theme.fwHeading
             }
             Text {
                 visible: root.empty && !root.listTicket
@@ -387,6 +451,7 @@ Popup {
                 Keys.onPressed: event => root.seek(snapList, event)
                 onCurrentIndexChanged: {
                     if (copyMenu.visible) copyMenu.close();
+                    if (replaceItem.visible) replaceItem.close();
                     rightScroll.contentItem.contentY = 0;
                     root.preview = ({});
                     restoreAllBtn.armed = false;
@@ -417,12 +482,13 @@ Popup {
                     readonly property bool on: snapList.currentIndex === snapRow.index
                     objectName: "time-machine-snap-" + index
                     width: snapList.width
-                    readonly property bool twoLines: width < Theme.px(root.stacked ? 380 : 300)
+                    readonly property bool twoLines: width < Theme.px(root.stacked ? 380 : 350)
                     implicitHeight: snapContent.implicitHeight + 2 * Theme.spSm
                     radius: Theme.radiusMd
-                    color: snapRow.on ? Theme.panel3 : (snapMA.hovered ? Theme.panel2 : "transparent")
+                    color: snapRow.on ? Theme.workFill : (snapMA.hovered ? Theme.rowHighlight : "transparent")
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                    border.color: snapRow.on && snapList.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : "transparent"
+                    border.color: snapRow.on && snapList.activeFocus && AppController.keyboardNavigation ? Theme.focusRing
+                                 : snapRow.on ? Theme.workEdge : "transparent"
                     GridLayout {
                         id: snapContent
                         anchors.verticalCenter: parent.verticalCenter
@@ -455,22 +521,24 @@ Popup {
                             font.pixelSize: Theme.fsXs
                         }
                         Text {
-                            objectName: "tm-row-delta"
-                            visible: text.length > 0
                             textFormat: Text.PlainText
-                            text: root.deltaText(snapRow.modelData)
+                            text: I18n.count(snapRow.modelData.tasks, "tm.tasksN")
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.features: Theme.tabularNums
+                            font.pixelSize: Theme.fsXs
+                        }
+                        Text {
+                            objectName: "tm-row-delta"
+                            readonly property string change: root.deltaText(snapRow.modelData)
+                            visible: !!change
+                            textFormat: Text.PlainText
+                            text: "(" + change + ")"
                             color: Theme.text
                             font.family: Theme.fontUi
                             font.features: Theme.tabularNums
                             font.pixelSize: Theme.fsXs
                             font.weight: Theme.fwTitle
-                        }
-                        Text {
-                            textFormat: Text.PlainText
-                            text: I18n.count(snapRow.modelData.tasks, "tm.tasksN")
-                            color: Theme.textMuted
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsXs
                         }
                     }
                     ClickArea {
@@ -502,7 +570,7 @@ Popup {
                 color: keepMA.hovered ? Theme.text : Theme.textMuted
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+                font.pixelSize: root.stacked ? Theme.fsXs : Theme.fsSm
                 font.underline: keepMA.hovered
                 ClickArea {
                     id: keepMA
@@ -636,17 +704,27 @@ Popup {
                 color: Theme.textMuted
                 font.pixelSize: Theme.fsSm
             }
-            Text {
-                objectName: "time-machine-state-at"
-                visible: !!root.current
+            RowLayout {
                 Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: root.current ? root.dayLabel(root.current.day) + ", " + root.current.time : ""
-                wrapMode: Text.Wrap
-                color: Theme.text
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsLg
-                font.weight: Theme.fwHeading
+                spacing: Theme.spSm
+                Text {
+                    objectName: "time-machine-state-at"
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: root.current ? root.dayLabel(root.current.day) + ", " + root.current.time : ""
+                    wrapMode: Text.Wrap
+                    color: Theme.text
+                    font.family: Theme.fontDisplay
+                    font.pixelSize: root.compact ? Theme.fsLg : Theme.typeStep(2)
+                    font.weight: Theme.fwHeading
+                }
+                PillButton {
+                    objectName: "time-machine-close-preview"
+                    small: true
+                    enabled: !root.restoring
+                    text: I18n.t("common.close")
+                    onClicked: root.close()
+                }
             }
             Text {
                 visible: root.previewReady
@@ -659,30 +737,66 @@ Popup {
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsMd
             }
-            PillButton {
-                id: detailsBtn
-                enabled: !root.restoring
-                objectName: "time-machine-individual"
-                visible: root.previewReady && (!!root.preview.matches || root.detailsOpen)
-                Layout.topMargin: Theme.spMd
-                small: root.stacked
-                text: I18n.t(root.detailsOpen ? "tm.items.close" : "tm.items.open")
-                function showSearch() {
-                    restoreAllBtn.armed = false;
-                    root.detailsOpen = true;
-                    Qt.callLater(() => {
-                        if (!root.opened || !root.detailsOpen || !root.previewReady) return;
-                        itemQuery.forceActiveFocus(Qt.TabFocusReason);
-                        itemQuery.selectAll();
-                        rightScroll.reveal();
-                    });
-                }
-                onClicked: {
-                    if (!root.detailsOpen) showSearch();
-                    else {
-                        root.detailsOpen = false;
-                        itemQuery.clear();
+            Flow {
+                visible: (root.previewReady || (!!root.current && root.preview.ok === false)) && !root.restoring
+                topPadding: Theme.spMd
+                Layout.fillWidth: true
+                spacing: Theme.spSm
+                PillButton {
+                    id: detailsBtn
+                    enabled: !root.restoring
+                    objectName: "time-machine-individual"
+                    visible: root.previewReady && (root.hasRecords || root.detailsOpen)
+                    small: root.compact
+                    primary: !root.detailsOpen
+                    selected: root.detailsOpen
+                    keyHint: Style.keyHints && !root.compact && !root.detailsOpen ? AppController.keyText("Ctrl+F") : ""
+                    text: I18n.t(root.detailsOpen ? "tm.items.close" : "tm.items.open")
+                    function showSearch() {
+                        restoreAllBtn.armed = false;
+                        root.detailsOpen = true;
+                        Qt.callLater(() => {
+                            if (!root.opened || !root.detailsOpen || !root.previewReady) return;
+                            itemQuery.forceActiveFocus(Qt.TabFocusReason);
+                            itemQuery.selectAll();
+                            rightScroll.reveal();
+                        });
                     }
+                    onClicked: {
+                        if (!root.detailsOpen) showSearch();
+                        else {
+                            root.detailsOpen = false;
+                            itemQuery.clear();
+                        }
+                    }
+                }
+                PillButton {
+                    id: copyBtn
+                    visible: root.previewReady && !!(root.preview.profiles || []).length
+                    objectName: "time-machine-copy"
+                    enabled: !root.updating
+                    primary: !detailsBtn.visible
+                    small: root.compact
+                    text: I18n.t("tm.openCopy") + ((root.preview.profiles || []).length > 1 ? " ▾" : "")
+                    onClicked: (root.preview.profiles || []).length > 1 ? copyMenu.popup(copyBtn, 0, copyBtn.height) : root.openAsCopy("")
+                    AppMenu {
+                        id: copyMenu
+                        Repeater {
+                            model: root.preview.profiles || []
+                            delegate: AppMenuItem {
+                                required property var modelData
+                                objectName: "time-machine-profile-copy-" + modelData.id
+                                text: modelData.name
+                                onTriggered: root.openAsCopy(modelData.id)
+                            }
+                        }
+                    }
+                }
+                PillButton {
+                    objectName: "time-machine-reveal"
+                    small: root.compact
+                    text: I18n.t("tm.reveal")
+                    onClicked: if (root.current) AppController.revealSnapshot(root.current.name)
                 }
             }
             ColumnLayout {
@@ -690,7 +804,7 @@ Popup {
                 Layout.topMargin: Theme.spSm
                 visible: root.previewReady && root.detailsOpen
                 spacing: Theme.spSm
-                TextField {
+                DesktopField {
                     id: itemQuery
                     enabled: !root.restoring
                     objectName: "time-machine-item-search"
@@ -702,7 +816,9 @@ Popup {
                     font.pixelSize: Theme.fsMd
                     selectByMouse: true
                     background: FieldFrame {}
-                    ContextMenu.menu: TextEditMenu { editor: itemQuery }
+                    implicitHeight: Theme.chipH + Theme.spSm
+                    leftPadding: Theme.spMd
+                    rightPadding: Theme.spMd
                     onTextChanged: {
                         if (!root.visible) return;
                         restoreAllBtn.armed = false;
@@ -728,7 +844,7 @@ Popup {
                     id: restoreItems
                     objectName: "time-machine-items"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.min(Theme.px(210), root.height * 0.39, contentHeight)
+                    Layout.preferredHeight: Math.min(Theme.px(root.compact ? 236 : 340), root.height * 0.52, contentHeight)
                     Keys.onPressed: event => root.seek(restoreItems, event)
                     keyNavigationEnabled: true
                     activeFocusOnTab: count > 0 && !root.updating
@@ -752,6 +868,7 @@ Popup {
                         }
                         if (entry.state === "nowOnly") return;
                         const row = entry.row;
+                        if (entry.state === "changed") { replaceItem.ask(row); return; }
                         AppController.restoreSnapshotItem(root.current.name, row.kind, row.profileId || "", row.id);
                         root.loadPreview();
                     }
@@ -764,8 +881,9 @@ Popup {
                         readonly property bool canRestore: modelData.state !== "nowOnly" && info.profileExists !== false
                         width: ListView.view.width - Theme.px(10)
                         height: itemBody.implicitHeight + Theme.spSm * 2
-                        color: ListView.isCurrentItem && restoreItems.activeFocus ? Theme.accentSoft : "transparent"
-                        border.color: ListView.isCurrentItem && restoreItems.activeFocus ? Theme.focusRing : "transparent"
+                        color: ListView.isCurrentItem && restoreItems.activeFocus ? Theme.workFill : "transparent"
+                        border.color: !ListView.isCurrentItem || !restoreItems.activeFocus ? "transparent"
+                                      : AppController.keyboardNavigation ? Theme.focusRing : Theme.workEdge
                         Accessible.role: Accessible.ListItem
                         Accessible.selected: ListView.isCurrentItem
                         Accessible.name: itemName.text + " · " + itemStatus.text
@@ -786,7 +904,8 @@ Popup {
                                     Layout.fillWidth: true
                                     textFormat: Text.PlainText
                                     color: Theme.text
-                                    font.pixelSize: Theme.fsSm
+                                    font.pixelSize: root.stacked ? Theme.fsSm : Theme.fsMd
+                                    font.weight: Theme.fwHeading
                                     text: (result.info.kind === "task" ? result.info.id + " · " : "") + (result.info.title || result.info.id)
                                     elide: Text.ElideRight
                                     ToolTip.visible: truncated && recordHover.hovered
@@ -799,11 +918,12 @@ Popup {
                                     textFormat: Text.PlainText
                                     text: [I18n.t("tm.kind." + result.info.kind), result.info.profileName, I18n.t("tm.items." + result.modelData.state)].filter(Boolean).join(" · ")
                                     color: result.modelData.state === "nowOnly" ? Theme.danger : Theme.textMuted
-                                    font.pixelSize: Theme.fsXs
+                                    font.pixelSize: root.stacked ? Theme.fsXs : Theme.fsSm
                                     wrapMode: Text.Wrap
                                 }
                             }
                             PillButton {
+                                objectName: "time-machine-restore-item-" + result.index
                                 visible: result.canRestore
                                 small: itemBody.columns === 1
                                 enabled: !root.updating
@@ -844,9 +964,10 @@ Popup {
                 text: I18n.t("tm.diff.head")
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                color: Theme.textMuted
+                color: Theme.text
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+                font.weight: Theme.fwHeading
+                font.pixelSize: Theme.fsMd
             }
             Repeater {
                 model: root.previewReady ? root.diffRows : []
@@ -862,13 +983,13 @@ Popup {
                         id: diffFields
                         columns: rightScroll.availableWidth < Theme.px(390) ? 1 : 2
                         Layout.fillWidth: true
-                        Layout.minimumHeight: Theme.chipH + Theme.spXs
-                        Layout.topMargin: columns === 1 ? Theme.spXs : 0
+                        Layout.minimumHeight: Theme.chipH
+                        Layout.topMargin: Theme.spSm
                         Layout.bottomMargin: Layout.topMargin
                         columnSpacing: Theme.spMd
                         rowSpacing: Theme.sp2xs
                         Text {
-                            Layout.preferredWidth: diffFields.columns === 1 ? -1 : Math.min(Theme.px(126), rightScroll.availableWidth * .31)
+                            Layout.preferredWidth: diffFields.columns === 1 ? -1 : Math.min(Theme.px(158), rightScroll.availableWidth * 0.31)
                             Layout.fillWidth: diffFields.columns === 1
                             wrapMode: Text.Wrap
                             textFormat: Text.PlainText
@@ -882,50 +1003,30 @@ Popup {
                             Layout.fillWidth: true
                             text: diffRow.modelData.v
                             textFormat: diffRow.modelData.links ? Text.StyledText : Text.PlainText
-                            linkColor: Theme.text
-                            color: Theme.text
+                            linkColor: Theme.accent
+                            color: diffRow.modelData.v === I18n.t("tm.diff.same") ? Theme.textMuted : Theme.text
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsMd
                             wrapMode: Text.Wrap
-                            onLinkActivated: (link) => root.restoreTask(link)
+                            onLinkActivated: (link) => root.showTask(link)
                             HoverHandler { cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor }
                         }
                     }
                 }
             }
 
+            Rectangle {
+                visible: root.previewReady
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.spLg
+                implicitHeight: 1
+                color: Theme.border
+            }
             Flow {
-                visible: root.previewReady || (!!root.current && root.preview.ok === false)
+                visible: root.previewReady
                 Layout.topMargin: Theme.spLg
                 Layout.fillWidth: true
                 spacing: root.compact ? Theme.spSm : Theme.spMd
-                PillButton {
-                    id: copyBtn
-                    visible: root.previewReady && !root.restoring
-                    objectName: "time-machine-copy"
-                    enabled: !root.updating && !!(root.preview.profiles || []).length
-                    small: root.stacked
-                    text: I18n.t("tm.openCopy")
-                    onClicked: (root.preview.profiles || []).length > 1 ? copyMenu.popup(copyBtn, 0, copyBtn.height) : root.openAsCopy("")
-                    AppMenu {
-                        id: copyMenu
-                        Repeater {
-                            model: root.preview.profiles || []
-                            delegate: AppMenuItem {
-                                required property var modelData
-                                objectName: "time-machine-profile-copy-" + modelData.id
-                                text: modelData.name
-                                onTriggered: root.openAsCopy(modelData.id)
-                            }
-                        }
-                    }
-                }
-                PillButton {
-                    objectName: "time-machine-reveal"
-                    small: root.stacked
-                    text: I18n.t("tm.reveal")
-                    onClicked: if (root.current) AppController.revealSnapshot(root.current.name)
-                }
                 PillButton {
                     objectName: "time-machine-cancel-restore"
                     visible: root.restoring
@@ -943,9 +1044,11 @@ Popup {
                     enabled: !root.updating
                     property bool armed: false
                     property real armedAt: 0
-                    primary: true
-                    // Filled in bold, as the other dialogs' main button (b-08).
-                    solid: Style.fills
+                    // Finding a single item is the first action. Emphasize
+                    // the all-profile replacement only after explicit review.
+                    primary: !detailsBtn.visible && !copyBtn.visible
+                    danger: armed
+                    solid: Style.fills && primary && !armed
                     small: root.stacked
                     readonly property string restoreLabel: I18n.t("tm.restoreAll")
                     readonly property string confirmLabel: I18n.t("tm.restoreAll.confirm")
@@ -957,7 +1060,7 @@ Popup {
                         id: restoreFont
                         font.family: Theme.fontUi
                         font.pixelSize: restoreAllBtn.small ? Theme.fsSm : Theme.fsMd
-                        font.weight: restoreAllBtn.solid ? Theme.fwHeading : Theme.fwBody
+                        font.weight: Theme.fwHeading
                     }
                     onClicked: {
                         if (!root.previewReady || root.updating) return;
@@ -974,17 +1077,19 @@ Popup {
                         if (!root.restoreTicket) root.reload();
                     }
                     onActiveFocusChanged: if (!activeFocus) armed = false
-                    Timer { id: disarm; interval: 3500; onTriggered: restoreAllBtn.armed = false }
+                    Timer { id: disarm; interval: 8000; onTriggered: restoreAllBtn.armed = false }
                 }
             }
             Text {
                 id: restoreHint
                 visible: root.previewReady
-                Layout.topMargin: Theme.spLg
+                Layout.topMargin: Theme.spSm
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
-                text: I18n.t(root.restoring ? "tm.restoring" : "tm.restoreAll.hint")
-                color: Theme.textMuted
+                text: root.restoring ? I18n.t("tm.restoring") : restoreAllBtn.armed && root.current
+                       ? I18n.t("tm.restoreAll.warning").arg(root.dayLabel(root.current.day) + ", " + root.current.time)
+                       : I18n.t("tm.restoreAll.hint")
+                color: restoreAllBtn.armed ? Theme.warning : Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
                 wrapMode: Text.Wrap

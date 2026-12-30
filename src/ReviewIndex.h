@@ -88,6 +88,7 @@ class ReviewIndex : public QObject {
  public:
   using QObject::QObject;
   Q_INVOKABLE ReviewText* parse(const QString& patch) const;
+  Q_INVOKABLE void spaceAfter(QObject* target, int offset, int height) const;
 };
 
 // Local reading state, scoped to a specific account, request and comparison.

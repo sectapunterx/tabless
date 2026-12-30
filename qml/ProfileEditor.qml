@@ -1,11 +1,11 @@
-// Create / rename / re-color a profile (X-Dlg-Small "Новый профиль"): the
-// fact line, the name, eight swatches, Cancel and an outlined Create.
+// A profile owns the local workspace. Creating or duplicating a profile also activates it.
 pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
+import "PopupStack.js" as PopupStack
 
 SmallDialog {
     id: root
@@ -33,7 +33,38 @@ SmallDialog {
     property int originalIndex: 0
     property int selectedIndex: 0
     readonly property bool dirty: nameField.text !== originalName || selectedIndex !== originalIndex
-    closePolicy: dirty ? Popup.CloseOnEscape : Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    preferredWidth: Theme.px(484)
+    closePolicy: Popup.NoAutoClose
+    property Item restoreFocus: null
+    function dismissTop() {
+        if (discard.visible) { discard.close(); return; }
+        if (!root.opened) return;
+        if (!root.dirty) { root.close(); return; }
+        root.restoreFocus = root.contentItem.Window.activeFocusItem;
+        discard.ask(() => root.close());
+    }
+    Overlay.onPressed: {
+        if (!root.opened || discard.visible || !PopupStack.isTopmost(root, Overlay.overlay)
+                || !PopupStack.pressedOutside(root, AppController.lastPressGlobalPos())) return;
+        const id = root.profileId, owner = root.ownerId;
+        Qt.callLater(() => {
+            if (root.opened && !discard.visible && owner === root.ownerId && id === root.profileId)
+                root.dismissTop();
+        });
+    }
+    Shortcut {
+        sequence: "Escape"
+        autoRepeat: false
+        enabled: root.opened && !discard.visible && !nameField.input.inputMethodComposing
+                 && PopupStack.isTopmost(root, root.Overlay.overlay)
+        onActivated: root.dismissTop()
+    }
+    DiscardPrompt {
+        id: discard
+        fact: I18n.t("profile.discard")
+        onClosed: if (root.opened && root.restoreFocus) root.restoreFocus.forceActiveFocus()
+    }
+    onClosed: { discard.close(); root.restoreFocus = null; }
     // Why Enter did not close it: a taken or empty name, said under the field
     // with the name still there (IDIOT-SHELL-12).
     property string nameError: ""
@@ -56,7 +87,9 @@ SmallDialog {
     title: root.mode === "create" ? I18n.t("editor.profile.new")
          : root.mode === "rename" ? I18n.t("editor.profile.rename")
          : I18n.t("editor.profile.dup")
-    fact: I18n.t("profile.fact")
+    fact: root.mode === "duplicate" ? I18n.t("profile.copyScope").arg(root.presetName)
+          : root.mode === "create" ? I18n.t("profile.fact") : ""
+    factColor: Theme.textMuted
 
     function _indexOf(color) {
         const cur = String(color || root.swatches[0]).toLowerCase();
@@ -101,7 +134,7 @@ SmallDialog {
     }
 
     function activate() {
-        if (!root.opened) return;
+        if (!root.opened || discard.visible) return;
         const current = AppController.profiles.find(p => p.id === root.profileId);
         if (root.ownerId !== AppController.activeProfileId
                 || (root.mode !== "create" && (!current || current.name !== root.presetName
@@ -117,6 +150,7 @@ SmallDialog {
         const name = nameField.text.trim();
         if (name.length === 0) {
             root.nameError = I18n.t("profile.err.empty");
+            nameField.input.forceActiveFocus(Qt.TabFocusReason);
             return;
         }
         // A duplicate gets "(2)" on its own; a create or rename with a taken
@@ -163,57 +197,79 @@ SmallDialog {
         text: root.nameError || (root.tooLong ? I18n.t("profile.err.long").arg(root.nameLimit).arg(root.nameLength) : "")
         color: Theme.warning
         font.family: Theme.fontUi
-        font.pixelSize: Theme.fsXs
-        wrapMode: Text.WordWrap
+        font.pixelSize: Theme.fsSm
+        wrapMode: Text.Wrap
     }
-    Flow {
-        id: colorSwatch
-        objectName: "profile-swatches"
+    ColumnLayout {
         Layout.fillWidth: true
-        Layout.topMargin: Theme.spXs
-        spacing: Theme.spSm
-        function step(delta: int) {
-            const idx = (root.selectedIndex + delta + colors.count) % colors.count;
-            root.selectedIndex = idx;
-            const choice = colors.itemAt(idx) as ProfileSwatch;
-            if (choice) choice.focusChoice();
+        spacing: Theme.spXs
+        Text {
+            textFormat: Text.PlainText
+            text: I18n.t("profile.color")
+            color: Theme.textMuted
+            font.pixelSize: Theme.fsXs
+            font.family: Theme.fontUi
         }
-        Repeater {
-            id: colors
-            model: root.swatches
-            delegate: ProfileSwatch {}
-            component ProfileSwatch: Item {
-                id: swatch
-                required property string modelData
-                required property int index
-                readonly property bool picked: root.selectedIndex === swatch.index
-                function focusChoice() { swatchAction.forceActiveFocus(Qt.TabFocusReason); }
-                width: Theme.chipH; height: Theme.chipH
-                // The picked one: a ring with the surface between.
-                Rectangle {
-                    anchors.fill: parent
-                    radius: width / 2
-                    color: "transparent"
-                    border.width: 1.5
-                    border.color: swatch.picked ? Theme.text : "transparent"
-                }
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: parent.width - 2 * Theme.sp2xs - 2; height: width
-                    radius: width / 2
-                    color: swatch.modelData
-                }
-                ClickArea {
-                    id: swatchAction
-                    objectName: "profile-swatch-" + swatch.index
-                    label: I18n.t("swatch.name").arg(swatch.index + 1)
-                    role: Accessible.RadioButton
-                    checkable: true
-                    checked: swatch.picked
-                    activeFocusOnTab: activeFocus || checked
-                    Keys.onLeftPressed: colorSwatch.step(-1)
-                    Keys.onRightPressed: colorSwatch.step(1)
-                    onActivated: root.selectedIndex = swatch.index
+        Flow {
+            id: colorSwatch
+            objectName: "profile-swatches"
+            Layout.fillWidth: true
+            spacing: Theme.spSm
+            function step(delta: int) {
+                const idx = (root.selectedIndex + delta + colors.count) % colors.count;
+                root.selectedIndex = idx;
+                const choice = colors.itemAt(idx) as ProfileSwatch;
+                if (choice) choice.focusChoice();
+            }
+            Repeater {
+                id: colors
+                model: root.swatches
+                delegate: ProfileSwatch {}
+                component ProfileSwatch: Item {
+                    id: swatch
+                    required property string modelData
+                    required property int index
+                    readonly property bool picked: root.selectedIndex === swatch.index
+                    function focusChoice() { swatchAction.forceActiveFocus(Qt.TabFocusReason); }
+                    width: Theme.chipH; height: Theme.chipH
+                    // The picked one: a ring with the surface between.
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: width / 2
+                        color: "transparent"
+                        border.width: 1.5
+                        border.color: swatch.picked ? Theme.text : "transparent"
+                    }
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: parent.width - 2 * Theme.sp2xs - 2; height: width
+                        radius: width / 2
+                        color: swatch.modelData
+                        Icon {
+                            anchors.centerIn: parent
+                            visible: swatch.picked
+                            name: "check"
+                            size: Theme.fsSm
+                            color: Theme.textOn(parent.color)
+                        }
+                    }
+                    ClickArea {
+                        id: swatchAction
+                        objectName: "profile-swatch-" + swatch.index
+                        label: I18n.t("swatch.name").arg(swatch.index + 1) + " · " + swatch.modelData
+                        role: Accessible.RadioButton
+                        checkable: true
+                        checked: swatch.picked
+                        activeFocusOnTab: activeFocus || checked
+                        Keys.onLeftPressed: colorSwatch.step(-1)
+                        Keys.onRightPressed: colorSwatch.step(1)
+                        Keys.onPressed: event => {
+                            if (event.modifiers || (event.key !== Qt.Key_Home && event.key !== Qt.Key_End)) return;
+                            event.accepted = true;
+                            colorSwatch.step((event.key === Qt.Key_Home ? 0 : colors.count - 1) - root.selectedIndex);
+                        }
+                        onActivated: root.selectedIndex = swatch.index
+                    }
                 }
             }
         }
@@ -222,14 +278,15 @@ SmallDialog {
     buttons: [
         PillButton {
             text: I18n.t("common.cancel")
-            onClicked: root.close()
+            onClicked: root.dismissTop()
         },
         PillButton {
             id: saveBtn
             objectName: "profile-save"
             primary: true
             solid: Style.fills
-            text: root.mode === "rename" ? I18n.t("editor.btn.save") : I18n.t("editor.btn.create")
+            text: root.mode === "rename" ? I18n.t("editor.btn.save")
+                : root.mode === "duplicate" ? I18n.t("profile.createCopy") : I18n.t("profile.createAndOpen")
             onClicked: root.activate()
         }
     ]

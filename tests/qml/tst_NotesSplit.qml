@@ -63,6 +63,46 @@ TestCase {
                JSON.stringify(source.selectedText));
     }
 
+    function test_search_button_and_empty_context_leave_room_for_the_note() {
+        AppController.appSettingsJson = JSON.stringify({ notes: { view: "rich" } });
+        const nv = open("# Editable\n\nOnly this paragraph.");
+        const pane = find(nv, "notes-links-pane");
+        const ed = find(nv, "notesEditor");
+        const button = find(nv, "notes-find-here");
+        tryCompare(pane, "visible", false);
+        verify(button.visible);
+        ed.forceActiveFocus();
+        ed.select(12, 16);
+        const selected = ed.selectedText;
+        mouseClick(button);
+        const bar = findChild(nv, "note-find-bar");
+        tryCompare(bar, "visible", true);
+        compare(bar.query, selected);
+        keyClick(Qt.Key_Escape);
+        tryCompare(ed, "activeFocus", true);
+        compare(ed.text, "# Editable\n\nOnly this paragraph.");
+    }
+
+    function test_fresh_template_is_one_undoable_native_edit() {
+        AppController.appSettingsJson = JSON.stringify({ notes: { view: "rich" } });
+        const nv = open("# Keep\n\nPrevious text.");
+        const previous = AppController.activeNoteId;
+        nv.newNoteAndEdit();
+        const draft = AppController.activeNoteId;
+        verify(draft && draft !== previous);
+        tc.seeded.push(draft);
+        const button = find(nv, "notes-tpl-bug");
+        const ed = find(nv, "notesEditor");
+        tryVerify(() => !!button && button.visible && button.width > 0);
+        mouseClick(button);
+        tryCompare(ed, "text", I18n.t("notes.tpl.bugBody"));
+        verify(ed.cursorPosition > ed.text.indexOf("\n- "));
+        verify(ed.canUndo);
+        ed.undo();
+        compare(ed.text, "");
+        compare(AppController.noteBody(previous), "# Keep\n\nPrevious text.");
+    }
+
     function test_split_shows_two_halves() {
         AppController.appSettingsJson = JSON.stringify({ notes: { view: "split" } });
         const nv = open("# Split probe\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");

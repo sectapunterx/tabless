@@ -17,10 +17,25 @@ ListView {
         const labels = new Set();
         const repeated = new Set();
         for (const user of list.users) {
-            if (labels.has(user.name)) repeated.add(user.name);
-            labels.add(user.name);
+            const label = String(user.name || "").trim().toLowerCase();
+            if (labels.has(label)) repeated.add(label);
+            labels.add(label);
         }
         return repeated;
+    }
+
+    function identityFor(user, name) {
+        if (user.unassign) return "";
+        const email = String(user.email || "");
+        const id = String(user.id || "");
+        return [email, !email || list.duplicates.has(name.trim().toLowerCase()) ? id : ""]
+            .filter((part, i, all) => !!part && part !== name && all.indexOf(part) === i).join(" · ");
+    }
+    readonly property string currentLabel: {
+        const user = list.users[list.selection];
+        if (!user) return "";
+        const name = String(user.name || user.id || "");
+        return [name, list.identityFor(user, name)].filter(Boolean).join(" · ");
     }
 
     function moveBy(d) {
@@ -52,49 +67,58 @@ ListView {
         required property var modelData
         required property int index
         readonly property string name: String(who.modelData.name || who.modelData.id || "")
-        readonly property string identity: {
-            if (who.modelData.unassign) return "";
-            const email = String(who.modelData.email || "");
-            const id = String(who.modelData.id || "");
-            return [email, !email || list.duplicates.has(who.name) ? id : ""]
-                .filter((part, i, all) => !!part && part !== who.name && all.indexOf(part) === i).join(" · ");
-        }
+        readonly property string identity: list.identityFor(who.modelData, who.name)
         objectName: list.namePrefix + who.index
-        width: list.width - Theme.spSm
+        width: Math.max(0, list.width - Theme.spSm)
         implicitHeight: whoRow.implicitHeight + 2 * Theme.spSm
         radius: Theme.radiusSm
-        color: who.index === list.selection ? Theme.rowHighlight : whoCA.hovered ? Theme.panel2 : "transparent"
+        color: who.index === list.selection ? Theme.accentSoft : whoCA.hovered ? Theme.rowHighlight : "transparent"
         border.width: who.index === list.selection ? 1 : 0
         border.color: Theme.focusRing
-        ColumnLayout {
+        RowLayout {
             id: whoRow
             anchors.fill: parent
             anchors.leftMargin: Theme.spSm
             anchors.rightMargin: Theme.spSm
-            spacing: Theme.sp2xs
-            Text {
-                Layout.fillWidth: true
-                text: who.name
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                color: who.modelData.unassign ? Theme.textMuted : Theme.text
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
+            spacing: Theme.spMd
+            AuthorAvatar {
+                visible: !who.modelData.unassign && who.width >= Theme.px(220)
+                personName: who.name
+                surface: who.color
             }
-            Text {
+            ColumnLayout {
                 Layout.fillWidth: true
-                visible: !!who.identity
-                text: who.identity
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                color: Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+                Layout.minimumWidth: 0
+                spacing: Theme.sp2xs
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: who.name
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: who.modelData.unassign ? Theme.textMuted : Theme.text
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsMd
+                    font.weight: Theme.fwTitle
+                }
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    visible: !!who.identity
+                    text: who.identity
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                }
             }
         }
         ClickArea {
             id: whoCA
             label: [who.name, who.identity].filter(Boolean).join(" · ")
+            role: Accessible.ListItem
+            Accessible.selected: who.index === list.selection
             showTip: false
             activeFocusOnTab: false
             onActivated: list.chosen(who.index)

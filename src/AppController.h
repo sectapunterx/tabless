@@ -2042,8 +2042,9 @@ class AppController : public QObject {
   // ── Time zones (A6-7) ──
   // The event editor's zone picker: zones for what was typed ("new york",
   // "EST", "UTC+5", "москва"), each {id, city, region, offset}; with nothing
-  // typed, the zones the user's meetings are kept in.
-  Q_INVOKABLE QVariantList timeZoneSearch(const QString& query) const;
+  // typed, the zones the user's meetings are kept in. Match UTC offsets at
+  // the meeting's start, falling back to now when no instant is supplied.
+  Q_INVOKABLE QVariantList timeZoneSearch(const QString& query, const QDateTime& reference = QDateTime()) const;
   // `hour` on `date` on the viewer's clock, as the hour in zone `tz` (NaN
   // for no zone), and how many days that is from `date` there (-1, 0, 1).
   Q_INVOKABLE double zoneHour(const QDate& date, double hour, const QString& tz) const;
@@ -2052,10 +2053,10 @@ class AppController : public QObject {
   Q_INVOKABLE QString zoneName(const QString& tz) const;
   // Whether `tz` is the viewer's own zone (or none).
   Q_INVOKABLE bool isLocalZone(const QString& tz) const;
-  // The viewer's own zone id, and a zone's offset now ("UTC+3"; "" is the
-  // viewer's).
+  // The viewer's own zone id, and a zone's offset at the given instant
+  // ("UTC+3"; "" is the viewer's).
   Q_INVOKABLE QString localZoneId() const;
-  Q_INVOKABLE QString zoneOffsetLabel(const QString& tz) const;
+  Q_INVOKABLE QString zoneOffsetLabel(const QString& tz, const QDateTime& reference = QDateTime()) const;
   QStringList recentEventZones() const;
   // Whether heap can expand this RRULE body — what the editor's custom field
   // checks before it saves.

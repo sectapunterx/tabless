@@ -46,6 +46,44 @@ TestCase {
         return list.rows.filter((r) => r.kind === kind);
     }
 
+    function test_clearing_a_task_entry_confirms_the_latest_text_and_keeps_actions_in_view() {
+        const task = AppController.newTaskDraft("todo");
+        task.title = "Return point";
+        task._isNew = true;
+        verify(AppController.saveTask(task));
+        const owner = AppController.activeProfileId;
+        const prompt = createTemporaryQmlObject('import TodoCpp; ContextBreadcrumbPopup {}', host);
+        try {
+            AppController.saveContextBreadcrumb(task.id, "First message");
+            prompt.promptFor(task.id);
+            tryCompare(prompt, "opened", true);
+            const field = findChild(prompt.contentItem, "context-breadcrumb-input");
+            const submit = findChild(prompt.contentItem, "context-breadcrumb-save");
+            field.clear();
+            verify(submit.danger && submit.text.includes(I18n.t("breadcrumb.prompt.delete")));
+            prompt.commit();
+            verify(prompt.visible && prompt.warning.includes("First message"));
+            compare(AppController.contextBreadcrumb(task.id, owner).note, "First message");
+            const longer = "The newer message ".repeat(128).trim();
+            AppController.saveContextBreadcrumb(task.id, longer);
+            prompt.commit();
+            verify(prompt.visible && prompt.warning.includes(longer));
+            compare(AppController.contextBreadcrumb(task.id, owner).note, longer);
+            const feedback = findChild(prompt.contentItem, "context-breadcrumb-feedback");
+            tryVerify(() => feedback.height > 0 && feedback.contentHeight > feedback.height);
+            verify(prompt.height < prompt.parent.height);
+            prompt.commit();
+            tryCompare(prompt, "visible", false);
+            verify(!AppController.contextBreadcrumb(task.id, owner).note);
+        } finally {
+            prompt.close();
+            AppController.saveCaptureDraft(owner, {}, "capture/context/" + task.id);
+            AppController.saveContextBreadcrumb(task.id, "");
+            AppController.deleteTask(task.id);
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_selected_snippet_keeps_its_identity_across_delete_edit_undo_and_reorder() {
         const keep = AppController.docsState;
         try {
@@ -214,6 +252,49 @@ TestCase {
 
     // Both primary actions stay above the two catalogues. Extras have a
     // creation action only when the corresponding tab has been selected.
+    function test_docs_header_keeps_both_catalogues_and_creation_in_view() {
+        const header = createTemporaryQmlObject("import TodoCpp; DocsHeader { pageCount: 620; linkCount: 125 }", host);
+        const names = ["docs-tab-page", "docs-tab-ref", "docs-tab-more", "knowledge-new-page", "knowledge-new-ref"];
+        for (const w of [1280, 892, 670, 452, 337]) {
+            header.width = w;
+            header.shortWindow = w <= 670;
+            wait(24);
+            const boxes = [];
+            for (const key of names) {
+                const b = findChild(header, key);
+                verify(b && b.visible && b.width > 0 && b.height > 0, key);
+                const p = b.mapToItem(header, 0, 0);
+                const q = b.mapToItem(header, b.width, b.height);
+                verify(p.x >= -1 && p.y >= -1 && q.x <= header.width + 1 && q.y <= header.height + 1,
+                    key + " at " + w + " " + [p.x, p.y, q.x, q.y, header.height].join(", "));
+                for (const box of boxes)
+                    verify(p.x >= box.q.x - 1 || p.y >= box.q.y - 1 || q.x <= box.p.x + 1 || q.y <= box.p.y + 1,
+                        key + " overlaps " + box.key + " at " + w);
+                boxes.push({key, p, q});
+            }
+        }
+        let next = "";
+        header.selected.connect(kind => { next = kind; });
+        const first = findChild(header, "docs-tab-page");
+        first.keyTarget.forceActiveFocus();
+        keyClick(Qt.Key_Right);
+        compare(next, "ref");
+        tryCompare(findChild(header, "docs-tab-ref").keyTarget, "activeFocus", true);
+    }
+
+    function test_link_address_keeps_checkout_ports_and_omits_query_from_the_preview() {
+        const pane = findChild(docsOf(), "notes-list-pane");
+        compare(pane.linkAddress("wiki:8443/path"), "https://wiki:8443/path");
+        compare(pane.linkDetail("https://wiki:8443/path/?ref=current#details", "Reference"), "wiki:8443/path");
+        compare(pane.linkDetail("https://wiki.example.invalid/", "wiki.example.invalid"), "");
+        compare(pane.linkAddress("file:///C:/project/readme.md"), "");
+        compare(pane.linkAddress("https://bad host/path"), "");
+        const toasts = createTemporaryQmlObject('import QtQuick; import QtTest; SignalSpy { signalName: "toast" }', host);
+        toasts.target = AppController;
+        pane.copyItem({kind:"ref", url:"https://wiki.example.invalid/checkout?ref=build#run"});
+        compare(toasts.signalArguments[toasts.count - 1][0], I18n.t("docs.addressCopied"));
+    }
+
     function test_docs_separate_tabs_and_actions() {
         const nv = docsOf();
         const pane = findChild(nv, "notes-list-pane");
@@ -465,6 +546,29 @@ TestCase {
         } finally {
             if (child) AppController.deleteDocPage(child);
             AppController.deleteDocPage(parent);
+        }
+    }
+
+    function test_page_breadcrumb_opens_its_immediate_parent_without_writing() {
+        const nv = docsOf();
+        const top = AppController.newDocPage("Reference");
+        const parent = AppController.newDocPage("Operations", top);
+        const child = AppController.newDocPage("Monitoring", parent);
+        try {
+            nv.openPage(child);
+            const before = AppController.docPageBody(child);
+            const up = findChild(nv, "docs-crumb-open");
+            tryVerify(() => up && up.visible && up.enabled);
+            up.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(nv, "pageId", parent);
+            compare(AppController.docPageBody(child), before);
+            tryVerify(() => up.enabled && up.label.includes("Reference"));
+            mouseClick(up);
+            tryCompare(nv, "pageId", top);
+            verify(!up.enabled);
+        } finally {
+            AppController.deleteDocPage(top);
         }
     }
 

@@ -16,20 +16,23 @@ Popup {
     // Esc and a click on the backdrop go through requestClose(), which asks
     // before throwing edits away (TASKS-9); Qt's own close-on-Escape would
     // drop them without a word.
+    readonly property bool topLayer: root.opened && PopupStack.isTopmost(root, Overlay.overlay)
     closePolicy: Popup.NoAutoClose
     padding: 0
     // Wide enough for a description to be read, wider still while it is
     // expanded for writing; never taller than the window, with the body
     // scrolling between a fixed header and footer.
-    width: Math.min(Theme.px(descExpanded ? 880 : 640), _maxW)
+    width: Math.min(Theme.px(descExpanded ? 960 : 716), _maxW)
     height: Math.min(implicitHeight, _maxH)
-    readonly property real _maxW: (Overlay.overlay ? Overlay.overlay.width : 1200) - 48
-    readonly property real _maxH: (Overlay.overlay ? Overlay.overlay.height : 900) - 48
+    readonly property real _maxW: Theme.popupWidth(Theme.px(960), Overlay.overlay)
+    readonly property real _maxH: Theme.popupHeight(Theme.px(1600), Overlay.overlay)
+    readonly property bool narrow: width < Theme.px(530)
+    readonly property real _gutter: narrow ? Theme.spLg : Theme.inset
 
     // Dimmed backdrop so the underlying app stays visible behind the popup.
     Overlay.modal: ModalScrim {}
     // A press beside the editor (APP-126); see PopupStack.js.
-    Overlay.onPressed: if (PopupStack.isTopmost(root, Overlay.overlay) && PopupStack.pressedOutside(root, AppController.lastPressGlobalPos())) root.requestClose()
+    Overlay.onPressed: if (root.topLayer && PopupStack.pressedOutside(root, AppController.lastPressGlobalPos())) root.requestClose()
 
     property var draft: ({})
     // What the fields held when the editor opened; anything else is an edit.
@@ -53,7 +56,7 @@ Popup {
     // descriptions, should not have to ask again for every task.
     property bool detailsOpen: false
     property bool descExpanded: false
-    readonly property bool compact: _maxH < Theme.px(665)
+    readonly property bool compact: _maxH < Theme.px(720)
     readonly property real _descMinH: compact && !descExpanded ? Theme.px(84) : Theme.px(120)
     readonly property real _descMaxH: descExpanded ? Math.max(280, _maxH - 360) : 280
     // A closed Details says what it holds.
@@ -986,18 +989,22 @@ Popup {
     // (and would fight the multi-line description), so Ctrl+Enter saves.
     Shortcut {
         sequences: ["Ctrl+Return", "Ctrl+Enter"]
-        enabled: root.opened && !discardPrompt.opened
+        enabled: root.opened && !discardPrompt.visible && root.topLayer
+        autoRepeat: false
         onActivated: root._save()
     }
     // Attach files without reaching for the button.
     Shortcut {
         sequence: "Ctrl+Shift+A"
-        enabled: root.opened && !discardPrompt.opened
+        enabled: root.opened && !discardPrompt.visible && root.topLayer
+        autoRepeat: false
         onActivated: attachDialog.open()
     }
     Shortcut {
         sequence: "Ctrl+Tab"
-        enabled: root.opened && root.isNew && root.canSwitchToQuick && !discardPrompt.opened && !descField.activeFocus
+        enabled: root.opened && root.isNew && root.canSwitchToQuick && !discardPrompt.visible
+                 && !descField.activeFocus && root.topLayer
+        autoRepeat: false
         onActivated: root._requestSwitchToQuick()
     }
 
@@ -1027,23 +1034,22 @@ Popup {
         // Esc from any field bubbles up to here (text fields do not take it).
         Keys.onEscapePressed: (e) => { e.accepted = true; root.requestClose(); }
 
-        // ── Header: brand + Quick/Form switcher (when creating) or task badge (when editing) ──
+        // Creation mode and destination stay visible while the form scrolls.
         RowLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+            Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
             Layout.topMargin: root.compact ? Theme.spMd : Theme.sp2xl; Layout.bottomMargin: root.compact ? Theme.spSm : Theme.spLg
             spacing: Theme.spMd
-            Item {
-                visible: root.isNew
-                Layout.preferredWidth: teLogo.implicitWidth
-                Layout.preferredHeight: teLogo.height
-                BrandLogo {
-                    id: teLogo
-                    anchors.verticalCenter: parent.verticalCenter
-                    variant: "wordmark"
-                    theme: Theme.dark ? "dark" : "light"
-                    height: Theme.fsSm
-                }
+            Text {
+                Layout.minimumWidth: 0
+                visible: root.isNew && (!root.canSwitchToQuick || !root.narrow)
+                textFormat: Text.PlainText
+                text: I18n.t("editor.new.task")
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsLg
+                font.weight: Theme.fwHeading
+                elide: Text.ElideRight
             }
             // Segmented mode switcher (Quick | Form) matching QuickCapturePopup.
             Rectangle {
@@ -1093,6 +1099,7 @@ Popup {
                         }
                         ClickArea {
                             id: teQuickCA
+                            Keys.onRightPressed: teFullCA.forceActiveFocus(Qt.TabFocusReason)
                             label: I18n.t("capture.mode.quick")
                             tip: I18n.t("capture.mode.quickTip").arg(AppController.keyText("Ctrl+Tab"))
                             showTip: !discardPrompt.visible
@@ -1142,6 +1149,8 @@ Popup {
                             color: Theme.accent
                         }
                         ClickArea {
+                            id: teFullCA
+                            Keys.onLeftPressed: teQuickCA.forceActiveFocus(Qt.TabFocusReason)
                             label: I18n.t("capture.mode.form")
                             tip: I18n.t("capture.mode.formTip").arg(AppController.keyText("Ctrl+Tab"))
                             role: Accessible.PageTab
@@ -1152,19 +1161,11 @@ Popup {
                     }
                 }
             }
-            Text {
-                visible: root.isNew && !root.canSwitchToQuick
-                textFormat: Text.PlainText
-                text: I18n.t("editor.new.task")
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
-                font.weight: Theme.fwTitle
-            }
-            // Existing task: sleek mono key chip + edit title.
+            // The local key and a mirrored issue's key can have different lengths.
             Rectangle {
                 visible: !root.isNew
                 implicitWidth: teIdText.implicitWidth + 2 * Theme.spSm
+                Layout.maximumWidth: root.width * (root.narrow ? 0.39 : 0.33)
                 implicitHeight: teIdText.implicitHeight + Theme.spXs
                 radius: Theme.radiusSm
                 color: Style.fills ? Theme.accentSoft : "transparent"
@@ -1173,6 +1174,8 @@ Popup {
                 Text {
                     id: teIdText
                     anchors.centerIn: parent
+                    width: Math.max(0, parent.width - 2 * Theme.spSm)
+                    elide: Text.ElideMiddle
                     // A mirrored issue is known by its tracker key, not the id the
                     // merge invented for it (HEAP-117).
                     text: root._isTicket ? (root._ticket.key || "") : idField.text
@@ -1185,14 +1188,16 @@ Popup {
                 ClickArea {
                     objectName: "te-id-copy"
                     label: I18n.t("taskcard.copyId")
-                    tip: I18n.t("taskcard.copyId.tip")
-                    activeFocusOnTab: false
+                    tip: I18n.t("taskcard.copyId.tip") + (teIdText.truncated ? " · " + teIdText.text : "")
+                    activeFocusOnTab: true
                     onActivated: AppController.copyTaskKey(teIdText.text)
                 }
             }
             Text {
-                visible: !root.isNew
+                visible: !root.isNew && (!root.narrow || !root._isTicket)
+                Layout.minimumWidth: 0
                 textFormat: Text.PlainText
+                elide: Text.ElideRight
                 text: I18n.t("editor.edit.task")
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -1205,13 +1210,17 @@ Popup {
             Item {
                 objectName: "te-profile"
                 visible: root.isNew
-                implicitWidth: teProfRow.implicitWidth
-                implicitHeight: teProfRow.implicitHeight
-                Layout.maximumWidth: Theme.px(220)
+                id: profileTarget
+                implicitWidth: Math.min(Theme.px(220), profileLabel.implicitWidth + (profileArrow.visible ? profileArrow.width + Theme.spXs : 0))
+                implicitHeight: Math.max(Theme.chipH, teProfRow.implicitHeight)
+                Layout.minimumWidth: Theme.px(42)
+                Layout.maximumWidth: root.width * (root.narrow ? 0.33 : 0.31)
                 Row {
                     id: teProfRow
+                    anchors.verticalCenter: parent.verticalCenter
                     spacing: Theme.spXs
                     Text {
+                        id: profileLabel
                         objectName: "te-profile-name"
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
@@ -1220,9 +1229,10 @@ Popup {
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsSm
                         elide: Text.ElideRight
-                        width: Math.min(implicitWidth, Theme.px(200))
+                        width: Math.max(0, profileTarget.width - (profileArrow.visible ? profileArrow.width + Theme.spXs : 0))
                     }
                     Icon {
+                        id: profileArrow
                         visible: (AppController.profiles || []).length > 1
                         anchors.verticalCenter: parent.verticalCenter
                         name: "chevron-down"
@@ -1233,7 +1243,7 @@ Popup {
                 ClickArea {
                     id: teProfCA
                     label: I18n.t("capture.inProfile").arg(root._targetProfileName)
-                    tip: I18n.t("capture.inProfileHint")
+                    tip: profileLabel.truncated ? profileLabel.text + " · " + I18n.t("capture.inProfileHint") : I18n.t("capture.inProfileHint")
                     enabled: (AppController.profiles || []).length > 1
                     onActivated: teProfileMenu.popup(teProfRow, 0, teProfRow.height + Theme.spXs)
                 }
@@ -1265,7 +1275,8 @@ Popup {
             PillButton {
                 objectName: "te-ticket-open"
                 visible: root._isTicket && String(root._ticket.url || "").length > 0
-                text: "↗  " + I18n.t("ticket.open")
+                text: (root.narrow ? String(root._badge.name || root._ticket.provider || "↗") : I18n.t("ticket.open")) + " ↗"
+                actionHint: I18n.t("ticket.open")
                 onClicked: AppController.openTaskExternal(root._originalId || (root.draft.id || ""))
             }
             Rectangle {
@@ -1283,7 +1294,8 @@ Popup {
                 ClickArea {
                     id: teCloseCA
                     label: I18n.t("editor.a11y.close")
-                    activeFocusOnTab: false
+                    tip: label + " · Esc"
+                    activeFocusOnTab: true
                     onActivated: root.requestClose()
                 }
             }
@@ -1319,13 +1331,12 @@ Popup {
                 width: bodyScroll.availableWidth
                 spacing: root.compact ? Theme.spMd : Theme.spXl
 
-                // ── Mirrored tracker issue: one line of whose it is (HEAP-117) ──
-                // The rest of what the tracker says sits under Details.
+                // Identify the source before choosing between a local edit and its server value.
                 Rectangle {
                     objectName: "te-ticket-strip"
                     visible: root._isTicket
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
                     implicitHeight: stripCol.implicitHeight + 2 * Theme.spLg
                     radius: Theme.radius
                     color: Theme.withAlpha(Theme.panel2, 0.6)
@@ -1340,16 +1351,9 @@ Popup {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spSm
+                            TicketSource { provider: String(root._ticket.provider || "") }
                             Text {
-                                text: root._badge.icon || "◍"
-                                textFormat: Text.PlainText
-                                color: root._badge.color || Theme.textMuted
-                                font.pixelSize: Theme.fsXs
-                                font.weight: Theme.fwTitle
-                            }
-                            Text {
-                                text: (root._badge.name || root._ticket.provider || "")
-                                      + (root._ticket.project ? " · " + root._ticket.project : "")
+                                text: [root._badge.name || root._ticket.provider, root._ticket.project, root._ticket.remoteStatus].filter(Boolean).join(" · ")
                                 textFormat: Text.PlainText
                                 color: Theme.textMuted
                                 font.pixelSize: Theme.fsSm
@@ -1361,9 +1365,9 @@ Popup {
                             Layout.fillWidth: true
                             text: I18n.t("ticket.overwriteHint")
                             textFormat: Text.PlainText
-                            color: Theme.textDim
-                            font.pixelSize: Theme.fsXs
-                            wrapMode: Text.WordWrap
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fsSm
+                            wrapMode: Text.Wrap
                         }
                         // Both sides changed a field since the last sync: show
                         // the tracker's version and let the user pick one.
@@ -1384,20 +1388,23 @@ Popup {
                             }
                             Repeater {
                                 model: root._conflictRows
-                                delegate: Text {
+                                delegate: SelectableText {
                                     required property var modelData
                                     Layout.fillWidth: true
-                                    text: modelData.label + ": " + modelData.value
-                                    textFormat: Text.PlainText
+                                    Layout.minimumWidth: 0
+                                    text: modelData.label + " · " + modelData.value
+                                    textFormat: TextEdit.PlainText
                                     color: Theme.text
+                                    font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsSm
-                                    wrapMode: Text.WordWrap
-                                    maximumLineCount: 4
-                                    elide: Text.ElideRight
+                                    wrapMode: TextEdit.Wrap
                                 }
                             }
-                            RowLayout {
-                                spacing: Theme.spSm
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: root.narrow ? 1 : 2
+                                columnSpacing: Theme.spSm
+                                rowSpacing: Theme.spXs
                                 PillButton {
                                     objectName: "te-conflict-use-tracker"
                                     text: I18n.t("ticket.conflict.useTracker")
@@ -1423,12 +1430,12 @@ Popup {
                     ContextMenu.menu: TextEditMenu { editor: titleField }
                     objectName: "te-title"
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
                     placeholderText: I18n.t("editor.ph.titleShort")
                     wrapMode: TextEdit.Wrap
                     selectByMouse: true
                     font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsLg
+                    font.pixelSize: root.compact || root.narrow ? Theme.fsLg : Theme.fsXl
                     font.weight: Theme.fwHeading
                     leftPadding: Theme.sp2xs
                     rightPadding: Theme.sp2xs
@@ -1526,7 +1533,7 @@ Popup {
                 ReminderCapture {
                     id: remind
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
                     text: root.isNew && !root._literalTitle ? titleField.text : ""
                     onSubmitRequested: root._save()
                 }
@@ -1536,7 +1543,7 @@ Popup {
                 Flow {
                     objectName: "te-title-read"
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
                     visible: root.isNew && (root._literalTitle || root._hasTitleSyntax || root._titleChips.length > 0 || remind.active)
                     spacing: Theme.spSm
                     Repeater {
@@ -1564,14 +1571,14 @@ Popup {
                     }
                 }
 
-                // ── Properties Card: Status · Priority (1-click pills) · Due date + quick picks ──
+                // Keep the column, priority and both kinds of date in one group.
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
                     implicitHeight: propsCol.implicitHeight + 2 * Theme.spLg
                     radius: Theme.radiusLg
-                    color: Style.fills ? Theme.panel : "transparent"
-                    border.width: 1
+                    color: Style.fills ? Theme.panel2 : "transparent"
+                    border.width: Style.fills ? 0 : 1
                     border.color: Theme.border
 
                     ColumnLayout {
@@ -1580,15 +1587,16 @@ Popup {
                         anchors.margins: Theme.spLg
                         spacing: Theme.spMd
 
-                        // Row 1: Status (with live StatusRing) + Priority (segmented P0-P3 pills)
-                        RowLayout {
+                        GridLayout {
                             Layout.fillWidth: true
-                            spacing: Theme.spXl
+                            columns: propsCol.width >= Theme.px(456) ? 2 : 1
+                            rowSpacing: Theme.spSm
+                            columnSpacing: Theme.spXl
 
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: Theme.spXs
-                                FieldLabel { text: I18n.t("editor.label.status"); topPadding: 0 }
+                                FieldLabel { text: I18n.t(root._isTicket ? "ticket.myColumn" : "editor.label.status"); topPadding: 0 }
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: Theme.spSm
@@ -1599,20 +1607,9 @@ Popup {
                                     AppComboBox {
                                         id: statusBox
                                         objectName: "te-status"
-                                        Accessible.name: I18n.t("editor.label.status")
+                                        Accessible.name: I18n.t(root._isTicket ? "ticket.myColumn" : "editor.label.status")
                                         Layout.fillWidth: true
-                                        Layout.minimumWidth: Math.min(240, statusMetrics.widest + 2 * Theme.spLg + 24)
-                                        FontMetrics { id: statusMetricsFont; font.pixelSize: Theme.fsMd }
-                                        QtObject {
-                                            id: statusMetrics
-                                            readonly property real widest: {
-                                                let w = 0;
-                                                const names = root.statusNames();
-                                                for (let i = 0; i < names.length; i++)
-                                                    w = Math.max(w, statusMetricsFont.advanceWidth(names[i]));
-                                                return Math.ceil(w);
-                                            }
-                                        }
+                                        Layout.minimumWidth: 0
                                         model: root.statusNames()
                                         displayText: currentIndex < 0 ? I18n.t("column.pick") : currentText
                                         Binding on currentIndex {
@@ -1625,7 +1622,7 @@ Popup {
 
                             ColumnLayout {
                                 spacing: Theme.spXs
-                                FieldLabel { text: I18n.t("editor.label.priority"); topPadding: 0 }
+                                FieldLabel { text: I18n.t(root._isTicket ? "taskmenu.myPriority" : "editor.label.priority"); topPadding: 0 }
                                 // Inline 1-click P0–P3 segmented bar (API-compatible with ComboBox tests).
                                 Rectangle {
                                     id: priBox
@@ -1696,7 +1693,7 @@ Popup {
                                                     id: priCA
                                                     objectName: "te-priority-" + priPill.modelData
                                                     activeFocusOnTab: activeFocus || (priPill.active && visible && enabled)
-                                                    label: I18n.t("editor.label.priority") + " " + priPill.modelData
+                                                    label: I18n.t(root._isTicket ? "taskmenu.myPriority" : "editor.label.priority") + " " + priPill.modelData
                                                     role: Accessible.RadioButton
                                                     checkable: true
                                                     checked: priPill.active
@@ -1963,7 +1960,7 @@ Popup {
                 // ── Description ──
                 ColumnLayout {
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
                     spacing: Theme.spSm
                     RowLayout {
                         Layout.fillWidth: true
@@ -2145,7 +2142,7 @@ Popup {
                     objectName: "te-new-checklist"
                     visible: root.isNew
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
                     spacing: Theme.spXs
                     FieldLabel {
                         text: I18n.t("cmd.preview.checklist")
@@ -2220,7 +2217,7 @@ Popup {
                 ColumnLayout {
                     objectName: "te-attachments"
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
                     spacing: Theme.spSm
                     RowLayout {
                         Layout.fillWidth: true
@@ -2231,7 +2228,7 @@ Popup {
                         }
                         Text {
                             Layout.fillWidth: true
-                            visible: root._attachments.length === 0
+                            visible: root._attachments.length === 0 && !root.narrow
                             textFormat: Text.PlainText
                             text: I18n.t("att.hint.task")
                             color: Theme.textDim
@@ -2242,7 +2239,7 @@ Popup {
                             maximumLineCount: 2
                             elide: Text.ElideRight
                         }
-                        Item { Layout.fillWidth: root._attachments.length > 0 }
+                        Item { Layout.fillWidth: root._attachments.length > 0 || root.narrow }
                         SegChip {
                             objectName: "te-attach"
                             iconName: "attachment"
@@ -2274,7 +2271,7 @@ Popup {
                 // ── Details: everything that is not needed to pick the task up ──
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
                     implicitHeight: 1
                     color: Theme.border
                 }
@@ -2282,7 +2279,7 @@ Popup {
                     id: detailsToggle
                     objectName: "te-details-toggle"
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
                     implicitHeight: detailsRow.implicitHeight + Theme.spSm
                     // On the Tab path between the description and the footer.
                     activeFocusOnTab: true
@@ -2344,71 +2341,88 @@ Popup {
                     id: detailsGrid
                     visible: root.detailsOpen
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                    columns: 2
+                    Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
+                    columns: width < Theme.px(476) ? 1 : 2
                     columnSpacing: Theme.spLg
-                    rowSpacing: Theme.spXs
+                    rowSpacing: Theme.spSm
 
-                    FieldLabel { Layout.fillWidth: true; Layout.preferredWidth: 1; text: I18n.t("editor.label.ticketId") }
-                    FieldLabel { Layout.fillWidth: true; Layout.preferredWidth: 1; text: I18n.t("editor.label.branch") }
-                    TextField {
-                        id: idField
-                        Accessible.name: I18n.t("editor.label.ticketId")
-                        ContextMenu.menu: TextEditMenu { editor: idField }
-                        objectName: "te-id"
+                    ColumnLayout {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
-                        // Leave the field blank for automatic assignment.
-                        // Edit: pre-filled with the current id (still editable).
-                        placeholderText: root.isNew ? I18n.t("editor.ph.ticketId")
-                                                    : I18n.t("editor.ph.ticketIdEdit")
-                        font.family: Theme.fontMono
-                        background: FieldBg {}
-                        color: Theme.text
-                        placeholderTextColor: Theme.textDim
-                        // Auto-uppercase so a hand-typed id stays canonical (matches
-                        // newTaskDraft) — but only while composing a NEW one. A synced
-                        // ticket's id is lowercase by construction ("github-1234", from the
-                        // provider id), and uppercasing it on open made a plain Save look
-                        // like a rename to saveTask: the row was silently re-keyed to
-                        // GITHUB-1234, and if that id was taken, the other task was lost.
-                        onTextChanged: {
-                            if (!root.isNew) return;
-                            const up = text.toUpperCase();
-                            if (up !== text) text = up;
-                        }
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
+                        Layout.minimumWidth: 0
                         spacing: Theme.spXs
+                        FieldLabel { Layout.fillWidth: true; text: I18n.t("editor.label.ticketId"); wrapMode: Text.Wrap }
                         TextField {
-                            id: branchField
-                            Accessible.name: I18n.t("editor.label.branch")
-                            ContextMenu.menu: TextEditMenu { editor: branchField }
+                            id: idField
+                            Accessible.name: I18n.t("editor.label.ticketId")
+                            ContextMenu.menu: TextEditMenu { editor: idField }
+                            objectName: "te-id"
                             Layout.fillWidth: true
-                            placeholderText: "fix/..."
+                            Layout.minimumWidth: 0
+                            // Leave the field blank for automatic assignment.
+                            // Edit: pre-filled with the current id (still editable).
+                            placeholderText: root.isNew ? I18n.t("editor.ph.ticketId")
+                                                        : I18n.t("editor.ph.ticketIdEdit")
                             font.family: Theme.fontMono
                             background: FieldBg {}
                             color: Theme.text
                             placeholderTextColor: Theme.textDim
+                            // Auto-uppercase so a hand-typed id stays canonical (matches
+                            // newTaskDraft) — but only while composing a NEW one. A synced
+                            // ticket's id is lowercase by construction ("github-1234", from the
+                            // provider id), and uppercasing it on open made a plain Save look
+                            // like a rename to saveTask: the row was silently re-keyed to
+                            // GITHUB-1234, and if that id was taken, the other task was lost.
+                            onTextChanged: {
+                                if (!root.isNew) return;
+                                const up = text.toUpperCase();
+                                if (up !== text) text = up;
+                            }
                         }
-                        SegChip {
-                            objectName: "te-branch-current"
-                            visible: AppController.focusedBranch.length > 0 && AppController.focusedBranch !== "(detached HEAD)" && branchField.text.length === 0
-                            iconName: "branch"
-                            text: I18n.t("editor.branch.useCurrent").arg(AppController.focusedBranch)
-                            onClicked: branchField.text = AppController.focusedBranch
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Layout.minimumWidth: 0
+                        spacing: Theme.spXs
+                        FieldLabel { Layout.fillWidth: true; text: I18n.t("editor.label.branch"); wrapMode: Text.Wrap }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            spacing: Theme.spXs
+                            TextField {
+                                id: branchField
+                                Layout.minimumWidth: Theme.px(48)
+                                Accessible.name: I18n.t("editor.label.branch")
+                                ContextMenu.menu: TextEditMenu { editor: branchField }
+                                Layout.fillWidth: true
+                                placeholderText: I18n.t("editor.branch.placeholder")
+                                font.family: Theme.fontMono
+                                background: FieldBg {}
+                                color: Theme.text
+                                placeholderTextColor: Theme.textDim
+                            }
+                            SegChip {
+                                objectName: "te-branch-current"
+                                Layout.maximumWidth: Math.max(Theme.chipH, parent.width * 0.62)
+                                ToolTip.visible: hovered || activeFocus
+                                ToolTip.text: text
+                                ToolTip.delay: 450
+                                visible: AppController.focusedBranch.length > 0 && AppController.focusedBranch !== "(detached HEAD)" && branchField.text.length === 0
+                                iconName: "branch"
+                                text: I18n.t("editor.branch.useCurrent").arg(AppController.focusedBranch)
+                                onClicked: branchField.text = AppController.focusedBranch
+                            }
                         }
                     }
 
                     FieldLabel {
-                        Layout.columnSpan: 2
+                        Layout.columnSpan: detailsGrid.columns
                         Layout.fillWidth: true
                         text: I18n.t("editor.label.recurrence")
                     }
                     AppComboBox {
-                        Layout.columnSpan: 2
+                        Layout.columnSpan: detailsGrid.columns
                         id: recurBox
                         Accessible.name: I18n.t("editor.label.recurrence")
                         objectName: "te-recurrence"
@@ -2500,54 +2514,68 @@ Popup {
                         }
                     }
 
-                    FieldLabel { Layout.fillWidth: true; Layout.preferredWidth: 1; text: I18n.t("editor.label.labels") }
-                    FieldLabel { Layout.fillWidth: true; Layout.preferredWidth: 1; text: I18n.t("editor.label.estimate") }
-                    TextField {
-                        id: labelsField
-                        Accessible.name: I18n.t("editor.label.labels")
-                        ContextMenu.menu: TextEditMenu { editor: labelsField }
+                    ColumnLayout {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
-                        placeholderText: "backlog, infra"
-                        background: FieldBg {}
-                        color: Theme.text
-                        placeholderTextColor: Theme.textDim
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        spacing: Theme.spMd
+                        Layout.minimumWidth: 0
+                        spacing: Theme.spXs
+                        FieldLabel { Layout.fillWidth: true; text: I18n.t("editor.label.labels"); wrapMode: Text.Wrap }
                         TextField {
-                            id: estimateField
-                            Accessible.name: I18n.t("editor.label.estimate")
-                            onTextChanged: titleReadTimer.restart()
-                            ContextMenu.menu: TextEditMenu { editor: estimateField }
+                            id: labelsField
+                            Accessible.name: I18n.t("editor.label.labels")
+                            ContextMenu.menu: TextEditMenu { editor: labelsField }
                             Layout.fillWidth: true
-                            placeholderText: "45"
-                            font.family: Theme.fontUi
-                            font.features: Theme.tabularNums
-                            validator: IntValidator { bottom: 0; top: 100000 }
+                            Layout.minimumWidth: 0
+                            placeholderText: "backlog, infra"
                             background: FieldBg {}
                             color: Theme.text
                             placeholderTextColor: Theme.textDim
                         }
-                        // A toggle in the same pill style as every other button
-                        // here; the stock CheckBox was a black square.
-                        PillButton {
-                            id: somedayBox
-                            objectName: "te-someday"
-                            checkable: true
-                            selected: checked
-                            text: I18n.t("editor.someday")
-                            // Parking a task as "someday" files it under Backlog. Reflect
-                            // that in the status box immediately; saveTask enforces it too.
-                            onCheckedChanged: if (checked) {
-                                const bi = root.statusList().indexOf("backlog");
-                                if (bi >= 0) workflow.choose("backlog");
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Layout.minimumWidth: 0
+                        spacing: Theme.spXs
+                        FieldLabel { Layout.fillWidth: true; text: I18n.t("editor.label.estimate"); wrapMode: Text.Wrap }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            spacing: Theme.spMd
+                            TextField {
+                                id: estimateField
+                                Layout.minimumWidth: Theme.px(40)
+                                Accessible.name: I18n.t("editor.label.estimate")
+                                onTextChanged: titleReadTimer.restart()
+                                ContextMenu.menu: TextEditMenu { editor: estimateField }
+                                Layout.fillWidth: true
+                                placeholderText: "45"
+                                font.family: Theme.fontUi
+                                font.features: Theme.tabularNums
+                                validator: IntValidator { bottom: 0; top: 100000 }
+                                background: FieldBg {}
+                                color: Theme.text
+                                placeholderTextColor: Theme.textDim
                             }
-                            ToolTip.visible: hovered || visualFocus
-                            ToolTip.delay: 400
-                            ToolTip.text: I18n.t("editor.someday.hint")
+                            // A toggle in the same pill style as every other button
+                            // here; the stock CheckBox was a black square.
+                            PillButton {
+                                id: somedayBox
+                                small: root.narrow
+                                objectName: "te-someday"
+                                checkable: true
+                                selected: checked
+                                text: I18n.t("editor.someday")
+                                // Parking a task as "someday" files it under Backlog. Reflect
+                                // that in the status box immediately; saveTask enforces it too.
+                                onCheckedChanged: if (checked) {
+                                    const bi = root.statusList().indexOf("backlog");
+                                    if (bi >= 0) workflow.choose("backlog");
+                                }
+                                ToolTip.visible: hovered || visualFocus
+                                ToolTip.delay: 400
+                                ToolTip.text: I18n.t("editor.someday.hint")
+                            }
                         }
                     }
                 }
@@ -2557,7 +2585,7 @@ Popup {
                 Rectangle {
                     visible: historyToggle.visible
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
                     implicitHeight: 1
                     color: Theme.border
                 }
@@ -2566,7 +2594,7 @@ Popup {
                     objectName: "te-history-toggle"
                     visible: !root.isNew && root._history.length > 0
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
                     implicitHeight: historyHead.implicitHeight + Theme.spSm
                     activeFocusOnTab: true
                     Accessible.role: Accessible.Button
@@ -2614,7 +2642,7 @@ Popup {
                     objectName: "te-history"
                     visible: root.historyOpen && historyToggle.visible
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
                     spacing: Theme.spXs
                     Repeater {
                         model: root.historyOpen ? root._historyRows : []
@@ -2660,7 +2688,7 @@ Popup {
             id: focusOffer
             objectName: "te-focus-offer"
             Layout.fillWidth: true
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+            Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
             Layout.topMargin: Theme.spSm
             eligible: root.visible && root.isNew && !remind.active && !somedayBox.checked
                       && !scheduledField.text.trim() && !root._titlePlan && !(sameTime.checked && deadlineField.text.trim())
@@ -2672,7 +2700,7 @@ Popup {
             objectName: "te-error"
             visible: root._error.length > 0
             Layout.fillWidth: true
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+            Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
             Layout.topMargin: Theme.spMd
             text: root._error
             textFormat: Text.PlainText
@@ -2680,67 +2708,68 @@ Popup {
             font.pixelSize: Theme.fsSm
             wrapMode: Text.Wrap
         }
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-            Layout.topMargin: root.compact ? Theme.spMd : Theme.spXl; Layout.bottomMargin: root.compact ? Theme.spMd : Theme.spXl
-            spacing: Theme.spMd
-            PillButton {
-                objectName: "te-delete"
+            Layout.leftMargin: root._gutter; Layout.rightMargin: root._gutter
+            Layout.topMargin: root.compact ? Theme.spMd : Theme.spLg
+            Layout.bottomMargin: root.compact ? Theme.spMd : Theme.spLg
+            columns: root.narrow && !root.isNew ? 1 : 2
+            columnSpacing: Theme.spMd
+            rowSpacing: Theme.spSm
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 visible: !root.isNew
-                text: I18n.t("common.delete")
-                danger: true
-                onClicked: {
-                    // Delete the row that was opened, keyed by the stable
-                    // open-time id — NOT the live idField, which the user may
-                    // have edited (Save threads _originalId for the same reason).
-                    root._backToOwnProfile();
-                    AppController.deleteTask(root._originalId);
-                    root.close();
+                spacing: Theme.spSm
+                PillButton {
+                    objectName: "te-delete"
+                    visible: !root.isNew
+                    text: I18n.t("common.delete")
+                    danger: true
+                    onClicked: {
+                        // Delete the row that was opened, keyed by the stable
+                        // open-time id — NOT the live idField, which the user may
+                        // have edited (Save threads _originalId for the same reason).
+                        root._backToOwnProfile();
+                        AppController.deleteTask(root._originalId);
+                        root.close();
+                    }
                 }
-            }
-            // Archive one task without leaving the editor for a menu. Pending
-            // edits are saved first, so the archived task is the edited one.
-            PillButton {
-                objectName: "te-archive"
-                visible: !root.isNew
-                text: root._archived ? I18n.t("editor.btn.unarchive") : I18n.t("editor.btn.archive")
-                onClicked: {
-                    const wasArchived = root._archived;
-                    if (root.isDirty() && !root._commit()) return;
-                    const id = idField.text.trim().length > 0 ? idField.text.trim() : root._originalId;
-                    root._backToOwnProfile();
-                    AppController.setArchived(id, !wasArchived);
-                    root.close();
+                // Archive one task without leaving the editor for a menu. Pending
+                // edits are saved first, so the archived task is the edited one.
+                PillButton {
+                    objectName: "te-archive"
+                    visible: !root.isNew
+                    text: root._archived ? I18n.t("editor.btn.unarchive") : I18n.t("editor.btn.archive")
+                    onClicked: {
+                        const wasArchived = root._archived;
+                        if (root.isDirty() && !root._commit()) return;
+                        const id = idField.text.trim().length > 0 ? idField.text.trim() : root._originalId;
+                        root._backToOwnProfile();
+                        AppController.setArchived(id, !wasArchived);
+                        root.close();
+                    }
                 }
+                Item { Layout.fillWidth: true }
             }
-            Text {
-                visible: root.isNew && root.canSwitchToQuick
-                textFormat: Text.PlainText
-                text: I18n.t("editor.hint.switch").arg(AppController.keyText("Ctrl+Tab"))
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.features: Theme.tabularNums
-                font.pixelSize: Theme.fsXs
-            }
-            Item { Layout.fillWidth: true }
-            Text {
-                textFormat: Text.PlainText
-                text: AppController.keyText("Ctrl+Enter")
-                color: Theme.textDim
-                font.family: Theme.fontMono
-                font.pixelSize: Theme.fsXs
-            }
-            PillButton {
-                objectName: "te-cancel"
-                text: I18n.t("common.cancel")
-                onClicked: root.requestClose()
-            }
-            PillButton {
-                text: root.isNew ? I18n.t("editor.btn.create") : I18n.t("editor.btn.save")
-                primary: true
-                solid: Style.fills
-                onClicked: root._save()
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.columnSpan: root.isNew ? 2 : 1
+                spacing: Theme.spMd
+                Item { Layout.fillWidth: true }
+                PillButton {
+                    objectName: "te-cancel"
+                    text: I18n.t("common.cancel")
+                    onClicked: root.requestClose()
+                }
+                PillButton {
+                    objectName: "te-save"
+                    text: I18n.t(root.isNew ? "editor.btn.createTask" : root._isTicket ? "editor.btn.saveHere" : "editor.btn.save")
+                    keyHint: root.narrow ? "" : AppController.keyText("Ctrl+Enter")
+                    actionHint: root.narrow ? AppController.keyText("Ctrl+Enter") : ""
+                    primary: true
+                    onClicked: root._save()
+                }
             }
         }
     }
@@ -2818,21 +2847,24 @@ Popup {
                 rowSpacing: Theme.spSm
                 PillButton {
                     objectName: "te-dirty-discard"
-                    text: I18n.t(discardPrompt.switching ? "capture.switchDrop" : "editor.dirty.discard") + "  " + AppController.keyText("Ctrl+D")
+                    text: I18n.t(discardPrompt.switching ? "capture.switchDrop" : "editor.dirty.discard")
+                    keyHint: AppController.keyText("Ctrl+D")
                     danger: true
                     onClicked: discardPrompt.discard()
                 }
                 Item { visible: promptButtons.columns > 1; Layout.fillWidth: true }
                 PillButton {
                     objectName: "te-dirty-keep"
-                    text: I18n.t(discardPrompt.switching ? "capture.switchStay" : "editor.dirty.keep") + "  Esc"
+                    text: I18n.t(discardPrompt.switching ? "capture.switchStay" : "editor.dirty.keep")
+                    keyHint: "Esc"
                     primary: discardPrompt.switching
                     onClicked: discardPrompt.keep()
                 }
                 PillButton {
                     objectName: "te-dirty-save"
                     visible: !discardPrompt.switching
-                    text: I18n.t("editor.btn.save") + "  ↵"
+                    text: I18n.t("editor.btn.save")
+                    keyHint: "↵"
                     primary: true
                     onClicked: discardPrompt.save()
                 }
@@ -2858,13 +2890,16 @@ Popup {
         Accessible.name: seg.text
         Keys.onSpacePressed: seg.clicked()
         Keys.onReturnPressed: seg.clicked()
-        implicitWidth: segRow.implicitWidth + 16
+        Keys.onEnterPressed: seg.clicked()
+        Accessible.onPressAction: seg.clicked()
+        implicitWidth: segT.implicitWidth + (seg.iconName.length > 0 ? segIcon.width + segRow.spacing : 0) + 2 * Theme.spSm
         implicitHeight: Math.max(Theme.px(24), segRow.implicitHeight + 6)
         Row {
             id: segRow
             anchors.centerIn: parent
             spacing: Theme.spXs
             Icon {
+                id: segIcon
                 visible: seg.iconName.length > 0
                 anchors.verticalCenter: parent.verticalCenter
                 name: seg.iconName
@@ -2873,6 +2908,8 @@ Popup {
             }
             Text {
                 id: segT
+                width: Math.max(0, seg.width - 2 * Theme.spSm - (seg.iconName.length > 0 ? segIcon.width + segRow.spacing : 0))
+                elide: Text.ElideMiddle
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: seg.text
@@ -2916,7 +2953,9 @@ Popup {
     }
 
     component FieldLabel: Text {
-        color: Theme.textDim
+        color: Theme.textMuted
+        textFormat: Text.PlainText
+        font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
         font.weight: Theme.fwTitle
         topPadding: Theme.sp2xs

@@ -44,7 +44,7 @@ AppMenu {
         enabled: menu.fileName.length > 0
         onTriggered: {
             AppController.copyToClipboard(menu.fileName);
-            AppController.showToast(I18n.t("settings.theme.copied"));
+            AppController.showToast(I18n.t("att.nameCopied"));
         }
     }
     AppMenuItem {
@@ -53,7 +53,7 @@ AppMenu {
         enabled: menu.localPath.length > 0
         onTriggered: {
             AppController.copyToClipboard(menu.localPath);
-            AppController.showToast(I18n.t("settings.theme.copied"));
+            AppController.showToast(I18n.t("att.pathCopied"));
         }
     }
     AppMenuSeparator { visible: menu.removable; height: visible ? implicitHeight : 0 }

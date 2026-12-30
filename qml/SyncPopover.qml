@@ -14,7 +14,7 @@ Popup {
     objectName: "sync-popover"
     padding: Theme.spSm
     margins: Theme.spSm
-    width: Theme.popupWidth(Theme.px(root.roomy ? 540 : 428), Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(root.roomy ? 568 : 442), Overlay.overlay)
     background: PopupSurface {}
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
@@ -76,7 +76,8 @@ Popup {
             const row = root.entryAt(i);
             if (row && row.link.visible) stops.push(row.link);
         }
-        if (allSources.enabled) stops.push(allSources);
+        if (connectSources.visible) stops.push(connectSources);
+        if (allSources.visible && allSources.enabled) stops.push(allSources);
         if (!stops.length) return;
         const at = stops.findIndex(item => item.activeFocus);
         if (at < 0 && syncScroll.activeFocus) {
@@ -239,7 +240,7 @@ Popup {
             ScrollBar.vertical: ThinScrollBar { cue: true }
             ColumnLayout {
                 id: sourceList
-                width: syncScroll.width - Theme.spXs
+                width: Math.max(0, syncScroll.width - Theme.spXs)
                 spacing: 0
                 Text {
                     visible: root.rows.length === 0
@@ -252,6 +253,23 @@ Popup {
                     font.pixelSize: Theme.fsMd
                     text: I18n.t("sync.src.empty")
                 }
+                PillButton {
+                    id: connectSources
+                    objectName: "sync-popover-connect"
+                    readonly property var host: sourceList.Window.window
+                    Layout.leftMargin: Theme.spMd
+                    Layout.bottomMargin: Theme.spSm
+                    visible: !root.rows.length && !!host && typeof host.openSettingsItem === "function"
+                    text: I18n.t("sync.src.connect")
+                    primary: true
+                    onClicked: {
+                        if (!root.opened || root.owner !== root.api.activeProfileId || !visible) return;
+                        root.restore = false;
+                        const win = host;
+                        root.close();
+                        if (win) win.openSettingsItem({section: "integrations"});
+                    }
+                }
                 Repeater {
                     id: entries
                     model: root.rows
@@ -262,7 +280,12 @@ Popup {
                         readonly property alias link: action
                         objectName: "sync-popover-row-" + src.index
                         Layout.fillWidth: true
-                        implicitHeight: Math.max(Theme.chipH + Theme.spXs, srcRow.implicitHeight + Theme.spMd)
+                        implicitHeight: Math.max(Theme.chipH + Theme.spSm, srcRow.implicitHeight + 2 * Theme.spSm)
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Theme.radiusMd
+                            color: action.keyboardFocused ? Theme.workFill : action.hovered ? Theme.rowHighlight : "transparent"
+                        }
                         RowLayout {
                             id: srcRow
                             anchors.fill: parent
@@ -270,7 +293,7 @@ Popup {
                             anchors.rightMargin: Theme.spMd
                             spacing: Theme.spMd
                             Icon {
-                                size: Theme.px(12)
+                                size: Theme.px(15)
                                 opacity: src.y + y >= syncScroll.contentY
                                     && src.y + y + height <= syncScroll.contentY + syncScroll.height ? 1 : 0
                                 name: src.modelData.state === "offline" ? "pending"
@@ -286,7 +309,7 @@ Popup {
                                 id: detailGrid
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                columns: root.roomy && src.width >= Theme.px(478) ? 2 : 1
+                                columns: root.roomy && detailGrid.width >= Theme.px(406) ? 2 : 1
                                 columnSpacing: Theme.spMd
                                 rowSpacing: Theme.sp2xs
                                 Text {
@@ -308,7 +331,7 @@ Popup {
                                     Layout.minimumWidth: 0
                                     text: src.modelData.detail
                                     textFormat: Text.PlainText
-                                    color: Theme.textMuted
+                                    color: Style.urgency && src.modelData.state === "error" ? Theme.warning : Theme.textMuted
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsSm
                                     wrapMode: Text.Wrap
@@ -317,6 +340,8 @@ Popup {
                             Text {
                                 id: signInT
                                 visible: !!src.modelData.action
+                                Layout.minimumHeight: Theme.chipH
+                                verticalAlignment: Text.AlignVCenter
                                 Layout.alignment: Qt.AlignVCenter
                                 textFormat: Text.PlainText
                                 text: src.modelData.action === "profile" ? I18n.t("settings.trk.profile")
@@ -326,7 +351,7 @@ Popup {
                                 font.family: Theme.fontUi
                                 font.pixelSize: Theme.fsMd
                                 font.weight: Theme.fwTitle
-                                font.underline: true
+                                font.underline: action.hovered || action.keyboardFocused
                                 ClickArea {
                                     id: action
                                     objectName: "sync-popover-action-" + src.index

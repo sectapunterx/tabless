@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import TodoCpp
 
-// A group of settings (APP-172, dogfood 2026-10-21): a small dim heading
+// A group of settings with a scannable heading
 // and, under it, a card that holds the SettingsRows, separated by hairlines.
 // One section page is two to four of these, then the fold.
 //
@@ -48,7 +48,7 @@ ColumnLayout {
         }
     }
 
-    // The heading, small and dim: the card under it is what reads.
+    // Keep nested headings one step below the parent section.
     ColumnLayout {
         visible: group.title.length > 0 || group.description.length > 0
         Layout.fillWidth: true
@@ -61,8 +61,10 @@ ColumnLayout {
             Layout.fillWidth: true
             textFormat: Text.PlainText
             text: group.title
-            color: group.danger ? Theme.danger : Theme.textDim
-            font.pixelSize: Theme.fsSm
+            Accessible.role: Accessible.Heading
+            color: group.danger ? Theme.danger : Theme.text
+            font.family: Theme.fontUi
+            font.pixelSize: group.nested ? Theme.fsMd : Theme.fsLg
             font.weight: Theme.fwTitle
             wrapMode: Text.Wrap
         }
@@ -71,7 +73,8 @@ ColumnLayout {
             Layout.fillWidth: true
             textFormat: Text.PlainText
             text: group.description
-            color: Theme.textDim
+            font.family: Theme.fontUi
+            color: Theme.textMuted
             font.pixelSize: Theme.fsSm
             wrapMode: Text.Wrap
         }

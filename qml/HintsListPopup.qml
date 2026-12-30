@@ -69,6 +69,12 @@ Popup {
             return { title: I18n.t("coach.captureDates.title"), body: I18n.t("coach.captureDates.body"), view: "" };
         case "conflict":
             return { title: I18n.t("coach.conflict.title").arg("Jira"), body: I18n.t("coach.conflict.body").arg("Jira"), view: "board" };
+        case "notesRegions":
+            const ahead = root._key("region.next"), back = root._key("region.prev");
+            return { title: I18n.t("coach.f.notesRegions.title"),
+                     body: I18n.t("coach.f.notesRegions.body") + (ahead && back
+                         ? "\n\n" + I18n.t("coach.f.notesRegions.keys").arg(ahead).arg(back) : ""),
+                     view: "notes" };
         case "weekKeys":
             const prev = root._key("cal.prev") || root._key("cal.prev.alt");
             const next = root._key("cal.next") || root._key("cal.next.alt");
@@ -98,7 +104,7 @@ Popup {
             return { title: I18n.t("coach.threadIgnore.title"), body: I18n.t("coach.threadIgnore.body"), view: "" };
         }
         // Feature hints: coach.f.<id>.*, each in the view it watches.
-        const views = { ciPanel: "board", savedViews: "board", notesRegions: "notes", debugLog: "notes" };
+        const views = { ciPanel: "board", savedViews: "board", debugLog: "notes" };
         return { title: I18n.t("coach.f." + id + ".title"), body: I18n.t("coach.f." + id + ".body"), view: views[id] || "" };
     }
     // [{id, seen, title, body, view}]: the new ones first, catalogue order.
@@ -211,6 +217,11 @@ Popup {
                                         || (event.text === "/" && !filter.activeFocus))) {
                 filter.forceActiveFocus(Qt.TabFocusReason);
                 filter.selectAll();
+            } else if (!root.current && !filter.activeFocus && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                       && event.text.length && event.text.trim().length && event.text.charCodeAt(0) >= 32) {
+                // Type to find a hint while the list still owns focus.
+                filter.forceActiveFocus(Qt.TabFocusReason);
+                filter.insert(filter.length, event.text);
             } else if (root.current) {
                 let y = details.contentY;
                 const bottom = Math.max(0, details.contentHeight - details.height);
@@ -257,7 +268,7 @@ Popup {
             Layout.fillWidth: true
             placeholderText: I18n.t("hints.list.search")
             Accessible.name: placeholderText
-            font.pixelSize: Theme.fsSm
+            font.pixelSize: Theme.fsMd
             color: Theme.text
             placeholderTextColor: Theme.textDim
             rightPadding: clearButton.visible ? clearButton.width + Theme.spMd : Theme.spMd
@@ -306,76 +317,90 @@ Popup {
             Layout.preferredHeight: Math.min(list.contentHeight, Theme.px(root.roomy ? 545 : 390))
             Layout.minimumHeight: 0
             clip: true
-            topMargin: Theme.inset
-            bottomMargin: Theme.inset
+            topMargin: Theme.focusHaloWidth + 3
+            bottomMargin: Theme.focusHaloWidth + 3
             model: root.filtered
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ThinScrollBar {}
-            delegate: Rectangle {
+            delegate: Item {
                 id: row
                 required property var modelData
                 required property int index
                 objectName: "hints-list-row-" + row.modelData.id
-                x: Theme.inset
-                width: Math.max(0, ListView.view.width - 2 * Theme.inset - Theme.spMd)
-                implicitHeight: rowLine.implicitHeight + 2 * Theme.spSm
-                radius: Theme.radiusSm
-                color: rowCA.hovered || rowCA.keyboardFocused ? Theme.surfaceCardHover : "transparent"
-                Connections {
-                    target: root
-                    function onFocusRowRequested(index) {
-                        if (index === row.index) {
-                            rowCA.forceActiveFocus(Qt.TabFocusReason);
+                width: Math.max(0, ListView.view.width - Theme.spMd)
+                implicitHeight: Math.max(Theme.px(36), rowLine.implicitHeight + 2 * Theme.spSm)
+                readonly property bool firstMatch: filter.activeFocus && filter.text.trim().length > 0 && row.index === 0
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.focusHaloWidth + 3
+                    anchors.rightMargin: Theme.focusHaloWidth + 3
+                    radius: Theme.radiusSm
+                    color: rowCA.hovered || rowCA.keyboardFocused || row.firstMatch ? Theme.workFill : "transparent"
+                    border.color: rowCA.keyboardFocused || row.firstMatch ? Theme.workEdge : "transparent"
+                    Connections {
+                        target: root
+                        function onFocusRowRequested(index) {
+                            if (index === row.index) {
+                                rowCA.forceActiveFocus(Qt.TabFocusReason);
+                            }
                         }
                     }
-                }
-                RowLayout {
-                    id: rowLine
-                    anchors.left: parent.left; anchors.right: parent.right
-                    anchors.leftMargin: Theme.spSm; anchors.rightMargin: Theme.spSm
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Theme.spMd
-                    Text {
-                        objectName: "hints-list-row-title"
-                        Layout.fillWidth: true
-                        text: row.modelData.title
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        color: row.modelData.seen ? Theme.textDim : Theme.text
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
+                    RowLayout {
+                        id: rowLine
+                        anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: Theme.spSm; anchors.rightMargin: Theme.spSm
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.spMd
+                        Text {
+                            objectName: "hints-list-row-title"
+                            Layout.fillWidth: true
+                            text: row.modelData.title
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: row.modelData.seen ? Theme.textMuted : Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsMd
+                        }
+                        Icon {
+                            opacity: rowCA.hovered || rowCA.keyboardFocused || row.firstMatch ? 1 : 0
+                            name: "chevron-right"
+                            size: Theme.fsMd
+                            color: Theme.accentStrong
+                            Accessible.ignored: true
+                        }
+                        Icon {
+                            objectName: "hints-list-row-state"
+                            visible: row.modelData.seen
+                            name: "check"
+                            size: Theme.fsMd
+                            color: Theme.textDim
+                            Accessible.ignored: true
+                        }
                     }
-                    Icon {
-                        objectName: "hints-list-row-state"
-                        visible: row.modelData.seen
-                        name: "check"
-                        size: Theme.fsMd
-                        color: Theme.textDim
-                        Accessible.ignored: true
-                    }
-                }
-                ClickArea {
-                    id: rowCA
-                    objectName: "hints-list-open"
-                    activeFocusOnTab: activeFocus || row.index === list.currentIndex
-                    label: row.modelData.title
-                    Accessible.description: I18n.t(row.modelData.seen ? "hints.list.read" : "hints.list.new")
-                    showTip: false
-                    onActivated: root.show(row.modelData.id)
-                    Keys.onPressed: (e) => {
-                        if (e.key === Qt.Key_Down && row.index + 1 < list.count) {
-                            root._focusRow(row.index + 1);
-                            e.accepted = true;
-                        } else if (e.key === Qt.Key_Up && row.index > 0) {
-                            root._focusRow(row.index - 1);
-                            e.accepted = true;
-                        } else if (e.key === Qt.Key_PageDown || e.key === Qt.Key_PageUp) {
-                            const n = Math.max(1, Math.floor(list.height / row.height) - 1);
-                            root._focusRow(Math.max(0, Math.min(list.count - 1, row.index + (e.key === Qt.Key_PageDown ? n : -n))));
-                            e.accepted = true;
-                        } else if (e.key === Qt.Key_End || e.key === Qt.Key_Home) {
-                            root._focusRow(e.key === Qt.Key_End ? list.count - 1 : 0);
-                            e.accepted = true;
+                    ClickArea {
+                        id: rowCA
+                        objectName: "hints-list-open"
+                        activeFocusOnTab: activeFocus || row.index === list.currentIndex
+                        label: row.modelData.title
+                        Accessible.description: I18n.t(row.modelData.seen ? "hints.list.read" : "hints.list.new")
+                        showTip: false
+                        onActivated: root.show(row.modelData.id)
+                        Keys.onPressed: (e) => {
+                            if (e.key === Qt.Key_Down && row.index + 1 < list.count) {
+                                root._focusRow(row.index + 1);
+                                e.accepted = true;
+                            } else if (e.key === Qt.Key_Up) {
+                                if (row.index > 0) root._focusRow(row.index - 1);
+                                else filter.forceActiveFocus(Qt.TabFocusReason);
+                                e.accepted = true;
+                            } else if (e.key === Qt.Key_PageDown || e.key === Qt.Key_PageUp) {
+                                const n = Math.max(1, Math.floor(list.height / row.height) - 1);
+                                root._focusRow(Math.max(0, Math.min(list.count - 1, row.index + (e.key === Qt.Key_PageDown ? n : -n))));
+                                e.accepted = true;
+                            } else if (e.key === Qt.Key_End || e.key === Qt.Key_Home) {
+                                root._focusRow(e.key === Qt.Key_End ? list.count - 1 : 0);
+                                e.accepted = true;
+                            }
                         }
                     }
                 }
@@ -402,9 +427,10 @@ Popup {
                 text: root.current ? root.current.body : ""
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
-                color: Theme.textMuted
+                color: Theme.text
+                lineHeight: 1.16
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
+                font.pixelSize: Theme.fsMd
             }
         }
         RowLayout {

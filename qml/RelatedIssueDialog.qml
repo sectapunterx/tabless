@@ -2,6 +2,8 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls.Basic as QQC
+import "PopupStack.js" as PopupStack
 import TodoCpp
 import "IssueType.js" as IssueKind
 
@@ -10,7 +12,20 @@ import "IssueType.js" as IssueKind
 SmallDialog {
     id: root
     objectName: "related-issue-dialog"
-    preferredWidth: Theme.px(620)
+    preferredWidth: Theme.px(690)
+    readonly property bool topLayer: root.opened && PopupStack.isTopmost(root, QQC.Overlay.overlay)
+    closePolicy: QQC.Popup.CloseOnPressOutside
+    Shortcut {
+        sequence: "Escape"
+        autoRepeat: false
+        enabled: root.opened && root.topLayer
+        onActivated: root.dismissTop()
+    }
+    Shortcut {
+        sequences: [StandardKey.Find]
+        enabled: root.opened && root.showingFields && root.topLayer
+        onActivated: fieldsView.findInPage()
+    }
     signal openTask(string id)
 
     property string taskId: ""
@@ -21,6 +36,7 @@ SmallDialog {
     property string pending: ""
     property string feedback: ""
     property bool expanded: false
+    property bool directFields: false
     readonly property var fieldRows: root.details.jiraFields || []
     readonly property bool showingFields: root.expanded && root.loaded && root.fieldRows.length > 0
     property bool loaded: false
@@ -34,7 +50,8 @@ SmallDialog {
     readonly property string newLabel: I18n.t(root.epic ? "ticketForm.createInEpic" : "ticketForm.createChild")
 
     function connection(id) {
-        return AppController.ticketSources(id).find(s => s.provider === "jira" && !!s.parent) || {};
+        const matches = AppController.ticketSources(id).filter(s => s.provider === "jira" && !!s.parent);
+        return matches.length === 1 ? matches[0] : {};
     }
     function current() {
         if (!root.taskId || root.profileId !== AppController.activeProfileId) return false;
@@ -47,7 +64,8 @@ SmallDialog {
             root.openTask(item.localId);
             return;
         }
-        root.expanded = allFields === true;
+        root.directFields = allFields === true;
+        root.expanded = root.directFields;
         root.profileId = AppController.activeProfileId;
         root.taskId = id;
         root.source = root.connection(id);
@@ -99,6 +117,12 @@ SmallDialog {
     function dismissTop() {
         if (root.creator && root.creator.visible) return root.creator.dismissTop();
         if (!root.visible) return false;
+        if (root.showingFields && fieldsView.clearFind()) return true;
+        if (root.showingFields && !root.directFields) {
+            root.expanded = false;
+            toggleFields.forceActiveFocus(Qt.OtherFocusReason);
+            return true;
+        }
         root.back();
         return true;
     }
@@ -140,22 +164,27 @@ SmallDialog {
             if (!root.pending || target !== root.pending || id !== root.taskId) return;
             root.pending = "";
             if (!root.current()) { root.close(); return; }
-            root.feedback = error;
-            if (!error && result.key === root.issue.key) {
+            root.feedback = error || (!result || result.key !== root.issue.key ? I18n.t("ticketForm.changed") : "");
+            if (!root.feedback) {
                 root.issue = result;
                 root.loaded = true;
             }
         }
     }
     PillButton {
+        id: toggleFields
         objectName: "related-show-fields"
         visible: root.loaded && root.fieldRows.length > 0
         text: root.showingFields ? I18n.t("ticketForm.backToIssue")
                                  : I18n.t("ticketForm.issueFields") + " · " + root.fieldRows.length
         small: true
-        onClicked: root.expanded = !root.expanded
+        onClicked: {
+            root.directFields = false;
+            root.expanded = !root.expanded;
+        }
     }
     JiraIssueFields {
+        id: fieldsView
         Layout.fillWidth: true
         fields: root.fieldRows
         visible: root.showingFields
@@ -180,7 +209,7 @@ SmallDialog {
         visible: !root.showingFields && !!text
         textFormat: TextEdit.PlainText
         text: root.pending ? I18n.t("ticketForm.loadingIssue") : root.feedback || String(root.issue.body || "")
-        color: root.pending || root.feedback ? Theme.textMuted : Theme.text
+        color: root.pending ? Theme.textMuted : root.feedback ? Theme.warning : Theme.text
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsMd
         wrapMode: TextEdit.Wrap
@@ -219,7 +248,7 @@ SmallDialog {
             objectName: "related-create"
             visible: root.canCreate
             text: root.newLabel
-            solid: true
+            primary: true
             onClicked: root.createChild(root.epic ? "epic" : "subtask")
         }
     ]

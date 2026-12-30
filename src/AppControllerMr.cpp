@@ -1100,6 +1100,7 @@ QVariantMap AppController::reviewTarget(const QString& taskId) const {
       {QStringLiteral("url"), src.url},
       {QStringLiteral("ref"), src.externalId},
       {QStringLiteral("branch"), src.details.value(QStringLiteral("sourceBranch")).toString()},
+      {QStringLiteral("targetBranch"), src.details.value(QStringLiteral("targetBranch")).toString()},
       {QStringLiteral("head"), head},
       {QStringLiteral("moved"), moved},
       {QStringLiteral("open"), open},

@@ -23,6 +23,22 @@ TestCase {
         return o;
     }
 
+    FontMetrics { id: slotFont; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm; font.weight: Theme.fwHeading }
+
+    function test_short_slots_share_the_clock_line_only_when_it_saves_title_space() {
+        const w = make('import TodoCpp; WeekView { width: 1100; height: 640; chrome: false }');
+        const title = "Review and test the refund flow";
+        const width = Math.ceil(slotFont.advanceWidth("00:00 Review and"));
+        const height = 2 * Math.ceil(slotFont.lineSpacing) + 2;
+        verify(w.inlineStart(title, slotFont, width, height));
+        verify(!w.inlineStart("Review", slotFont, width, height));
+        verify(!w.inlineStart(title, slotFont, width, height - 2));
+        verify(!w.inlineStart(title, slotFont, width, height * 2));
+        verify(!w.inlineStart("Review WEBHOOK_RETRY_LIMIT_EXCEEDED", slotFont, width, height));
+        w.zoom = "day";
+        verify(!w.inlineStart(title, slotFont, width, height));
+    }
+
     function test_drop_belongs_to_the_active_profile_and_original_plan() {
         const d = AppController.newTaskDraft("todo");
         d._isNew = true;

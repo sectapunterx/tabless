@@ -221,10 +221,7 @@ TestCase {
         tryVerify(() => te.opened);
         verify(!te.isDirty());
         // Change the title through the field the user types into.
-        const fields = [];
-        collectFields(te.contentItem, fields);
-        verify(fields.length > 0);
-        fields[0].text = tc.probe + " edited";
+        editorTitle(te).text = tc.probe + " edited";
         verify(te.isDirty());
 
         te.requestClose();
@@ -257,9 +254,7 @@ TestCase {
         te.settleThen(() => ran++);
         compare(ran, 1, "a clean editor does not ask");
 
-        const fields = [];
-        collectFields(te.contentItem, fields);
-        fields[0].text = tc.probe + " settled";
+        editorTitle(te).text = tc.probe + " settled";
         const prompt = findChild(te, "te-discard-prompt");
         te.settleThen(() => ran++);
         tryVerify(() => prompt.opened);
@@ -282,9 +277,7 @@ TestCase {
         // Discard: nothing saved, then the step runs.
         te.showFor(Object.assign({}, AppController.taskById(id)));
         tryVerify(() => te.opened);
-        const again = [];
-        collectFields(te.contentItem, again);
-        again[0].text = tc.probe + " thrown";
+        editorTitle(te).text = tc.probe + " thrown";
         te.settleThen(() => ran++);
         tryVerify(() => prompt.opened);
         findChild(te, "te-dirty-discard").clicked();
@@ -300,10 +293,9 @@ TestCase {
         const te = make('import TodoCpp; TaskEditor { }');
         te.showFor(Object.assign({}, AppController.taskById(id)));
         tryVerify(() => te.opened);
-        const fields = [];
-        collectFields(te.contentItem, fields);
-        fields[0].forceActiveFocus();
-        fields[0].text = tc.probe + " keyed";
+        const title = editorTitle(te);
+        title.forceActiveFocus();
+        title.text = tc.probe + " keyed";
         keyClick(Qt.Key_Escape);
         const prompt = findChild(te, "te-discard-prompt");
         tryVerify(() => prompt.opened);
@@ -317,7 +309,7 @@ TestCase {
         keyClick(Qt.Key_Escape);
         tryVerify(() => !prompt.opened);
         verify(te.opened, "Esc in the prompt keeps editing");
-        fields[0].forceActiveFocus();
+        title.forceActiveFocus();
         keyClick(Qt.Key_Escape);
         tryVerify(() => prompt.opened);
         wait(450);
@@ -326,13 +318,12 @@ TestCase {
         compare(AppController.taskById(id).title, tc.probe + " keyed", "Enter in the prompt saves");
     }
 
-    function collectFields(item, out) {
-        if (!item) return;
-        if (item.placeholderText !== undefined && item.text !== undefined && item.selectAll !== undefined
-            && item.font && item.font.pixelSize === Theme.fsLg) out.push(item);
-        const kids = item.children || [];
-        for (let i = 0; i < kids.length; i++) collectFields(kids[i], out);
-        if (item.contentItem && item.contentItem !== item) collectFields(item.contentItem, out);
+    function editorTitle(te) {
+        const field = findChild(te.contentItem, "te-title");
+        verify(!!field && field.visible && field.enabled && !field.readOnly);
+        verify(field.placeholderText !== undefined && field.selectAll !== undefined);
+        compare(field.font.pixelSize, te.compact || te.narrow ? Theme.fsLg : Theme.fsXl);
+        return field;
     }
 
     // UX-25: the status box is never narrower than its longest column name.

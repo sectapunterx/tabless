@@ -17,7 +17,7 @@ Popup {
     padding: 0
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
-    width: Theme.popupWidth(Theme.px(554), Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(580), Overlay.overlay)
     height: Theme.popupHeight(implicitHeight, Overlay.overlay)
     closePolicy: Popup.NoAutoClose
     Overlay.onPressed: if (PopupStack.isTopmost(root, Overlay.overlay)
@@ -131,6 +131,11 @@ Popup {
         Layout.preferredHeight: Math.max(Theme.px(84), Math.min(field.implicitHeight + 2, Theme.px(166)))
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
         clip: true
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: field.activeFocus ? Theme.panel : Theme.panel2
+            border.color: field.activeFocus ? Theme.accent : Theme.fieldBorder
+        }
         TextArea {
             id: field
             Accessible.name: part.label
@@ -143,12 +148,7 @@ Popup {
             font.family: part.mono ? Theme.fontMono : Theme.fontUi
             font.pixelSize: part.mono ? Theme.fsSm : Theme.fsMd
             padding: Theme.spMd
-            background: Rectangle {
-                radius: Theme.radiusMd
-                color: "transparent"
-                border.width: 1
-                border.color: field.activeFocus ? Theme.accent : Theme.fieldBorder
-            }
+            background: null
             Keys.onPressed: e => {
                 if (DesktopKeys.atEdge(field, e)) return;
                 if (e.key === Qt.Key_Tab || e.key === Qt.Key_Backtab) {
@@ -203,6 +203,8 @@ Popup {
                     Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
                     textFormat: Text.PlainText
                     text: I18n.t("report.title")
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: text
                     wrapMode: Text.Wrap
                     color: Theme.text
                     font.family: Theme.fontUi
@@ -270,14 +272,27 @@ Popup {
             text: root.failed ? I18n.t("report.failed") : !root.fits ? I18n.t("report.long")
                 : root.preview.length ? I18n.t("report.review") : I18n.t("report.local")
             color: root.failed || !root.fits ? Theme.warning : Theme.textMuted
+            lineHeight: 1.12
+            Accessible.role: root.failed || !root.fits ? Accessible.AlertMessage : Accessible.StaticText
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
         }
-        Flow {
+        DialogFooter {
             Layout.fillWidth: true
-            Layout.bottomMargin: Theme.inset
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-            spacing: Theme.spSm
+            topGap: 0
+            PillButton {
+                text: I18n.t("common.close")
+                onClicked: root.dismissTop()
+            }
+            PillButton {
+                objectName: "report-issue-copy"
+                text: I18n.t("report.copy")
+                enabled: root.current && root.preview.length > 0
+                onClicked: {
+                    AppController.copyToClipboard(root.preview);
+                    root.noticeRequested(I18n.t("report.copied"));
+                }
+            }
             PillButton {
                 objectName: "report-issue-open"
                 text: I18n.t("report.open")
@@ -295,19 +310,6 @@ Popup {
                     }
                 }
             }
-            PillButton {
-                objectName: "report-issue-copy"
-                text: I18n.t("report.copy")
-                enabled: root.current && root.preview.length > 0
-                onClicked: {
-                    AppController.copyToClipboard(root.preview);
-                    root.noticeRequested(I18n.t("report.copied"));
-                }
-            }
-            PillButton {
-                text: I18n.t("common.close")
-                onClicked: root.dismissTop()
-            }
         }
     }
 
@@ -318,12 +320,12 @@ Popup {
         signal toggled()
         Layout.fillWidth: true
         Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-        implicitHeight: Math.max(Theme.px(26), label.implicitHeight)
+        implicitHeight: Math.max(Theme.px(28), label.implicitHeight)
         Rectangle {
             id: box
             anchors.verticalCenter: parent.verticalCenter
-            width: Theme.px(14); height: width
-            radius: Theme.radiusSm
+            width: Theme.px(16); height: width
+            radius: Theme.px(4)
             color: chk.checked ? Theme.accent : "transparent"
             border.width: 1
             border.color: chk.checked ? Theme.accent : Theme.borderStrong
@@ -331,8 +333,8 @@ Popup {
                 anchors.centerIn: parent
                 visible: chk.checked
                 name: "check"
-                size: Theme.px(10)
-                color: Theme.bg
+                size: Theme.px(12)
+                color: Theme.textOn(box.color)
             }
         }
         Text {
@@ -344,7 +346,7 @@ Popup {
             text: chk.text
             color: Theme.text
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
+            font.pixelSize: Theme.fsMd
             wrapMode: Text.Wrap
         }
         ClickArea {

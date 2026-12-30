@@ -2,6 +2,8 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls.Basic as QQC
+import "PopupStack.js" as PopupStack
 import TodoCpp
 import "TaskDates.js" as TaskDates
 
@@ -10,7 +12,7 @@ import "TaskDates.js" as TaskDates
 SmallDialog {
     id: root
     objectName: "jira-form-options"
-    preferredWidth: Theme.px(630)
+    preferredWidth: Theme.px(730)
     title: I18n.t("ticketForm.customize")
     property var fieldRows: []
     property var values: ({})
@@ -25,6 +27,58 @@ SmallDialog {
     fact: I18n.t("ticketForm.customizeHint")
     factColor: Theme.textMuted
     readonly property bool dirty: JSON.stringify(root.original) !== JSON.stringify(root.entries)
+    readonly property string query: search.text.trim().toLowerCase()
+    property bool adjustedOnly: false
+    function matches(field) {
+        return (!root.adjustedOnly || !!root.entries[field.key])
+            && (!root.query || [field.label, field.key].join(" ").toLowerCase().includes(root.query));
+    }
+
+    // Settings take effect only on Save. Back and click-away must not
+    // silently discard a long set of defaults, or interrupt a save.
+    readonly property bool topLayer: root.opened && PopupStack.isTopmost(root, QQC.Overlay.overlay)
+    closePolicy: QQC.Popup.NoAutoClose
+    QQC.Overlay.onPressed: if (root.topLayer
+        && PopupStack.pressedOutside(root, AppController.lastPressGlobalPos())) root.dismissTop()
+    function dismissTop() {
+        if (root.saving || discard.visible) return;
+        if (search.text) { search.text = ""; search.focusField(); return; }
+        if (root.dirty) discard.open();
+        else root.close();
+    }
+    Shortcut {
+        sequence: "Esc"
+        autoRepeat: false
+        enabled: root.opened && !discard.visible && root.topLayer
+        onActivated: root.dismissTop()
+    }
+    Shortcut {
+        sequences: [StandardKey.Find]
+        autoRepeat: false
+        enabled: root.opened && !discard.visible && search.visible && root.topLayer
+        onActivated: search.focusField()
+    }
+    SmallDialog {
+        id: discard
+        objectName: "jira-options-discard"
+        title: I18n.t("ticketForm.discardTitle")
+        fact: I18n.t("ticketForm.discardFact")
+        onOpened: keep.forceActiveFocus(Qt.TabFocusReason)
+        onAccepted: discard.close()
+        buttons: [
+            PillButton {
+                id: keep
+                text: I18n.t("ticketForm.keepEditing")
+                onClicked: discard.close()
+            },
+            PillButton {
+                objectName: "jira-options-confirm-discard"
+                text: I18n.t("ticketForm.discard")
+                danger: true
+                onClicked: if (discard.opened) { discard.close(); root.close(); }
+            }
+        ]
+    }
 
     function start(schema, values, names, previous, label) {
         if (root.visible) return;
@@ -36,6 +90,7 @@ SmallDialog {
         root.scopeLabel = label;
         root.error = "";
         root.saving = false;
+        root.adjustedOnly = false;
         search.text = "";
         root.open();
     }
@@ -72,17 +127,32 @@ SmallDialog {
         return v.replace(/\s+/g, " ").trim();
     }
     onClosed: {
+        if (discard.visible) discard.close();
+        root.saving = false;
         root.values = ({});
         root.entries = ({});
         root.directory = ({});
         root.original = ({});
         root.fieldRows = [];
     }
-    DialogField {
-        id: search
-        fieldName: "jira-options-search"
+    GridLayout {
+        Layout.fillWidth: true
         visible: root.fieldRows.length > 6
-        placeholderText: I18n.t("ticketForm.findField")
+        columns: root.availableWidth < Theme.px(440) ? 1 : 2
+        columnSpacing: Theme.spMd
+        rowSpacing: Theme.spSm
+        DialogField {
+            id: search
+            Layout.minimumWidth: 0
+            fieldName: "jira-options-search"
+            placeholderText: I18n.t("ticketForm.findField")
+        }
+        AppSwitch {
+            objectName: "jira-options-adjusted"
+            checked: root.adjustedOnly
+            text: I18n.t("ticketForm.onlyAdjusted")
+            onToggled: root.adjustedOnly = checked
+        }
     }
     Text {
         Layout.fillWidth: true
@@ -91,7 +161,7 @@ SmallDialog {
         color: Theme.textMuted
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
-        visible: !!search.text && !root.fieldRows.some(f => (f.label + " " + f.key).toLowerCase().includes(search.text.trim().toLowerCase()))
+        visible: (root.adjustedOnly || !!root.query) && !root.fieldRows.some(f => root.matches(f))
     }
     Repeater {
         model: root.fieldRows
@@ -99,7 +169,8 @@ SmallDialog {
             id: slot
             required property int index
             required property var modelData
-            visible: (slot.modelData.label + " " + slot.modelData.key).toLowerCase().includes(search.text.trim().toLowerCase())
+            visible: root.matches(slot.modelData)
+            enabled: !root.saving
             asynchronous: root.fieldRows.length > 24 && slot.index >= 10
             Layout.fillWidth: true
             Layout.minimumWidth: 0
@@ -114,7 +185,7 @@ SmallDialog {
         readonly property var entry: root.entries[field.key] || ({})
         readonly property string saved: String(row.entry.value || "")
         readonly property bool mandatory: !!field.required || !!field.mandatory
-        readonly property bool narrow: root.availableWidth < Theme.px(470)
+        readonly property bool narrow: root.availableWidth < Theme.px(600)
         Layout.fillWidth: true
         columns: row.narrow ? 1 : 2
         columnSpacing: Theme.spMd
@@ -131,6 +202,7 @@ SmallDialog {
                 color: Theme.text
                 wrapMode: Text.Wrap
                 text: row.field.label + (row.mandatory ? " *" : "")
+                font.weight: Theme.fwTitle
             }
             Text {
                 Layout.fillWidth: true
@@ -141,13 +213,18 @@ SmallDialog {
                 maximumLineCount: 2
                 elide: Text.ElideRight
                 visible: !!text
-                color: row.saved ? Theme.accent : Theme.textMuted
+                color: row.saved ? Theme.link : Theme.textMuted
+                HoverHandler { id: valueHover }
+                QQC.ToolTip.visible: valueHover.hovered && truncated
+                QQC.ToolTip.text: text
                 text: row.saved ? I18n.t("ticketForm.remembered").arg(root.describe(row.field, row.saved))
                                 : root.describe(row.field, row.current)
             }
         }
-        RowLayout {
-            spacing: Theme.spSm
+        GridLayout {
+            columns: root.availableWidth < Theme.px(406) ? 2 : 3
+            columnSpacing: Theme.spSm
+            rowSpacing: Theme.spXs
             PillButton {
                 objectName: "jira-remember-" + row.field.key
                 small: true
@@ -192,17 +269,19 @@ SmallDialog {
             visible: Object.keys(root.entries).length > 0
             text: I18n.t("ticketForm.reset")
             small: true
-            onClicked: root.entries = ({})
+            enabled: !root.saving
+            onClicked: { root.entries = ({}); root.adjustedOnly = false; }
         },
         PillButton {
             text: I18n.t("common.cancel")
-            onClicked: root.close()
+            enabled: !root.saving
+            onClicked: root.dirty ? discard.open() : root.close()
         },
         PillButton {
             objectName: "jira-options-save"
             text: I18n.t("ticketForm.saveOptions")
             enabled: root.dirty && !root.saving
-            solid: true
+            primary: true
             onClicked: {
                 root.saving = true;
                 root.saveRequested(root.entries);

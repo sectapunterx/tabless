@@ -99,6 +99,11 @@
     <keyword>developer</keyword>
   </keywords>
   <releases>
+    <release version="0.14.3" date="2026-12-30">
+      <description>
+        <p>Find the next checklist item on a task card, check filters before saving a view and follow code discussions in the diff. The board and side panels adapt to the available space.</p>
+      </description>
+    </release>
     <release version="0.14.2" date="2026-12-30">
       <description>
         <p>Add tasks in a column, filter by tracker status and read code review discussions alongside changes. The board adapts to laptop and desktop windows.</p>

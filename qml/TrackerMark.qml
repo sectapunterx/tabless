@@ -105,11 +105,11 @@ Text {
             objectName: "tracker-mark-choice"
             required property var snapshot
             required property string origin
-            preferredWidth: Theme.px(534)
+            preferredWidth: Theme.px(584)
             eyebrow: [snapshot.ticket.key, snapshot.ticket.url].filter(Boolean).join(" · ")
             title: I18n.t("taskcard.mark.question").arg(markT.tracker)
             fact: snapshot.title + "\n\n" + I18n.t("taskcard.gone.tip") + "\n\n" + I18n.t("taskcard.mark.options")
-            factColor: Theme.textMuted
+            factColor: Theme.text
             onOpened: back.forceActiveFocus(Qt.TabFocusReason)
             onAccepted: missing.close()
             onClosed: {
@@ -140,6 +140,7 @@ Text {
                 PillButton {
                     objectName: "tracker-mark-keep"
                     text: I18n.t("taskcard.mark.keep")
+                    actionHint: I18n.t("taskcard.mark.unlinkHint")
                     onClicked: missing.choose(true)
                 }
             ]

@@ -1,6 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Layouts
 import TodoCpp
 
 // Shared by Settings and Workspace actions. The preview is frozen. Approval
@@ -10,14 +10,30 @@ SmallDialog {
     objectName: "sync-scope"
     property var preview: ({})
     property bool automatic: false
-    width: Theme.popupWidth(Theme.px(494), Overlay.overlay)
+    preferredWidth: Theme.px(564)
     title: I18n.t(root.automatic ? "settings.sync.scope.auto" : "settings.sync.scope.title")
     factColor: Theme.textMuted
     fact: String(root.preview.remote || "") + "\n"
-          + I18n.t(root.preview.files ? "settings.sync.scope.files" : "settings.sync.scope.noFiles") + "\n"
-          + (root.automatic ? I18n.t("settings.sync.auto.hint") + "\n" : "")
-          + "\n" + I18n.t("settings.sync.scope.names").arg((root.preview.profileNames || []).join(", ")) + "\n\n"
-          + I18n.t("settings.sync.scope.body")
+          + I18n.t("settings.sync.scope.names").arg((root.preview.profileNames || []).join(", ")) + "\n"
+          + I18n.t(root.preview.files ? "settings.sync.scope.files" : "settings.sync.scope.noFiles")
+
+    Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        text: I18n.t("settings.sync.scope.body")
+        color: Theme.text
+        font.pixelSize: Theme.fsMd
+        wrapMode: Text.Wrap
+    }
+    Text {
+        visible: root.automatic
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        text: I18n.t("settings.sync.auto.hint")
+        color: Theme.textMuted
+        font.pixelSize: Theme.fsSm
+        wrapMode: Text.Wrap
+    }
     onOpened: cancel.forceActiveFocus(Qt.TabFocusReason)
     onClosed: root.preview = ({})
     // A rename need not change the underlying profile identity, but the
@@ -26,6 +42,7 @@ SmallDialog {
         if (!root.opened || !root.preview.scope) return false;
         const status = AppController.gitSyncStatus();
         if (status.needsReview && !status.syncing && root.preview.scope === status.scope
+                && root.preview.remote === status.remote && !!root.preview.files === !!status.files
                 && JSON.stringify(root.preview.profileNames) === JSON.stringify(status.profileNames))
             return true;
         root.close();

@@ -114,6 +114,31 @@ TestCase {
         verify(headerAt >= 0 && noteAt > headerAt);
     }
 
+    function test_preview_tracks_body_changes_without_reordering_the_list() {
+        const id = note("preview probe", { pinned: true, body: "# preview probe\n\none line" });
+        const pane = makePane();
+        pane.width = 300;
+        const row = findChild(pane, "note-row-" + id);
+        const preview = findChild(pane, "note-preview-" + id);
+        verify(row && preview);
+        const rows = pane.rows;
+        tryCompare(preview, "text", Style.quiet ? "" : "one line");
+        AppController.setNoteBody(id, "# preview probe\n\nnext line");
+        tryCompare(preview, "text", Style.quiet ? "" : "next line");
+        verify(rows === pane.rows);
+        pane.width = 206;
+        tryCompare(preview, "visible", false);
+        pane.setFilter("next line");
+        tryVerify(() => {
+            const match = findChild(pane, "note-preview-" + id);
+            return match && match.visible && match.text === "next line";
+        });
+        const clear = findChild(pane, "note-filter-clear");
+        mouseClick(clear);
+        tryCompare(pane, "filter", "");
+        tryCompare(findChild(pane, "note-filter"), "activeFocus", true);
+    }
+
     function test_the_filter_narrows_the_list() {
         note("findme probe");
         note("somethingelse probe");

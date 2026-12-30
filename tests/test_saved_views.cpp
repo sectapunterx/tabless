@@ -300,6 +300,25 @@ TEST_F(SavedViewsTest, ModifiedUntilUpdated) {
   EXPECT_TRUE(app_->savedViewDiffers(QStringLiteral("nope"), s1));
 }
 
+TEST_F(SavedViewsTest, EditingNameAndFiltersTogetherTakesOneUndo) {
+  clearViews();
+  const QString id = app_->saveView(QStringLiteral("Mine"), state(QStringLiteral("#old")));
+  app_->saveView(QStringLiteral("Payments"), state(QStringLiteral("#billing")));
+  QSignalSpy toasts(app_.get(), &AppController::undoableToast);
+  QVariantMap edited = state(QStringLiteral("remote:\"On Hold\""), QStringList{"P1"}, QStringLiteral("board"), QStringLiteral("due"));
+  edited.insert(QStringLiteral("name"), QStringLiteral(" Payments "));
+  ASSERT_TRUE(app_->updateSavedView(id, edited));
+  EXPECT_EQ(toasts.size(), 1);
+  EXPECT_EQ(app_->savedView(id).value("name").toString(), QStringLiteral("Payments (2)"));
+  EXPECT_FALSE(app_->savedViewDiffers(id, edited));
+  app_->undo();
+  EXPECT_EQ(app_->savedView(id).value("name").toString(), QStringLiteral("Mine"));
+  EXPECT_EQ(app_->savedView(id).value("query").toString(), QStringLiteral("#old"));
+  app_->redo();
+  EXPECT_EQ(app_->savedView(id).value("name").toString(), QStringLiteral("Payments (2)"));
+  EXPECT_FALSE(app_->savedViewDiffers(id, edited));
+}
+
 TEST_F(SavedViewsTest, SaveAsNewLeavesTheOriginalAlone) {
   clearViews();
   const QString a = app_->saveView(QStringLiteral("A"), state(QStringLiteral("#a")));

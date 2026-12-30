@@ -15,6 +15,7 @@ MenuItem {
     // AppMenu sizes itself from its rows' naturalWidth; a long title elides
     // at the menu's cap instead of widening it.
     readonly property real naturalWidth: Math.min(implicitWidth, Theme.px(320))
+    property int labelElide: Text.ElideMiddle
     readonly property bool isBack: false
     readonly property int number: 0
     implicitWidth: label.implicitWidth + leftPadding + rightPadding
@@ -30,7 +31,7 @@ MenuItem {
         color: Theme.textDim
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsXs
-        elide: Text.ElideMiddle
+        elide: head.labelElide
     }
     Accessible.role: Accessible.StaticText
     Accessible.name: head.text

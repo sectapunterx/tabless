@@ -9,6 +9,8 @@
 #include "local/Sessions.h"
 
 #include <QRegularExpression>
+#include <QStringView>
+#include <QTextBoundaryFinder>
 #include <QUrl>
 
 #include <algorithm>
@@ -975,45 +977,75 @@ QString plainLine(QString line) {
   return line.trimmed();
 }
 
-// The first line of `body` that is not `title` and not markdown punctuation,
-// so a list or tree row says something the heading does not. Walks the text
-// line by line instead of splitting it: splitting a 3 MB note into a list of
-// lines for one excerpt, on every save, was part of what made it slow.
+// Only the label is shortened. Keep the next code point in the boundary
+// check so a combining mark or the second half of an emoji stays with its base.
+QStringView excerptPrefix(QStringView text, qsizetype limit) {
+  if(text.size() <= limit) {
+    return text;
+  }
+  QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme, text.first(std::min(text.size(), limit + 2)));
+  boundary.setPosition(limit);
+  return text.first(boundary.isAtBoundary() ? limit : std::max<qsizetype>(0, boundary.toPreviousBoundary()));
+}
+
+QStringView excerptLine(QStringView& rest) {
+  const auto end = rest.indexOf(QLatin1Char('\n'));
+  const auto line = end < 0 ? rest : rest.first(end);
+  rest = end < 0 ? QStringView{} : rest.sliced(end + 1);
+  return line.trimmed();
+}
+
+// A log can contain thousands of lines. Look directly for the next fence
+// on a line of its own rather than materialising every log record.
+void skipExcerptFence(QStringView& rest, QStringView marker) {
+  for(auto at = rest.indexOf(marker); at >= 0; at = rest.indexOf(marker, at + marker.size())) {
+    auto before = at;
+    while(before > 0 && rest.at(before - 1) != QLatin1Char('\n') && rest.at(before - 1).isSpace()) {
+      --before;
+    }
+    if(before == 0 || rest.at(before - 1) == QLatin1Char('\n')) {
+      rest = rest.sliced(at);
+      excerptLine(rest);
+      return;
+    }
+  }
+  rest = QStringView{};
+}
+
+// Read the first meaningful line without copying the document or passing
+// a multi-megabyte line to Markdown's regular expressions. Search and the
+// editor still read the complete body.
 QString excerptOf(const QString& body, const QString& title) {
-  qsizetype start = 0;
-  bool inFence = false;
-  bool inFrontmatter = body.startsWith(QStringLiteral("---\n")) || body.startsWith(QStringLiteral("---\r\n"));
-  bool first = true;
-  while(start <= body.size()) {
-    qsizetype end = body.indexOf(QLatin1Char('\n'), start);
-    if(end < 0) {
-      end = body.size();
-    }
-    QString line = body.mid(start, end - start).trimmed();
-    start = end + 1;
-    if(inFrontmatter) {
-      if(!first && line == QStringLiteral("---")) {
-        inFrontmatter = false;
+  QStringView rest(body);
+  if(body.startsWith(QStringLiteral("---\n")) || body.startsWith(QStringLiteral("---\r\n"))) {
+    excerptLine(rest);
+    while(!rest.isEmpty()) {
+      if(excerptLine(rest) == QLatin1String("---")) {
+        break;
       }
-      first = false;
+    }
+  }
+  while(!rest.isEmpty()) {
+    auto line = excerptLine(rest);
+    if(line.startsWith(QLatin1String("```")) || line.startsWith(QLatin1String("~~~"))) {
+      skipExcerptFence(rest, line.first(3));
       continue;
     }
-    first = false;
-    if(line.startsWith(QStringLiteral("```")) || line.startsWith(QStringLiteral("~~~"))) {
-      inFence = !inFence;
+    if(line.isEmpty() || line == QLatin1String("---")) {
       continue;
     }
-    if(inFence || line.isEmpty() || line == QStringLiteral("---")) {
-      continue;
+    qsizetype start = 0;
+    while(start < line.size() && (line.at(start) == QLatin1Char('#') || line.at(start) == QLatin1Char('>') || line.at(start).isSpace())) {
+      ++start;
     }
-    while(line.startsWith(QLatin1Char('#')) || line.startsWith(QLatin1Char('>'))) {
-      line = line.mid(1).trimmed();
-    }
-    line = plainLine(line);
+    line = line.sliced(start);
     if(line.isEmpty() || line == title) {
       continue;
     }
-    return line.left(120);
+    const auto plain = plainLine(excerptPrefix(line, 1024).toString());
+    if(!plain.isEmpty() && plain != title) {
+      return excerptPrefix(plain, 120).toString();
+    }
   }
   return {};
 }

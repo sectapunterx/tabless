@@ -57,7 +57,7 @@ Menus, shortcut hints and **Search and commands** use the same assignments.
 | Fold the column | `Alt+F` |
 | Move the card | `Ctrl+Up`, `Ctrl+Down`, `Ctrl+Left`, `Ctrl+Right` |
 | Move the column (on its header) | `Ctrl+Shift+Left` / `Ctrl+Shift+Right` |
-| Delete | `Del` (tasks, the note or page on the Knowledge list) |
+| Delete | `Del` (selected tasks or the selected item in Notes or Docs) |
 | Delete the block in a document | `Ctrl+Shift+K` |
 | Board / List / Calendar / Docs | `Alt+B` / `Alt+L` / `Alt+C` / `Alt+D` |
 | Day / week / month | `Alt+Shift+D` / `Alt+Shift+W` / `Alt+Shift+M` |
@@ -141,7 +141,7 @@ binding in **Settings → Keys**. Other commands in this table work inside Table
 
 ## Editing screens
 
-Use the pencil beside **Screens** or press `Ctrl+Alt+C` to edit the workspace. The **+** button starts a blank screen. You can save it empty or add widgets from the catalog. Each copy of a widget has its own settings.
+Choose **Edit screens** beside **Screens** or press `Ctrl+Alt+C` to edit the workspace. The **+** button starts a blank screen. You can save it empty or add widgets from the catalog. Each copy of a widget has its own settings.
 
 To change one of the five built-in screens, open it in edit mode and choose **Use widgets**. **Restore original** switches back and keeps the widget layout for later. **Open original** outside edit mode shows the built-in view temporarily. Select the screen in the sidebar to return.
 
@@ -435,8 +435,8 @@ Arriving in Notes (`G, N`, `Ctrl+3`, a click on the sidebar) opens a new,
 empty note with the cursor in it; the first line of text you type names it
 (tables, code and rules are skipped) until you rename it with `F2`. Leave it
 empty and it is gone again — nothing piles up. The note you had open is one
-`Ctrl+Tab` away. A link, a search hit or the palette opening a particular note
-opens that note instead.
+`Ctrl+Tab` away. Following a link or choosing a note in **Search and commands**
+opens that note directly.
 
 In the drawn (live) mode the keyboard lands on the note as drawn, not in its
 text: the keymap's chords work there and the line above the title says

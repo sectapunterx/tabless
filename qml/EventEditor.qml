@@ -151,6 +151,37 @@ FocusScope {
         if (root.readOnly) return;
         zonePicker.openFor(root.tz, root.pickedDate, root.startHour);
     }
+    function openDayPicker() {
+        if (root.readOnly || !root.opened || root._owner !== AppController.activeProfileId || whenField.inputMethodComposing) return;
+        whenField.commitTime();
+        if (whenField.typingTime || scopePrompt.visible || discardPrompt.visible || root._saveError) {
+            if (whenField.typingTime) whenField.forceActiveFocus(Qt.TabFocusReason);
+            return;
+        }
+        const d = root.pickedDate;
+        dayPicker.targetSlot = root._inputKey();
+        dayPicker.openAt(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, Math.round(root.startHour * 60)), null, !root.allDay);
+    }
+    DatePickerPopup {
+        id: dayPicker
+        objectName: "event-day-picker"
+        parent: Overlay.overlay
+        anchors.centerIn: Overlay.overlay
+        property string targetSlot: ""
+        allowTyping: true
+        withTimes: !root.allDay
+        requireTime: !root.allDay
+        function applySlot(value, timed) {
+            if (!root.opened || root.readOnly || root._owner !== AppController.activeProfileId || targetSlot !== root._inputKey()) return;
+            // The same ISO input grammar as typing in the field, independent of the display clock.
+            root._whenError = root.applyWhen(timed ? Qt.formatDateTime(value, "yyyy-MM-dd HH:mm")
+                                                    : Qt.formatDate(value, "yyyy-MM-dd"));
+        }
+        onPicked: value => applySlot(value, false)
+        onPickedAt: (value, timed) => applySlot(value, timed)
+        onClosed: if (root.opened && !root._loading && !scopePrompt.visible && !discardPrompt.visible)
+            dayAction.forceActiveFocus(Qt.TabFocusReason)
+    }
     // Another zone: the same moment, kept on that zone's clock from now on.
     // Changing the zone of an occurrence needs the same scope as changing its time.
     function _ensureSeriesScope() {
@@ -232,6 +263,7 @@ FocusScope {
         root._viewerZone = AppController.localZoneId();
         root.pendingAction = "";
         if (zonePicker.opened) zonePicker.close();
+        if (dayPicker.opened) dayPicker.close();
         if (root._isDraft) return;
         if (root._scopeDraft) {
             root._cancelProposal(root._scopeDraft);
@@ -276,6 +308,10 @@ FocusScope {
         const subscribed = src.id && AppController.isSubscriptionEvent(src.id);
         callField.text = subscribed ? root._confirmedJoin
                        : root._separatePage ? src.conferenceUrl || "" : src.url || "";
+        // A narrow meeting panel should initially show the destination host,
+        // not just the end of the invitation or a private query string.
+        callField.cursorPosition = 0;
+        pageField.cursorPosition = 0;
         root.location = src.location || "";
         agenda.text = src.notes || "";
         changeProfile.close();
@@ -386,7 +422,7 @@ FocusScope {
         return true;
     }
     function _dismissPopups() {
-        for (const popup of [changeProfile, scopePrompt, zonePicker, typeMenu, repeatMenu, reminderMenu, taskMenu, taskPicker, profileMenu])
+        for (const popup of [changeProfile, scopePrompt, zonePicker, dayPicker, typeMenu, repeatMenu, reminderMenu, taskMenu, taskPicker, profileMenu])
             if (popup.visible) popup.close();
         if (discardPrompt.visible) discardPrompt.close();
         attSuggest.dismiss();
@@ -1033,6 +1069,7 @@ FocusScope {
         else if (scopePrompt.visible) scopePrompt.close();
         else if (changeProfile.visible) changeProfile.close();
         else if (zonePicker.visible) zonePicker.close();
+        else if (dayPicker.visible) dayPicker.close();
         else if (taskPicker.visible) taskPicker.close();
         else if (attSuggest.isOpen) attSuggest.dismiss();
         else if (root.pendingAction) { root.pendingAction = ""; root.takeFocus(); }
@@ -1074,8 +1111,10 @@ FocusScope {
     MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: (w) => w.accepted = false }
 
     component RowLabel: Text {
-        Layout.preferredWidth: Theme.px(110)
+        Layout.preferredWidth: root.labelWidth
         Layout.alignment: Qt.AlignVCenter
+        wrapMode: Text.Wrap
+        textFormat: Text.PlainText
         color: Theme.textMuted
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
@@ -1087,12 +1126,14 @@ FocusScope {
         color: Theme.text
         selectionColor: Theme.segmentSelected
         selectedTextColor: Theme.segmentSelectedText
-        placeholderTextColor: Theme.textMuted
+        placeholderTextColor: Theme.textDim
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsMd
         selectByMouse: true
         readOnly: root.readOnly
-        background: Item {
+        background: Rectangle {
+            radius: Theme.radiusSm
+            color: !vf.readOnly && (vf.activeFocus || vf.hovered) ? Theme.panel2 : "transparent"
             FocusRing { target: vf; haloInside: true; anchors.margins: -1 }
         }
         ContextMenu.menu: TextEditMenu { editor: vf }
@@ -1102,8 +1143,14 @@ FocusScope {
         signal activated()
         enabled: !root.readOnly
         property bool add: false
+        property string actionIcon: "chevron-down"
+        property bool showArrow: !vl.add
         Layout.fillWidth: true
-        color: vl.add || linkCA.hovered ? (linkCA.hovered ? Theme.text : Theme.textMuted) : Theme.text
+        leftPadding: Theme.spXs
+        rightPadding: vl.enabled && vl.showArrow ? Theme.fsSm + Theme.spSm : Theme.spXs
+        topPadding: Theme.spXs
+        bottomPadding: Theme.spXs
+        color: vl.enabled && (vl.add || linkCA.hovered) ? Theme.accentStrong : Theme.text
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsMd
@@ -1114,6 +1161,15 @@ FocusScope {
         Keys.onReturnPressed: event => { if (!event.isAutoRepeat) vl.activated(); }
         Keys.onEnterPressed: event => { if (!event.isAutoRepeat) vl.activated(); }
         Keys.onSpacePressed: event => { if (!event.isAutoRepeat) vl.activated(); }
+        Icon {
+            visible: vl.enabled && vl.showArrow
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.spXs
+            anchors.verticalCenter: parent.verticalCenter
+            name: vl.actionIcon
+            size: Theme.fsSm
+            color: linkCA.hovered ? Theme.accentStrong : Theme.textMuted
+        }
         FocusRing { target: vl }
         ClickArea {
             id: linkCA
@@ -1125,19 +1181,30 @@ FocusScope {
         }
     }
     component FieldRow: ColumnLayout {
+        id: fieldRow
         default property alias content: rowLine.data
+        property bool startsGroup: false
         Layout.fillWidth: true
         spacing: 0
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+        Rectangle {
+            visible: fieldRow.startsGroup
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.spSm
+            Layout.bottomMargin: Theme.spSm
+            implicitHeight: 1
+            color: Theme.border
+        }
         RowLayout {
             id: rowLine
             Layout.fillWidth: true
-            Layout.minimumHeight: Theme.chipH + Theme.spSm
+            Layout.minimumHeight: Theme.chipH + (root.compact ? Theme.spXs : Theme.spSm)
             spacing: root.compact ? Theme.spSm : Theme.spLg
         }
     }
 
-    readonly property bool compact: width < Theme.px(380) || height < Theme.px(540)
+    readonly property bool compact: width < Theme.px(380) || height < Theme.px(610)
+    readonly property real gutter: root.compact ? Theme.spXl : Theme.sp2xl
+    readonly property real labelWidth: Math.min(Theme.px(115), width * .28)
     function _revealFocus() {
         if (!root.visible || !root.Window.window) return;
         const field = root.Window.window.activeFocusItem;
@@ -1158,11 +1225,82 @@ FocusScope {
         enabled: root.visible
         function onActiveFocusItemChanged() { Qt.callLater(root._revealFocus); }
     }
+    RowLayout {
+        id: panelHead
+        objectName: "event-header"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.leftMargin: root.gutter
+        anchors.rightMargin: root.gutter
+        anchors.topMargin: root.compact ? Theme.spSm : Theme.spLg
+        spacing: Theme.spSm
+        MeetingIcon { ink: Theme.accentStrong }
+        Text {
+            id: kindText
+            objectName: "event-kind"
+            Layout.maximumWidth: Math.max(Theme.px(56), root.width - Theme.px(174))
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            text: root.typeLabel(root.type) + (root.repeating ? " · " + I18n.t("event.kind.repeats") : "")
+            color: kindCA.hovered ? Theme.text : Theme.accentStrong
+            font.weight: Theme.fwTitle
+            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            ClickArea {
+                id: kindCA
+                enabled: !root.readOnly
+                label: I18n.t("editor.label.eventType") + " · " + kindText.text
+                onActivated: typeMenu.popup(kindText, 0, kindText.height)
+            }
+            AppMenu {
+                id: typeMenu
+                Repeater {
+                    model: root.types
+                    delegate: AppMenuItem {
+                        required property string modelData
+                        text: root.typeLabel(modelData)
+                        marked: root.type === modelData
+                        onTriggered: { root.type = modelData; root._save("text"); }
+                    }
+                }
+            }
+        }
+        Icon { name: "chevron-down"; visible: !root.readOnly; size: Theme.fsSm; color: Theme.accentStrong
+            ClickArea { label: kindText.text; activeFocusOnTab: false; Accessible.ignored: true; onActivated: typeMenu.popup(kindText, 0, kindText.height) }
+        }
+        Item { Layout.fillWidth: true }
+        Text {
+            objectName: "event-saved"
+            textFormat: Text.PlainText
+            text: root.readOnly ? I18n.t(root.canChange && root.external.writeEnabled
+                ? "event.change.source" : "event.readOnlyFrom").arg(root.sourceCalendar)
+                : root._savedShown ? I18n.t("event.saved") : root._saveError ? "" : I18n.t("event.saving")
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            elide: Text.ElideRight
+            Layout.maximumWidth: Math.min(Theme.px(220), root.width * 0.42)
+        }
+        IconButton {
+            objectName: "event-close"
+            glyph: "×"
+            label: I18n.t("common.close")
+            onActivated: root.close()
+        }
+    }
+
     Flickable {
         id: flick
-        anchors.fill: parent
-        anchors.leftMargin: (root.compact ? Theme.spMd : Theme.spXl) + 1
-        anchors.rightMargin: root.compact ? Theme.spMd : Theme.spXl
+        objectName: "event-scroll"
+        anchors.top: panelHead.bottom
+        anchors.bottom: panelActions.top
+        anchors.bottomMargin: Theme.spMd + 1
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: root.gutter + 1
+        anchors.rightMargin: root.gutter
         contentHeight: col.implicitHeight + col.y + Theme.spXl
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
         clip: true
@@ -1173,69 +1311,6 @@ FocusScope {
             width: flick.width
             y: root.compact ? Theme.spSm : Theme.spXl
             spacing: 0
-
-            // ▢ встреча · повторяется                       сохранено
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.bottomMargin: Theme.spMd
-                spacing: Theme.spSm
-                MeetingIcon { ink: Theme.textMuted }
-                Text {
-                    id: kindText
-                    objectName: "event-kind"
-                    Layout.maximumWidth: Math.max(Theme.px(56), root.width - Theme.px(174))
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    text: root.typeLabel(root.type) + (root.repeating ? " · " + I18n.t("event.kind.repeats") : "")
-                    color: kindCA.hovered ? Theme.text : Theme.textMuted
-                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                    ClickArea {
-                        id: kindCA
-                        enabled: !root.readOnly
-                        label: I18n.t("editor.label.eventType")
-                        onActivated: typeMenu.popup(kindText, 0, kindText.height)
-                    }
-                    AppMenu {
-                        id: typeMenu
-                        Repeater {
-                            model: root.types
-                            delegate: AppMenuItem {
-                                required property string modelData
-                                text: root.typeLabel(modelData)
-                                marked: root.type === modelData
-                                onTriggered: { root.type = modelData; root._save("text"); }
-                            }
-                        }
-                    }
-                }
-                Item { Layout.fillWidth: true }
-                Text {
-                    objectName: "event-saved"
-                    textFormat: Text.PlainText
-                    text: root.readOnly ? I18n.t(root.canChange && root.external.writeEnabled
-                        ? "event.change.source" : "event.readOnlyFrom").arg(root.sourceCalendar)
-                        : root._savedShown ? I18n.t("event.saved") : ""
-                    color: Theme.textMuted
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                    elide: Text.ElideRight
-                    Layout.maximumWidth: Math.min(Theme.px(220), root.width * 0.42)
-                    }
-                    Item {
-                        Layout.preferredWidth: Theme.chipH
-                        Layout.preferredHeight: Theme.chipH
-                        Rectangle { anchors.fill: parent; radius: Theme.radiusSm; color: closeCA.hovered ? Theme.panel2 : "transparent" }
-                        Icon { anchors.centerIn: parent; name: "close"; size: Theme.fsMd; color: Theme.textMuted }
-                        ClickArea {
-                            id: closeCA
-                            objectName: "event-close"
-                            label: I18n.t("common.close")
-                            onActivated: root.close()
-                        }
-                }
-            }
 
             TextArea {
                 id: titleField
@@ -1314,6 +1389,24 @@ FocusScope {
                     }
                     onEditingFinished: whenField.commitTime()
                     Keys.onEscapePressed: (e) => { root.dismissTop(); e.accepted = true; }
+                    Keys.onDownPressed: e => {
+                        e.accepted = !root.readOnly && !whenField.inputMethodComposing;
+                        if (e.accepted && !e.isAutoRepeat) root.openDayPicker();
+                    }
+                }
+                Rectangle {
+                    visible: !root.readOnly
+                    implicitWidth: Theme.chipH
+                    implicitHeight: Theme.chipH
+                    radius: Theme.radiusMd
+                    color: dayAction.hovered || dayAction.keyboardFocused ? Theme.workFill : "transparent"
+                    Icon { anchors.centerIn: parent; name: "calendar"; size: Theme.fsLg; color: Theme.accentStrong }
+                    ClickArea {
+                        id: dayAction
+                        objectName: "event-change-day"
+                        label: I18n.t(root.allDay ? "calendar.typeDate" : "event.capture.pickTime")
+                        onActivated: root.openDayPicker()
+                    }
                 }
             }
             FieldRow {
@@ -1322,6 +1415,7 @@ FocusScope {
                 ValueLink {
                     id: zoneLink
                     objectName: "event-zone"
+                    showArrow: true
                     activeFocusOnTab: true
                     text: root.zoneText()
                     // Local time is the quiet default, like "+ link a task".
@@ -1371,7 +1465,7 @@ FocusScope {
                 id: customField
                 objectName: "event-rule-custom"
                 visible: root._customOpen
-                Layout.leftMargin: Theme.px(110) + Theme.spLg
+                Layout.leftMargin: root.labelWidth + Theme.spLg
                 font.family: Theme.fontMono
                 font.pixelSize: Theme.fsSm
                 placeholderText: I18n.t("repeat.custom.ph")
@@ -1379,6 +1473,7 @@ FocusScope {
                 Keys.onEscapePressed: (e) => { root.dismissTop(); e.accepted = true; }
             }
             FieldRow {
+                startsGroup: true
                 visible: !!root._stored.organizer
                 RowLabel { text: I18n.t("event.organizer") }
                 ValueField {
@@ -1388,6 +1483,8 @@ FocusScope {
                 }
             }
             FieldRow {
+                startsGroup: !root._stored.organizer
+                visible: !root.readOnly || !!attField.text
                 RowLabel { text: I18n.t("event.row.people") }
                 ValueField {
                     id: attField
@@ -1690,29 +1787,6 @@ FocusScope {
                     Accessible.name: I18n.t("event.row.call")
                     onTextChanged: root._textEdited()
                 }
-                Text {
-                    id: joinText
-                    objectName: "event-join"
-                    readonly property string target: root._savedShown ? root._confirmedJoin : ""
-                    visible: target.length > 0
-                    textFormat: Text.PlainText
-                    text: "· " + I18n.t("event.join").toLowerCase()
-                    color: joinCA.hovered ? Theme.text : Theme.textMuted
-                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsMd
-                    font.underline: joinCA.hovered
-                    ToolTip.visible: joinCA.hovered
-                    ToolTip.text: joinText.target
-                    ClickArea {
-                        id: joinCA
-                        label: I18n.t("event.join")
-                        onActivated: {
-                            const u = joinText.target;
-                            AppController.openExternalLink(/^[a-z]+:\/\//i.test(u) ? u : "https://" + u);
-                        }
-                    }
-                }
             }
             FieldRow {
                 visible: root._separatePage && (!root.readOnly || (!!pageField.text && pageField.text !== root._confirmedJoin))
@@ -1734,6 +1808,7 @@ FocusScope {
                 }
             }
             FieldRow {
+                startsGroup: true
                 visible: !root.allDay
                 RowLabel { text: I18n.t(root.personalAlarm ? "event.reminder.personal" : "event.row.reminder") }
                 ValueLink {
@@ -1793,11 +1868,14 @@ FocusScope {
                 text: I18n.t(root.alertsEnabled ? "event.reminder.localOnly" : "event.reminder.disabled")
             }
             FieldRow {
+                visible: !root.readOnly || root.taskId.length > 0
                 RowLabel { text: I18n.t("event.row.task") }
                 ValueLink {
                     id: taskLink
                     objectName: "event-task"
                     visible: !taskInput.visible
+                    enabled: !root.readOnly || !!taskLink.task.id
+                    actionIcon: root.readOnly ? "chevron-right" : "chevron-down"
                     activeFocusOnTab: true
                     readonly property var task: root.taskId.length > 0 && linkedTask.rev >= 0 && AppController.profiles.length >= 0
                         ? AppController.eventTaskTarget(root.taskId, root.profileId, true) : ({})
@@ -1806,7 +1884,13 @@ FocusScope {
                         : taskLink.task.ambiguous ? I18n.t("event.task.ambiguous").arg(root.taskId)
                         : taskLink.task.id ? taskLink.task.key + " " + taskLink.task.title
                         : I18n.t("event.task.notFound").arg(root.taskId)
+                    function openLinked() {
+                        const target = AppController.eventTaskTarget(root.taskId, root.profileId, true);
+                        if (target.id) root.taskRequested(target.id, target.profileId);
+                        else root._error = I18n.t(target.ambiguous ? "event.task.ambiguous" : "event.task.notFound").arg(root.taskId);
+                    }
                     onActivated: {
+                        if (root.readOnly) { taskLink.openLinked(); return; }
                         if (root.taskId.length === 0) { taskInput.visible = true; taskInput.forceActiveFocus(); }
                         else taskMenu.popup(taskLink, 0, taskLink.height);
                     }
@@ -1816,11 +1900,7 @@ FocusScope {
                             objectName: "event-task-open"
                             text: I18n.t("event.task.open")
                             enabled: !!taskLink.task.id
-                            onTriggered: {
-                                const target = AppController.eventTaskTarget(root.taskId, root.profileId, true);
-                                if (target.id) root.taskRequested(target.id, target.profileId);
-                                else root._error = I18n.t(target.ambiguous ? "event.task.ambiguous" : "event.task.notFound").arg(root.taskId);
-                            }
+                            onTriggered: taskLink.openLinked()
                         }
                         AppMenuItem { text: I18n.t("event.task.unlink"); onTriggered: root.setTaskTarget(root.profileId, "") }
                     }
@@ -1848,6 +1928,7 @@ FocusScope {
                 }
             }
             FieldRow {
+                visible: !root.readOnly || root.profileId.length > 0
                 RowLabel { text: I18n.t("event.row.profile") }
                 ValueLink {
                     id: profileLink
@@ -1896,9 +1977,10 @@ FocusScope {
                 onCursorRectangleChanged: if (activeFocus) Qt.callLater(root._revealFocus)
                 Keys.onPressed: (event) => { DesktopKeys.atEdge(agenda, event); }
                 objectName: "event-agenda"
+                visible: !root.readOnly || text.length > 0
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.spLg
-                Layout.minimumHeight: Theme.px(90)
+                Layout.minimumHeight: root.readOnly ? 0 : Math.max(Theme.px(82), Math.min(Theme.px(190), root.height * .18))
                 wrapMode: TextEdit.Wrap
                 readOnly: root.readOnly
                 placeholderText: I18n.t("event.ph.agenda")
@@ -1910,56 +1992,90 @@ FocusScope {
                 padding: Theme.spMd
                 background: Rectangle {
                     radius: Theme.radiusMd
-                    color: "transparent"
+                    color: agenda.activeFocus ? Theme.panel : Theme.panel2
                     border.width: 1
-                    border.color: agenda.activeFocus ? Theme.borderStrong : Theme.fieldBorder
+                    border.color: agenda.activeFocus ? Theme.accent : Theme.border
                 }
                 ContextMenu.menu: TextEditMenu { editor: agenda }
                 onTextChanged: root._textEdited()
             }
 
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.spLg
-                spacing: Theme.spMd
-                PillButton {
-                    objectName: "event-meeting-note"
-                    visible: String(root.eventId || "").length > 0
-                    readonly property string sourceDay: root._slotDate
-                    readonly property bool hasNote: visible && AppController.meetingNoteIdFor(root.eventId, titleField.text, root.pickedDate, sourceDay).length > 0
-                    text: I18n.t(hasNote ? "meeting.noteOpen" : "meeting.note")
-                    onClicked: {
-                        const eid = root.eventId;
-                        const dt = root.pickedDate;
-                        const original = sourceDay;
-                        if (!root.close()) return;
-                        AppController.openOrCreateMeetingNote(eid, dt, original);
-                    }
+        }
+    }
+
+    RowLayout {
+        id: panelActions
+        objectName: "event-actions"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: root.gutter
+        anchors.rightMargin: root.gutter
+        anchors.bottomMargin: root.compact ? Theme.spSm : Theme.spLg
+        spacing: Theme.spMd
+        Rectangle {
+            visible: !root.readOnly
+            implicitWidth: Theme.rowH
+            implicitHeight: Theme.rowH
+            radius: Theme.radiusMd
+            color: deleteCA.hovered || deleteCA.keyboardFocused ? Theme.panel2 : "transparent"
+            Icon {
+                anchors.centerIn: parent
+                name: "trash"
+                size: Theme.fsLg
+                color: deleteCA.hovered || deleteCA.keyboardFocused ? Theme.dangerLink : Theme.textMuted
+            }
+            ClickArea {
+                id: deleteCA
+                objectName: "event-delete"
+                label: I18n.t(root._isDraft ? "event.discardDraft" : root.repeating ? "event.deleteSeries" : "event.delete")
+                onActivated: root.deleteEvent()
+            }
+        }
+        Flow {
+            Layout.fillWidth: true
+            layoutDirection: Qt.RightToLeft
+            spacing: Theme.spMd
+            PillButton {
+                id: joinText
+                objectName: "event-join"
+                readonly property string target: root._savedShown ? root._confirmedJoin : ""
+                visible: root._confirmedJoin.length > 0
+                enabled: target.length > 0
+                primary: true
+                small: root.compact
+                text: I18n.t("event.join")
+                actionHint: target ? text + " · " + target : text
+                onClicked: {
+                    if (!root.opened || !target || root._owner !== AppController.activeProfileId) return;
+                    AppController.openExternalLink(/^[a-z]+:\/\//i.test(target) ? target : "https://" + target);
                 }
-                Text {
-                    id: deleteText
-                    objectName: "event-delete"
-                    visible: !root.readOnly
-                    textFormat: Text.PlainText
-                    text: I18n.t("event.delete")
-                    color: Theme.dangerLink
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                    font.underline: deleteCA.hovered
-                    ClickArea { id: deleteCA; label: deleteText.text; onActivated: root.deleteEvent() }
-                }
-                Item { Layout.fillWidth: true }
-                Text {
-                    visible: !root.readOnly && root.width >= Theme.px(450)
-                    Layout.maximumWidth: root.width * 0.4
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    text: root.readOnly || root._savedShown || root._saveError ? "" : I18n.t("event.autosave")
-                    color: Theme.textMuted
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
+            }
+            PillButton {
+                objectName: "event-meeting-note"
+                visible: String(root.eventId || "").length > 0
+                readonly property string sourceDay: root._slotDate
+                readonly property bool hasNote: visible && AppController.meetingNoteIdFor(root.eventId, titleField.text, root.pickedDate, sourceDay).length > 0
+                primary: !joinText.visible
+                small: root.compact
+                text: I18n.t(hasNote ? "meeting.noteOpen" : "meeting.note")
+                onClicked: {
+                    const eid = root.eventId;
+                    const dt = root.pickedDate;
+                    const original = sourceDay;
+                    if (!root.close()) return;
+                    AppController.openOrCreateMeetingNote(eid, dt, original);
                 }
             }
         }
+    }
+
+    Rectangle {
+        anchors.left: panelActions.left
+        anchors.right: panelActions.right
+        anchors.bottom: panelActions.top
+        anchors.bottomMargin: Theme.spMd
+        height: 1
+        color: Theme.border
     }
 }

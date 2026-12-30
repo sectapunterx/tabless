@@ -125,6 +125,35 @@ TestCase {
         AppController.deleteEvent(id);
     }
 
+    function test_offsets_match_the_meeting_date_across_daylight_saving_time() {
+        const picker = createTemporaryQmlObject("import TodoCpp; ZonePicker {}", host);
+        const berlin = "Europe/Berlin";
+        for (const month of [0, 6]) {
+            const day = new Date(2026, month, 15, 12);
+            const expected = month === 0 ? "UTC+1" : "UTC+2";
+            compare(AppController.zoneOffsetLabel(berlin, day), expected);
+            compare(AppController.timeZoneSearch("berl", day)[0].offset, expected);
+            picker.openFor(berlin, day, 15.5);
+            tryCompare(picker, "opened", true);
+            compare(picker.at.getHours(), 15);
+            compare(picker.at.getMinutes(), 30);
+            compare(picker.rows[picker.index].id, berlin);
+            compare(picker.rows[picker.index].offset, expected);
+            const input = findChild(picker, "zone-input");
+            input.text = "berl";
+            tryVerify(() => picker.rows.length > 0 && picker.rows[0].id === berlin);
+            compare(picker.rows[0].offset, expected);
+            const clear = findChild(picker, "zone-clear");
+            tryVerify(() => clear.visible && clear.width > 0);
+            mouseClick(clear);
+            tryCompare(input, "text", "");
+            verify(input.activeFocus);
+            compare(picker.rows[picker.index].id, berlin);
+            keyClick(Qt.Key_Escape);
+            tryCompare(picker, "visible", false);
+        }
+    }
+
     // F3-EYES-16, F1-new-14: in a Russian UI the picker names the city and
     // the region in Russian; "Варшава" and "SF" are found.
     function test_the_picker_speaks_the_ui_language() {

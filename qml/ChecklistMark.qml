@@ -12,10 +12,10 @@ Rectangle {
 
     implicitWidth: mark.size
     implicitHeight: mark.size
-    radius: mark.auto ? width / 2 : Math.max(1, Theme.radiusSm - 1)
+    radius: mark.auto ? width / 2 : Math.max(1, Math.min(Theme.radiusSm, Math.round(width / 4)))
     color: mark.done ? Theme.accent : "transparent"
     border.width: mark.done ? 0 : 1
-    border.color: Theme.borderStrong
+    border.color: Theme.fieldBorder
 
     Loader {
         anchors.centerIn: parent
@@ -23,7 +23,7 @@ Rectangle {
         sourceComponent: Icon {
             name: "check"
             size: mark.size
-            color: Theme.bg
+            color: Theme.textOnAccent
         }
     }
 }

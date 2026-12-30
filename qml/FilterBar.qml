@@ -49,6 +49,19 @@ Rectangle {
     // Saved views. With none active the bar offers "Save view…"; with one it
     // names it, and once the filters move off it, offers to update it or keep
     // the change as a new view.
+    // The top bar and the modified-view row use the same action, but never
+    // transfer a live layout item between them while a query is being saved.
+    readonly property Component savedViewBadge: Component {
+        BarChip {
+            objectName: "saved-view-chip"
+            selected: !root.savedViewModified
+            glyph: "★"
+            text: root.savedViewModified ? I18n.t("filter.viewModified").arg(root.savedViewName) : root.savedViewName
+            trailing: "×"
+            tip: I18n.t("filter.leaveView") + " · " + root.savedViewName
+            onActivated: root.leaveViewRequested()
+        }
+    }
     property string savedViewName: ""
     property bool savedViewModified: false
     signal saveViewRequested()
@@ -205,16 +218,12 @@ Rectangle {
             }
             onActivated: root.saveViewRequested()
         }
-        BarChip {
-            objectName: "saved-view-chip"
-            visible: root.savedViewName.length > 0
-            selected: !root.savedViewModified
-            glyph: "★"
-            text: root.savedViewModified ? I18n.t("filter.viewModified").arg(root.savedViewName) : root.savedViewName
-            trailing: "×"
-            tip: I18n.t("filter.leaveView")
-            onActivated: root.leaveViewRequested()
-            Layout.maximumWidth: 220
+        Loader {
+            active: root.visible && root.savedViewName.length > 0
+            visible: active
+            Layout.minimumWidth: 0
+            Layout.maximumWidth: Theme.px(220)
+            sourceComponent: root.savedViewBadge
         }
         BarChip {
             objectName: "update-view"
@@ -424,7 +433,7 @@ Rectangle {
         Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         border.width: 1
         implicitWidth: chipRow.implicitWidth + 16
-        implicitHeight: 24
+        implicitHeight: Theme.chipHSmall
         activeFocusOnTab: visible
         Accessible.role: Accessible.Button
         Accessible.name: chip.tip.length > 0 ? chip.text + ", " + chip.tip : chip.text
@@ -435,7 +444,7 @@ Rectangle {
         RowLayout {
             id: chipRow
             anchors.centerIn: parent
-            width: Math.min(implicitWidth, chip.width - 16)
+            width: Math.max(0, Math.min(implicitWidth, chip.width - 16))
             spacing: Theme.spXs
             Text {
                 visible: chip.glyph.length > 0

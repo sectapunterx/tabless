@@ -11,7 +11,7 @@ QQC.Popup {
     focus: true
     anchors.centerIn: QQC.Overlay.overlay
     QQC.Overlay.modal: ModalScrim {}
-    width: Theme.popupWidth(Theme.px(530), QQC.Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(590), QQC.Overlay.overlay)
     height: Theme.popupHeight(Math.min(Theme.px(560), body.implicitHeight + 2 * padding), QQC.Overlay.overlay)
     padding: Theme.inset
     closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
@@ -26,7 +26,10 @@ QQC.Popup {
     property var preview: ({})
     property string feedback: ""
     property bool busy: false
-    readonly property string actor: String(root.preview.actor || "") + " · " + String(root.preview.viewer || "")
+    readonly property string actor: [root.preview.actor, root.preview.viewer].filter((s, i, a) => s && a.indexOf(s) === i).join(" · ")
+    function site(url) {
+        return String(url || "").split("/browse/")[0].replace(/^https?:\/\/(?:[^/]*@)?/i, "");
+    }
     readonly property string interval: String(root.preview.localStart || "") + " – " + String(root.preview.localEnd || "")
     readonly property string start: "Jira · " + String(root.preview.started || "") + " " + String(root.preview.zone || "")
     readonly property bool needsPermission: !!root.source.active && !root.source.write
@@ -109,6 +112,11 @@ QQC.Popup {
             root.feedback = message;
             const matches = AppController.worklogSources(root.taskId).filter(s => s.address === address);
             if (matches.length === 1) root.source = matches[0];
+            else {
+                root.source = ({});
+                root.preview = ({});
+                root.feedback = I18n.t("worklog.changed");
+            }
             const current = AppController.taskSessions(root.taskId).find(row => row.id === sessionId);
             if (current) root.session = current;
         }
@@ -126,12 +134,12 @@ QQC.Popup {
             PillButton {
                 id: cancel
                 text: I18n.t("common.cancel")
-                primary: true
                 onClicked: confirmation.close()
             },
             PillButton {
                 objectName: "worklog-confirm-send"
-                text: I18n.t("worklog.send")
+                primary: true
+                text: I18n.t("worklog.title")
                 enabled: root.canSend
                 onClicked: {
                     if (!root.canSend || !confirmation.opened) return;
@@ -155,7 +163,8 @@ QQC.Popup {
         spacing: Theme.spMd
         RowLayout {
             Layout.fillWidth: true
-            Caption { text: I18n.t("worklog.title"); font.weight: Theme.fwTitle; color: Theme.text }
+            TicketSource { provider: "jira" }
+            Caption { text: I18n.t("worklog.title"); font.pixelSize: Theme.fsLg; font.weight: Theme.fwHeading; color: Theme.text }
             PillButton { id: closeButton; small: true; text: I18n.t("review.close"); onClicked: root.close() }
         }
         AppComboBox {
@@ -166,8 +175,7 @@ QQC.Popup {
             Layout.fillWidth: true
             enabled: !root.busy
             model: root.sources.map(s => {
-                const site = String(s.url || "").split("/browse/")[0].replace(/^https?:\/\/(?:[^/]*@)?/i, "");
-                return [s.issue, site, s.title].filter(Boolean).join(" · ");
+                return [s.issue, root.site(s.url), s.title].filter(Boolean).join(" · ");
             })
             displayText: currentIndex < 0 ? I18n.t("ticket.worklog.choose") : currentText
             onActivated: index => { if (index >= 0) root.selectSource(index); }
@@ -176,7 +184,10 @@ QQC.Popup {
             id: scroll
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumHeight: 0
             Layout.preferredHeight: facts.implicitHeight
+            contentHeight: facts.implicitHeight
+            QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
             clip: true
             contentWidth: availableWidth
             ColumnLayout {
@@ -187,17 +198,34 @@ QQC.Popup {
                     visible: !!root.source.address && root.sources.length === 1
                     text: [root.source.issue, root.source.title].filter(Boolean).join(" · ")
                     color: Theme.text
+                    font.pixelSize: Theme.fsMd
+                    font.weight: Theme.fwTitle
                 }
-                Caption { visible: !!root.source.url; text: String(root.source.url || "") }
+                Caption {
+                    visible: !!root.source.url && root.sources.length === 1
+                    text: root.site(root.source.url)
+                    maximumLineCount: 1
+                    elide: Text.ElideMiddle
+                    wrapMode: Text.NoWrap
+                    HoverHandler { id: siteHover }
+                    QQC.ToolTip.visible: siteHover.hovered
+                    QQC.ToolTip.text: String(root.source.url || "")
+                }
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
                 Caption {
                     color: Theme.text
+                    font.pixelSize: Theme.fsMd
+                    font.weight: Theme.fwTitle
+                    font.features: Theme.tabularNums
                     text: !root.session.id ? "" : I18n.t("worklog.session").arg(root.duration(root.session.seconds))
-                          + "\n" + root.localInterval(root.session.start, root.session.end)
+                }
+                Caption {
+                    text: !root.session.id ? "" : root.localInterval(root.session.start, root.session.end)
                 }
                 Caption {
                     visible: root.session.worklogSeconds > 0
                     text: !visible ? "" : I18n.t("worklog.receipts").arg(root.duration(root.session.worklogSeconds))
-                        .arg(root.session.worklogIds.join(", "))
+                        .arg((root.session.worklogIds || []).join(", "))
                 }
                 Caption {
                     visible: !!root.preview.viewer
@@ -208,10 +236,15 @@ QQC.Popup {
                 Caption {
                     visible: root.preview.seconds > 0
                     color: Theme.text
+                    font.pixelSize: Theme.fsMd
+                    font.weight: Theme.fwTitle
+                    font.features: Theme.tabularNums
                     text: I18n.t("worklog.next").arg(root.duration(root.preview.seconds))
-                        + "\n" + root.interval + "\n" + root.start
                 }
-                Caption { visible: !!root.preview.viewer; text: I18n.t("worklog.leave") }
+                Caption {
+                    visible: root.preview.seconds > 0
+                    text: visible ? root.interval + "\n" + root.start : ""
+                }
                 Caption {
                     objectName: "worklog-feedback"
                     visible: root.feedback.length > 0
@@ -241,6 +274,7 @@ QQC.Popup {
                 visible: !!root.source.active
                 text: I18n.t(root.busy ? "worklog.checking" : "worklog.check")
                 enabled: !root.busy && !!root.source.active
+                primary: !root.canSend && !root.needsPermission && !root.source.writeBlock
                 onClicked: root.request("")
             }
             PillButton {

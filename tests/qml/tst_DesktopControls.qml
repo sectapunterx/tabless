@@ -44,6 +44,39 @@ TestCase {
         compare(box.currentIndex, 2);
     }
 
+    function test_combo_keeps_a_long_selected_project_distinguishable() {
+        const box = control('AppComboBox { width: 130 }');
+        const projects = Array.from({length: 80}, (_, i) => "api-" + i);
+        projects[79] = "Payments / Merchant support / Integration";
+        box.model = projects;
+        box.currentIndex = 79;
+        tryCompare(child(box, "combo-value"), "truncated", true);
+        compare(box.ToolTip.text, projects[79]);
+        box.popup.open();
+        tryCompare(box.popup, "opened", true);
+        tryVerify(() => box.popup.width > Theme.px(210));
+        const list = box.popup.contentItem;
+        list.positionViewAtIndex(79, ListView.Contain);
+        tryVerify(() => !!list.itemAtIndex(79));
+        const row = list.itemAtIndex(79);
+        compare(row.ToolTip.text, projects[79]);
+        compare(child(row, "combo-row-label").text, projects[79]);
+        box.popup.close();
+    }
+
+    function test_shortcut_is_never_cut_in_the_middle() {
+        const menu = control('AppMenu { width: Theme.px(164); AppMenuItem { objectName: "action"; text: "Copy key"; keyText: "Ctrl+Alt+Shift+F11" } }');
+        menu.popup(host, 12, 12);
+        tryCompare(menu, "opened", true);
+        const row = child(menu, "action");
+        const hint = child(row, "menu-row-hint");
+        tryVerify(() => !hint.visible);
+        verify(row.ToolTip.text.includes(row.keyText));
+        verify(row.Accessible.description.includes(row.keyText));
+        verify(!row.contentItem.children[1].truncated);
+        menu.close();
+    }
+
     function test_narrow_menu_keeps_command_note_and_shortcut_separate() {
         const menu = control('AppMenu { AppMenuItem { objectName: "action"; text: "Schedule in the calendar"; keyText: "Ctrl+Shift+P"; note: "The next available slot on a working day after the planned release" } }');
         menu.popup(host, tc.width - 1, tc.height - 1);

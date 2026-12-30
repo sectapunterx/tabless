@@ -136,7 +136,12 @@ QtObject {
         : (dark ? Presets.lift(String(_c.bg), softContrast ? 8 : 9) : _c.panel)
     readonly property color surfaceCardHover: _c.cardHover !== undefined ? _c.cardHover
         : (dark ? Presets.lift(String(_c.bg), softContrast ? 10 : 11) : Qt.tint(_c.panel, withAlpha(_c.text, 0.03)))
-    // The sidebar's ground (heap 2 shell, APP-258).
+    // The same subtle selection across navigation, the board and the task
+    // resumed on Today. A cursor, check or icon still identifies the state.
+    readonly property color workFill: Qt.tint(surfaceCard, withAlpha(accent, dark ? 0.105 : 0.10))
+    readonly property color workEdge: Qt.tint(surfaceCard, withAlpha(accent, dark ? 0.30 : 0.25))
+    readonly property color navSelection: Qt.tint(surfaceNav, withAlpha(accent, dark ? 0.155 : 0.12))
+    readonly property int cardRadius: Workspace.cornerStyle === "sharp" ? 4 : Workspace.cornerStyle === "soft" ? 18 : 14
     readonly property color surfaceNav: _c.nav !== undefined ? _c.nav : _c.bg2
     // The task's sheet («C · тише», dogfood 2026-10-23, Redo-Sheet-Quiet):
     // the page's own ground, no framed blocks; its edge over the dimmed
@@ -499,14 +504,13 @@ QtObject {
     // same size on every one: a large screen changes the layout only.
     readonly property int taskTwoColumnWidth: 1500
     function taskNarrowAt(w) { return w > 0 && w / scale < taskTwoColumnWidth; }
-    // The sheet: 1100 (1120 on a 1920 window), the text column at most 760
-    // of it (820 on a narrow window, which has no properties column), the
-    // properties 300 (320 over the whole area). On a narrow window a strip
-    // of the board stays in view on the left, so it reads as a sheet.
-    readonly property int taskSheetWidth: px(1100)
-    readonly property int taskSheetWidthWide: px(1120)
+    // At laptop width give the task all the space beside navigation.
+    // Wide desktops keep a usable portion of the source view for context.
+    readonly property int taskSheetWidth: px(1328)
+    readonly property int taskSheetWidthWide: px(1264)
     readonly property int taskSheetPeek: px(120)
     readonly property int taskSideColumn: px(300)
+    readonly property int taskSideColumnWide: px(421)
     readonly property int taskSideColumnFull: px(320)
     readonly property int taskTextMax: px(760)
     readonly property int taskTextMaxNarrow: px(820)
@@ -545,7 +549,7 @@ QtObject {
     readonly property color segmentSelectedText: text
     readonly property int   segmentSelectedWeight: Style.fills ? fwHeading : fwBody
     // Header, board, list and calendar share the same horizontal edge.
-    readonly property int   pagePadX:   Style.fills ? px(20) : px(36)
+    readonly property int   pagePadX:   Style.fills ? sp3xl : px(36)
     readonly property int   pagePadTop: Style.fills ? px(22) : px(40)
     readonly property color switchOn:      Presets.mix(String(borderStrong), String(textDim), 0.15)
     readonly property color switchOffLine: Presets.mix(String(border), String(borderStrong), 0.6)
@@ -564,10 +568,10 @@ QtObject {
 
     // ── Radius scale ─────────────────────────────────────────────────
     readonly property int radiusXs: Workspace.cornerStyle === "sharp" ? 1 : Workspace.cornerStyle === "soft" ? 3 : 2   // bars, hairline tracks
-    readonly property int radiusSm: Workspace.cornerStyle === "sharp" ? 2 : Workspace.cornerStyle === "soft" ? 8 : 4   // chips, badges, small buttons
-    readonly property int radiusMd: Workspace.cornerStyle === "sharp" ? 3 : Workspace.cornerStyle === "soft" ? 12 : 6  // inputs, pills, cards in lists
-    readonly property int radiusLg: Workspace.cornerStyle === "sharp" ? 4 : Workspace.cornerStyle === "soft" ? 16 : 10 // popups, menus
-    readonly property int radiusXl: Workspace.cornerStyle === "sharp" ? 6 : Workspace.cornerStyle === "soft" ? 20 : 12 // dialogs, large panels
+    readonly property int radiusSm: Workspace.cornerStyle === "sharp" ? 2 : Workspace.cornerStyle === "soft" ? 8 : 6   // chips, badges, small buttons
+    readonly property int radiusMd: Workspace.cornerStyle === "sharp" ? 3 : Workspace.cornerStyle === "soft" ? 12 : 8  // inputs, pills, cards in lists
+    readonly property int radiusLg: Workspace.cornerStyle === "sharp" ? 4 : Workspace.cornerStyle === "soft" ? 16 : 12 // popups, menus
+    readonly property int radiusXl: Workspace.cornerStyle === "sharp" ? 6 : Workspace.cornerStyle === "soft" ? 20 : 16 // dialogs, large panels
     readonly property int radiusPill: 999
 
     // ── Elevation (APP-182) ──────────────────────────────────────────
@@ -637,10 +641,10 @@ QtObject {
     readonly property int fsXl:  typeStep(3)   // page headings
     readonly property int fs2xl: typeStep(5)   // display (welcome, empty hero)
     // The title of a screen (R2-001/002): the sheets draw it off the scale.
-    // Bold: 24px on a section (H2-List/Board/Calendar/Settings), 30px for the
-    // day on Today (H2-Today); quiet: 26px for both (Q-*, H2-Today-Calm).
-    readonly property int fsScreenTitle: Style.fills ? px(24) : px(26)
-    readonly property int fsDayTitle:    Style.fills ? px(30) : px(26)
+    // Shared 26px title with a little more emphasis on the
+    // date on Today when there is room.
+    readonly property int fsScreenTitle: px(26)
+    readonly property int fsDayTitle:    Style.fills ? px(28) : px(26)
     // The day in a small window (N/X-Oth-Small, R4-010): 22px/600 in both.
     readonly property int fsDayTitleSmall: px(22)
     // Bold titles are 600, quiet ones 500 (the same sheets).
@@ -726,11 +730,11 @@ QtObject {
     function _installedFont(family, fallback) {
         return family && Qt.fontFamilies().indexOf(family) >= 0 ? family : fallback;
     }
-    // Settings → Appearance → Font (APP-314): the text in Inter (default),
-    // Golos Text or Onest, all three bundled and cut to one x-height, so the
+    // Settings → Appearance → Font (APP-314): the text in Inter,
+    // Golos Text or Onest (default), all three bundled and cut to one x-height, so the
     // sizes read the same in each.
     readonly property var fontFaces: ["inter", "golos", "onest"]
-    readonly property string fontFace: fontFaces.indexOf(_appearance.fontFace) >= 0 ? _appearance.fontFace : "inter"
+    readonly property string fontFace: fontFaces.indexOf(_appearance.fontFace) >= 0 ? _appearance.fontFace : "onest"
     readonly property string _faceFamily: fontFace === "golos" ? Brand.fontDisplay
                                           : fontFace === "onest" ? Brand.fontOnest : Brand.fontSans
     // A family typed into state.json as fontUI (an installed font) still wins.

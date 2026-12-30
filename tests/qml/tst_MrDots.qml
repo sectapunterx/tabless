@@ -51,26 +51,27 @@ TestCase {
         return { box: findChild(card, "mr-dots"), ci: findChild(card, "mr-dot-ci"), merge: findChild(card, "mr-dot-merge") };
     }
 
-    function test_at_rest_only_two_dots() {
+    function test_at_rest_failed_ci_has_one_action_and_no_duplicate_indicator() {
         mouseMove(host, host.width - 1, host.height - 1);
         const card = make(mr({ pipeline: "failed", mergeStatus: "not_approved", reviewers: ["ira", "max"] }));
         const d = dots(card);
         verify(d.box.visible, "no dots on an open MR");
-        verify(d.ci.visible && d.merge.visible);
+        verify(!d.ci.visible && d.merge.visible);
         verify(Qt.colorEqual(d.ci.ink, Theme.danger), "failed CI is not the danger dot");
         compare(d.ci.shape, "fill");
         compare(d.merge.shape, "ring", "waiting for approvals is a hollow ring");
         compare(d.ci.Accessible.name, I18n.t("mr.ci.failed"));
         compare(d.merge.Accessible.name, I18n.t("mr.merge.waiting"));
         wait(Theme.durPop + 50);
-        // Nothing else of the request at rest: no "PR #", no CI chip.
+        // Failure is actionable. Reviewer names and the PR number still stay out of the way.
         const all = texts(card, []).join("\n");
         // The key line is the card's own ("!481"); the request adds nothing.
         verify(all.indexOf("PR") < 0, "a PR line shows at rest:\n" + all);
-        verify(all.indexOf("CI") < 0, "a CI word shows at rest:\n" + all);
+        compare(texts(card, []).filter(t => t === I18n.t("ci.state.failed")).length, 1);
         verify(all.indexOf("ira") < 0, "a name shows at rest:\n" + all);
         verify(!findChild(card, "tc-pr").visible);
-        verify(!findChild(card, "tc-ci").visible);
+        verify(findChild(card, "tc-ci-open").visible);
+        verify(Qt.colorEqual(findChild(card, "tc-ci").color, Theme.signalUrgent));
         card.destroy();
     }
 
@@ -213,8 +214,9 @@ TestCase {
                             ticket: ({ provider: "jira", key: "PROJ-1", details: ({}) }),
                             prState: "open", prNumber: 77, prUrl: "https://gitlab.invalid/a/-/merge_requests/77",
                             prChecks: "failing" });
-        verify(dots(card).ci.visible);
-        verify(Qt.colorEqual(dots(card).ci.ink, Theme.danger));
+        verify(!dots(card).ci.visible);
+        tryVerify(() => findChild(card, "tc-ci-open").visible);
+        compare(findChild(card, "tc-ci").text, I18n.t("ci.state.failed"));
         card.destroy();
     }
 
@@ -245,11 +247,23 @@ TestCase {
     // board's key opens the same, Esc closes it. While it is up the card
     // counts as a menu (the board holds its keys back).
     function test_the_ci_indicator_opens_the_same_reader_without_hovering() {
-        const card = make(mr({pipeline:"failed"}));
+        const card = make(mr({pipeline:"running"}));
         const icon = dots(card).ci;
         tryVerify(() => icon.visible && icon.width > 0);
         waitForRendering(card);
         mouseClick(icon);
+        tryVerify(() => card.menuOpen);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !card.menuOpen);
+        card.destroy();
+    }
+
+    function test_failed_ci_opens_from_card_at_rest() {
+        const card = make(mr({pipeline:"failed"}));
+        const action = findChild(card, "tc-ci-open");
+        tryVerify(() => !card.detailsOpen && action.visible && action.width > 0);
+        waitForRendering(card);
+        mouseClick(action);
         tryVerify(() => card.menuOpen);
         keyClick(Qt.Key_Escape);
         tryVerify(() => !card.menuOpen);

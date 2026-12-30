@@ -132,6 +132,53 @@ TestCase {
 
     // ── Save from the filter bar: the dialog, Enter and Esc ──
 
+    function test_scope_click_keeps_the_field_still_and_returns_to_the_same_filter() {
+        const previous = Style.name;
+        Style.apply("bold");
+        try {
+            AppController.currentView = "board";
+            tc.win.searchText = "is:open";
+            tryVerify(() => !!byName("task-search-scope"));
+            const input = byName("topbar-search");
+            const scope = byName("task-search-scope");
+            const menu = findChild(scope, "task-search-scope-menu");
+            const fieldPos = () => input.mapToItem(tc.win.contentItem, 0, 0);
+            waitForRendering(input);
+            const before = fieldPos();
+            mouseClick(input);
+            tryVerify(() => input.activeFocus);
+            waitForRendering(input);
+            fuzzyCompare(fieldPos().x, before.x, 1);
+            fuzzyCompare(fieldPos().y, before.y, 1);
+            input.text = "svprobe";
+            tryCompare(tc.win, "searchText", "is:open svprobe");
+            mouseClick(scope);
+            tryCompare(menu, "opened", true);
+            mouseClick(findChild(menu, "task-search-local"));
+            tryCompare(tc.win, "searchText", "svprobe");
+            compare(input.text, "svprobe");
+            mouseClick(scope);
+            tryCompare(menu, "opened", true);
+            mouseClick(findChild(menu, "task-search-open"));
+            tryCompare(tc.win, "searchText", "is:open svprobe");
+            mouseClick(scope);
+            tryCompare(menu, "opened", true);
+            mouseClick(findChild(menu, "task-search-everywhere"));
+            const palette = findChild(tc.win, "command-line");
+            tryCompare(palette, "opened", true);
+            tryCompare(findChild(palette, "cmd-field"), "text", "svprobe");
+            keyClick(Qt.Key_Escape);
+            tryCompare(palette, "visible", false);
+            compare(tc.win.searchText, "is:open svprobe");
+            clickLaidOut("task-search-clear");
+            tryCompare(tc.win, "searchText", "is:open");
+            tryVerify(() => input.activeFocus);
+            tc.win.focusActiveView();
+        } finally {
+            Style.apply(previous);
+        }
+    }
+
     function test_default_board_separates_closed_cards_from_open_matches() {
         const previous = Style.name;
         Style.apply("bold");
@@ -142,7 +189,14 @@ TestCase {
             const open = () => AppController.filteredCounts("is:open", [], false).total;
             const total = () => AppController.filteredCounts("", [], false).total;
             verify(total() > open());
-            tryVerify(() => !!count() && count().text === I18n.t("query.n.openDone").arg(open()).arg(total() - open()));
+            // The folded completion action carries the same totals instead
+            // of repeating the number on either side of the search field.
+            tryVerify(() => {
+                const slot = byName("task-completed-slot");
+                const summary = I18n.t("query.n.openDone").arg(open()).arg(total() - open());
+                if (slot) return !count() && slot.summary === summary && !!byName("column-done-show-area");
+                return !!count() && count().text === summary;
+            });
             AppController.currentView = "list";
             tryVerify(() => !!count() && count().text === I18n.count(open(), "query.n.tasks"));
             AppController.currentView = "board";
@@ -176,6 +230,50 @@ TestCase {
         tryVerify(function () { const c = byName("saved-view-chip"); return c !== null && c.text === "Hot"; });
         compare(byName("save-view"), null, "Save view gives way to the active view's chip");
         tryVerify(function () { return AppController.savedViewCounts[v.id] === 1; }, 1000);
+    }
+
+    function test_saved_filters_read_like_the_board_and_remain_editable() {
+        const query = 'is:open (remote:"On Hold" OR remote:Review) -priority:p3';
+        tc.win.searchText = query;
+        tc.host.openSave();
+        const dlg = tc.host.nameDialog;
+        tryCompare(dlg, "opened", true);
+        compare(dlg.query, query);
+        verify(dlg.summary.includes(I18n.t("query.key.remote")), dlg.summary);
+        verify(dlg.summary.includes("On Hold " + I18n.t("query.or").toLowerCase() + " "), dlg.summary);
+        verify(dlg.text.includes(I18n.t("query.not") + " P3"), dlg.text);
+        verify(!dlg.summary.includes("is:open"), dlg.summary);
+        const field = findChild(dlg.contentItem, "saved-view-query-field");
+        verify(!field.visible);
+        mouseClick(findChild(dlg.contentItem, "saved-view-edit-query"));
+        tryVerify(() => field.visible && field.activeFocus);
+        field.text = 'remote:"On Hold"';
+        keyClick(Qt.Key_Return);
+        tryCompare(dlg, "opened", false);
+        compare(AppController.savedViews.length, 1);
+        compare(AppController.savedViews[0].query, 'remote:"On Hold"');
+        compare(AppController.savedViews[0].name, "On Hold");
+        compare(tc.win.searchText, AppController.savedViews[0].query);
+        verify(!tc.host.modified);
+    }
+
+    function test_profile_switch_cannot_save_a_filter_in_the_wrong_profile() {
+        const home = AppController.activeProfileId;
+        tc.win.searchText = "svprobe";
+        tc.host.openSave();
+        const dlg = tc.host.nameDialog;
+        tryCompare(dlg, "opened", true);
+        const other = AppController.createProfile("View dialog other");
+        try {
+            tryCompare(dlg, "visible", false);
+            const before = AppController.savedViews.length;
+            dlg.submit();
+            compare(AppController.savedViews.length, before);
+        } finally {
+            AppController.activeProfileId = home;
+            AppController.deleteProfile(other);
+        }
+        compare(AppController.savedViews.length, 0);
     }
 
     function test_escape_cancels_the_dialog() {

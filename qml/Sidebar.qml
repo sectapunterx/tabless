@@ -20,7 +20,7 @@ Rectangle {
     property bool expanded: true
     property bool firstRun: false
     readonly property bool _hints: Style.keyHints && !root.firstRun
-    readonly property int rowH: root.wide ? Theme.px(Theme.dens(32, 36, 40)) : Theme.chipH + Theme.sp2xs
+    readonly property int rowH: root.wide ? Theme.px(Theme.dens(32, root.shortFrame ? 36 : 40, 44)) : Theme.chipH + Theme.sp2xs
     readonly property var shellWindow: root.Window.window
     // The width set by hand (unscaled, SidebarWidth sheet); 0 = the default.
     property int widthSetting: 0
@@ -181,10 +181,31 @@ Rectangle {
         }
         return null;
     }
+    // A keyboard shortcut can change screens while focus stays on the page.
+    // F6 and scrolling should both follow that destination, including custom pages.
+    readonly property string placeName: root.activeCustomPageId ? "sidebar-custom-page-" + root.activeCustomPageId
+        : root._activeView && viewsHead.visible ? "sidebar-views-head"
+        : "sidebar-section-" + (AppController.currentView === "docs" ? "docs" : AppController.currentSection)
+    function activeRow() {
+        if (root._activeView && viewsList.visible) {
+            const index = root._savedViews.findIndex(v => v.id === root.activeSavedViewId);
+            if (index >= 0 && index < viewsList.count) {
+                viewsList.positionViewAtIndex(index, ListView.Contain);
+                return viewsList.itemAtIndex(index) || viewsHead;
+            }
+        }
+        return root._find(root, root.placeName);
+    }
+    function showCurrent() {
+        if (!navigation.visible || navigation.moving || viewsList.moving) return;
+        if (!navigation.interactive && !viewsList.interactive) return;
+        const row = root.activeRow();
+        if (row && row.visible) root.reveal(navigation, row);
+    }
+    onPlaceNameChanged: Qt.callLater(root.showCurrent)
+    onActiveSavedViewIdChanged: Qt.callLater(root.showCurrent)
     function takeFocus() {
-        const row = root._activeView && viewsHead.visible ? viewsHead
-                    : root._find(root, "sidebar-section-" + (AppController.currentView === "docs" ? "docs" : AppController.currentSection));
-        const stop = root._stopIn(row) || root._stopIn(root);
+        const stop = root._stopIn(root.activeRow()) || root._stopIn(root);
         if (stop) stop.forceActiveFocus(Qt.TabFocusReason);
     }
     function _rove(forward) {
@@ -247,7 +268,11 @@ Rectangle {
         Layout.preferredHeight: root.rowH
         Layout.preferredWidth: 1
         radius: Theme.radiusMd
-        color: createCA.hovered || createCA.keyboardFocused ? Theme.panel2 : "transparent"
+        readonly property bool lead: action.keyAction === "task.new" && Style.fills
+        color: createCA.hovered || createCA.keyboardFocused ? Theme.surfaceCardHover
+             : lead ? Theme.navSelection : "transparent"
+        border.width: root.wide && (!lead || Theme.highContrast) ? 1 : 0
+        border.color: createCA.hovered ? Theme.borderStrong : Theme.border
         Icon {
             id: createMark
             name: action.glyph
@@ -270,7 +295,8 @@ Rectangle {
             textFormat: Text.PlainText
             text: action.caption
             elide: Text.ElideRight
-            color: createCA.hovered ? Theme.text : Theme.textMuted
+            color: createCA.hovered || action.lead ? Theme.text : Theme.textMuted
+            font.weight: action.lead ? Theme.fwTitle : Theme.fwBody
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
         }
@@ -300,6 +326,8 @@ Rectangle {
         clip: true
         contentWidth: width
         contentHeight: rows.implicitHeight
+        onHeightChanged: Qt.callLater(root.showCurrent)
+        onInteractiveChanged: Qt.callLater(root.showCurrent)
         boundsBehavior: Flickable.StopAtBounds
         interactive: contentHeight > height
         ScrollBar.vertical: ThinScrollBar {}
@@ -381,70 +409,13 @@ Rectangle {
             }
         }
 
-        // The global palette is available even when a workspace hides creation.
-        // On the rail keep the same order, with an icon for each destination.
-        Rectangle {
-            id: findEverywhere
-            Layout.fillWidth: true
-            Layout.preferredHeight: root.rowH
-            Layout.bottomMargin: root.wide ? Theme.sp2xs : 0
-            radius: Theme.radiusMd
-            color: findCA.hovered ? Theme.panel2 : root.wide && Style.fills ? Theme.panel : "transparent"
-            border.color: findCA.hovered ? Theme.borderStrong : Theme.border
-            border.width: root.wide ? 1 : 0
-            Icon {
-                id: searchMark
-                name: "search"
-                color: findCA.hovered ? Theme.text : Theme.textMuted
-                size: Theme.px(16)
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.left: root.wide ? parent.left : undefined
-                anchors.leftMargin: Theme.spMd
-                anchors.horizontalCenter: root.wide ? undefined : parent.horizontalCenter
-            }
-            Text {
-                id: findLabel
-                visible: root.wide
-                anchors.left: searchMark.right; anchors.leftMargin: Theme.spMd
-                anchors.right: findKey.visible ? findKey.left : parent.right
-                anchors.rightMargin: Theme.spSm
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: I18n.t(root.narrow ? "sidebar.find" : "sidebar.findEverywhere")
-                elide: Text.ElideRight
-                color: findCA.hovered ? Theme.text : Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsMd
-            }
-            // Measure the full label independently of the right anchor that the hint moves.
-            TextMetrics {
-                id: findMetrics
-                font: findLabel.font
-                text: findLabel.text
-            }
-            KeyHint {
-                id: findKey
-                visible: root.wide && !root.narrow && keys.length > 0 && root._hints
-                         && searchMark.width + 3 * Theme.spMd + findMetrics.advanceWidth + Theme.spSm + implicitWidth < findEverywhere.width
-                anchors.right: parent.right; anchors.rightMargin: Theme.spMd
-                anchors.verticalCenter: parent.verticalCenter
-                keys: AppController.shortcuts.length >= 0 ? root.prettyKeys(AppController.shortcutFor("palette.open")) : ""
-            }
-            ClickArea {
-                id: findCA
-                objectName: "sidebar-find"
-                label: I18n.t("sidebar.findEverywhere")
-                shortcutId: "palette.open"
-                showTip: !root.wide || !findKey.visible
-                onActivated: root.paletteRequested(false)
-            }
-        }
         GridLayout {
             columns: root.wide && navigation.width >= Theme.px(154) ? 2 : 1
-            columnSpacing: Theme.sp2xs
-            rowSpacing: Theme.sp2xs
+            columnSpacing: Theme.spSm
+            rowSpacing: Theme.spXs
             Layout.fillWidth: true
-            Layout.bottomMargin: root.wide ? Theme.spMd : Theme.spXs
+            Layout.topMargin: root.wide && !root.shortFrame ? Theme.spSm : 0
+            Layout.bottomMargin: root.wide ? (root.shortFrame ? Theme.spMd : Theme.sp2xl) : Theme.spXs
             visible: Workspace.sidebarBlock("newTask")
             CreateAction {
                 caption: I18n.t("sidebar.addTask")
@@ -594,45 +565,6 @@ Rectangle {
                 onActivated: {
                     if (timerLine.timer.profileId === AppController.activeProfileId) root.timerTaskRequested(timerLine.timer.id);
                     else AppController.focusTaskAction("open", timerLine.timer.id, timerLine.timer.profileId);
-                }
-            }
-        }
-
-        // Screen tools live outside the list, even if every section is hidden.
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.spXs
-            spacing: Theme.sp2xs
-            Text {
-                visible: root.wide
-                Layout.fillWidth: true
-                Layout.leftMargin: Theme.spMd
-                text: I18n.t("ws.screens")
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-                font.weight: Theme.fwTitle
-                elide: Text.ElideRight
-            }
-            ScreenButton {
-                objectName: "sidebar-edit-screens"
-                visible: root.wide || !Workspace.editMode
-                glyph: "layout"
-                label: I18n.t("ws.editScreens")
-                selected: Workspace.editMode
-                onClicked: {
-                    Workspace.enterEdit();
-                    Workspace.clearSelection();
-                }
-            }
-            ScreenButton {
-                objectName: "sidebar-add-screen"
-                visible: root.wide || Workspace.editMode
-                glyph: "plus"
-                label: I18n.t("ws.newScreenEmpty")
-                onClicked: {
-                    Workspace.enterEdit();
-                    root.customPageRequested(Workspace.addCustomPage("", "columns", ""));
                 }
             }
         }
@@ -935,6 +867,7 @@ Rectangle {
             boundsBehavior: Flickable.StopAtBounds
             interactive: contentHeight > height
             model: visible ? root._savedViews : []
+            onVisibleChanged: Qt.callLater(root.showCurrent)
             ScrollBar.vertical: ThinScrollBar { objectName: "sidebar-views-scrollbar" }
             delegate: ViewRow {}
         }
@@ -982,6 +915,66 @@ Rectangle {
             expanded: activity.visible && activity.mode !== "views"
             onTriggered: activity.toggle(waitsRail, root._showWaits && root._showPings ? "both" : root._showWaits ? "waits" : "pings")
         }
+        // The global palette is available even when a workspace hides creation.
+        // On the rail keep the same order, with an icon for each destination.
+        Rectangle {
+            id: findEverywhere
+            Layout.fillWidth: true
+            Layout.preferredHeight: root.rowH
+            Layout.topMargin: root.wide ? Theme.spXl : Theme.spXs
+            radius: Theme.radiusMd
+            // A stable one-click command on every screen. Only the local
+            // search in the page header should look like a text field.
+            color: findCA.hovered ? Theme.surfaceCardHover : "transparent"
+            border.color: Theme.borderStrong
+            border.width: Theme.highContrast && findCA.hovered ? 1 : 0
+            Icon {
+                id: searchMark
+                name: "search"
+                color: findCA.hovered ? Theme.text : Theme.textMuted
+                size: Theme.px(16)
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.left: root.wide ? parent.left : undefined
+                anchors.leftMargin: Theme.spMd
+                anchors.horizontalCenter: root.wide ? undefined : parent.horizontalCenter
+            }
+            Text {
+                id: findLabel
+                visible: root.wide
+                anchors.left: searchMark.right; anchors.leftMargin: Theme.spMd
+                anchors.right: findKey.visible ? findKey.left : parent.right
+                anchors.rightMargin: Theme.spSm
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: I18n.t(root.narrow ? "sidebar.find" : "sidebar.findEverywhere")
+                elide: Text.ElideRight
+                color: findCA.hovered ? Theme.text : Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+            }
+            // Measure the full label independently of the right anchor that the hint moves.
+            TextMetrics {
+                id: findMetrics
+                font: findLabel.font
+                text: findLabel.text
+            }
+            KeyHint {
+                id: findKey
+                visible: root.wide && !root.narrow && keys.length > 0 && root._hints
+                         && searchMark.width + 3 * Theme.spMd + findMetrics.advanceWidth + Theme.spSm + implicitWidth < findEverywhere.width
+                anchors.right: parent.right; anchors.rightMargin: Theme.spMd
+                anchors.verticalCenter: parent.verticalCenter
+                keys: AppController.shortcuts.length >= 0 ? root.prettyKeys(AppController.shortcutFor("palette.open")) : ""
+            }
+            ClickArea {
+                id: findCA
+                objectName: "sidebar-find"
+                label: I18n.t("sidebar.findEverywhere")
+                shortcutId: "palette.open"
+                showTip: !root.wide || !findKey.visible
+                onActivated: root.paletteRequested(false)
+            }
+        }
     }
 
     ColumnLayout {
@@ -991,6 +984,45 @@ Rectangle {
         anchors.bottom: parent.bottom
         anchors.margins: Theme.spLg
         spacing: Theme.sp2xs
+        // Screen tools live outside the list, even if every section is hidden.
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.bottomMargin: root.wide && !root.shortFrame ? Theme.spMd : 0
+            spacing: Theme.sp2xs
+            Text {
+                visible: root.wide
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spMd
+                text: I18n.t("ws.screens")
+                color: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+                font.weight: Theme.fwTitle
+                elide: Text.ElideRight
+            }
+            ScreenButton {
+                objectName: "sidebar-edit-screens"
+                visible: root.wide || !Workspace.editMode
+                glyph: "layout"
+                label: I18n.t("ws.editScreens")
+                selected: Workspace.editMode
+                onClicked: {
+                    Workspace.enterEdit();
+                    Workspace.clearSelection();
+                }
+            }
+            ScreenButton {
+                objectName: "sidebar-add-screen"
+                visible: root.wide || Workspace.editMode
+                glyph: "plus"
+                label: I18n.t("ws.newScreenEmpty")
+                onClicked: {
+                    Workspace.enterEdit();
+                    root.customPageRequested(Workspace.addCustomPage("", "columns", ""));
+                }
+            }
+        }
+
         // Settings and a single permanent entry to the secondary actions.
         // Neither one can be hidden in the workspace editor.
         GridLayout {
@@ -1814,7 +1846,7 @@ Rectangle {
         Rectangle {
             anchors.fill: parent
             radius: Theme.radiusMd
-            color: nav.active ? Theme.accentSoft : (navCA.hovered || (nav.expanded && !nav.suffixIcon) ? Theme.panel2 : "transparent")
+            color: nav.active ? Theme.navSelection : (navCA.hovered || (nav.expanded && !nav.suffixIcon) ? Theme.panel2 : "transparent")
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             border.width: nav.editSelected ? 1 : 0
             border.color: Theme.accent
@@ -1826,7 +1858,7 @@ Rectangle {
                        || (nav.view.length > 0 && root._beaconKey === nav.view)) ? root._beaconSeq : 0
         }
         Rectangle {
-            visible: nav.active && root.wide
+            visible: nav.active && root.wide && (!Style.fills || Theme.highContrast)
             anchors.left: parent.left; anchors.leftMargin: Theme.sp2xs
             anchors.verticalCenter: parent.verticalCenter
             width: 3; height: Math.round(parent.height * 0.52); radius: 2
@@ -1851,7 +1883,7 @@ Rectangle {
             anchors.centerIn: root.wide ? undefined : parent
             anchors.verticalCenter: root.wide ? parent.verticalCenter : undefined
             name: nav.iconName
-            size: Theme.px(16)
+            size: Theme.px(root.wide && !root.narrow ? 18 : 16)
             color: nav.active ? Theme.accentStrong : (navCA.hovered ? Theme.text : Theme.textDim)
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         }
@@ -1860,7 +1892,7 @@ Rectangle {
             objectName: "sidebar-label"
             visible: root.wide
             anchors.left: navIcon.visible ? navIcon.right : parent.left
-            anchors.leftMargin: root.narrow ? Theme.spSm : Theme.spMd
+            anchors.leftMargin: root.narrow ? Theme.spSm : Theme.spLg
             anchors.right: navKey.visible ? navKey.left : suffix.visible ? suffix.left
                            : badge.visible ? badge.left : parent.right
             anchors.rightMargin: (Workspace.editMode && root.wide && nav.editTargetId.length > 0) ? Theme.px(46) : Theme.spSm

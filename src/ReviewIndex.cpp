@@ -5,11 +5,39 @@
 #include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QQmlEngine>
+#include <QQuickTextDocument>
 #include <QRegularExpression>
 #include <QStringView>
+#include <QTextBlock>
+#include <QTextBlockFormat>
+#include <QTextCursor>
+#include <QTextDocument>
 
 #include <algorithm>
 #include <limits>
+
+// Make space for the active discussion in the read-only patch. A block
+// margin keeps all UTF-16 offsets intact, including selections across the
+// discussion, and does not inject blank lines into search or the clipboard.
+void ReviewIndex::spaceAfter(QObject* target, int offset, int height) const {
+  auto* quick = qobject_cast<QQuickTextDocument*>(target);
+  auto* doc = quick != nullptr ? quick->textDocument() : nullptr;
+  if(doc == nullptr || offset < 0 || offset >= doc->characterCount() || height < 0) {
+    return;
+  }
+  const auto block = doc->findBlock(offset);
+  if(!block.isValid() || qRound(block.blockFormat().bottomMargin()) == height) {
+    return;
+  }
+  const bool fresh = !doc->isUndoAvailable() && !doc->isRedoAvailable();
+  QTextBlockFormat format;
+  format.setBottomMargin(height);
+  QTextCursor cursor(block);
+  cursor.mergeBlockFormat(format);
+  if(fresh) {
+    doc->clearUndoRedoStacks();
+  }
+}
 
 ReviewText::ReviewText(const QString& patch) {
   if(patch.isEmpty()) {

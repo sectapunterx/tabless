@@ -30,8 +30,11 @@ Item {
         : root.merge === "waiting" ? I18n.t(root.mr.draft ? "mr.merge.draft" : "mr.merge.waiting")
         : ""
 
-    readonly property int dot: Theme.px(6)
-    visible: root.ci.length > 0 || root.merge.length > 0
+    readonly property int dot: Theme.px(8)
+    // A card with an explicit failure action should not repeat that
+    // pipeline as a second, non-interactive indicator in the title.
+    property bool showCi: true
+    visible: (showCi && root.ci.length > 0) || root.merge.length > 0
     property bool inspectable: false
     signal inspectRequested()
     implicitWidth: indicators.implicitWidth
@@ -44,6 +47,8 @@ Item {
         property color ink: Theme.textDim
         property real ringWidth: 1
         property string label: ""
+        property bool failed: false
+        property bool blocked: false
         width: root.dot
         height: root.dot
         anchors.verticalCenter: parent ? parent.verticalCenter : undefined
@@ -55,6 +60,16 @@ Item {
             color: d.shape === "fill" ? d.ink : "transparent"
             border.width: d.shape === "fill" ? 0 : d.ringWidth
             border.color: d.ink
+        }
+        // Preserve the familiar two compact indicators while also
+        // distinguishing a failed run and a blocked merge without color.
+        Rectangle {
+            visible: d.failed || d.blocked
+            anchors.centerIn: parent
+            width: parent.width - Theme.px(3)
+            height: Math.max(1, Theme.px(1.5))
+            color: d.blocked ? d.ink : Theme.textOnDanger
+            rotation: d.blocked ? -45 : 0
         }
         // Running: the bottom half filled, a glass half full.
         Item {
@@ -84,9 +99,10 @@ Item {
         // 2026-10-21). An empty ring: no verdict, never the colour of one.
         Dot {
             objectName: "mr-dot-ci"
-            visible: root.ci.length > 0
+            visible: root.showCi && root.ci.length > 0
             shape: root.ci === "running" ? "half" : root.ci === "unknown" ? "ring" : "fill"
             ink: root.ci === "failed" ? Theme.danger : root.ci === "passed" ? Theme.success : Theme.textDim
+            failed: root.ci === "failed"
             label: root.ciText
         }
         Dot {
@@ -97,12 +113,13 @@ Item {
             // the card and the ring all but vanished; textDim is >= 3:1.
             ink: root.merge === "ready" ? Theme.success : root.merge === "blocked" ? Theme.danger : Theme.textDim
             ringWidth: root.merge === "blocked" ? 1.5 : 1
+            blocked: root.merge === "blocked"
             label: root.mergeText
         }
     }
     Loader {
         id: inspectArea
-        active: root.inspectable && root.visible && !!root.ci && !!root.task && !!root.task.id
+        active: root.inspectable && root.visible && root.showCi && !!root.ci && !!root.task && !!root.task.id
         anchors.fill: parent
         sourceComponent: ClickArea {
             objectName: "mr-checks"

@@ -10,7 +10,7 @@ import TodoCpp
 SmallDialog {
     id: dialog
     objectName: "review-tree"
-    preferredWidth: Theme.px(545)
+    preferredWidth: Theme.px(610)
     required property string taskId
     required property string targetKey
     required property string head
@@ -25,7 +25,7 @@ SmallDialog {
     readonly property bool exists: ready && !!plan.exists
     title: I18n.t("review.tree.title")
     eyebrow: dialog.source + " · " + dialog.head.slice(0, 12)
-    fact: I18n.t("review.tree.explained")
+    fact: dialog.exists ? "" : I18n.t("review.tree.explained")
     closePolicy: checkout.busy && operation !== "inspect" ? QQC.Popup.NoAutoClose
                  : QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
 
@@ -90,8 +90,20 @@ SmallDialog {
         }
     }
 
-    RowLayout {
+    Text {
         Layout.fillWidth: true
+        text: I18n.t("review.tree.source")
+        visible: dialog.choices.length > 0 || !!dialog.repo
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
+        font.weight: Theme.fwHeading
+        color: Theme.textStrong
+    }
+    GridLayout {
+        Layout.fillWidth: true
+        columns: width >= Theme.px(430) ? 2 : 1
+        columnSpacing: Theme.spSm
+        rowSpacing: Theme.spXs
         GitChoiceBox {
             id: repositories
             objectName: "review-tree-source"
@@ -105,6 +117,8 @@ SmallDialog {
         PillButton {
             objectName: "review-tree-choose"
             text: I18n.t(dialog.choices.length ? "review.tree.other" : "review.tree.repo")
+            primary: !dialog.choices.length && !dialog.repo
+            small: dialog.choices.length > 0
             enabled: !checkout.busy
             onClicked: {
                 folderDialog.sourceFolder = true;
@@ -124,6 +138,7 @@ SmallDialog {
     }
     ColumnLayout {
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
         visible: !!dialog.plan.destination
         spacing: Theme.spXs
         Text {
@@ -135,6 +150,8 @@ SmallDialog {
         }
         SelectableText {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Accessible.name: I18n.t("review.tree.folder")
             objectName: "review-tree-path"
             text: dialog.plan.destination || ""
             textFormat: TextEdit.PlainText
@@ -182,8 +199,10 @@ SmallDialog {
         objectName: "review-tree-confirm-remove"
         title: I18n.t("review.tree.removeQuestion")
         fact: dialog.plan.destination || ""
+        onOpened: keepTree.forceActiveFocus(Qt.TabFocusReason)
         buttons: [
             PillButton {
+                id: keepTree
                 text: I18n.t("common.cancel")
                 onClicked: removeConfirmation.close()
             },

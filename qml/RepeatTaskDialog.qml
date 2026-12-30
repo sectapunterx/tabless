@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import TodoCpp
 import "TaskFormDraft.js" as Form
@@ -37,8 +36,15 @@ SmallDialog {
     function stash() {
         stashTimer.stop();
         if (!root._form || !titleField || root.sending) return;
-        Form.store(AppController, root._form, titleField.text === root.task.title ? "" : titleField.text,
-                   root.selection());
+        const choice = root.selection();
+        // Remember explicit opt-outs even when the title has not changed.
+        // Copying a private description still requires a fresh opt-in.
+        const hasSelection = !choice.priority || (root.stepCount > 0 && !choice.plan)
+            || (root.task.estimateMinutes > 0 && !choice.estimate)
+            || ((root.task.localTags || []).length + (root.task.labels || []).length > 0 && !choice.tags);
+        delete choice.description;
+        const text = titleField.text === root.task.title && !hasSelection ? "" : titleField.text;
+        Form.store(AppController, root._form, text, choice);
     }
     function forget() {
         stashTimer.stop();
@@ -103,7 +109,7 @@ SmallDialog {
         AppController.openTaskRequested(id, profile);
     }
 
-    width: Theme.popupWidth(Theme.px(466), Overlay.overlay)
+    preferredWidth: Theme.px(518)
     title: I18n.t("repeatTask.title")
     fact: I18n.t("repeatTask.scope")
     onOpened: {
@@ -124,61 +130,47 @@ SmallDialog {
         onTextChanged: if (root._form && !titleField.input.inputMethodComposing) stashTimer.restart()
         onAccepted: root.submit()
     }
-    Flickable {
-        id: options
+    // SmallDialog scrolls and follows focused fields. A second viewport
+    // inside it would trap the wheel when using a short laptop window.
+    ColumnLayout {
         Layout.fillWidth: true
-        Layout.preferredHeight: Math.min(rows.implicitHeight, Math.max(Theme.px(78),
-                                      (Overlay.overlay ? Overlay.overlay.height : Theme.px(640)) - Theme.px(330)))
-        contentWidth: width
-        contentHeight: rows.implicitHeight
-        boundsBehavior: Flickable.StopAtBounds
-        clip: true
-        ScrollBar.vertical: ScrollBar {}
-        ColumnLayout {
-            id: rows
-            width: parent.width - Theme.spSm
-            spacing: Theme.spXs
-            Option {
-                id: plan
-                objectName: "repeat-task-plan"
-                visible: root.stepCount > 0
-                text: I18n.t("repeatTask.plan").arg(root.stepCount)
-                checked: true
-            }
-            Option {
-                id: priority
-                objectName: "repeat-task-priority"
-                text: I18n.t("repeatTask.priority").arg(root.task.priority || "")
-                checked: true
-            }
-            Option {
-                id: estimate
-                objectName: "repeat-task-estimate"
-                visible: (root.task.estimateMinutes || 0) > 0
-                text: I18n.t("repeatTask.estimate").arg(root.task.estimateMinutes || 0)
-                checked: true
-            }
-            Option {
-                id: tags
-                objectName: "repeat-task-tags"
-                visible: (root.task.labels || []).length + (root.task.localTags || []).length > 0
-                text: I18n.t("repeatTask.tags")
-                checked: true
-            }
-            Option {
-                id: description
-                objectName: "repeat-task-description"
-                visible: !!root.task.desc
-                text: I18n.t("repeatTask.description")
-            }
+        spacing: Theme.spSm
+        Option {
+            id: plan
+            objectName: "repeat-task-plan"
+            visible: root.stepCount > 0
+            text: I18n.t("repeatTask.plan").arg(root.stepCount)
+            checked: true
+        }
+        Option {
+            id: priority
+            objectName: "repeat-task-priority"
+            text: I18n.t("repeatTask.priority").arg(root.task.priority || "")
+            checked: true
+        }
+        Option {
+            id: estimate
+            objectName: "repeat-task-estimate"
+            visible: (root.task.estimateMinutes || 0) > 0
+            text: I18n.t("repeatTask.estimate").arg(root.task.estimateMinutes || 0)
+            checked: true
+        }
+        Option {
+            id: tags
+            objectName: "repeat-task-tags"
+            visible: (root.task.labels || []).length + (root.task.localTags || []).length > 0
+            text: I18n.t("repeatTask.tags")
+            checked: true
+        }
+        Option {
+            id: description
+            objectName: "repeat-task-description"
+            visible: !!root.task.desc
+            text: I18n.t("repeatTask.description")
         }
     }
     component Option: AppSwitch {
         Layout.fillWidth: true
-        onActiveFocusChanged: if (activeFocus) {
-            if (y < options.contentY) options.contentY = y;
-            if (y + height > options.contentY + options.height) options.contentY = y + height - options.height;
-        }
         Keys.onReturnPressed: root.submit()
         Keys.onEnterPressed: root.submit()
     }
@@ -202,7 +194,6 @@ SmallDialog {
         PillButton {
             objectName: "repeat-task-create"
             primary: true
-            solid: Style.fills
             text: I18n.t("repeatTask.create")
             enabled: !!titleField.text.trim() && !root.sending
             onClicked: root.submit()

@@ -25,10 +25,9 @@ QtObject {
             chipFill: true,         // filled, coloured chips; quiet keeps the outline only
             factsLine: true,        // the grey facts line under the date on Today
             todayExtras: "open",    // "People to ping" / "No date" on Today: open | collapsed | hidden
-            // Board cards (APP-281 A1): "detailed" adds the description's
-            // first line, any priority, the branch / PR mark and the
-            // checklist; "compact" is the title, the key and the date.
-            cardDensity: "detailed"
+            // Details are available on demand. An explicit preference
+            // for a preview still shows the first line at rest.
+            cardDensity: "compact"
         },
         "quiet": {
             urgency: false,

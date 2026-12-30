@@ -12,6 +12,7 @@ Item {
     // [{ id, label, keys }]
     property var model: []
     property string current: ""
+    property bool showSymbols: false
     signal selected(string id)
 
     implicitHeight: Theme.chipH + (Style.chipFill ? Theme.spXs : 0)
@@ -78,7 +79,14 @@ Item {
                 Row {
                     id: tabRow
                     anchors.centerIn: parent
-                    spacing: Theme.spXs
+                    spacing: Theme.spSm
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: root.showSymbols && (tab.modelData.id === "board" || tab.modelData.id === "list")
+                        name: tab.modelData.id === "board" ? "columns" : "list"
+                        size: Theme.fsLg
+                        color: tab.on ? Theme.text : Theme.textDim
+                    }
                     Text {
                         id: label
                         anchors.verticalCenter: parent.verticalCenter
@@ -97,7 +105,7 @@ Item {
                     anchors.bottom: parent.bottom
                     full: true
                     target: Style.chipFill ? tab : label
-                    shown: tab.on
+                    shown: tab.on && (!Style.chipFill || Theme.highContrast)
                 }
                 // The key moved to the tip (APP-314): "g b" beside every tab
                 // was one more speck in a row the eye reads at every visit.

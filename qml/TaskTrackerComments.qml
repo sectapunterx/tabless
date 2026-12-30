@@ -4,6 +4,7 @@ import QtQuick.Controls.Basic as QQC
 import QtQuick.Layouts
 import TodoCpp
 import "ImageGallery.js" as ImageGallery
+import "PlainText.js" as MdPlain
 
 // Cache tracker comments for offline reading. TaskCommentDraft handles
 // explicit publication, then refreshes this list through the same cache.
@@ -434,7 +435,7 @@ ColumnLayout {
     }
 
     Repeater {
-        model: root._shownComments
+        model: root.folded ? [] : root._shownComments
         // One comment («C · тише», Redo-Sheet-Quiet): the author's picture
         // (or the initials on a grey circle), "Павел Бабушкин
         // p.babushkin@telco.ru … сегодня 18:04 ↗" — the address, or the
@@ -454,9 +455,20 @@ ColumnLayout {
             // domain); "@login" only where the tracker shows no address.
             readonly property bool showLogin: !comment.email && !!comment.login && comment.author !== comment.login
             readonly property string avatar: String(comment.modelData.avatar || "")
+            readonly property var parts: comment.modelData.parts || [{ image: false, text: String(comment.modelData.body || "") }]
+            readonly property string longPreview: {
+                const bot = /(?:^|[-_.\s\[])bot(?:$|[-_.\s\]])/i.test(comment.login + " " + comment.author);
+                const first = String(comment.parts[0]?.text || "");
+                if (!first.trim() || first.length < 240 && !bot) return "";
+                const limit = bot ? 6 : 16;
+                if (first.length < (bot ? 550 : 2000) && first.split("\n", limit + 1).length <= limit) return "";
+                return MdPlain.plain(first.slice(0, 900), 210);
+            }
+            property bool expanded: false
             readonly property color avatarFill: root.avatarColor(comment.login.length > 0 ? comment.login : comment.author)
             Layout.fillWidth: true
-            implicitHeight: card.implicitHeight + 2 * Theme.spLg
+            implicitHeight: card.implicitHeight + 2 * Theme.spXl
+            radius: comment.mine ? Theme.radiusMd : 0
             // Mine: the faintest tint, to tell "me" from "them".
             color: comment.mine ? Theme.taskCommentMine : "transparent"
             Rectangle {
@@ -471,14 +483,18 @@ ColumnLayout {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.topMargin: Theme.spLg
+                anchors.topMargin: Theme.spXl
+                anchors.leftMargin: Theme.spSm
+                anchors.rightMargin: Theme.spSm
                 spacing: Theme.spLg
                 // The avatar is also the keyboard entry to the contact.
                 function _ctrlOpen(mouse) {
                     if (mouse.modifiers & Qt.ControlModifier) root.openAuthor(comment.login, comment.email, comment.author);
                 }
                 AuthorAvatar {
+                    id: profileAvatar
                     objectName: "task-doc-comment-avatar"
+                    implicitWidth: card.width >= Theme.px(420) ? Theme.px(34) : Theme.px(28)
                     initialsName: "task-doc-comment-initials"
                     personName: comment.author || comment.login
                     picture: root._imageUrl(comment.avatar)
@@ -493,7 +509,8 @@ ColumnLayout {
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.sp2xs
+                    Layout.minimumWidth: 0
+                    spacing: Theme.spSm
                     // "Павел Бабушкин  p.babushkin@telco.ru … сегодня 18:04 ↗".
                     GridLayout {
                         id: head
@@ -508,7 +525,7 @@ ColumnLayout {
                         // so no width feeds back into the layout.
                         readonly property bool address: card.width >= Theme.px(272)
                                                         && !!comment.email && comment.email !== comment.author
-                        readonly property real _free: card.width - Theme.px(28) - card.spacing
+                        readonly property real _free: card.width - profileAvatar.implicitWidth - card.spacing
                             - (head.narrow ? 0 : metadata.implicitWidth + head.columnSpacing)
                             - head.columnSpacing * (comment.showLogin || head.address ? 1 : 0)
                         readonly property real nameW: Math.max(0, Math.min(authorText.implicitWidth,
@@ -529,7 +546,7 @@ ColumnLayout {
                                 elide: Text.ElideRight
                                 color: Theme.text
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsSm
+                                font.pixelSize: Theme.fsMd
                                 font.weight: Theme.fwHeading
                                 MouseArea {
                                     id: authorAction
@@ -553,6 +570,9 @@ ColumnLayout {
                                 visible: comment.showLogin && head.loginW >= Theme.px(24)
                                 text: "@" + comment.login.replace(/^@/, "")
                                 textFormat: Text.PlainText
+                                HoverHandler { id: loginHover }
+                                QQC.ToolTip.visible: loginHover.hovered && loginText.truncated
+                                QQC.ToolTip.text: text
                                 elide: Text.ElideRight
                                 color: Theme.textMuted
                                 font.family: Theme.fontMono
@@ -568,6 +588,9 @@ ColumnLayout {
                                 visible: head.address && head.emailW >= Theme.px(48)
                                 text: comment.email
                                 textFormat: Text.PlainText
+                                HoverHandler { id: emailHover }
+                                QQC.ToolTip.visible: emailHover.hovered && emailText.truncated
+                                QQC.ToolTip.text: text
                                 elide: Text.ElideMiddle
                                 color: Theme.textMuted
                                 font.family: Theme.fontUi
@@ -577,10 +600,13 @@ ColumnLayout {
                         }
                         RowLayout {
                             id: metadata
+                            Layout.minimumWidth: 0
                             spacing: Theme.spMd
                             Text {
                                 id: dateText
                                 objectName: "task-doc-comment-date"
+                                Layout.minimumWidth: 0
+                                elide: Text.ElideRight
                                 visible: root._valid(comment.modelData.createdAt)
                                 text: I18n.fmtDateTime(comment.modelData.createdAt, "dayMonth")
                                 textFormat: Text.PlainText
@@ -622,7 +648,7 @@ ColumnLayout {
                     // ticket's own pictures in it are drawn between its pieces
                     // and open whole (dogfood 2026-10-21).
                     Repeater {
-                        model: comment.modelData.parts || [{ image: false, text: String(comment.modelData.body || "") }]
+                        model: comment.longPreview && !comment.expanded ? [] : comment.parts
                         delegate: Loader {
                             id: part
                             required property var modelData
@@ -744,6 +770,25 @@ ColumnLayout {
                             }
                         }
                     }
+                    Text {
+                        visible: !!comment.longPreview && !comment.expanded
+                        Layout.fillWidth: true
+                        text: comment.longPreview
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsMd
+                        color: Theme.text
+                    }
+                    PillButton {
+                        objectName: "task-doc-comment-expand-" + comment.index
+                        visible: !!comment.longPreview
+                        small: true
+                        text: I18n.t(comment.expanded ? "taskdoc.comments.collapseOne" : "taskdoc.comments.readOne")
+                        onClicked: comment.expanded = !comment.expanded
+                    }
                 }
             }
         }
@@ -755,6 +800,7 @@ ColumnLayout {
         spacing: Theme.spSm
         PillButton {
             objectName: "task-doc-comments-more"
+            width: Math.min(implicitWidth, root.width)
             visible: root._comments.length > root.foldAt
             small: true
             text: root._all ? I18n.t("taskdoc.comments.less")
@@ -763,6 +809,7 @@ ColumnLayout {
         }
         PillButton {
             objectName: "task-doc-comments-older"
+            width: Math.min(implicitWidth, root.width)
             visible: root.active && root.connected && root.older > 0 && (root._all || root._comments.length <= root.foldAt)
             enabled: !root._loading
             small: true

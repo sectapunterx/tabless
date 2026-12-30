@@ -51,6 +51,25 @@ TestCase {
         compare(w.results.length, 0);
     }
 
+    function test_clear_stays_in_the_tool_and_undo_restores_the_input() {
+        const w = openTools();
+        const field = findChild(w, "devtools-input");
+        const clear = findChild(w, "devtools-clear");
+        verify(clear && !clear.visible);
+        field.text = "2 * (3 + 4)";
+        tryVerify(() => clear.visible && w.results.length > 0);
+        mouseClick(clear);
+        tryVerify(() => field.activeFocus && !field.text && !clear.visible && w.visible);
+        compare(w.results.length, 0);
+        verify(field.canUndo);
+        field.undo();
+        compare(field.text, "2 * (3 + 4)");
+        tryVerify(() => w.results.length > 0);
+        compare(w.results[0].value, "14");
+        keyClick(Qt.Key_Escape);
+        tryCompare(w, "visible", false);
+    }
+
     function test_mouse_back_dismisses_one_layer_at_a_time() {
         const w = openTools();
         const keys = findChild(w, "tool-keys");

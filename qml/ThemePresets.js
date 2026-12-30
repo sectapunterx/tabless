@@ -163,29 +163,30 @@ var _LIGHT_BASE = {
     }
 };
 
-// Keep the identity and the exact colors of the original Tabless dark default.
+// The standard dark workspace. Keep the accent tied to the Tabless mark.
+// Cards and navigation use separate levels even with all borders turned off.
 var HEAP_INK = {
     id: "heap-ink", name: "Tabless Default", base: "dark", contrast: "high", builtin: true,
     colors: {
-        bg: "#141414", bg2: "#181818", panel: "#1b1b1b", panel2: "#212121", panel3: "#272727",
-        border: "#272727", borderStrong: "#333333",
-        text: "#ececec", textMuted: "#c8c8c8", textDim: "#959595",
-        textOnAccent: "#111111", textOnDanger: "#111111", textOnBadge: "#111111",
-        accent: "#b1a7f0", accentStrong: "#c4bcf5", accentSoft: "#26b1a7f0", knob: "#ececec",
-        danger: "#ef6b63", warning: "#f2a65a", success: "#6fcf97", info: "#7aa7ff",
-        toastBg: "#212121", toastBorder: "#333333", toastText: "#ececec",
+        bg: "#17171b", bg2: "#1d1d23", panel: "#202026", panel2: "#25252b", panel3: "#34323e",
+        border: "#34343c", borderStrong: "#4a4955",
+        text: "#f7f6fa", textMuted: "#d9d8e2", textDim: "#aaa9b7",
+        textOnAccent: "#211b36", textOnDanger: "#111111", textOnBadge: "#111111",
+        accent: "#b1a7f0", accentStrong: "#c5b3fc", accentSoft: "#29b1a7f0", knob: "#f7f6fa",
+        danger: "#ff8982", warning: "#ffc080", success: "#6fcf97", info: "#7aa7ff",
+        toastBg: "#282830", toastBorder: "#4a4955", toastText: "#f7f6fa",
         scrim: "#99000000",
-        p0: "#ef6b63", p1: "#f2a65a", p2: "#959595", p3: "#8e8e8e",
-        stBacklog: "#888888", stTodo: "#b4b4b4", stProg: "#c8c8c8", stHalf: "#c8c8c8",
-        stBlocked: "#ef6b63", stReview: "#c8c8c8", stDone: "#6fcf97",
+        p0: "#ff8982", p1: "#f2a65a", p2: "#bfbbcd", p3: "#afaebe",
+        stBacklog: "#aaa9b7", stTodo: "#a6bcfa", stProg: "#c5b3fc", stHalf: "#c8c8c8",
+        stBlocked: "#ff8982", stReview: "#f2be8b", stDone: "#6fcf97",
         mStandup: "#7aa7ff", mOneone: "#7aa7ff", mSync: "#7aa7ff", mFocus: "#7aa7ff", nowLine: "#f2a65a",
-        synKeyword: "#7aa7ff", synString: "#6fcf97", synNumber: "#f2a65a", synComment: "#888888",
-        synType: "#b4b4b4", synBuiltin: "#ececec", codeBg: "#1b1b1b", code: "#c8c8c8",
-        mention: "#7aa7ff", ticket: "#c8c8c8", tag: "#de8fbd", math: "#f2a65a", heading: "#c8c8c8",
+        synKeyword: "#c5b3fc", synString: "#94d9b8", synNumber: "#f2a65a", synComment: "#aaa9b7",
+        synType: "#ffd097", synBuiltin: "#9fbef6", codeBg: "#17171b", code: "#dad9e2",
+        mention: "#7aa7ff", ticket: "#c8c8c8", tag: "#de8fbd", math: "#f2a65a", heading: "#f7f6fa",
         highlightBg: "#4df2a65a",
-        mdLink: "#ececec", link: "#8db4f0", mdCode: "#ececec", mdCodeBg: "#1b1b1b", mdMention: "#7aa7ff",
+        mdLink: "#a9c5fa", link: "#9fbef6", mdCode: "#d8cafa", mdCodeBg: "#292735", mdMention: "#7aa7ff",
         mdTicket: "#ececec", mdTag: "#de8fbd", mdMath: "#f2a65a", mdHighlight: "#4df2a65a",
-        card: "#1d1d20", cardHover: "#252529", nav: "#181818", meetingBg: "#172131"
+        card: "#25252b", cardHover: "#303037", nav: "#1d1d23", meetingBg: "#212834"
     }
 };
 

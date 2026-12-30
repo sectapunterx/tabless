@@ -92,8 +92,9 @@ Popup {
     closePolicy: Popup.CloseOnPressOutside
     onClosed: drawTimer.stop()
     opacity: root._drawn ? 1 : 0
-    padding: Theme.spXs
-    width: Theme.popupWidth(Theme.px(420), root.parent)
+    readonly property int rowHeight: Theme.px(root.parent && root.parent.height < Theme.px(560) ? 32 : 38)
+    padding: Theme.spSm
+    width: Theme.popupWidth(Theme.px(486), root.parent)
     x: root.parent ? Math.round((root.parent.width - root.width) / 2) : 0
     y: root.parent ? Math.min(Theme.px(72), Math.max(Theme.spSm, (root.parent.height - height) / 2)) : Theme.spSm
 
@@ -119,6 +120,12 @@ Popup {
             case Qt.Key_Tab:
             case Qt.Key_Backtab:
                 root.step(back ? -1 : 1);
+                return;
+            case Qt.Key_Home:
+                root.index = 0;
+                return;
+            case Qt.Key_End:
+                root.index = Math.max(0, root.entries.length - 1);
                 return;
             case Qt.Key_Down:
                 root.step(1);
@@ -153,19 +160,23 @@ Popup {
         Text {
             id: headline
             width: content.width
-            leftPadding: Theme.spSm
-            topPadding: Theme.spXs
-            bottomPadding: Theme.spXs
+            leftPadding: Theme.spMd
+            topPadding: Theme.spSm
+            bottomPadding: Theme.spMd
             textFormat: Text.PlainText
             text: I18n.t("notes.switcher.title")
-            color: Theme.textDim
-            font.pixelSize: Theme.fsXs
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.weight: Theme.fwTitle
+            font.pixelSize: Theme.fsSm
         }
         ListView {
             id: recent
             objectName: "note-switcher-list"
             width: content.width
-            height: Math.min(Theme.px(30) * count, Math.max(Theme.px(30),
+            Accessible.role: Accessible.List
+            Accessible.name: headline.text
+            height: Math.min(root.rowHeight * count, Math.max(root.rowHeight,
                 (root.parent ? root.parent.height : Theme.px(460)) - headline.height - 2 * (root.padding + Theme.spSm)))
             clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -180,30 +191,44 @@ Popup {
                 required property int index
                 readonly property bool marked: row.index === root.index
                 objectName: "note-switcher-row"
-                width: recent.width
-                height: Theme.px(30)
-                radius: Theme.radiusSm
-                color: row.marked ? Theme.rowHighlight : "transparent"
-                Rectangle {
-                    visible: row.marked && Style.fills
+                width: Math.max(0, recent.width - (recent.contentHeight > recent.height ? Theme.spMd : 0))
+                height: root.rowHeight
+                radius: Theme.radiusMd
+                color: row.marked ? Theme.workFill : hot.hovered ? Theme.surfaceCardHover : "transparent"
+                border.color: row.marked ? Theme.workEdge : "transparent"
+                Accessible.role: Accessible.ListItem
+                Accessible.selected: row.marked
+                Accessible.name: [title.text, folder.text].filter(Boolean).join(" · ")
+                Accessible.onPressAction: row.choose()
+                function choose() {
+                    root.index = row.index;
+                    root.commit();
+                }
+                HoverHandler { id: hot; cursorShape: Qt.PointingHandCursor }
+                ToolTip.visible: hot.hovered && (title.truncated || folder.truncated)
+                ToolTip.delay: 450
+                ToolTip.text: row.Accessible.name
+                Icon {
+                    id: icon
                     anchors.left: parent.left
+                    anchors.leftMargin: Theme.spMd
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Theme.px(3)
-                    height: parent.height - 2 * Theme.spXs
-                    radius: Theme.radiusXs
-                    color: Theme.focusRing
+                    name: "notebook"
+                    size: Theme.fsMd
+                    color: row.marked ? Theme.accentStrong : Theme.textMuted
                 }
                 Text {
                     id: title
-                    anchors.left: parent.left
-                    anchors.leftMargin: Theme.spSm
+                    anchors.left: icon.right
+                    anchors.leftMargin: Theme.spMd
                     anchors.right: folder.left
                     anchors.rightMargin: Theme.spSm
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: row.modelData.title
                     elide: Text.ElideRight
-                    color: Theme.text
+                    color: row.marked ? Theme.textStrong : Theme.text
+                    font.family: Theme.fontUi
                     font.pixelSize: Theme.fsMd
                     font.weight: row.marked ? Theme.fwTitle : Theme.fwBody
                 }
@@ -216,15 +241,11 @@ Popup {
                     text: root._hints[row.modelData.id] || row.modelData.folder
                     width: Math.min(implicitWidth, row.width * 0.4)
                     elide: Text.ElideMiddle
-                    color: Theme.textDim
-                    font.pixelSize: Theme.fsXs
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
                 }
-                TapHandler {
-                    onTapped: {
-                        root.index = row.index;
-                        root.commit();
-                    }
-                }
+                TapHandler { onTapped: row.choose() }
             }
         }
     }

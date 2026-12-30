@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
 // An edit of a ticket's content that met a change made in the tracker
@@ -56,11 +55,29 @@ Rectangle {
         objectName: "tracker-edit-compare"
         property string reviewed: ""
         property bool discard: false
-        width: Theme.popupWidth(Theme.px(650), QQC.Overlay.overlay)
+        preferredWidth: Theme.px(950)
         eyebrow: root.fieldLabel
         title: I18n.t(discard ? "taskdoc.edit.discardMine" : "taskdoc.edit.both").arg(root.trackerName)
-        factColor: Theme.textMuted
-        fact: local.title + "\n" + (root.mine || "—") + "\n\n" + remote.title + "\n" + (root.theirs || "—")
+        GridLayout {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.topMargin: Theme.spMd
+            columns: compareDialog.width < Theme.px(680) ? 1 : 2
+            columnSpacing: Theme.spXl
+            rowSpacing: Theme.spLg
+            Version {
+                objectName: "tracker-edit-full-mine"
+                full: true
+                title: local.title
+                body: compareDialog.visible ? local.body : ""
+            }
+            Version {
+                objectName: "tracker-edit-full-theirs"
+                full: true
+                title: remote.title
+                body: compareDialog.visible ? remote.body : ""
+            }
+        }
         onOpened: back.forceActiveFocus(Qt.TabFocusReason)
         onAccepted: compareDialog.close()
         onClosed: reviewed = ""
@@ -185,7 +202,9 @@ Rectangle {
         id: v
         property string title: ""
         property string body: ""
-        readonly property bool clipped: preview.truncated
+        property bool full: false
+        readonly property bool clipped: !v.full && preview.truncated
+        Layout.minimumWidth: 0
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         Layout.alignment: Qt.AlignTop
@@ -197,21 +216,35 @@ Rectangle {
             textFormat: Text.PlainText
             color: Theme.textMuted
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
+            font.pixelSize: Theme.fsSm
             font.weight: Theme.fwTitle
         }
         Text {
             id: preview
+            visible: !v.full
             objectName: v.objectName + "-text"
             Layout.fillWidth: true
-            text: v.body.length > 0 ? v.body : "—"
+            text: v.full ? "" : v.body.length > 0 ? v.body : "—"
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             maximumLineCount: root.narrow ? 5 : 9
             elide: Text.ElideRight
             color: Theme.text
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
+            font.pixelSize: Theme.fsMd
+        }
+        SelectableText {
+            visible: v.full
+            objectName: v.objectName + "-value"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Accessible.name: v.title
+            text: v.full ? v.body || "—" : ""
+            textFormat: TextEdit.PlainText
+            wrapMode: TextEdit.Wrap
+            color: Theme.text
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsMd
         }
     }
 }

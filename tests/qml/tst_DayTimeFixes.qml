@@ -748,7 +748,11 @@ TestCase {
                     if (!b || !b.visible) continue;
                     verify(t.width >= Math.ceil(sixLetters.advanceWidth) - 1, tag + t.text + " gets " + t.width);
                     // A word wider than the title is never wrapped through.
-                    titleFm.font = t.font;
+                    if (t.timeInline) {
+                    const y = t.mapToItem(b, 0, 0).y;
+                    verify(t.lineCount <= 2 && y >= 0 && y + t.height <= b.height + 0.5, tag + "partial clock line");
+                }
+                titleFm.font = t.font;
                     if (!wv.wordsFit(t.text, titleFm, t.width)) {
                         compare(t.wrapMode, Text.NoWrap, tag + t.text);
                         compare(t.elide, Text.ElideRight, tag + t.text);

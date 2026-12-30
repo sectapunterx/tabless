@@ -392,6 +392,28 @@ TestCase {
         compare(draft.text, "Review\n");
     }
 
+    function test_many_note_files_keep_the_editor_visible_and_reveal_keyboard_focus() {
+        const nv = make('import TodoCpp; NotesView { width: 750; height: 478 }');
+        tryVerify(() => nv._loadedOnce);
+        const area = findChild(nv, "notes-attachments");
+        const chips = findChild(nv, "notes-attachment-chips");
+        const scroll = findChild(nv, "note-source-scroll");
+        const model = Array.from({length: 24}, (_, i) => ({
+            id:"file-" + i, name:"test-results-2026-10-" + i + ".log", sizeText:"1 KB", exists:true
+        }));
+        nv._noteAttachments = model;
+        tryVerify(() => area.visible && area.contentHeight > area.height && area.height > 0);
+        verify(area.height <= nv.height / 4);
+        verify(scroll.height > nv.height / 2);
+        const last = chips.chipFor("file-23");
+        last.forceActiveFocus(Qt.TabFocusReason);
+        tryVerify(() => area.contentY > 0);
+        verify(last.mapToItem(area,0,last.height).y <= area.height + 1);
+        const first = chips.chipFor("file-0");
+        first.forceActiveFocus(Qt.BacktabFocusReason);
+        tryCompare(area,"contentY",0);
+    }
+
     function test_notes_attach_inserts_a_link_and_chip_removes_it() {
         AppController.notesState = "";
         const nv = Qt.createQmlObject('import TodoCpp; NotesView { anchors.fill: parent }', host, "tst_Attachments.notes");

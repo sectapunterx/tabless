@@ -894,6 +894,33 @@ TEST_F(KnowAuditTest, KnowC_ExcerptsReadAsPlainText) {
   EXPECT_EQ(app_->notes()->data(idx, NoteModel::ExcerptRole).toString(), QStringLiteral("Ship the build and the other"));
 }
 
+TEST_F(KnowAuditTest, LongRecentNoteKeepsItsFirstMeaningfulLineAndFullSearch) {
+  const auto id = app_->newNote(QStringLiteral("Diagnostics"));
+  const auto body = QStringLiteral("---\r\nservice: api\r\n---\r\n# Diagnostics\r\n\r\n```log\n") +
+                    QStringLiteral("INFO response includes ``` in the middle\n").repeated(500) +
+                    QStringLiteral("  ```\n\n> ### **Retry** the request\n\n") + QString(24000, QLatin1Char('a')) +
+                    QStringLiteral(" persistentneedle");
+  app_->setNoteBody(id, body);
+  const QModelIndex idx = app_->notes()->index(app_->notes()->indexOfId(id), 0);
+  EXPECT_EQ(app_->notes()->data(idx, NoteModel::ExcerptRole).toString(), QStringLiteral("Retry the request"));
+  EXPECT_EQ(app_->noteBody(id), body);
+  EXPECT_TRUE(app_->notesMatching(QStringLiteral("persistentneedle")).contains(id));
+}
+
+TEST_F(KnowAuditTest, ExcerptsDoNotSplitEmojiOrCombiningMarks) {
+  NoteModel model;
+  Note note;
+  const auto prefix = QString(119, QLatin1Char('a'));
+  for(const auto& character : {QStringLiteral("\U0001F603"), QStringLiteral("e\u0301"), QStringLiteral("\U0001F469\u200D\U0001F4BB")}) {
+    note.body = QString(12000, QLatin1Char('#')) + prefix + character + QString(30000, QLatin1Char('b'));
+    model.reset({note});
+    EXPECT_EQ(model.data(model.index(0, 0), NoteModel::ExcerptRole).toString(), prefix);
+  }
+  note.body = prefix + QStringLiteral("X\U0001F603");
+  model.reset({note});
+  EXPECT_EQ(model.data(model.index(0, 0), NoteModel::ExcerptRole).toString(), prefix + QLatin1Char('X'));
+}
+
 // ── 2026-09-30 audit, KNOW-1: undoing a rename, pin or move keeps the typing ──
 //
 // Typing into a note is not an undo step, and the entry for a rename used to

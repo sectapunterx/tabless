@@ -10,9 +10,9 @@ import TodoCpp
 QQC.Popup {
     id: root
     objectName: "ci-popover"
-    padding: Theme.spMd
+    padding: Theme.spLg
     margins: Theme.spSm
-    width: Theme.popupWidth(Theme.px(476), QQC.Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(496), QQC.Overlay.overlay)
     height: Math.min(scroll.implicitHeight + topPadding + bottomPadding,
                      Math.max(0, (root.hostWindow ? root.hostWindow.height : Theme.px(500)) - Theme.spXl * 2))
     focus: true
@@ -97,6 +97,43 @@ QQC.Popup {
         id: scroll
         objectName: "ci-pop-scroll"
         focus: true
+        Keys.onShortcutOverride: event => {
+            if (panel.canFindLog && event.matches(StandardKey.Find)) event.accepted = true;
+        }
+        Keys.onPressed: event => {
+            if (panel.canFindLog && event.matches(StandardKey.Find)) {
+                event.accepted = true;
+                panel.searchLog();
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: !!request.text
+            Text {
+                id: request
+                objectName: "ci-pop-request"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: [panel.target.project, panel.target.ref || panel.ci.ref].filter(Boolean).join(" ")
+                textFormat: Text.PlainText
+                elide: Text.ElideLeft
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                font.weight: Theme.fwTitle
+                color: Theme.textMuted
+                QQC.ToolTip.visible: fullPath.hovered && truncated
+                QQC.ToolTip.text: text
+                HoverHandler { id: fullPath }
+            }
+            IconButton {
+                objectName: "ci-pop-close"
+                restColor: "transparent"
+                border.width: 0
+                label: I18n.t("review.close") + "  Esc"
+                onActivated: root.close()
+                Icon { anchors.centerIn: parent; name: "close"; size: Theme.fsMd; color: Theme.text }
+            }
+        }
         TaskCiPanel {
             id: panel
             Layout.fillWidth: true

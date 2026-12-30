@@ -40,6 +40,7 @@ Item {
     // name → { s: stroked path, f: filled path }
     readonly property var _glyphs: ({
         "search":        { s: _c(7.2, 7.2, 4.6) + "M10.6 10.6 13.6 13.6" },
+        "order":         { s: "M3 4h3M10 4h3M3 12h1M8 12h5M3 8h6M13 8h.2" + _c(8, 4, 1.65) + _c(11, 8, 1.65) + _c(6, 12, 1.65) },
         "filter":        { s: "M2.7 3.3h10.6l-4 5.4v4l-2.6-1.4v-2.6z" },
         "calendar":      { s: "M4 3h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM2 6.5h12M5.5 1.5v3M10.5 1.5v3" },
         "flag":          { s: "M3 15V2M3 2h9l-2 3.5L12 9H3" },

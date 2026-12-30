@@ -3,6 +3,7 @@
 // set from outside (a saved view) is split again.
 import QtQuick
 import QtTest
+import QtQuick.Controls as QQC
 import TodoCpp
 
 TestCase {
@@ -78,7 +79,13 @@ TestCase {
                 && label.mapToItem(profile, 0, 0).x >= 0
                 && label.mapToItem(profile, label.width, 0).x <= profile.width + 1);
             tryVerify(() => summary.visible && summary.truncated);
-            compare(summary.text, query);
+            const column = AppController.statuses.find(s => s.name.toLowerCase() === "on hold");
+            verify(summary.text.includes(column ? column.name : "On Hold"), summary.text);
+            verify(summary.text.includes(I18n.t("query.key.status")), summary.text);
+            verify(summary.text.includes(I18n.t("query.or").toLowerCase()), summary.text);
+            verify(summary.text.includes(I18n.t("query.is.blocked")), summary.text);
+            verify(!summary.text.includes("status:"), summary.text);
+            compare(input.QQC.ToolTip.text, query);
             input.forceActiveFocus(Qt.TabFocusReason);
             tryVerify(() => !summary.visible && input.autoScroll);
             compare(input.text, query);

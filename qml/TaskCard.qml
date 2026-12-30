@@ -83,7 +83,7 @@ Rectangle {
     }
     // Whether a point of the card (its own coordinates) is on the CI chip.
     function _onCiChip(x, y) {
-        if (mrDots.visible && mrDots.ci) {
+        if (mrDots.visible && mrDots.showCi && mrDots.ci) {
             const m = mrDots.mapFromItem(card, x, y);
             const pad = Theme.spXs;
             if (m.x >= -pad && m.y >= -pad && m.x <= mrDots.width + pad && m.y <= mrDots.height + pad) return true;
@@ -161,23 +161,32 @@ Rectangle {
     // border. Cursor (and Tab focus): the FocusRing on the card's edge, in
     // the cursor colour, with its halo inside. Selected: a filled card and a
     // check in a circle, no ring and no border of its own.
-    radius: Theme.radius
-    readonly property color _baseSurfaceColor: parentHighlighted ? Qt.tint(Theme.surfaceCard, Theme.accentSoft)
+    radius: Theme.cardRadius
+    // Accent is reserved for work the developer is actually doing:
+    // an active step, a running timer or the current branch.
+    readonly property bool _inHand: Style.fills && !card._done && !card._isArchived && card.taskId.length > 0
+        && (card._timing || (card._showStep && AppController.statusCategory(card.task.status) === "prog")
+            || (AppController.focusedTaskId === card.taskId
+            && (!card.task.profileId || card.task.profileId === AppController.activeProfileId)))
+    // Animate the resting surface only. Selection must appear in the same frame
+    // as its checkmark, even when the pointer is mid-hover.
+    property color _restingSurface: parentHighlighted ? Qt.tint(Theme.surfaceCard, Theme.accentSoft)
         : _isArchived ? Theme.withAlpha(Theme.surfaceCard, 0.55)
-        : markT.outOfScope && !_selected ? "transparent"
-        : _selected ? Qt.tint(Theme.surfaceCard, Theme.withAlpha(Theme.text, 0.09))
-        : hoverArea.containsMouse ? Theme.surfaceCardHover
+        : markT.outOfScope ? "transparent"
+        : _inHand && Workspace.surfaceStyle !== "minimal" ? (card.hovered ? Qt.tint(Theme.workFill, Theme.withAlpha(Theme.text, 0.035)) : Theme.workFill)
+        : card.hovered ? Theme.surfaceCardHover
         : (Workspace.surfaceStyle === "minimal" ? "transparent" : Theme.surfaceCard)
-    color: _baseSurfaceColor === "transparent" ? "transparent"
-         : (Workspace.hasBackground ? Theme.withAlpha(_baseSurfaceColor, 0.88) : _baseSurfaceColor)
-    Behavior on color { enabled: !card._selected; ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+    Behavior on _restingSurface { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+    readonly property color _baseSurfaceColor: _selected ? Qt.tint(Theme.surfaceCard, Theme.withAlpha(Theme.text, 0.09)) : _restingSurface
+    color: Workspace.hasBackground && _baseSurfaceColor.a > 0
+         ? Theme.withAlpha(_baseSurfaceColor, _baseSurfaceColor.a * 0.88) : _baseSurfaceColor
     border.color: card._dragging ? "transparent"
                 : _isStuck ? Theme.danger
                 : markT.conflict ? (Style.urgency ? Theme.danger : Theme.borderStrong)
                 : markT.pending ? (Style.urgency ? Theme.warning : Theme.borderStrong)
                 : Workspace.surfaceStyle === "outlined" ? Theme.borderStrong
                 : Workspace.surfaceStyle === "minimal" ? "transparent"
-                : Theme.cardBorder
+                : _inHand && !Theme.highContrast ? Theme.workEdge : Theme.cardBorder
     border.width: _isStuck && !card._dragging ? 2 : 1
     // A list's add/remove transitions fade this, not `opacity`, so the
     // archived dim below keeps its binding through them (APP-175).
@@ -231,16 +240,6 @@ Rectangle {
         }
     }
 
-    // Subtle top edge sheen + P0/P1 priority bar
-    Rectangle {
-        visible: card.color !== "transparent" && !card._dragging && Workspace.surfaceStyle !== "minimal"
-        anchors.top: parent.top
-        anchors.left: parent.left; anchors.right: parent.right
-        anchors.leftMargin: card.radius; anchors.rightMargin: card.radius
-        height: 1
-        color: Theme.withAlpha(Theme.text, Theme.dark ? 0.06 : 0.45)
-        z: 1
-    }
     Rectangle {
         objectName: "tc-priority-bar"
         visible: !card._isTicket && Style.urgency && !card._dragging && !!card.task
@@ -280,13 +279,18 @@ Rectangle {
 
     implicitWidth: parent ? parent.width : 260
     readonly property bool slim: card.width < Theme.px(184)
-    readonly property int cardPadding: card.slim ? Theme.spSm : Theme.spLg
-    implicitHeight: contentCol.implicitHeight + 2 * cardPadding
+    readonly property int cardPadding: card.slim ? Theme.spMd : Theme.spXl
+    // The edge is reserved even before hover. A click on a date, timer,
+    // parent or next step must never turn into a completion by surprise.
+    readonly property int actionInset: quickActionsPill.available
+        ? Math.max(cardPadding, Theme.px(24) + Theme.spXs) : cardPadding
+    implicitHeight: Math.max(contentCol.implicitHeight + 2 * cardPadding,
+                             quickActionsPill.available ? quickActionsPill.implicitHeight + 2 * Theme.spXs : 0)
 
     // A card is a button to assistive tech and to the Tab key.
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
-    Accessible.name: card.task ? ((card._isTicket ? (card._ticket.key || "") : card.task.id) + " " + card.task.title) : ""
+    Accessible.name: card.task ? (keyT.fullKey + " " + card.task.title) : ""
     Accessible.onPressAction: card.clicked()
     Keys.onReturnPressed: card.clicked()
     Keys.onEnterPressed: card.clicked()
@@ -310,7 +314,7 @@ Rectangle {
             if (card._ticket.remoteStatus && card._ticket.remoteColumn !== card.task.status)
                 parts.push(I18n.t("taskcard.trackerStatus").arg(card._ticket.remoteStatus));
         }
-        if (mrDots.visible)
+        if (mrDots.ciText || mrDots.mergeText)
             parts.push([mrDots.ciText, mrDots.mergeText].filter(s => s.length > 0).join(" · "));
         if (moveChip.visible && moveChip.tip.length > 0) parts.push(moveChip.tip);
         const labels = card.task.labels || [];
@@ -522,17 +526,12 @@ Rectangle {
         || card._attachmentCount > 0 || card._waiting !== undefined || card._isTicket
     readonly property bool _hasDetails: card._excerpt.length > 0 || (card._cl.total || 0) > 0 || card._hasFacts
         || localMarks.hasContent
-    // The detailed card (APP-281 A1) keeps the description's first line, the
-    // checklist and the pull request at rest; the other facts wait for the
-    // cursor as on a compact one.
-    // One line at rest, the most telling one: the pull request, else the
-    // checklist, else the description's first line. Three lines turned the
-    // board into a feed; the rest waits for the cursor.
-    // A merge / pull request at rest is its two dots, nothing more (dogfood
-    // 2026-10-20 item 9): it has no line of its own here.
-    readonly property string _restLine: !Style.detailedCards ? ""
-        : (card._cl.total || 0) > 0 ? "checklist"
-        : card._excerpt.length > 0 ? "excerpt" : ""
+    // A failed pipeline needs an action even on a compact board. Other
+    // preview text is opt-in. The checklist preview never repeats a step.
+    readonly property string _restLine: Workspace.cardField("branchPr") && card._ciDot === "failed" ? "failed"
+        : !Style.detailedCards || card._showStep ? ""
+        : Workspace.cardField("checklist") && !card._isTicket && (card._cl.total || 0) > 0 ? "checklist"
+        : Workspace.cardField("desc") && card._excerpt.length > 0 ? "excerpt" : ""
     readonly property bool _hasRestDetails: card._restLine.length > 0
     readonly property bool _alerting: card._isStuck || card._isArchived
 
@@ -541,7 +540,8 @@ Rectangle {
         z: 3 // Interactive rows take their own left clicks above the card drag surface.
         anchors.fill: parent
         anchors.margins: card.cardPadding
-        spacing: Theme.spSm
+        anchors.rightMargin: card.actionInset
+        spacing: card.slim ? Theme.spSm : Theme.spMd
 
         // Alerts: shown only when the card is out of step with something.
         RowLayout {
@@ -576,76 +576,6 @@ Rectangle {
                 font.pixelSize: Theme.fsXs
             }
             Item { Layout.fillWidth: true }
-        }
-
-        RowLayout {
-            objectName: "tc-header"
-            Layout.fillWidth: true
-            spacing: card.slim ? Theme.spXs : Theme.spSm
-            visible: Workspace.cardField("key") || (Workspace.cardField("priority") && Theme.priorityShown(priT.pri))
-            TicketSource {
-                objectName: "tc-source"
-                visible: card._isTicket && keyT.visible
-                provider: String(card._ticket.provider || "")
-            }
-            IssueTypeIcon {
-                objectName: "tc-issue-type"
-                visible: !sourceShown && typeName.length > 0
-                readonly property bool sourceShown: ["jira", "github", "gitlab"].includes(card._ticket.provider)
-                size: Theme.fsXs
-                typeName: card._isTicket ? String(card._ticket.issueType || "") : ""
-                Accessible.name: typeName
-            }
-            Text {
-                id: keyT
-                objectName: "tc-key"
-                visible: Workspace.cardField("key")
-                text: card._isTicket ? (card._ticket.displayKey || card._ticket.key || "") : (card.task ? card.task.id : "")
-                textFormat: Text.PlainText
-                // Metadata, so muted: accentStrong is white on a monochrome
-                // theme and the key was as loud as the title (VISU-3).
-                color: Theme.textMuted
-                font.family: Theme.fontMono
-                font.pixelSize: Theme.fsXs
-                // Reserve only what the visible source and priority use.
-                Layout.minimumWidth: 0
-                Layout.maximumWidth: implicitWidth
-                elide: Text.ElideLeft
-                wrapMode: Text.NoWrap
-                // A click copies the key (dogfood 2026-10-16: there was no
-                // way to copy it at all).
-                ClickArea {
-                    objectName: "tc-key-copy"
-                    label: I18n.t("taskcard.copyId")
-                    tip: (keyT.truncated ? keyT.text + " · " : "") + I18n.t("taskcard.copyId.tip")
-                    cursorShape: Qt.PointingHandCursor
-                    activeFocusOnTab: false
-                    onActivated: AppController.copyTaskKey(parent.text)
-                }
-            }
-            Item {
-                Layout.fillWidth: true
-                // Keep the readable end of a long project key to the left
-                // of the pointer actions. Never wrap the header on hover.
-                Layout.minimumWidth: quickActionsPill.visible && quickActionsPill.shown
-                    ? Math.max(0, quickActionsPill.implicitWidth - (priT.visible ? priT.implicitWidth : 0)) : 0
-            }
-            // P0 and P1 in bold, P0 only in quiet (R3-030); P2 and P3 are
-            // blank on every card, as H2-Board / Q-Board draw them.
-            Text {
-                id: priT
-                objectName: "tc-priority"
-                opacity: quickActionsPill.visible && quickActionsPill.shown ? 0 : 1
-                readonly property string pri: card.task ? String(card.task.priority || "") : ""
-                readonly property bool loud: pri === "P0" || pri === "P1"
-                visible: Workspace.cardField("priority") && Theme.priorityShown(pri)
-                textFormat: Text.PlainText
-                text: pri
-                color: loud ? Theme.priorityInk(pri) : Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-                font.weight: loud ? Theme.fwTitle : Theme.fwBody
-            }
         }
 
         RowLayout {
@@ -686,7 +616,7 @@ Rectangle {
             color: markT.gone ? Theme.textMuted : Theme.text
             font.strikeout: markT.gone
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
+            font.pixelSize: card.slim || Theme.compact ? Theme.fsMd : Theme.fsMd + Theme.px(1)
             font.weight: Theme.fwTaskTitle
             // H2-Board 1.35, Q-Board 1.4 (R3-031) of the em. A proportional
             // lineHeight multiplies the font's own leading (R4-021).
@@ -695,7 +625,7 @@ Rectangle {
             // Wrap, not WordWrap: a URL or a long identifier has no space to
             // break at and ran off the card (TASKS-27).
             wrapMode: Text.Wrap
-            maximumLineCount: 3
+            maximumLineCount: card.slim ? 4 : 3
             elide: Text.ElideRight
             HoverHandler { id: titleHover; enabled: titleT.truncated }
             QQC.ToolTip.visible: titleHover.hovered && titleT.truncated && !card._dragging && !card.menuOpen && !card.activeFocus
@@ -710,7 +640,362 @@ Rectangle {
             Layout.topMargin: Math.max(0, (titleT.lineHeight - height) / 2)
             task: card.task
             active: card._mrCandidate
+            showCi: card._restLine !== "failed"
         }
+        }
+
+        Text {
+            id: step
+            objectName: "tc-plan-step"
+            Layout.fillWidth: true
+            visible: card._showStep
+            textFormat: Text.PlainText
+            text: (card._cl.nextId ? "" : "→  ") + String(card._cl.next || "")
+            leftPadding: stepMark.visible ? stepMark.width + Theme.spSm : 0
+            ChecklistMark {
+                id: stepMark
+                visible: !!card._cl.nextId && step.visible
+                size: Theme.fsSm
+                anchors.left: parent.left
+                y: (step.font.pixelSize - height) / 2 + Theme.sp2xs
+            }
+            wrapMode: Text.Wrap
+            maximumLineCount: card.width < Theme.px(220) ? 3 : 2
+            elide: Text.ElideRight
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            color: stepClick.hovered ? Theme.text : Theme.textMuted
+            lineHeightMode: Text.FixedHeight
+            lineHeight: Math.round(font.pixelSize * 1.35)
+            ClickArea {
+                id: stepClick
+                enabled: step.visible && !!card._cl.nextId
+                visible: enabled
+                label: I18n.t("local.card.completeStep").arg(String(card._cl.next || ""))
+                tip: label
+                onActivated: AppController.toggleChecklistItem(card.taskId, card._cl.nextId)
+            }
+        }
+
+        // Pair the key and the date only when both fit. Measure the
+        // actual strings before layout, including the clock and priority.
+        // Never elide a time just to keep the metadata on a single row.
+        GridLayout {
+            id: foot
+            objectName: "tc-foot"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.topMargin: card._showStep && Style.fills ? Theme.spXs : 0
+            visible: hasSource || hasMeta
+            readonly property bool hasKey: Workspace.cardField("key") && !!keyT.fullKey
+            readonly property bool hasPriority: Workspace.cardField("priority") && Theme.priorityShown(priT.pri)
+            readonly property bool hasSource: hasKey || hasPriority
+            readonly property bool hasDue: Workspace.cardField("due") && dueT.dlText.length > 0
+            readonly property bool hasOther: (Workspace.cardField("timer") && card._timing)
+                || (!!card.task && !!card.task.recurrence && !card.detailsOpen) || progressRow.shown
+            readonly property bool hasMeta: hasDue || schedT.label.length > 0 || hasOther
+            readonly property int sourceWidth: Math.ceil((hasKey ? keyT.implicitWidth : 0)
+                + (providerIcon.visible ? providerIcon.implicitWidth + sourceRow.spacing : 0)
+                + (issueIcon.visible ? issueIcon.implicitWidth + sourceRow.spacing : 0)
+                + (hasPriority ? priT.implicitWidth + sourceRow.spacing : 0)) + 2
+            // A paired row includes a leading spacer, then the date icon and
+            // the caption. Count both gaps so the clock never disappears.
+            readonly property int dateWidth: Math.ceil(hasDue ? dueShort.advanceWidth : schedShort.advanceWidth)
+                + Theme.fsSm + 2 * Theme.spSm + 3
+            readonly property bool paired: hasSource && hasMeta && !hasOther && !card._sameDates
+                && contentCol.width >= sourceWidth + columnSpacing + dateWidth
+            // The separator belongs to the step, not to ordinary metadata.
+            Rectangle {
+                visible: card._showStep && Style.fills
+                Layout.columnSpan: foot.columns
+                Layout.fillWidth: true
+                Layout.bottomMargin: Theme.spXs
+                implicitHeight: 1
+                color: Theme.withAlpha(Theme.text, Theme.highContrast ? 0.38 : 0.14)
+            }
+            columns: paired ? 2 : 1
+            columnSpacing: Theme.spMd
+            rowSpacing: Theme.spXs
+            RowLayout {
+                id: sourceRow
+                objectName: "tc-header"
+                Layout.fillWidth: !foot.paired
+                Layout.maximumWidth: foot.paired ? foot.sourceWidth : Number.POSITIVE_INFINITY
+                Layout.minimumWidth: 0
+                spacing: card.slim ? Theme.spXs : Theme.spSm
+                visible: foot.hasSource
+                TicketSource {
+                    id: providerIcon
+                    objectName: "tc-source"
+                    visible: card._isTicket && keyT.visible && provider.length > 0
+                    provider: String(card._ticket.provider || "")
+                }
+                IssueTypeIcon {
+                    id: issueIcon
+                    objectName: "tc-issue-type"
+                    visible: keyT.visible && card._isTicket && !sourceShown && typeName.length > 0
+                    readonly property bool sourceShown: ["jira", "github", "gitlab"].includes(card._ticket.provider)
+                    size: Theme.fsXs
+                    typeName: card._isTicket ? String(card._ticket.issueType || "") : ""
+                    Accessible.name: typeName
+                }
+                TaskKeyText {
+                    id: keyT
+                    objectName: "tc-key"
+                    visible: foot.hasKey
+                    fullKey: card._isTicket ? (card._ticket.displayKey || card._ticket.key || "") : String(card.task?.id || "")
+                    // Metadata, so muted: accentStrong is white on a monochrome
+                    // theme and the key was as loud as the title (VISU-3).
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fsXs
+                    // Reserve only what the visible source and priority use.
+                    Layout.minimumWidth: 0
+                    availableWidth: Math.max(0, contentCol.width
+                        - (providerIcon.visible ? providerIcon.implicitWidth + sourceRow.spacing : 0)
+                        - (issueIcon.visible ? issueIcon.implicitWidth + sourceRow.spacing : 0)
+                        - (foot.hasPriority ? priT.implicitWidth + sourceRow.spacing : 0)
+                        - sourceRow.spacing)
+                    Layout.maximumWidth: Math.min(implicitWidth, availableWidth)
+                    // A click copies the key (dogfood 2026-10-16: there was no
+                    // way to copy it at all).
+                    ClickArea {
+                        objectName: "tc-key-copy"
+                        label: I18n.t("taskcard.copyId")
+                        tip: (keyT.truncated || keyT.abbreviated ? keyT.fullKey + " · " : "") + I18n.t("taskcard.copyId.tip")
+                        cursorShape: Qt.PointingHandCursor
+                        activeFocusOnTab: false
+                        onActivated: AppController.copyTaskKey(keyT.fullKey)
+                    }
+                }
+                Item { Layout.fillWidth: true; visible: !foot.paired }
+                // P0 and P1 in bold, P0 only in quiet (R3-030); P2 and P3 are
+                // blank on every card, as H2-Board / Q-Board draw them.
+                Text {
+                    id: priT
+                    objectName: "tc-priority"
+                    readonly property string pri: card.task ? String(card.task.priority || "") : ""
+                    readonly property bool loud: pri === "P0" || pri === "P1"
+                    visible: foot.hasPriority
+                    textFormat: Text.PlainText
+                    text: pri
+                    color: loud ? Theme.priorityInk(pri) : Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                    font.weight: loud ? Theme.fwTitle : Theme.fwBody
+                }
+            }
+            RowLayout {
+                id: dateRow
+                objectName: "tc-meta"
+                Layout.fillWidth: true
+                spacing: Theme.spSm
+                visible: foot.hasMeta
+                Layout.minimumWidth: 0
+                Item { Layout.fillWidth: true; visible: foot.paired }
+                Icon {
+                    visible: dueBox.visible || schedBox.visible
+                    objectName: "tc-date-icon"
+                    name: dueBox.visible ? "flag" : "calendar"
+                    size: Theme.fsSm
+                    color: dueBox.visible ? dueT.color : Theme.textDim
+                }
+                // The due line's box: its width comes from the row alone, so the
+                // text can pick the short form by it without feeding its own
+                // width back into the layout (a binding loop on "text").
+                Item {
+                    id: dueBox
+                    visible: Workspace.cardField("due") && dueT.dlText.length > 0
+                    clip: true
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: dueFull.advanceWidth + 1
+                    implicitHeight: dueT.implicitHeight
+                Text {
+                    id: dueT
+                    objectName: "tc-due"
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    readonly property int days: {
+                        if (!card.task || !card.task.deadline) return 99999;
+                        const dl = card.task.deadline;
+                        // An unset date arrives as an Invalid Date — truthy, but its
+                        // time is NaN, which used to render as "NaNd".
+                        if (!dl.getTime || isNaN(dl.getTime())) return 99999;
+                        return TaskDates.daysFrom(dl, AppController.today);
+                    }
+                    // Red is for a date already past, and only that (APP-179):
+                    // today and the next few days used to be red and amber too,
+                    // and a board of them read as a board of alarms.
+                    readonly property bool overdue: dlText.length > 0 && days < 0
+                    readonly property string dlText: {
+                        if (days === 99999) return "";
+                        const dl = card.task.deadline;
+                        // Finished or archived work is not overdue (PLAT-24).
+                        if ((card._done || card._isArchived) && days < 0) return "";
+                        // A task due at a clock time shows it; a bare date does not.
+                        let clock = "";
+                        // dueHasTime since schema v10; views that still hand over the
+                        // old single flag keep working.
+                        const timed = card.task.dueHasTime !== undefined ? card.task.dueHasTime : card.task.hasTime;
+                        if (timed && card.task.dueAt && card.task.dueAt.getHours) {
+                            clock = " " + I18n.fmtTime(card.task.dueAt);
+                        }
+                        return TaskDates.cardText(dl, false, AppController.today) + clock;
+                    }
+                    // Today and tomorrow are amber in the bold style (APP-262);
+                    // past, red; the quiet style says it in words only.
+                    readonly property bool near: dlText.length > 0 && (days === 0 || days === 1)
+                    // Where "19 д просрочки" does not fit beside the key and the
+                    // priority, the short form "−19 д": it was cut to
+                    // "19 д прос…" on most cards (A3-21, A6-15).
+                    readonly property string shortText: {
+                        if (!overdue) return dlText;
+                        const timed = card.task.dueHasTime !== undefined ? card.task.dueHasTime : card.task.hasTime;
+                        const clock = timed && card.task.dueAt && card.task.dueAt.getHours ? " " + I18n.fmtTime(card.task.dueAt) : "";
+                        return I18n.t("task.due.overdueShort").arg(-days) + clock;
+                    }
+                    // Still too long, the clock goes before the date is cut:
+                    // "сегодня 1…" said neither the day nor the time (b-20).
+                    readonly property string bareText: {
+                        if (days === 99999) return "";
+                        if (overdue) return I18n.t("task.due.overdueShort").arg(-days);
+                        return TaskDates.cardText(card.task.deadline, false, AppController.today);
+                    }
+                    readonly property string caption: !dlText.length || overdue ? dlText
+                        : I18n.t(card._sameDates ? "list.sameDate" : "list.due").arg(dlText)
+                    TextMetrics { id: dueFull; font: dueT.font; text: dueT.caption }
+                    TextMetrics { id: dueShort; font: dueT.font; text: dueT.shortText }
+                    // While a column resizes the layout can still report the
+                    // previous width. Never keep a clock wider than the card.
+                    readonly property real available: Math.min(dueBox.width, card.width - 2 * Theme.spLg - Theme.fsSm - Theme.spSm)
+                    textFormat: Text.PlainText
+                    text: available >= dueFull.advanceWidth ? caption
+                        : available >= dueShort.advanceWidth ? shortText
+                        : bareText
+                    Accessible.name: caption
+                    QQC.ToolTip.visible: dueHover.hovered && (truncated || text !== caption)
+                    QQC.ToolTip.text: caption
+                    HoverHandler { id: dueHover }
+                    // Never under the card edge: the Russian overdue text ran past
+                    // it with the number cut off (EYES-2).
+                    elide: Text.ElideRight
+                    color: overdue ? Theme.signalUrgent : near ? Theme.signalNow : Theme.textDim
+                    font.family: Theme.fontUi
+                    font.features: Theme.tabularNums
+                    font.pixelSize: Theme.fsXs
+                }
+                }
+                // A task with only a plan, no deadline, says when it is planned
+                // here, or it looked undated (TASKS-12). With a deadline too, the
+                // plan is one of the details. Wrapped in its own box like dueT so
+                // switching between label and bare never loops on width.
+                Item {
+                    id: schedBox
+                    visible: schedT.label.length > 0 && !dueT.visible
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: schedFull.advanceWidth + 1
+                    implicitHeight: schedT.implicitHeight
+                    Text {
+                        id: schedT
+                        objectName: "tc-scheduled"
+                        width: schedBox.width
+                        readonly property string label: card._schedLabel()
+                        // Without the clock when the line is short of room (b-20).
+                        readonly property string bare: card._schedLabel(true)
+                        readonly property string caption: label.length ? I18n.t("list.plan").arg(label) : ""
+                        TextMetrics { id: schedFull; font: schedT.font; text: schedT.caption }
+                        TextMetrics { id: schedShort; font: schedT.font; text: schedT.label }
+                        textFormat: Text.PlainText
+                        text: schedBox.width <= 0 || schedBox.width >= schedFull.advanceWidth ? caption
+                            : schedBox.width >= schedShort.advanceWidth ? label : bare
+                        Accessible.name: caption
+                        QQC.ToolTip.visible: planHover.hovered && (truncated || text !== caption)
+                        QQC.ToolTip.text: caption
+                        HoverHandler { id: planHover }
+                        elide: Text.ElideRight
+                        color: Theme.textDim
+                        font.family: Theme.fontUi
+                        font.features: Theme.tabularNums
+                        font.pixelSize: Theme.fsXs
+                    }
+                }
+                // A running timer is the one live fact, so it stays on the line;
+                // time already tracked is a detail. Click to stop.
+                Text {
+                    id: timerT
+                    objectName: "tc-timer"
+                    visible: Workspace.cardField("timer") && card._timing
+                    textFormat: Text.PlainText
+                    text: {
+                        return card._timerTick >= 0 && card.task && card._timing ? "● " + I18n.fmtElapsed(AppController.elapsedSecondsFor(card.task.id)) : "";
+                    }
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.features: Theme.tabularNums
+                    font.pixelSize: Theme.fsXs
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.margins: -4
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: if (card.task) AppController.stopTaskTimer(card.task.id)
+                    }
+                }
+                // A repeating task says so at rest, not only with the details
+                // open: it read as a one-off (A2-25).
+                Text {
+                    id: repeatMark
+                    objectName: "tc-repeat-mark"
+                    visible: !card.detailsOpen && !!(card.task && card.task.recurrence && String(card.task.recurrence).length > 0)
+                    textFormat: Text.PlainText
+                    text: "↻"
+                    color: Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                    Accessible.name: card._recurLabel(card.task ? card.task.recurrence : "")
+                }
+                Item { Layout.fillWidth: true; visible: !foot.paired }
+                RowLayout {
+                    id: progressRow
+                    objectName: "tc-progress"
+                    readonly property int total: card._subs.length || (card._cl.total || 0)
+                    readonly property int done: card._subs.length ? card._subs.filter(s => s.statusCategory === "done").length : (card._cl.done || 0)
+                    readonly property bool shown: total > 0 && (card._subs.length > 0 || (card._isTicket && (!card._showStep || card.detailsOpen) && Workspace.cardField("checklist")))
+                    visible: shown
+                    spacing: Theme.spXs
+                    Icon {
+                        name: "branch"
+                        visible: card._subs.length > 0
+                        size: Theme.fsXs
+                        color: Theme.textMuted
+                    }
+                    Rectangle {
+                        visible: !card._subs.length && card.width >= Theme.px(210)
+                        implicitWidth: Theme.px(42)
+                        implicitHeight: Theme.px(4)
+                        radius: height / 2
+                        color: Theme.panel3
+                        Rectangle {
+                            width: parent.width * progressRow.done / Math.max(1, progressRow.total)
+                            height: parent.height
+                            radius: parent.radius
+                            color: progressRow.done === progressRow.total ? Theme.success : Theme.accent
+                        }
+                    }
+                    Text {
+                        objectName: "tc-progress-count"
+                        textFormat: Text.PlainText
+                        text: progressRow.done + "/" + progressRow.total
+                        Accessible.name: card._subs.length ? I18n.t("relations.card.subtasks").arg(progressRow.done).arg(progressRow.total) : text
+                        font.family: Theme.fontUi
+                        font.features: Theme.tabularNums
+                        font.pixelSize: Theme.fsXs
+                        color: Theme.textMuted
+                    }
+                }
+            }
         }
 
         // Keep the child title in the same position as every other title.
@@ -738,7 +1023,7 @@ Rectangle {
                 text: card._parentKey + (card._parentTitle ? " · " + card._parentTitle : "")
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
-                maximumLineCount: 2
+                maximumLineCount: card.slim ? 3 : 2
                 elide: Text.ElideRight
                 color: parentClick.hovered ? Theme.accentStrong : Theme.textMuted
                 font.family: Theme.fontUi
@@ -754,36 +1039,6 @@ Rectangle {
                 onDoubleActivated: card.parentRequested(true)
                 Keys.onReturnPressed: (event) => { if (!event.isAutoRepeat) card.parentRequested(true); }
                 Keys.onEnterPressed: (event) => { if (!event.isAutoRepeat) card.parentRequested(true); }
-            }
-        }
-
-        Text {
-            id: step
-            objectName: "tc-plan-step"
-            Layout.fillWidth: true
-            visible: card._showStep
-            textFormat: Text.PlainText
-            text: (card._cl.nextId ? "" : "→  ") + String(card._cl.next || "")
-            leftPadding: stepMark.visible ? stepMark.width + Theme.spSm : 0
-            ChecklistMark {
-                id: stepMark
-                visible: !!card._cl.nextId && step.visible
-                size: Theme.fsSm
-                anchors.left: parent.left
-                y: (step.font.pixelSize - height) / 2 + Theme.sp2xs
-            }
-            wrapMode: Text.Wrap
-            maximumLineCount: 2
-            elide: Text.ElideRight
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
-            color: stepClick.hovered ? Theme.text : Theme.textMuted
-            ClickArea {
-                id: stepClick
-                enabled: step.visible && !!card._cl.nextId
-                visible: enabled
-                label: I18n.t("local.card.completeStep").arg(String(card._cl.next || ""))
-                onActivated: AppController.toggleChecklistItem(card.taskId, card._cl.nextId)
             }
         }
 
@@ -825,218 +1080,6 @@ Rectangle {
                 }
             }
         }
-        RowLayout {
-            objectName: "tc-meta"
-            Layout.fillWidth: true
-            spacing: Theme.spSm
-            visible: (Workspace.cardField("due") && dueT.dlText.length > 0) || schedT.label.length > 0
-                     || (Workspace.cardField("timer") && card._timing) || (!!card.task && !!card.task.recurrence && !card.detailsOpen)
-                     || progressRow.shown
-            Icon {
-                visible: dueBox.visible || schedBox.visible
-                objectName: "tc-date-icon"
-                name: dueBox.visible ? "flag" : "calendar"
-                size: Theme.fsSm
-                color: dueBox.visible ? dueT.color : Theme.textDim
-            }
-            // The due line's box: its width comes from the row alone, so the
-            // text can pick the short form by it without feeding its own
-            // width back into the layout (a binding loop on "text").
-            Item {
-                id: dueBox
-                visible: Workspace.cardField("due") && dueT.dlText.length > 0
-                clip: true
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                Layout.preferredWidth: dueFull.advanceWidth + 1
-                implicitHeight: dueT.implicitHeight
-            Text {
-                id: dueT
-                objectName: "tc-due"
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                readonly property int days: {
-                    if (!card.task || !card.task.deadline) return 99999;
-                    const dl = card.task.deadline;
-                    // An unset date arrives as an Invalid Date — truthy, but its
-                    // time is NaN, which used to render as "NaNd".
-                    if (!dl.getTime || isNaN(dl.getTime())) return 99999;
-                    return TaskDates.daysFrom(dl, AppController.today);
-                }
-                // Red is for a date already past, and only that (APP-179):
-                // today and the next few days used to be red and amber too,
-                // and a board of them read as a board of alarms.
-                readonly property bool overdue: dlText.length > 0 && days < 0
-                readonly property string dlText: {
-                    if (days === 99999) return "";
-                    const dl = card.task.deadline;
-                    // Finished or archived work is not overdue (PLAT-24).
-                    if ((card._done || card._isArchived) && days < 0) return "";
-                    // A task due at a clock time shows it; a bare date does not.
-                    let clock = "";
-                    // dueHasTime since schema v10; views that still hand over the
-                    // old single flag keep working.
-                    const timed = card.task.dueHasTime !== undefined ? card.task.dueHasTime : card.task.hasTime;
-                    if (timed && card.task.dueAt && card.task.dueAt.getHours) {
-                        clock = " " + I18n.fmtTime(card.task.dueAt);
-                    }
-                    return TaskDates.cardText(dl, false, AppController.today) + clock;
-                }
-                // Today and tomorrow are amber in the bold style (APP-262);
-                // past, red; the quiet style says it in words only.
-                readonly property bool near: dlText.length > 0 && (days === 0 || days === 1)
-                // Where "19 д просрочки" does not fit beside the key and the
-                // priority, the short form "−19 д": it was cut to
-                // "19 д прос…" on most cards (A3-21, A6-15).
-                readonly property string shortText: {
-                    if (!overdue) return dlText;
-                    const timed = card.task.dueHasTime !== undefined ? card.task.dueHasTime : card.task.hasTime;
-                    const clock = timed && card.task.dueAt && card.task.dueAt.getHours ? " " + I18n.fmtTime(card.task.dueAt) : "";
-                    return I18n.t("task.due.overdueShort").arg(-days) + clock;
-                }
-                // Still too long, the clock goes before the date is cut:
-                // "сегодня 1…" said neither the day nor the time (b-20).
-                readonly property string bareText: {
-                    if (days === 99999) return "";
-                    if (overdue) return I18n.t("task.due.overdueShort").arg(-days);
-                    return TaskDates.cardText(card.task.deadline, false, AppController.today);
-                }
-                readonly property string caption: !dlText.length || overdue ? dlText
-                    : I18n.t(card._sameDates ? "list.sameDate" : "list.due").arg(dlText)
-                TextMetrics { id: dueFull; font: dueT.font; text: dueT.caption }
-                TextMetrics { id: dueShort; font: dueT.font; text: dueT.shortText }
-                // While a column resizes the layout can still report the
-                // previous width. Never keep a clock wider than the card.
-                readonly property real available: Math.min(dueBox.width, card.width - 2 * Theme.spLg - Theme.fsSm - Theme.spSm)
-                textFormat: Text.PlainText
-                text: available >= dueFull.advanceWidth ? caption
-                    : available >= dueShort.advanceWidth ? shortText
-                    : bareText
-                Accessible.name: caption
-                QQC.ToolTip.visible: dueHover.hovered && (truncated || text !== caption)
-                QQC.ToolTip.text: caption
-                HoverHandler { id: dueHover }
-                // Never under the card edge: the Russian overdue text ran past
-                // it with the number cut off (EYES-2).
-                elide: Text.ElideRight
-                color: overdue ? Theme.signalUrgent : near ? Theme.signalNow : Theme.textDim
-                font.family: Theme.fontUi
-                font.features: Theme.tabularNums
-                font.pixelSize: Theme.fsXs
-            }
-            }
-            // A task with only a plan, no deadline, says when it is planned
-            // here, or it looked undated (TASKS-12). With a deadline too, the
-            // plan is one of the details. Wrapped in its own box like dueT so
-            // switching between label and bare never loops on width.
-            Item {
-                id: schedBox
-                visible: schedT.label.length > 0 && !dueT.visible
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                Layout.preferredWidth: schedFull.advanceWidth + 1
-                implicitHeight: schedT.implicitHeight
-                Text {
-                    id: schedT
-                    objectName: "tc-scheduled"
-                    width: schedBox.width
-                    readonly property string label: card._schedLabel()
-                    // Without the clock when the line is short of room (b-20).
-                    readonly property string bare: card._schedLabel(true)
-                    readonly property string caption: label.length ? I18n.t("list.plan").arg(label) : ""
-                    TextMetrics { id: schedFull; font: schedT.font; text: schedT.caption }
-                    TextMetrics { id: schedShort; font: schedT.font; text: schedT.label }
-                    textFormat: Text.PlainText
-                    text: schedBox.width <= 0 || schedBox.width >= schedFull.advanceWidth ? caption
-                        : schedBox.width >= schedShort.advanceWidth ? label : bare
-                    Accessible.name: caption
-                    QQC.ToolTip.visible: planHover.hovered && (truncated || text !== caption)
-                    QQC.ToolTip.text: caption
-                    HoverHandler { id: planHover }
-                    elide: Text.ElideRight
-                    color: Theme.textDim
-                    font.family: Theme.fontUi
-                    font.features: Theme.tabularNums
-                    font.pixelSize: Theme.fsXs
-                }
-            }
-            // A running timer is the one live fact, so it stays on the line;
-            // time already tracked is a detail. Click to stop.
-            Text {
-                id: timerT
-                objectName: "tc-timer"
-                visible: Workspace.cardField("timer") && card._timing
-                textFormat: Text.PlainText
-                text: {
-                    return card._timerTick >= 0 && card.task && card._timing ? "● " + I18n.fmtElapsed(AppController.elapsedSecondsFor(card.task.id)) : "";
-                }
-                color: Theme.textMuted
-                font.family: Theme.fontUi
-                font.features: Theme.tabularNums
-                font.pixelSize: Theme.fsXs
-                MouseArea {
-                    anchors.fill: parent
-                    anchors.margins: -4
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: if (card.task) AppController.stopTaskTimer(card.task.id)
-                }
-            }
-            // A repeating task says so at rest, not only with the details
-            // open: it read as a one-off (A2-25).
-            Text {
-                id: repeatMark
-                objectName: "tc-repeat-mark"
-                visible: !card.detailsOpen && !!(card.task && card.task.recurrence && String(card.task.recurrence).length > 0)
-                textFormat: Text.PlainText
-                text: "↻"
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-                Accessible.name: card._recurLabel(card.task ? card.task.recurrence : "")
-            }
-            Item { Layout.fillWidth: true }
-            RowLayout {
-                id: progressRow
-                objectName: "tc-progress"
-                readonly property int total: card._subs.length || (card._cl.total || 0)
-                readonly property int done: card._subs.length ? card._subs.filter(s => s.statusCategory === "done").length : (card._cl.done || 0)
-                readonly property bool shown: total > 0 && (card._subs.length > 0 || (card._isTicket && Workspace.cardField("checklist")))
-                visible: shown
-                spacing: Theme.spXs
-                Icon {
-                    name: "branch"
-                    visible: card._subs.length > 0
-                    size: Theme.fsXs
-                    color: Theme.textMuted
-                }
-                Rectangle {
-                    visible: !card._subs.length && card.width >= Theme.px(210)
-                    implicitWidth: Theme.px(42)
-                    implicitHeight: Theme.px(4)
-                    radius: height / 2
-                    color: Theme.panel3
-                    Rectangle {
-                        width: parent.width * progressRow.done / Math.max(1, progressRow.total)
-                        height: parent.height
-                        radius: parent.radius
-                        color: progressRow.done === progressRow.total ? Theme.success : Theme.accent
-                    }
-                }
-                Text {
-                    objectName: "tc-progress-count"
-                    textFormat: Text.PlainText
-                    text: progressRow.done + "/" + progressRow.total
-                    Accessible.name: card._subs.length ? I18n.t("relations.card.subtasks").arg(progressRow.done).arg(progressRow.total) : text
-                    font.family: Theme.fontUi
-                    font.features: Theme.tabularNums
-                    font.pixelSize: Theme.fsXs
-                    color: Theme.textMuted
-                }
-            }
-        }
-
         // Out of step with the tracker (X/N-Err-Tracker, R2-034); its own
         // line under the key: beside the date and priority it had no room.
         TrackerMark {
@@ -1139,7 +1182,7 @@ Rectangle {
                 Flow {
                     id: metaFlow
                     Layout.fillWidth: true
-                    visible: card.detailsOpen ? card._hasFacts : card._restLine === "pr"
+                    visible: card.detailsOpen ? card._hasFacts : card._restLine === "failed"
                     spacing: Theme.spLg
 
                     // Provider badge: which tracker this card mirrors
@@ -1224,7 +1267,7 @@ Rectangle {
                         readonly property string state: String(card._mr.state || prT.prState)
                         // "!481" once: the key line already says it on an
                         // MR card; then only merged / closed is left to say.
-                        readonly property bool refShown: prT.ref.length > 0 && keyT.text === prT.ref
+                        readonly property bool refShown: prT.ref.length > 0 && keyT.fullKey === prT.ref
                         readonly property string stateText: prT.state === "merged" || prT.state === "closed"
                                                             ? I18n.t("mr.state." + prT.state) : ""
                         visible: Workspace.cardField("branchPr") && card.detailsOpen && text.length > 0
@@ -1251,8 +1294,8 @@ Rectangle {
                     Rectangle {
                         id: ciChip
                         objectName: "tc-ci-chip"
-                        visible: Workspace.cardField("branchPr") && card.detailsOpen && ciT.text.length > 0
-                        width: ciRow.implicitWidth + 2 * Theme.spXs
+                        visible: Workspace.cardField("branchPr") && (card.detailsOpen || card._restLine === "failed") && ciT.text.length > 0
+                        width: Math.min(metaFlow.width, ciRow.implicitWidth + 2 * Theme.spXs)
                         height: ciRow.implicitHeight + Theme.sp2xs
                         radius: Theme.radiusSm
                         color: "transparent"
@@ -1263,6 +1306,7 @@ Rectangle {
                             anchors.centerIn: parent
                             spacing: Theme.sp2xs
                             Text {
+                                id: failedMark
                                 objectName: "tc-ci-mark"
                                 visible: card._ciDot === "failed"
                                 textFormat: Text.PlainText
@@ -1275,9 +1319,12 @@ Rectangle {
                             Text {
                                 id: ciT
                                 objectName: "tc-ci"
-                                text: card._ciChipText
+                                text: card._ciDot === "failed" && !card.detailsOpen ? I18n.t("ci.state.failed") : card._ciChipText
+                                width: Math.max(0, Math.min(implicitWidth, metaFlow.width - 2 * Theme.spXs
+                                    - (failedMark.visible ? failedMark.width + ciRow.spacing : 0)))
+                                elide: Text.ElideRight
                                 textFormat: Text.PlainText
-                                color: Theme.textMuted
+                                color: card._ciDot === "failed" && !card.detailsOpen ? Theme.signalUrgent : Theme.textMuted
                                 font.family: Theme.fontUi
                                 font.features: Theme.tabularNums
                                 font.pixelSize: Theme.fsXs
@@ -1327,7 +1374,7 @@ Rectangle {
                     // under the cursor, from what was already read.
                     Text {
                         objectName: "tc-mr-threads"
-                        readonly property var brief: card.detailsOpen && mrDots.visible && AppController.mrThreadsRevision >= 0
+                        readonly property var brief: card.detailsOpen && card._mrCandidate && AppController.mrThreadsRevision >= 0
                             ? AppController.mrThreadsBrief(card.taskId) : ({})
                         visible: (brief.count || 0) > 0
                         text: visible ? I18n.count(brief.count, "waits.card")
@@ -1561,7 +1608,7 @@ Rectangle {
         onPressed: (mouse) => {
             card.homeX = card.x; card.homeY = card.y; didDrag = false;
             card._dragCancelled = false;
-            if (mouse.button === Qt.RightButton) card.contextMenu().popup();
+            if (mouse.button === Qt.RightButton) card.contextMenu().popup(card, mouse.x, mouse.y);
         }
         onPositionChanged: {
             if (!card._dragging) return;
@@ -1630,21 +1677,22 @@ Rectangle {
         readonly property bool editable: !card._isArchived && !card._statusLocked
         readonly property bool shown: (card.hovered || qaDetailsCA.keyboardFocused || qaTimerCA.keyboardFocused
                                       || qaDoneCA.keyboardFocused) && !card.menuOpen
-        visible: !card._dragging && card.taskId.length > 0 && (quickActionsPill.editable || card._hasDetails)
+        readonly property bool available: card.taskId.length > 0 && (quickActionsPill.editable || card._hasDetails)
+        visible: !card._dragging && available
         opacity: quickActionsPill.shown ? 1 : 0
         enabled: quickActionsPill.shown
         anchors.top: parent.top
         anchors.right: parent.right
-        anchors.topMargin: Theme.spSm
-        anchors.rightMargin: Theme.spSm
-        implicitWidth: qaRow.implicitWidth + 2 * Theme.sp2xs
-        implicitHeight: Theme.px(24)
+        anchors.topMargin: Math.max(Theme.spXs, Math.min(card.cardPadding - Theme.spXs, (card.height - implicitHeight) / 2))
+        anchors.rightMargin: Theme.spXs
+        implicitWidth: Theme.px(24)
+        implicitHeight: qaRow.implicitHeight + 2 * Theme.sp2xs
         radius: Theme.radiusPill
         color: Theme.panel2
         border.width: 1
         border.color: Theme.borderStrong
 
-        RowLayout {
+        ColumnLayout {
             id: qaRow
             anchors.centerIn: parent
             spacing: Theme.sp2xs
@@ -1663,7 +1711,7 @@ Rectangle {
                 }
                 ClickArea {
                     id: qaDetailsCA
-                    enabled: card.hovered && quickActionsPill.visible && !card.menuOpen
+                    enabled: quickActionsPill.shown && quickActionsPill.visible && !card.menuOpen
                     label: I18n.t(card.detailsOpen ? "task.quickCollapse" : "task.quickExpand")
                     onActivated: card._expansion = card.detailsOpen ? -1 : 1
                 }
@@ -1683,7 +1731,7 @@ Rectangle {
                 }
                 ClickArea {
                     id: qaTimerCA
-                    enabled: card.hovered && quickActionsPill.visible
+                    enabled: quickActionsPill.shown && quickActionsPill.visible
                     label: card._timing ? I18n.t("today.pauseFocus") : I18n.t("task.quickTimer")
                     onActivated: {
                         TaskTimer.request(card.Window.window, card.taskId, true);
@@ -1705,7 +1753,7 @@ Rectangle {
                 }
                 ClickArea {
                     id: qaDoneCA
-                    enabled: card.hovered && quickActionsPill.visible
+                    enabled: quickActionsPill.shown && quickActionsPill.visible
                     label: I18n.t(IntegrationActivity.taskCompletionKey(card.task, card._done, false))
                     onActivated: AppController.toggleDone([card.taskId])
                 }
@@ -1736,7 +1784,7 @@ Rectangle {
     }
     // The first red CI on a card (coach mark "ciRed", dogfood 2026-10-22):
     // the chip, its key and the popover with what failed.
-    readonly property bool _ciRed: card.visible && ciChip.visible && card._ciDot === "failed"
+    readonly property bool _ciRed: card.visible && card.detailsOpen && ciChip.visible && card._ciDot === "failed"
     function _offerCiRed() {
         if (card._ciRed && card.task && !AppController.coachMarkSeen("ciRed"))
             AppController.offerCoachMark("ciRed", { taskId: String(card.task.id || "") });

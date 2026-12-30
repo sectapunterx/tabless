@@ -41,15 +41,29 @@ SettingsRow {
                 color: ccDot.modelData.length ? ccDot.modelData : Theme.accent
                 border.color: ccDot.picked ? Theme.text : Theme.border
                 border.width: ccDot.picked ? 2 : 1
+                Icon {
+                    anchors.centerIn: parent
+                    visible: ccDot.picked
+                    name: "check"
+                    size: Theme.fsSm
+                    color: Theme.textOn(ccDot.color)
+                }
                 ClickArea {
                     id: dotAction
                     objectName: ccDot.objectName + "-click"
                     label: ccDot.index === 0 ? I18n.t("settings.appearance.cursorColor.accent")
                                              : I18n.t("swatch.name").arg(ccDot.index)
                     role: Accessible.RadioButton
+                    tip: label + " · " + String(ccDot.color)
                     checkable: true
                     checked: ccDot.picked
                     activeFocusOnTab: checked || activeFocus || (ccRow.selectedIndex < 0 && ccDot.index === 0)
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                            ccRow.choose(event.key === Qt.Key_Home ? 0 : ccRow.options.length - 1);
+                            event.accepted = true;
+                        }
+                    }
                     Keys.onLeftPressed: ccRow.choose(ccDot.index - 1)
                     Keys.onRightPressed: ccRow.choose(ccDot.index + 1)
                     Keys.onUpPressed: if (ccDot.index >= swatches.columns) ccRow.choose(ccDot.index - swatches.columns)

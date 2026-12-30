@@ -29,6 +29,72 @@ TestCase {
         return o;
     }
 
+    function test_calendar_source_tabs_and_close_button_preserve_the_draft() {
+        const card = make('import TodoCpp; CalendarSubscriptionsCard { width: 460; embedded: true }');
+        const link = findChild(card, "calsub-kind-link");
+        const dav = findChild(card, "calsub-kind-caldav");
+        const address = findChild(card, "calsub-link");
+        const name = findChild(card, "calsub-name");
+        name.text = "Team";
+        link.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Right);
+        tryVerify(() => dav.activeFocus && dav.selected && dav.activeFocusOnTab);
+        verify(!link.activeFocusOnTab);
+        keyClick(Qt.Key_Left);
+        tryVerify(() => link.activeFocus && link.selected && link.activeFocusOnTab);
+        verify(!dav.activeFocusOnTab);
+        compare(name.text, "Team");
+        address.text = "https://calendar.example.com/team.ics";
+        const guard = findChild(card, "calendar-source-discard");
+        keyClick(Qt.Key_Right);
+        tryCompare(guard, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(guard, "visible", false);
+        compare(card.addKind, "link");
+        compare(address.text, "https://calendar.example.com/team.ics");
+        compare(name.text, "Team");
+        verify(link.activeFocusOnTab && !dav.activeFocusOnTab);
+        compare(card.addError, "");
+        compare(AppController.calendarSubscriptions.length, 0);
+        let closed = false;
+        card.closeRequested.connect(() => card.confirmClose(() => closed = true));
+        const close = findChild(card, "calsub-close");
+        tryVerify(() => close.visible && close.width > 0);
+        mouseClick(close);
+        tryCompare(guard, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(guard, "visible", false);
+        compare(address.text, "https://calendar.example.com/team.ics");
+        compare(name.text, "Team");
+        verify(!closed);
+        verify(card.hasInput);
+        compare(card.addError, "");
+        compare(AppController.calendarSubscriptions.length, 0);
+    }
+
+    function test_source_choices_fit_narrow_cards_at_large_scale() {
+        AppController.appSettingsJson = JSON.stringify({ appearance: { uiScale: 1.5 } });
+        const card = make('import TodoCpp; CalendarSubscriptionsCard { width: 340; embedded: true }');
+        const choices = findChild(card, "calsub-kind");
+        const link = findChild(card, "calsub-kind-link");
+        const dav = findChild(card, "calsub-kind-caldav");
+        const name = findChild(card, "calsub-name");
+        const close = findChild(card, "calsub-close");
+        function fits(item) {
+            if (!item || !item.visible || item.width <= 0 || item.height <= 0) return false;
+            const p = item.mapToItem(card, 0, 0);
+            return p.x >= 0 && p.y >= 0 && p.x + item.width <= card.width + .5
+                && p.y + item.height <= card.height + .5;
+        }
+        tryVerify(() => {
+            if (![choices, link, dav, name, close].every(fits)) return false;
+            const fieldsY = name.mapToItem(choices, 0, 0).y;
+            return (dav.x >= link.x + link.width || dav.y >= link.y + link.height)
+                && Math.max(link.y + link.height, dav.y + dav.height) <= choices.height + .5
+                && fieldsY >= choices.height;
+        }, 2000, "source buttons stay separate and above the input fields");
+    }
+
     function test_switching_or_closing_a_draft_asks_before_discarding() {
         const card = make('import TodoCpp; CalendarSubscriptionsCard { width: 460 }');
         const address = findChild(card, "calsub-link");

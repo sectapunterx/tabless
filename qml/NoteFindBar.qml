@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
 // Find in the open note (dogfood 2026-10-30): Ctrl+F with the keyboard in
@@ -256,22 +255,31 @@ Rectangle {
         columnSpacing: Theme.spSm
         rowSpacing: Theme.spXs
 
-        QQC.TextField {
+        DesktopField {
             id: field
             objectName: "note-find-field"
-            QQC.ContextMenu.menu: TextEditMenu { editor: field }
             Layout.columnSpan: root.compact ? 3 : 1
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             Layout.preferredWidth: Theme.px(200)
             placeholderText: root.placeholder
             Accessible.name: placeholderText
-            placeholderTextColor: Theme.textDim
+            placeholderTextColor: Theme.textMuted
             color: Theme.text
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
-            leftPadding: Theme.spSm
-            background: Item { implicitHeight: Theme.px(26) }
+            leftPadding: findGlyph.visible ? findGlyph.width + 2 * Theme.spSm : Theme.spSm
+            background: Item { implicitHeight: Theme.px(28) }
+            Icon {
+                id: findGlyph
+                visible: field.width >= Theme.px(158)
+                anchors.left: parent.left
+                anchors.leftMargin: Theme.spSm
+                anchors.verticalCenter: parent.verticalCenter
+                name: "search"
+                size: Theme.fsSm
+                color: Theme.textMuted
+            }
             onTextChanged: if (root.visible) root._search(root.current >= 0 ? root.matches[root.current] : -1)
             Keys.onShortcutOverride: event => {
                 if (field.inputMethodComposing) return;
@@ -305,6 +313,7 @@ Rectangle {
         }
         Text {
             id: countText
+            font.features: Theme.tabularNums
             objectName: "note-find-count"
             Layout.minimumWidth: 0
             Layout.maximumWidth: root.compact ? Theme.px(90) : Theme.px(138)
@@ -319,7 +328,7 @@ Rectangle {
             font.pixelSize: Theme.fsXs
         }
         Repeater {
-            model: [{ glyph: "↑", delta: -1, label: "notes.find.prev" }, { glyph: "↓", delta: 1, label: "notes.find.next" }]
+            model: [{ glyph: "arrow-up", delta: -1, label: "notes.find.prev" }, { glyph: "arrow-down", delta: 1, label: "notes.find.next" }]
             delegate: Rectangle {
                 id: stepButton
                 required property var modelData
@@ -331,13 +340,11 @@ Rectangle {
                 border.color: Theme.border
                 enabled: root.totalMatches > 0 && !root.searching
                 opacity: enabled ? 1 : 0.5
-                Text {
+                Icon {
                     anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: stepButton.modelData.glyph
-                    color: Theme.textMuted
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsXs
+                    name: stepButton.modelData.glyph
+                    color: stepCA.hovered ? Theme.text : Theme.textMuted
+                    size: Theme.fsSm
                 }
                 ClickArea {
                     id: stepCA

@@ -10,7 +10,7 @@ import TodoCpp
 ColumnLayout {
     id: root
     objectName: "task-ci"
-    spacing: Theme.spXs
+    spacing: Theme.spSm
 
     property string taskId: ""
     property int rev: 0
@@ -24,6 +24,12 @@ ColumnLayout {
     readonly property var ci: root.rev >= 0 && root.taskId.length > 0 && AppController.mrRevision >= 0
         ? AppController.ciOf(root.taskId) : ({})
     readonly property string ciState: String(root.ci.state || "")
+    readonly property color stateColor: root.cached || !root.ciState ? Theme.textMuted
+             : root.ciState === "failed" ? Theme.signalUrgent : root.ciState === "success" ? Theme.success : Theme.text
+    readonly property bool canFindLog: !!root.logJob && !!root.logText && root.visible
+    function searchLog() {
+        if (root.canFindLog) logFind.open();
+    }
     readonly property string runKey: String(root.ci.key || "")
     readonly property var target: root.taskId && AppController.mrRevision >= 0
         && AppController.reviewPollingRevision >= 0 && AppController.pausedFeatures.length >= 0
@@ -41,7 +47,7 @@ ColumnLayout {
     }
     // Expire the label once. This never triggers an extra background read.
     readonly property string checkedLabel: root.validTime(root.checked)
-        ? I18n.t("ci.checked").arg(I18n.fmtDateTime(new Date(root.checked), "dayMonth")) : I18n.t("ci.saved")
+        ? I18n.t("ci.checked").arg(I18n.fmtDateTime(new Date(root.checked), "dayMonth")) : root.ciState ? I18n.t("ci.saved") : ""
     property bool expired: true
     onSummaryInEntryChanged: Qt.callLater(root.checkAge)
     function checkAge() {
@@ -96,6 +102,25 @@ ColumnLayout {
     Component.onCompleted: if (root.visible) AppController.noteFeatureUsed("ciPanel")
 
     property var jobs: []
+    // Keep a single selectable log below its own job, even in a large
+    // pipeline. Moving to another page never starts a fetch or a retry.
+    readonly property int jobsPerPage: 12
+    property int firstJob: 0
+    readonly property int throughJob: Math.min(root.firstJob + root.jobsPerPage, root.jobs.length)
+    function showPage(first) {
+        if (first < 0 || first >= root.jobs.length || first === root.firstJob) return;
+        root.logJob = "";
+        root.logText = "";
+        root.logError = "";
+        root.logLoading = false;
+        root.firstJob = first;
+    }
+    function jobTime(seconds) {
+        const s = Math.max(0, Math.round(Number(seconds || 0)));
+        return s >= 3600 ? I18n.fmtMinutes(Math.floor(s / 60))
+             : s >= 60 ? I18n.t("ci.dur.ms").arg(Math.floor(s / 60)).arg(s % 60)
+             : I18n.t("ci.dur.s").arg(s);
+    }
     property string jobsError: ""
     property bool jobsLoading: false
     property string logJob: ""
@@ -132,6 +157,7 @@ ColumnLayout {
         // A dismissed excerpt stays closed for this visit. Returning to the
         // same failed run starts a new visit even in a reused list popover.
         root.inspectedRun = "";
+        root.firstJob = 0;
         root.jobs = [];
         root.jobsError = "";
         root.jobsLoading = false;
@@ -146,9 +172,11 @@ ColumnLayout {
         AppController.fetchCiJobs(root.taskId);
     }
     function openLog(job) {
-        if (root.logJob === job.id && root.logLoading) return;
         if (root.logJob === job.id) {
-            root.logJob = "";   // a second click folds it
+            root.logJob = "";   // A slow read can also be folded. Ignore its late answer.
+            root.logLoading = false;
+            root.logText = "";
+            root.logError = "";
             return;
         }
         root.logJob = job.id;
@@ -174,7 +202,11 @@ ColumnLayout {
         function onCiJobsLoaded(taskId: string, jobs: var, error: string) {
             if (taskId !== root.taskId) return;
             if (root.ciState.length > 0 && root.ciState !== "failed" && root.ciState !== "running") return;
-            if (root.logJob && !Array.from(jobs).some(job => job.id === root.logJob)) root._reset();
+            if (root.logJob) {
+                const index = Array.from(jobs).findIndex(job => job.id === root.logJob);
+                if (index < 0) root._reset();
+                else root.firstJob = Math.floor(index / root.jobsPerPage) * root.jobsPerPage;
+            } else if (root.firstJob >= jobs.length) root.firstJob = 0;
             root.jobsLoading = false;
             root.jobs = jobs;
             root.jobsError = error;
@@ -212,7 +244,8 @@ ColumnLayout {
             PillButton {
                 objectName: "ci-retry-send"
                 text: I18n.t("ci.retry")
-                enabled: !root.busy && retryDialog.key === root.runKey && retryDialog.targetId === root.targetKey && root.target.canRetry === true
+                enabled: !root.busy && !root.target.retryNeedsRead && retryDialog.key === root.runKey
+                         && retryDialog.task === root.taskId && retryDialog.targetId === root.targetKey && root.target.canRetry === true
                 onClicked: {
                     retryDialog.close();
                     AppController.ciCommand(retryDialog.task, retryDialog.targetId, retryDialog.key, "retry", String(retryDialog.job.id))
@@ -225,18 +258,27 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         spacing: Theme.spSm
+        Icon {
+            visible: !!root.ciState && root.ciState !== "unknown"
+            name: root.ciState === "failed" ? "close" : root.ciState === "success" ? "check"
+                  : root.ciState === "running" ? "progress" : "ring"
+            color: root.stateColor
+            size: Theme.fsMd
+            Accessible.ignored: true
+        }
         Text {
             objectName: "task-ci-state"
+            Layout.minimumWidth: 0
             Layout.fillWidth: true
-            text: (root.cached && root.ciState ? I18n.t("ci.lastKnown") + " · " : "")
+            text: (root.cached && root.ciState && root.ciState !== "unknown" ? I18n.t("ci.lastKnown") + " · " : "")
                   + I18n.t("ci.state." + (root.ciState || "unknown"))
-                  + (root.ci.pipeline ? " · #" + root.ci.pipeline : "") + (root.ci.sha ? " · " + root.ci.sha : "")
+                  + (root.ci.pipeline ? " · #" + root.ci.pipeline : "")
             textFormat: Text.PlainText
-            elide: Text.ElideRight
-            color: !root.cached && root.ciState === "failed" ? Theme.signalUrgent : Theme.text
+            wrapMode: Text.Wrap
+            color: root.stateColor
             font.family: Theme.fontUi
-            font.pixelSize: root.inspectFailure ? Theme.fsMd : Theme.fsSm
-            font.weight: Theme.fwTitle
+            font.pixelSize: root.inspectFailure ? Theme.fsLg : Theme.fsMd
+            font.weight: Theme.fwHeading
         }
         // Always there with a request: the run's link, else the request's
         // pipelines / checks page (GitLab keeps no link without web_url).
@@ -244,12 +286,32 @@ ColumnLayout {
             objectName: "task-ci-open"
             visible: String(root.ci.url || "").length > 0
             textFormat: Text.PlainText
-            text: I18n.t("ci.short.pipeline")
-            color: openCA.hovered ? Theme.text : Theme.textMuted
+            text: I18n.t(root.ci.gitlab ? "ci.short.pipeline" : "ci.short.checks")
+            color: openCA.hovered ? Theme.text : Theme.link
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
             font.underline: true
-            ClickArea { id: openCA; label: parent.text; onActivated: AppController.openExternalLink(root.ci.url) }
+            ClickArea {
+                id: openCA
+                label: parent.text
+                tip: label + "\n" + root.ci.url
+                onActivated: AppController.openExternalLink(root.ci.url)
+            }
+        }
+    }
+
+    Rectangle {
+        objectName: "task-ci-progress"
+        visible: root.ciState === "running" && Number(root.ci.total) > 0
+        Layout.fillWidth: true
+        implicitHeight: Theme.px(4)
+        color: Theme.panel3
+        radius: Theme.radiusXs
+        Rectangle {
+            height: parent.height
+            width: parent.width * Math.min(1, Math.max(0, Number(root.ci.done || 0)) / Math.max(1, Number(root.ci.total || 1)))
+            color: root.cached ? Theme.textMuted : Theme.accent
+            radius: parent.radius
         }
     }
 
@@ -266,7 +328,9 @@ ColumnLayout {
             Layout.column: 0
             Layout.row: 0
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             text: [
+                root.ci.sha,
                 root.ciState === "running" && Number(root.ci.total) > 0
                     ? I18n.t("ci.pop.progress").arg(root.ci.done || 0).arg(root.ci.total) : "",
                 root.checkedLabel
@@ -277,23 +341,29 @@ ColumnLayout {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsXs
         }
-        RowLayout {
+        GridLayout {
             id: checks
+            columns: root.width >= refresh.implicitWidth + (watch.visible ? watch.implicitWidth + columnSpacing : 0) ? 2 : 1
             Layout.row: actions.together ? 0 : 1
             Layout.column: actions.together ? 1 : 0
             Layout.columnSpan: actions.together ? 1 : 2
             visible: root.target.canReadCi === true
-            spacing: Theme.spSm
+            rowSpacing: Theme.spXs
+            columnSpacing: Theme.spSm
             PillButton {
+                id: refresh
                 objectName: "task-ci-refresh"
-                small: root.inspectFailure
+                small: true
                 enabled: !root.busy
                 text: I18n.t(root.busy ? "ci.checking" : "ci.refresh")
                 onClicked: AppController.ciCommand(root.taskId, root.targetKey, root.runKey, "refresh", "")
             }
             PillButton {
+                id: watch
                 objectName: "task-ci-watch"
-                small: root.inspectFailure
+                small: true
+                selected: !!root.target.watching
+                actionHint: text + "\n" + I18n.t("ci.priority")
                 visible: root.target.watch === true && (root.target.watching || root.detailsOpen || root.ciState === "running" || root.ciState === "unknown" || !root.ciState)
                 enabled: !root.busy
                 text: I18n.t(root.target.watching ? "ci.unwatch" : "ci.watch")
@@ -306,6 +376,7 @@ ColumnLayout {
             Layout.column: actions.together ? 2 : 1
             objectName: "task-ci-details"
             small: true
+            selected: root.detailsOpen
             text: I18n.t("review.details") + (root.detailsOpen ? " ▴" : " ▾")
             onClicked: root.detailsOpen = !root.detailsOpen
         }
@@ -343,32 +414,6 @@ ColumnLayout {
         font.pixelSize: Theme.fsSm
     }
 
-    PillButton {
-        objectName: "task-ci-history"
-        visible: root.history.length > 0
-        small: true
-        text: I18n.t("ci.previous")
-        selected: root.historyOpen
-        onClicked: root.historyOpen = !root.historyOpen
-    }
-    Repeater {
-        model: root.historyOpen ? root.history : []
-        delegate: Text {
-            id: earlier
-            required property var modelData
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            text: [I18n.fmtDateTime(new Date(earlier.modelData.at), "dayMonth"),
-                   I18n.t("ci.state." + earlier.modelData.state),
-                   earlier.modelData.pipeline ? "#" + earlier.modelData.pipeline : "",
-                   String(earlier.modelData.run || "").slice(0, 9)].filter(Boolean).join(" · ")
-            color: Theme.textMuted
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
-        }
-    }
-
     Text {
         visible: root.jobsLoading
         textFormat: Text.PlainText
@@ -383,87 +428,126 @@ ColumnLayout {
         Layout.fillWidth: true
         textFormat: Text.PlainText
         text: I18n.t("ci.jobsUnavailable") + " · " + root.jobsError
-        wrapMode: Text.WordWrap
-        color: Theme.textDim
+        wrapMode: Text.Wrap
+        color: Theme.warning
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
     }
 
+    // The single editor below follows the selected job. No stack of old
+    // logs is retained when a different job or a new pipeline is selected.
+    property Item openRow: null
     Repeater {
-        model: root.jobs
+        model: root.jobs.length <= root.jobsPerPage ? root.jobs
+               : Array.from(root.jobs).slice(root.firstJob, root.throughJob)
         delegate: ColumnLayout {
             id: jobRow
             required property var modelData
             Layout.fillWidth: true
-            spacing: Theme.sp2xs
+            Layout.minimumWidth: 0
+            spacing: Theme.spXs
             readonly property bool open: root.logJob === jobRow.modelData.id
-            // Something to unfold under it: a log, or the check's own words.
             readonly property bool readable: jobRow.modelData.hasLog !== false
                                              || String(jobRow.modelData.summary || "").length > 0
-            RowLayout {
+            readonly property string name: String(modelData.name || "")
+                    + (modelData.stage && modelData.stage !== modelData.name ? " · " + modelData.stage : "")
+            onOpenChanged: {
+                if (open) root.openRow = jobRow;
+                else if (root.openRow === jobRow) root.openRow = null;
+            }
+            Component.onCompleted: if (open) root.openRow = jobRow
+            GridLayout {
                 objectName: "task-ci-job-" + jobRow.modelData.id
                 Layout.fillWidth: true
-                spacing: Theme.spXs
-                Text {
-                    textFormat: Text.PlainText
-                    text: "✕"
-                    color: Theme.danger
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                    Accessible.ignored: true
-                }
-                Text {
+                Layout.minimumWidth: 0
+                columns: root.width >= Theme.px(180) + jobActions.implicitWidth ? 2 : 1
+                rowSpacing: Theme.spXs
+                columnSpacing: Theme.spSm
+                RowLayout {
                     Layout.fillWidth: true
-                    text: jobRow.modelData.name + (jobRow.modelData.stage && jobRow.modelData.stage !== jobRow.modelData.name
-                            ? "  · " + jobRow.modelData.stage : "")
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    color: Theme.text
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                }
-                Text {
-                    visible: Number(jobRow.modelData.seconds || 0) > 0
-                    Layout.rightMargin: Theme.spSm
-                    textFormat: Text.PlainText
-                    text: I18n.fmtMinutes(Math.max(1, Math.round(Number(jobRow.modelData.seconds) / 60)))
-                    color: Theme.textMuted
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsXs
-                    font.features: Theme.tabularNums
-                }
-                // A check read by `gh pr checks` has no log here and no
-                // words of its own: its page, "Открыть ↗" (dogfood 2026-10-22).
-                Text {
-                    objectName: "task-ci-job-link"
-                    readonly property string url: String(jobRow.modelData.url || "")
-                    visible: !jobRow.readable && url.length > 0
-                    textFormat: Text.PlainText
-                    text: I18n.t("ci.pop.open")
-                    color: linkCA.hovered ? Theme.text : Theme.textMuted
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsXs
-                    font.underline: true
-                    ClickArea {
-                        id: linkCA
-                        label: I18n.t("ci.openJob") + " · " + jobRow.modelData.name
-                        onActivated: AppController.openExternalLink(parent.url)
+                    Layout.minimumWidth: 0
+                    spacing: Theme.spXs
+                    Icon {
+                        name: "close"
+                        color: Theme.danger
+                        size: Theme.fsSm
+                        Accessible.ignored: true
+                    }
+                    Text {
+                        objectName: "task-ci-job-name-" + jobRow.modelData.id
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: jobRow.name
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        color: nameArea.hovered ? Theme.link : Theme.textStrong
+                        font.family: Theme.fontUi
+                        font.weight: Theme.fwTitle
+                        font.pixelSize: Theme.fsSm
+                        ClickArea {
+                            id: nameArea
+                            enabled: jobRow.readable
+                            activeFocusOnTab: false
+                            label: jobCA.label
+                            tip: jobRow.name
+                            onActivated: root.openLog(jobRow.modelData)
+                        }
+                    }
+                    Text {
+                        visible: Number(jobRow.modelData.seconds || 0) > 0
+                        textFormat: Text.PlainText
+                        text: root.jobTime(jobRow.modelData.seconds)
+                        color: Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                        font.features: Theme.tabularNums
                     }
                 }
-                // "лог ▸": the end of this job's log, here.
-                Text {
-                    visible: root.target.canRetry === true && jobRow.modelData.hasLog === true && jobRow.modelData.retryable !== false
-                    objectName: "task-ci-retry-" + jobRow.modelData.id
-                    text: I18n.t("ci.retry")
-                    textFormat: Text.PlainText
-                    color: retryArea.hovered ? Theme.text : Theme.textMuted
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsXs
-                    ClickArea {
-                        id: retryArea
-                        enabled: !root.busy
-                        label: I18n.t("ci.retryTitle").arg(jobRow.modelData.name)
-                        onActivated: {
+                RowLayout {
+                    id: jobActions
+                    spacing: Theme.spSm
+                    // A check read by gh may have only a link to its result.
+                    Text {
+                        objectName: "task-ci-job-link"
+                        readonly property string url: String(jobRow.modelData.url || "")
+                        visible: !jobRow.readable && url.length > 0
+                        textFormat: Text.PlainText
+                        text: I18n.t("ci.pop.open")
+                        color: linkCA.hovered ? Theme.text : Theme.link
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        font.underline: true
+                        ClickArea {
+                            id: linkCA
+                            label: I18n.t("ci.openJob") + " · " + jobRow.modelData.name
+                            onActivated: AppController.openExternalLink(parent.url)
+                        }
+                    }
+                    Text {
+                        visible: jobRow.readable
+                        textFormat: Text.PlainText
+                        text: !jobRow.modelData.hasLog ? I18n.t("review.details") + (jobRow.open ? " ▾" : " ▸")
+                              : I18n.t(jobRow.open ? "ci.panel.logOpen" : "ci.panel.log")
+                        color: jobCA.hovered ? Theme.text : Theme.link
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        ClickArea {
+                            id: jobCA
+                            objectName: "task-ci-job-open"
+                            label: I18n.t(jobRow.open ? "ci.closeDetails" : "ci.openDetails").arg(jobRow.modelData.name)
+                            onActivated: root.openLog(jobRow.modelData)
+                        }
+                    }
+                    PillButton {
+                        objectName: "task-ci-retry-" + jobRow.modelData.id
+                        visible: root.target.canRetry === true && jobRow.modelData.hasLog === true && jobRow.modelData.retryable !== false
+                        small: true
+                        enabled: !root.busy && !root.target.retryNeedsRead
+                        text: I18n.t("ci.retry")
+                        actionHint: I18n.t("ci.retryTitle").arg(jobRow.modelData.name)
+                        onClicked: {
                             retryDialog.task = root.taskId;
                             retryDialog.key = root.runKey;
                             retryDialog.targetId = root.targetKey;
@@ -472,37 +556,35 @@ ColumnLayout {
                         }
                     }
                 }
-                Text {
-                    visible: jobRow.readable
-                    textFormat: Text.PlainText
-                    text: !jobRow.modelData.hasLog ? I18n.t("review.details") + (jobRow.open ? " ▾" : " ▸")
-                          : jobRow.open && root.inspectFailure && root.jobs.length === 1 && !root.detailsOpen
-                          ? I18n.t("ci.short.log") + " ▾" : I18n.t(jobRow.open ? "ci.panel.logOpen" : "ci.panel.log")
-                    color: jobCA.hovered || jobRow.open ? Theme.text : Theme.textMuted
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsXs
-                    ClickArea {
-                        id: jobCA
-                        objectName: "task-ci-job-open"
-                        label: I18n.t(jobRow.open ? "ci.closeDetails" : "ci.openDetails").arg(jobRow.modelData.name)
-                        onActivated: root.openLog(jobRow.modelData)
-                    }
-                }
             }
-            // A check run's own words (GitHub), before its log.
-            Text {
-                visible: jobRow.open && String(jobRow.modelData.summary || "").length > 0
-                Layout.fillWidth: true
-                Layout.leftMargin: Theme.spLg
-                text: jobRow.modelData.summary || ""
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                maximumLineCount: 8
-                elide: Text.ElideRight
-                color: Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
-            }
+        }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        visible: root.jobs.length > root.jobsPerPage
+        IconButton {
+            objectName: "task-ci-jobs-prev"
+            label: I18n.t("ci.previousJobs")
+            enabled: root.firstJob > 0
+            glyph: "←"
+            onActivated: root.showPage(root.firstJob - root.jobsPerPage)
+        }
+        Text {
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            text: I18n.t("ci.jobsPage").arg(root.firstJob + 1).arg(root.throughJob).arg(root.jobs.length)
+            textFormat: Text.PlainText
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+        }
+        IconButton {
+            objectName: "task-ci-jobs-next"
+            label: I18n.t("ci.nextJobs")
+            enabled: root.throughJob < root.jobs.length
+            glyph: "→"
+            onActivated: root.showPage(root.throughJob)
         }
     }
 
@@ -520,9 +602,21 @@ ColumnLayout {
     // The first diagnostic with nearby lines and the log's end.
     ColumnLayout {
         objectName: "task-ci-log"
+        parent: root.openRow || root
         visible: root.logJob.length > 0
         Layout.fillWidth: true
         spacing: Theme.spXs
+        SelectableText {
+            visible: !!root._openJob.summary
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            text: String(root._openJob.summary || "")
+            textFormat: TextEdit.PlainText
+            wrapMode: TextEdit.Wrap
+            color: Theme.text
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+        }
         Text {
             visible: root.logText.length > 0 && (!root.inspectFailure || root.detailsOpen || root.jobs.length > 1)
             Layout.fillWidth: true
@@ -546,9 +640,9 @@ ColumnLayout {
         Text {
             objectName: "task-ci-log-unavailable"
             visible: !root.logLoading && root.logText.length === 0
-                     && (root._openJob.hasLog !== false || !!root._openJob.url)
+                     && (root._openJob.hasLog !== false || (!!root._openJob.url && !root._openJob.summary))
             Layout.fillWidth: true
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: root._openJob.hasLog === false ? I18n.t("ci.logElsewhere")
                   : root.logError ? I18n.t("ci.logUnavailable") + " " + root.logError : I18n.t("ci.logEmpty")
@@ -643,7 +737,16 @@ ColumnLayout {
             visible: root.logText.length > 0 || String(root._openJob.url || "").length > 0
             Layout.fillWidth: true
             Layout.preferredHeight: childrenRect.height
-            spacing: Theme.spLg
+            spacing: Theme.spMd
+            IconButton {
+                objectName: "task-ci-log-search"
+                visible: root.canFindLog
+                restColor: "transparent"
+                border.width: 0
+                label: I18n.t("ci.findLog") + "  " + AppController.keyText("Ctrl+F")
+                onActivated: root.searchLog()
+                Icon { anchors.centerIn: parent; name: "search"; size: Theme.fsSm; color: Theme.textMuted }
+            }
             Text {
                 objectName: "task-ci-log-copy"
                 visible: root.logText.length > 0
@@ -691,6 +794,32 @@ ColumnLayout {
                     onActivated: AppController.openExternalLink(String(root._openJob.url).split(/[?#]/)[0].replace(/\/$/, "") + "/raw")
                 }
             }
+        }
+    }
+
+    PillButton {
+        objectName: "task-ci-history"
+        visible: root.history.length > 0
+        small: true
+        text: I18n.t("ci.previous")
+        selected: root.historyOpen
+        onClicked: root.historyOpen = !root.historyOpen
+    }
+    Repeater {
+        model: root.historyOpen ? root.history : []
+        delegate: Text {
+            id: earlier
+            required property var modelData
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            text: [I18n.fmtDateTime(new Date(earlier.modelData.at), "dayMonth"),
+                   I18n.t("ci.state." + earlier.modelData.state),
+                   earlier.modelData.pipeline ? "#" + earlier.modelData.pipeline : "",
+                   String(earlier.modelData.run || "").slice(0, 9)].filter(Boolean).join(" · ")
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsXs
         }
     }
 }

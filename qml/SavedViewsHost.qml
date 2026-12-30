@@ -121,48 +121,42 @@ Item {
         return root.toggle(list[n - 1].id);
     }
 
-    // What a view would capture, one line: the dialog shows it under the name.
-    function describe(state) {
-        const parts = [];
-        if (state.query && state.query.length > 0) parts.push(state.query);
-        if (state.priorities && state.priorities.length > 0) parts.push(state.priorities.join(","));
-        if (state.archived) parts.push(I18n.t("filter.archived"));
-        if (state.view === "board" && state.sort && state.sort !== "manual")
-            parts.push(I18n.t("filter.sortBy") + " " + I18n.t("filter.sort." + state.sort));
-        parts.push(I18n.t("siderail." + state.view));
+    function screenTitle(view) {
+        if (view === "timeline" || view === "list") return I18n.t("lens.list");
+        if (view === "week" || view === "month" || view === "archive")
+            return I18n.t("siderail." + view);
+        return I18n.t("lens.board");
+    }
+
+    function describe(state, query) {
+        const parts = [root.screenTitle(state.view)];
+        const terms = QueryWords.label(query === undefined ? state.query : query, state.priorities);
+        if (terms.length) parts.push(terms);
+        if (state.archived && state.view !== "archive" && !QueryWords.asksArchived(query === undefined ? state.query : query))
+            parts.push(I18n.t("savedview.dialog.withArchive"));
+        if (state.view === "board" && state.sort && state.sort !== "manual") {
+            const descending = state.sort.endsWith("-desc");
+            const sort = descending ? state.sort.slice(0, -5) : state.sort;
+            parts.push(I18n.t("filter.sort." + sort) + (descending ? " ↓" : " ↑"));
+        }
         return parts.join(" · ");
     }
 
-    // A name to start from: the query when there is one, else the chips, else
-    // the view's own name — something the user can accept with one Enter.
-    // A query as a name (X-Dlg-Small, R3-077): "статус:заблокировано p0" →
-    // "Заблокировано · P0" — the values, not the keys.
     function readableQuery(raw) {
-        const parts = String(raw).trim().match(/(?:[^\s"]+:)?"[^"]*"|\S+/g) || [];
-        const words = parts.map(w => {
-            let v = w.indexOf(":") > 0 && !/^https?:/i.test(w) ? w.slice(w.indexOf(":") + 1) : w;
-            v = v.replace(/^"|"$/g, "");
-            // "is:open" in the language of the UI: "Open · P1" in a Russian
-            // one was English (PERSONA-18).
-            if (/^is:/i.test(w)) {
-                const said = I18n.t("query.is." + v.toLowerCase());
-                if (said.indexOf("query.") !== 0) v = said;
-            }
-            return /^p[0-3]$/i.test(v) ? v.toUpperCase() : v;
-        }).filter(v => v.length > 0);
-        const out = words.join(" · ");
+        const out = QueryWords.label(raw, [], true);
         return out.length > 0 ? out.charAt(0).toUpperCase() + out.slice(1) : "";
     }
     function suggestName(state) {
         const q = root.readableQuery(state.query || "");
-        if (q.length > 0) return q.length > 40 ? q.slice(0, 39) + "…" : q;
+        if (q.length > 0) return q.length > 60 ? q.slice(0, 59).replace(/[\uD800-\uDBFF]$/, "") + "…" : q;
         if (state.priorities && state.priorities.length > 0) return state.priorities.join(" · ");
-        return I18n.t("siderail." + state.view);
+        return root.screenTitle(state.view);
     }
 
     function openSave() {
         const s = root.currentState();
         nameDialog.targetId = "";
+        nameDialog.openingState = s;
         nameDialog.paletteQuery = false;
         nameDialog.openFor("save", root.suggestName(s), s.query || "", AppController.savedViews.length + 1);
     }
@@ -174,7 +168,9 @@ Item {
         s.priorities = [];
         nameDialog.targetId = "";
         nameDialog.paletteQuery = true;
-        nameDialog.includeArchived = !!includeArchived;
+        s.archived = !!includeArchived;
+        s.showDone = false;
+        nameDialog.openingState = s;
         nameDialog.openFor("save", root.suggestName(s), s.query, AppController.savedViews.length + 1);
     }
     function openRename(id) {
@@ -189,6 +185,7 @@ Item {
         const v = AppController.savedView(id);
         if (!v.id) return;
         nameDialog.targetId = id;
+        nameDialog.openingState = v;
         nameDialog.openFor("edit", v.name, v.query || "", 0);
     }
     function updateActive() {
@@ -213,7 +210,11 @@ Item {
         // Opened from the command line: the view is its query alone and the
         // filters on screen stay as they are.
         property bool paletteQuery: false
-        property bool includeArchived: false
+        property var openingState: ({})
+        onQueryChanged: if (nameDialog.editingQuery && nameDialog.visible)
+            nameDialog.suggest(root.suggestName(Object.assign({}, nameDialog.openingState, {query: nameDialog.query})))
+        summary: nameDialog.visible && nameDialog.mode !== "rename"
+                 ? root.describe(nameDialog.openingState, nameDialog.query) : ""
         onNamed: (name) => {
             if (nameDialog.mode === "rename") {
                 AppController.renameSavedView(nameDialog.targetId, name);
@@ -222,23 +223,22 @@ Item {
             if (nameDialog.mode === "edit") {
                 const v = AppController.savedView(nameDialog.targetId);
                 if (!v.id) return;
-                AppController.renameSavedView(v.id, name);
-                AppController.updateSavedView(v.id, { query: nameDialog.query.trim(), priorities: v.priorities, sort: v.sort,
+                AppController.updateSavedView(v.id, { name: name, query: nameDialog.query.trim(), priorities: v.priorities, sort: v.sort,
                                                       archived: v.archived, showDone: v.showDone, view: v.view });
                 if (root.activeId === v.id) root.apply(v.id);
                 return;
             }
-            const st = root.currentState();
-            st.query = nameDialog.query.trim();
+            const st = Object.assign({}, nameDialog.openingState, {query: nameDialog.query.trim()});
             if (nameDialog.paletteQuery) {
-                st.priorities = [];
-                st.archived = nameDialog.includeArchived;
-                st.showDone = false;
                 AppController.saveView(name, st);
                 return;
             }
             const id = AppController.saveView(name, st);
-            if (id.length > 0) root.activeId = id;
+            if (id.length > 0) {
+                if (root.host && st.query !== nameDialog.openingState.query)
+                    root.host.searchText = st.query;
+                root.activeId = id;
+            }
         }
     }
     readonly property alias nameDialog: nameDialog

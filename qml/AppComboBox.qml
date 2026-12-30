@@ -108,13 +108,20 @@ ComboBox {
         let desired = Theme.px(180);
         if (!box.popup || !box.popup.visible || box.width >= Theme.px(420)) return desired;
         const inset = 2 * (Theme.spLg + Theme.spXs) + Theme.fsMd + Theme.spXl;
+        // A selected project may be far beyond the first visible batch.
+        if (box.currentIndex >= 64 && box.currentIndex < box.count)
+            desired = Math.min(Theme.px(420), Math.max(desired, metrics.advanceWidth(box.textAt(box.currentIndex)) + inset));
         for (let i = 0; i < Math.min(64, box.count); ++i) {
             desired = Math.max(desired, metrics.advanceWidth(box.textAt(i)) + inset);
             if (desired >= Theme.px(420)) return Theme.px(420);
         }
         return Math.ceil(desired);
     }
-    HoverHandler { enabled: box.enabled; cursorShape: Qt.PointingHandCursor }
+    HoverHandler { id: fieldHover; enabled: box.enabled; cursorShape: Qt.PointingHandCursor }
+    ToolTip.visible: box.enabled && !box.popup.visible && !!valueText && valueText.visible && valueText.truncated
+                     && (fieldHover.hovered || box.visualFocus)
+    ToolTip.delay: 500
+    ToolTip.text: box.displayText
 
     font.pixelSize: Theme.fsMd
 
@@ -132,6 +139,7 @@ ComboBox {
         }
         Text {
             id: valueText
+            objectName: "combo-value"
             x: ringMark.visible ? ringMark.x + ringMark.width + Theme.spSm : parent._lead
             width: Math.max(0, parent.width - x - box.indicator.width - Theme.spMd)
             height: parent.height
@@ -163,6 +171,10 @@ ComboBox {
         implicitHeight: Math.max(Theme.px(28), implicitContentHeight + 2 * Theme.spXs)
         Accessible.name: row.label
         Accessible.selected: row.current
+        ToolTip.visible: box.popup.visible && rowLabel.truncated && (row.hovered
+                         || (row.highlighted && AppController.keyboardNavigation))
+        ToolTip.delay: 500
+        ToolTip.text: row.label
         HoverHandler { cursorShape: Qt.PointingHandCursor }
         highlighted: (box.typedIndex >= 0 ? box.typedIndex : box.highlightedIndex) === row.index
         leftPadding: Theme.spLg
@@ -186,6 +198,8 @@ ComboBox {
                 horizontalAlignment: Text.AlignHCenter
             }
             Text {
+                id: rowLabel
+                objectName: "combo-row-label"
                 width: Math.max(0, row.availableWidth - Theme.fsMd - Theme.spMd)
                 anchors.verticalCenter: parent.verticalCenter
                 text: row.label

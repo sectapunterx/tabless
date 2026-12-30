@@ -280,6 +280,7 @@ TestCase {
             cp.openWith("refundretry");
             tryCompare(cp, "opened", true);
             tryVerify(() => cp._selectedEntry && cp._selectedEntry.taskId === id);
+            tryVerify(() => cp._cardFits && !!findChild(cp.contentItem, "cmd-preview-step-0"));
             const first = findChild(cp.contentItem, "cmd-preview-step-0");
             const second = findChild(cp.contentItem, "cmd-preview-step-1");
             verify(first && second);
@@ -298,6 +299,40 @@ TestCase {
     }
     // IDIOT-SHELL-8: Ctrl+K then an impatient Enter marked the card under the
     // cursor Done — the selection starts below the task's actions.
+    function test_planned_time_never_becomes_an_empty_deadline() {
+        const d = AppController.newTaskDraft("todo");
+        d._isNew = true;
+        d.title = "palprobe planwithoutdeadline";
+        d.scheduledAt = new Date(2031, 3, 25, 16, 20);
+        d.scheduledHasTime = true;
+        verify(AppController.saveTask(d));
+        const win = make('import QtQuick; import TodoCpp; Window { width: 1400; height: 590; visible: true; property alias palettePopup: cp; CommandPalette { id: cp } }');
+        const cp = win.palettePopup;
+        try {
+            cp.openWith("planwithoutdeadline");
+            tryCompare(cp, "opened", true);
+            tryVerify(() => cp._cardFits && cp._selectedEntry && cp._selectedEntry.taskId === d.id);
+            const preview = findChild(cp.contentItem, "cmd-preview");
+            tryVerify(() => preview && preview.visible && preview.plan.length > 0);
+            compare(preview.due, "");
+            verify(preview.plan.includes(I18n.fmtTime(d.scheduledAt)));
+            compare(cp._selectedEntry.sub, preview.plan);
+            verify(!findChild(preview, "cmd-preview-fact-0").visible);
+            verify(findChild(preview, "cmd-preview-fact-1").visible);
+            win.width = 426;
+            win.height = 380;
+            tryVerify(() => !cp._cardFits && cp.x >= 0 && cp.x + cp.width <= win.width
+                      && cp.y >= 0 && cp.y + cp.height <= win.height);
+            tryVerify(() => findChild(cp.contentItem, "cmd-field").activeFocus);
+            compare(cp._selectedEntry.taskId, d.id);
+        } finally {
+            cp.close();
+            win.close();
+            AppController.deleteTask(d.id);
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_empty_line_does_not_start_on_a_task_action() {
         const id = _probeTask("palprobe context card");
         const cp = make('import TodoCpp; CommandPalette { }');

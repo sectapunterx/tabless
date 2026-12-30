@@ -166,9 +166,9 @@ Item {
             Layout.fillWidth: true
             textFormat: Text.PlainText
             text: I18n.t("first.title")
-            color: root.quiet ? Theme.textMuted : Theme.text
+            color: Theme.text
             font.family: Theme.fontDisplay
-            font.pixelSize: root.quiet ? Theme.fsLg : Theme.fsXl
+            font.pixelSize: root.quiet || col.width < Theme.px(450) ? Theme.fsXl : Theme.fsDayTitleSmall
             font.weight: root.quiet ? Theme.fwBody : Theme.fwHeading
             wrapMode: Text.WordWrap
             Accessible.role: Accessible.Heading
@@ -196,11 +196,11 @@ Item {
             Layout.topMargin: root.quiet ? Theme.spLg : Theme.spXl
             implicitHeight: root.quiet ? Theme.px(44) : Theme.px(50)
             radius: root.quiet ? 0 : Theme.radiusXl
-            color: root.quiet ? "transparent" : Theme.bg2
+            color: root.quiet ? "transparent" : input.activeFocus ? Theme.workFill : Theme.surfaceCard
             border.width: root.quiet ? 0 : 1
             // Only real focus looks active: the brightest edge at rest read
             // as a caret that was not there (PERSONA-2).
-            border.color: input.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong
+            border.color: input.activeFocus ? (AppController.keyboardNavigation ? Theme.focusRing : Theme.workEdge) : Theme.borderStrong
             Rectangle {
                 visible: root.quiet
                 anchors.bottom: parent.bottom
@@ -255,8 +255,8 @@ Item {
                         : root._reminder.found ? I18n.t("first.reviewTime")
                         : root._preview.ticketTaken ? I18n.t("first.reviewTicket") : I18n.t("common.add")
                     primary: true
-                    solid: Style.fills
-                    small: true
+                    keyHint: !root.quiet && enabled && col.width >= Theme.px(540) ? "Enter" : ""
+                    small: root.quiet || col.width < Theme.px(490)
                     onClicked: root.submit()
                 }
             }

@@ -30,6 +30,7 @@ QQC.Dialog {
     width: Theme.popupWidth(Theme.px(820), parent)
     height: Theme.popupHeight(implicitHeight, parent)
     readonly property bool compact: !!parent && parent.height < Theme.px(640)
+    readonly property bool narrow: availableWidth < Theme.px(520)
     padding: compact ? Theme.spMd : Theme.inset
     QQC.Overlay.modal: ModalScrim {}
     PopupArrival { popup: root }
@@ -130,7 +131,7 @@ QQC.Dialog {
                 Layout.fillWidth: true
                 textFormat: TextEdit.PlainText
                 text: root.vaultResult.path || root.info.path || ""
-                color: Theme.text
+                color: Theme.textMuted
                 font.family: Theme.fontMono
                 font.pixelSize: Theme.fsSm
                 wrapMode: TextEdit.WrapAnywhere
@@ -146,72 +147,98 @@ QQC.Dialog {
                     ? Theme.warning : Theme.text
                 wrapMode: Text.Wrap
             }
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                visible: root.reviewing
-                spacing: Theme.spSm
-                IconButton {
-                    objectName: "note-source-prev-change"
-                    glyph: "↑"
-                    enabled: !!root.comparison.prevChange
-                    opacity: enabled ? 1 : 0.4
-                    label: I18n.t("notes.file.prevChange") + " · Shift+F7"
-                    onActivated: root.showPage(root.comparison.prevChange)
+                visible: root.reviewing && (Number(root.comparison.changes || 0) > 1 || Number(root.comparison.pages || 0) > 1)
+                columns: root.narrow ? 1 : 2
+                columnSpacing: Theme.spMd
+                rowSpacing: Theme.spSm
+                RowLayout {
+                    visible: Number(root.comparison.changes || 0) > 1 || !!root.comparison.prevChange || !!root.comparison.nextChange
+                    Layout.fillWidth: true
+                    spacing: Theme.spSm
+                    IconButton {
+                        objectName: "note-source-prev-change"
+                        glyph: "↑"
+                        enabled: !!root.comparison.prevChange
+                        opacity: enabled ? 1 : 0.4
+                        label: I18n.t("notes.file.prevChange") + " · Shift+F7"
+                        onActivated: root.showPage(root.comparison.prevChange)
+                    }
+                    Text {
+                        color: Theme.text
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        text: root.comparison.change
+                            ? I18n.t("notes.file.change").arg(root.comparison.change).arg(root.comparison.changes)
+                            : I18n.t("notes.file.unchanged")
+                    }
+                    IconButton {
+                        objectName: "note-source-next-change"
+                        glyph: "↓"
+                        enabled: !!root.comparison.nextChange
+                        opacity: enabled ? 1 : 0.4
+                        label: I18n.t("notes.file.nextChange") + " · F7"
+                        onActivated: root.showPage(root.comparison.nextChange)
+                    }
+                    Item { Layout.fillWidth: true }
                 }
-                Text {
-                    color: Theme.text
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                    text: root.comparison.change
-                        ? I18n.t("notes.file.change").arg(root.comparison.change).arg(root.comparison.changes)
-                        : I18n.t("notes.file.unchanged")
+                Item {
+                    // Keep the page arrows in one place when a single change
+                    // is already in view and there is nothing to jump to.
+                    visible: !root.narrow && Number(root.comparison.changes || 0) <= 1
+                        && !root.comparison.prevChange && !root.comparison.nextChange
+                    Layout.fillWidth: true
                 }
-                IconButton {
-                    objectName: "note-source-next-change"
-                    glyph: "↓"
-                    enabled: !!root.comparison.nextChange
-                    opacity: enabled ? 1 : 0.4
-                    label: I18n.t("notes.file.nextChange") + " · F7"
-                    onActivated: root.showPage(root.comparison.nextChange)
-                }
-                Item { Layout.fillWidth: true }
-                IconButton {
-                    objectName: "note-source-prev-page"
-                    glyph: "←"
-                    enabled: root.comparison.page > 1
-                    opacity: enabled ? 1 : 0.4
-                    label: I18n.t("notes.file.prevPage")
-                    onActivated: root.showPage(root.comparison.page - 1)
-                }
-                Text {
-                    color: Theme.textMuted
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                    text: I18n.t("notes.file.page").arg(root.comparison.page || 1).arg(root.comparison.pages || 1)
-                }
-                IconButton {
-                    objectName: "note-source-next-page"
-                    glyph: "→"
-                    enabled: root.comparison.page < root.comparison.pages
-                    opacity: enabled ? 1 : 0.4
-                    label: I18n.t("notes.file.nextPage")
-                    onActivated: root.showPage(root.comparison.page + 1)
+                RowLayout {
+                    visible: Number(root.comparison.pages || 0) > 1
+                    Layout.alignment: root.narrow ? Qt.AlignLeft : Qt.AlignRight
+                    spacing: Theme.spSm
+                    IconButton {
+                        objectName: "note-source-prev-page"
+                        glyph: "←"
+                        enabled: root.comparison.page > 1
+                        opacity: enabled ? 1 : 0.4
+                        label: I18n.t("notes.file.prevPage")
+                        onActivated: root.showPage(root.comparison.page - 1)
+                    }
+                    Text {
+                        color: Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        text: I18n.t("notes.file.page").arg(root.comparison.page || 1).arg(root.comparison.pages || 1)
+                    }
+                    IconButton {
+                        objectName: "note-source-next-page"
+                        glyph: "→"
+                        enabled: root.comparison.page < root.comparison.pages
+                        opacity: enabled ? 1 : 0.4
+                        label: I18n.t("notes.file.nextPage")
+                        onActivated: root.showPage(root.comparison.page + 1)
+                    }
                 }
             }
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
                 visible: root.reviewing
-                spacing: root.compact ? Theme.spMd : Theme.spLg
+                columns: root.narrow ? 1 : 2
+                columnSpacing: Theme.spLg
+                rowSpacing: Theme.spSm
                 Repeater {
                     model: ["before", "after"]
                     delegate: ColumnLayout {
                         id: changePane
                         required property string modelData
+                        // "before" is always the file, independent of which side changed.
+                        readonly property bool incoming: root.status === "disk" ? modelData === "before" : modelData === "after"
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         Layout.preferredWidth: 1
                         Text {
                             Layout.fillWidth: true
-                            color: Theme.textMuted
+                            color: Theme.textStrong
+                            font.weight: Theme.fwTitle
+                            wrapMode: Text.Wrap
                             text: I18n.t("notes.file." + changePane.modelData).arg(root.comparison[changePane.modelData + "Line"] || 1)
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsSm
@@ -219,7 +246,9 @@ QQC.Dialog {
                         QQC.ScrollView {
                             id: scroller
                             Layout.fillWidth: true
-                            Layout.preferredHeight: Math.max(Theme.px(110), Math.min(Theme.px(300), (root.parent ? root.parent.height : 0) - Theme.px(380)))
+                            Layout.preferredHeight: Math.max(Theme.px(110), Math.min(
+                                Theme.px(root.narrow || Number(root.comparison.pages || 0) <= 2 ? 164 : 300),
+                                ((root.parent ? root.parent.height : 0) - Theme.px(380)) / (root.narrow ? 2 : 1)))
                             clip: true
                             background: FieldFrame {}
                             QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
@@ -237,7 +266,8 @@ QQC.Dialog {
                                         visible: primaryText || !!sourceText
                                         height: visible ? segmentText.implicitHeight : 0
                                         color: primaryText && root.comparison.change
-                                            ? Theme.withAlpha(changePane.modelData === "before" ? Theme.warning : Theme.success, 0.11)
+                                            ? Theme.withAlpha(root.status === "conflict" ? Theme.warning
+                                                : changePane.incoming ? Theme.success : Theme.warning, 0.11)
                                             : "transparent"
                                         SelectableText {
                                             id: segmentText
@@ -249,7 +279,7 @@ QQC.Dialog {
                                             font.family: Theme.fontMono
                                             font.pixelSize: Theme.fsSm
                                             font.italic: !segment.sourceText
-                                            wrapMode: TextEdit.WrapAnywhere
+                                            wrapMode: TextEdit.Wrap
                                         }
                                     }
                                 }
@@ -267,7 +297,7 @@ QQC.Dialog {
             Text {
                 Layout.fillWidth: true
                 visible: !root.pending && !!root.vaultResult.attachments && root.status === "local"
-                text: I18n.t("notes.vault.attachments").arg(root.vaultResult.attachments || 0)
+                text: I18n.t("notes.file.attachments").arg(root.vaultResult.attachments || 0)
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
                 color: Theme.textMuted
@@ -323,6 +353,7 @@ QQC.Dialog {
         topGap: root.compact ? Theme.spSm : Theme.inset
         PillButton {
             objectName: "note-source-watch"
+            Layout.fillWidth: root.narrow
             visible: root.info.watching || root.canWatch
             enabled: !root.pending
             text: I18n.t(root.info.watching ? "notes.file.stop" : "notes.file.watch")
@@ -334,9 +365,15 @@ QQC.Dialog {
                 } else root.send("watch");
             }
         }
-        PillButton { id: closeButton; text: I18n.t("common.close"); onClicked: root.close() }
+        PillButton {
+            id: closeButton
+            Layout.fillWidth: root.narrow
+            text: I18n.t("common.close")
+            onClicked: root.close()
+        }
         PillButton {
             objectName: "note-source-apply"
+            Layout.fillWidth: root.narrow
             visible: !root.pending && !!root.operation
             primary: true
             text: root.operation ? I18n.t("notes.file." + root.operation) : ""

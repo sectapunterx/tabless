@@ -19,28 +19,24 @@ Item {
         if (!recovery.busy && !copyDialog.visible) copyDialog.open();
     }
 
-    onRecoveryChanged: {
-        if (confirmReload && confirmReload.visible && confirmReload.copyKey !== recovery.key)
-            confirmReload.close();
-    }
-
     readonly property bool shown: state_ === "writeFailed" || state_ === "unreadable" || state_ === "tooNew"
 
     visible: shown
-    implicitHeight: shown ? frame.implicitHeight + 2 * Theme.spLg : 0
+    readonly property int inset: width < Theme.px(580) ? Theme.spSm : Theme.spLg
+    implicitHeight: shown ? frame.implicitHeight + 2 * banner.inset : 0
 
     Rectangle {
         id: frame
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: Theme.spLg
+        anchors.margins: banner.inset
         implicitHeight: Math.max(Theme.chipH + Theme.spLg, row.implicitHeight + 2 * Theme.spMd)
         radius: Theme.radiusMd
         // Bold says it in red; quiet in form and words.
-        color: Style.urgency ? Theme.withAlpha(Theme.danger, 0.08) : "transparent"
+        color: Style.urgency ? Theme.withAlpha(Theme.danger, 0.08) : Theme.workFill
         border.width: 1
-        border.color: Style.urgency ? Theme.danger : Theme.borderStrong
+        border.color: Style.urgency ? Theme.danger : Theme.workEdge
 
         GridLayout {
             id: row
@@ -62,7 +58,8 @@ Item {
             }
             GridLayout {
                 Layout.fillWidth: true
-                columns: width < title.implicitWidth + detail.implicitWidth + Theme.spMd ? 1 : 2
+                Layout.minimumWidth: 0
+                columns: !title.visible || width < title.implicitWidth + detail.implicitWidth + Theme.spMd ? 1 : 2
                 columnSpacing: Theme.spMd
                 rowSpacing: Theme.sp2xs
                 Text {
@@ -80,8 +77,8 @@ Item {
                     wrapMode: Text.Wrap
                     color: Theme.text
                     font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                    font.weight: Theme.fwTitle
+                    font.pixelSize: Theme.fsMd
+                    font.weight: Theme.fwHeading
                 }
                 Text {
                     id: detail
@@ -138,7 +135,17 @@ Item {
         objectName: "storage-reload-confirmation"
         property string copyKey: ""
         property string copyPath: ""
+        preferredWidth: Theme.px(510)
+        readonly property bool sourceMatches: banner.state_ === "unreadable" && !!copyKey
+               && banner.recovery.key === copyKey && banner.recovery.path === copyPath
+        // Disable immediately. Defer closing, since onClosed clears both
+        // members used by sourceMatches even when animations are disabled.
+        onSourceMatchesChanged: if (visible && !sourceMatches) Qt.callLater(confirmReload.closeIfStale)
+        function closeIfStale() {
+            if (visible && !sourceMatches) close();
+        }
         title: I18n.t("storage.recovery.reloadTitle")
+        factColor: Theme.textMuted
         fact: I18n.t("storage.recovery.reloadBody").arg(copyPath)
         onOpened: cancelReload.forceActiveFocus(Qt.TabFocusReason)
         onClosed: {
@@ -156,9 +163,10 @@ Item {
             PillButton {
                 objectName: "storage-reload-accept"
                 text: I18n.t("storage.recovery.reload")
-                enabled: !banner.recovery.busy && !!confirmReload.copyKey
-                         && banner.recovery.key === confirmReload.copyKey
+                enabled: !banner.recovery.busy && confirmReload.sourceMatches
+                danger: true
                 onClicked: {
+                    if (!confirmReload.opened || !confirmReload.sourceMatches || banner.recovery.busy) return;
                     const proof = confirmReload.copyKey;
                     confirmReload.close();
                     AppController.retryStorage(proof);

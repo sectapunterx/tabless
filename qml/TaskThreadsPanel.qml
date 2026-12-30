@@ -5,19 +5,9 @@ import QtQuick.Layouts
 import TodoCpp
 import "PlainText.js" as MdPlain
 
-// "Треды без ответа · 2" in a merge / pull request's document (dogfood
-// 2026-10-21 item 2), read only: each open thread that waits on me ("ждёт
-// тебя") and each where I wait on them ("ждёшь ответа") — where it is
-// (file:line or "общий тред"), who, its last word and how long. Click,
-// Return or Space opens the thread on the forge; j / k (and the arrows)
-// walk the threads.
-//
-// A thread can be set aside (dogfood 2026-10-22 item 3): i, the middle
-// button or the menu's "Игнорировать тред". It then waits on nobody — not
-// here, not on the card, not in "Ждут меня" — and comes back by itself when
-// somebody writes in it again. "M в игноре · показать" lists those, dimmed,
-// each with "вернуть". Undo in the toast and Ctrl+Z take an ignore back.
-// Only kept here: nothing is posted, resolved or reacted to on the forge.
+// Waiting threads for a disconnected or compact task. Connected reviews
+// use the same reader as the task entry. Hiding a thread is local and
+// lasts only until another reply arrives.
 ColumnLayout {
     id: root
     objectName: "task-threads"
@@ -94,7 +84,7 @@ ColumnLayout {
     }
     function openThread(t) {
         if (!root.current(t)) return;
-        if (root.canInspect) root.inspect(String(t.id));
+        if (root.liveReview) root.inspect(String(t.id));
         else AppController.openMrThread(String(t.url || ""));
     }
     function toggleIgnore(t, index, keepFocus) {
@@ -121,7 +111,7 @@ ColumnLayout {
         property bool fromKeyboard: false
         AppMenuItem {
             objectName: "task-thread-menu-open"
-            text: I18n.t("threads.menu.open").arg(root.canInspect ? Brand.name : root.forge)
+            text: I18n.t("threads.menu.open").arg(root.liveReview ? Brand.name : root.forge)
             keyText: "Enter"
             onTriggered: root.openThread(threadMenu.target)
         }
@@ -155,6 +145,7 @@ ColumnLayout {
             objectName: "task-threads-title"
             visible: root.showTitle
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             text: I18n.t("threads.title") + " · " + root.threads.length
             textFormat: Text.PlainText
             elide: Text.ElideRight
@@ -174,7 +165,7 @@ ColumnLayout {
             text: I18n.t("threads.ignoredCount").arg(root.ignoredThreads.length)
                   + " · " + (root.showIgnored ? I18n.t("threads.hide") : I18n.t("threads.show"))
             textFormat: Text.PlainText
-            color: ignoredCA.hovered || ignoredCA.keyboardFocused ? Theme.text : Theme.textDim
+            color: ignoredCA.hovered || ignoredCA.keyboardFocused ? Theme.text : Theme.link
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsXs
             font.features: Theme.tabularNums
@@ -307,7 +298,7 @@ ColumnLayout {
             // The first of its group carries the group's heading.
             readonly property bool onMe: item.modelData.wait === "me"
             readonly property bool ignored: !!item.modelData.ignored
-            readonly property bool active: itemCA.hovered || itemCA.keyboardFocused
+            readonly property bool active: itemCA.hovered || (itemCA.keyboardFocused && AppController.keyboardNavigation)
             readonly property string place: String(item.modelData.place || "").length > 0 ? item.modelData.place
                                                                                          : I18n.t("threads.general")
             readonly property string who: item.modelData.mine ? I18n.t("threads.you") : String(item.modelData.who || "")
@@ -322,7 +313,7 @@ ColumnLayout {
                 id: cardItem
                 Layout.fillWidth: true
                 implicitHeight: item.ignored ? ignoredRow.implicitHeight + 2 * Theme.spXs
-                                             : col.implicitHeight + 2 * Theme.spXs
+                                             : col.implicitHeight + 2 * Theme.spSm
             // No card («C · тише», Redo-Sheet-Quiet): a dot before the
             // thread — the warning's, filled, when it waits on me; a muted
             // ring when I wait — and the faintest light under the pointer.
@@ -332,7 +323,7 @@ ColumnLayout {
                 anchors.rightMargin: -Theme.spXs
                 radius: Theme.radiusSm
                 color: item.active ? Theme.withAlpha(Theme.text, 0.04) : "transparent"
-                border.width: itemCA.keyboardFocused ? 1 : 0
+                border.width: itemCA.keyboardFocused && AppController.keyboardNavigation ? 1 : 0
                 border.color: Theme.focusRing
             }
 
@@ -342,7 +333,7 @@ ColumnLayout {
                 label: [item.who, item.place, item.ignored ? I18n.t("threads.ignoredTag")
                         : item.onMe ? I18n.t("threads.onMe") : I18n.t("threads.onThem"), item.excerpt]
                        .filter(Boolean).join(" · ")
-                tip: I18n.t("threads.keys").arg(root.canInspect ? Brand.name : root.forge)
+                tip: I18n.t("threads.keys").arg(root.liveReview ? Brand.name : root.forge)
                 acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                 onActivated: root.openThread(item.modelData)
                 onMiddleRequested: root.toggleIgnore(item.modelData, item.gi, false)
@@ -379,6 +370,9 @@ ColumnLayout {
                         e.accepted = true;
                     } else if (up && item.gi > 0) {
                         root.focusItemRequested(item.gi - 1);
+                        e.accepted = true;
+                    } else if (bare && (e.key === Qt.Key_Home || e.key === Qt.Key_End)) {
+                        root.focusItemRequested(e.key === Qt.Key_Home ? 0 : root.shown.length - 1);
                         e.accepted = true;
                     } else if (e.key === Qt.Key_I && bare) {
                         if (!e.isAutoRepeat) root.toggleIgnore(item.modelData, item.gi, true);
@@ -447,10 +441,39 @@ ColumnLayout {
                     border.color: Theme.textMuted
                     Accessible.ignored: true
                 }
+                AuthorAvatar {
+                    Layout.alignment: Qt.AlignTop
+                    visible: !!item.who && root.width >= Theme.px(285)
+                    personName: item.who
+                    ink: Theme.text
+                    fill: Theme.workFill
+                }
                 ColumnLayout {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     spacing: Theme.sp2xs
-                    // «А флаг prorate_v2 точно не через общий сервис?»
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: item.modelData.mine ? I18n.t("threads.youLast") : item.who
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: Theme.textStrong
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                            font.weight: Theme.fwHeading
+                        }
+                        Text {
+                            text: String(item.modelData.ago || "")
+                            textFormat: Text.PlainText
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                            font.features: Theme.tabularNums
+                        }
+                    }
                     Text {
                         objectName: "task-thread-excerpt"
                         Layout.fillWidth: true
@@ -463,13 +486,11 @@ ColumnLayout {
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsSm
                     }
-                    // "Бабушкин · config/billing.yaml · 10 ч"
                     Text {
                         objectName: "task-thread-place"
                         Layout.fillWidth: true
-                        readonly property bool general: String(item.modelData.place || "").length === 0
-                        text: [item.modelData.mine ? I18n.t("threads.youLast") : item.who,
-                               item.place, String(item.modelData.ago || "")].filter(s => s.length > 0).join(" · ")
+                        Layout.minimumWidth: 0
+                        text: item.place
                         textFormat: Text.PlainText
                         elide: Text.ElideMiddle
                         color: Theme.textMuted

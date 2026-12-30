@@ -1,7 +1,7 @@
 // Tabless launch splash (N/X-Ntf-Focus "Запуск", R3-017): the wordmark and
 // the version on the window background, nothing else. After an unclean exit
 // (R3-018, "Запуск после сбоя") it says so under the wordmark and waits for
-// an answer: "Посмотреть отчёт" opens the report form the person sends
+// an answer: "Подготовить отчёт" opens the report form the person sends
 // themselves, "Продолжить" goes on. Nothing is ever sent from here.
 import QtQuick
 import QtQuick.Layouts
@@ -24,7 +24,7 @@ FocusScope {
 
     // The splash is done and may fade out.
     signal finished()
-    // "Посмотреть отчёт".
+    // Open a draft. No diagnostic information is shared here.
     signal reportRequested()
 
     // Asked to leave: after a crash it stays until the card is answered.
@@ -68,11 +68,13 @@ FocusScope {
     Rectangle { anchors.fill: parent; color: Theme.bg }
 
     Column {
+        id: splashContent
         anchors.centerIn: parent
-        width: Math.max(1, Math.min(parent.width - 2 * Theme.spLg, Theme.px(448)))
+        width: Math.max(1, Math.min(parent.width - 2 * Theme.spLg, Theme.px(466)))
         spacing: root.crashed && root.height > Theme.px(380) ? Theme.spLg : Theme.spMd
 
         BrandLogo {
+            visible: !root.crashed || root.height >= Theme.px(340)
             anchors.horizontalCenter: parent.horizontalCenter
             variant: "wordmark"
             theme: Theme.dark ? "dark" : "light"
@@ -99,10 +101,12 @@ FocusScope {
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: I18n.t("crash.title")
+            Accessible.role: Accessible.Heading
+            Accessible.name: text
             color: Theme.text
             font.family: Theme.fontUi
             font.weight: Theme.fwHeading
-            font.pixelSize: Theme.fsMd
+            font.pixelSize: Theme.fsLg
         }
         Text {
             objectName: "splash-crash-fact"
@@ -110,7 +114,7 @@ FocusScope {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            lineHeight: 1.35
+            lineHeight: root.height < Theme.px(340) ? 1.12 : 1.28
             textFormat: Text.PlainText
             text: {
                 const t = AppController.lastSaveTime;
@@ -132,6 +136,7 @@ FocusScope {
                 objectName: "splash-crash-report"
                 Layout.alignment: Qt.AlignHCenter
                 text: I18n.t("crash.view")
+                Layout.maximumWidth: splashContent.width
                 primary: true
                 KeyNavigation.tab: skipCA
                 KeyNavigation.backtab: skipCA
@@ -142,6 +147,7 @@ FocusScope {
                 objectName: "splash-crash-skip"
                 Layout.alignment: Qt.AlignHCenter
                 text: I18n.t("crash.skip")
+                Layout.maximumWidth: splashContent.width
                 KeyNavigation.tab: viewCA
                 KeyNavigation.backtab: viewCA
                 onClicked: root._answer(false)

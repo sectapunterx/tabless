@@ -219,6 +219,15 @@ TestCase {
             findButton.clicked();
             tryCompare(search, "opened", true);
             const field = findChild(search.contentItem, "calendar-meeting-query");
+            field.text = "481 19.03.2031 jasper";
+            tryVerify(() => search.matches.length === 1);
+            const clear = findChild(search.contentItem, "calendar-meeting-clear");
+            tryVerify(() => clear.visible);
+            mouseClick(clear);
+            tryVerify(() => !field.text && field.activeFocus && search.opened);
+            field.text = "no meeting with this title";
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !field.text && field.activeFocus && search.opened);
             field.text = "jasper 481";
             field.forceActiveFocus();
             tryVerify(() => search.matches.length === 3);

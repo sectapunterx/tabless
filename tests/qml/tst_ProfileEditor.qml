@@ -62,6 +62,24 @@ TestCase {
 
     // IDIOT-SHELL-12: a taken name keeps the dialog open with the name and a
     // line saying why; an empty one says so too.
+    function test_escape_after_edit_restores_draft_when_the_prompt_is_cancelled() {
+        const editor = make('import TodoCpp; ProfileEditor {}');
+        editor.showCreate();
+        tryCompare(editor, "opened", true);
+        const field = findChild(editor.contentItem, "profile-name-field");
+        field.text = "pe-probe-keep-edit";
+        field.forceActiveFocus();
+        keyClick(Qt.Key_Escape);
+        const prompt = findChild(editor, "draft-discard-prompt");
+        tryCompare(prompt, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(prompt, "visible", false);
+        tryVerify(() => field.activeFocus);
+        compare(field.text, "pe-probe-keep-edit");
+        verify(editor.opened);
+        editor.close();
+    }
+
     function test_taken_name_stays_open_with_an_error() {
         const pe = make('import TodoCpp; ProfileEditor { }');
         const taken = String(AppController.profiles[0].name);

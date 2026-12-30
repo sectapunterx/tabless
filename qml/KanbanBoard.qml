@@ -231,7 +231,9 @@ Item {
         }
         if (root.isDoneColumn(statusId)) return !root.doneShown[statusId];
         if (root.collapsed[statusId]) return true;
-        return root.isEmptyColumn(statusId) && !root.emptyOpen[statusId];
+        // A new profile needs actual column headers and their add buttons.
+        // Narrow boards can still turn the less useful columns into strips.
+        return root._allRows > 0 && root.isEmptyColumn(statusId) && !root.emptyOpen[statusId];
     }
     function _saveEmptyOpen(next) {
         root.emptyOpen = next;
@@ -253,7 +255,7 @@ Item {
         }
         // An empty column folded by itself opens on the same gesture, and
         // folding it back clears that, so it folds by itself again.
-        if (!root.isDoneColumn(statusId) && !root.collapsed[statusId] && root.isEmptyColumn(statusId)) {
+        if (root._allRows > 0 && !root.isDoneColumn(statusId) && !root.collapsed[statusId] && root.isEmptyColumn(statusId)) {
             const open = Object.assign({}, root.emptyOpen);
             if (open[statusId]) delete open[statusId]; else open[statusId] = true;
             root._saveEmptyOpen(open);
@@ -302,9 +304,11 @@ Item {
         const col = root.columnAt(c);
         if (!col) return;
         const maxX = Math.max(0, hscroll.contentWidth - hscroll.width);
+        const room = Math.max(0, hscroll.width - root.coveredWidth);
+        if (!room) return;
         let x = hscroll.contentX;
-        if (col.x < x) x = col.x;
-        else if (col.x + col.width > x + hscroll.width) x = col.x + col.width - hscroll.width;
+        if (col.x < x || col.width >= room) x = col.x;
+        else if (col.x + col.width > x + room) x = col.x + col.width - room;
         x = Math.max(0, Math.min(maxX, x));
         if (x !== hscroll.contentX) {
             outerAnim.stop();
@@ -377,6 +381,21 @@ Item {
     readonly property int maxColumnWidth: Theme.px(360)
     // A folded column is a 36 px strip, the name run down it (BoardDrag
     // sheet), whether folded by hand, empty, or by a narrow board.
+    // A standard board can show its single folded completion stage in
+    // the toolbar. Preserve the order of custom completion stages, filters
+    // and embedded boards that have no toolbar.
+    property Item foldedTaskHost: null
+    property string foldedSummary: ""
+    readonly property string dockedStatus: {
+        if (!root.foldedTaskHost || root._filtering || !root._boardTotal || root.showArchived) return "";
+        let id = "";
+        for (const status of AppController.statuses) {
+            if (!root.isDoneColumn(status.id)) continue;
+            if (id) return "";
+            id = String(status.id);
+        }
+        return id && root.isFolded(id) ? id : "";
+    }
     readonly property int foldedWidth: Theme.px(36)
     // A folded Done is 88 px on the sheet, and wider when its own header
     // needs it: "Готово 2" read "Гото… 2" at 100 % in Inter (b-04).
@@ -479,6 +498,10 @@ Item {
         add(root._dragTarget);
         add(root._dragOpen);
         add(root._wantOpen);
+        if (!root._allRows && !root._wantOpen) {
+            const start = sts.find(s => !root.isDoneColumn(s.id) && !root.isFolded(s.id));
+            if (start) add(start.id);
+        }
         if (root.dragCard) add(root._statusOfTask(root.dragCard.taskId));
         // What each column shows: one whose cards the search hides is as
         // empty here as one with none.
@@ -486,7 +509,8 @@ Item {
         let anchor = -1;
         for (let i = 0; i < sts.length; i++) {
             const sid = String(sts[i].id);
-            if (sid === cursorSid) anchor = i;
+            if (sid === root.dockedStatus) continue;
+            if (sid === cursorSid) anchor = cols.length;
             const empty = !(counts[sid] > 0) || shown[sid] === 0;
             cols.push({ id: sid, done: root.isDoneColumn(sid), empty: empty, folded: root.isFolded(sid) });
         }
@@ -515,11 +539,12 @@ Item {
         let open = 0, fixed = 0;
         for (let i = 0; i < sts.length; i++) {
             const sid = sts[i].id;
+            if (sid === root.dockedStatus) continue;
             if (strips[sid]) fixed += root.foldedWidth;
             else if (!root.isFolded(sid)) open++;
             else fixed += root.isDoneColumn(sid) ? root.doneFoldedWidth : root.foldedWidth;
         }
-        const gaps = Math.max(0, sts.length - 1) * root.columnGap;
+        const gaps = Math.max(0, sts.length - (root.dockedStatus ? 2 : 1)) * root.columnGap;
         const avail = hscroll.width - root.tileRoom - fixed - gaps;
         if (open === 0) return root.minColumnWidth;
         return Math.max(root.minColumnWidth, Math.min(root.maxColumnWidth, Math.floor(avail / open)));
@@ -530,7 +555,7 @@ Item {
     property string _focusPulseStatus: ""
     property string _spotlightTaskId: ""
     property int _spotlightSeq: 0
-    readonly property bool showNextStep: AppController.appSettings.boardNextStep === true
+    readonly property bool showNextStep: AppController.appSettings.boardNextStep !== false
     property string highlightedParent: ""
     property real coveredWidth: 0
     onCoveredWidthChanged: {
@@ -780,20 +805,10 @@ Item {
         const cols = _visibleByColumn();
         const pos = _cursorPos(cols);
         if (!pos) return;
-        const col = root.columnAt(pos.col);
-        if (!col) return;
-        // Down the column: _cardItem() scrolls the card's list to it.
+        // Reveal the row vertically and use the same horizontal bounds as
+        // keyboard navigation between column headers.
         root._cardItem(root.cursorTaskId);
-        const maxX = Math.max(0, hscroll.contentWidth - hscroll.width);
-        let x = hscroll.contentX;
-        if (col.x < x) x = col.x;
-        else if (col.x + col.width > x + hscroll.width) x = col.x + col.width - hscroll.width;
-        x = Math.max(0, Math.min(maxX, x));
-        if (x !== hscroll.contentX) {
-            outerAnim.stop();
-            colScrollAnim.stop();
-            hscroll.contentX = x;
-        }
+        root._revealColumn(pos.col);
     }
     function _placeCursor(id) {
         root._extending = true;
@@ -1142,7 +1157,7 @@ Item {
         for (let c = 0; c < colRepeater.count; c++) {
             const it = root.columnAt(c);
             // Any part past the edge: a column cut at a third had no chip (EYES-1).
-            if (it && it.x + it.width > edge + 1) n++;
+            if (it && it["statusId"] !== root.dockedStatus && it.x + it.width > edge + 1) n++;
         }
         return n;
     }
@@ -1240,6 +1255,8 @@ Item {
                     required property int index
                     readonly property string statusId: sid
                     readonly property string statusName: sname
+                    readonly property bool docked: !!col.board && !!sid && sid === col.board.dockedStatus
+                    visible: !col.docked
                     function startRename() {
                         if (col.renaming) return;
                         col.renaming = true;
@@ -1361,12 +1378,13 @@ Item {
                             // takes the card, onto its folded header.
                             if (toStatus !== col.statusId || col.strip) return;
                             col.heldCount = col.visibleCount;
-                            const left = col.mapToItem(null, 0, 0);
+                            const frame = col.docked ? col.board.foldedTaskHost : col;
+                            const left = frame.mapToItem(null, 0, 0);
                             // Onto the counter: a bar as wide as the pill,
                             // through its middle.
                             const target = col.folded ? doneHead : cntPill;
                             const pill = target.mapToItem(null, 0, (target.height - 4) / 2);
-                            col.bus.launchRequested(card, title, col.statusId, left.x, left.x + col.width, pill.x, pill.y,
+                            col.bus.launchRequested(card, title, col.statusId, left.x, left.x + frame.width, pill.x, pill.y,
                                                     target.width, col.statusColor);
                         }
                     }
@@ -1444,8 +1462,17 @@ Item {
                     // click (or Z on the board) opens it again.
                     Item {
                         objectName: "column-done-folded"
+                        parent: col.docked ? col.board.foldedTaskHost : col
                         anchors.fill: parent
-                        visible: col.folded && !col.strip && !col.dragOver
+                        visible: col.folded && !col.strip && (col.docked || !col.dragOver)
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: col.docked && (foldedAction.hovered || col.dragOver)
+                            color: col.dragOver ? Theme.workFill : Theme.surfaceCardHover
+                            radius: Theme.radius
+                            border.width: col.dragOver ? 2 : 0
+                            border.color: Theme.focusRing
+                        }
                         Column {
                             id: doneLabel
                             anchors.left: parent.left
@@ -1453,14 +1480,16 @@ Item {
                             anchors.leftMargin: Theme.spMd
                             anchors.rightMargin: Theme.spMd
                             anchors.top: parent.top
-                            anchors.topMargin: (Theme.px(38) - doneHead.height) / 2
+                            anchors.topMargin: ((col.docked ? parent.height : Theme.px(38)) - doneHead.height) / 2
                             spacing: Theme.spMd
                             Row {
                                 id: doneHead
+                                readonly property bool localDrop: col.docked && col.dragOver && col.dropLocalOnly
+                                anchors.horizontalCenter: col.docked ? parent.horizontalCenter : undefined
                                 spacing: Theme.spXs
                                 StatusRing {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    visible: Style.chipFill
+                                    visible: Style.chipFill && !doneHead.localDrop
                                     category: "done"
                                 }
                                 // Measured, not the Text's own implicitWidth: an
@@ -1474,12 +1503,13 @@ Item {
                                     id: doneName
                                     objectName: "column-done-folded-name"
                                     anchors.verticalCenter: parent.verticalCenter
-                                    width: Math.min(Math.ceil(doneNameText.advanceWidth), col.width - 2 * Theme.spMd
-                                                    - (Style.chipFill ? doneCount.implicitWidth + Theme.statusRingSize + 2 * Theme.spXs : 0))
+                                    width: Math.max(0, Math.min(Math.ceil(doneNameText.advanceWidth), doneLabel.width
+                                                    - (doneCount.visible ? doneCount.implicitWidth + Theme.statusRingSize + 2 * Theme.spXs : 0)))
                                     elide: Text.ElideRight
                                     // Quiet: "Done · 2"; bold: ring, name, count.
                                     textFormat: Text.PlainText
-                                    text: col.statusName + (Style.chipFill ? "" : " · " + col.shownCount)
+                                    text: doneHead.localDrop ? I18n.t("kanban.done.localAction")
+                                                            : col.statusName + (Style.chipFill ? "" : " · " + col.shownCount)
                                     color: Style.chipFill ? Theme.text : Theme.textMuted
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsMd
@@ -1488,7 +1518,7 @@ Item {
                                 Text {
                                     id: doneCount
                                     anchors.verticalCenter: parent.verticalCenter
-                                    visible: Style.chipFill
+                                    visible: Style.chipFill && !doneHead.localDrop
                                     textFormat: Text.PlainText
                                     text: col.shownCount
                                     color: Theme.textDim
@@ -1501,7 +1531,7 @@ Item {
                                 objectName: "column-done-show"
                                 // Quiet: the header itself opens it (Q-Board).
                                 // Nothing done, nothing to show (F3-EYES-18).
-                                visible: (Style.chipFill && col.shownCount > 0) || col.dragOver
+                                visible: !col.docked && ((Style.chipFill && col.shownCount > 0) || col.dragOver)
                                 textFormat: Text.PlainText
                                 text: col.dragOver ? I18n.t("kanban.done.drop") : I18n.t("kanban.done.show")
                                 color: col.dragOver ? Theme.text : Theme.textMuted
@@ -1523,12 +1553,14 @@ Item {
                         // entire heading one common mouse and keyboard target.
                         Item {
                             width: parent.width
-                            height: Math.max(Theme.px(38), doneLabel.y + doneLabel.height + Theme.spXs)
+                            height: col.docked ? parent.height : Math.max(Theme.px(38), doneLabel.y + doneLabel.height + Theme.spXs)
                             ClickArea {
+                                id: foldedAction
                                 objectName: "column-done-show-area"
                                 enabled: col.folded && !col.strip
                                 label: I18n.t("kanban.done.show") + " " + col.statusName
-                                tip: label
+                                tip: col.docked && col.board.foldedSummary ? label + "\n" + col.board.foldedSummary : label
+                                Accessible.description: col.docked ? col.board.foldedSummary : ""
                                 onActivated: root.expandStrip(col.statusId)
                             }
                         }
@@ -1598,6 +1630,7 @@ Item {
                     // says so while a card is over it (X-Oth-Select-Drag).
                     DropArea {
                         objectName: "column-folded-drop"
+                        parent: col.docked ? col.board.foldedTaskHost : col
                         anchors.fill: parent
                         enabled: col.folded
                         onEntered: (drag) => {
@@ -1628,7 +1661,7 @@ Item {
 
                         Rectangle {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 38
+                            Layout.preferredHeight: Theme.px(42)
                             color: "transparent"
                             HoverHandler { onHoveredChanged: col.headerHovered = hovered }
                             id: columnHeader
@@ -1654,12 +1687,13 @@ Item {
                             Rectangle {
                                 anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                                 height: 1; color: Theme.border
-                                visible: Style.chipFill
+                                visible: Theme.highContrast
                             }
                             RowLayout {
                                 id: headRow
                                 anchors.fill: parent
-                                anchors.rightMargin: (col.isDone || col.renaming || localOnlyText.visible) ? 0 : colAdd.width + Theme.spXs
+                                anchors.rightMargin: (col.isDone || col.renaming || localOnlyText.visible) ? 0
+                                    : colAdd.width + (slim ? Theme.sp2xs : Theme.spXs)
                                 readonly property bool slim: col.width < Theme.px(185)
                                 spacing: slim ? Theme.spXs : Theme.spMd
                                 // A shape is still legible without colour. A quiet
@@ -1679,7 +1713,7 @@ Item {
                                     readonly property real extra: localOnlyText.visible ? hintWidth + headRow.spacing : 0
                                     readonly property real reserved: localOnlyText.visible ? 0 : cntPill.implicitWidth + headRow.spacing
                                     Layout.preferredWidth: Math.max(0, Math.min(nameMetrics.advanceWidth + 1 + extra,
-                                        headRow.width - colorSwatch.width - reserved - 2 * headRow.spacing))
+                                        headRow.width - colorSwatch.size - reserved - 2 * headRow.spacing))
                                     Layout.preferredHeight: Math.max(Theme.px(22), colName.implicitHeight)
                                     TextMetrics {
                                         id: nameMetrics
@@ -1839,7 +1873,8 @@ Item {
                                     readonly property string fullText: "~" + I18n.fmtMinutes(col.estimate.minutes)
                                     readonly property string shortText: col.estimate.minutes >= 60
                                         ? "~" + I18n.fmtMinutes(Math.round(col.estimate.minutes / 60) * 60) : colEst.fullText
-                                    readonly property real room: headRow.width - colorSwatch.width - nameBox.width
+                                    // Measure the title before the layout gives space to the estimate.
+                                    readonly property real room: headRow.width - colorSwatch.size - Math.ceil(nameMetrics.advanceWidth) - 1
                                                                  - cntPill.implicitWidth - 4 * headRow.spacing
                                     // Gives way to "· только здесь" while a
                                     // card that stays here is over it (a-30).
@@ -1899,7 +1934,7 @@ Item {
                                 objectName: "column-hover-icons"
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.right: parent.right
-                                anchors.rightMargin: colAdd.width + Theme.spXs
+                                anchors.rightMargin: colAdd.width + (headRow.slim ? Theme.sp2xs : Theme.spXs)
                                 width: hoverIcons.implicitWidth + Theme.spSm
                                 height: hoverIcons.implicitHeight
                                 color: Theme.bg
@@ -2789,17 +2824,18 @@ Item {
         id: boardEmptyCol
         objectName: "board-empty-state"
         anchors.centerIn: parent
-        width: Math.min(parent.width - 96, 360)
+        width: Math.max(0, Math.min(parent.width - 2 * Theme.spXl, Theme.px(440)))
         visible: root._boardTotal === 0 || root._nothingFound
         title: root._nothingFound ? I18n.t("view.empty.noMatchFor").arg(root.filterLabel)
              : root._allRows > 0 ? I18n.t("board.empty.archivedTitle") : I18n.t("board.empty.title")
         // Where the filter would find something (A3-13).
         hint: root._nothingFound && !root.activePriorities.length ? AppController.matchesElsewhere(root.searchText) : ""
-        lineLink: true
-        line: root._nothingFound ? I18n.t("view.empty.resetFilter")
-            : root._allRows > 0
-            ? I18n.keyHint("view.archive", "board.empty.archivedHint", "filter.showArchived")
-            : I18n.keyHint("task.new", "tasks.empty.line", "keys.row.newTask")
+        lineButton: true
+        primaryAction: !root._nothingFound && !root._allRows
+        line: I18n.t(root._nothingFound ? "query.resetFilters"
+                   : root._allRows > 0 ? "filter.showArchived" : "keys.row.newTask")
+        shortcutId: root._nothingFound ? "" : root._allRows > 0 ? "view.archive" : "task.new"
+        keyHint: root._nothingFound ? "Esc" : I18n.shortcut(shortcutId)
         onLineActivated: {
             if (root._nothingFound) root.resetFilterRequested();
             else if (root._allRows > 0) root.archiveRequested();

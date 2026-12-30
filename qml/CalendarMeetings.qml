@@ -16,8 +16,10 @@ Popup {
     focus: true
     padding: Theme.inset
     margins: Theme.spSm
-    width: Theme.popupWidth(Theme.px(590), Overlay.overlay)
-    height: Theme.popupHeight(Theme.px(500), Overlay.overlay)
+    readonly property bool roomy: !!Overlay.overlay && Overlay.overlay.width >= Theme.px(1120)
+        && Overlay.overlay.height >= Theme.px(750)
+    width: Theme.popupWidth(Theme.px(roomy ? 712 : 620), Overlay.overlay)
+    height: Theme.popupHeight(Theme.px(roomy ? 622 : 504), Overlay.overlay)
     background: ModalSurface {}
     Overlay.modal: ModalScrim {}
     PopupArrival { popup: root }
@@ -27,13 +29,18 @@ Popup {
     property string seriesId: ""
     property string seriesTitle: ""
     property var records: []
+    // A single calendar is named once, above the list. Multiple calendars
+    // keep their source on each row, including duplicate account labels.
+    readonly property string soleSource: root.records.length > 0
+        && root.records.every(r => r.source === root.records[0].source) ? root.records[0].source : ""
     Connections {
         target: AppController
         function onActiveProfileChanged() { if (root.visible) root.close(); }
         function onCalendarTimeZoneChanged() { if (root.visible) root._load(); }
     }
+    function normalize(value) { return String(value || "").toLowerCase().replace(/ё/g, "е"); }
     readonly property var matches: {
-        const words = query.text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const words = root.normalize(query.text.trim()).split(/\s+/).filter(Boolean);
         if (!words.length) return root.records;
         return root.records.filter(row => words.every(w => row.search.includes(w)));
     }
@@ -102,9 +109,12 @@ Popup {
                 : Theme.fmtHour(o.start) + "–" + (last ? last + " " : "") + Theme.fmtHour(o.end);
             const zone = o.srcTz ? Theme.fmtHour(o.srcStart) + " " + o.srcTz : "";
             const date = I18n.fmtDate(o.date, "weekdayDay");
-            const subtitle = [date, clock, source, zone, o.location, o.attendees].filter(Boolean).join(" · ");
-            const search = [o.title, iso, subtitle, o.guestDetails, o.organizer, o.context, o.notes].join(" ").toLowerCase();
-            data.push({item: o, sub: subtitle, search: search});
+            const details = [zone, o.location, o.attendees].filter(Boolean).join(" · ");
+            const subtitle = [date, clock, source, details].filter(Boolean).join(" · ");
+            // Dotted dates are search aliases only. Rows use the localized weekday above.
+            const shortDate = iso.split("-").reverse().join(".");
+            const search = root.normalize([o.title, iso, shortDate, subtitle, o.guestDetails, o.organizer, o.context, o.notes].join(" "));
+            data.push({item: o, sub: subtitle, search: search, day: date, clock: clock, source: source, details: details});
         }
         data.sort((a, b) => a.item.date - b.item.date || a.item.start - b.item.start
                             || a.item.title.localeCompare(b.item.title));
@@ -121,6 +131,17 @@ Popup {
         root.anchorDay = day;
         root._load();
         query.forceActiveFocus();
+    }
+    function _clearSearch() {
+        query.clear();
+        root._selectNearest();
+        query.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function dismissTop() {
+        if (picker.visible) picker.close();
+        else if (query.text.length) root._clearSearch();
+        else root.close();
+        return true;
     }
     function _step(months) {
         root._show(new Date(root.anchorDay.getFullYear(), root.anchorDay.getMonth() + months, 1));
@@ -150,7 +171,13 @@ Popup {
     onClosed: { picker.close(); root.records = []; query.clear(); }
 
     contentItem: ColumnLayout {
-        spacing: Theme.spSm
+        spacing: Theme.spMd
+        Keys.onShortcutOverride: event => {
+            if (event.key === Qt.Key_Escape && !query.inputMethodComposing) event.accepted = true;
+        }
+        Keys.onEscapePressed: event => {
+            if (!event.isAutoRepeat && !query.inputMethodComposing) root.dismissTop();
+        }
         RowLayout {
             Layout.fillWidth: true
             Text {
@@ -161,53 +188,90 @@ Popup {
                 color: Theme.text
                 font.pixelSize: Theme.fsLg
                 font.weight: Theme.fwHeading
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
             }
-            PillButton { small: true; text: I18n.t("common.close"); onClicked: root.close() }
+            IconButton {
+                glyph: "×"
+                label: I18n.t("common.close")
+                onActivated: root.close()
+            }
         }
-        TextField {
+        DesktopField {
             id: query
             objectName: "calendar-meeting-query"
             Layout.fillWidth: true
-            ContextMenu.menu: TextEditMenu { editor: query }
             placeholderText: I18n.t("calendar.findPlaceholder")
             Accessible.name: placeholderText
             color: Theme.text
             placeholderTextColor: Theme.textMuted
             font.pixelSize: Theme.fsMd
             selectByMouse: true
-            background: Rectangle {
-                radius: Theme.radiusMd
-                color: Theme.panel
-                border.color: query.activeFocus ? Theme.accent : Theme.border
+            padding: Theme.spMd
+            leftPadding: lens.width + 2 * Theme.spMd
+            rightPadding: clearButton.visible ? clearButton.width + Theme.spMd : Theme.spMd
+            background: FieldFrame {}
+            Icon {
+                id: lens
+                anchors.left: parent.left
+                anchors.leftMargin: Theme.spMd
+                anchors.verticalCenter: parent.verticalCenter
+                name: "search"
+                color: Theme.textMuted
+                size: Theme.fsMd
+            }
+            IconButton {
+                id: clearButton
+                objectName: "calendar-meeting-clear"
+                enabled: !query.inputMethodComposing
+                visible: query.text.length > 0
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.spXs
+                anchors.verticalCenter: parent.verticalCenter
+                glyph: "×"
+                label: I18n.t("settings.search.clear")
+                onActivated: root._clearSearch()
             }
             onTextChanged: {
                 if (root.visible) results.currentIndex = root.matches.length ? 0 : -1;
             }
-            Keys.onUpPressed: root._move(-1)
-            Keys.onDownPressed: root._move(1)
+            Keys.onUpPressed: event => { if (!query.inputMethodComposing) root._move(-1); else event.accepted = false; }
+            Keys.onDownPressed: event => { if (!query.inputMethodComposing) root._move(1); else event.accepted = false; }
             Keys.onPressed: event => {
+                if (query.inputMethodComposing) return;
                 if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
                     root._step(event.key === Qt.Key_PageUp ? -1 : 1);
                     event.accepted = true;
                 }
             }
-            onAccepted: root._choose(results.currentIndex)
+            onAccepted: if (!query.inputMethodComposing) root._choose(results.currentIndex)
         }
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spXs
-            PillButton { small: true; text: "‹"; actionHint: I18n.t("month.prev"); onClicked: root._step(-1) }
+            IconButton { glyph: "‹"; label: I18n.t("month.prev"); onActivated: root._step(-1) }
             PillButton {
                 small: true
                 text: I18n.monthName(root.anchorDay.getMonth()) + " " + root.anchorDay.getFullYear() + " ▾"
                 onClicked: picker.openAt(root.anchorDay, root.parent)
             }
-            PillButton { small: true; text: "›"; actionHint: I18n.t("month.next"); onClicked: root._step(1) }
+            IconButton { glyph: "›"; label: I18n.t("month.next"); onActivated: root._step(1) }
             Text {
                 Layout.fillWidth: true
+                Layout.leftMargin: Theme.spSm
+                visible: root.soleSource.length > 0
+                text: root.soleSource
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.pixelSize: Theme.fsSm
+                color: Theme.textMuted
+            }
+            Text {
+                Layout.fillWidth: !root.soleSource
                 elide: Text.ElideRight
                 color: Theme.textMuted
                 font.pixelSize: Theme.fsSm
+                horizontalAlignment: Text.AlignRight
                 text: I18n.t("calendar.resultCount").arg(root.matches.length)
             }
         }
@@ -243,39 +307,83 @@ Popup {
                 id: row
                 required property int index
                 required property var modelData
+                readonly property bool split: width >= Theme.px(405) && row.modelData.clock.length <= 15
+                readonly property bool selected: row.ListView.isCurrentItem
                 width: results.width
-                height: rowText.implicitHeight + 2 * Theme.spSm
+                height: rowText.implicitHeight + 2 * Theme.spMd
                 radius: Theme.radiusMd
-                color: row.ListView.isCurrentItem ? Theme.panel3 : rowHit.hovered ? Theme.panel : "transparent"
-                border.width: row.ListView.isCurrentItem ? 1 : 0
-                border.color: Theme.focusRing
-                Column {
+                color: selected ? Theme.workFill : rowHit.hovered ? Theme.panel2 : "transparent"
+                border.color: selected ? Theme.workEdge : "transparent"
+                RowLayout {
                     id: rowText
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.margins: Theme.spSm
-                    spacing: Theme.sp2xs
-                    Text {
-                        width: parent.width
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        text: row.modelData.item.title
-                        font.pixelSize: Theme.fsMd
-                        color: Theme.text
+                    anchors.margins: Theme.spMd
+                    spacing: Theme.spLg
+                    Column {
+                        visible: row.split
+                        Layout.preferredWidth: Theme.px(116)
+                        Layout.alignment: Qt.AlignTop
+                        spacing: Theme.sp2xs
+                        Text {
+                            width: parent.width
+                            textFormat: Text.PlainText
+                            text: row.modelData.clock
+                            elide: Text.ElideRight
+                            font.pixelSize: Theme.fsMd
+                            font.weight: Theme.fwTitle
+                            color: row.selected ? Theme.accentStrong : Theme.text
+                        }
+                        Text {
+                            width: parent.width
+                            textFormat: Text.PlainText
+                            text: row.modelData.day
+                            elide: Text.ElideRight
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fsSm
+                        }
                     }
-                    Text {
-                        width: parent.width
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        text: row.modelData.sub
-                        font.pixelSize: Theme.fsSm
-                        color: Theme.textMuted
+                    Column {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 0
+                        spacing: Theme.sp2xs
+                        Text {
+                            width: parent.width
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            text: row.modelData.item.title
+                            font.pixelSize: Theme.fsMd
+                            font.weight: Theme.fwTitle
+                            color: Theme.text
+                        }
+                        Text {
+                            width: parent.width
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            wrapMode: Text.Wrap
+                            maximumLineCount: row.split ? 1 : 2
+                            visible: !!text
+                            text: !row.split ? row.modelData.sub : root.soleSource ? row.modelData.details
+                                : [row.modelData.source, row.modelData.details].filter(Boolean).join(" · ")
+                            font.pixelSize: Theme.fsSm
+                            color: Theme.textMuted
+                        }
+                    }
+                    Icon {
+                        visible: row.split
+                        name: "chevron-right"
+                        size: Theme.fsMd
+                        color: rowHit.hovered || row.selected ? Theme.accentStrong : "transparent"
+                        Accessible.ignored: true
                     }
                 }
                 ClickArea {
                     id: rowHit
                     label: row.modelData.item.title + " · " + row.modelData.sub
+                    activeFocusOnTab: row.selected
+                    Keys.onUpPressed: { query.forceActiveFocus(Qt.TabFocusReason); root._move(-1); }
+                    Keys.onDownPressed: { query.forceActiveFocus(Qt.TabFocusReason); root._move(1); }
                     onActivated: root._choose(row.index)
                 }
             }
@@ -288,5 +396,6 @@ Popup {
         anchors.centerIn: Overlay.overlay
         allowTyping: true
         onPicked: day => root._show(day)
+        onClosed: if (root.opened) query.forceActiveFocus(Qt.TabFocusReason)
     }
 }

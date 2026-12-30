@@ -55,7 +55,7 @@ TestCase {
         const h = createTemporaryQmlObject('import TodoCpp; TaskMenuHost {}', host);
         h.anchorItem = host;
         h.task = { id: "github-1", title: "t", status: "todo", priority: "P2",
-                   ticket: { provider: "github", key: "#1", url: "https://example.com/1" } };
+                   ticket: { provider: "github", key: "#1", displayKey: "team/sdk#1", url: "https://example.com/1" } };
         const m = h.contextMenu();
         m.popup(host, 0, 0);
         tryVerify(() => m.opened, 1000);
@@ -65,8 +65,14 @@ TestCase {
             if (it && it.objectName && it.visible && it.height > 0 && String(it.objectName).indexOf("Sep") < 0) shown.push(it.objectName);
         }
         compare(shown, ["tc-menu-edit", "tc-menu-open", "tc-menu-done", "tc-menu-priority", "tc-menu-due",
-                        "tc-menu-schedule", "tc-menu-status", "tc-menu-timer", "tc-menu-copylink", "tc-menu-refresh",
+                        "tc-menu-schedule", "tc-menu-status", "tc-menu-timer", "tc-menu-copyid", "tc-menu-copylink", "tc-menu-refresh",
                         "tc-menu-branch", "tc-menu-copybranch", "tc-menu-repeat", "tc-menu-delete"]);
+        let copy = null;
+        for (let i = 0; i < m.count; i++) if (m.itemAt(i).objectName === "tc-menu-copyid") copy = m.itemAt(i);
+        verify(copy && copy.enabled);
+        compare(copy.hint, AppController.shortcutText("task.copyId"));
+        compare(h.copyKey, "team/sdk#1");
+        verify(h.headerKey().endsWith(h.copyKey));
         const hide = m.itemAt(m.count - 1);
         compare(hide.text, I18n.t("taskmenu.hide"));
         compare(hide.noteTip, I18n.t("taskmenu.why.trackerDelete"));

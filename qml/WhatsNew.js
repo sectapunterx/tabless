@@ -5,21 +5,26 @@
 var notes = {
     "0.14": {
         sections: [
-            { title: { en: "Add a task where it belongs", ru: "Добавить задачу прямо в колонке" },
-              body: { en: "Use the plus in a column and press Enter to save. Keep typing to add another task. The filter menu lets you pick more than one tracker status, including names like On Hold.",
-                      ru: "Нажмите плюс в колонке и сохраните задачу по Enter. Сразу можно ввести следующую. В меню фильтров выбирайте несколько статусов трекера, в том числе с пробелами, например On Hold." } },
-            { title: { en: "Triage reviews and CI", ru: "Разобрать ревью и результаты CI" },
-              body: { en: "Open a review from Inbox. Follow a comment to the matching lines of code, then press Esc to go back. Search Tasks for has:draft to find unfinished replies.",
-                      ru: "Откройте ревью из «К разбору». Из комментария можно перейти к нужной строке кода, а по Esc вернуться. Для поиска начатых ответов введите has:draft в «Задачах»." } },
-            { title: { en: "Find the exact line", ru: "Найти нужную строку" },
-              body: { en: "Open a matching note or document from global search to jump to the line. In Notes you can now link a Markdown file on disk and review conflicting edits before updating it.",
-                      ru: "Откройте заметку или документ из общего поиска, чтобы перейти к совпадению. Заметку можно связать с Markdown-файлом на диске и сравнить изменения при конфликте." } },
-            { title: { en: "Bring your work to another computer", ru: "Продолжить на другом компьютере" },
-              body: { en: "Git Sync now includes notes and documents. Choose whether to transfer attachments to your own repository. A local recovery copy is saved before applying changes.",
-                      ru: "Синхронизация через Git теперь переносит заметки и документы. Передачу вложений в свой репозиторий можно включить отдельно. Перед применением изменений Tabless сохраняет локальную копию." } },
-            { title: { en: "Six new themes", ru: "Шесть новых тем" },
-              body: { en: "Try Orchid, a near-black theme with muted red accents, in Settings → Appearance. Tabless Default and your custom themes are still available.",
-                      ru: "В «Настройках» → «Внешний вид» попробуйте Orchid с почти чёрным фоном и приглушёнными красными акцентами. Стандартная тема Tabless и ваши собственные темы остались доступны." } }
+            { command: "view.today", icon: "today",
+              title: { en: "Pick up where you left off", ru: "Вернитесь к текущей задаче" },
+              body: { en: "Today shows your current task and its next checklist item. Start the timer or open your note here. On a wide screen, meetings and reminders sit beside your plan.",
+                      ru: "На экране «Сегодня» видны текущая задача и следующий пункт чек-листа. Здесь можно запустить таймер или открыть свою заметку. На широком экране встречи и напоминания собраны справа от плана." } },
+            { command: "view.board", icon: "columns",
+              title: { en: "Scan the board by task title", ru: "Найдите задачу по названию" },
+              body: { en: "Each card starts with its title. A calendar icon marks planned work and a flag marks the due date. Search above the board by title or key.",
+                      ru: "Карточка начинается с названия. Значок календаря отмечает план работы, флажок — срок. Поиск над доской находит задачу по названию или ключу." } },
+            { command: "reviews.open", icon: "branch",
+              title: { en: "Read a review in context", ru: "Читайте обсуждение рядом с кодом" },
+              body: { en: "Open a GitLab or GitHub review. In Discussions, follow a comment to the matching lines in the diff. Press Esc to return.",
+                      ru: "Откройте ревью из GitLab или GitHub. В обсуждениях перейдите от комментария к нужной строке в изменениях. Клавиша Esc вернёт к обсуждению." } },
+            { command: "view.week", icon: "calendar",
+              title: { en: "Go from a week to a single day", ru: "Откройте день из календаря" },
+              body: { en: "In the week view, double-click a day heading to see that day’s schedule. You can do the same with a date in the month view.",
+                      ru: "Дважды нажмите на дату над колонкой недели, чтобы открыть расписание на день. Так же можно открыть дату в календаре на месяц." } },
+            { command: "settings:appearance", icon: "sun",
+              title: { en: "Adjust the workspace to your screen", ru: "Настройте экран под себя" },
+              body: { en: "Adjust the scale and density in Appearance. You can keep Tabless Default, choose a theme like Orchid or use your own colours.",
+                      ru: "В разделе «Внешний вид» выберите масштаб и плотность интерфейса. Здесь же можно сменить тему Tabless Default на Orchid или настроить свои цвета." } }
         ]
     }
 };

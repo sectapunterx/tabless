@@ -112,6 +112,8 @@ Item {
         objectName: "tracker-keep-pending"
         visible: queue.remaining > 0
         Layout.alignment: Qt.AlignLeft
+        small: true
+        actionHint: I18n.t("ticket.keepPendingHint")
         text: I18n.t("ticket.keepPending").arg(queue.remaining)
         onClicked: queue.keepRest()
     }

@@ -106,33 +106,102 @@ QQC.Dialog {
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
     }
+    component Caption: Info {
+        font.weight: Theme.fwTitle
+        color: Theme.textStrong
+    }
+    component CopyAction: Item {
+        id: copy
+        required property string value
+        required property string label
+        required property string feedback
+        implicitWidth: Theme.px(30)
+        implicitHeight: implicitWidth
+        visible: !!value
+        Rectangle {
+            anchors.fill: parent
+            radius: Theme.radiusSm
+            color: click.hovered ? Theme.rowHighlight : "transparent"
+            Icon {
+                anchors.centerIn: parent
+                name: "copy"
+                size: Theme.fsMd
+                color: click.hovered ? Theme.text : Theme.textMuted
+            }
+        }
+        ClickArea {
+            id: click
+            label: copy.label + " · " + copy.value
+            tip: label
+            onActivated: {
+                AppController.copyToClipboard(copy.value);
+                AppController.showToast(copy.feedback);
+            }
+        }
+    }
+
     contentItem: DialogScrollBody {
         id: body
-        GitChoiceBox {
-            id: repo
-            objectName: "git-context-repo"
+        Keys.onShortcutOverride: event => {
+            if (search.visible && event.matches(StandardKey.Find)) event.accepted = true;
+        }
+        Keys.onPressed: event => {
+            if (search.visible && event.matches(StandardKey.Find)) {
+                event.accepted = true;
+                search.forceActiveFocus(Qt.ShortcutFocusReason);
+                search.selectAll();
+            }
+        }
+        Caption { text: I18n.t("git.context.repoLabel") }
+        RowLayout {
             Layout.fillWidth: true
-            enabled: !dialog.reviewing && count > 1 && !dialog.stale
-            model: dialog.request.choices || []
-            onActivated: dialog.changeTree()
+            spacing: Theme.spSm
+            GitChoiceBox {
+                id: repo
+                objectName: "git-context-repo"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                enabled: !dialog.reviewing && count > 1 && !dialog.stale
+                model: dialog.request.choices || []
+                onActivated: dialog.changeTree()
+            }
+            CopyAction {
+                objectName: "git-context-copy-path"
+                value: dialog.tree.repoPath || ""
+                label: I18n.t("git.context.path")
+                feedback: I18n.t("git.context.pathCopied")
+            }
         }
         RowLayout {
-            visible: !!dialog.tree.repoPath
+            visible: !!dialog.tree.repoPath && !!dialog.tree.branch
+            Layout.fillWidth: true
+            spacing: Theme.spSm
+            Icon {
+                name: "branch"
+                size: Theme.fsMd
+                color: Theme.textMuted
+            }
             Info {
-                visible: !!dialog.tree.repoPath
-                text: [dialog.tree.remote ? "SSH" : "", dialog.tree.branch, dialog.hash,
-                       dialog.tree.upstream ? "↑" + dialog.tree.ahead + "  ↓" + dialog.tree.behind + "  " + dialog.tree.upstream : ""]
-                      .filter(Boolean).join("  ·  ")
+                Layout.minimumWidth: 0
+                text: [dialog.tree.remote ? "SSH" : "", dialog.detached ? "HEAD" : dialog.tree.branch, dialog.hash]
+                    .filter(Boolean).join("  ·  ")
                 font.family: Theme.fontMono
+                elide: Text.ElideRight
+                maximumLineCount: 3
             }
-            PillButton {
-                text: I18n.t("git.context.path")
-                enabled: !!dialog.tree.repoPath
-                onClicked: {
-                    AppController.copyToClipboard(dialog.tree.repoPath);
-                    AppController.showToast(I18n.t("settings.theme.copied"));
-                }
+            CopyAction {
+                objectName: "git-context-copy-branch"
+                value: dialog.detached ? dialog.tree.headSha || "" : dialog.tree.branch || ""
+                label: I18n.t(dialog.detached ? "git.context.copyCommit" : "taskdoc.copyBranch")
+                feedback: I18n.t(dialog.detached ? "git.context.commitCopied" : "taskdoc.branchCopied")
             }
+        }
+        Info {
+            visible: !!dialog.tree.upstream && !dialog.tree.error
+            text: ["↑" + (dialog.tree.ahead || 0), "↓" + (dialog.tree.behind || 0), dialog.tree.upstream]
+                .filter(Boolean).join("  ")
+            font.family: Theme.fontMono
+            color: Theme.textMuted
         }
         Info {
             visible: dialog.stale
@@ -161,16 +230,56 @@ QQC.Dialog {
             text: I18n.t("git.context.timer").arg([dialog.request.timer?.profile, dialog.request.timer?.key,
                    dialog.request.timer?.title].filter(Boolean).join("  ·  "))
         }
-        QQC.TextField {
+        Caption {
+            visible: tasks.visible
+            Layout.topMargin: dialog.compact ? Theme.spXs : Theme.spMd
+            text: I18n.t("git.context.taskLabel")
+        }
+        DesktopField {
             id: search
             objectName: "git-context-search"
             Layout.fillWidth: true
             visible: !dialog.reviewing && dialog.ready && (dialog.detached || dialog.request.link === true)
-            selectByMouse: true
+            Layout.minimumWidth: 0
+            implicitHeight: Math.max(Theme.px(36), contentHeight + 2 * Theme.spSm)
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsMd
+            color: Theme.text
+            placeholderTextColor: Theme.textMuted
+            leftPadding: searchIcon.width + Theme.spMd * 2
+            rightPadding: clearSearch.visible ? clearSearch.width + Theme.spMd : Theme.spMd
             placeholderText: I18n.t("git.context.find")
             Accessible.name: I18n.t("git.context.search")
             background: FieldFrame {}
-            QQC.ContextMenu.menu: TextEditMenu { editor: search }
+            Icon {
+                id: searchIcon
+                anchors.left: parent.left
+                anchors.leftMargin: Theme.spMd
+                anchors.verticalCenter: parent.verticalCenter
+                name: "search"
+                size: Theme.fsMd
+                color: Theme.textMuted
+            }
+            IconButton {
+                id: clearSearch
+                objectName: "git-task-clear"
+                visible: !!search.text
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.spSm
+                anchors.verticalCenter: parent.verticalCenter
+                glyph: "×"
+                label: I18n.t("docs.a11y.clearSearch")
+                onActivated: search.resetQuery()
+            }
+            function resetQuery() {
+                search.clear();
+                dialog.refresh(false);
+                search.forceActiveFocus();
+            }
+            Keys.onEscapePressed: event => {
+                event.accepted = !search.inputMethodComposing && !!search.text;
+                if (event.accepted) search.resetQuery();
+            }
             onTextEdited: {
                 dialog.rows = [];
                 updateRows.restart();
@@ -182,13 +291,14 @@ QQC.Dialog {
                 if (tasks.count > 1) tasks.popup.open();
             }
             onAccepted: showMatches()
-            Keys.onDownPressed: showMatches()
+            Keys.onDownPressed: if (!inputMethodComposing) showMatches()
         }
         GitChoiceBox {
             id: tasks
             objectName: "git-context-task"
             Layout.fillWidth: true
             model: dialog.rows
+            Layout.minimumWidth: 0
             enabled: !dialog.reviewing && count > 0
             visible: dialog.ready && (dialog.detached || dialog.request.link === true)
             taskMode: true

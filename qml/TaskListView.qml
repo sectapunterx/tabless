@@ -43,7 +43,9 @@ Item {
     readonly property bool stackKey: root.modern && list.width < Theme.px(870)
     readonly property bool roomy: Theme.roomyAt(root.width, root.Window.height || root.height)
     readonly property int statusWidth: wide ? Theme.px(132) : Theme.statusRingSize
-    readonly property int dateWidth: list.width > Theme.px(860) ? Theme.px(168) : (wide ? Theme.px(126) : Theme.px(96))
+    readonly property int dateWidth: list.width > Theme.px(860) ? Theme.px(190) : (wide ? Theme.px(136) : Theme.px(102))
+    readonly property int keyWidth: list.width < Theme.px(900) || !root.modern ? 0
+        : Math.min(Theme.px(164), Math.round(list.width * 0.13))
     readonly property bool showDate: Workspace.listCol("date") && (!modern || list.width >= Theme.px(360))
     readonly property int actionSpace: wide ? Theme.px(44) + Theme.sp2xs : 0
     property var collapsedParents: ({})
@@ -355,7 +357,7 @@ Item {
             onTriggered: root._visit(otherMenu.rowData)
         }
         AppMenuItem {
-            text: I18n.t("cmd.preview.copyId")
+            text: I18n.t("taskcard.copyId")
             onTriggered: if (otherMenu.rowData) AppController.copyTaskKey(otherMenu.rowData.key)
         }
     }
@@ -555,11 +557,12 @@ Item {
         menuHost.releaseMenu();
         menuHost.openMenu();
     }
-    function openTaskMenu(id) {
+    function openTaskMenu(id, at) {
         menuHost.taskId = id;
         menuHost.anchorItem = root;
         menuHost.releaseMenu();
-        menuHost.popup();
+        if (at) menuHost.contextMenu().popup(root, at.x, at.y);
+        else menuHost.popup();
     }
     // z a: fold the group the cursor is in.
     function toggleCursorColumn() {
@@ -599,7 +602,7 @@ Item {
             spacing: Theme.spMd
             Text {
                 Layout.fillWidth: true
-                text: I18n.t("ticket.section")
+                text: I18n.t("list.taskHeader")
                 color: Theme.textDim
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsXs
@@ -670,10 +673,12 @@ Item {
                 Component.onCompleted: row._arrive()
                 ListView.onReused: row._arrive()
                 NumberAnimation { id: rowFade; target: row; property: "opacity"; to: 1; duration: Theme.durPop; easing.type: Theme.easeEnter }
+                // The text column may wrap during live resizing. Keep the row's
+                // measured height independent of the background's anchors.
                 height: row.isGroup ? groupHead.implicitHeight + (row.index === 0 ? Theme.spLg : Theme.sp2xl) + Theme.spMd
                                     : root.modern ? Math.max(Theme.px(root.roomy ? 53 : 46),
-                                                 Math.ceil(titleCell.implicitHeight) + 2 * Theme.spSm)
-                                    : Theme.px(36)
+                                                 Math.ceil(taskCells.implicitHeight) + 2 * Theme.spSm)
+                                    : Math.max(Theme.px(36), Math.ceil(taskCells.implicitHeight) + Theme.spSm)
 
                 // ── a group ──
                 Item {
@@ -738,6 +743,10 @@ Item {
                         : !!row.taskId && root.cursorTaskId === row.taskId)
                     readonly property bool selected: !row.elsewhere && AppController.selectionCount > 0 && AppController.isTaskSelected(row.taskId)
                     radius: root.sheet ? 0 : Theme.radiusMd
+                    topLeftRadius: root.sheet && row.index === 0 ? Theme.cardRadius : radius
+                    topRightRadius: topLeftRadius
+                    bottomLeftRadius: root.sheet && row.index === list.count - 1 ? Theme.cardRadius : radius
+                    bottomRightRadius: bottomLeftRadius
                     color: taskRow.selected || taskRow.cursored ? (root.modern ? Theme.accentSoft : Theme.surfaceCard)
                          : rowHover.hovered ? Theme.surfaceCardHover
                          : row.hasChildren ? Qt.tint(Theme.surfaceCard, Theme.withAlpha(Theme.accent, 0.045))
@@ -754,7 +763,7 @@ Item {
                         anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
                         height: 1
                         color: Theme.border
-                        visible: (root.modern || Style.chipFill) && !taskRow.cursored && !taskRow.selected
+                        visible: (root.modern || Style.chipFill) && !taskRow.cursored && !taskRow.selected && row.index < list.count - 1
                     }
                     SpotlightPulse {
                         objectName: "list-row-spotlight"
@@ -770,9 +779,12 @@ Item {
                         }
                     }
                     RowLayout {
+                        id: taskCells
                         // Over the row's MouseArea, so "вернуть" takes its own click.
                         z: 1
-                        anchors.fill: parent
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
                         anchors.leftMargin: root._rowInset
                         anchors.rightMargin: root._rowInset
                         spacing: root.modern ? Theme.spMd : Theme.spLg
@@ -784,7 +796,8 @@ Item {
                                 visible: row.nested
                                 x: Theme.px(10)
                                 width: 1
-                                height: row.modelData.lastChild ? Math.ceil(parent.height / 2) : parent.height
+                                y: Math.round((parent.height - taskRow.height) / 2)
+                                height: row.modelData.lastChild ? Math.ceil(taskRow.height / 2) : taskRow.height
                                 color: Theme.borderStrong
                             }
                             Rectangle {
@@ -864,9 +877,18 @@ Item {
                                 shown: taskRow.cursored
                             }
                         }
-                        TicketSource {
-                            visible: root.modern && !row.isGroup && provider.length > 0
-                            provider: String(row.modelData.provider || "")
+                        Item {
+                            // Align keys across a mixture of local and remote
+                            // rows. Never add a guessed provider to a local task.
+                            visible: root.modern && !row.isGroup && (root.keyWidth > 0 || !!ticketLogo.provider)
+                            Layout.preferredWidth: ticketLogo.implicitWidth
+                            Layout.preferredHeight: ticketLogo.implicitHeight
+                            TicketSource {
+                                id: ticketLogo
+                                anchors.centerIn: parent
+                                visible: provider.length > 0
+                                provider: String(row.modelData.provider || "")
+                            }
                         }
                         GridLayout {
                             id: titleCell
@@ -875,22 +897,20 @@ Item {
                             columns: root.stackKey ? 1 : 2
                             columnSpacing: Theme.spMd
                             rowSpacing: Theme.sp2xs
-                            Text {
+                            TaskKeyText {
                                 objectName: "list-row-key"
                                 visible: (root.modern || Style.chipFill) && !root._archive && Workspace.listCol("key")
                                          && (!root.modern || list.width >= Theme.px(420))
-                                Layout.preferredWidth: root.modern ? Math.min(implicitWidth, Theme.px(root.stackKey ? 260 : 195)) : Theme.px(68)
+                                availableWidth: root.keyWidth || Theme.px(!root.modern ? 68 : root.stackKey ? 260 : 195)
+                                Layout.preferredWidth: root.keyWidth || Math.min(implicitWidth, availableWidth)
                                 Layout.minimumWidth: 0
                                 Layout.fillWidth: root.stackKey
-                                text: row.isGroup ? "" : row.modelData.key
-                                textFormat: Text.PlainText
-                                color: Theme.textDim
-                                font.family: Theme.fontMono
-                                font.pixelSize: Theme.fsXs
-                                elide: Text.ElideMiddle
+                                fullKey: row.isGroup ? "" : String(row.modelData.key || "")
+                                color: Theme.textMuted
+                                font.pixelSize: root.wide ? Theme.fsSm : Theme.fsXs
                                 HoverHandler { id: keyHover }
-                                ToolTip.visible: keyHover.hovered && truncated
-                                ToolTip.text: text
+                                ToolTip.visible: keyHover.hovered && (abbreviated || truncated)
+                                ToolTip.text: fullKey
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true
@@ -911,7 +931,7 @@ Item {
                                     font.strikeout: rowMark.gone
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsMd
-                                    font.weight: row.hasChildren ? Theme.fwTitle : root._archive || root.modern ? Theme.fwBody : Theme.fwTaskTitle
+                                    font.weight: row.hasChildren ? Theme.fwTitle : root._archive ? Theme.fwBody : root.modern ? Theme.fwTitle : Theme.fwTaskTitle
                                     elide: Text.ElideRight
                                 }
                                 Text {
@@ -1045,6 +1065,9 @@ Item {
                                 text: root.byRemoteStatus ? String(row.modelData.remoteStatus || "—") : String(row.modelData.statusName || "")
                                 elide: Text.ElideRight
                                 color: statusMark.ink
+                                HoverHandler { id: statusHover; enabled: parent.truncated }
+                                ToolTip.visible: statusHover.hovered && truncated
+                                ToolTip.text: text
                                 font.family: Theme.fontUi
                                 font.pixelSize: Theme.fsSm
                             }
@@ -1076,6 +1099,8 @@ Item {
                             Text {
                                 objectName: "list-row-date"
                                 width: parent.width
+                                wrapMode: Text.WordWrap
+                                maximumLineCount: 2
                                 elide: Text.ElideRight
                                 horizontalAlignment: root.sheet ? Text.AlignLeft : Text.AlignRight
                                 textFormat: Text.PlainText
@@ -1090,6 +1115,8 @@ Item {
                                 objectName: "list-row-planned-date"
                                 visible: text.length > 0
                                 width: parent.width
+                                wrapMode: Text.WordWrap
+                                maximumLineCount: 2
                                 elide: Text.ElideRight
                                 horizontalAlignment: root.sheet ? Text.AlignLeft : Text.AlignRight
                                 textFormat: Text.PlainText
@@ -1199,11 +1226,14 @@ Item {
                                 root._focusRow(row.modelData);
                                 if (mouse.button === Qt.RightButton || (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
                                     otherMenu.rowData = row.modelData;
-                                    otherMenu.popup();
+                                    otherMenu.popup(row, mouse.x, mouse.y);
                                 } else root._visit(row.modelData);
                                 return;
                             }
-                            if (mouse.button === Qt.RightButton) { root.openTaskMenu(row.taskId); return; }
+                            if (mouse.button === Qt.RightButton) {
+                                root.openTaskMenu(row.taskId, row.mapToItem(root, mouse.x, mouse.y));
+                                return;
+                            }
                             if (mouse.modifiers & Qt.ControlModifier) {
                                 AppController.toggleTaskSelection(row.taskId);
                                 return;
@@ -1238,7 +1268,7 @@ Item {
         EmptyState {
             objectName: "list-empty"
             Layout.alignment: Qt.AlignHCenter
-            Layout.preferredWidth: Math.min(root.width - 96, 360)
+            Layout.preferredWidth: Math.max(0, Math.min(root.width - 2 * Theme.spXl, Theme.px(440)))
             visible: root.taskCount === 0
             title: root.nothingFound ? I18n.t("view.empty.noMatchFor").arg(root.filterLabel)
                  : root._onlyCompleted ? I18n.t("list.empty.allDone")
@@ -1247,11 +1277,13 @@ Item {
             hint: root.nothingFound && root.groupBy !== "profile" && !root.activePriorities.length
                 ? AppController.matchesElsewhere(root.searchText)
                 : root.hiddenByDefault > 0 && !root._doneElsewhere ? I18n.count(root.hiddenByDefault, "list.empty.hiddenDone") : ""
-            line: root.nothingFound ? I18n.t("view.empty.resetFilter")
-                : root._onlyCompleted ? I18n.t("list.empty.showDone")
-                : root._archivedOnly ? I18n.keyHint("view.archive", "board.empty.archivedHint", "filter.showArchived")
-                : I18n.keyHint("task.new", "tasks.empty.line", "keys.row.newTask")
-            lineLink: true
+            lineButton: true
+            primaryAction: !root.nothingFound && !root._onlyCompleted && !root._archivedOnly
+            line: I18n.t(root.nothingFound ? "query.resetFilters"
+                       : root._onlyCompleted ? "list.empty.showDone"
+                       : root._archivedOnly ? "filter.showArchived" : "keys.row.newTask")
+            shortcutId: root.nothingFound || root._onlyCompleted ? "" : root._archivedOnly ? "view.archive" : "task.new"
+            keyHint: root.nothingFound ? "Esc" : I18n.shortcut(shortcutId)
             onLineActivated: {
                 if (root.nothingFound) root.resetFilterRequested();
                 else if (root._onlyCompleted) root.showDoneRequested();

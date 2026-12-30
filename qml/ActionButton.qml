@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
 // A text button drawn the way Settings draws its actions (Connect, Test,
@@ -38,12 +39,14 @@ Rectangle {
     implicitHeight: Theme.px(30)
     radius: Theme.radiusMd
     opacity: !enabled ? 0.45 : (busy ? 0.75 : 1)
-    // Outlined (DG-005): the primary action has the brighter line.
+    readonly property bool accentFill: kind === "primary" && !armed && Style.fills
     color: {
         if (btn.kind === "danger" && btn.armed) return Theme.danger
+        if (btn.accentFill) return btn.hot ? Theme.accentHover : Theme.accent
         return btn.hot ? Theme.withAlpha(Theme.text, 0.05) : "transparent"
     }
-    border.color: (btn.kind === "danger" || btn.armed) ? Theme.withAlpha(Theme.danger, btn.hot ? 0.7 : 0.45)
+    border.color: btn.accentFill ? "transparent"
+                : (btn.kind === "danger" || btn.armed) ? Theme.withAlpha(Theme.danger, btn.hot ? 0.7 : 0.45)
                 : btn.kind === "primary" || (btn.hoverAccent && btn.hot) ? (btn.hot ? Theme.textDim : Theme.buttonLinePrimary)
                 : (btn.hot ? Theme.buttonLinePrimary : Theme.buttonLine)
     border.width: 1
@@ -51,6 +54,9 @@ Rectangle {
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: btn.shownText
+    QQC.ToolTip.visible: label.truncated && btn.available && (ma.containsMouse || (btn.activeFocus && AppController.keyboardNavigation))
+    QQC.ToolTip.delay: 500
+    QQC.ToolTip.text: btn.shownText
     Accessible.onPressAction: btn.press()
     Keys.onReturnPressed: (e) => { if (!e.isAutoRepeat) btn.press(); }
     Keys.onEnterPressed: (e) => { if (!e.isAutoRepeat) btn.press(); }
@@ -65,10 +71,11 @@ Rectangle {
         text: btn.shownText
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsMd
-        font.weight: Theme.fwBody
+        font.weight: btn.accentFill ? Theme.fwHeading : Theme.fwBody
         color: {
             if (btn.kind === "danger") return btn.armed ? Theme.textOnDanger : Theme.danger
             if (btn.armed) return Theme.danger
+            if (btn.accentFill) return Theme.textOnAccent
             if (btn.kind === "primary" || btn.hot) return Theme.buttonTextPrimary
             return btn.kind === "quiet" ? Theme.textDim : Theme.buttonText
         }

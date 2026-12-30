@@ -37,8 +37,8 @@ TestCase {
         tc.win = null;
     }
 
-    function seed(id, title) {
-        const d = AppController.newTaskDraft("todo");
+    function seed(id, title, status) {
+        const d = AppController.newTaskDraft(status || "todo");
         d._isNew = true;
         d.id = id;
         d.title = title;
@@ -180,30 +180,42 @@ TestCase {
 
     // A2-1: the board scrolls after a card the keyboard moved sideways.
     function test_the_board_follows_a_moved_card() {
-        tc.win.typeAheadHoldMs = 0;
-        tc.win.width = 640;
-        wait(300);
-        const b = boardWithCursor("BK-0");
-        const hs = byName(b, "board-hscroll");
-        verify(hs !== null);
-        if (hs.contentWidth <= hs.width + 10) {
-            tc.win.width = 1456;
-            tc.win.typeAheadHoldMs = 250;
-            skip("the board fits this window");
+        // Empty columns fold automatically. Populate the destinations so this
+        // tests a real off-screen move, even at the smallest supported scale.
+        for (const column of AppController.statuses) {
+            if (column.id !== "todo" && AppController.statusCategory(column.id) !== "done")
+                seed("BK-FILL-" + column.id, "Existing work", column.id);
         }
-        for (let i = 0; i < 3; i++) {
-            keyClick(Qt.Key_L, Qt.ShiftModifier);
+        const originalWidth = tc.win.width;
+        const originalHold = tc.win.typeAheadHoldMs;
+        tc.win.typeAheadHoldMs = 0;
+        tc.win.width = 420;
+        try {
+            const b = boardWithCursor("BK-0");
+            const hs = byName(b, "board-hscroll");
+            verify(hs !== null);
+            tryVerify(() => hs.contentWidth > hs.width + 10);
+            const start = hs.contentX;
+            // The compact board follows the active column and folds its
+            // neighbours. Review is the last open stage, beyond the right edge.
+            for (let i = 0; i < 4; i++) {
+                keyClick(Qt.Key_L, Qt.ShiftModifier);
+                wait(200);
+            }
+            tryCompare(b, "cursorTaskId", "BK-0");
+            compare(AppController.taskById("BK-0").status, "review");
+            tryVerify(() => {
+                const card = b._cardItem("BK-0");
+                if (!card || card.width <= 0 || hs.contentX <= start) return false;
+                const x = card.mapToItem(hs, 0, 0).x;
+                return x >= -1 && x + card.width <= hs.width + 1;
+            }, 2000, "the moved card did not scroll fully into view");
+            for (let i = 0; i < 4; i++) AppController.undo();
+        } finally {
+            tc.win.width = originalWidth;
+            tc.win.typeAheadHoldMs = originalHold;
             wait(200);
         }
-        verify(AppController.taskById("BK-0").status !== "todo", "the card moved");
-        const card = b._cardItem("BK-0");
-        verify(card !== null);
-        const p = card.mapToItem(hs, 0, 0);
-        verify(p.x >= -1 && p.x + card.width <= hs.width + 1, "card at " + p.x + " in " + hs.width);
-        AppController.undo(); AppController.undo(); AppController.undo();
-        tc.win.width = 1456;
-        tc.win.typeAheadHoldMs = 250;
-        wait(200);
     }
 
     function test_accepting_search_flushes_the_list_before_the_next_keystroke() {

@@ -135,13 +135,14 @@ ColumnLayout {
             spacing: Theme.spSm
             DesktopField {
                 id: field
+                Accessible.name: I18n.t("local.tags.key")
                 objectName: "task-doc-tags-field"
                 Layout.fillWidth: true
                 placeholderText: I18n.t("local.tags.ph")
                 placeholderTextColor: Theme.textDim
                 color: Theme.text
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
+                font.pixelSize: Theme.fsMd
                 leftPadding: Theme.spSm
                 background: Rectangle { radius: Theme.radiusMd; color: Theme.panel2; border.width: 1; border.color: field.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border }
                 onTextChanged: {
@@ -173,7 +174,7 @@ ColumnLayout {
                 color: manCA.hovered || manCA.keyboardFocused ? Theme.text : Theme.textMuted
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+                font.pixelSize: Theme.fsSm
                 ClickArea {
                     id: manCA
                     label: parent.text
@@ -239,6 +240,7 @@ ColumnLayout {
         delegate: RowLayout {
             id: tagRow
             required property var modelData
+            required property int index
             Layout.fillWidth: true
             spacing: Theme.spSm
             Rectangle {
@@ -248,7 +250,7 @@ ColumnLayout {
                 border.width: 1
                 border.color: Theme.borderStrong
                 ClickArea {
-                    label: I18n.t("local.tags.color")
+                    label: I18n.t("local.tags.color") + " · " + tagRow.modelData.id
                     // The next swatch of the palette, round and round.
                     onActivated: {
                         if (!Form.current(AppController, root._form)) return;
@@ -260,10 +262,14 @@ ColumnLayout {
                 }
             }
             DesktopField {
+                id: tagName
+                objectName: "task-doc-tag-name-" + tagRow.index
+                Accessible.name: I18n.t("ticket.tag.editName").arg(tagRow.modelData.id)
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 text: tagRow.modelData.id
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+                font.pixelSize: Theme.fsSm
                 color: Theme.text
                 padding: 0
                 leftPadding: Theme.spXs
@@ -273,6 +279,14 @@ ColumnLayout {
                     if (text !== tagRow.modelData.id) text = tagRow.modelData.id;
                     else root.handleBack();
                 }
+            }
+            PillButton {
+                objectName: "task-doc-tag-rename-" + tagRow.index
+                visible: tagName.text.trim().replace(/^#+/, "") !== tagRow.modelData.id
+                small: true
+                text: I18n.t("ticket.tag.renameAction")
+                enabled: !!tagName.text.trim() && !tagName.inputMethodComposing
+                onClicked: root.askChange(tagRow.modelData, tagName.text)
             }
             Text {
                 textFormat: Text.PlainText
@@ -290,7 +304,7 @@ ColumnLayout {
                 horizontalAlignment: Text.AlignHCenter
                 color: Theme.textMuted
                 font.pixelSize: Theme.fsSm
-                ClickArea { label: I18n.t("local.tags.delete"); onActivated: root.askChange(tagRow.modelData, null) }
+                ClickArea { label: I18n.t("local.tags.delete") + " · " + tagRow.modelData.id; onActivated: root.askChange(tagRow.modelData, null) }
             }
         }
     }
@@ -323,7 +337,7 @@ ColumnLayout {
                 objectName: "task-doc-tag-confirm-action"
                 primary: true
                 danger: !changeAll.next
-                text: I18n.t(changeAll.next ? "common.save" : "common.delete")
+                text: I18n.t(changeAll.next ? "ticket.tag.renameAction" : "ticket.tag.removeAction")
                 onClicked: {
                     if (!Form.current(AppController, root._form)) return;
                     const live = AppController.localTagCatalog().find(t => t.id === changeAll.source);

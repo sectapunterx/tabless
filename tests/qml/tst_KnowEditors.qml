@@ -697,10 +697,26 @@ TestCase {
         router.follow("Ops wiki probe#End");
         const picker = findChild(router, "note-target-picker");
         tryVerify(() => picker.opened);
-        compare(hits.length, 0);
-        keyClick(Qt.Key_Down);
-        keyClick(Qt.Key_Return);
-        tryCompare(hits, "length", 1);
+        try {
+            const choices = findChild(picker, "note-target-choices");
+            tryVerify(() => choices && choices.currentItem && choices.activeFocus);
+            compare(findChild(choices.currentItem, "note-target-title-0").text, "Ops wiki probe");
+            const first = findChild(choices.currentItem, "note-target-location-0").text;
+            keyClick(Qt.Key_End);
+            compare(choices.currentIndex, 1);
+            // ListView may not instantiate the next delegate until it is in view.
+            tryVerify(() => choices.currentItem && !!findChild(choices.currentItem, "note-target-location-1"));
+            const last = findChild(choices.currentItem, "note-target-location-1").text;
+            verify([first, last].includes("Billing") && [first, last].includes("Auth"));
+            keyClick(Qt.Key_Home);
+            compare(choices.currentIndex, 0);
+            compare(hits.length, 0);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Return);
+            tryCompare(hits, "length", 1);
+        } finally {
+            if (picker.visible) picker.close();
+        }
         verify(hits[0].noteId === a || hits[0].noteId === b);
         compare(hits[0].sourceLine, hits[0].noteId === a ? 1 : 2);
         compare(AppController.activeNoteId, from);
