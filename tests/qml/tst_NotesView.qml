@@ -55,11 +55,52 @@ TestCase {
         ed.cursorPosition = ed.text.length;
         nv.acTrigger = "[[";
         nv.acTriggerPos = 4;
+        nv.acFilter = "C#";
         nv.acMatches = [{ kind: "note", id: "", label: "C# basics", sub: "" }];
         nv.acSelected = 0;
         nv._commitAutocomplete();
         compare(ed.text, "see [[C\\# basics]] ");
         nv.destroy();
+    }
+
+    function test_person_autocomplete_keeps_the_chosen_namesake() {
+        const label = "Namesake Notes";
+        const first = "nv.first";
+        const other = "nv.other";
+        const nv = make();
+        try {
+            for (const id of [first, other])
+                verify(AppController.savePerson({ _isNew: true, id: id, name: label, state: "todo" }));
+            const ed = editorOf(nv);
+            ed.text = "ask @Names later";
+            ed.cursorPosition = 10;
+            nv.acTrigger = "@";
+            nv.acTriggerPos = 4;
+            nv.acFilter = "Names";
+            nv.acMatches = nv._peopleEntries("Namesake");
+            nv.acSelected = nv.acMatches.findIndex(person => person.id === other);
+            verify(nv.acSelected >= 0);
+            nv._commitAutocomplete();
+            const end = ed.cursorPosition;
+            compare(ed.getText(0, 5), "ask @");
+            compare(AppController.personIdForHandle(ed.getText(5, end).trim()), other);
+            compare(ed.getText(end, ed.length), " later");
+            ed.text = "ask @Names";
+            ed.cursorPosition = ed.length;
+            nv.acTrigger = "@";
+            nv.acTriggerPos = 4;
+            nv.acFilter = "Names";
+            nv.acMatches = nv._peopleEntries("Namesake");
+            nv.acSelected = nv.acMatches.findIndex(person => person.id === other);
+            verify(nv.acSelected >= 0);
+            AppController.deletePerson(other);
+            nv._commitAutocomplete();
+            compare(ed.text, "ask @Names");
+        } finally {
+            nv.destroy();
+            if (AppController.personById(other).id) AppController.deletePerson(other);
+            AppController.deletePerson(first);
+        }
     }
 
     // A keystroke inside the debounce window survives the view switch that

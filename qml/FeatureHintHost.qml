@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
 // Feature hints (dogfood 2026-10-20 #6, mockup 6A): a one-time card on the
@@ -7,12 +8,6 @@ import TodoCpp
 // rules for when one is due are in src/hints/CoachMarks.h
 // (featureHintRules, noteHintVisit); this is where each one stands and what
 // "Try it" does. One host for all of them, in Main.qml:
-//
-//   NEW · NOT IN JIRA                                Esc got it
-//   Why CI failed, right here
-//   The failed jobs and the log tail, without opening GitLab.
-//   [ Enter ] on the selected card
-//   Skip all                                    [Later] [Try it]
 //
 // The card waits for a quiet window like every coach mark (CoachMarkHost):
 // nobody typing, no modal, no focus mode. Its anchor is looked up by
@@ -25,6 +20,7 @@ Item {
     // Main.qml's window: where the anchors are looked for, and its actions
     // (runCommand, navStep).
     property var win: null
+    readonly property Item overlay: QQC.Overlay.overlay
 
     function _key(id) {
         return I18n.shortcut(id);
@@ -101,31 +97,51 @@ Item {
         else finder.stop();
     }
 
-    // The first one of its anchors that is on screen, outside every popup.
+    function onScreen(item) {
+        const w = fh.win;
+        if (!w || !item || !item.visible || !item.enabled || item.width <= 0 || item.height <= 0) return false;
+        const corner = item.mapToItem(w.contentItem, 0, 0);
+        if (corner.x < 0 || corner.y < 0 || corner.x + item.width > w.width + 1
+            || corner.y + item.height > w.height + 1) return false;
+        for (let p = item; p && p !== w.contentItem; p = p.parent) {
+            if (!p.visible || p.opacity < 0.05 || p === fh.overlay) return false;
+            if (p.clip && p !== item) {
+                const point = item.mapToItem(p, 0, 0);
+                if (point.x < -1 || point.y < -1 || point.x + item.width > p.width + 1
+                    || point.y + item.height > p.height + 1) return false;
+            }
+        }
+        return true;
+    }
+    // A delegate may be reused for a different task before the user clicks.
+    function address(anchor) {
+        for (let p = anchor; p; p = p.parent) {
+            if (typeof p.openCi === "function" && p.task) {
+                const t = p.task;
+                const issue = t.ticket || {};
+                return JSON.stringify([t.id, issue.provider, issue.project, issue.key, issue.url]);
+            }
+        }
+        return "";
+    }
+    // Preserve anchor priority with one pass over visible content.
     function findAnchor(names) {
         const w = fh.win;
         if (!w || !w.contentItem) return null;
-        const ww = w.width, wh = w.height;
-        function on(item) {
-            if (!item.visible || item.width <= 0 || item.height <= 0) return false;
-            const p = item.mapToItem(null, 0, 0);
-            return p.x >= 0 && p.y >= 0 && p.x + item.width <= ww + 1 && p.y < wh;
-        }
-        function walk(item, name) {
-            if (!item || !item.visible) return null;
-            if (item.objectName === name && on(item)) return item;
-            const kids = item.children || [];
-            for (let i = 0; i < kids.length; i++) {
-                const r = walk(kids[i], name);
-                if (r) return r;
+        let best = names.length;
+        let selected = null;
+        function walk(item) {
+            if (!item || !item.visible || !item.enabled || item.opacity < 0.05 || item === fh.overlay) return;
+            const priority = names.indexOf(item.objectName);
+            if (priority >= 0 && priority < best && fh.onScreen(item)) {
+                selected = item;
+                best = priority;
             }
-            return null;
+            const kids = item.children || [];
+            for (let i = 0; i < kids.length && best > 0; i++) walk(kids[i]);
         }
-        for (let i = 0; i < names.length; i++) {
-            const r = walk(w.contentItem, names[i]);
-            if (r) return r;
-        }
-        return null;
+        walk(w.contentItem);
+        return selected;
     }
 
     // A view just switched builds its items a moment later: look a few times,
@@ -150,7 +166,8 @@ Item {
     CoachMarkHost {
         id: host
         markId: fh.entry ? fh.markId : "-"
-        when: fh.anchorItem !== null && fh.anchorItem.visible
+        when: fh.onScreen(fh.anchorItem)
+        closesWithAnchor: true
         anchorItem: fh.anchorItem
         sourceComponent: cardComp
     }
@@ -162,6 +179,10 @@ Item {
             // Kept as made: the offer clears while the card closes.
             property var e: fh.entry || ({})
             property string command: String(AppController.coachMark.hintCommand || "")
+            property string owner: ""
+            property string view: ""
+            property string origin: ""
+            property bool handled: false
             readonly property bool tryable: (card.command.length > 0 || !!card.e.tryIt)
                                            && (!card.e.canTry || card.e.canTry(fh.win))
             // Made only once its anchor was found (the host's `when`): stand
@@ -171,6 +192,9 @@ Item {
                 card.e = card.e;
                 card.command = card.command;
                 card.anchor = fh.anchorItem;
+                card.owner = AppController.activeProfileId;
+                card.view = AppController.currentView;
+                card.origin = fh.address(fh.anchorItem);
             }
 
             markId: fh.markId
@@ -186,28 +210,33 @@ Item {
             primaryText: card.tryable ? I18n.t("coach.f.try") : I18n.t("coach.gotIt")
 
             onSecondaryClicked: {
+                if (card.handled || !card.visible) return;
+                card.handled = true;
                 AppController.snoozeCoachMark(card.markId);
                 card.close();
             }
             // Closed first, so the keyboard is free for what the action opens;
             // then the action, once.
             onPrimaryClicked: {
-                const act = card.tryable ? card.e.tryIt : null;
+                if (card.handled || !card.visible) return;
+                card.handled = true;
+                if (!card.tryable) { card.close(); return; }
+                const act = card.e.tryIt;
+                const canTry = card.e.canTry;
+                const owner = card.owner, view = card.view, origin = card.origin;
                 const command = card.command;
                 const id = card.markId;
                 const a = card.anchor;
                 const w = fh.win;
                 card.close();
-                if (act) {
-                    Qt.callLater(() => act(w, a));
-                } else if (command) {
-                    Qt.callLater(function () {
-                        // A pending hint may outlive a settings change.
-                        const now = AppController.coachMarkList().find((m) => m.id === id);
-                        if (w && w.runCommand && now && now.available && now.hintCommand === command)
-                            w.runCommand(command);
-                    });
-                }
+                Qt.callLater(function () {
+                    if (!w || owner !== AppController.activeProfileId || view !== AppController.currentView
+                        || !fh.onScreen(a) || fh.address(a) !== origin || (canTry && !canTry(w))) return;
+                    const now = AppController.coachMarkList().find(m => m.id === id);
+                    if (!now || !now.available) return;
+                    if (act) act(w, a);
+                    else if (command && w.runCommand && now.hintCommand === command) w.runCommand(command);
+                });
             }
         }
     }

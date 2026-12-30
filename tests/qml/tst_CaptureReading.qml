@@ -27,6 +27,472 @@ TestCase {
         return qc;
     }
 
+    function test_activating_an_import_keeps_the_open_capture_and_last_note_edit_in_the_source_team() {
+        const owner = AppController.activeProfileId;
+        const previous = AppController.captureDraftFor(owner);
+        const settings = AppController.appSettingsJson;
+        const note = AppController.newNote("Import in progress");
+        const source = "# Import in progress\n\nLocal edit";
+        const capture = "Follow up with the API team";
+        let other = "";
+        let qc = null;
+        try {
+            const config = JSON.parse(settings || "{}");
+            config.data = Object.assign({}, config.data || {}, { snapshotBeforeImport: false });
+            AppController.appSettingsJson = JSON.stringify(config);
+            AppController.saveCaptureDraft(owner, {});
+            AppController.setNoteBody(note, source);
+            const nv = createTemporaryQmlObject('import TodoCpp; NotesView { anchors.fill: parent }', host);
+            nv._switchNoteMode("live");
+            const live = findChild(nv, "notes-live");
+            live.editLine(2, false);
+            tryCompare(live.editor, "activeFocus", true);
+            keyClick(Qt.Key_X);
+            const typed = live.editor.text;
+            compare(typed.toLowerCase(), "local editx");
+            qc = tc.open();
+            const input = findChild(qc, "qc-input");
+            input.text = capture;
+            compare(AppController.importProfileFromJson(JSON.stringify({profile:{
+                id:"import-notes-" + Date.now(), name:"Imported notebook",
+                notes:[{id:note, title:"Remote", body:"Incoming note"}], activeNoteId:note
+            }}), true), "");
+            other = AppController.activeProfileId;
+            verify(other !== owner);
+            tryCompare(qc, "visible", false);
+            compare(AppController.captureDraftFor(other).text || "", "");
+            compare(AppController.noteBody(note), "Incoming note");
+            AppController.activeProfileId = owner;
+            compare(AppController.noteBody(note), "# Import in progress\n\n" + typed);
+            qc.open();
+            tryCompare(qc, "opened", true);
+            compare(input.text, capture);
+        } finally {
+            if (qc && qc.visible) {
+                qc.close();
+                tryCompare(qc, "visible", false);
+            }
+            AppController.activeProfileId = owner;
+            if (other && other !== owner) AppController.deleteProfile(other);
+            AppController.deleteNote(note);
+            AppController.saveCaptureDraft(owner, previous);
+            AppController.appSettingsJson = settings;
+        }
+    }
+
+    function test_title_limit_keeps_whole_characters_and_the_description() {
+        const now = new Date();
+        const limit = AppController.captureParse("Probe", now).titleLimit;
+        verify(limit > 0);
+        for (const token of ["😀", "е\u0308", "👩‍💻", "   "]) {
+            const title = "x".repeat(limit - 1) + token + "tail";
+            const desc = "    ping()  ";
+            const draft = AppController.quickTaskDraft(title + "\n" + desc, now, [], true);
+            verify(draft.title.length < limit);
+            compare(draft.title + draft.desc, title + "\n\n" + desc);
+        }
+    }
+
+    function test_reserving_focus_is_optional_shows_the_actual_slot_and_can_be_skipped_for_just_one_card() {
+        const owner = AppController.activeProfileId;
+        const old = AppController.captureDraftFor(owner);
+        const oldSettings = AppController.appSettingsJson;
+        const anchor = createTemporaryQmlObject('import QtQuick; Item { width: 215; y: 120; height: 510 }', host);
+        const qc = createTemporaryQmlObject('import TodoCpp; QuickCapturePopup {}', host);
+        const ids = [];
+        qc.captured.connect((title, body, id) => ids.push(id));
+        try {
+            AppController.saveCaptureDraft(owner, {});
+            AppController.appSettingsJson = "{}";
+            qc.openIn("prog", anchor);
+            tryCompare(qc, "opened", true);
+            const offer = findChild(qc, "qc-focus-offer");
+            const input = findChild(qc, "qc-input");
+            input.text = "Review header";
+            verify(!offer.visible);
+            keyClick(Qt.Key_Return);
+            tryCompare(input, "text", "");
+            function plan(id) { return AppController.taskById(id).scheduledAt; }
+            verify(!plan(ids[0]) || isNaN(plan(ids[0]).getTime()));
+            qc.close();
+            tryCompare(qc, "visible", false);
+
+            AppController.appSettingsJson = JSON.stringify({calendar:{autoFocusBlock:true, focusBlockDuration:30}});
+            qc.openIn("prog", anchor);
+            tryCompare(qc, "opened", true);
+            input.text = "Benchmark filter";
+            tryCompare(offer, "visible", true);
+            compare(offer.offer.minutes, 30);
+            verify(offer.checked && offer.text.includes(I18n.fmtTime(offer.offer.start)));
+            const shown = offer.offer.start.getTime();
+            keyClick(Qt.Key_Return);
+            tryCompare(input, "text", "");
+            compare(ids.length, 2);
+            compare(plan(ids[1]).getTime(), shown);
+            tryVerify(() => offer.visible && offer.offer.start.getTime() !== shown);
+            type(qc, "See replies tomorrow at 11:30");
+            tryCompare(offer, "visible", false);
+            type(qc, "Polish menu");
+            tryCompare(offer, "visible", true);
+            mouseClick(offer);
+            verify(!offer.checked);
+            let mode;
+            qc.switchToFullRequested.connect((raw, status, profile, options) => { mode = {raw, status, profile, options}; });
+            qc._requestSwitchToFull();
+            verify(mode.options.skipFocus);
+            const te = createTemporaryQmlObject("import TodoCpp; TaskEditor {}", host);
+            const d = AppController.newTaskDraft(mode.status);
+            d.title = mode.raw;
+            te.showFor(d, mode.profile, mode.options);
+            tryCompare(te, "opened", true);
+            const full = findChild(te, "te-focus-offer");
+            tryCompare(full, "visible", true);
+            verify(!full.checked);
+            verify(te._save(), te._error);
+            ids.push(d.id);
+            verify(!plan(d.id) || isNaN(plan(d.id).getTime()));
+            te.close();
+        } finally {
+            qc.close();
+            for (const id of ids) AppController.deleteTask(id);
+            AppController.saveCaptureDraft(owner, old);
+            AppController.appSettingsJson = oldSettings;
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_insert_keeps_the_neighbour_on_resume_and_does_not_take_over_a_global_draft() {
+        const owner = AppController.activeProfileId;
+        const old = AppController.captureDraftFor(owner);
+        const first = AppController.newTaskDraft("todo");
+        first.title = "Review header";
+        verify(AppController.saveTask(first));
+        const qc = createTemporaryQmlObject('import TodoCpp; QuickCapturePopup { }', host);
+        const field = findChild(qc, "qc-input");
+        const ids = [];
+        qc.captured.connect((title, body, id) => ids.push(id));
+        try {
+            AppController.saveCaptureDraft(owner, {text:"Other idea", status:"todo"});
+            qc.openBeside(first, true, true);
+            tryCompare(qc, "opened", true);
+            compare(field.text, "");
+            verify(qc.inserting);
+            const caption = findChild(qc, "qc-insertion");
+            verify(caption.visible && caption.text.includes(first.id));
+            field.text = "Follow-up line";
+            keyClick(Qt.Key_Escape);
+            tryCompare(qc, "visible", false);
+            const draft = AppController.captureDraftFor(owner);
+            compare(draft.beside.id, first.id);
+            verify(draft.beside.below);
+            compare(draft.previous.length, 1);
+            qc.openBeside(first, true, true);
+            tryCompare(qc, "opened", true);
+            compare(field.text, "Follow-up line");
+            keyClick(Qt.Key_Return);
+            tryCompare(qc, "visible", false);
+            compare(ids.length, 1);
+            compare(AppController.taskById(ids[0]).status, "todo");
+            compare(AppController.captureDraftFor(owner).text, "Other idea");
+        } finally {
+            qc.close();
+            for (const id of ids) AppController.deleteTask(id);
+            AppController.deleteTask(first.id);
+            AppController.saveCaptureDraft(owner, old);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_column_entry_adds_in_place_and_does_not_consume_another_column_draft() {
+        const owner = AppController.activeProfileId;
+        const old = AppController.captureDraftFor(owner);
+        const box = createTemporaryQmlObject('import QtQuick; Item { width: 223; x: 700; y: 170; height: 410 }', host);
+        const qc = createTemporaryQmlObject('import TodoCpp; QuickCapturePopup { }', host);
+        const field = findChild(qc, "qc-input");
+        const ids = [];
+        qc.captured.connect((title, body, id) => ids.push(id));
+        try {
+            AppController.saveCaptureDraft(owner, {text:"First draft", status:"done", priority:"P3"});
+            qc.openIn("todo", box);
+            tryCompare(qc, "opened", true);
+            compare(qc._status, "todo");
+            compare(field.text, "");
+            verify(qc.x + qc.width <= host.width);
+            verify(qc.y >= box.y - 1);
+            verify(findChild(qc, "qc-column-full").visible);
+            for (let i = 0; i < 3; ++i) {
+                field.text = "Review retry policy " + i;
+                keyClick(Qt.Key_Return);
+                tryCompare(field, "text", "");
+                tryCompare(field, "activeFocus", true);
+                compare(ids.length, i + 1);
+                const task = AppController.taskById(ids[i]);
+                compare(task.status, "todo");
+                compare(task.title, "Review retry policy " + i);
+            }
+            field.text = "Fourth draft";
+            keyClick(Qt.Key_Escape);
+            tryCompare(qc, "visible", false);
+            qc.openIn("todo", box);
+            tryCompare(qc, "opened", true);
+            compare(field.text, "Fourth draft");
+            field.clear();
+            qc.close();
+            tryCompare(qc, "visible", false);
+            qc.open();
+            tryCompare(qc, "opened", true);
+            compare(field.text, "First draft");
+            compare(qc._overridePriority, "P3");
+            verify(!qc.inColumn);
+        } finally {
+            qc.close();
+            for (const id of ids) AppController.deleteTask(id);
+            AppController.saveCaptureDraft(owner, old);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_repeated_prefill_keeps_the_current_column_draft_and_older_entries_in_order() {
+        const owner = AppController.activeProfileId;
+        const old = AppController.captureDraftFor(owner);
+        const anchor = createTemporaryQmlObject("import QtQuick; Item { width: 290; height: 250 }", host);
+        const qc = createTemporaryQmlObject("import TodoCpp; QuickCapturePopup {}", host);
+        const input = findChild(qc, "qc-input");
+        try {
+            AppController.saveCaptureDraft(owner, {text:"Earlier", status:"done"});
+            qc.openIn("todo", anchor);
+            tryCompare(qc, "opened", true);
+            verify(qc.inColumn);
+            input.text = "Column draft";
+            qc._literal = true;
+            qc.openWithText("From Companion");
+            tryCompare(input, "text", "From Companion");
+            verify(!qc.inColumn);
+            verify(!qc.widgetRequest);
+            compare(qc._previousDrafts.map(d => d.text).join("|"), "Column draft|Earlier");
+            compare(qc._previousDrafts[0].status, "todo");
+            verify(qc._previousDrafts[0].literal);
+            qc._overridePriority = "P3";
+            qc.openWithText(input.text);
+            compare(qc._overridePriority, "P3");
+            compare(qc._previousDrafts.map(d => d.text).join("|"), "Column draft|Earlier");
+            qc.openWithCarry("Transferred", "done", "", {literal:true});
+            tryCompare(input, "text", "Transferred");
+            compare(qc._status, "done");
+            verify(qc._literal);
+            compare(qc._previousDrafts.map(d => d.text).join("|"), "From Companion|Column draft|Earlier");
+            keyClick(Qt.Key_Escape);
+            tryCompare(qc, "visible", false);
+            const saved = AppController.captureDraftFor(owner);
+            compare(saved.text, "Transferred");
+            compare(saved.previous[0].priority, "P3");
+        } finally {
+            qc.close();
+            AppController.saveCaptureDraft(owner, old);
+        }
+    }
+
+    function test_palette_draft_resumes_before_the_interrupted_task() {
+        const owner = AppController.activeProfileId;
+        const old = AppController.captureDraftFor(owner);
+        const qc = createTemporaryQmlObject('import TodoCpp; QuickCapturePopup { }', host);
+        const field = findChild(qc, "qc-input");
+        let taskId = "";
+        qc.captured.connect((title, body, id) => { taskId = id; });
+        try {
+            AppController.saveCaptureDraft(owner, {text: "Keep error context", priority: "P3", literal: true});
+            qc.openWithText("Check replay");
+            tryCompare(qc, "opened", true);
+            field.text = "Check replay once";
+            keyClick(Qt.Key_Escape);
+            tryCompare(qc, "visible", false);
+            compare(AppController.captureDraftFor(owner).text, field.text);
+            qc.open();
+            tryCompare(qc, "opened", true);
+            compare(field.text, "Check replay once");
+            keyClick(Qt.Key_Return);
+            tryVerify(() => !!taskId);
+            tryCompare(qc, "visible", false);
+            qc.open();
+            tryCompare(qc, "opened", true);
+            compare(field.text, "Keep error context");
+            compare(qc._overridePriority, "P3");
+            verify(qc._literal);
+        } finally {
+            qc.close();
+            if (taskId) AppController.deleteTask(taskId);
+            AppController.saveCaptureDraft(owner, old);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_key_alone_is_a_local_title_and_never_replaces_an_existing_task() {
+        const key = "CXQ-739201";
+        const fresh = AppController.quickTaskDraft(key);
+        compare(fresh.title, key);
+        verify(fresh.id && fresh.id !== key);
+        const original = AppController.newTaskDraft("todo");
+        original.id = key;
+        original.title = "Existing task";
+        verify(AppController.saveTask(original));
+        try {
+            const parsed = AppController.captureParse(key);
+            compare(parsed.title, key);
+            compare(parsed.ticketMatches.length, 1);
+            compare(parsed.ticketMatches[0].id, key);
+            const other = AppController.quickTaskDraft(key);
+            verify(other.id !== key);
+            compare(other.title, key);
+            compare(AppController.taskById(key).title, original.title);
+        } finally {
+            AppController.deleteTask(key);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_literal_stays_local_across_escape_and_form_switch() {
+        const owner = AppController.activeProfileId;
+        const keep = AppController.captureDraftFor(owner);
+        const other = AppController.createProfile("ElsewhereLiteral", "");
+        const text = "remind me timeout 15m PAY-291701 #ops p0 +ElsewhereLiteral // build";
+        let taskId = "";
+        try {
+            AppController.activeProfileId = owner;
+            AppController.saveCaptureDraft(owner, {});
+            const qc = open();
+            type(qc, text);
+            const literal = findChild(qc, "qc-literal");
+            tryVerify(() => literal.visible);
+            mouseClick(literal);
+            tryCompare(qc, "_literal", true);
+            compare(qc._title, text);
+            compare(qc._targetId, owner);
+            compare(qc._parsed.marks.length, 0);
+            verify(!findChild(qc, "reminder-capture").active);
+            keyClick(Qt.Key_Escape);
+            tryCompare(qc, "visible", false);
+            const resumed = open();
+            compare(resumed._title, text);
+            verify(resumed._literal);
+            let carried;
+            resumed.switchToFullRequested.connect((raw, status, profile, options) => { carried = {raw, status, profile, options}; });
+            resumed._requestSwitchToFull();
+            verify(!!carried && carried.options.literal && carried.raw === text);
+            const te = createTemporaryQmlObject("import TodoCpp; TaskEditor {}", host);
+            const draft = AppController.newTaskDraft(carried.status);
+            draft.title = carried.raw;
+            te.showFor(draft, carried.profile, carried.options);
+            tryCompare(te, "opened", true);
+            verify(te.isDirty(), "quick input needs saving before another character is typed");
+            te.requestClose();
+            const prompt = findChild(te, "te-discard-prompt");
+            tryCompare(prompt, "opened", true);
+            prompt.dismissTop();
+            tryCompare(prompt, "visible", false);
+            compare(findChild(te, "te-title").text, text);
+            compare(te._titleChips.length, 0);
+            compare(te._targetProfileId, owner);
+            verify(te._save(), te._error);
+            taskId = draft.id;
+            const t = AppController.taskById(taskId);
+            compare(t.title, text);
+            verify(!t.reminder && !t.estimateMinutes && !t.labels.length);
+            verify(t.priority !== "P0");
+            compare(AppController.activeProfileId, owner);
+        } finally {
+            AppController.activeProfileId = owner;
+            if (taskId) AppController.deleteTask(taskId);
+            if (other) AppController.deleteProfile(other);
+            AppController.saveCaptureDraft(owner, keep);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_full_only_fields_require_consent_to_switch() {
+        const te = createTemporaryQmlObject("import TodoCpp; TaskEditor { canSwitchToQuick: true }", host);
+        const draft = AppController.newTaskDraft("");
+        draft.title = "Check retry";
+        draft.desc = "    run()\n";
+        te.showFor(draft);
+        tryCompare(te, "opened", true);
+        const due = findChild(te, "te-deadline");
+        due.text = "tomorrow";
+        let carried = "";
+        te.switchToQuickRequested.connect((raw, status, profile, options) => { carried = raw; });
+        te._requestSwitchToQuick();
+        const prompt = findChild(te, "te-discard-prompt");
+        tryCompare(prompt, "opened", true);
+        verify(prompt.switching);
+        verify(!findChild(te, "te-dirty-save").visible);
+        prompt.dismissTop();
+        tryCompare(prompt, "visible", false);
+        compare(carried, "");
+        compare(due.text, "tomorrow");
+        verify(te.opened);
+        te._requestSwitchToQuick();
+        tryCompare(prompt, "opened", true);
+        findChild(te, "te-dirty-discard").clicked();
+        tryCompare(te, "visible", false);
+        compare(carried, "Check retry\n    run()\n");
+    }
+
+    function test_checklist_alone_is_dirty_and_save_keeps_the_unfinished_line() {
+        const te = createTemporaryQmlObject("import TodoCpp; TaskEditor { canSwitchToQuick: true }", host);
+        const draft = AppController.newTaskDraft("");
+        draft.title = "Read logs";
+        te.showFor(draft);
+        tryCompare(te, "opened", true);
+        const field = findChild(te, "te-checklist-add");
+        field.text = "Verify timestamps";
+        verify(te.isDirty());
+        te._requestSwitchToQuick();
+        const prompt = findChild(te, "te-discard-prompt");
+        tryCompare(prompt, "opened", true);
+        prompt.dismissTop();
+        tryCompare(prompt, "visible", false);
+        try {
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            tryCompare(te, "visible", false);
+            compare(AppController.taskChecklistText(draft.id), "- Verify timestamps");
+        } finally {
+            if (AppController.taskById(draft.id).id) AppController.deleteTask(draft.id);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_quick_task_literal_paste_preview_and_click_share_the_same_text() {
+        const owner = AppController.activeProfileId;
+        const keep = AppController.captureDraftFor(owner);
+        const raw = "timeout 15m #ops // measured\n    retry()  ";
+        let taskId = "";
+        try {
+            AppController.saveCaptureDraft(owner, {});
+            const qc = open();
+            type(qc, raw);
+            qc.captured.connect((title, body, id) => taskId = id);
+            findChild(qc, "qc-literal").clicked();
+            compare(qc._title, raw.split("\n")[0]);
+            compare(qc._parsed.desc, "    retry()  ");
+            const save = findChild(qc, "qc-submit");
+            waitForRendering(save);
+            mouseClick(save);
+            tryVerify(() => qc._askLines);
+            verify(qc._batchRows.every(row => row.literal && row.kind === "task" && !row.canBook));
+            const one = findChild(qc, "qc-lines-one");
+            waitForRendering(one);
+            mouseClick(one);
+            tryVerify(() => !!taskId);
+            const t = AppController.taskById(taskId);
+            compare(t.title, raw.split("\n")[0]);
+            compare(t.desc, "    retry()  ");
+            verify(!t.labels.length);
+        } finally {
+            if (taskId) AppController.deleteTask(taskId);
+            AppController.saveCaptureDraft(owner, keep);
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_add_and_continue_recovers_the_destination_profiles_parked_draft() {
         const home = AppController.activeProfileId;
         const saved = AppController.captureDraftFor(home);
@@ -95,13 +561,38 @@ TestCase {
         qc.close();
     }
 
+    function test_tab_never_turns_a_meeting_or_multi_line_paste_into_a_plain_task() {
+        const qc = open();
+        const field = findChild(qc, "qc-input");
+        const before = AppController.tasks.rowCount();
+        type(qc, "release candidate tomorrow 9:00-10:00");
+        keyClick(Qt.Key_M, Qt.ControlModifier);
+        verify(findChild(qc, "qc-meeting").checked);
+        compare(findChild(qc, "qc-submit").text, I18n.t("capture.addMeeting"));
+        tryVerify(() => !hints(qc).includes(I18n.t("capture.hint.tab")));
+        keyClick(Qt.Key_Tab);
+        verify(qc.visible);
+        compare(AppController.tasks.rowCount(), before);
+        field.forceActiveFocus();
+        keyClick(Qt.Key_M, Qt.ControlModifier);
+        type(qc,"first record\nsecond record");
+        qc._pastedLines = true;
+        keyClick(Qt.Key_Tab);
+        verify(qc.visible);
+        compare(field.text,"first record\nsecond record");
+        compare(AppController.tasks.rowCount(), before);
+        field.clear();
+        qc.close();
+    }
+
     function test_ctrl_m_makes_it_a_meeting() {
         const qc = open();
         type(qc, "call with anna capturereading tomorrow 9:00-10:00");
         const box = findChild(qc.contentItem, "qc-meeting");
         verify(box.visible);
         verify(!box.checked);
-        verify(hints(qc).indexOf(I18n.t("capture.hint.meeting")) >= 0, "the hint line does not name Ctrl M");
+        verify(hints(qc).indexOf(I18n.t("capture.hint.meeting").arg(AppController.keyText("Ctrl+M"))) >= 0,
+               "the hint line does not name the meeting key");
         verify(hints(qc).indexOf(I18n.t("capture.hint.tab")) >= 0, "the hint line does not name Tab");
         keyClick(Qt.Key_M, Qt.ControlModifier);
         verify(box.checked, "Ctrl M did not tick the meeting");

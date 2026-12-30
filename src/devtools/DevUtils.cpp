@@ -245,8 +245,10 @@ void tryJwt(const QString& q, const QDateTime& now, QVector<DevUtilResult>& out)
                .subtitle = meta.isEmpty() ? expNote : meta.join(QStringLiteral(" · "))});
 }
 
-void tryBase64(const QString& q, QVector<DevUtilResult>& out) {
-  static const QRegularExpression encRx(QStringLiteral("^b64e?\\s+(.+)$"),
+void tryBase64(const QString& q, const QString& input, QVector<DevUtilResult>& out) {
+  // For explicit text commands only the first separator belongs to the command.
+  // Leading/trailing spaces and newlines after it are part of the payload.
+  static const QRegularExpression encRx(QStringLiteral(R"(^\s*b64e?\s(.+)\z)"),
                                         QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
   static const QRegularExpression decRx(QStringLiteral("^b64(?:d|:)\\s*(\\S+)$"), QRegularExpression::CaseInsensitiveOption);
   if(const auto m = decRx.match(q); m.hasMatch()) {
@@ -263,7 +265,7 @@ void tryBase64(const QString& q, QVector<DevUtilResult>& out) {
     }
     return;
   }
-  if(const auto m = encRx.match(q); m.hasMatch()) {
+  if(const auto m = encRx.match(input); m.hasMatch()) {
     const QString plain = m.captured(1);
     const QString enc = QString::fromLatin1(plain.toUtf8().toBase64());
     out.append({.kind = QStringLiteral("base64"),
@@ -438,11 +440,12 @@ void tryBytes(const QString& q, QVector<DevUtilResult>& out) {
   out.append({.kind = QStringLiteral("bytes"), .title = QStringLiteral("Size (SI)"), .value = si, .subtitle = QStringLiteral("× 1000")});
 }
 
-void tryUrl(const QString& q, QVector<DevUtilResult>& out) {
-  static const QRegularExpression command(QStringLiteral(R"(^(url|form)(d?)\s+(.+)$)"), QRegularExpression::CaseInsensitiveOption);
+void tryUrl(const QString& q, const QString& input, QVector<DevUtilResult>& out) {
+  static const QRegularExpression command(QStringLiteral(R"(^\s*(url|form)(d?)\s(.+)\z)"),
+                                          QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
   static const QRegularExpression pct(QStringLiteral("%[0-9A-Fa-f]{2}"));
   static const QRegularExpression broken(QStringLiteral("%(?![0-9A-Fa-f]{2})"));
-  const auto m = command.match(q);
+  const auto m = command.match(input);
   if(!m.hasMatch() && (q.contains(' ') || !pct.match(q).hasMatch() || q.at(0).isDigit())) {
     return;
   }
@@ -858,7 +861,7 @@ QVector<DevUtilResult> evaluate(const QString& rawInput, const QDateTime& now) {
     return {};
   }
   QVector<DevUtilResult> out;
-  if(q.size() > 65536) {
+  if(rawInput.size() > 65536) {
     failure(out, "long");
     return out;
   }
@@ -867,13 +870,13 @@ QVector<DevUtilResult> evaluate(const QString& rawInput, const QDateTime& now) {
   tryTimestamp(q, tsNow, out);
   tryJwt(q, tsNow, out);
   if(out.isEmpty()) {
-    tryBase64(q, out);
+    tryBase64(q, rawInput, out);
   }
   tryRadix(q, out);
   tryDiff(q, out);
   tryBytes(q, out);
   if(out.isEmpty()) {
-    tryUrl(q, out);
+    tryUrl(q, rawInput, out);
   }
   if(out.isEmpty()) {
     tryMath(q, out);

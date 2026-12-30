@@ -63,6 +63,40 @@ TestCase {
         return "";
     }
 
+    // The closed status menu is still bound to the task. While a label
+    // switches from one line to two, changing the font must not re-enter
+    // QQuickText layout, even with no visible menu and no pointer input.
+    function test_live_zoom_keeps_status_and_keyboard_target() {
+        const original = AppController.appSettingsJson;
+        const previous = AppController.language;
+        const before = host.width;
+        const cfg = JSON.parse(original);
+        try {
+            AppController.language = "ru";
+            host.width = 1080;
+            const id = mkTask("zoom on status", {status: "prog"});
+            const doc = make();
+            doc.open(id);
+            const body = findChild(doc, "task-doc-body");
+            body.focusEditor();
+            tryVerify(() => body.editor.activeFocus);
+            for (const value of [1, 1.5, 1.25, 0.9, 1]) {
+                cfg.appearance = Object.assign({}, cfg.appearance, {uiScale: value});
+                AppController.appSettingsJson = JSON.stringify(cfg);
+                tryCompare(Theme, "scale", value);
+                wait(25);
+                compare(doc.taskId, id);
+                compare(doc.task.status, "prog");
+                verify(body.editor.activeFocus);
+            }
+            doc.close();
+        } finally {
+            host.width = before;
+            AppController.appSettingsJson = original;
+            AppController.language = previous;
+        }
+    }
+
     function test_live_debug_entry_stays_in_personal_notes_on_a_read_only_ticket() {
         const id = importTicket();
         const description = AppController.taskById(id).desc;
@@ -89,12 +123,92 @@ TestCase {
 
     // A1-29, A3-10: the crumb reads PLAT-101, and the folded document still
     // says it is a Jira card whose changes stay here.
+    function test_completion_is_distinct_from_closing_and_previews_unfinished_steps() {
+        const id = mkTask("completion vs closing");
+        AppController.addChecklistItems(id, "", "Review query\nCheck errors");
+        compare(AppController.unfinishedSteps(id), 2);
+        const doc = make();
+        doc.open(id);
+        const done = findChild(doc, "task-doc-done-bottom");
+        const left = findChild(doc, "task-doc-remaining-bottom");
+        compare(done.text, I18n.t("taskdoc.complete"));
+        tryCompare(left, "visible", true);
+        compare(left.label, I18n.count(2, "taskdoc.stepsLeft"));
+        mouseClick(left);
+        tryVerify(() => !!doc._plan._focusId);
+        const prior = AppController.taskById(id).status;
+        doc.close();
+        compare(AppController.taskById(id).status, prior);
+        doc.open(id);
+        // Reopening first sets visible. The layout assigns the button
+        // width on the following polish, before the first painted frame.
+        tryVerify(() => done.visible && done.width > 0 && done.height > 0);
+        mouseClick(done);
+        tryCompare(doc, "_done", true);
+        verify(!left.visible);
+        compare(done.text, I18n.t("taskdoc.reopen"));
+        AppController.undo();
+        tryCompare(doc, "_done", false);
+        tryCompare(left, "visible", true);
+        compare(AppController.taskById(id).status, prior);
+        doc.close();
+    }
+
+    function test_header_keeps_the_key_close_and_completion_inside_a_split_window() {
+        const previous = AppController.language;
+        const settings = AppController.appSettingsJson;
+        const before = host.width;
+        const cfg = JSON.parse(settings);
+        const id = importTicket();
+        const doc = make();
+        try {
+            doc.windowWidth = 420;
+            doc.open(id);
+            const saved = findChild(doc, "task-doc-saved");
+            verify(!saved.visible, "opening is not a save operation");
+            for (const language of ["en","ru"]) {
+                AppController.language = language;
+                for (const scale of [1,1.25,1.5]) {
+                    cfg.appearance = Object.assign({}, cfg.appearance || {}, {uiScale:scale});
+                    AppController.appSettingsJson = JSON.stringify(cfg);
+                    for (const w of [420,487,565,700]) {
+                        doc.windowWidth = w;
+                        host.width = w - Theme.px(56);
+                        waitForRendering(doc);
+                        for (const name of ["task-doc-close","task-doc-crumb-id","task-doc-done-bottom","task-doc-title","task-doc-meta-line"]) {
+                            const control = findChild(doc,name);
+                            verify(control && control.visible && control.width > 0, name);
+                            const left = control.mapToItem(doc,0,0).x;
+                            const right = control.mapToItem(doc, control.width,0).x;
+                            verify(left >= -1 && right <= doc.width+1, [language,scale,w,name,left,right,doc.width].join(" "));
+                        }
+                    }
+                }
+            }
+        } finally {
+            doc.close();
+            host.width = before;
+            AppController.language = previous;
+            AppController.appSettingsJson = settings;
+        }
+    }
+
     function test_a_ticket_is_named_by_its_key_and_says_it_stays_local() {
         const id = importTicket();
         const doc = make();
         doc.open(id);
         verify(!findChild(doc, "task-doc-side").visible, "the meta column should be folded at 700 px");
         compare(findChild(doc, "task-doc-crumb-id").text, "PLAT-101");
+        const action = findChild(doc, "task-doc-done-bottom");
+        compare(action.text, I18n.t("taskdoc.completeHere"));
+        verify(action.text.includes("Tabless"), action.text);
+        const before = AppController.taskById(id).ticket.remoteStatus;
+        doc.toggleCompletion();
+        tryCompare(action, "text", I18n.t("taskdoc.reopenHere"));
+        compare(AppController.taskById(id).ticket.remoteStatus, before);
+        doc.toggleCompletion();
+        tryCompare(action, "text", I18n.t("taskdoc.completeHere"));
+        compare(AppController.taskById(id).ticket.remoteStatus, before);
         // No column: "Код, треды, история ▾" under the chips opens what it
         // holds, the tracker among it (Pick-Narrow).
         verify(findChild(doc, "task-doc-meta-line").visible, "no line of the properties while the column is gone");

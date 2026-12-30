@@ -9,7 +9,7 @@ import "EventRule.js" as EventRule
 // A new meeting from one line (X-Dlg-Event, DG-120): "Ретро спринта пт 16:00
 // на 1 ч каждые 2 недели". The same reading as the quick input; what it
 // understood shows as chips under the line. Enter saves, Ctrl+Enter also
-// opens the event for details, Esc leaves nothing behind.
+// opens the event for details. Closing keeps a local draft, never an event.
 //
 // Ctrl Alt E opens it on the next free hour; a click or a drag on the
 // calendar opens it on that slot, which the line can still override.
@@ -21,7 +21,9 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: 0
-    width: Math.min(Theme.px(500), (Overlay.overlay ? Overlay.overlay.width : Theme.px(520)) - 2 * Theme.spLg)
+    width: Theme.popupWidth(Theme.px(500), Overlay.overlay)
+    height: Theme.popupHeight(implicitHeight, Overlay.overlay)
+    readonly property bool _compact: width < Theme.px(440) || (!!Overlay.overlay && Overlay.overlay.height < Theme.px(490))
     anchors.centerIn: Overlay.overlay
     Overlay.modal: ModalScrim {}
 
@@ -29,6 +31,28 @@ Popup {
 
     // The slot it was opened on: { date, start, end } (hours).
     property var slot: ({ date: new Date(), start: 9, end: 10 })
+    readonly property string _draftKey: "capture/new-event"
+    property string _owner: ""
+    property bool _restored: false
+    property string _error: ""
+    function _keepDraft() {
+        draftTimer.stop();
+        if (!root._owner) return;
+        // Store a calendar date, not an instant that changes day on a trip.
+        AppController.saveCaptureDraft(root._owner, {
+            text: input.text, date: Qt.formatDate(root.slot.date, "yyyy-MM-dd"),
+            start: root.slot.start, end: root.slot.end
+        }, root._draftKey);
+    }
+    Timer { id: draftTimer; interval: 500; onTriggered: root._keepDraft() }
+    onAboutToHide: root._keepDraft()
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() {
+            if (root.visible && root._owner && root._owner !== AppController.activeProfileId) root.close();
+        }
+        function onFlushEditorsRequested() { if (root.visible) root._keepDraft(); }
+    }
     // Set, not bound: the tint re-formats the text document, which re-ran a
     // binding on input.text — 44 "Binding loop detected" per few lines,
     // shown verbatim in Report a problem (EYE-25). Quick capture does the same.
@@ -48,7 +72,20 @@ Popup {
     onSlotChanged: root._reparse()
 
     function openAt(draft) {
-        const d = draft || {};
+        if (root.visible) { input.forceActiveFocus(); return; }
+        root._owner = AppController.activeProfileId;
+        root._error = "";
+        const saved = AppController.captureDraftFor(root._owner, root._draftKey);
+        root._restored = !!saved.text;
+        // A click on a day or a dragged slot explicitly chooses a new time.
+        // Reopening via the general command resumes on the original date,
+        // including the reference day for expressions such as "tomorrow".
+        let d = draft || {};
+        if (root._restored && !draft) {
+            const date = Date.fromLocaleDateString(Qt.locale("C"), String(saved.date || ""), "yyyy-MM-dd");
+            if (root._valid(date) && saved.start >= 0 && saved.start < 24 && saved.end > saved.start)
+                d = { date: date, start: saved.start, end: saved.end };
+        }
         const day = d.date && d.date.getFullYear ? d.date : AppController.selectedDate;
         let start = d.start !== undefined ? Number(d.start) : AppController.nextFreeSlot(day, 1);
         // Late in the evening the free-slot search falls back to 23:00, a
@@ -61,7 +98,8 @@ Popup {
         }
         const end = d.end !== undefined && Number(d.end) > start ? Number(d.end) : start + 1;
         root.slot = { date: day, start: start, end: end };
-        input.text = "";
+        input.text = saved.text || "";
+        input.cursorPosition = input.length;
         root.open();
         input.forceActiveFocus();
     }
@@ -164,8 +202,18 @@ Popup {
     }
 
     function submit(openDetails) {
+        if (!root.visible || !root._owner || root._owner !== AppController.activeProfileId || input.inputMethodComposing) return;
         const r = root.parsed;
         if (r.title.length === 0) return;
+        if (root._restored) {
+            const end = r.endDate || r.date;
+            const until = new Date(end.getFullYear(), end.getMonth(), end.getDate(), 0, Math.round(r.end * 60));
+            if (until.getTime() <= Date.now()) {
+                root._error = I18n.t("event.capture.expired");
+                input.forceActiveFocus();
+                return;
+            }
+        }
         const d = AppController.newEventDraft(r.start, r.date);
         d.title = r.title;
         d.type = "none";
@@ -177,6 +225,13 @@ Popup {
         d.tz = r.tz || "";
         if (r.remindLead >= 0) d.reminderMinutes = r.remindLead;
         AppController.saveEvent(d);
+        if (!AppController.eventById(d.id).id) {
+            root._error = I18n.t("event.capture.failed");
+            return;
+        }
+        draftTimer.stop();
+        AppController.saveCaptureDraft(root._owner, {}, root._draftKey);
+        root._owner = "";
         root.close();
         root.created(d.id, !!openDetails);
     }
@@ -187,46 +242,74 @@ Popup {
         spacing: 0
         // A one-line text area, not a field: only a text document can colour
         // the words it understood (R3-064, X-Dlg-Event).
-        TextArea {
-            id: input
-            Keys.onPressed: (event) => { DesktopKeys.atEdge(input, event); }
-            objectName: "event-capture-input"
+        ScrollView {
             Layout.fillWidth: true
             Layout.topMargin: Theme.spLg
             Layout.leftMargin: Theme.spLg; Layout.rightMargin: Theme.spLg
-            leftPadding: 0; rightPadding: 0
-            topPadding: Theme.spSm; bottomPadding: Theme.spMd
-            placeholderText: I18n.t("event.capture.ph")
-            color: Theme.text
-            placeholderTextColor: Theme.textDim
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsLg
-            font.weight: Theme.fwBody
-            wrapMode: TextEdit.NoWrap
-            textFormat: TextEdit.PlainText
-            selectByMouse: true
-            Accessible.name: I18n.t("event.capture.ph")
-            background: Rectangle {
-                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                height: 1
-                color: Theme.borderStrong
-            }
-            ContextMenu.menu: TextEditMenu { editor: input }
-            Keys.onReturnPressed: (event) => { event.accepted = true; root.submit(event.modifiers & Qt.ControlModifier); }
-            Keys.onEnterPressed: (event) => { event.accepted = true; root.submit(event.modifiers & Qt.ControlModifier); }
-            // A paste keeps to one line.
-            onTextChanged: {
-                if (input.text.indexOf("\n") >= 0) { input.text = input.text.replace(/\n+/g, " "); return; }
-                if (input.text === root._readText) return;
-                root._reparse();
-            }
-            SpanHighlighter {
-                target: input.textDocument
-                spans: root.marks
-                colors: ({ when: Theme.info, repeat: Theme.info, length: Theme.info })
+            Layout.preferredHeight: Math.min(input.implicitHeight, Theme.rowH * (root._compact ? 2 : 3))
+            clip: true
+            TextArea {
+                id: input
+                Keys.onPressed: (event) => {
+                    if (input.inputMethodComposing) return;
+                    if (DesktopKeys.atEdge(input, event)) return;
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        event.accepted = true;
+                        if (!event.isAutoRepeat) root.submit(event.modifiers & Qt.ControlModifier);
+                    }
+                }
+                objectName: "event-capture-input"
+                leftPadding: 0; rightPadding: 0
+                topPadding: Theme.spSm; bottomPadding: Theme.spMd
+                placeholderText: I18n.t("event.capture.ph")
+                color: Theme.text
+                placeholderTextColor: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsLg
+                font.weight: Theme.fwBody
+                wrapMode: TextEdit.Wrap
+                textFormat: TextEdit.PlainText
+                selectByMouse: true
+                Accessible.name: I18n.t("event.capture.ph")
+                background: Rectangle {
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    height: 1
+                    color: Theme.borderStrong
+                }
+                ContextMenu.menu: TextEditMenu { editor: input }
+                // A paste keeps to one line.
+                onTextChanged: {
+                    if (input.text.indexOf("\n") >= 0) { input.text = input.text.replace(/\n+/g, " "); return; }
+                    if (input.text === root._readText) return;
+                    root._reparse();
+                    root._error = "";
+                    if (root.visible) {
+                        if (!input.text.trim()) root._restored = false;
+                        draftTimer.restart();
+                    }
+                }
+                SpanHighlighter {
+                    target: input.textDocument
+                    spans: root.marks
+                    colors: ({ when: Theme.info, repeat: Theme.info, length: Theme.info })
+                }
             }
         }
+        Text {
+            objectName: "event-capture-feedback"
+            visible: root._restored || !!root._error
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spLg; Layout.rightMargin: Theme.spLg
+            Layout.topMargin: Theme.spSm
+            text: root._error || I18n.t("capture.draftResumed")
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: root._error ? Theme.warning : Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+        }
         Flow {
+            id: facts
             Layout.fillWidth: true
             Layout.margins: Theme.spLg
             Layout.topMargin: Theme.spMd
@@ -235,18 +318,28 @@ Popup {
                 id: chip
                 property string label: ""
                 property string value: ""
-                implicitWidth: chipRow.implicitWidth + 2 * Theme.spMd
-                implicitHeight: Theme.chipH
+                implicitWidth: Math.min(facts.width, chipRow.implicitWidth + 2 * Theme.spMd)
+                implicitHeight: Math.max(Theme.chipH, chipRow.implicitHeight + 2 * Theme.spXs)
                 radius: Theme.radiusMd
                 color: "transparent"
                 border.width: 1
                 border.color: Theme.border
-                Row {
+                RowLayout {
                     id: chipRow
                     anchors.centerIn: parent
+                    width: Math.max(0, chip.width - 2 * Theme.spMd)
                     spacing: Theme.spSm
                     Text { text: chip.label; color: Theme.textMuted; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm }
-                    Text { text: chip.value; color: Theme.text; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm; font.weight: Theme.fwTitle }
+                    Text {
+                        Layout.fillWidth: true
+                        text: chip.value
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: Theme.text
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        font.weight: Theme.fwTitle
+                    }
                 }
             }
             Chip {
@@ -257,7 +350,11 @@ Popup {
             Text {
                 objectName: "event-capture-clash"
                 visible: root._clash.length > 0
-                height: Theme.chipH
+                width: Math.min(facts.width, implicitWidth)
+                height: Math.max(Theme.chipH, implicitHeight)
+                maximumLineCount: 2
+                wrapMode: Text.Wrap
+                elide: Text.ElideRight
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
                 text: I18n.t("schedule.clash").arg(root._clash)
@@ -272,42 +369,47 @@ Popup {
                 value: EventRule.describe(root.parsed.rule, root.parsed.date, I18n)
             }
         }
-        Flow {
+        GridLayout {
+            id: actions
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spLg
             Layout.rightMargin: Theme.spLg
-            Layout.bottomMargin: Theme.spMd
-            layoutDirection: Qt.RightToLeft
-            spacing: Theme.spSm
-            PillButton {
-                objectName: "event-capture-save"
-                text: I18n.t("event.capture.create")
-                enabled: root.parsed.title.length > 0
-                primary: true
-                onClicked: root.submit(false)
+            Layout.bottomMargin: Theme.spLg
+            readonly property bool singleRow: width >= hint.implicitWidth + edit.implicitWidth + save.implicitWidth + 2 * Theme.spMd
+            columns: singleRow ? 2 : 1
+            columnSpacing: Theme.spMd
+            rowSpacing: Theme.spSm
+            Text {
+                id: hint
+                objectName: "event-capture-keys-hint"
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: I18n.t("event.capture.hints")
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                wrapMode: Text.Wrap
             }
-            PillButton {
-                objectName: "event-capture-edit"
-                text: I18n.t("event.capture.createOpen")
-                enabled: root.parsed.title.length > 0
-                onClicked: root.submit(true)
-            }
-        }
-        Flow {
-            objectName: "event-capture-keys-hint"
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spLg; Layout.rightMargin: Theme.spLg; Layout.bottomMargin: Theme.spLg
-            spacing: Theme.sp2xl
-            Repeater {
-                model: I18n.t("event.capture.hints").split(" · ")
-                delegate: Text {
-                    required property string modelData
-                    textFormat: Text.PlainText
-                    text: modelData
-                    color: Theme.textDim
-                    font.family: Theme.fontUi
-                    font.features: Theme.tabularNums
-                    font.pixelSize: Theme.fsXs
+            Flow {
+                Layout.fillWidth: !actions.singleRow
+                layoutDirection: Qt.RightToLeft
+                spacing: Theme.spSm
+                PillButton {
+                    id: save
+                    objectName: "event-capture-save"
+                    text: I18n.t("event.capture.create")
+                    keyHint: AppController.keyText("Enter")
+                    enabled: root.parsed.title.length > 0
+                    primary: true
+                    onClicked: root.submit(false)
+                }
+                PillButton {
+                    id: edit
+                    objectName: "event-capture-edit"
+                    text: I18n.t("event.capture.createOpen")
+                    keyHint: AppController.keyText("Ctrl+Enter")
+                    enabled: root.parsed.title.length > 0
+                    onClicked: root.submit(true)
                 }
             }
         }

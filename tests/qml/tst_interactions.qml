@@ -25,6 +25,24 @@ TestCase {
         return o;
     }
 
+    function openCapture() {
+        const popup = make('import TodoCpp; QuickCapturePopup {}');
+        popup.open();
+        tryVerify(() => popup.opened);
+        return popup;
+    }
+
+    function test_dismissed_capture_rejects_late_submit() {
+        const popup = openCapture();
+        const before = AppController.tasks.rowCount();
+        findChild(popup, "qc-input").text = "No task after dismissal";
+        popup.close();
+        tryVerify(() => !popup.visible);
+        popup._submit();
+        compare(AppController.tasks.rowCount(), before);
+        verify(AppController.saveCaptureDraft(AppController.activeProfileId, {}));
+    }
+
     // FilterBar: clicking a priority pill emits togglePriority(id).
     function test_filterbar_click_priority() {
         const fb = make('import TodoCpp; FilterBar { anchors.fill: parent }');
@@ -62,7 +80,7 @@ TestCase {
         const tasksBefore = tasks.rowCount();
         const evsBefore   = evs.rowCount();
 
-        const qc = make('import TodoCpp; QuickCapturePopup {}');
+        const qc = openCapture();
         const input = findChild(qc, "qc-input");
         verify(input !== null, "qc-input not found");
 
@@ -95,7 +113,7 @@ TestCase {
     // is and where it went, the body quotes the title and lists only what was
     // set. A task no longer gets a "TODO-N" placeholder id.
     function _capture(text, meeting) {
-        const qc = make('import TodoCpp; QuickCapturePopup {}');
+        const qc = openCapture();
         let got = null;
         qc.captured.connect(function (title, body, taskId) { got = {title: title, body: body, taskId: taskId}; });
         findChild(qc, "qc-input").text = text;
@@ -238,7 +256,7 @@ TestCase {
 
     // Empty input and Enter: nothing, and no complaint.
     function test_quickcapture_empty_enter_is_nothing() {
-        const qc = make('import TodoCpp; QuickCapturePopup {}');
+        const qc = openCapture();
         const before = AppController.tasks.rowCount();
         findChild(qc, "qc-input").text = "   ";
         qc._submit();

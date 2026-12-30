@@ -96,6 +96,94 @@ TestCase {
         compare(b.rows.length, 2);
     }
 
+    function test_preview_and_menu_keep_the_project_when_another_request_disappears() {
+        const first = "https://gitlab.example.test/acme/api/-/merge_requests/8";
+        const second = "https://gitlab.example.test/other/api/-/merge_requests/8";
+        for (const url of [first, second]) {
+            verify(AppController.setMrThreadsForTest("gitlab", url, "Retention policy", "ira", ["fin"], "fin", "[]"));
+            AppController.addMrTaskForTest(url, "Retention policy");
+        }
+        const b = make();
+        tryVerify(() => !!row(b, 1));
+        const original = b.rows[0];
+        const remaining = b.rows[1];
+        const project = b.source(remaining);
+        const open = findChild(row(b, 0), "sidebar-wait-open");
+        open.forceActiveFocus();
+        const card = findChild(b, "sidebar-wait-detail");
+        tryCompare(card, "opened", true);
+        verify(findChild(card, "sidebar-wait-detail-ref").text.includes(b.source(original)));
+        mouseClick(open, 15, 8, Qt.RightButton);
+        const menu = findChild(b, "sidebar-wait-menu");
+        tryCompare(menu, "opened", true);
+        tryCompare(card, "visible", false);
+        findChild(menu, "sidebar-wait-menu-snooze").triggered();
+        menu.close();
+        tryVerify(() => b.rows.length === 1 && !!row(b, 0));
+        compare(b.rows[0].url, remaining.url);
+        compare(b.source(b.rows[0]), project);
+        verify(findChild(row(b, 0), "sidebar-wait-project").text.includes(project));
+        verify(!b.snoozeRow(original, 0, true), "a stale menu cannot change another request");
+        AppController.undo();
+        tryVerify(() => b.rows.length === 2);
+    }
+
+    function test_preview_can_put_off_a_review_and_escape_hides_only_the_preview() {
+        verify(AppController.setMrThreadsForTest("gitlab", tc.url479, "Review me", "ira", ["fin"], "fin", "[]"));
+        const b = make();
+        tryVerify(() => !!row(b, 0));
+        const anchor = row(b, 0);
+        const open = findChild(anchor, "sidebar-wait-open");
+        open.forceActiveFocus();
+        const card = findChild(b, "sidebar-wait-detail");
+        tryCompare(card, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(card, "visible", false);
+        verify(open.activeFocus);
+        b.rowActive(0, anchor, true);
+        tryCompare(card, "opened", true);
+        const snooze = findChild(card, "wait-action-snooze");
+        waitForRendering(card.contentItem, 300);
+        tryVerify(() => snooze.visible && snooze.width > 0 && snooze.height > 0);
+        const pos = snooze.mapToItem(host, snooze.width / 2, snooze.height / 2);
+        verify(host.contains(pos), "button outside host: " + JSON.stringify(pos));
+        mouseClick(host, pos.x, pos.y);
+        tryVerify(() => b.rows.length === 0);
+        AppController.undo();
+        tryVerify(() => b.rows.length === 1);
+    }
+
+    function test_copy_uses_the_current_discussion_and_never_opens_or_marks_it() {
+        verify(AppController.setMrThreadsForTest("gitlab", tc.url482, "Investigate retries", "fin", [], "fin", tc.answered(2)));
+        verify(AppController.setMrThreadsForTest("gitlab", tc.url479, "Review me", "ira", ["fin"], "fin", "[]"));
+        const b = make();
+        tryCompare(b, "liveCount", 2);
+        const opened = AppController.lastOpenedThreadUrlForTest();
+        const first = findChild(row(b, 0), "sidebar-wait-open");
+        first.forceActiveFocus();
+        keyClick(Qt.Key_End);
+        const second = findChild(row(b, 1), "sidebar-wait-open");
+        tryVerify(() => second.activeFocus);
+        const original = b.rows[1];
+        keyClick(Qt.Key_C, Qt.ControlModifier);
+        compare(AppController.clipboardPlainText(), tc.url482 + "#note_103");
+        keyClick(Qt.Key_Home);
+        tryVerify(() => first.activeFocus);
+        keyClick(Qt.Key_F10, Qt.ShiftModifier);
+        const menu = findChild(b, "sidebar-wait-menu");
+        tryVerify(() => menu.visible);
+        findChild(menu, "sidebar-wait-menu-copy").triggered();
+        compare(AppController.clipboardPlainText(), tc.url479);
+        menu.close();
+        compare(b.liveCount, 2);
+        compare(AppController.lastOpenedThreadUrlForTest(), opened);
+        const newer = tc.answered(2).replace('"id":103', '"id":104');
+        verify(AppController.setMrThreadsForTest("gitlab", tc.url482, "Investigate retries", "fin", [], "fin", newer));
+        tryVerify(() => b.rows.some(r => r.url === tc.url482 && r.threads[0].last === "104"));
+        b.copyLink(original);
+        compare(AppController.clipboardPlainText(), tc.url479, "a stale menu cannot substitute a newer message");
+    }
+
     function test_keys_walk_rows_and_return_opens_the_thread() {
         verify(AppController.setMrThreadsForTest("gitlab", tc.url482, "Retry webhooks on 5xx", "fin", [], "fin", tc.answered(2)));
         verify(AppController.setMrThreadsForTest("gitlab", tc.url479, "Split ledger export", "ira", ["fin"], "fin", "[]"));

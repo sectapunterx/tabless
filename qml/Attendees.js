@@ -11,7 +11,7 @@
 function tokenAt(text, caret) {
     text = text || "";
     if (caret < 0 || caret > text.length) caret = text.length;
-    const start = text.lastIndexOf(",", caret - 1) + 1;
+    const start = caret > 0 ? text.lastIndexOf(",", caret - 1) + 1 : 0;
     let end = text.indexOf(",", caret);
     if (end < 0) end = text.length;
     return { start: start, end: end, query: text.substring(start, caret).trim() };

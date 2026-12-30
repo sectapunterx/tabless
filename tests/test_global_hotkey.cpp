@@ -7,7 +7,36 @@
 
 #include <memory>
 
+#ifdef Q_OS_WIN
+#include "platform/WinHotkeyMessage.h"
+#endif
+
 using heap::platform::decodeSequence;
+
+#ifdef Q_OS_WIN
+TEST(GlobalHotkeyBackend, DispatcherAndGenericMessagesMatchOnlyTheCurrentThreadRegistration) {
+  using namespace heap::platform::win;
+  const QHash<int, quint32> registered{{1, messageChord(VK_SPACE, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT)}};
+  MSG msg{};
+  msg.message = WM_HOTKEY;
+  msg.wParam = kHotkeyIdBase + 1;
+  msg.lParam = MAKELPARAM(MOD_CONTROL | MOD_SHIFT, VK_SPACE);
+  EXPECT_EQ(hotkeyActivation("windows_dispatcher_MSG", &msg, registered), 1);
+  EXPECT_EQ(hotkeyActivation("windows_generic_MSG", &msg, registered), 1);
+  EXPECT_FALSE(hotkeyActivation("xcb_generic_event_t", &msg, registered));
+  EXPECT_FALSE(hotkeyActivation("windows_dispatcher_MSG", nullptr, registered));
+  msg.wParam = kHotkeyIdBase + 2;
+  EXPECT_FALSE(hotkeyActivation("windows_dispatcher_MSG", &msg, registered));
+  msg.wParam = kHotkeyIdBase + 1;
+  msg.lParam = MAKELPARAM(MOD_CONTROL | MOD_SHIFT, 'N');
+  EXPECT_FALSE(hotkeyActivation("windows_dispatcher_MSG", &msg, registered));
+  msg.lParam = MAKELPARAM(MOD_CONTROL | MOD_ALT, VK_SPACE);
+  EXPECT_FALSE(hotkeyActivation("windows_dispatcher_MSG", &msg, registered));
+  msg.lParam = MAKELPARAM(MOD_CONTROL | MOD_SHIFT, VK_SPACE);
+  msg.hwnd = HWND_MESSAGE;
+  EXPECT_FALSE(hotkeyActivation("windows_generic_MSG", &msg, registered));
+}
+#endif
 
 // ─── decodeSequence: portable QKeySequence → (Qt::Key, modifiers) ───
 // This is the parsing layer the Windows RegisterHotKey backend feeds off; it is
@@ -55,6 +84,17 @@ TEST(DecodeSequence, WhitespaceTolerated) {
   EXPECT_EQ(key, static_cast<int>(Qt::Key_Space));
 }
 
+TEST(DecodeSequence, NeverStealsAChordPrefixOrOrdinaryTyping) {
+  int key = 0;
+  int mods = 0;
+  for(const char* sequence : {"Ctrl+K, Ctrl+I", "Ctrl+X, C", "Space", "Tab", "Shift+Tab", "Return", "A", "Shift+A", "Ctrl+Num+1"}) {
+    EXPECT_FALSE(decodeSequence(QString::fromLatin1(sequence), key, mods)) << sequence;
+  }
+  ASSERT_TRUE(decodeSequence(QStringLiteral("Shift+F6"), key, mods));
+  EXPECT_EQ(key, Qt::Key_F6);
+  EXPECT_EQ(mods, Qt::ShiftModifier);
+}
+
 TEST(DecodeSequence, EmptyRejected) {
   int key = 0;
   int mods = 0;
@@ -75,6 +115,7 @@ TEST(DecodeSequence, ModifierOnlyRejected) {
 TEST(GlobalHotkeyBackend, NamesItself) {
   const std::unique_ptr<heap::platform::GlobalHotkey> hotkey = heap::platform::GlobalHotkey::create();
   ASSERT_NE(hotkey, nullptr);
+  EXPECT_FALSE(hotkey->isRegistered(1));
 #ifdef Q_OS_WIN
   EXPECT_EQ(hotkey->backend(), QStringLiteral("native"));
 #elif defined(Q_OS_LINUX)

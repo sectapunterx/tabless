@@ -97,6 +97,58 @@ TestCase {
         tryVerify(() => !!tc.win.activeViewItem() && tc.win.activeViewItem().step !== undefined, 3000, "the grid is up");
     }
 
+    function test_calendar_export_tabs_through_the_clipped_preview_without_changing_consent() {
+        const dialog = popups().find(p => p.objectName === "calendar-transfer");
+        const originalSettings = AppController.appSettingsJson;
+        const width = tc.win.width;
+        const height = tc.win.height;
+        try {
+            const settings = JSON.parse(originalSettings || "{}");
+            settings.appearance = Object.assign({}, settings.appearance || {}, {uiScale: 1.5});
+            AppController.appSettingsJson = JSON.stringify(settings);
+            tc.win.width = 920;
+            tc.win.height = 502;
+            tc.win.requestActivate();
+            tryCompare(Theme, "scale", 1.5);
+            dialog.beginExport();
+            tryCompare(dialog, "opened", true);
+            const prior = dialog.options();
+            const scroll = findChild(dialog.contentItem, "calendar-transfer-scroll");
+            verify(!!scroll);
+            compare(dialog.width, Theme.popupWidth(Theme.px(490), tc.win.contentItem));
+            const path = ["range", "from", "to", "local", "everyone", "details"];
+            for (let i = 0; i < path.length; ++i) {
+                const row = findChild(dialog.contentItem, "calendar-export-" + path[i]);
+                verify(!!row, path[i]);
+                if (i) keyClick(Qt.Key_Tab);
+                tryCompare(row, "activeFocus", true, 1500, path[i]);
+                tryVerify(() => {
+                    const y = row.mapToItem(scroll, 0, 0).y;
+                    return y >= -1 && y + row.height <= scroll.height + 1;
+                }, 1000, path[i]);
+            }
+            compare(dialog.options(), prior);
+            const from = findChild(dialog.contentItem, "calendar-export-from");
+            const grid = findChild(dialog.contentItem, "date-picker-grid");
+            from.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(grid, "visible", true);
+            keyClick(Qt.Key_PageDown);
+            mouseClick(tc.win.contentItem, 8, 8, Qt.BackButton);
+            tryCompare(grid, "visible", false);
+            tryCompare(from, "activeFocus", true);
+            verify(dialog.opened);
+            compare(dialog.options(), prior);
+            keyClick(Qt.Key_Escape);
+            tryCompare(dialog, "visible", false);
+        } finally {
+            if (dialog.visible) dialog.close();
+            AppController.appSettingsJson = originalSettings;
+            tc.win.width = width;
+            tc.win.height = height;
+        }
+    }
+
     function test_sharing_calendar_defaults_to_one_month_and_forgets_consent() {
         AppController.selectedDate = tc.wed;
         const dialog = popups().find(p => p.objectName === "calendar-transfer");

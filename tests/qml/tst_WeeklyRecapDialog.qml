@@ -51,7 +51,7 @@ TestCase {
     function test_preview_uses_the_shown_week_and_allows_redaction() {
         const d = make();
         const draft = createTemporaryQmlObject('import TodoCpp; StandupDraftDialog {}', host);
-        d.reportRequested.connect((title, text, owner) => draft.showReport(title, text, owner));
+        d.reportRequested.connect((title, text, owner, scope) => draft.showReport(title, text, owner, true, "", scope));
         d._load(new Date(2026, 11, 28));
         d.meetings = [{ id: "m", title: "redact me", date: new Date(2026, 11, 30), start: 9, minutes: 45 }];
         d.copyMarkdown();
@@ -64,6 +64,105 @@ TestCase {
         field.text = field.text.replace("redact me", "team meeting");
         verify(field.text.indexOf("redact me") < 0);
         draft.close();
+        tryVerify(() => !draft.visible);
+        d.copyMarkdown();
+        tryVerify(() => draft.opened);
+        verify(field.text.includes("team meeting"));
+        verify(!field.text.includes("redact me"));
+        draft.close();
+        d.includeShared = true;
+        d.copyMarkdown();
+        tryVerify(() => draft.opened);
+        verify(!field.text.includes("team meeting"));
+        draft.close();
+        d.includeShared = false;
+        d.copyMarkdown();
+        tryVerify(() => draft.opened);
+        verify(field.text.includes("team meeting"));
+        field.text = d.markdown();
+        draft.close();
+    }
+
+    function test_standup_recovers_after_escape_back_and_outside_click() {
+        const draft = createTemporaryQmlObject('import TodoCpp; StandupDraftDialog {}', host);
+        draft.showNow();
+        tryVerify(() => draft.opened);
+        const field = findChild(draft, "standup-draft-text");
+        const original = field.text;
+        const owner = AppController.activeProfileId;
+        const key = draft.draftKey;
+        const other = createTemporaryQmlObject('import TodoCpp; StandupDraftDialog {}', host);
+        try {
+            field.text = "Follow up\non the review";
+            field.cursorPosition = 3;
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !draft.visible);
+            other.showNow();
+            tryVerify(() => other.opened);
+            const recovered = findChild(other, "standup-draft-text");
+            compare(recovered.text, "Follow up\non the review");
+            compare(recovered.cursorPosition, 3);
+            recovered.text += " amendment";
+            mouseClick(host, 2, 2);
+            tryVerify(() => !other.visible);
+            draft.showNow();
+            tryVerify(() => draft.opened);
+            compare(field.text, "Follow up\non the review amendment");
+            field.text += " final";
+            draft.dismissTop();
+            tryVerify(() => !draft.visible);
+            draft.showNow();
+            tryVerify(() => draft.opened);
+            compare(field.text, "Follow up\non the review amendment final");
+            const reset = findChild(draft, "standup-draft-reset");
+            mouseClick(reset);
+            const prompt = findChild(draft, "draft-discard-prompt");
+            tryVerify(() => prompt.opened);
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !prompt.visible);
+            verify(draft.opened);
+            verify(field.text.endsWith(" final"));
+            mouseClick(reset);
+            tryVerify(() => prompt.opened);
+            mouseClick(findChild(prompt, "draft-discard"));
+            tryCompare(field, "text", original);
+            verify(!AppController.captureDraftFor(owner, key).text);
+        } finally {
+            draft.close();
+            other.close();
+            AppController.saveCaptureDraft(owner, {}, key);
+        }
+    }
+
+    function test_stale_report_cannot_replace_newer_edits() {
+        const d = createTemporaryQmlObject('import TodoCpp; StandupDraftDialog {}', host);
+        const owner = AppController.activeProfileId;
+        d.showReport("Weekly", "Base", owner, true, "", "2026-01-05/personal");
+        tryVerify(() => d.opened);
+        try {
+            const field = findChild(d, "standup-draft-text");
+            verify(AppController.saveCaptureDraft(owner, {text: "Updated"}, d.draftKey));
+            field.text = "Unsaved local text";
+            d.dismissTop();
+            verify(d.opened);
+            compare(field.text, "Unsaved local text");
+            compare(AppController.captureDraftFor(owner, d.draftKey).text, "Updated");
+            verify(findChild(d, "standup-draft-status").visible);
+            d._checkpoint();
+            d.close();
+            tryCompare(d, "visible", false);
+            d.showReport("Weekly", "Base", owner, true, "", "2026-01-05/personal");
+            tryVerify(() => d.opened);
+            verify(d._conflict);
+            compare(field.text, "Unsaved local text");
+            compare(AppController.captureDraftFor(owner, d.draftKey).text, "Updated");
+            d._load(true);
+            verify(!d._conflict);
+            compare(field.text, "Updated");
+        } finally {
+            d.close();
+            AppController.saveCaptureDraft(owner, {}, d.draftKey);
+        }
     }
 
     function test_week_key_is_the_monday() {
@@ -213,6 +312,13 @@ TestCase {
         verify(findChild(d.contentItem, "recap-task-APP-3") !== null);
         compare(findChild(d.contentItem, "recap-task-APP-4"), null, "only the first three");
         compare(findChild(d.contentItem, "recap-more").text, I18n.t("recap.more").arg(2));
+        compare(d.dayPeak, 3);
+        const expand = findChild(d.contentItem, "recap-expand-closed");
+        verify(!!expand);
+        expand.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        tryVerify(() => !!findChild(d.contentItem, "recap-task-APP-5"));
+        verify(!findChild(d.contentItem, "recap-more").visible);
         verify(d.markdown().indexOf("- APP-5 five") >= 0);
         if (I18n.lang === "ru") compare(d.rangeText(), "5 – 11 октября");
         d.close();

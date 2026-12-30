@@ -575,6 +575,57 @@ TEST(ForgeApiPoliteness, AHostThatKeepsFailingIsLeftAloneForAWhile) {
   EXPECT_EQ(after.status, 200);
 }
 
+TEST(ForgeApiPoliteness, TwoCredentialsForOneRequestNeverShareAResponse) {
+  for(bool graphql : {false, true}) {
+    ManualClock clock;
+    FakeHttpServer server;
+    const auto first = graphql ? githubAuth(server) : gitlabAuth(server);
+    auto other = first;
+    other.headers.first().second = "second-account";
+    const QByteArray path = graphql ? "POST /api/graphql" : "GET /api/v4/user";
+    server.routeSequence(path, {ok("first"), ok("second")});
+    ForgeApi a, b;
+    QList<QByteArray> one, two;
+    const auto issue = [&](ForgeApi& api, const ForgeAuth& auth, QList<QByteArray>& output) {
+      const auto received = [&output](const ForgeApi::Reply& reply) {
+        output.append(reply.body);
+      };
+      if(graphql) {
+        api.graphql(auth, R"({"query":"query{viewer{login}}"})", received);
+      } else {
+        api.get(auth, QStringLiteral("/user"), received);
+      }
+    };
+    issue(a, first, one);
+    issue(b, other, two);
+    issue(b, first, one);
+    issue(a, other, two);
+    ASSERT_TRUE(heap::testing::waitUntil([&]() {
+      return one.size() + two.size() == 4;
+    }));
+    ASSERT_EQ(server.requests().size(), 2);
+    EXPECT_EQ(one, (QList<QByteArray>{"first", "first"}));
+    EXPECT_EQ(two, (QList<QByteArray>{"second", "second"}));
+  }
+}
+
+TEST(ForgeApiSafety, AContinuationMustStayUnderTheExactApiRoot) {
+  ManualClock clock;
+  FakeHttpServer server;
+  const auto auth = gitlabAuth(server);
+  ForgeApi api;
+  int rejected = 0;
+  for(const auto& path :
+      {QStringLiteral("/api/v40/list"), QStringLiteral("/api/v4/../other"), QStringLiteral("/api/v4/project%2F..%2F..%2Fother")}) {
+    api.get(auth, server.base() + path, [&](const ForgeApi::Reply& reply) {
+      EXPECT_FALSE(reply.ok());
+      ++rejected;
+    });
+  }
+  EXPECT_EQ(rejected, 3);
+  EXPECT_TRUE(server.requests().isEmpty());
+}
+
 TEST(ForgeApiPoliteness, TheSameRequestInFlightIsSentOnce) {
   ManualClock clock;
   FakeHttpServer server;

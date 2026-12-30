@@ -4,6 +4,8 @@
 //
 //   ColorPickerPopup { id: cp; onPicked: (hex) => store(hex) }
 //   cp.openFor("#3bccdd", anchorItem)
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -12,8 +14,13 @@ import TodoCpp
 Popup {
     PopupArrival { popup: root; dialog: false }
     id: root
-    // Emitted on every change, so what the picker edits repaints live.
+    // Keep the preview local. A drag must not create a theme, persist every
+    // pixel or change the contrast of the popup while it is being used.
     signal picked(string hex)
+    property Item opener
+    property string original: ""
+    readonly property real squareHeight: Math.max(Theme.px(72), Math.min(Theme.px(150),
+        (Overlay.overlay ? Overlay.overlay.height : Theme.px(340)) - Theme.px(180)))
 
     property real hue: 0
     property real sat: 0
@@ -23,11 +30,21 @@ Popup {
     readonly property string hex: _hex(current)
 
     padding: Theme.spXl
-    modal: false
+    modal: true
+    dim: false
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     margins: Theme.spSm
-    width: Theme.popupWidth(252, Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(272), Overlay.overlay)
+    height: Theme.popupHeight(implicitHeight, Overlay.overlay)
+    onOpened: {
+        hexField.forceActiveFocus(Qt.TabFocusReason);
+        hexField.selectAll();
+    }
+    onClosed: {
+        if (opener && opener.visible && opener.enabled) opener.forceActiveFocus(Qt.TabFocusReason);
+        opener = null;
+    }
 
     background: PopupSurface {}
 
@@ -38,28 +55,56 @@ Popup {
     }
 
     // Load a colour without emitting: opening the picker must not write.
-    function setColor(s) {
+    function setColor(s, updateField = true) {
         const c = Qt.color(s);
         // Keep the hue while the colour is grey, or the strip jumps to red.
         if (c.hsvSaturation > 0 && c.hsvHue >= 0) hue = c.hsvHue;
         sat = c.hsvSaturation;
         val = c.hsvValue;
         alpha = c.a;
-        hexField.text = _hex(c);
+        if (updateField) hexField.text = s;
     }
 
     function openFor(s, anchorItem) {
-        setColor(s);
+        original = s.toLowerCase();
+        setColor(original);
+        opener = anchorItem || null;
         if (anchorItem) {
-            const p = anchorItem.mapToItem(parent, 0, anchorItem.height + 4);
-            x = p.x; y = p.y;
+            const p = anchorItem.mapToItem(parent, 0, 0);
+            const below = p.y + anchorItem.height + Theme.spXs;
+            x = Math.max(margins, Math.min(p.x, parent.width - width - margins));
+            y = below + height + margins <= parent.height ? below
+                : Math.max(margins, p.y - height - Theme.spXs);
         }
         open();
     }
 
-    function _emit() {
+    function acceptColor() {
+        if (!hexField.acceptableInput) return;
+        // Keep typed channels exact. An HSV round trip may change one by 1.
+        const next = hexField.normalized;
+        if (next !== original) picked(next);
+        close();
+    }
+
+    function adjust(event, part) {
+        const k = event.key;
+        if (k === Qt.Key_Return || k === Qt.Key_Enter) {
+            event.accepted = true;
+            if (!event.isAutoRepeat) acceptColor();
+            return;
+        }
+        const dir = k === Qt.Key_Left || k === Qt.Key_Down || k === Qt.Key_PageDown ? -1
+                  : k === Qt.Key_Right || k === Qt.Key_Up || k === Qt.Key_PageUp ? 1 : 0;
+        if (!dir && k !== Qt.Key_Home && k !== Qt.Key_End) return;
+        event.accepted = true;
+        const step = k === Qt.Key_PageUp || k === Qt.Key_PageDown || (event.modifiers & Qt.ShiftModifier) ? 0.1 : 0.01;
+        const next = (v, d) => k === Qt.Key_Home ? 0 : k === Qt.Key_End ? 1 : Math.max(0, Math.min(1, v + d * step));
+        if (part === alphaStrip) alpha = next(alpha, dir);
+        else if (part === hueStrip) hue = Math.min(0.9999, next(hue, k === Qt.Key_Up || k === Qt.Key_Down ? -dir : dir));
+        else if (k === Qt.Key_Left || k === Qt.Key_Right) sat = next(sat, dir);
+        else val = next(val, dir);
         hexField.text = hex;
-        picked(hex);
     }
 
     contentItem: ColumnLayout {
@@ -73,8 +118,13 @@ Popup {
             Rectangle {
                 id: svSquare
                 objectName: "cp-sv"
-                Layout.preferredWidth: 196
-                Layout.preferredHeight: 150
+                Layout.fillWidth: true
+                Layout.preferredHeight: root.squareHeight
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Slider
+                Accessible.name: I18n.t("settings.theme.sv").arg(Math.round(root.sat * 100)).arg(Math.round(root.val * 100))
+                Keys.onPressed: event => root.adjust(event, svSquare)
+                FocusRing {}
                 radius: Theme.radiusSm
                 gradient: Gradient {
                     orientation: Gradient.Horizontal
@@ -103,9 +153,9 @@ Popup {
                     function _at(mx, my) {
                         root.sat = Math.max(0, Math.min(1, mx / width));
                         root.val = Math.max(0, Math.min(1, 1 - my / height));
-                        root._emit();
+                        hexField.text = root.hex;
                     }
-                    onPressed: (m) => _at(m.x, m.y)
+                    onPressed: (m) => { svSquare.forceActiveFocus(Qt.MouseFocusReason); _at(m.x, m.y); }
                     onPositionChanged: (m) => { if (pressed) _at(m.x, m.y); }
                 }
             }
@@ -114,8 +164,13 @@ Popup {
             Rectangle {
                 id: hueStrip
                 objectName: "cp-hue"
-                Layout.preferredWidth: 18
-                Layout.preferredHeight: 150
+                Layout.preferredWidth: Theme.px(22)
+                Layout.preferredHeight: root.squareHeight
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Slider
+                Accessible.name: I18n.t("settings.theme.hue").arg(Math.round(root.hue * 360))
+                Keys.onPressed: event => root.adjust(event, hueStrip)
+                FocusRing {}
                 radius: Theme.radiusSm
                 gradient: Gradient {
                     GradientStop { position: 0/6; color: "#ff0000" }
@@ -136,9 +191,9 @@ Popup {
                     anchors.fill: parent
                     function _at(my) {
                         root.hue = Math.max(0, Math.min(0.9999, my / height));
-                        root._emit();
+                        hexField.text = root.hex;
                     }
-                    onPressed: (m) => _at(m.y)
+                    onPressed: (m) => { hueStrip.forceActiveFocus(Qt.MouseFocusReason); _at(m.y); }
                     onPositionChanged: (m) => { if (pressed) _at(m.y); }
                 }
             }
@@ -149,13 +204,18 @@ Popup {
             id: alphaStrip
             objectName: "cp-alpha"
             Layout.fillWidth: true
-            Layout.preferredHeight: 14
+            Layout.preferredHeight: Theme.px(20)
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Slider
+            Accessible.name: I18n.t("settings.theme.opacity").arg(Math.round(root.alpha * 100))
+            Keys.onPressed: event => root.adjust(event, alphaStrip)
+            FocusRing {}
             Grid {
                 anchors.fill: parent
                 clip: true
                 columns: Math.ceil(alphaStrip.width / 7)
                 Repeater {
-                    model: Math.ceil(alphaStrip.width / 7) * 2
+                    model: Math.ceil(alphaStrip.width / 7) * Math.ceil(alphaStrip.height / 7)
                     Rectangle {
                         required property int index
                         readonly property int cols: Math.ceil(alphaStrip.width / 7)
@@ -184,9 +244,9 @@ Popup {
                 anchors.fill: parent
                 function _at(mx) {
                     root.alpha = Math.max(0, Math.min(1, mx / width));
-                    root._emit();
+                    hexField.text = root.hex;
                 }
-                onPressed: (m) => _at(m.x)
+                onPressed: (m) => { alphaStrip.forceActiveFocus(Qt.MouseFocusReason); _at(m.x); }
                 onPositionChanged: (m) => { if (pressed) _at(m.x); }
             }
         }
@@ -195,7 +255,7 @@ Popup {
             Layout.fillWidth: true
             spacing: Theme.spMd
             Rectangle {
-                Layout.preferredWidth: 28; Layout.preferredHeight: 28
+                Layout.preferredWidth: Theme.px(30); Layout.preferredHeight: Theme.px(30)
                 radius: Theme.radiusMd
                 color: root.current
                 border.color: Theme.border; border.width: 1
@@ -204,6 +264,8 @@ Popup {
                 id: hexField
                 ContextMenu.menu: TextEditMenu { editor: hexField }
                 objectName: "cp-hex"
+                Accessible.name: I18n.t("settings.theme.hex")
+                readonly property string normalized: (text.charAt(0) === "#" ? text : "#" + text).toLowerCase()
                 Layout.fillWidth: true
                 font.family: Theme.fontMono
                 font.pixelSize: Theme.fsMd
@@ -211,13 +273,24 @@ Popup {
                 selectByMouse: true
                 validator: RegularExpressionValidator { regularExpression: /#?([0-9a-fA-F]{6}|[0-9a-fA-F]{8})/ }
                 background: FieldFrame {}
-                onAccepted: {
-                    // Emit what was typed, not the HSV round trip, which can
-                    // move a channel by one.
-                    const t = (text.charAt(0) === "#" ? text : "#" + text).toLowerCase();
-                    root.setColor(t);
-                    root.picked(t);
-                }
+                onTextEdited: if (acceptableInput) root.setColor(normalized, false)
+                onAccepted: root.acceptColor()
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spMd
+            Item { Layout.fillWidth: true }
+            PillButton {
+                text: I18n.t("common.cancel")
+                onClicked: root.close()
+            }
+            PillButton {
+                objectName: "cp-save"
+                primary: true
+                text: I18n.t("common.save")
+                enabled: hexField.acceptableInput
+                onClicked: root.acceptColor()
             }
         }
     }

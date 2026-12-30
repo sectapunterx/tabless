@@ -10,7 +10,7 @@ import TodoCpp
 // name for a screen reader and a tooltip. Nothing else at rest; the words
 // are the card's, under the cursor. Read from what the app already knows
 // (AppController.mrOf): drawing a dot never asks a forge anything.
-Row {
+Item {
     id: root
     objectName: "mr-dots"
 
@@ -32,7 +32,10 @@ Row {
 
     readonly property int dot: Theme.px(6)
     visible: root.ci.length > 0 || root.merge.length > 0
-    spacing: Theme.spXs
+    property bool inspectable: false
+    signal inspectRequested()
+    implicitWidth: indicators.implicitWidth
+    implicitHeight: root.dot
 
     component Dot: Item {
         id: d
@@ -69,28 +72,45 @@ Row {
             }
         }
         HoverHandler { id: dotHover }
-        QQC.ToolTip.visible: dotHover.hovered && d.label.length > 0
+        QQC.ToolTip.visible: !inspectArea.active && dotHover.hovered && d.label.length > 0
         QQC.ToolTip.delay: 400
         QQC.ToolTip.text: d.label
     }
 
-    // "unknown": the result there is is about an older push (dogfood
-    // 2026-10-21). An empty ring: no verdict, never the colour of one.
-    Dot {
-        objectName: "mr-dot-ci"
-        visible: root.ci.length > 0
-        shape: root.ci === "running" ? "half" : root.ci === "unknown" ? "ring" : "fill"
-        ink: root.ci === "failed" ? Theme.danger : root.ci === "passed" ? Theme.success : Theme.textDim
-        label: root.ciText
+    Row {
+        id: indicators
+        spacing: Theme.spXs
+        // "unknown": the result there is is about an older push (dogfood
+        // 2026-10-21). An empty ring: no verdict, never the colour of one.
+        Dot {
+            objectName: "mr-dot-ci"
+            visible: root.ci.length > 0
+            shape: root.ci === "running" ? "half" : root.ci === "unknown" ? "ring" : "fill"
+            ink: root.ci === "failed" ? Theme.danger : root.ci === "passed" ? Theme.success : Theme.textDim
+            label: root.ciText
+        }
+        Dot {
+            objectName: "mr-dot-merge"
+            visible: root.merge.length > 0
+            shape: root.merge === "ready" ? "fill" : "ring"
+            // Waiting is quiet but has to be seen: borderStrong was ~1.3:1 on
+            // the card and the ring all but vanished; textDim is >= 3:1.
+            ink: root.merge === "ready" ? Theme.success : root.merge === "blocked" ? Theme.danger : Theme.textDim
+            ringWidth: root.merge === "blocked" ? 1.5 : 1
+            label: root.mergeText
+        }
     }
-    Dot {
-        objectName: "mr-dot-merge"
-        visible: root.merge.length > 0
-        shape: root.merge === "ready" ? "fill" : "ring"
-        // Waiting is quiet but has to be seen: borderStrong was ~1.3:1 on
-        // the card and the ring all but vanished; textDim is >= 3:1.
-        ink: root.merge === "ready" ? Theme.success : root.merge === "blocked" ? Theme.danger : Theme.textDim
-        ringWidth: root.merge === "blocked" ? 1.5 : 1
-        label: root.mergeText
+    Loader {
+        id: inspectArea
+        active: root.inspectable && root.visible && !!root.ci && !!root.task && !!root.task.id
+        anchors.fill: parent
+        sourceComponent: ClickArea {
+            objectName: "mr-checks"
+            activeFocusOnTab: false
+            shortcutId: "board.ciPopover"
+            label: I18n.t("ci.inspect")
+            tip: [label, root.ciText, root.mergeText].filter(Boolean).join(" · ")
+            onActivated: root.inspectRequested()
+        }
     }
 }

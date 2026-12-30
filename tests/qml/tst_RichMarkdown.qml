@@ -71,6 +71,14 @@ TestCase {
         compare(MdPlain.inlineHtml("2 * 3 * 4 and snake_case_name", 0, c), "2 * 3 * 4 and snake_case_name");
         compare(MdPlain.inlineHtml("<img src=x> & co", 0, c), "&lt;img src=x&gt; &amp; co");
         compare(MdPlain.inlineHtml("**abcdef** ghij", 4, c), "<b>abcd</b>…");
+        compare(MdPlain.inlineHtml("A🚀", 2, c), "A🚀");
+        compare(MdPlain.inlineHtml("A🚀B", 2, c), "A🚀…");
+        compare(MdPlain.inlineHtml("**A🚀**", 2, c), "<b>A🚀</b>");
+        compare(MdPlain.plain("A🚀", 2), "A🚀");
+        compare(MdPlain.plain("A🚀B", 2), "A🚀…");
+        const roster = "Reviewers include @developer1 @developer2 @developer3";
+        compare(MdPlain.plain(roster, 48), "Reviewers include @developer1 @developer2…");
+        compare(MdPlain.plain("a".repeat(80), 50), "a".repeat(50) + "…");
     }
 
     // The task's text is one field across its lines, drawn: Ctrl+A and
@@ -172,6 +180,30 @@ TestCase {
         tryVerify(() => scroll.contentY > before, 1000, "the wheel over the text did not scroll the task");
         compare(view.contentY, view.originY, "the text moved inside itself");
         doc.close();
+    }
+
+    function test_checkbox_click_is_one_description_undo_and_keeps_the_app_undo() {
+        const source = "- [ ] Verify request\n\nOriginal text";
+        const id = mkTask("Description undo", source);
+        const removed = mkTask("Unrelated deletion", "");
+        AppController.deleteTask(removed);
+        verify(AppController.hasPendingUndo);
+        const te = createTemporaryQmlObject('import TodoCpp; TaskEditor {}', host);
+        te.showFor(AppController.taskById(id));
+        tryCompare(te, "opened", true);
+        const desc = findChild(te, "te-desc");
+        const drawing = findChild(te, "md-live-decorations");
+        const box = () => Array.from(drawing.children).find(c => c.objectName === "md-live-task" && c.visible);
+        tryVerify(() => !!box());
+        mouseClick(box());
+        tryCompare(desc, "text", source.replace("[ ]", "[x]"));
+        tryCompare(desc, "activeFocus", true);
+        verify(desc.canUndo);
+        keySequence(StandardKey.Undo);
+        compare(desc.text, source);
+        verify(!AppController.taskById(removed).id);
+        verify(AppController.hasPendingUndo);
+        te.close();
     }
 
     function test_the_task_dialog_draws_its_description() {

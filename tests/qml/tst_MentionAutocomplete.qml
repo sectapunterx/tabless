@@ -365,6 +365,55 @@ TestCase {
         for (let i = 0; i < list.length; ++i) AppController.deletePerson(list[i].id);
     }
 
+    function test_duplicate_names_insert_the_selected_address_in_notes() {
+        const people = [{id: "eml-pay", name: "Dotted Reviewer"}, {id: "eml-core", name: "Dotted Reviewer"}];
+        savePeople(people);
+        const ac = makeAc(), f = makeField();
+        try {
+            ac.target = f;
+            ac.insertNames = true;
+            f.y = tc.height - f.height - 2;
+            f.x = tc.width - f.width;
+            f.text = "@dotted";
+            f.cursorPosition = f.length;
+            ac.refresh();
+            tryVerify(() => ac.opened);
+            verify(ac.x >= 0 && ac.x + ac.width <= tc.width);
+            verify(ac.y + ac.height <= f.y + f.cursorRectangle.y, "do not cover the last line");
+            const index = ac._suggestions.findIndex(p => p.id === people[1].id);
+            verify(index >= 0);
+            ac.moveSelection(index);
+            verify(ac.accept());
+            compare(f.text, "@eml-core ");
+            compare(AppController.personIdForHandle(f.text.trim()), people[1].id);
+        } finally { deletePeople(people); }
+    }
+
+    function test_expired_suggestion_does_not_replace_new_text_or_create_a_contact() {
+        const person = {id: "eml-stale", name: "Distant Stale"};
+        savePeople([person]);
+        const ac = makeAc(), f = makeField();
+        try {
+            ac.target = f;
+            f.text = "@distant";
+            f.cursorPosition = f.length;
+            ac.refresh();
+            tryVerify(() => ac.opened);
+            f.text = "@changed";
+            f.cursorPosition = f.length;
+            verify(!ac.accept(true));
+            compare(f.text, "@changed");
+            f.text = "@distant";
+            f.cursorPosition = f.length;
+            ac.refresh();
+            tryVerify(() => ac.opened);
+            AppController.deletePerson(person.id);
+            verify(!ac.accept(true));
+            compare(f.text, "@distant");
+            verify(!AppController.personById(person.id).id);
+        } finally { deletePeople([person]); }
+    }
+
     // "@r.losev" finds Роман Лосев though his id is something else; the
     // login another Losev shares lists both, "@roman" only him.
     function test_login_handle_suggests_the_person() {

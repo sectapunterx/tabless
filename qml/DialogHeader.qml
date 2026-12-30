@@ -5,6 +5,8 @@ import TodoCpp
 // audit DES-24): Basic's default header set these three dialogs apart — its
 // own size, weight and inset. Use as `header: DialogHeader { text: title }`.
 Text {
+    textFormat: Text.PlainText
+    Accessible.role: Accessible.Heading
     topPadding: Theme.inset
     leftPadding: Theme.inset
     rightPadding: Theme.inset

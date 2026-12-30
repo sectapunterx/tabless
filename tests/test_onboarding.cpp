@@ -10,6 +10,12 @@
 #include "AppController.h"
 #include "Models.h"
 #include "SampleData.h"
+#include "StateSerializer.h"
+
+#include "cli/CliCore.h"
+#include "platform/Paths.h"
+#include "platform/SingleInstance.h"
+#include "storage/LocalReset.h"
 
 #include <QApplication>
 #include <QDate>
@@ -19,12 +25,17 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocalSocket>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTest>
+#include <QUuid>
 #include <QVector>
 
 #include <gtest/gtest.h>
+
+#include <filesystem>
 
 namespace {
 
@@ -42,10 +53,13 @@ Task makeTask(const QString& id) {
 class OnboardingTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    QDir(dir).removeRecursively();
-    QDir().mkpath(dir);
+    ASSERT_TRUE(sandbox.isValid());
+    const auto path = sandbox.filePath(QStringLiteral("Tabless QA 125% — тест"));
+    ASSERT_TRUE(QDir().mkpath(path));
+    heap::paths::setDataDir(path);
   }
+
+  QTemporaryDir sandbox;
 };
 
 // APP-271: a fresh install is one empty profile of the person's own — no
@@ -231,8 +245,9 @@ TEST_F(OnboardingTest, ExampleChangesCountEditedAndAddedTasks) {
 // tasks, notes and meetings all read as samples.
 TEST_F(OnboardingTest, UntouchedExampleHasNoChangesInBothLanguages) {
   for(const char* lang : {"en", "ru"}) {
-    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
-    QDir().mkpath(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+    const auto local = sandbox.filePath(QString::fromLatin1(lang));
+    ASSERT_TRUE(QDir().mkpath(local));
+    heap::paths::setDataDir(local);
     AppController app;
     app.setLanguage(QString::fromLatin1(lang));
     app.openExample();
@@ -421,65 +436,378 @@ TEST_F(OnboardingTest, StartFreshClearsActiveProfileContent) {
   EXPECT_FALSE(app.demoActive());
 }
 
-TEST_F(OnboardingTest, ResetToFirstRunRebuildsFreshInstall) {
-  const QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-  {
-    AppController a;
-    // Make it look like a used install: onboarding done, custom content, a
-    // stale backup and a quarantined corrupt snapshot on disk.
-    a.markWelcomeSeen();
-    a.dismissDemo();
-    a.tasks()->reset({makeTask(QStringLiteral("T-1"))});
-    a.setNotesState(QStringLiteral("my notes"));
-    a.flushSave();
-    QDir().mkpath(base + QStringLiteral("/backups"));
-    {
-      QFile bk(base + QStringLiteral("/backups/state-old.json"));
-      ASSERT_TRUE(bk.open(QIODevice::WriteOnly));
-      bk.write("{}");
-    }
-    {
-      QFile cr(base + QStringLiteral("/state.corrupt-1.json"));
-      ASSERT_TRUE(cr.open(QIODevice::WriteOnly));
-      cr.write("{}");
-    }
+namespace {
+using Reset = heap::storage::LocalReset;
 
-    // A time-machine snapshot and an attachment: the same data, kept
-    // elsewhere — the dialog promises they go too (A5-6).
-    const QString snap = a.takeSnapshotNow(QStringLiteral("pre"));
-    ASSERT_FALSE(snap.isEmpty());
-    ASSERT_TRUE(QFile::exists(a.historyDirPath() + QLatin1Char('/') + snap));
-    QDir().mkpath(base + QStringLiteral("/attachments"));
-    {
-      QFile at(base + QStringLiteral("/attachments/a1.png"));
-      ASSERT_TRUE(at.open(QIODevice::WriteOnly));
-      at.write("png");
-    }
+const auto kAttachment = QStringLiteral("attachments/0123456789abcdef0123456789abcdef.bin");
+const auto kSyncFolder = QStringLiteral("sync/") + QString(64, QLatin1Char('a'));
 
-    a.resetToFirstRun();
+void putFile(const QDir& dir, const QString& name, const QByteArray& bytes) {
+  const auto path = dir.filePath(name);
+  ASSERT_TRUE(QDir().mkpath(QFileInfo(path).absolutePath()));
+  QFile out(path);
+  ASSERT_TRUE(out.open(QIODevice::WriteOnly));
+  ASSERT_EQ(out.write(bytes), bytes.size());
+}
 
-    EXPECT_FALSE(QFile::exists(a.historyDirPath() + QLatin1Char('/') + snap));
-    for(const QVariant& v : a.listSnapshots()) {
-      EXPECT_NE(v.toMap().value(QStringLiteral("name")).toString(), snap);
-    }
-    EXPECT_FALSE(QFile::exists(base + QStringLiteral("/attachments/a1.png")));
+QByteArray readFile(const QDir& dir, const QString& name) {
+  QFile in(dir.filePath(name));
+  return in.open(QIODevice::ReadOnly) ? in.readAll() : QByteArray();
+}
 
-    // In memory: exactly a fresh install — one empty profile (APP-271).
-    EXPECT_FALSE(a.welcomeSeen());
-    EXPECT_FALSE(a.demoActive());
-    EXPECT_EQ(a.profiles().size(), 1);
-    EXPECT_EQ(a.tasks()->rowCount(), 0);
-    EXPECT_FALSE(a.notesState().contains(QStringLiteral("my notes")));
-    EXPECT_EQ(a.notes()->rowCount(), 0);
-    // On disk: stale backup + corrupt snapshot erased, fresh state.json written.
-    EXPECT_FALSE(QFile::exists(base + QStringLiteral("/backups/state-old.json")));
-    EXPECT_FALSE(QFile::exists(base + QStringLiteral("/state.corrupt-1.json")));
-    EXPECT_TRUE(QFile::exists(base + QStringLiteral("/state.json")));
+QByteArray emptyState(const QString& profile) {
+  const QJsonObject p{{"id", profile}, {"name", profile}, {"tasks", QJsonArray{}}};
+  return QJsonDocument(
+             QJsonObject{{"profiles", QJsonArray{p}}, {"activeProfileId", profile}, {"schemaVersion", heap::state::kSchemaVersion}})
+      .toJson(QJsonDocument::Compact);
+}
+
+std::shared_ptr<const Reset> prepareForTest(const QDir& dir) {
+  QString error;
+  return Reset::prepare(dir.absolutePath(), {"mine"}, "mine", emptyState("default"), &error);
+}
+
+QString reviewed(AppController& app) {
+  QSignalSpy checked(&app, &AppController::localResetReviewed);
+  const auto ticket = app.reviewLocalReset();
+  if(!checked.wait(10000) || checked.first().at(0).toString() != ticket) {
+    ADD_FAILURE() << "local reset review did not finish";
+    return {};
   }
-  // Persisted: a relaunch still lands on the first-run screen.
-  AppController b;
-  EXPECT_FALSE(b.welcomeSeen());
-  EXPECT_EQ(b.tasks()->rowCount(), 0);
+  const auto problem = checked.first().at(1).toString();
+  EXPECT_TRUE(problem.isEmpty()) << problem.toStdString();
+  return problem.isEmpty() ? ticket : QString();
+}
+}  // namespace
+
+TEST_F(OnboardingTest, ResetReceiptKeepsTheLockAndRefusesCommandsAndActivations) {
+  using Instance = heap::platform::SingleInstance;
+  const auto path = heap::paths::dataDir();
+  Instance other(path);
+  EXPECT_FALSE(other.ownsLock());
+  {
+    Instance owner(path);
+    ASSERT_EQ(owner.acquire("activate", true), Instance::Result::Primary);
+    ASSERT_TRUE(owner.ownsLock());
+    QSignalSpy activations(&owner, &Instance::messageReceived);
+    int commands = 0;
+    owner.setRequestHandler([&](const QByteArray&, Instance::Reply send) {
+      ++commands;
+      send("handled");
+    });
+    const auto request = [&](const QByteArray& line) -> QByteArray {
+      QLocalSocket client;
+      client.connectToServer(Instance::serverName(path));
+      if(!QTest::qWaitFor(
+             [&] {
+               return client.state() == QLocalSocket::ConnectedState;
+             },
+             3000)) {
+        return {};
+      }
+      client.write(line + '\n');
+      client.flush();
+      if(!QTest::qWaitFor(
+             [&] {
+               return client.canReadLine();
+             },
+             3000)) {
+        return {};
+      }
+      return client.readLine().trimmed();
+    };
+    EXPECT_EQ(request("activate"), "ok");
+    EXPECT_EQ(request("{}"), "handled");
+    owner.declineRequests(heap::cli::encodeResponse({heap::cli::kExitData, {}, "reset in progress"}));
+    for(const auto& message : {"activate", "capture", "open {}", "{}"}) {
+      const auto reply = heap::cli::decodeResponse(request(message));
+      ASSERT_TRUE(reply);
+      EXPECT_EQ(reply->exitCode, heap::cli::kExitData);
+      EXPECT_EQ(reply->err, "reset in progress");
+    }
+    EXPECT_EQ(activations.size(), 1);
+    EXPECT_EQ(commands, 1);
+    EXPECT_FALSE(other.tryLock());
+    EXPECT_TRUE(owner.ownsLock());
+  }
+  EXPECT_TRUE(other.tryLock());
+}
+
+TEST_F(OnboardingTest, ResetToFirstRunRebuildsFreshInstall) {
+  const QDir data(heap::paths::dataDir());
+  std::shared_ptr<const Reset> plan;
+  {
+    AppController app;
+    app.markWelcomeSeen();
+    app.tasks()->reset({makeTask("T-1")});
+    app.setNotesState("my notes");
+    app.flushSave();
+    const auto snap = app.takeSnapshotNow("pre");
+    ASSERT_FALSE(snap.isEmpty());
+    putFile(data, "backups/state-20261229-234759.json", "{}");
+    putFile(data, "state.corrupt-20261229-101207.json", "partial");
+    putFile(data, kAttachment, "sample");
+    putFile(data, "workspace/bg_sample.png", "sample");
+    putFile(data, "vault-backups/a2d6a9c5-b32b-4bfc-a6e9-01f50740146f/055f8731-379c-4872-a989-908e754e0ebe.md", "# backup");
+    putFile(data, kSyncFolder + "/base/base.json", "{}");
+    putFile(data, kSyncFolder + "/work/objects.git/config", "[core]\n\tbare = true\n");
+    putFile(data, kSyncFolder + "/work/objects.git/refs/remotes/sync/main", "branch");
+    for(const auto* file : {"review-reading.ini",
+                            "review-baselines.ini",
+                            "review-worktrees.ini",
+                            "git-worktrees.ini",
+                            "vault-roots.ini",
+                            "vault-live.ini",
+                            "dev_breadcrumbs.json",
+                            "inbox.json",
+                            "ticket-comments.json",
+                            "tracker-images.json",
+                            "ci-seen.json",
+                            "feature-pause.json",
+                            "reminders.json",
+                            "snoozes.json",
+                            "autosync.json"}) {
+      putFile(data, file, "{}");
+    }
+    putFile(data, "notes/outside.md", "keep");
+    putFile(data, "personal.git/HEAD", "keep");
+    putFile(data, "logs/recovery.log", "diagnostic");
+    putFile(data, "export.json", "keep");
+    putFile(data, "secrets.json", "{}");
+    app.setLocalResetHandler([&](auto request) {
+      plan = std::move(request);
+    });
+    const auto canceled = reviewed(app);
+    ASSERT_FALSE(canceled.isEmpty());
+    app.cancelLocalReset(canceled);
+    EXPECT_FALSE(app.resetToFirstRun(canceled));
+    EXPECT_FALSE(plan);
+    EXPECT_TRUE(data.exists(kAttachment));
+    const auto confirmed = reviewed(app);
+    ASSERT_FALSE(confirmed.isEmpty());
+    EXPECT_FALSE(app.resetToFirstRun(canceled));
+    ASSERT_TRUE(app.resetToFirstRun(confirmed));
+    EXPECT_FALSE(app.resetToFirstRun(confirmed));
+    EXPECT_TRUE(data.exists(kAttachment));
+    EXPECT_GE(app.tasks()->indexOfId("T-1"), 0);
+  }
+  ASSERT_TRUE(plan);
+  const auto result = plan->apply();
+  ASSERT_EQ(result.status, Reset::Status::Clean) << result.folder.toStdString();
+  EXPECT_EQ(plan->apply().status, Reset::Status::Refused) << "a stale plan never authorizes a second reset";
+  for(const auto* name : {"backups",
+                          "history",
+                          "attachments",
+                          "sync",
+                          "workspace",
+                          "vault-backups",
+                          "review-reading.ini",
+                          "review-baselines.ini",
+                          "review-worktrees.ini",
+                          "state.corrupt-20261229-101207.json",
+                          "inbox.json",
+                          "ticket-comments.json",
+                          "vault-live.ini",
+                          "vault-roots.ini",
+                          "dev_breadcrumbs.json"}) {
+    EXPECT_FALSE(data.exists(name)) << name;
+  }
+  EXPECT_EQ(readFile(data, "personal.git/HEAD"), "keep");
+  EXPECT_EQ(readFile(data, "notes/outside.md"), "keep");
+  EXPECT_EQ(readFile(data, "export.json"), "keep");
+  EXPECT_EQ(readFile(data, "logs/recovery.log"), "diagnostic");
+  EXPECT_EQ(readFile(data, "secrets.json"), "{}");
+  EXPECT_FALSE(QUuid(QString::fromLatin1(readFile(data, heap::storage::kCredentialScopeFile))).isNull());
+  EXPECT_TRUE(heap::storage::interruptedReset(data.path()).isEmpty());
+  AppController fresh;
+  EXPECT_FALSE(fresh.welcomeSeen());
+  EXPECT_FALSE(fresh.demoActive());
+  EXPECT_EQ(fresh.profiles().size(), 1);
+  EXPECT_EQ(fresh.tasks()->rowCount(), 0);
+  EXPECT_EQ(fresh.notes()->rowCount(), 0);
+  EXPECT_FALSE(fresh.notesState().contains("my notes"));
+  EXPECT_EQ(fresh.settingsUndoSerial(), 0);
+}
+
+TEST_F(OnboardingTest, ResetDoesNotAuthorizeChangesWhileTheQuestionIsOpen) {
+  AppController app;
+  app.markWelcomeSeen();
+  app.tasks()->reset({makeTask("T-1")});
+  app.flushSave();
+  int requests = 0;
+  app.setLocalResetHandler([&](const auto&) {
+    ++requests;
+  });
+  const auto ticket = reviewed(app);
+  ASSERT_FALSE(ticket.isEmpty());
+  app.setTaskPriority("T-1", "P0");
+  EXPECT_FALSE(app.resetToFirstRun(ticket));
+  EXPECT_EQ(app.taskById("T-1").value("priority").toString(), "P0");
+  EXPECT_EQ(requests, 0);
+  app.flushSave();
+  const auto changeProfile = reviewed(app);
+  ASSERT_FALSE(changeProfile.isEmpty());
+  const auto other = app.createProfile("Other", "#999999");
+  ASSERT_FALSE(other.isEmpty());
+  EXPECT_FALSE(app.resetToFirstRun(changeProfile));
+  EXPECT_EQ(requests, 0);
+  EXPECT_EQ(app.profiles().size(), 2);
+}
+
+TEST_F(OnboardingTest, UnsafeStatesUnexpectedFilesAndLateEditsPreventAnyReset) {
+  const QDir dir(heap::paths::dataDir());
+  const auto original = emptyState("mine");
+  putFile(dir, kAttachment, "keep");
+  putFile(dir, "state.json", "{corrupt");
+  EXPECT_FALSE(prepareForTest(dir));
+  auto newer = QJsonDocument::fromJson(original).object();
+  newer["schemaVersion"] = heap::state::kSchemaVersion + 1;
+  putFile(dir, "state.json", QJsonDocument(newer).toJson());
+  EXPECT_FALSE(prepareForTest(dir));
+  {
+    AppController app;
+    ASSERT_EQ(app.storageState(), "tooNew");
+    int calls = 0;
+    app.setLocalResetHandler([&](const auto&) {
+      ++calls;
+    });
+    QSignalSpy result(&app, &AppController::localResetReviewed);
+    const auto ticket = app.reviewLocalReset();
+    ASSERT_TRUE(result.wait(5000));
+    EXPECT_FALSE(result.first().at(1).toString().isEmpty());
+    EXPECT_FALSE(app.resetToFirstRun(ticket));
+    EXPECT_EQ(calls, 0);
+  }
+  putFile(dir, "state.json", original);
+  auto plan = prepareForTest(dir);
+  ASSERT_TRUE(plan);
+  putFile(dir, "attachments/my-export.csv", "keep");
+  EXPECT_FALSE(prepareForTest(dir));
+  EXPECT_EQ(plan->apply().status, Reset::Status::Refused);
+  EXPECT_EQ(readFile(dir, kAttachment), "keep");
+  EXPECT_EQ(readFile(dir, "attachments/my-export.csv"), "keep");
+  ASSERT_TRUE(QFile::remove(dir.filePath("attachments/my-export.csv")));
+  putFile(dir, kSyncFolder + "/work/project/.git/HEAD", "keep");
+  EXPECT_FALSE(prepareForTest(dir));
+  EXPECT_EQ(readFile(dir, kSyncFolder + "/work/project/.git/HEAD"), "keep");
+  EXPECT_EQ(readFile(dir, "state.json"), original);
+}
+
+TEST_F(OnboardingTest, ResetRefusesDamagedCollectionsAndUnexpectedLocalIdentity) {
+  const QDir data(heap::paths::dataDir());
+  const auto original = emptyState("mine");
+  auto root = QJsonDocument::fromJson(original).object();
+  auto profile = root.value("profiles").toArray().first().toObject();
+  profile["tasks"] = "partial";
+  root["profiles"] = QJsonArray{profile};
+  const auto damaged = QJsonDocument(root).toJson();
+  putFile(data, "state.json", damaged);
+  EXPECT_FALSE(prepareForTest(data));
+  EXPECT_EQ(readFile(data, "state.json"), damaged);
+  profile["tasks"] = QJsonArray{};
+  profile["notes"] = "legacy markdown";
+  root["profiles"] = QJsonArray{profile};
+  putFile(data, "state.json", QJsonDocument(root).toJson());
+  ASSERT_TRUE(prepareForTest(data));
+  putFile(data, heap::storage::kCredentialScopeFile, "not a local identity");
+  EXPECT_FALSE(prepareForTest(data));
+  EXPECT_EQ(readFile(data, heap::storage::kCredentialScopeFile), "not a local identity");
+}
+
+TEST_F(OnboardingTest, ANewSidecarDuringStagingNeverBelongsToTheFreshProfile) {
+  const QDir data(heap::paths::dataDir());
+  const auto original = emptyState("mine");
+  putFile(data, "state.json", original);
+  putFile(data, kAttachment, "keep");
+  const auto plan = prepareForTest(data);
+  ASSERT_TRUE(plan);
+  const auto result = plan->apply([&](Reset::Step step, const QString&) {
+    if(step == Reset::Step::Replace) {
+      putFile(data, "inbox.json", "last message");
+    }
+    return true;
+  });
+  EXPECT_EQ(result.status, Reset::Status::RolledBack);
+  EXPECT_EQ(readFile(data, "state.json"), original);
+  EXPECT_EQ(readFile(data, kAttachment), "keep");
+  EXPECT_EQ(readFile(data, "inbox.json"), "last message");
+  EXPECT_FALSE(data.exists(heap::storage::kCredentialScopeFile));
+}
+
+TEST_F(OnboardingTest, ResetRollsBackBeforeCommitAndReportsUnfinishedCleanup) {
+  const QDir dir(heap::paths::dataDir());
+  const auto original = emptyState("mine");
+  const auto previous = QUuid::createUuid().toString(QUuid::WithoutBraces).toLatin1();
+  putFile(dir, heap::storage::kCredentialScopeFile, previous);
+  putFile(dir, kAttachment, "keep");
+  putFile(dir, "state.json", original);
+  putFile(dir, "inbox.json", "{}");
+  const auto plan = prepareForTest(dir);
+  ASSERT_TRUE(plan);
+  putFile(dir, "state.json", original + "\n");
+  EXPECT_EQ(plan->apply().status, Reset::Status::Refused);
+  EXPECT_EQ(readFile(dir, "state.json"), original + "\n");
+  putFile(dir, "state.json", original);
+  for(auto failure : {Reset::Step::Stage, Reset::Step::Replace}) {
+    const auto result = plan->apply([failure](Reset::Step step, const QString& name) {
+      return step != failure || (step == Reset::Step::Stage && name != "inbox.json");
+    });
+    EXPECT_EQ(result.status, Reset::Status::RolledBack);
+    EXPECT_EQ(readFile(dir, kAttachment), "keep");
+    EXPECT_EQ(readFile(dir, "inbox.json"), "{}");
+    EXPECT_EQ(readFile(dir, heap::storage::kCredentialScopeFile), previous);
+    EXPECT_EQ(readFile(dir, "state.json"), original);
+    EXPECT_TRUE(heap::storage::interruptedReset(dir.absolutePath()).isEmpty());
+  }
+  const auto remaining = plan->apply([](Reset::Step step, const QString&) {
+    return step != Reset::Step::Cleanup;
+  });
+  ASSERT_EQ(remaining.status, Reset::Status::Residue);
+  EXPECT_EQ(readFile(dir, "state.json"), emptyState("default"));
+  EXPECT_NE(readFile(dir, heap::storage::kCredentialScopeFile), previous);
+  EXPECT_TRUE(heap::storage::interruptedReset(dir.absolutePath()).isEmpty());
+  EXPECT_EQ(readFile(QDir(remaining.folder), kAttachment), "keep");
+  EXPECT_EQ(readFile(QDir(remaining.folder), "state.json"), original);
+}
+
+TEST_F(OnboardingTest, FailedRollbackPreservesBothSidesAndBlocksAnotherLaunch) {
+  const QDir dir(heap::paths::dataDir());
+  const auto original = emptyState("mine");
+  putFile(dir, kAttachment, "original");
+  putFile(dir, "state.json", original);
+  const auto plan = prepareForTest(dir);
+  ASSERT_TRUE(plan);
+  const auto interrupted = plan->apply([&](Reset::Step step, const QString&) {
+    if(step == Reset::Step::Replace) {
+      putFile(dir, kAttachment, "late");
+      return false;
+    }
+    return true;
+  });
+  ASSERT_EQ(interrupted.status, Reset::Status::Incomplete);
+  EXPECT_EQ(QFileInfo(heap::storage::interruptedReset(dir.path())).canonicalFilePath(), QFileInfo(interrupted.folder).canonicalFilePath());
+  EXPECT_FALSE(heap::storage::interruptedResetMessage(dir.path()).isEmpty());
+  EXPECT_EQ(readFile(dir, kAttachment), "late");
+  EXPECT_EQ(readFile(QDir(interrupted.folder), kAttachment), "original");
+  EXPECT_EQ(readFile(dir, "state.json"), original);
+  EXPECT_FALSE(prepareForTest(dir));
+}
+
+TEST_F(OnboardingTest, LinkedAttachmentFolderIsNeverFollowed) {
+  const QDir dir(heap::paths::dataDir());
+  putFile(dir, "state.json", emptyState("mine"));
+  putFile(dir, "outside/0123456789abcdef0123456789abcdef.bin", "keep");
+  std::error_code error;
+  std::filesystem::create_directory_symlink(
+      QFileInfo(dir.filePath("outside")).filesystemFilePath(), QFileInfo(dir.filePath("attachments")).filesystemFilePath(), error);
+  if(error) {
+    GTEST_SKIP() << "creating a test symlink requires a local OS privilege";
+  }
+  EXPECT_FALSE(prepareForTest(dir));
+  EXPECT_EQ(readFile(dir, "outside/0123456789abcdef0123456789abcdef.bin"), "keep");
+  putFile(dir, "outside/child/state.json", emptyState("mine"));
+  EXPECT_FALSE(prepareForTest(QDir(dir.filePath("attachments/child"))));
+  EXPECT_TRUE(prepareForTest(QDir(dir.filePath("outside/child"))));
 }
 
 // "There is a key for that" (APP-166): the third mouse use of an action names

@@ -469,6 +469,36 @@ TestCase {
     }
 
     // The sync dot (APP-186), next to the profile now.
+    function test_git_sync_reports_last_result_and_pending_work() {
+        const at = "2024-12-29T11:30:00Z";
+        const s = {lastSyncedAt:at};
+        const ok = I18n.gitSyncInfo(s, true);
+        compare(ok.state, "ok");
+        compare(ok.text, I18n.t("settings.sync.last").arg(I18n.fmtDateTime(new Date(at), "dayMonthYear")));
+        compare(I18n.gitSyncInfo({}, true).state, "never");
+        compare(I18n.gitSyncInfo({lastSyncedAt:"bad date"}, true).state, "never");
+        for (const change of [{filesSkipped:2}, {conflictCount:3}, {needsReview:true}, {autoPaused:true}]) {
+            const info = I18n.gitSyncInfo(Object.assign({}, s, change), true);
+            compare(info.state, "warning");
+            verify(info.text && info.text !== ok.text);
+        }
+        compare(I18n.gitSyncInfo({lastError:"offline", conflictCount:2}, true).state, "error");
+        compare(I18n.gitSyncInfo({syncing:true, lastError:"offline"}, true).state, "busy");
+
+        // The entire Settings row exposes the status, including keyboard focus.
+        // A destination chosen but never approved cannot report a successful sync.
+        const cfg = JSON.parse(AppController.appSettingsJson || "{}");
+        cfg.gitSync = {remote:"/tmp/tabless-synthetic-status.git", autoSync:false};
+        AppController.appSettingsJson = JSON.stringify(cfg);
+        const sb = bar(true);
+        const dot = findChild(sb, "sidebar-git-sync-dot");
+        tryVerify(() => dot && dot.visible);
+        compare(dot.info.state, "warning");
+        compare(dot.color, Theme.warning);
+        const row = findChild(sb, "sidebar-section-settings");
+        verify(row.statusDetail.includes(dot.info.text));
+    }
+
     function test_sync_dot_waits_400ms_and_goes_with_the_sync() {
         const ps = make('import TodoCpp; ProfileSwitcher { width: 180; height: 28; syncing: false }');
         compare(ps.syncDotDelay, 400);

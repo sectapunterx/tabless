@@ -15,15 +15,30 @@ QQC.Dialog {
     PopupArrival { popup: root }
 
     property string attId: ""
+    property string owner: ""
     property var _openPrompt: null
     Component { id: prompt; AttachmentOpenDialog {} }
     function openOutside() {
         const id = root.attId;
-        if (!id || AppController.openAttachment(id, false, true) !== "confirm") return;
+        if (!id || root.owner !== AppController.activeProfileId || AppController.openAttachment(id, false, true) !== "confirm") return;
         if (!root._openPrompt) root._openPrompt = prompt.createObject(root);
         root._openPrompt.ask(id, fileTitle.text || id);
     }
     property var preview: ({})
+    // Install the syntax before the first block arrives. A new search page
+    // in the same file should not clear the selection or rewrite its text.
+    function installTextPage() {
+        if (!textView || !fileSyntax) return;
+        const plain = root.preview.kind === "text";
+        const language = plain ? String(root.preview.language || "") : "";
+        if (fileSyntax.language !== language) {
+            if (textView.length) textView.text = "";
+            fileSyntax.language = language;
+        }
+        textView.text = plain ? String(root.preview.text || "") : "";
+    }
+    onPreviewChanged: installTextPage()
+    Component.onCompleted: installTextPage()
     property int sheetIndex: 0
     // The cell picked to be read in full: "" for none.
     property string cellText: ""
@@ -49,6 +64,7 @@ QQC.Dialog {
     readonly property int columnPages: Number(root.preview.columnPages || 1)
 
     function release() {
+        root.imageChoices = [];
         if (root._openPrompt) root._openPrompt.close();
         cellMenu.close();
         if (root.session) AppController.closeAttachmentSession(root.session);
@@ -60,6 +76,7 @@ QQC.Dialog {
     }
     function show(id, name, options) {
         root.release();
+        root.owner = AppController.activeProfileId;
         root.images = [];
         root._fetch = ({});
         root.attId = id;
@@ -153,6 +170,8 @@ QQC.Dialog {
             const flick = fileScroll.contentItem as Flickable;
             if (flick) flick.contentY = root.goToEnd ? Math.max(0, flick.contentHeight - flick.height) : 0;
             if (source >= 0) Qt.callLater(root.revealSource);
+        } else if (root.choosingImage) {
+            imageChoice.forceActiveFocus(Qt.TabFocusReason);
         } else if (root.isTable) {
             grid.forceActiveFocus();
         } else {
@@ -182,12 +201,12 @@ QQC.Dialog {
     }
     Connections {
         target: AppController
-        enabled: root.session.length > 0
-        function onActiveProfileChanged() { root.close(); }
+        enabled: root.visible || root.session.length > 0
+        function onActiveProfileChanged() { if (root.owner !== AppController.activeProfileId) root.close(); }
         function onAttachmentPageReady(token: string, page: var) { root.receivePage(token, page); }
     }
     function receivePage(token: string, page: var): void {
-        if (token !== root.session) return;
+        if (!root.session || token !== root.session || root.owner !== AppController.activeProfileId) return;
         root.reading = false;
         if (page.query !== undefined && (!fileFind.visible || page.query !== fileFind.query || page.sensitive !== fileFind.caseSensitive))
             return;
@@ -222,7 +241,7 @@ QQC.Dialog {
     property int imageIndex: 0
     // {loading, error} of a ticket's picture on its way.
     property var _fetch: ({})
-    readonly property bool isImage: root.images.length > 0
+    readonly property bool isImage: !root.choosingImage && root.images.length > 0
     readonly property bool imageLoading: root.isImage && (root._fetch.loading === true || pic.status === Image.Loading)
     readonly property string imageError: {
         if (!root.isImage) return "";
@@ -242,15 +261,36 @@ QQC.Dialog {
         ? Math.min(1, imgFlick.width / pic.implicitWidth, imgFlick.height / pic.implicitHeight) : 1
     readonly property real scaleNow: root.fit ? root.fitScale : root.zoom
 
+    // With only a name and several matching tracker images, collect an
+    // exact choice before trying to load anything.
+    property var imageChoices: []
+    readonly property bool choosingImage: root.imageChoices.length > 0
     function showImages(list, index) {
         root.release();
+        root.owner = AppController.activeProfileId;
         root.images = list || [];
         if (root.images.length === 0) return;
-        root.imageIndex = Math.max(0, Math.min(Number(index) || 0, root.images.length - 1));
         root.sheetIndex = 0;
         root.cellText = "";
-        root._loadImage();
+        if (Array.isArray(index)) {
+            root.attId = "";
+            root.preview = ({});
+            root._fetch = ({});
+            root.displayName = I18n.t("viewer.image.choose");
+            root.imageChoices = index;
+            imageChoice.currentIndex = 0;
+        } else {
+            root.imageIndex = Math.max(0, Math.min(Number(index) || 0, root.images.length - 1));
+            root._loadImage();
+        }
         root.open();
+    }
+    function chooseImage(at) {
+        if (!root.opened || root.owner !== AppController.activeProfileId || !root.imageChoices.includes(at)) return;
+        root.imageChoices = [];
+        root.imageIndex = at;
+        root._loadImage();
+        root.focusPage();
     }
     function stepImage(delta) {
         if (root.images.length < 2) return;
@@ -267,6 +307,7 @@ QQC.Dialog {
     }
     // The shown picture again: a ticket's on its way may have arrived.
     function _refreshImage() {
+        if (root.owner !== AppController.activeProfileId) return;
         const it = root.images[root.imageIndex] || {};
         let id = String(it.attId || "");
         if (id.length === 0 && String(it.taskId || "").length > 0 && String(it.attachmentId || "").length > 0) {
@@ -328,6 +369,10 @@ QQC.Dialog {
     }
     onOpened: root.focusPage()
     onAboutToHide: root.release()
+    function dismissTop() {
+        if (fileFind.visible) fileFind.close();
+        else root.close();
+    }
     onClosed: {
         root.images = [];
         root._fetch = ({});
@@ -342,100 +387,136 @@ QQC.Dialog {
     QQC.Overlay.modal: ModalScrim {}
     parent: QQC.Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(parent ? parent.width - 2 * Theme.sp3xl : Theme.px(1100), Theme.px(1400))
-    height: parent ? parent.height - 2 * Theme.sp3xl : Theme.px(800)
-    padding: Theme.inset
+    readonly property bool compact: !!parent && (parent.width < Theme.px(860) || parent.height < Theme.px(640))
+    readonly property int frameGap: compact ? Theme.spSm : Theme.sp3xl
+    readonly property bool stackActions: width < Theme.px(root.isImage ? 750 : 615)
+    // Keep room for Find so a short log stays put when the bar opens.
+    // Only use the small frame for a whole, short document, never a page of
+    // a large file. The width is independent of line wrapping.
+    readonly property bool shortText: root.preview.kind === "text" && root.pages === 1
+        && Number(root.preview.lineCount || 0) <= 20 && String(root.preview.text || "").length <= 2048
+    width: choosingImage ? Theme.popupWidth(Theme.px(560), parent)
+                         : Math.max(1, Math.min(parent ? parent.width - 2 * frameGap : Theme.px(1100),
+                                                 Theme.px(shortText ? 780 : 1400)))
+    height: choosingImage ? Theme.popupHeight(implicitHeaderHeight + 2 * padding + Math.min(7, imageChoices.length) * Theme.rowH, parent)
+                          : Math.max(1, Math.min(parent ? parent.height - 2 * frameGap : Theme.px(800),
+                              shortText ? implicitHeaderHeight + 2 * padding + fileFind.implicitHeight
+                                  + 3 * Theme.spMd + Math.max(Theme.rowH * 2, Math.ceil(textView.contentHeight)
+                                      + textView.topPadding + textView.bottomPadding) : Infinity))
+    padding: compact ? Theme.spMd : Theme.inset
     background: ModalSurface {}
 
-    header: RowLayout {
+    header: GridLayout {
         Keys.onEscapePressed: event => {
             if (fileFind.visible) fileFind.close();
             else event.accepted = false;
         }
-        spacing: Theme.spMd
-        Item { Layout.preferredWidth: Theme.inset - Theme.spMd }
-        Text {
-            id: fileTitle
-            objectName: "file-viewer-title"
-            QQC.ContextMenu.menu: AttachmentMenu {
-                attachmentId: root.attId
-                fileName: fileTitle.text
-                external: true
-                onOpenRequested: root.openOutside()
-            }
+        columns: root.stackActions ? 1 : 2
+        columnSpacing: Theme.spMd
+        rowSpacing: Theme.spSm
+        RowLayout {
             Layout.fillWidth: true
-            Layout.topMargin: Theme.inset
-            text: root.displayName.length > 0 ? root.displayName : String(root.preview.name || root.attId)
-            textFormat: Text.PlainText
-            elide: Text.ElideMiddle
-            color: Theme.text
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsLg
-            font.weight: Theme.fwTitle
+            Layout.leftMargin: root.padding
+            Layout.rightMargin: root.stackActions ? root.padding : 0
+            Layout.topMargin: root.padding
+            spacing: Theme.spMd
+            Text {
+                id: fileTitle
+                objectName: "file-viewer-title"
+                QQC.ContextMenu.menu: AttachmentMenu {
+                    attachmentId: root.attId
+                    fileName: fileTitle.text
+                    external: true
+                    onOpenRequested: root.openOutside()
+                }
+                Layout.fillWidth: true
+                text: root.displayName.length > 0 ? root.displayName : String(root.preview.name || root.attId)
+                textFormat: Text.PlainText
+                elide: Text.ElideMiddle
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsLg
+                font.weight: Theme.fwTitle
+                HoverHandler { id: titleHover }
+                QQC.ToolTip.visible: fileTitle.truncated && titleHover.hovered
+                QQC.ToolTip.delay: 450
+                QQC.ToolTip.text: fileTitle.text
+            }
+            Text {
+                objectName: "file-viewer-count"
+                visible: root.isImage && root.images.length > 1
+                textFormat: Text.PlainText
+                text: I18n.t("viewer.count").arg(root.imageIndex + 1).arg(root.images.length)
+                color: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+            }
         }
-        Text {
-            objectName: "file-viewer-count"
-            Layout.topMargin: Theme.inset
-            visible: root.images.length > 1
-            textFormat: Text.PlainText
-            text: I18n.t("viewer.count").arg(root.imageIndex + 1).arg(root.images.length)
-            color: Theme.textDim
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
+        Flow {
+            Layout.fillWidth: root.stackActions
+            Layout.leftMargin: root.stackActions ? root.padding : 0
+            Layout.rightMargin: root.padding
+            Layout.topMargin: root.stackActions ? 0 : root.padding
+            spacing: root.compact ? Theme.spSm : Theme.spMd
+            PillButton {
+                objectName: "file-viewer-prev"
+                visible: root.isImage && root.images.length > 1
+                text: "←"
+                Accessible.name: I18n.t("viewer.prev")
+                onClicked: root.stepImage(-1)
+            }
+            PillButton {
+                objectName: "file-viewer-next"
+                visible: root.isImage && root.images.length > 1
+                text: "→"
+                Accessible.name: I18n.t("viewer.next")
+                onClicked: root.stepImage(1)
+            }
+            PillButton {
+                objectName: "file-viewer-fit"
+                visible: root.isImage && root.attId.length > 0
+                // What a press switches to.
+                text: root.fit ? I18n.t("viewer.actual") : I18n.t("viewer.fit")
+                onClicked: root.toggleFit()
+            }
+            PillButton {
+                objectName: "file-viewer-find"
+                visible: body.searchable
+                small: root.stackActions
+                text: I18n.t(root.stackActions ? "notes.filter.short" : "viewer.find")
+                actionHint: I18n.t("viewer.find") + "  " + AppController.keyText("Ctrl+F")
+                onClicked: fileFind.open()
+            }
+            PillButton {
+                objectName: "file-viewer-outside"
+                small: root.stackActions
+                visible: root.attId.length > 0
+                text: I18n.t("viewer.openOutside")
+                onClicked: root.openOutside()
+            }
+            PillButton {
+                objectName: "file-viewer-close"
+                small: root.stackActions
+                text: I18n.t("viewer.close")
+                onClicked: root.close()
+            }
         }
-        PillButton {
-            objectName: "file-viewer-prev"
-            Layout.topMargin: Theme.inset
-            visible: root.images.length > 1
-            text: "←"
-            Accessible.name: I18n.t("viewer.prev")
-            onClicked: root.stepImage(-1)
-        }
-        PillButton {
-            objectName: "file-viewer-next"
-            Layout.topMargin: Theme.inset
-            visible: root.images.length > 1
-            text: "→"
-            Accessible.name: I18n.t("viewer.next")
-            onClicked: root.stepImage(1)
-        }
-        PillButton {
-            objectName: "file-viewer-fit"
-            Layout.topMargin: Theme.inset
-            visible: root.isImage && root.attId.length > 0
-            // What a press switches to.
-            text: root.fit ? I18n.t("viewer.actual") : I18n.t("viewer.fit")
-            onClicked: root.toggleFit()
-        }
-        PillButton {
-            objectName: "file-viewer-find"
-            Layout.topMargin: Theme.inset
-            visible: root.preview.kind === "text" || root.isTable
-            text: I18n.t("viewer.find")
-            onClicked: fileFind.open()
-        }
-        PillButton {
-            objectName: "file-viewer-outside"
-            Layout.topMargin: Theme.inset
-            text: I18n.t("viewer.openOutside")
-            enabled: root.attId.length > 0
-            onClicked: root.openOutside()
-        }
-        PillButton {
-            objectName: "file-viewer-close"
-            Layout.topMargin: Theme.inset
-            text: I18n.t("viewer.close")
-            onClicked: root.close()
-        }
-        Item { Layout.preferredWidth: Theme.inset - Theme.spMd }
     }
 
     contentItem: ColumnLayout {
         id: body
         spacing: Theme.spMd
         focus: true
+        readonly property bool searchable: root.preview.kind === "text" || root.isTable
+        Keys.onShortcutOverride: event => {
+            if (body.searchable && (event.matches(StandardKey.FindNext) || event.matches(StandardKey.FindPrevious)))
+                event.accepted = true;
+        }
         Keys.onPressed: event => {
-            if (event.key === Qt.Key_Escape && fileFind.visible) {
+            if (body.searchable && (event.matches(StandardKey.FindNext) || event.matches(StandardKey.FindPrevious))) {
+                fileFind.repeat(event.matches(StandardKey.FindPrevious) ? -1 : 1);
+                event.accepted = true;
+            } else if (event.key === Qt.Key_Escape && fileFind.visible) {
                 fileFind.close();
                 event.accepted = true;
             } else root.imageKey(event);
@@ -444,7 +525,7 @@ QQC.Dialog {
         // fallback shortcut to the visible content, e.g. for toolbar focus.
         Shortcut {
             sequences: [StandardKey.Find]
-            enabled: root.opened && (root.preview.kind === "text" || root.isTable)
+            enabled: root.opened && body.searchable
             onActivated: fileFind.open()
         }
         Shortcut {
@@ -461,6 +542,45 @@ QQC.Dialog {
             Layout.fillWidth: true
             visible: root.reading
             indeterminate: root.reading
+        }
+
+        ListView {
+            id: imageChoice
+            objectName: "file-viewer-image-choice"
+            visible: root.choosingImage
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            model: root.imageChoices
+            QQC.ScrollBar.vertical: ThinScrollBar {}
+            Keys.onReturnPressed: e => { if (!e.isAutoRepeat) root.chooseImage(model[currentIndex]); }
+            Keys.onEnterPressed: e => { if (!e.isAutoRepeat) root.chooseImage(model[currentIndex]); }
+            delegate: QQC.ItemDelegate {
+                id: choiceRow
+                required property int modelData
+                readonly property var file: root.images[modelData] || ({})
+                objectName: "file-viewer-image-" + modelData
+                width: imageChoice.width
+                height: Theme.rowH
+                focusPolicy: Qt.NoFocus
+                highlighted: ListView.isCurrentItem
+                hoverEnabled: true
+                text: String(file.name || "") + " · " + String(file.attachmentId || file.attId || modelData + 1)
+                background: Rectangle {
+                    color: choiceRow.highlighted || choiceRow.hovered ? Theme.rowHighlight : "transparent"
+                    radius: Theme.radiusSm
+                }
+                contentItem: Text {
+                    text: choiceRow.text
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsMd
+                    elide: Text.ElideMiddle
+                    verticalAlignment: Text.AlignVCenter
+                }
+                onClicked: root.chooseImage(modelData)
+            }
         }
 
         // Sheets of a workbook.
@@ -639,6 +759,7 @@ QQC.Dialog {
                 objectName: "file-viewer-grid"
                 anchors.fill: parent
                 anchors.margins: 1
+                anchors.topMargin: fileFind.visible && root.isTable ? fileFind.height + 2 * Theme.spMd : 1
                 clip: true
                 model: root.rows
                 keyNavigationEnabled: false
@@ -671,6 +792,8 @@ QQC.Dialog {
                         else if (event.key === Qt.Key_Right) c++;
                         else if (event.key === Qt.Key_Up) r--;
                         else if (event.key === Qt.Key_Down) r++;
+                        else if (event.key === Qt.Key_PageUp) r -= Math.max(1, Math.floor(grid.height / Theme.rowH) - 1);
+                        else if (event.key === Qt.Key_PageDown) r += Math.max(1, Math.floor(grid.height / Theme.rowH) - 1);
                         else if (event.key === Qt.Key_Home) c = 0;
                         else if (event.key === Qt.Key_End) c = root.sheet.columns - 1;
                         else return;
@@ -785,7 +908,10 @@ QQC.Dialog {
                 QQC.TextArea {
                     id: cellArea
                     persistentSelection: true
-                    Keys.onPressed: (event) => { DesktopKeys.atEdge(cellArea, event); }
+                    Keys.onPressed: event => {
+                        if (!DesktopKeys.pageByKey(cellScroll.contentItem as Flickable, event, cellArea))
+                            DesktopKeys.atEdge(cellArea, event);
+                    }
                     QQC.ContextMenu.menu: TextEditMenu { editor: cellArea; attachmentId: root.attId }
                     readOnly: true
                     selectByMouse: true
@@ -813,6 +939,7 @@ QQC.Dialog {
                 id: fileScroll
                 anchors.fill: parent
                 anchors.margins: Theme.spXs
+                anchors.topMargin: fileFind.visible && !root.isTable ? fileFind.height + 2 * Theme.spMd : Theme.spXs
                 clip: true
                 QQC.TextArea {
                     id: textView
@@ -830,7 +957,17 @@ QQC.Dialog {
                             event.accepted = true;
                             root.goToEnd = true;
                             root.go(root.pages - 1, 0, 0);
-                        } else DesktopKeys.atEdge(textView, event);
+                        } else if (event.modifiers === Qt.NoModifier && event.key === Qt.Key_PageUp
+                                   && !root.reading && textView.cursorPosition === 0 && root.page > 0) {
+                            root.goToEnd = true;
+                            root.go(root.page - 1, 0, 0);
+                            event.accepted = true;
+                        } else if (event.modifiers === Qt.NoModifier && event.key === Qt.Key_PageDown
+                                   && textView.cursorPosition === textView.length && root.page + 1 < root.pages) {
+                            root.go(root.page + 1, 0, 0);
+                            event.accepted = true;
+                        } else if (!DesktopKeys.pageByKey(fileScroll.contentItem as Flickable, event, textView))
+                            DesktopKeys.atEdge(textView, event);
                     }
                     objectName: "file-viewer-text"
                     persistentSelection: true
@@ -844,14 +981,13 @@ QQC.Dialog {
                     selectByMouse: true
                     wrapMode: TextEdit.Wrap
                     textFormat: TextEdit.PlainText
-                    text: root.preview.kind === "text" ? String(root.preview.text || "") : ""
                     color: Theme.text
                     font.family: Theme.fontMono
                     font.pixelSize: Theme.fsSm
                     background: Item {}
                     CodeHighlighter {
+                        id: fileSyntax
                         target: textView.textDocument // qmllint disable missing-type
-                        language: String(root.preview.language || "")
                         palette: Theme.codePalette
                     }
                 }
@@ -860,6 +996,7 @@ QQC.Dialog {
                 id: fileFind
                 objectName: "file-find-bar"
                 parent: root.isTable ? gridBox : textBox
+                maxWidth: Math.max(1, parent.width - 2 * Theme.spMd)
                 placeholder: I18n.t(root.isTable ? "viewer.findCells" : "viewer.find")
                 externalSearch: root.session.length > 0
                 virtualRows: root.isTable

@@ -27,11 +27,29 @@ Flow {
 
     // Opens through the controller, which asks first about a file that would
     // run something rather than show (a script, a program, a shortcut).
-    function openLink(link: string): bool {
+    function openLink(link, getMarkdown) {
         const match = /^attachments\/([0-9a-f]{32}(?:\.[a-z0-9]{1,12})?)(?:#L([1-9][0-9]{0,8})C([1-9][0-9]{0,8}))?$/.exec(link);
         if (!match) return false;
-        if (match[2]) root._view(match[1], match[1], { line: Number(match[2]), column: Number(match[3]) });
-        else root.open(match[1], match[1]);
+        const id = match[1];
+        const chip = root.chipFor(id);
+        let name = chip ? chip.attName : id;
+        // Inline viewers have no chips. Read the source lazily, only for
+        // actual attachments, and parse the line with the clicked anchor.
+        if (!chip && typeof getMarkdown === "function") {
+            const source = String(getMarkdown() || "");
+            const at = source.indexOf(link);
+            if (at >= 0) {
+                const end = source.indexOf("\n", at);
+                const line = source.slice(source.lastIndexOf("\n", at) + 1, end < 0 ? undefined : end);
+                const file = AppController.markdownAttachments(line).find(f => f.id === id);
+                // A custom label must not hide the file's real extension.
+                const ext = id.lastIndexOf(".");
+                if (file && ext >= 0 && String(file.name).toLowerCase().endsWith(id.slice(ext)))
+                    name = String(file.name);
+            }
+        }
+        if (match[2]) root._view(id, name, { line: Number(match[2]), column: Number(match[3]) });
+        else root.open(id, name);
         return true;
     }
     function open(attachmentId, name) {
@@ -77,13 +95,16 @@ Flow {
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             border.color: chip.broken ? Theme.danger : Theme.border
             border.width: 1
-            implicitWidth: chipRow.implicitWidth + 2 * Theme.spMd
+            readonly property bool compact: root.width > 0 && root.width < Theme.px(235)
+            readonly property string hints: I18n.t(root.removable ? "att.chip.keys" : "att.chip.readKeys")
+            implicitWidth: Math.min(root.width > 0 ? root.width : Infinity, chipRow.implicitWidth + 2 * Theme.spMd)
             implicitHeight: chipRow.implicitHeight + 2 * Theme.spXs
             activeFocusOnTab: true
             Accessible.role: Accessible.Button
             Accessible.name: chip.broken ? I18n.t("att.chip.missing").arg(chip.attName)
                                          : chip.attName + ", " + String(modelData.sizeText || "")
-            Accessible.description: I18n.t("att.chip.keys")
+            Accessible.description: chip.broken ? (root.removable ? I18n.t("att.chip.remove") : "") : chip.hints
+            Accessible.onPressAction: if (!chip.broken) root.open(chip.attId, chip.attName)
             QQC.ContextMenu.menu: AttachmentMenu {
                 attachmentId: chip.attId
                 fileName: chip.attName
@@ -124,19 +145,39 @@ Flow {
             FocusRing {}
             QQC.ToolTip.visible: chipHover.hovered || (chip.activeFocus && AppController.keyboardNavigation)
             QQC.ToolTip.delay: 500
-            QQC.ToolTip.text: chip.broken ? I18n.t("att.chip.missing").arg(chip.attName) : I18n.t("att.chip.keys")
+            QQC.ToolTip.text: chip.broken ? I18n.t("att.chip.missing").arg(chip.attName)
+                                         : (fileLabel.truncated || chip.compact ? chip.Accessible.name + "\n" : "") + chip.hints
+
+            // The whole file target is clickable. Buttons inside chipRow
+            // take precedence and the context menu owns the right button.
+            MouseArea {
+                id: openArea
+                anchors.fill: parent
+                enabled: !chip.broken
+                acceptedButtons: Qt.LeftButton
+                cursorShape: Qt.PointingHandCursor
+                property string owner: ""
+                property string pressedId: ""
+                onPressed: {
+                    openArea.owner = AppController.activeProfileId;
+                    openArea.pressedId = chip.attId;
+                }
+                onClicked: if (openArea.owner === AppController.activeProfileId && openArea.pressedId === chip.attId)
+                    root.open(chip.attId, chip.attName)
+            }
 
             RowLayout {
                 id: chipRow
                 anchors.centerIn: parent
-                spacing: Theme.spSm
-                Text {
-                    textFormat: Text.PlainText
-                    text: chip.broken ? "⚠" : (chip.modelData.isImage ? "🖼" : "📄")
+                width: Math.max(1, chip.width - 2 * Theme.spMd)
+                spacing: chip.compact ? Theme.spXs : Theme.spSm
+                Icon {
+                    name: chip.broken ? "warning" : (chip.modelData.isImage ? "image" : "doc")
                     color: chip.broken ? Theme.danger : Theme.textMuted
-                    font.pixelSize: Theme.fsSm
+                    size: Theme.px(15)
                 }
                 Text {
+                    id: fileLabel
                     objectName: "att-name"
                     text: chip.attName
                     textFormat: Text.PlainText
@@ -144,15 +185,12 @@ Flow {
                     font.pixelSize: Theme.fsSm
                     font.strikeout: chip.broken
                     elide: Text.ElideMiddle
-                    Layout.maximumWidth: 220
-                    MouseArea {
-                        anchors.fill: parent
-                        enabled: !chip.broken
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.open(chip.attId, chip.attName)
-                    }
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.maximumWidth: Theme.px(220)
                 }
                 Text {
+                    visible: !chip.compact || chip.broken
                     textFormat: Text.PlainText
                     text: chip.broken ? I18n.t("att.chip.missingShort") : String(chip.modelData.sizeText || "")
                     color: chip.broken ? Theme.danger : Theme.textDim
@@ -162,14 +200,14 @@ Flow {
                 ChipButton {
                     objectName: "att-reveal"
                     visible: !chip.broken
-                    glyph: "📂"
+                    glyph: "folder"
                     tip: I18n.t("att.chip.reveal")
                     onActivated: root.reveal(chip.attId)
                 }
                 ChipButton {
                     objectName: "att-remove"
                     visible: root.removable
-                    glyph: "✕"
+                    glyph: "close"
                     tip: I18n.t("att.chip.remove")
                     onActivated: root.removeRequested(chip.attId, chip.attName)
                 }
@@ -179,23 +217,27 @@ Flow {
 
     // A glyph that acts on a click. Not a Tab stop of its own: the chip's keys
     // do the same, and three stops per file would make the row a slog.
-    component ChipButton: Text {
+    component ChipButton: Item {
         id: cb
         property string glyph
         property string tip
         signal activated()
-        text: glyph
+        implicitWidth: Theme.px(24)
+        implicitHeight: implicitWidth
         // Not a Tab stop, but a screen reader can still name and press it.
         Accessible.role: Accessible.Button
         Accessible.name: cb.tip
         Accessible.onPressAction: cb.activated()
-        color: cbMA.containsMouse ? Theme.text : Theme.textDim
-        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-        font.pixelSize: Theme.fsSm
+        Icon {
+            anchors.centerIn: parent
+            size: Theme.px(15)
+            name: cb.glyph
+            color: cbMA.containsMouse ? Theme.text : Theme.textDim
+            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+        }
         MouseArea {
             id: cbMA
             anchors.fill: parent
-            anchors.margins: -Theme.spXs
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: cb.activated()

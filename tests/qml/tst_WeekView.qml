@@ -23,6 +23,69 @@ TestCase {
         return o;
     }
 
+    function test_drop_belongs_to_the_active_profile_and_original_plan() {
+        const d = AppController.newTaskDraft("todo");
+        d._isNew = true;
+        d.id = "WV-OWNER";
+        d.title = "Week owner probe";
+        d.dueAt = null;
+        d.scheduledAt = null;
+        verify(AppController.saveTask(d));
+        try {
+            const w = make('import TodoCpp; WeekView { anchors.fill: parent; chrome: false }');
+            const day = new Date(2031, 2, 12);
+            const source = { taskId: d.id };
+            verify(!w.dropTask(source, day, 9));
+            source.owner = "other";
+            verify(!w.dropTask(source, day, 9));
+            source.owner = AppController.activeProfileId;
+            source.planVersion = "outdated";
+            verify(!w.dropTask(source, day, 9));
+            source.planVersion = "";
+            verify(w.dropTask(source, day, 10));
+            verify(!w.dropTask(source, day, 11), "a new plan wins over the previous drag");
+            compare(AppController.taskById(d.id).scheduledAt.getHours(), 10);
+        } finally {
+            AppController.deleteTask(d.id);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_resizing_a_block_from_an_old_menu_never_moves_a_newer_plan() {
+        const d = AppController.newTaskDraft("todo");
+        d._isNew = true;
+        d.id = "WV-LENGTH";
+        d.title = "Original slot";
+        d.scheduledAt = new Date(2031, 2, 12, 14, 0);
+        d.scheduledHasTime = true;
+        d.estimateMinutes = 45;
+        verify(AppController.saveTask(d));
+        const w = make('import TodoCpp; WeekView { anchors.fill: parent; chrome: false }');
+        const menu = findChild(w, "week-block-menu");
+        const choices = findChild(w, "week-block-menu-lengths");
+        const b = { id: d.id, title: d.title, start: 14, end: 14.75 };
+        try {
+            w.openBlockMenu(b, d.scheduledAt);
+            tryCompare(menu, "opened", true);
+            findChild(menu, "week-block-menu-length").click();
+            tryCompare(choices, "opened", true);
+            tryCompare(choices, "currentIndex", 2);
+            const next = new Date(2031, 2, 12, 16, 0);
+            verify(AppController.rescheduleTask(d.id, "scheduled", next, true));
+            choices.itemAt(0).click();
+            tryCompare(choices, "visible", false);
+            const now = AppController.taskById(d.id);
+            compare(Number(now.scheduledAt), Number(next));
+            compare(now.estimateMinutes, 45);
+            compare(now.blockMinutes, 45);
+        } finally {
+            choices.close();
+            menu.close();
+            AppController.deleteTask(d.id);
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_smoke_load() {
         const wv = make('import TodoCpp; WeekView { anchors.fill: parent }');
         verify(wv !== null);

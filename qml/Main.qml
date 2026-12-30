@@ -12,6 +12,7 @@ import "KeyRules.js" as KeyRules
 import "QueryWords.js" as QueryWords
 import "SidebarWidth.js" as SidebarWidth
 import "Motion.js" as Motion
+import "PopupStack.js" as PopupStack
 
 ApplicationWindow {
     id: win
@@ -43,7 +44,8 @@ ApplicationWindow {
     // SettingsView rewrites that blob wholesale but carries unknown top-level
     // keys across, so this survives a trip through the settings screen.
     property bool _geometryRestored: false
-    readonly property bool _startHidden: typeof START_MINIMIZED !== "undefined" && START_MINIMIZED === true
+    property bool _startHidden: false
+    property string initialViewAtLaunch: ""
     // A maximised window started hidden is maximised when first shown:
     // setting the visibility earlier would show it.
     property bool _maximizeOnShow: false
@@ -55,20 +57,47 @@ ApplicationWindow {
         ? win.activeCustomPageId
         : (win.originalView && !Workspace.editMode ? "" : Workspace.canvasForView(AppController.currentView))
 
+    // Selecting a lens and bypassing its replacement is one navigation.
+    // The synchronous view/section signals in between are not stops on Back.
+    function _openBuiltIn(activate) {
+        const moving = win._navMoving;
+        win._navMoving = true;
+        try {
+            win.activeCustomPageId = "";
+            activate();
+            win.originalView = true;
+        } finally {
+            win._navMoving = moving;
+            win._noteNav(AppController.currentView, true);
+        }
+    }
     function showOriginal(view: string) : void {
-        win.activeCustomPageId = "";
-        AppController.currentView = view;
-        win.originalView = true;
+        win._openBuiltIn(() => { AppController.currentView = view; });
     }
 
     on_ActiveCanvasPageIdChanged: {
         if (Workspace.selectedWidgetId.length) Workspace.clearSelection();
+        if (!Workspace.editMode) Qt.callLater(win._focusWorkspace);
+    }
+
+    // Let the canvas and any closing popup settle before moving focus.
+    // A hidden editor button can otherwise keep Return after Back.
+    function _focusWorkspace() {
+        if (!win.active || win._layerOpen) return;
+        if (Workspace.editMode) {
+            if (wsEditBanner.visible && !Workspace.selectedWidgetId && !win._typing) wsEditBanner.focusWidgets();
+            return;
+        }
+        const current = win.activeFocusItem;
+        if (!current || !current.visible || !current.enabled) win.focusActiveView();
+        else win._focusSwitchedView();
     }
 
     Connections {
         target: Workspace
         function onEditModeChanged() {
             if (Workspace.editMode) win.originalView = false;
+            Qt.callLater(win._focusWorkspace);
         }
         function onActiveChanged() {
             if (win.activeCustomPageId.length > 0 && !Workspace.customPageById(win.activeCustomPageId))
@@ -128,7 +157,17 @@ ApplicationWindow {
     }
     // Lightweight GPU-composited view entrance without offscreen FBO layers:
     // Enter from the direction of the new section in the user's sidebar.
-    property Item _viewFadeTarget: null
+    component ViewLoader: Loader {
+        id: page
+        anchors.fill: parent
+        property real slideY: 0
+        transform: Translate { y: page.slideY }
+        enabled: visible
+        onVisibleChanged: if (visible) win.fadeInView(page)
+    }
+    property ViewLoader _viewFadeTarget: null
+    readonly property KanbanBoard _boardItem: boardLoader.item as KanbanBoard
+    readonly property TaskListView _listItem: listLoader.item as TaskListView
     property string _lastView: ""
     ParallelAnimation {
         id: viewFade
@@ -143,17 +182,17 @@ ApplicationWindow {
         if (viewFade.running && win._viewFadeTarget && win._viewFadeTarget !== loader) {
             viewFade.stop();
             win._viewFadeTarget.opacity = 1;
-            if (win._viewFadeTarget.slideY !== undefined) win._viewFadeTarget.slideY = 0;
+            win._viewFadeTarget.slideY = 0;
         }
         if (Theme.reducedMotion) {
             viewFade.stop();
             loader.opacity = 1;
-            if (loader.slideY !== undefined) loader.slideY = 0;
+            loader.slideY = 0;
             return;
         }
         win._viewFadeTarget = loader;
         loader.opacity = 0;
-        if (loader.slideY !== undefined) loader.slideY = direction * Theme.spMd * Theme.motion;
+        loader.slideY = direction * Theme.spMd * Theme.motion;
         viewFadeOpacity.target = loader;
         viewFadeSlide.target = loader;
         viewFade.restart();
@@ -177,7 +216,7 @@ ApplicationWindow {
         anchors.fill: parent
         z: 80
         enabled: false
-        visible: !!source && (!sourceKey || source.returnKey === sourceKey) && !Theme.reducedMotion && returnFade.running
+        visible: Motion.matchesOrigin(source, sourceKey) && !Theme.reducedMotion && returnFade.running
         radius: Theme.radiusMd
         color: Theme.withAlpha(Theme.accent, 0.12)
         border.color: Theme.accent
@@ -211,8 +250,8 @@ ApplicationWindow {
         if (v === "notes" || v === "docs") return notesLoader.item;
         if (v === "settings") return settingsLoader.item;
         if (v === "day" || v === "week" || v === "month") {
-            const it = calendarLoader.item;
-            return it ? it["calendarView"] : null;
+            const it = calendarLoader.item as CalendarView;
+            return it ? it.calendarView : null;
         }
         return null;
     }
@@ -240,7 +279,11 @@ ApplicationWindow {
         s.tasks = tasks;
         AppController.appSettingsJson = JSON.stringify(s);
     }
-    function newTask(statusId) {
+    function newTask(statusId, columnAnchor) {
+        if (statusId && columnAnchor) {
+            quickCapture.openIn(statusId, columnAnchor);
+            return;
+        }
         if (win._newTaskMode() === "full") {
             win.newTaskFull(statusId || "");
             return;
@@ -272,7 +315,9 @@ ApplicationWindow {
     // Never use an equal-looking id from a profile that refused to switch.
     function routeProfile(id, after) {
         const owner = id || AppController.activeProfileId;
-        win.finishLayout(() => win._settleTaskEditor(() => win.settleDocs(() => {
+        // NotesView parks unfinished forms per profile. Switching tasks or
+        // profiles must never discard drafts belonging to another workspace.
+        win.finishLayout(() => win._settleTaskEditor(() => {
             if (owner !== AppController.activeProfileId && AppController.profileById(owner).id)
                 AppController.activeProfileId = owner;
             if (owner !== AppController.activeProfileId) {
@@ -280,7 +325,7 @@ ApplicationWindow {
                 return;
             }
             if (after) after();
-        })));
+        }));
     }
     function newTaskFull(statusId) {
         win._ensureDialog(taskEditorLoader).showFor(AppController.newTaskDraft(statusId || ""));
@@ -294,7 +339,7 @@ ApplicationWindow {
                 const nl = raw.indexOf("\n");
                 if (nl >= 0) {
                     draft.title = raw.slice(0, nl).trim();
-                    draft.desc = raw.slice(nl + 1).trim();
+                    draft.desc = raw.slice(nl + 1);
                 } else {
                     draft.title = raw;
                 }
@@ -716,8 +761,7 @@ ApplicationWindow {
         if (win._startHidden && !win._minimizeToTray) win.showMinimized();
         _restoreFilters();
         Qt.callLater(win._offerSideWidthHint);
-        if (typeof INITIAL_VIEW !== "undefined" && INITIAL_VIEW && INITIAL_VIEW.length > 0)
-            AppController.currentView = INITIAL_VIEW;
+        if (win.initialViewAtLaunch) AppController.currentView = win.initialViewAtLaunch;
         // First run (APP-271): no tour — Today is the first-run screen
         // until the first task. Otherwise, on the first launch of a week,
         // what moved last week (WEAK PECAP).
@@ -806,7 +850,7 @@ ApplicationWindow {
     ExitGuard {
         id: exitGuard
         onRestore: win._summon()
-        onExportCopy: rail.exportJsonRequested()
+        onExportCopy: storageBanner.chooseCopy()
         onProceed: {
             win._exitApproved = true;
             Qt.quit();
@@ -963,10 +1007,7 @@ ApplicationWindow {
     //
     // Focus in something that takes typed text: a search box, an inline
     // rename, a breadcrumb being edited.
-    readonly property bool _typing: {
-        const f = win.activeFocusItem;
-        return !!f && typeof f.cursorPosition === "number" && f.readOnly !== true;
-    }
+    readonly property bool _typing: KeyRules.isTyping(win.activeFocusItem)
     // Focus inside a popup, menu or dialog — including the ones a view owns
     // (add column, WIP limit, delete confirm, a card's context menu), which
     // Main has no id for. Every popup's item lives under the window overlay.
@@ -1062,7 +1103,8 @@ ApplicationWindow {
         // Sending focus back there put the caret and the query-syntax hint
         // over the view after every dialog, and the next click only cleared
         // it (PERO-1). The view gets it instead.
-        const idleSearch = h && h.objectName === "topbar-search" && (h.text || "").length === 0;
+        const input = h as TextInput;
+        const idleSearch = !!input && input.objectName === "topbar-search" && !input.length;
         // A panel opened from a popup (a task picked in Ctrl+K) is where the
         // keyboard goes, not the board it was opened over (PERSONA-23).
         let inPanel = false;
@@ -1109,7 +1151,7 @@ ApplicationWindow {
         const kids = ov.children;
         for (let i = 0; i < kids.length; i++) {
             const k = kids[i];
-            if (k.visible && k.opacity > 0 && String(k).indexOf("QQuickPopupItem") !== 0) return true;
+            if (k && k.visible && k.opacity > 0 && String(k).indexOf("QQuickPopupItem") !== 0) return true;
         }
         return false;
     }
@@ -1130,7 +1172,7 @@ ApplicationWindow {
             if (p === v || p === taskDoc || p === eventEditor) return false;
             // A view's own keyboard surface (the month grid) is the view:
             // it claims the keys it uses itself and leaves the rest.
-            if (p.activeFocusOnTab === true) return p.viewSurface !== true;
+            if (p.activeFocusOnTab === true) return !KeyRules.isViewSurface(p);
         }
         return false;
     }
@@ -1144,6 +1186,7 @@ ApplicationWindow {
     // j/k/Space moved a cursor nobody could see (IDIOT-DOC-2/3, PERSONA-9).
     // The keys of the task itself (d, t, 1-4, s, i, y…) act on the open task.
     readonly property bool _panelOpen: taskDoc.opened || eventEditor.opened
+    on_PanelOpenChanged: if (win._panelOpen && toast) toast.retireReceipts()
     readonly property bool _focusInPanel: {
         for (let p = win.activeFocusItem; p; p = p.parent)
             if (p === taskDoc || p === eventEditor) return true;
@@ -1232,6 +1275,14 @@ ApplicationWindow {
                                    : model.indexOfId(id) >= 0;
             if (owner !== AppController.activeProfileId || !exists) {
                 win.notice(I18n.t("cmd.missingDocument"), "warning");
+                return;
+            }
+            const docs = notesLoader.item as NotesView;
+            if ((page || catalog) && docs && docs.pageDirty) {
+                docs.leavePage(() => {
+                    if (AppController.activeProfileId === owner)
+                        win.openKnowledgeAt(owner, kind, id, line, hit);
+                });
                 return;
             }
             if (page) AppController.activeDocPageId = id;
@@ -1356,15 +1407,8 @@ ApplicationWindow {
         // the main window stays minimized, in the tray or behind other apps.
         function onTrayQuitRequested() { win.requestExit(false); }
         function onUpdateInstallRequested() { win.requestExit(true); }
-        function onQuickCaptureRequested() {
-            AppController.noteFeatureUsed("quickCapture");
-            if (win.active) quickCapture.open();
-            else win._capture("task");
-        }
-        function onQuickCaptureNotesRequested() {
-            if (win.active) quickCaptureNotes.open();
-            else win._capture("note");
-        }
+        function onQuickCaptureRequested() { win._showQuickCapture("task"); }
+        function onQuickCaptureNotesRequested() { win._showQuickCapture("note"); }
         function onCompanionRequested() {
             win._summonCompanion();
         }
@@ -1412,9 +1456,9 @@ ApplicationWindow {
         function onSyncNews(msg, taskIds) {
             const owner = AppController.activeProfileId;
             const ids = Array.from(taskIds);
-            toast.showWithAction(msg, I18n.t("sync.show"), 10, function () {
+            toast.showWithAction(msg, I18n.t("sync.show"), 7, function () {
                 win.routeProfile(owner, () => win.showSyncNew(ids));
-            });
+            }, "info", "", true);
         }
         // A safety-net notice (APP-157…): one toast, and "Show" takes the
         // board to the tasks it is about.
@@ -1450,10 +1494,7 @@ ApplicationWindow {
         // The tracker is read-only for this card (outside the filter, gone):
         // the drop was refused. Open the issue, or archive the card (APP-204).
         function onTrackerReadOnlyMove(taskId, msg, url) {
-            toast.showWithActions(msg, [
-                { label: I18n.t("tracker.readOnly.open"), fn: function () { if (url) AppController.openExternalLink(url) } },
-                { label: I18n.t("tracker.readOnly.archive"), fn: function () { AppController.setArchived(taskId, true) } }
-            ], 10, "warning");
+            toast.showWithActions(msg, IntegrationActivity.readOnlyMoveActions(AppController, taskId, url), 10, "warning");
         }
         function onTrackerProfileNotice(providerId, msg) {
             toast.showWithAction(msg, I18n.t("trackerProfile.settings"), 15, () => win.openTrackerProfile(providerId));
@@ -1468,9 +1509,7 @@ ApplicationWindow {
             });
         }
         function onTrackerPushFailed(taskId, msg) {
-            toast.showWithAction(msg, I18n.t("sync.retry"), 10, function () {
-                AppController.retryTrackerPush(taskId)
-            }, "error");
+            toast.showWithActions(msg, IntegrationActivity.failedMoveActions(AppController, taskId), 10, "error");
         }
         function onSettingsReset(msg) {
             const serial = AppController.settingsUndoSerial;
@@ -1549,13 +1588,7 @@ ApplicationWindow {
         // Ctrl+Z went past a note's own history to the app's (dogfood
         // 2026-10-30): what came back, and the way to take it back again.
         function onUndonePastDocument(label) {
-            toast.showWithAction(label.length > 0 ? label : I18n.t("undo.returned"), I18n.t("undo.redoAction"), 0,
-                                 function () { AppController.redo(); }, "success", I18n.shortcut("redo"));
-        }
-        // No history left behind an Undo toast: it stops offering the button
-        // (IDIOT-SHELL-4).
-        function onPendingUndoChanged() {
-            if (!AppController.hasPendingUndo) toast.dropUndo();
+            toast.showRedo(label || I18n.t("undo.returned"), AppController.pendingRedoSerial);
         }
         // "Done" with no column of that stage: a card with the two ways out
         // (APP-268, R3-137).
@@ -1633,22 +1666,17 @@ ApplicationWindow {
                 for (let i = 0; i < list.length; i++) if (list[i].id === id)
                     profileEditor.showDuplicate(list[i].id, list[i].name, list[i].color);
             }
-            onExportJsonRequested: {
-                exportJsonDialog.currentFile = "file:///" + (
-                    (AppController.activeProfileId || "profile") + ".todocpp.json"
-                );
-                exportJsonDialog.open();
-            }
-            onImportJsonRequested: importJsonDialog.open()
-            onImportIcsRequested: importIcsDialog.open()
-            onImportVaultRequested: importVaultDialog.open()
+            onExportJsonRequested: exportJsonDialog.choose()
+            onImportJsonRequested: importJsonDialog.choose()
+            onImportIcsRequested: importIcsDialog.choose()
+            onImportVaultRequested: win.pickVaultFolder(false)
             onRemoveExampleRequested: win.removeExample()
-            onExportVaultRequested: exportVaultDialog.open()
+            onExportVaultRequested: win.pickVaultFolder(true)
             onExportIcsRequested: calendarTransfer.beginExport()
 
             activeSavedViewId: savedViewsHost.activeView ? savedViewsHost.activeId : ""
             savedViewModified: savedViewsHost.modified
-            onSavedViewActivated: (id) => { win.activeCustomPageId = ""; savedViewsHost.toggle(id); win.originalView = true; }
+            onSavedViewActivated: (id) => win._openBuiltIn(() => savedViewsHost.toggle(id))
             onSavedViewRenameRequested: (id) => savedViewsHost.openRename(id)
             onSavedViewUpdateRequested: (id) => savedViewsHost.updateFromCurrent(id)
             onSavedViewEditRequested: (id) => savedViewsHost.openEdit(id)
@@ -1660,7 +1688,8 @@ ApplicationWindow {
                 if (eventEditor.opened) eventEditor.close();
             }
             onSectionActivated: { win.activeCustomPageId = ""; win.originalView = false; }
-            onPaletteRequested: cmdPalette.open()
+            onPaletteRequested: (commands) => { if (commands) cmdPalette.openWith(">"); else cmdPalette.open(); }
+            onQuickNoteRequested: quickCaptureNotes.open()
             onCustomizeRequested: win.runCommand("workspace.customize")
             onToolCommandRequested: (cmdId) => {
                 win._fromToolsPopover = true;
@@ -1690,16 +1719,10 @@ ApplicationWindow {
                     Behavior on opacity { NumberAnimation { duration: Theme.durPop; easing.type: Theme.easeEnter } }
                     activeCustomPageId: win.activeCustomPageId
                     onElementPicked: (elType, dx, dy) => {
-                        let key = win._activeCanvasPageId;
-                        if (!key.length) {
-                            key = Workspace.builtinKey(AppController.currentView);
-                            if (key.length) Workspace.setBuiltinCanvas(key, true);
-                            else {
-                                key = Workspace.addCustomPage("", "columns", "");
-                                win.activeCustomPageId = key;
-                            }
-                        }
-                        Workspace.addWidget(key, elType, {}, dx, dy);
+                        const added = Workspace.addElement(win._activeCanvasPageId, AppController.currentView, elType, dx, dy);
+                        if (!added) return;
+                        if (added.createdPage) win.activeCustomPageId = added.pageId;
+                        Workspace.selectWidget(added.widgetId);
                     }
                     onCustomPageCreated: (pid) => { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
                     onCustomPageSelected: (pid) => { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
@@ -1707,52 +1730,12 @@ ApplicationWindow {
                     onOpenAppearanceSettingsRequested: win.runCommand("settings:appearance")
                 }
 
-                // Edit Mode click-to-select strip on Tasks Board / List views
-                Rectangle {
-                    id: tasksEditSelectBar
-                    objectName: "tasks-edit-select-bar"
-                    visible: Workspace.editMode && win._activeCanvasPageId.length === 0
-                             && (AppController.currentView === "board" || AppController.currentView === "list")
-                    Layout.fillWidth: true
-                    implicitHeight: Theme.px(32)
-                    color: Workspace.selectedTarget.indexOf("tasks:") === 0
-                           ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.14)
-                           : Theme.panel2
-                    border.width: Workspace.selectedTarget.indexOf("tasks:") === 0 ? 1 : 0
-                    border.color: Theme.accent
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.spLg
-                        anchors.rightMargin: Theme.spLg
-                        spacing: Theme.spSm
-                        Icon { name: "type-task"; size: Theme.iconSize; color: Theme.accentStrong }
-                        Text {
-                            Layout.fillWidth: true
-                            textFormat: Text.PlainText
-                            text: I18n.t("ws.tasks.editHint")
-                            color: Theme.textMuted
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsXs
-                        }
-                        PillButton {
-                            small: true
-                            primary: Workspace.selectedTarget.indexOf("tasks:") === 0
-                            solid: primary && Style.fills
-                            text: I18n.t("ws.menu.configureBlock")
-                            onClicked: Workspace.selectTarget("tasks:" + AppController.currentView)
-                        }
-                    }
-                    ClickArea {
-                        label: I18n.t("ws.menu.configureBlock")
-                        onActivated: Workspace.selectTarget("tasks:" + AppController.currentView)
-                    }
-                }
-
                 // state.json unreadable / from a newer heap / not saving.
-                StorageBanner { Layout.fillWidth: true }
+                StorageBanner { id: storageBanner; Layout.fillWidth: true }
 
             TopBar {
                 id: topBar
+                viewportHeight: mainColumn.height
                 Layout.fillWidth: true
                 // The tasks and knowledge sections; Today and Settings carry
                 // their own titles.
@@ -1822,6 +1805,7 @@ ApplicationWindow {
                     win.searchText = q;
                 }
                 profileName: rail.profileSwitcher.active.name || ""
+                profileInSidebar: rail.wide && rail.visible
                 onProfileChipClicked: rail.profileSwitcher.openMenu()
             }
 
@@ -1833,7 +1817,7 @@ ApplicationWindow {
                     Layout.topMargin: visible ? Theme.spSm : 0
                     Layout.bottomMargin: visible ? Theme.spSm : 0
                     visible: win._activeCanvasPageId.length === 0 && win._taskSection && (rows.length > 0 || firstLoads.length > 0)
-                    onSignInRequested: win.runCommand("settings:integrations")
+                    onSignInRequested: providerId => win.openTrackerConnection(providerId)
                     onLogRequested: win._ensureDialog(eventLogLoader).showNow()
                 }
 
@@ -1920,50 +1904,39 @@ ApplicationWindow {
                         // A view wider than its column is cut at the column, not
                         // drawn under the right panel (SCALE-3).
                         clip: true
-                        Loader {
+                        ViewLoader {
                             id: boardLoader
-                            anchors.fill: parent
-                            property real slideY: 0
-                            transform: Translate { y: boardLoader.slideY }
                             visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "board"
-                            enabled: visible
                             active: false
                             sourceComponent: boardComp
-                            onVisibleChanged: if (visible) win.fadeInView(boardLoader)
                         }
-                        Loader {
+                        ViewLoader {
                             id: notesLoader
-                            anchors.fill: parent
-                            property real slideY: 0
-                            transform: Translate { y: notesLoader.slideY }
                             visible: win._activeCanvasPageId.length === 0 && (AppController.currentView === "notes" || AppController.currentView === "docs")
-                            enabled: visible
                             active: false
                             sourceComponent: notesComp
-                            onVisibleChanged: if (visible) win.fadeInView(notesLoader)
                         }
                         // Settings is built on its first visit and kept, like the
                         // board: opening it again is instant (dogfood 2026-10-20).
                         QtObject {
                             id: settingsBusObj
-                            function exportJson()  { exportJsonDialog.open() }
-                            function importJson()  { importJsonDialog.open() }
+                            function requestDeleteColumn(id, name) {
+                                win._ensureSyncLoaded(boardLoader);
+                                if (boardLoader.item) (boardLoader.item as KanbanBoard).requestDeleteColumn(id, name);
+                            }
+                            function exportJson()  { exportJsonDialog.choose() }
+                            function importJson()  { importJsonDialog.choose() }
                             function openTimeMachine() { win._openTimeMachine() }
                             function openWhatsNew() { return whatsNew.showNow() }
                             function openCheatSheet() { win.openCheatSheet() }
-                            function exportMarkdown() { exportVaultDialog.open() }
+                            function exportMarkdown() { win.pickVaultFolder(true) }
                             function setKeyCapture(on) { win.shortcutRecording = on; }
                         }
-                        Loader {
+                        ViewLoader {
                             id: settingsLoader
-                            anchors.fill: parent
-                            property real slideY: 0
-                            transform: Translate { y: settingsLoader.slideY }
                             visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "settings"
-                            enabled: visible
                             active: false
                             source: "SettingsView.qml"
-                            onVisibleChanged: if (visible) win.fadeInView(settingsLoader)
                         }
                         Binding {
                             when: settingsLoader.item !== null
@@ -1979,53 +1952,33 @@ ApplicationWindow {
                             function onActionRequested(id) { win.runCommand(id); }
                         }
 
-                        Loader {
+                        ViewLoader {
                             id: todayLoader
-                            anchors.fill: parent
-                            property real slideY: 0
-                            transform: Translate { y: todayLoader.slideY }
                             visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "today"
-                            enabled: visible
                             active: false
                             sourceComponent: todayComp
-                            onVisibleChanged: if (visible) win.fadeInView(todayLoader)
                         }
-                        Loader {
+                        ViewLoader {
                             id: listLoader
-                            anchors.fill: parent
-                            property real slideY: 0
-                            transform: Translate { y: listLoader.slideY }
                             visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "list"
-                            enabled: visible
                             active: false
                             sourceComponent: listComp
-                            onVisibleChanged: if (visible) win.fadeInView(listLoader)
                         }
-                        Loader {
+                        ViewLoader {
                             id: calendarLoader
-                            anchors.fill: parent
-                            property real slideY: 0
-                            transform: Translate { y: calendarLoader.slideY }
                             readonly property bool isCal: AppController.currentView === "day"
                                                        || AppController.currentView === "week"
                                                        || AppController.currentView === "month"
                             visible: win._activeCanvasPageId.length === 0 && isCal
-                            enabled: visible
                             active: false
                             sourceComponent: calendarComp
-                            onVisibleChanged: if (visible) win.fadeInView(calendarLoader)
                         }
 
-                        Loader {
+                        ViewLoader {
                             id: customPageLoader
-                            anchors.fill: parent
-                            property real slideY: 0
-                            transform: Translate { y: customPageLoader.slideY }
                             active: win._activeCanvasPageId.length > 0
                             visible: active
-                            enabled: visible
                             source: "CustomDashboardView.qml"
-                            onVisibleChanged: if (visible) win.fadeInView(customPageLoader)
                         }
                         Connections {
                             target: customPageLoader.item as CustomDashboardView
@@ -2044,17 +1997,30 @@ ApplicationWindow {
                                 });
                             }
                             function onOriginalRequested() { win.showOriginal(AppController.currentView); }
+                            function onOpenDayRequested(day) { AppController.selectedDate = day; win.showOriginal("day"); }
                             function onPersonEditRequested(id) { personEditor.showFor(AppController.personById(id)); }
                             function onPersonAddRequested() { personPicker.open_(); }
-                            function onOpenNoteRequested(noteId) {
-                                win.activeCustomPageId = "";
-                                AppController.activeNoteId = noteId;
-                                win.showOriginal("notes");
+                            function onOpenNoteRequested(noteId, line) {
+                                win.openKnowledgeAt(AppController.activeProfileId, "note", noteId, line);
+                            }
+                            function onInternalLinkActivated(kind, target) {
+                                if (kind === "tag") {
+                                    win.showOriginal("notes");
+                                    notesBridge.filter("", "#" + target);
+                                } else win.followMdLink(kind, target);
                             }
                             function onNewTaskInStatusRequested(statusId) { win.newTask(statusId); }
                             function onOpenCustomizerRequested() { Workspace.enterEdit(); }
                             function onOpenSettingsRequested() { win.runCommand("settings:appearance"); }
-                            function onRunCommandRequested(cmd) { win.runCommand(cmd); }
+                            function onRunCommandRequested(cmd) {
+                                // A link to a specific lens must reach that lens even
+                                // when its section has been replaced by this canvas.
+                                if (["view.board", "view.list", "view.day", "view.week", "view.month",
+                                     "view.today", "view.notes", "view.docs"].includes(cmd)) {
+                                    if (cmd === "view.board") win.leaveSavedView();
+                                    win.showOriginal(cmd.slice(5));
+                                } else win.runCommand(cmd);
+                            }
                             function onOpenCustomPageRequested(pid) { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
                             function onAddElementAtRequested(dx, dy) { wsEditBanner.openElementsAt(dx, dy); }
                         }
@@ -2068,17 +2034,17 @@ ApplicationWindow {
                     // The board, list and calendar only follow the window's
                     // task query while on screen, so typing a filter in one
                     // lens never re-filters hidden kept-alive views.
-                    Binding { when: boardLoader.visible && boardLoader.item !== null; target: boardLoader.item; property: "searchText"; value: win.searchText }
-                    Binding { when: boardLoader.visible && boardLoader.item !== null; target: boardLoader.item; property: "prioritiesFilter"; value: win.prioritiesFilter }
-                    Binding { when: boardLoader.visible && boardLoader.item !== null; target: boardLoader.item; property: "showArchived"; value: win.tasksShowArchived }
-                    Binding { when: boardLoader.visible && boardLoader.item !== null; target: boardLoader.item; property: "sortMode"; value: win.boardSortMode }
+                    Binding { when: boardLoader.visible && boardLoader.item !== null; restoreMode: Binding.RestoreNone; target: boardLoader.item; property: "searchText"; value: win.searchText }
+                    Binding { when: boardLoader.visible && boardLoader.item !== null; restoreMode: Binding.RestoreNone; target: boardLoader.item; property: "prioritiesFilter"; value: win.prioritiesFilter }
+                    Binding { when: boardLoader.visible && boardLoader.item !== null; restoreMode: Binding.RestoreNone; target: boardLoader.item; property: "showArchived"; value: win.tasksShowArchived }
+                    Binding { when: boardLoader.visible && boardLoader.item !== null; restoreMode: Binding.RestoreNone; target: boardLoader.item; property: "sortMode"; value: win.boardSortMode }
 
                     // The list (APP-263) gets the window's query from here,
                     // outside its Component, and hands its clicks back.
-                    Binding { when: win._listOn; target: listLoader.item; property: "searchText"; value: win.searchText }
-                    Binding { when: win._listOn; target: listLoader.item; property: "prioritiesFilter"; value: win.prioritiesFilter }
-                    Binding { when: win._listOn; target: listLoader.item; property: "showArchived"; value: win.tasksShowArchived }
-                    Binding { when: win._listOn; target: listLoader.item; property: "groupBy"; value: win.listGroupEffective }
+                    Binding { when: win._listOn; restoreMode: Binding.RestoreNone; target: listLoader.item; property: "searchText"; value: win.searchText }
+                    Binding { when: win._listOn; restoreMode: Binding.RestoreNone; target: listLoader.item; property: "prioritiesFilter"; value: win.prioritiesFilter }
+                    Binding { when: win._listOn; restoreMode: Binding.RestoreNone; target: listLoader.item; property: "showArchived"; value: win.tasksShowArchived }
+                    Binding { when: win._listOn; restoreMode: Binding.RestoreNone; target: listLoader.item; property: "groupBy"; value: win.listGroupEffective }
 
                     Binding { when: calendarLoader.isCal && calendarLoader.item !== null; target: calendarLoader.item; property: "zoom"; value: AppController.currentView }
                     Binding { when: calendarLoader.visible && calendarLoader.item !== null; target: calendarLoader.item; property: "searchText"; value: win.searchText }
@@ -2096,6 +2062,7 @@ ApplicationWindow {
                         target: listLoader.item as TaskListView
                         ignoreUnknownSignals: true
                         function onTaskClicked(id) { win.showTask(AppController.taskById(id)); }
+                        function onOtherProfileTaskClicked(id, profileId) { win.openInProfile(id, profileId); }
                     }
 
                     // Today's day hands its clicks up here, where the editors are.
@@ -2103,6 +2070,7 @@ ApplicationWindow {
                         target: todayLoader.item as TodayView
                         ignoreUnknownSignals: true
                         function onEventClicked(id, occurrence) { win.openEvent(id, occurrence); }
+                        function onEventEditRequested(event, field) { eventEditor.showForOccurrence(event, field); }
                         function onCreateRequested(startHour, endHour, day) { win.createEventAt(startHour, endHour, day); }
                         function onTaskClicked(id) { win.openTask(id); }
                         function onOtherProfileTaskClicked(id, profileId) { win.openInProfile(id, profileId); }
@@ -2115,20 +2083,16 @@ ApplicationWindow {
                         function onDevToolsRequested() { win.runCommand("devtools.open"); }
                         function onStandupRequested() { win.runCommand("standup.draft"); }
                         function onEndOfDayRequested() { win.runCommand("endOfDay.open"); }
-                        function onDailyNoteRequested() {
-                            const id = AppController.openDailyNote();
-                            if (id && id.length > 0) {
-                                AppController.activeNoteId = id;
-                                win.showOriginal("notes");
-                            }
-                        }
+                        function onDailyNoteRequested() { win.runCommand("capture.daily"); }
                         // The first-run screen (APP-271).
                         function onFirstTaskCreated(id) { win._toastCaptured(AppController.taskById(id).title || id, id); }
+                        function onTaskBoardRequested(id) { win.revealOnBoard(id); }
+                        function onFirstKeysRequested() { win.openCheatSheet(); }
                         function onFirstCaptureRequested(raw, rejected) {
                             quickCapture.openWithCarry(raw, "", "", { rejected: rejected });
                         }
                         function onConnectRequested() { win.runCommand("settings:integrations"); }
-                        function onImportRequested() { importVaultDialog.open(); }
+                        function onImportRequested() { win.pickVaultFolder(false); }
                         function onExampleRequested() { win.openExample(); }
                         function onLeaveExampleRequested() { win.leaveExample(); }
                         function onPeopleRequested(id) { win._ensureDialog(peopleDialogLoader).showFor(id); }
@@ -2198,8 +2162,8 @@ ApplicationWindow {
                             // The middle one too: autoscroll under it moved the page.
                             acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                             onClicked: {
-                                if (eventEditor.opened) eventEditor.close();
-                                if (taskDoc.opened) taskDoc.close();
+                                if (eventEditor.opened) eventEditor.dismissTop();
+                                else if (taskDoc.opened) taskDoc.close();
                             }
                             onWheel: (wheel) => wheel.accepted = true
                         }
@@ -2221,8 +2185,8 @@ ApplicationWindow {
                         // strip of the board (Pick-Narrow); on `f` the whole
                         // area (Pick-Full). Whole pixels: a half one put every
                         // line of text in it between two.
-                        readonly property bool locatingParent: boardLoader.visible && !!boardLoader.item && taskDoc.opened
-                            && boardLoader.item["highlightedParent"] === taskDoc.taskId && !taskDoc.full
+                        readonly property bool locatingParent: boardLoader.visible && !!win._boardItem && taskDoc.opened
+                            && win._boardItem.highlightedParent === taskDoc.taskId && !taskDoc.full
                         readonly property real normalWidth: win.smallScreen
                             ? Math.max(Math.min(parent.width, Theme.px(640)), parent.width - Theme.taskSheetPeek)
                             : Math.min(parent.width, win.width / Theme.scale >= 1800 ? Theme.taskSheetWidthWide : Theme.taskSheetWidth)
@@ -2250,8 +2214,12 @@ ApplicationWindow {
                     }
                     SelectionBar {
                         id: selectionBar
-                        foldedCount: win._listOn && listLoader.item ? (listLoader.item as TaskListView).foldedSelection.rows.length : 0
-                        onRevealSelected: if (win._listOn && listLoader.item) (listLoader.item as TaskListView).revealSelected()
+                        foldedCount: boardLoader.visible && win._boardItem ? win._boardItem.foldedCount
+                            : win._listOn && listLoader.item ? (listLoader.item as TaskListView).foldedSelection.rows.length : 0
+                        onRevealSelected: {
+                            if (boardLoader.visible && win._boardItem) win._boardItem.revealSelected();
+                            else if (win._listOn && listLoader.item) (listLoader.item as TaskListView).revealSelected();
+                        }
                         onCommandRequested: (id) => win.runCommand(id)
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.bottom
@@ -2278,7 +2246,7 @@ ApplicationWindow {
                     KanbanBoard {
                         coveredWidth: taskDoc.locatingParent ? taskDoc.width : 0
                         onTaskClicked: (id) => win.showTask(AppController.taskById(id))
-                        onCreateInStatus: (s) => win.newTask(s)
+                        onCreateInStatus: (s) => win.newTask(s, columnAnchor(s))
                         onArchiveRequested: win.openArchive()
                         onResetFilterRequested: win.resetTaskFilter()
                     }
@@ -2293,6 +2261,7 @@ ApplicationWindow {
                     id: listComp
                     TaskListView {
                         activeView: listLoader.visible
+                        deferEdits: win._modalOpen
                         onCreateRequested: win.newTask("")
                         onArchiveRequested: win.openArchive()
                         onResetFilterRequested: win.resetTaskFilter()
@@ -2309,6 +2278,7 @@ ApplicationWindow {
                         onFindMeetingRequested: meetingSearch.begin()
                         onTaskClicked: (id) => win.showTask(AppController.taskById(id))
                         onEventClicked: (id, occurrence) => win.openEvent(id, occurrence)
+                        onEventEditRequested: (event, field) => eventEditor.showForOccurrence(event, field)
                         // An empty slot or a dragged stretch opens the editor on
                         // a draft: the meeting is named before it exists.
                         onCreateRequested: (startHour, endHour, day) => {
@@ -2347,7 +2317,7 @@ ApplicationWindow {
                         onTaskInProfileRequested: (profileId, id) => win.openInProfile(id, profileId)
                         onMeetingRequested: (occurrence) => win.openEvent(occurrence.id, occurrence)
                         onPersonRequested: (id) => win._ensureDialog(peopleDialogLoader).showFor(id)
-                        onImportRequested: importVaultDialog.open()
+                        onImportRequested: win.pickVaultFolder(false)
                         // Its keys stand down behind a panel or a dialog (IDIOT-KNOW-4).
                         keysLive: !win._panelOpen && !win._modalOpen
                     }
@@ -2404,19 +2374,19 @@ ApplicationWindow {
             if (!event || !event.id) return;
             const calendar = calendarLoader.item as CalendarView;
             if (calendar && calendarLoader.visible) calendar.revealEvent(id, event.date);
-            toast.showWithAction(I18n.t("event.capture.created").arg(event.title),
-                                 I18n.t("capture.open"), 8, function () { eventEditor.showForId(id); });
+            const owner = AppController.activeProfileId;
+            toast.showWithAction(I18n.t("event.capture.created").arg(event.title), I18n.t("capture.open"), 8, () => {
+                win.routeProfile(owner, () => {
+                    if (AppController.eventById(id).id) win.openEvent(id);
+                    else win.notice(I18n.t("calendar.resultChanged"), "warning");
+                });
+            });
         }
     }
     PersonEditor  { id: personEditor }
     ProfileEditor { id: profileEditor; profileRoute: win.routeProfile }
-    // After a "delete all data" reset the controller rebuilds a fresh install;
-    // back to Today, which is the first-run screen again (APP-271).
     Connections {
         target: AppController
-        function onFirstRunReset() {
-            AppController.openSection("today");
-        }
         // "С чего начать" (welcome.replay): the guide, not a tour (DG-131).
         function onWelcomeReplayRequested() {
             win.openGuide();
@@ -2451,7 +2421,7 @@ ApplicationWindow {
                                              && String(win.searchText || "").trim() !== win.defaultQuery("", false)
     Shortcut {
         sequence: "Escape"
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: (win._taskFilterEmpty || win._taskFilterTyped
                   || (!!savedViewsHost.activeView && win._taskSection))
                  && !win._viewKeysBlocked && !win._focusOnControl && !AppController.immersion
@@ -2473,7 +2443,8 @@ ApplicationWindow {
         id: quickCapture
         // One toast for what was made (APP-266): "Created ID · when · column",
         // Open / Undo; a task the filters on screen hide says so.
-        onCaptured: (title, body, taskId) => win._toastCaptured(title, taskId, quickCapture.savedPersonId)
+        onCaptured: (title, body, taskId, personId, simpleTask) =>
+            win._toastCaptured(simpleTask ? "" : title, taskId, personId, !simpleTask)
         onOpenFullRequested: (draft) => win.showTask(draft)
         onSwitchToFullRequested: (text, statusId, pickedProfileId, options) =>
             win.switchNewTaskMode("full", text, statusId, pickedProfileId, options)
@@ -2486,13 +2457,21 @@ ApplicationWindow {
     QuickCaptureNotesPopup {
         id: quickCaptureNotes
         onCaptured: (title, body, taskId, receipt) => {
-            toast.showWithAction(title + " — " + body, I18n.t("notes.menu.open"), 10,
-                () => win.openCapturedNote(receipt.profileId, receipt.id, receipt.line));
+            toast.showWithAction([title, body].filter(Boolean).join(" — "), I18n.t("notes.menu.open"), 5,
+                () => win.openCapturedNote(receipt.profileId, receipt.id, receipt.line), "info", "", true);
         }
     }
 
     // The same two popups, for a capture made from outside heap. Created on
     // first use: most sessions never need a second window.
+    // Both OS activation and the in-app fallback must open above the
+    // active tool, even when the main window is hidden in the tray.
+    function _showQuickCapture(mode) {
+        if (mode === "task") AppController.noteFeatureUsed("quickCapture");
+        if (!win.active) win._capture(mode);
+        else if (mode === "note") quickCaptureNotes.open();
+        else quickCapture.open();
+    }
     function _capture(mode) {
         captureLoader.active = true;
         const cw = captureLoader.item as CaptureWindow;
@@ -2514,6 +2493,7 @@ ApplicationWindow {
         AppController.noteFeatureUsed("devUtils");
         devToolsLoader.active = true;
         const dw = devToolsLoader.item as DevToolsWindow;
+        dw.hostWindow = win;
         dw.summon(win.screen);
     }
     Loader {
@@ -2652,9 +2632,31 @@ ApplicationWindow {
     // palette offers exactly what the keys do; "settings:<section>" opens a
     // Settings section, and a few have no key of their own.
     // Settings, opened on one setting: scrolled to and focused (APP-210).
+    function configureReviewAccess(reader, point) {
+        if (!point.address || !point.provider || AppController.currentView === "settings") return;
+        const log = eventLogLoader.item as EventLogDialog;
+        const inbox = log && log.visible && log.reader === reader ? log.currentInbox : null;
+        const queue = inbox ? inbox.place() : null;
+        reader.close();
+        if (queue) log.close();
+        win.openSettingsItem({section:"integrations", provider:point.provider, objectName:"int-card-" + point.provider,
+                              focusName:"int-write-" + point.permission + "-" + point.provider});
+        win._rememberReviewReturn(queue, reader, point);
+    }
+    function _rememberReviewReturn(queue, reader, point) {
+        const trip = win._settingsReturn;
+        const owner = AppController.activeProfileId;
+        if (trip) trip.onReturn = () => {
+            if (AppController.activeProfileId !== owner) return;
+            if (queue && win._eventLog) win._eventLog.showInbox(queue.filter, queue);
+            if (reader) reader.resumeReview(point);
+        };
+    }
     function openSettingsItem(item) {
+        const owner = AppController.activeProfileId;
         win._enterSettings();
         Qt.callLater(function () {
+            if (owner !== AppController.activeProfileId || AppController.currentView !== "settings") return;
             const v = win.activeViewItem();
             if (v && v.revealItem) v.revealItem(item);
         });
@@ -2786,6 +2788,9 @@ ApplicationWindow {
         win.searchText = q;
         AppController.openSection("tasks");
         win.openLens(lens);
+        // As with Return in the search bar, the next key must target this
+        // result set, even when a warm list still has the previous rows.
+        if (win._listOn && listLoader.item) (listLoader.item as TaskListView).flushPendingSearch();
     }
     // The day's hands, for Today and the day panel.
     function openEvent(id, occurrence) {
@@ -2859,6 +2864,10 @@ ApplicationWindow {
         if (KeyRules.isRepeatedDone(key, now, win._lastDoneKey, win._lastDoneAt)) return;
         win._lastDoneKey = key;
         win._lastDoneAt = now;
+        if (taskDoc.opened && ids.length === 1 && ids[0] === taskDoc.taskId) {
+            taskDoc.toggleCompletion();
+            return;
+        }
         const v = win.activeViewItem();
         if (ids.length === 1 && AppController.currentView === "board" && v && typeof v.stepCursorOff === "function")
             v.stepCursorOff(ids[0]);
@@ -2870,16 +2879,26 @@ ApplicationWindow {
         else cheatSheet.open();
     }
     property bool _fromToolsPopover: false
+    function revealOnBoard(taskId) {
+        const profile = AppController.activeProfileId;
+        if (!AppController.taskById(taskId).id) return;
+        win.leaveSavedView();
+        win.openLens("board");
+        Qt.callLater(() => {
+            if (profile !== AppController.activeProfileId || AppController.currentView !== "board") return;
+            if (!AppController.taskInCurrentFilter(taskId)) win.showQuery(win._idQuery([taskId]), "board");
+            Qt.callLater(() => {
+                if (profile === AppController.activeProfileId) win._revealTaskInActiveView(taskId);
+            });
+        });
+    }
     function _revealTaskInActiveView(taskId) {
         if (!taskId || taskId.length === 0) return;
         const v = AppController.currentView;
-        if (v === "board" && boardLoader.item && typeof boardLoader.item.revealTask === "function") {
-            boardLoader.item.revealTask(taskId);
-        } else if (v === "list" && listLoader.item && typeof listLoader.item.revealTask === "function") {
-            listLoader.item.revealTask(taskId);
-        }
+        if (v === "board" && win._boardItem) win._boardItem.revealTask(taskId);
+        else if (v === "list" && win._listItem) win._listItem.revealTask(taskId);
     }
-    function _toastCaptured(title, taskId, personId = "") {
+    function _toastCaptured(title, taskId, personId = "", described = false) {
         const profile = AppController.activeProfileId;
         const serial = AppController.undoSerialForToast();
         const actions = [];
@@ -2893,8 +2912,17 @@ ApplicationWindow {
             win.routeProfile(profile, () => AppController.undoEntry(serial));
         }});
         const seen = !taskId || AppController.taskInCurrentFilter(taskId) || !win._taskSection;
-        const line = taskId ? (seen ? quickCapture.headline(taskId) : I18n.t("capture.done.hidden").arg(taskId)) : "";
-        toast.showWithActions(title + (line ? " · " + line : ""), actions, 8, "info", actions.length - 1);
+        // Reminders, meetings and bulk additions already describe what happened.
+        // In a burst the last task is the Open target, never the whole receipt.
+        const parts = [];
+        if (described || !taskId) parts.push(title);
+        else {
+            const name = AppController.profileById(profile).name;
+            if (name) parts.push(name);
+            if (seen) parts.push(quickCapture.headline(taskId));
+        }
+        if (!seen) parts.push(I18n.t("capture.done.hidden").arg(taskId));
+        toast.showWithActions(parts.join(" · "), actions, 8, "info", serial ? actions.length - 1 : -1);
         if (taskId && seen) Qt.callLater(() => {
             if (profile === AppController.activeProfileId) win._revealTaskInActiveView(taskId);
         });
@@ -2906,6 +2934,7 @@ ApplicationWindow {
         function onCurrentViewChanged() {
             const v = AppController.currentView;
             if (v === "day" || v === "week" || v === "month") win._calendarView = v;
+            win._rangeMode = false;
             win._syncSelectionFilter();
             win._noteNav(v);
             // One more coach mark may show; feature hints due here go on offer.
@@ -2989,8 +3018,7 @@ ApplicationWindow {
         // Off the column menu since DG-025: the column under the board's
         // cursor (else the first one).
         if (id.indexOf("column:") === 0) {
-            const b = boardLoader.item;
-            if (b && b.columnCommand) b.columnCommand(id.slice(7));
+            if (win._boardItem) win._boardItem.columnCommand(id.slice(7));
             return;
         }
         if (id === "view.timeline") {
@@ -3003,13 +3031,11 @@ ApplicationWindow {
             return;
         }
         if (id.indexOf("savedview:") === 0) {
-            savedViewsHost.apply(id.slice(10));
-            win.originalView = true;
+            win._openBuiltIn(() => savedViewsHost.apply(id.slice(10)));
             return;
         }
         if (id.indexOf("savedView.") === 0) {
-            savedViewsHost.applyAt(Number(id.slice(10)));
-            win.originalView = true;
+            win._openBuiltIn(() => savedViewsHost.applyAt(Number(id.slice(10))));
             return;
         }
         // Notes actions run in the Notes view, so go there first (SHELL-1);
@@ -3035,7 +3061,8 @@ ApplicationWindow {
         switch (id) {
         case "task.new":             win.newTask(""); break;
         case "task.done":            win.markDone(); break;
-        case "task.schedule":        win.scheduleKeyTasks(); break;
+        case "task.schedule":        win.openSchedule("scheduled"); break;
+        case "task.due":             win.openSchedule("due"); break;
         case "task.moveProfile":     win.moveToProfile(win._keyTaskIds()); break;
         case "quick-capture":        quickCapture.open(); break;
         case "quick-capture-notes":  quickCaptureNotes.open(); break;
@@ -3067,7 +3094,7 @@ ApplicationWindow {
                 AppController.currentView = r && Workspace.builtinKey(r.view) ? r.view : "today";
             }
             if (taskDoc.opened) taskDoc.close();
-            if (eventEditor.opened) eventEditor.close();
+            if (eventEditor.opened && !eventEditor.close()) break;
             Workspace.enterEdit();
             break;
         case "hotkeys.open":         win.openCheatSheet(); break;
@@ -3075,6 +3102,19 @@ ApplicationWindow {
         case "region.next":          win.focusRegion(1); break;
         case "region.prev":          win.focusRegion(-1); break;
         case "palette.commands":     cmdPalette.openWith(">"); break;
+        case "capture.daily": {
+            const noteId = AppController.openDailyNote();
+            if (noteId) {
+                AppController.activeNoteId = noteId;
+                win.showOriginal("notes");
+            }
+            break;
+        }
+        case "capture.reminder":     quickCapture.openWithText(I18n.t("palette.cmd.trigger") + " "); break;
+        case "inbox.open":           win._ensureDialog(eventLogLoader).showInbox(); break;
+        case "reviews.open":         win._ensureDialog(eventLogLoader).showInbox("reviews"); break;
+        case "pings.open":           rail.showActivity("pings"); break;
+        case "waits.open":           rail.showActivity("waits"); break;
         case "search.focus":         win._focusSearch(); break;
         case "event.new":            eventCapture.openAt(null); break;
         case "welcome.replay":       win.openGuide(); break;
@@ -3143,6 +3183,7 @@ ApplicationWindow {
 
     CommandPalette {
         id: cmdPalette
+        onScheduleRequested: (ids, field) => win.openScheduleFor(ids, field)
         onSettingRequested: entry => win.openSettingsItem(entry)
         profileRoute: win.routeProfile
         onOpenMemoryHit: (hit) => win.openSeenBefore(hit)
@@ -3165,6 +3206,11 @@ ApplicationWindow {
         // Catalogue entries share the document route, including the owning profile.
         onOpenDocument: (profileId, kind, id, line, hit) => win.openKnowledgeAt(profileId, kind, id, line, hit)
         onSearchNotes: (text) => notesBridge.filter("", text)
+        onResumeDraft: (draft) => {
+            if (draft.owner !== AppController.activeProfileId) return;
+            if (draft.note && AppController.quickNoteDraft().text === draft.text) quickCaptureNotes.open();
+            else if (draft.note || !quickCapture.openDraft(draft)) win.notice(I18n.t("cmd.draft.stale"), "warning");
+        }
     }
 
     // A search hit sets the line it wants, NotesView watches and puts the
@@ -3245,52 +3291,164 @@ ApplicationWindow {
     property string _lastDoneKey: ""
     property real _lastDoneAt: 0
     // Ctrl O / Ctrl I: where the person was, like Vim's jumplist.
+    // Record a destination, including the selected page of a workspace. No
+    // document text enters this transient, profile-scoped trail.
     property var _navBack: []
     property var _navFwd: []
     property string _navCur: ""
+    property var _navPlace: null
     property bool _navMoving: false
-    function _noteNav(v) {
-        if (win._navMoving || v === win._navCur) {
-            win._navCur = v;
-            return;
-        }
-        if (win._navCur.length > 0) {
-            win._navBack.push(win._navCur);
-            if (win._navBack.length > 50) win._navBack.shift();
-            win._navFwd = [];
-        }
+    function _place(v, changing) {
+        const canvas = changing ? "" : win.activeCustomPageId;
+        const original = !changing && win.originalView && !!Workspace.canvasForView(v);
+        const id = canvas ? "" : v === "notes" ? AppController.activeNoteId
+            : v === "docs" ? AppController.activeDocPageId : "";
+        return { view: v, canvas: canvas, original: original, id: id, profile: AppController.activeProfileId };
+    }
+    function _here() {
+        return win._navPlace && win._navPlace.view === win._navCur ? win._navPlace : win._place(win._navCur, false);
+    }
+    function _canReturn(place) {
+        if (!place || !place.view || place.profile !== AppController.activeProfileId) return false;
+        if (place.canvas) return !!Workspace.customPageById(place.canvas);
+        if (!place.id) return true;
+        if (place.view === "notes") return AppController.notes.indexOfId(place.id) >= 0;
+        if (place.view === "docs") return AppController.docPages.indexOfId(place.id) >= 0;
+        return true;
+    }
+    function _noteNav(v, finalPlace = false) {
+        if (win._navMoving) return;
+        const from = win._here();
+        const dest = win._place(v, !finalPlace && v !== win._navCur);
         win._navCur = v;
+        win._navPlace = dest;
+        if (Workspace.editMode || !win._canReturn(from)) return;
+        if (from.view === dest.view && from.canvas === dest.canvas && from.original === dest.original
+            && (!from.id || from.id === dest.id)) return;
+        win._navBack = win._navBack.slice(-49).concat([from]);
+        win._navFwd = [];
+    }
+    function _noteCurrentPlace() {
+        if (win._navCur === AppController.currentView && !win._navMoving)
+            win._noteNav(win._navCur);
+    }
+    // A sidebar click can clear a canvas and select a view in one turn.
+    // The view underneath is not an extra stop on the way back.
+    onActiveCustomPageIdChanged: {
+        if (win.activeCustomPageId) win._noteCurrentPlace();
+        else Qt.callLater(win._noteCurrentPlace);
+    }
+    onOriginalViewChanged: Qt.callLater(win._noteCurrentPlace)
+    Connections {
+        target: AppController
+        function onActiveNoteChanged() {
+            if (AppController.currentView === "notes" && win._navPlace && win._navPlace.id !== AppController.activeNoteId)
+                win._noteCurrentPlace();
+        }
+        function onActiveDocPageChanged() {
+            if (AppController.currentView === "docs" && win._navPlace && win._navPlace.id !== AppController.activeDocPageId)
+                win._noteCurrentPlace();
+        }
+        function onActiveProfileChanged() {
+            if (win._navPlace && win._navPlace.profile === AppController.activeProfileId) return;
+            win._navBack = [];
+            win._navFwd = [];
+            win._settingsReturn = null;
+            win._navCur = AppController.currentView;
+            win._navPlace = win._place(win._navCur, false);
+        }
     }
     function navStep(dir) {
         const from = dir < 0 ? win._navBack : win._navFwd;
-        const to = dir < 0 ? win._navFwd : win._navBack;
-        if (from.length === 0) return;
+        while (from.length && !win._canReturn(from[from.length-1])) from.pop();
+        if (!from.length) return false;
+        const target = from[from.length-1];
+        const here = win._here();
+        const blank = here.view === "notes" && !here.canvas && !!here.id && AppController.isFreshNote(here.id);
+        const doc = notesLoader.item as NotesView;
+        if (target.view === "docs" && target.id && !target.canvas && doc && doc.pageDirty) {
+            doc.leavePage(() => {
+                if (from[from.length-1] === target && win._canReturn(target)) win.navStep(dir);
+            });
+            return true;
+        }
         if (dir < 0) AppController.noteFeatureUsed("navBack");
-        const target = from.pop();
-        to.push(AppController.currentView);
+        from.pop();
+        const to = dir < 0 ? win._navFwd : win._navBack;
         win._navMoving = true;
-        AppController.currentView = target;
-        win._navMoving = false;
-        win._navCur = AppController.currentView;
+        try {
+            if (target.view === "notes" && target.id) AppController.activeNoteId = target.id;
+            AppController.currentView = target.view;
+            win.activeCustomPageId = target.canvas;
+            win.originalView = target.original;
+            if (target.view === "docs" && target.id) {
+                if (notesLoader.item) (notesLoader.item as NotesView).openPage(target.id);
+                else notesBridge.requestedPage = target.id;
+            }
+        } finally {
+            // Leaving an empty notebook discards its temporary document.
+            // Keep the *view* in history without resurrecting an old ID.
+            // A last keystroke flushed during the switch keeps its real ID.
+            if (here.profile === AppController.activeProfileId)
+                to.push(blank && !AppController.activeNoteId && AppController.notes.indexOfId(here.id) < 0
+                        ? Object.assign({}, here, {id:""}) : here);
+            win._navMoving = false;
+            win._navCur = AppController.currentView;
+            win._navPlace = win._place(win._navCur, false);
+        }
+        return true;
     }
-    // The mouse's Back / Forward buttons (dogfood 2026-10-21 #6). With
-    // something open over the screen (a dialog, a popup with the keyboard,
-    // the task document) Back closes it the way Esc does, one layer a press,
-    // and Forward does nothing: neither ever moves the view behind it. With
-    // nothing open they step like Ctrl+O / Ctrl+I, from a text field too.
+    // Side buttons stay in the topmost layer. Only an unobstructed
+    // document can move through its linked cards.
     readonly property bool _layerOpen: win._panelOpen || win._overlayOpen || win._modalOpen
                                        || win._focusInPopup || win._dimmerShown
     function mouseNav(dir) {
+        if (win.shortcutRecording) {
+            const settingsView = settingsLoader.item as SettingsView;
+            if (dir < 0 && settingsView && typeof settingsView.handleBack === "function") settingsView.handleBack();
+            return;
+        }
+        if (splash.waiting) {
+            if (dir < 0) keyRouter.sendEscape();
+            return;
+        }
         if (!win._layerOpen) {
+            if (Workspace.editMode) {
+                if (dir < 0) keyRouter.sendEscape();
+                return;
+            }
+            if (dir < 0 && win._inKnowledge && !win.activeCustomPageId) {
+                const v = win.activeViewItem();
+                if (v && typeof v.handleBack === "function" && v.handleBack()) return;
+            }
+            if (dir < 0 && AppController.currentView === "settings" && !win.activeCustomPageId) {
+                const settingsView = settingsLoader.item as SettingsView;
+                if (settingsView && typeof settingsView.handleBack === "function" && settingsView.handleBack()) return;
+                win.leaveSettings();
+                return;
+            }
             win.navStep(dir);
             return;
         }
+        if (taskDoc.opened && !win._focusInPopup && !win._overlayOpen && !win._modalOpen && !win._dimmerShown) {
+            if (dir < 0 && taskDoc.handleInputBack()) return;
+            if (taskDoc.stepCard(dir)) return;
+        }
         if (dir > 0) return;
+        // A guarded dialog owns its draft. Never dismiss the sheet underneath
+        // a nested menu or confirmation when the pointer is over the sheet.
+        for (const layer of [quickCaptureNotes, eventCapture, win._standupDraft]) {
+            if (layer && typeof layer.dismissTop === "function" && PopupStack.isTopmost(layer, win.Overlay.overlay)) {
+                layer.dismissTop();
+                return;
+            }
+        }
         // The panel alone, with the keyboard elsewhere: Esc would only bring
         // the keyboard back to it; the button closes it.
         if (win._panelOpen && !win._focusInPanel && !win._focusInPopup && !win._overlayOpen && !win._modalOpen
                 && !win._dimmerShown) {
             if (taskDoc.opened) taskDoc.close();
+            else if (typeof eventEditor.dismissTop === "function") eventEditor.dismissTop();
             else eventEditor.close();
             return;
         }
@@ -3324,23 +3482,24 @@ ApplicationWindow {
         if (AppController.currentView !== "settings") return;
         const r = win._settingsReturn;
         win._settingsReturn = null;
-        let target = r && r.view ? r.view : "";
-        if (target.length === 0 || target === "settings") {
-            // Opened at startup: the last view before it, else the day.
-            target = "today";
-            for (let i = win._navBack.length - 1; i >= 0; i--) {
-                if (win._navBack[i] !== "settings") { target = win._navBack[i]; break; }
-            }
+        const target = r && r.view && r.view !== "settings" ? r.view : "today";
+        if (!win._navBack.length || (r && r.view && win._navBack[win._navBack.length - 1].view !== target)
+            || !win.navStep(-1)) {
+            if (r && r.noteId && target === "notes" && AppController.notes.indexOfId(r.noteId) >= 0)
+                AppController.activeNoteId = r.noteId;
+            AppController.currentView = target;
         }
-        if (r && r.noteId.length > 0 && target === "notes") AppController.activeNoteId = r.noteId;
-        AppController.currentView = target;
-        // The task comes back only if it is still there (a pull, another
-        // profile picked in Settings).
         if (r && r.taskId.length > 0 && AppController.taskById(r.taskId).id === r.taskId) {
             win.openTask(r.taskId);
             taskDoc.full = r.full;
             const y = r.scroll;
             if (y > 0) Qt.callLater(() => taskDoc.setScrollPos(y));
+        }
+        if (r && r.onReturn) {
+            const owner = AppController.activeProfileId;
+            Qt.callLater(() => {
+                if (owner === AppController.activeProfileId && AppController.currentView === target) r.onReturn();
+            });
         }
     }
 
@@ -3351,7 +3510,7 @@ ApplicationWindow {
     // checklist row: d ticks the item, j / k walk the items), or null.
     function _keyClaimant(base) {
         for (let p = win.activeFocusItem; p; p = p.parent)
-            if (p.claimedKeys !== undefined && p.claimedKeys !== null && p.claimedKeys.indexOf(base) >= 0) return p;
+            if (KeyRules.claims(p, base)) return p;
         return null;
     }
     // The Knowledge screens (notes and docs) with no panel over them.
@@ -3391,21 +3550,20 @@ ApplicationWindow {
         // (DG-133); anywhere else Ctrl+Shift+L stays the log.
         if (base === "board.columnLeft" || base === "board.columnRight")
             return !!b && typeof b.focusedHeaderStatus === "function" && b.focusedHeaderStatus().length > 0;
-        // One cursor in every view that has one (APP-276): the board, the
-        // list, Today, the calendar, the notes.
-        // A Ctrl chord of the Classic keymap (Ctrl+E, Ctrl+arrows) is the
-        // text field's while it has the keyboard, as the bare keys are.
-        if (base.indexOf("board.") === 0)
-            return win._cursorOn(b) && !win._viewKeysBlocked;
-        if (base.indexOf("cursor.") === 0)
-            return win._cursorOn(b) && !win._typing;
+        if (base.startsWith("board.") || base.startsWith("cursor."))
+            return win._cursorLive(base, AppController.shortcutFor(id));
         // s on an empty day of the calendar: go to a date (keymap.md).
         if (base === "task.schedule" && win._keyTaskIds().length === 0)
-            return ["day", "week", "month"].indexOf(v) >= 0 && !!b && b.cursorVisible === true;
+            return !win._viewKeysBlocked && ["day", "week", "month"].indexOf(v) >= 0 && !!b && b.cursorVisible === true;
         // A new note from any screen (it goes to Notes first); the rest of
         // notes.* only where the notes are.
         if (base === "notes.new") return !win._panelOpen && !win._overlayOpen && !win._modalOpen;
-        if (base.indexOf("notes.") === 0) return (v === "notes" || v === "docs") && !win._panelOpen;
+        if (base.startsWith("notes.")) {
+            if (!win._inKnowledge || win._activeCanvasPageId) return false;
+            if (base === "notes.close" || base === "notes.recent" || base === "notes.recentBack"
+                    || id === "notes.prev.alt" || id === "notes.next.alt") return v === "notes";
+            return true;
+        }
         // "/" on Today: the header search does not filter the day, so the
         // key does nothing rather than look like it does (IDIOT-KNOW-15).
         if (routed && base === "search.focus" && v === "today") return false;
@@ -3419,7 +3577,7 @@ ApplicationWindow {
         // document's keys have it.
         if (id === "cal.today.alt") return win._calendarViews.indexOf(v) >= 0 && !win._panelOpen;
         if (base.indexOf("task.") === 0 && base !== "task.new")
-            return win._keyTaskIds().length > 0 && !win._inKnowledge && !win._calendarKeyTaken(id);
+            return !win._typing && win._keyTaskIds().length > 0 && !win._inKnowledge && !win._calendarKeyTaken(id);
         switch (base) {
         case "cal.prev": case "cal.next":
             return ["today", "day", "week", "month"].indexOf(v) >= 0;
@@ -3434,8 +3592,10 @@ ApplicationWindow {
         case "cal.taskEarlier": case "cal.taskLater": case "cal.taskEarlierWeek": case "cal.taskLaterWeek":
         case "cal.taskTimeEarlier": case "cal.taskTimeLater":
             return win._moveKeysOn;
-        case "selection.toggle": case "selection.range":
-            return v === "board" || win._keyTaskIds().length > 0;
+        case "selection.toggle":
+            return !win._viewKeysBlocked && !!b && typeof b.toggleCursorSelection === "function";
+        case "selection.range":
+            return !win._viewKeysBlocked && !win._panelOpen && !!b && typeof b.extendSelection === "function";
         case "selection.clearSel":
             if (!!b && b.dragActive === true) return true;
             // Nothing found and nothing selected: Esc is the empty state's
@@ -3449,7 +3609,7 @@ ApplicationWindow {
         case "cal.longer": case "cal.shorter":
             return !win._viewKeysBlocked && !!b && typeof b.resizeCursor === "function";
         case "selection.selectAll":
-            return ["board", "list", "week"].indexOf(v) >= 0;
+            return !win._viewKeysBlocked && !!b && typeof b.selectAllVisible === "function";
         case "nav.back": return win._navBack.length > 0 && !win._typing;
         case "nav.forward": return win._navFwd.length > 0 && !win._typing;
         // A view may keep the bare key to what it shows (Knowledge: the
@@ -3462,7 +3622,6 @@ ApplicationWindow {
             return AppController.hasPendingUndo && !win._overlayOpen && !win._typing;
         case "redo": return (Workspace.editMode ? Workspace.canRedo : AppController.canRedo) && !win._overlayOpen && !win._typing;
         case "focus.immersion": return !!(AppController.safety && AppController.safety.immersion);
-        case "standup.draft": return !!(AppController.safety && AppController.safety.standupDraft);
         }
         return true;
     }
@@ -3474,12 +3633,28 @@ ApplicationWindow {
         return win.activeViewItem() || null;
     }
     // A view with a keyboard cursor, and no menu of its own up.
-    function _cursorOn(b) {
-        return !!b && typeof b.moveCursor === "function" && b.cardMenuOpen !== true;
+    // Classic binds Ctrl+arrows on both surfaces. Calendar commands own
+    // their active chords on the grid, including user remaps. Distinct Vim
+    // bindings such as Shift+L are still available there.
+    readonly property var _calendarMoveBindings: {
+        const keys = [];
+        for (const binding of AppController.shortcuts)
+            if (binding.id.startsWith("cal.task") && binding.sequence) keys.push(binding.sequence);
+        return keys;
+    }
+    function _cursorCommand(base) {
+        return KeyRules.cursorCommand(base, win.activeViewItem(),
+            win._activeCanvasPageId ? "" : AppController.currentView, win._rangeMode);
+    }
+    function _cursorLive(base, sequence) {
+        if (win._viewKeysBlocked) return false;
+        if (base.startsWith("board.move") && win._moveKeysOn && win._calendarMoveBindings.includes(sequence)) return false;
+        return !!win._cursorCommand(base);
     }
     // The task under the cursor — never the one under the pointer (Del).
     function _cursorTaskId() {
         const v = win.activeViewItem();
+        if (v && typeof v.keyboardTaskId === "function") return v.keyboardTaskId();
         return v && v.cursorVisible === true && typeof v.cursorTaskId === "string" ? v.cursorTaskId : "";
     }
     // The meeting under the cursor of a calendar view or Today, never one
@@ -3527,9 +3702,10 @@ ApplicationWindow {
     // ticket (A1-28: Ctrl+A, Del took 121 tasks, 73 of them Jira's, with no
     // question). A few local tasks with no calendar links still go at once with Undo.
     // A ticket is only ever removed here: nothing is written to its tracker.
-    function deleteSelectedAsk() {
+    function deleteSelectedAsk(taskId) {
         if (bulkDeleteDialog.visible) return;
-        const preview = AppController.beginTaskDeletion();
+        if (taskId !== undefined && !taskId) return;
+        const preview = AppController.beginTaskDeletion(taskId || "");
         if (!preview.key) return;
         if (preview.count < 10 && preview.tracked === 0 && preview.events === 0 && preview.detached === 0) {
             AppController.finishTaskDeletion(preview.key, true);
@@ -3548,14 +3724,18 @@ ApplicationWindow {
         readonly property string trackerName: preview.provider
             ? String((AppController.providerBadges[preview.provider] || {}).name || preview.provider)
             : I18n.t("bulkDelete.trackers")
-        title: I18n.count(bulkDeleteDialog.count, "bulkDelete.title")
+        readonly property bool hiding: count > 0 && count === tracked
+        title: hiding ? I18n.count(count, "selection.hideAll") + "?"
+               : I18n.count(bulkDeleteDialog.count, "bulkDelete.title")
                + (bulkDeleteDialog.tracked > 0
                   ? ", " + I18n.t("bulkDelete.fromTracker").arg(bulkDeleteDialog.tracked).arg(bulkDeleteDialog.trackerName)
                   : "") + "?"
         fact: (bulkDeleteDialog.tracked > 0 ? I18n.t("bulkDelete.bodyTracked") + " " : "")
               + (preview.events ? I18n.count(preview.events, "bulkDelete.events") + " " : "")
               + (preview.detached ? I18n.t("bulkDelete.detached") + " " : "")
-              + I18n.t("bulkDelete.bodyUndo").arg(I18n.shortcut("undo") || I18n.t("textmenu.undo"))
+               + I18n.t("bulkDelete.bodyUndo").arg((I18n.shortcut("undo") || "").replace(/ /g, "\u00a0")
+                                                    || I18n.t("textmenu.undo"))
+               + (preview.title ? "\n\n" + (hiding ? trackerName + " · " : "") + preview.title : "")
         // Enter = delete (the focused, main button), Esc = cancel.
         onOpened: bulkDeleteConfirm.forceActiveFocus(Qt.TabFocusReason)
         onAccepted: bulkDeleteConfirm.clicked()
@@ -3580,7 +3760,7 @@ ApplicationWindow {
             PillButton {
                 id: bulkDeleteConfirm
                 objectName: "bulk-delete-confirm"
-                text: I18n.t("common.delete")
+                text: bulkDeleteDialog.hiding ? I18n.t("taskmenu.hide") : I18n.t("common.delete")
                 danger: true
                 onClicked: {
                     if (!bulkDeleteDialog.opened || !bulkDeleteDialog.preview.key) return;
@@ -3594,12 +3774,27 @@ ApplicationWindow {
     // calendar, s goes to a date instead.
     function openSchedule(field) {
         const ids = win._keyTaskIds();
+        if (field === "scheduled" && !win._panelOpen && !AppController.selectionCount && (calendarLoader.visible || todayLoader.visible)) {
+            const view = win.activeViewItem();
+            const cursor = view?.cursorVisible && typeof view._cursorItem === "function" ? view._cursorItem() : null;
+            if (cursor?.kind === "reminder" && calendarLoader.visible) {
+                win.openScheduleFor([cursor.id], "scheduled");
+                return;
+            }
+            if (cursor?.kind === "task" && !cursor.block?.reminder && ids.length === 1 && ids[0] === cursor.id)
+                field = "plan";
+        }
         if (ids.length === 0) {
             if (field === "scheduled") goToDatePopup.openAt(AppController.selectedDate, win.contentItem);
             return;
         }
+        win.openScheduleFor(ids, field);
+    }
+    // The card menu always targets its own task, even with other cards selected.
+    function openScheduleFor(ids, field, anchor) {
+        if (!ids || ids.length === 0 || !ids[0]) return;
         schedulePopup.openFor(ids, field);
-        win._placeUnderCard(schedulePopup, ids.length === 1 ? ids[0] : "");
+        if (schedulePopup.visible) win._placeUnderCard(schedulePopup, ids.length === 1 ? ids[0] : "", anchor);
     }
     // The visible card (or row) of a task in the active view, or null.
     function _taskItem(id) {
@@ -3663,7 +3858,7 @@ ApplicationWindow {
     function _copyKeyTask(field) {
         const out = [];
         win._eachKeyTask(function (t) {
-            const v = field === "id" ? String(t.externalKey || t.id)
+            const v = field === "id" ? AppController.displayKey(t.id)
                 : field === "branch" ? String(t.branch || "")
                 : String((t.ticket && t.ticket.url) || t.externalUrl || "");
             if (v.length > 0) out.push(v);
@@ -3673,7 +3868,7 @@ ApplicationWindow {
             return;
         }
         AppController.copyToClipboard(out.join(field === "id" ? ", " : "\n"));
-        toast.show(I18n.t("keys.copied").arg(out.join(", ")));
+        toast.show(out.length > 3 ? I18n.t("settings.theme.copied") : I18n.t("keys.copied").arg(out.join(", ")));
     }
     // Runs a catalogue action from the keyboard — every id, whichever way its
     // key came in.
@@ -3682,45 +3877,21 @@ ApplicationWindow {
         const claimant = win._keyClaimant(base);
         if (claimant && typeof claimant.runClaimed === "function" && claimant.runClaimed(base)) return;
         const b = win.activeViewItem();
+        if (KeyRules.isCursorAction(base)) {
+            const command = win._cursorCommand(base);
+            if (command) b[command[0]].apply(b, command.slice(1));
+            return;
+        }
         const call = function (name) {
             if (b && typeof b[name] === "function") b[name].apply(b, Array.prototype.slice.call(arguments, 1));
         };
         switch (base) {
-        case "board.cursorDown":
-            if (win._rangeMode) call("extendSelection", 1); else call("moveCursor", 0, 1);
-            return;
-        case "board.cursorUp":
-            if (win._rangeMode) call("extendSelection", -1); else call("moveCursor", 0, -1);
-            return;
-        case "board.cursorLeft": call("moveCursor", -1, 0); return;
-        case "board.cursorRight": call("moveCursor", 1, 0); return;
-        case "board.open": call("openCursor"); return;
-        case "board.toggleSelect": call("toggleCursorSelection"); return;
-        case "board.moveDown": call("moveCursorCard", 0, 1); return;
-        case "board.moveUp": call("moveCursorCard", 0, -1); return;
-        case "board.moveLeft": call("moveSelectionOrCard", -1); return;
-        case "board.moveRight": call("moveSelectionOrCard", 1); return;
-        case "board.selectDown": call("extendSelection", 1); return;
-        case "board.selectUp": call("extendSelection", -1); return;
-        case "board.selectColumnLeft": call("selectColumnAndStep", -1); return;
-        case "board.selectColumnRight": call("selectColumnAndStep", 1); return;
-        case "board.cardMenu": call("openCursorMenu"); return;
-        case "board.ciPopover": call("openCursorCi"); return;
-        case "board.archive":
-            if (b && typeof b.archiveCursor === "function") b.archiveCursor();
-            else win._eachKeyTask(function (t) { AppController.setArchived(t.id, true); });
-            return;
-        case "board.collapseColumn": call("toggleCursorColumn"); return;
         case "board.columnLeft": call("moveFocusedColumn", -1); return;
         case "board.columnRight": call("moveFocusedColumn", 1); return;
         case "cal.longer": call("resizeCursor", 1); return;
         case "cal.shorter": call("resizeCursor", -1); return;
         case "region.next": win.focusRegion(1); return;
         case "region.prev": win.focusRegion(-1); return;
-        case "cursor.first": call("moveCursor", 0, -100000); return;
-        case "cursor.last": call("moveCursor", 0, 100000); return;
-        case "cursor.pageDown": call("moveCursor", 0, 8); return;
-        case "cursor.pageUp": call("moveCursor", 0, -8); return;
         case "nav.back": win.navStep(-1); return;
         case "nav.forward": win.navStep(1); return;
         case "task.done": win.markDone(); return;
@@ -3733,15 +3904,18 @@ ApplicationWindow {
         }
         case "task.newBelow": case "task.newAbove": {
             const ids = win._keyTaskIds();
-            const t = ids.length > 0 ? AppController.taskById(ids[0]) : null;
-            if (t && t.status) quickCapture.openIn(t.status);
+            if (ids.length > 1) { win.notice(I18n.t("task.singleTarget")); return; }
+            const t = ids.length ? AppController.taskById(ids[0]) : null;
+            if (t && t.id && t.status)
+                quickCapture.openBeside(t, base === "task.newBelow", !t.archived && AppController.currentView === "board" && win.boardSortMode === "manual");
             else quickCapture.open();
             return;
         }
         case "task.rename": {
             if (win._panelOpen) { if (taskDoc.opened) taskDoc.focusTitle(); return; }
             const ids = win._keyTaskIds();
-            if (ids.length > 0) win.openTask(ids[0]);
+            if (ids.length === 1 && AppController.taskById(ids[0]).id) taskDoc.open(ids[0], true);
+            else if (ids.length > 1) win.notice(I18n.t("task.singleTarget"));
             return;
         }
         case "search.focus":
@@ -3758,17 +3932,20 @@ ApplicationWindow {
             win.priorityKeyTasks("P" + base.slice(13));
             return;
         }
-        case "task.timer":
-            win._eachKeyTask(function (t) {
-                if (t.isTiming) AppController.stopTaskTimer(t.id); else AppController.startTaskTimer(t.id);
-            });
+        case "task.timer": {
+            if (win._typing) return;
+            const ids = win._keyTaskIds();
+            if (ids.length === 1) TaskTimer.request(win, ids[0], true);
+            else if (ids.length > 1) win.notice(I18n.t("task.timer.single"));
             return;
+        }
         // Who the task's merge request waits on, onto "Кому написать"
         // (dogfood 2026-10-20 item 9). The task under the key only: a
         // selection of many would fill the list by accident.
         case "task.pingReviewers": {
             const ids = win._keyTaskIds();
-            if (ids.length > 0) AppController.pingMrReviewers(ids[0]);
+            if (ids.length === 1) AppController.pingMrReviewers(ids[0]);
+            else if (ids.length > 1) win.notice(I18n.t("task.singleTarget"));
             return;
         }
         case "task.copyId": win._copyKeyTask("id"); return;
@@ -3776,7 +3953,8 @@ ApplicationWindow {
         case "task.copyLink": win._copyKeyTask("link"); return;
         case "task.createBranch": {
             const ids = win._keyTaskIds();
-            if (ids.length > 0) AppController.createBranchForTask(ids[0]);
+            if (ids.length === 1) AppController.createBranchForTask(ids[0]);
+            else if (ids.length > 1) win.notice(I18n.t("task.singleTarget"));
             return;
         }
         case "task.moveProfile": win.moveToProfile(win._keyTaskIds()); return;
@@ -3785,6 +3963,7 @@ ApplicationWindow {
             win._eachKeyTask(function (t) { AppController.toggleTaskSelection(t.id); });
             return;
         case "selection.range":
+            if (!b || typeof b.extendSelection !== "function" || win._typing || win._panelOpen) return;
             win._rangeMode = !win._rangeMode;
             if (win._rangeMode && AppController.currentView === "board") call("toggleCursorSelection");
             return;
@@ -3831,7 +4010,10 @@ ApplicationWindow {
                 // Ctrl+Z itself (from a non-Latin layout it comes this way)
                 // goes on past the note's history to the app's; the bare
                 // key keeps to notes (dogfood 2026-10-30).
-                if (!b.undoKey(id === "undo")) toast.show(I18n.t("notes.undoNotHere"), "info");
+                if (!b.undoKey(id === "undo")) {
+                    const key = AppController.hasPendingUndo ? I18n.shortcut("undo") : "";
+                    toast.show(I18n.t("notes.undoNotHere") + (key ? " " + I18n.t("notes.undoElsewhere").arg(key) : ""), "info");
+                }
             }
             else AppController.undo();
             return;
@@ -3845,6 +4027,7 @@ ApplicationWindow {
         objectName: "key-router"
         window: win
         enabled: !win.shortcutRecording && !win._captureActive && !splash.waiting
+        navigationEnabled: !win._captureActive && !splash.waiting
         bindings: AppController.shortcuts
         qtOwned: win._qtOwned
         holdUnlive: boardTypeAhead.enabled
@@ -3861,7 +4044,10 @@ ApplicationWindow {
             if (win._keyNoticeLive && AppController.hasKeymapNotice()) AppController.noteKeyPressed(chord);
         }
         onNavButton: (direction) => win.mouseNav(direction)
-        Component.onCompleted: win._navCur = AppController.currentView
+        Component.onCompleted: {
+            win._navCur = AppController.currentView;
+            win._navPlace = win._place(win._navCur, false);
+        }
     }
     // A scheme switched while a prefix waits: the waiting g of Vim means
     // nothing in Classic, and Shift V's range does not carry over.
@@ -3873,9 +4059,12 @@ ApplicationWindow {
         }
     }
 
+    // Editing, navigation and Esc belong to the main QWindow. Separate
+    // tools own their fields and layers. Only the system-hotkey fallbacks,
+    // interface scale and application exit span windows.
     Shortcut {
         sequence: win._kbd("palette.open")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: cmdPalette.open()
     }
@@ -3883,25 +4072,24 @@ ApplicationWindow {
     // rebound or cleared like any other.
     Shortcut {
         sequence: win._kbd("palette.open.alt")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: cmdPalette.open()
     }
 
     Shortcut {
         sequence: win._kbd("rail.toggle")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.toggleSideRail()
     }
     Shortcut {
         sequence: win._kbd("task.new")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        // In Notes, Ctrl+N is a new note, as in every editor (dogfood
-        // 2026-10-20); a task everywhere else.
+        // Create within the current knowledge view, otherwise a task.
         onActivated: {
-            if (AppController.currentView === "notes" && !win._panelOpen) win.runCommand("notes.new");
+            if (win._inKnowledge) win.runCommand("notes.new");
             else win.newTask("");
         }
     }
@@ -3909,120 +4097,124 @@ ApplicationWindow {
         sequence: win._kbd("quick-capture")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: quickCapture.open()
+        autoRepeat: false
+        onActivated: win._showQuickCapture("task")
     }
     Shortcut {
         sequence: win._kbd("quick-capture-notes")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: quickCaptureNotes.open()
+        autoRepeat: false
+        onActivated: win._showQuickCapture("note")
     }
     Shortcut {
         sequence: win._kbd("companion.open")
         context: Qt.ApplicationShortcut
+        autoRepeat: false
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win._summonCompanion()
     }
     Shortcut {
         sequence: win._kbd("devtools.open")
         context: Qt.ApplicationShortcut
+        autoRepeat: false
         enabled: sequence.length > 0 && win._globalKeysOn && AppController.devTools.devUtils !== false
         onActivated: win._summonDevTools()
     }
     Shortcut {
         sequence: win._kbd("retro.open")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn && AppController.devTools.retrospective !== false
         onActivated: win._ensureDialog(retroDialogLoader).showNow()
     }
     Shortcut {
         sequence: win._kbd("section.today")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("section.today")
     }
     Shortcut {
         sequence: win._kbd("section.tasks")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("section.tasks")
     }
     Shortcut {
         sequence: win._kbd("section.knowledge")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("section.knowledge")
     }
     // The Calendar's own place (dogfood 2026-10-22), on the zoom left last.
     Shortcut {
         sequence: win._kbd("section.calendar")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("section.calendar")
     }
     Shortcut {
         sequence: win._kbd("view.board")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: { win.leaveSavedView(); AppController.currentView = "board"; }
     }
     Shortcut {
         sequence: win._kbd("view.timeline")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: AppController.currentView = "list"
     }
     Shortcut {
         sequence: win._kbd("view.week")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: AppController.currentView = "week"
     }
     Shortcut {
         sequence: win._kbd("view.month")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: AppController.currentView = "month"
     }
     Shortcut {
         sequence: win._kbd("view.docs")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("view.docs")
     }
     Shortcut {
         sequence: win._kbd("view.notes")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("view.notes")
     }
     Shortcut {
         sequence: win._kbd("view.settings")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: AppController.currentView = "settings"
     }
     Shortcut {
         sequence: win._kbd("view.archive")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.openArchive()
     }
     Shortcut {
         sequence: win._kbd("theme.toggle")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: AppController.theme = (Theme.slot === "dark" ? "light" : "dark")
     }
     Shortcut {
         sequence: win._kbd("person.new")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: personPicker.open_()
     }
     Shortcut {
         sequence: win._kbd("profile.new")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: profileEditor.showCreate()
     }
@@ -4031,26 +4223,26 @@ ApplicationWindow {
     // the workspace under the caret (IDIOT-SHELL-7).
     Shortcut {
         sequence: win._kbd("profile.next")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn && !win._typing
         onActivated: win._cycleProfile(1)
     }
     Shortcut {
         sequence: win._kbd("profile.prev")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn && !win._typing
         onActivated: win._cycleProfile(-1)
     }
     Shortcut {
         objectName: "vim-escape"
         sequence: "Ctrl+["
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: win._typing && !win._focusInPopup && !win._modalOpen && !win.shortcutRecording
         onActivated: win.focusActiveView()
     }
     Shortcut {
         sequence: win._kbd("profile.exportMd")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: AppController.copyActiveProfileMarkdownToClipboard()
     }
@@ -4060,7 +4252,7 @@ ApplicationWindow {
     // compete for the same key.
     Shortcut {
         sequence: win._kbd("focus.immersion")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && (win._globalKeysOn || AppController.immersion)
                  && !!(AppController.safety && AppController.safety.immersion)
         onActivated: win.toggleImmersion()
@@ -4069,45 +4261,45 @@ ApplicationWindow {
     // Settings → Hotkeys, and they run what the palette runs.
     Shortcut {
         sequence: win._kbd("timeMachine.open")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("timeMachine.open")
     }
     Shortcut {
         sequence: win._kbd("standup.draft")
-        context: Qt.ApplicationShortcut
-        enabled: sequence.length > 0 && win._globalKeysOn && !!(AppController.safety && AppController.safety.standupDraft)
+        context: Qt.WindowShortcut
+        enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("standup.draft")
     }
     Shortcut {
         sequence: win._kbd("recap.open")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("recap.open")
     }
     Shortcut {
         sequence: win._kbd("endOfDay.open")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("endOfDay.open")
     }
     Shortcut {
         sequence: win._kbd("welcome.replay")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("welcome.replay")
     }
     Shortcut {
         sequence: win._kbd("example.open")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("example.open")
     }
     Shortcut {
         sequence: "Escape"
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: AppController.immersion && !win._viewKeysBlocked && AppController.selectionCount === 0
-                 && !(AppController.currentView === "board" && !!boardLoader.item && boardLoader.item["cursorVisible"] === true)
+                 && !(AppController.currentView === "board" && !!win._boardItem && win._boardItem.cursorVisible)
         onActivated: AppController.stopImmersion()
     }
     // Interface scale (APP-168) from the keyboard: a step of Theme.scaleSteps
@@ -4151,32 +4343,32 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: win._kbd("profile.weeklyReport")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: weeklyRecap.showReport()
     }
     Shortcut {
         sequence: win._kbd("sync.all")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: AppController.syncNow()
     }
     Shortcut {
         sequence: win._kbd("tweaks.open")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("settings:appearance")
     }
     Shortcut {
         sequence: win._kbd("profile.open")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         autoRepeat: false
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("profile.open")
     }
     Shortcut {
         sequence: win._kbd("app.report")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         autoRepeat: false
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("app.report")
@@ -4191,7 +4383,7 @@ ApplicationWindow {
     Shortcut {
         autoRepeat: false
         sequence: win._kbd("workspace.customize")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("workspace.customize")
     }
@@ -4199,13 +4391,13 @@ ApplicationWindow {
     Shortcut {
         objectName: "shortcut-log-open"
         sequence: win._kbd("log.open")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win._ensureDialog(eventLogLoader).showNow()
     }
     Shortcut {
         sequence: win._kbd("hotkeys.open")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.openCheatSheet()
     }
@@ -4213,13 +4405,13 @@ ApplicationWindow {
     // KeyRouter runs, so it stands down while anything takes typed text.
     Shortcut {
         sequence: win._kbd("undo")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         // Not behind an open editor or dialog: it would change what the dialog
         // is showing (and could delete the task being edited). Inside a text
         // field Ctrl+Z belongs to the field, which takes it first.
         enabled: sequence.length > 0 && win._globalKeysOn && !win._overlayOpen
             && (Workspace.editMode ? Workspace.canUndo && !win._typing && !win._focusInPopup : AppController.hasPendingUndo)
-            && !(boardLoader.item && boardLoader.item.dialogOpen === true)
+            && !(win._boardItem && win._boardItem.dialogOpen)
         // In the open document it is the document's undo (IDIOT-DOC-17). In
         // Knowledge, past the note's own edits, it is the app's, said with a
         // Redo beside it (dogfood 2026-10-30).
@@ -4233,15 +4425,15 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: win._kbd("redo")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn && !win._overlayOpen
             && (Workspace.editMode ? Workspace.canRedo && !win._typing && !win._focusInPopup : AppController.canRedo)
-            && !(boardLoader.item && boardLoader.item.dialogOpen === true)
+            && !(win._boardItem && win._boardItem.dialogOpen)
         onActivated: Workspace.editMode ? Workspace.redoLayout() : AppController.redo()
     }
     Shortcut {
         sequence: win._kbd("search.focus")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         // Not behind a panel: the filter is under the scrim (IDIOT-DOC-4).
         enabled: sequence.length > 0 && win._globalKeysOn && !win._panelOpen
         onActivated: win._focusSearch()
@@ -4249,17 +4441,9 @@ ApplicationWindow {
 
     Shortcut {
         sequence: win._kbd("selection.selectAll")
-        context: Qt.ApplicationShortcut
-        enabled: sequence.length > 0 && !win._viewKeysBlocked
-            && (AppController.currentView === "board"
-                || AppController.currentView === "list"
-                || AppController.currentView === "day"
-                || AppController.currentView === "week"
-)
-        onActivated: {
-            const v = win.activeViewItem();
-            if (v && v.selectAllVisible) v.selectAllVisible();
-        }
+        context: Qt.WindowShortcut
+        enabled: sequence.length > 0 && win._keyLive("selection.selectAll")
+        onActivated: win.runShortcut("selection.selectAll")
     }
     // Esc lets go of the selection and, on the board, of the keyboard
     // cursor — last. It stays out of the way (enabled only when there is
@@ -4268,7 +4452,7 @@ ApplicationWindow {
     // closes the editor or the menu, the next one lets go of the selection.
     Shortcut {
         sequence: win._kbd("selection.clearSel")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && !win._viewKeysBlocked
             && (AppController.selectionCount > 0 || win._boardCursorShown())
         onActivated: {
@@ -4280,7 +4464,7 @@ ApplicationWindow {
     // panel…) hands the keyboard back to the view.
     Shortcut {
         sequence: "Escape"
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         // Not with a panel open: the panel's own Esc below takes it, and two
         // enabled Escape shortcuts are ambiguous to Qt — neither ran (VERIFY-A-1).
         enabled: !Workspace.editMode && win._focusOnControl && !win._typing && !win._focusInPopup && !win._overlayOpen && !win._panelOpen
@@ -4297,7 +4481,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Escape"
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: !Workspace.editMode && AppController.currentView === "settings" && !win._focusInSettings && !win._focusOnControl
                  && !win._typing && !win._focusInPopup && !win._overlayOpen && !win._panelOpen && !win._modalOpen
                  && !win._dimmerShown && !win.shortcutRecording && !splash.waiting && AppController.selectionCount === 0
@@ -4306,7 +4490,7 @@ ApplicationWindow {
     // Esc backs out one layer at a time and never drops a dirty layout.
     Shortcut {
         sequence: "Escape"
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: Workspace.editMode && !win._typing && !win._focusInPopup && !win._overlayOpen
                  && !win._panelOpen && !win._modalOpen && !win._dimmerShown
                  && !win.shortcutRecording && !splash.waiting && !AppController.immersion
@@ -4320,14 +4504,14 @@ ApplicationWindow {
     // "Esc back" is never a dead key (IDIOT-DOC-4).
     Shortcut {
         sequence: "Escape"
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: win._panelOpen && !win._focusInPanel && !win._typing && !win._focusInPopup && !win._overlayOpen
                  && !win._dimmerShown && !win.shortcutRecording && !splash.waiting
         onActivated: win.focusActiveView()
     }
     Shortcut {
         sequence: win._kbd("selection.deleteSel")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && !win._viewKeysBlocked && !win._inKnowledge
             && (AppController.selectionCount > 0 || win._cursorTaskId().length > 0 || win._cursorEventId().length > 0)
         onActivated: win.deleteKeyTasks()
@@ -4347,7 +4531,7 @@ ApplicationWindow {
     // A calendar view is week or month; the day panel follows the same selected
     // date, so moving it moves everything that is on screen.
     component CalKey: Shortcut {
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequences.length > 0 && !win._viewKeysBlocked
             && ["day", "week", "month"].indexOf(AppController.currentView) >= 0
     }
@@ -4358,7 +4542,7 @@ ApplicationWindow {
     // G opened go-to-date over the profile menu and a "Delete column?"
     // confirm, Alt+← moved the day from the header search (SHELL-3).
     component DayKey: Shortcut {
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequences.length > 0 && !win._viewKeysBlocked && !win._popupJustClosed
             && ["today", "board", "list", "day", "week", "month"].indexOf(AppController.currentView) >= 0
     }
@@ -4389,7 +4573,7 @@ ApplicationWindow {
     // of the selected day, named before it exists.
     Shortcut {
         sequences: [win._kbd("cal.newEvent")]
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         // Behind a modal, a menu or a view's own dialog it stands down like
         // every other global key; it used to open over a delete confirmation
         // (SHELL-2, audit 2026-09-30). In a text field AltGrGuard keeps the
@@ -4448,8 +4632,11 @@ ApplicationWindow {
     // (APP-249): the task that has the keyboard (or the pointer) moves a day,
     // a week, or a grid step. Ctrl+arrows are the board's own card moves;
     // these are live only in the three views that drag dates.
-    readonly property bool _moveKeysOn: !win._viewKeysBlocked
-        && ["day", "week", "month"].indexOf(AppController.currentView) >= 0
+    readonly property bool _moveKeysOn: {
+        if (win._viewKeysBlocked || !win._calendarViews.includes(AppController.currentView)) return false;
+        const view = win.activeViewItem();
+        return !!view && typeof view.moveKeyTaskByDays === "function" && typeof view.moveKeyTaskByTime === "function";
+    }
     function _moveViewTask(days, steps) {
         const v = win.activeViewItem();
         if (!v) return;
@@ -4458,37 +4645,37 @@ ApplicationWindow {
     }
     Shortcut {
         sequences: [win._kbd("cal.taskEarlier")]
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: win._moveKeysOn && win._kbd("cal.taskEarlier").length > 0
         onActivated: win._moveViewTask(-1, 0)
     }
     Shortcut {
         sequences: [win._kbd("cal.taskLater")]
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: win._moveKeysOn && win._kbd("cal.taskLater").length > 0
         onActivated: win._moveViewTask(1, 0)
     }
     Shortcut {
         sequences: [win._kbd("cal.taskEarlierWeek")]
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: win._moveKeysOn && win._kbd("cal.taskEarlierWeek").length > 0
         onActivated: win._moveViewTask(-7, 0)
     }
     Shortcut {
         sequences: [win._kbd("cal.taskLaterWeek")]
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: win._moveKeysOn && win._kbd("cal.taskLaterWeek").length > 0
         onActivated: win._moveViewTask(7, 0)
     }
     Shortcut {
         sequences: [win._kbd("cal.taskTimeEarlier")]
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: win._moveKeysOn && win._kbd("cal.taskTimeEarlier").length > 0
         onActivated: win._moveViewTask(0, -1)
     }
     Shortcut {
         sequences: [win._kbd("cal.taskTimeLater")]
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: win._moveKeysOn && win._kbd("cal.taskTimeLater").length > 0
         onActivated: win._moveViewTask(0, 1)
     }
@@ -4524,15 +4711,18 @@ ApplicationWindow {
         target: eventLogLoader.item
         ignoreUnknownSignals: true
         function onEntryActivated(entry) {
-            if (entry.settingsItem) win.openSettingsItem(entry.settingsItem);
-            else win.openLogEntry(entry);
+            if (entry.settingsItem) {
+                win.openSettingsItem(entry.settingsItem);
+                if (entry.queue) win._rememberReviewReturn(entry.queue, null, null);
+            } else win.openLogEntry(entry);
         }
         function onInboxActivated(entry) { win.showInboxEntry(entry); }
     }
 
     WeeklyRecapDialog {
         id: weeklyRecap
-        onReportRequested: (title, markdown, profileId) => win._ensureDialog(standupDraftLoader).showReport(title, markdown, profileId)
+        onReportRequested: (title, markdown, profileId, scope) =>
+            win._ensureDialog(standupDraftLoader).showReport(title, markdown, profileId, true, "", scope)
         onTaskActivated: (id) => win.showTask(AppController.taskById(id))
         onStandupDraftRequested: win._ensureDialog(standupDraftLoader).showNow()
         onRetroRequested: win._ensureDialog(retroDialogLoader).showNow()
@@ -4593,7 +4783,8 @@ ApplicationWindow {
         function showProblem() {
             const p = AppController.keychainProblem;
             if (!p || !p.name || p.dismissed) {
-                if (item && item.visible) item.close();
+                const card = item as KeychainDialog;
+                if (card && card.visible) card.close();
                 return;
             }
             const dlg = win._ensureDialog(keychainCardLoader);
@@ -4627,12 +4818,16 @@ ApplicationWindow {
         ignoreUnknownSignals: true
         function onNoticeRequested(text) { toast.show(text, "success"); }
     }
+    function openTrackerConnection(providerId) {
+        win.openSettingsItem({ section: "integrations", objectName: "int-card-" + providerId,
+                               focusName: "int-connection-" + providerId });
+    }
     function openTrackerProfile(providerId) {
         win.openSettingsItem({ section: "integrations", objectName: "int-card-" + providerId, focusName: "int-profile-" + providerId });
     }
     SyncPopover {
         id: syncPopover
-        onSignInRequested: providerId => win.openSettingsItem({ section: "integrations", objectName: "int-card-" + providerId })
+        onSignInRequested: providerId => win.openTrackerConnection(providerId)
         onProfileRequested: providerId => win.openTrackerProfile(providerId)
     }
     WhatsNewDialog {
@@ -4679,17 +4874,16 @@ ApplicationWindow {
     // A block's "Schedule..." and s on a tray row (A1-19): the "when" field,
     // under the tray row it came from, not at the window's corner (F2-NEW-3).
     function scheduleFromCalendar(id) {
-        schedulePopup.openFor([id], "scheduled");
         const tray = win._trayItem();
-        win._placeUnderCard(schedulePopup, id, tray ? tray.rowItem(id) : null);
+        win.openScheduleFor([id], "plan", tray ? tray.rowItem(id) : null);
     }
 
     function _trayItem() {
         // The calendar lens hands its inner grid to activeViewItem(); the
         // tray sits beside that grid, so look from the lens itself.
-        const outer = calendarLoader.visible ? calendarLoader.item : null;
+        const outer = calendarLoader.visible ? calendarLoader.item as CalendarView : null;
         const inner = win.activeViewItem();
-        const v = outer && outer.objectName === "calendar-view" && outer["calendarView"] === inner ? outer : inner;
+        const v = outer && outer.calendarView === inner ? outer : inner;
         if (!v) return null;
         const stack = [v];
         while (stack.length > 0) {
@@ -4728,7 +4922,7 @@ ApplicationWindow {
         const kids = it ? it.children : [];
         for (let i = 0; i < kids.length; i++) {
             const k = kids[i];
-            if (!k.visible || k.enabled === false) continue;
+            if (!k || !k.visible || k.enabled === false) continue;
             if (k.activeFocusOnTab === true) return k;
             const r = win._firstTabStop(k);
             if (r) return r;
@@ -4792,13 +4986,13 @@ ApplicationWindow {
     }
     Shortcut {
         sequences: [win._kbd("region.next")]
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequences.length > 0 && win._keyLive("region.next")
         onActivated: win.focusRegion(1)
     }
     Shortcut {
         sequences: [win._kbd("region.prev")]
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequences.length > 0 && win._keyLive("region.prev")
         onActivated: win.focusRegion(-1)
     }
@@ -4813,12 +5007,19 @@ ApplicationWindow {
             schedDatePicker.x = Math.max(Theme.spXs, Math.min(schedulePopup.x, win.contentItem.width - schedDatePicker.width - Theme.spXs));
             schedDatePicker.y = Math.max(Theme.spXs, Math.min(schedulePopup.y, win.contentItem.height - schedDatePicker.height - Theme.spXs));
         }
-        onClosed: Qt.callLater(win.returnFocusHome)
+        onClosed: {
+            if (schedDatePicker.visible) schedDatePicker.close();
+            Qt.callLater(win.returnFocusHome);
+        }
     }
     DatePickerPopup {
         id: schedDatePicker
         objectName: "schedule-date"
         withTimes: true
+        requireTime: !!schedulePopup.reminder
+        minimumDate: requireTime ? AppController.today : new Date(NaN)
+        excludedTaskIds: schedulePopup.taskIds
+        onClosed: if (schedulePopup.visible) schedulePopup.focusInput()
         onPickedAt: (value, timed) => schedulePopup.applyDate(value, timed)
     }
 
@@ -4846,99 +5047,44 @@ ApplicationWindow {
         onTyped: (text) => topBar.typeAhead(text)
     }
 
-    // The board's and the list's keys: not while typing, a popup or a
-    // card's menu is up (its arrows and letters belong to it).
-    readonly property bool _boardKeysOn: !win._viewKeysBlocked && win._cursorOn(win.activeViewItem())
-    readonly property bool _boardOrList: AppController.currentView === "board" || AppController.currentView === "list"
     // The list's query comes from the window (APP-263); see the Bindings
     // beside the view loaders.
     readonly property bool _listOn: AppController.currentView === "list" && listLoader.item !== null
+    // Fixed aliases share the exact same command, selection mode and surface
+    // as the active keymap. Register each sequence only once.
     component BoardKey: Shortcut {
-        context: Qt.ApplicationShortcut
-        // Not while a card's menu is up: its arrows and letters belong to it.
-        // The list (APP-263) walks with the same keys.
-        enabled: sequences.length > 0 && win._boardKeysOn
+        required property string command
+        property string fixedKey: ""
+        readonly property string mappedKey: win._kbd(command)
+        context: Qt.WindowShortcut
+        sequences: fixedKey && fixedKey !== mappedKey ? (mappedKey ? [fixedKey, mappedKey] : [fixedKey])
+                 : mappedKey ? [mappedKey] : []
+        enabled: sequences.length > 0 && win._cursorLive(command, mappedKey)
+        onActivated: {
+            if (command === "board.open" && Date.now() < win._returnGuardUntil) return;
+            win.runShortcut(command);
+        }
     }
 
-    BoardKey {
-        sequences: [win._kbd("board.cursorDown"), "Down"]
-        onActivated: { const b = win.activeViewItem(); if (b && b.moveCursor) b.moveCursor(0, 1); }
-    }
-    BoardKey {
-        sequences: [win._kbd("board.cursorUp"), "Up"]
-        onActivated: { const b = win.activeViewItem(); if (b && b.moveCursor) b.moveCursor(0, -1); }
-    }
-    BoardKey {
-        sequences: [win._kbd("board.cursorLeft"), "Left"]
-        onActivated: { const b = win.activeViewItem(); if (b && b.moveCursor) b.moveCursor(-1, 0); }
-    }
-    BoardKey {
-        sequences: [win._kbd("board.cursorRight"), "Right"]
-        onActivated: { const b = win.activeViewItem(); if (b && b.moveCursor) b.moveCursor(1, 0); }
-    }
-    BoardKey {
-        sequences: [win._kbd("board.open"), "Enter"]
-        onActivated: { const b = win.activeViewItem(); if (b && b.openCursor) b.openCursor(); }
-    }
-    BoardKey {
-        sequences: [win._kbd("board.toggleSelect")]
-        onActivated: { const b = win.activeViewItem(); if (b && b.toggleCursorSelection) b.toggleCursorSelection(); }
-    }
-    BoardKey {
-        sequences: [win._kbd("board.moveDown")].concat(win._boardOrList ? ["Ctrl+Down"] : [])
-        onActivated: { const b = win.activeViewItem(); if (b && b.moveCursorCard) b.moveCursorCard(0, 1); }
-    }
-    BoardKey {
-        sequences: [win._kbd("board.moveUp")].concat(win._boardOrList ? ["Ctrl+Up"] : [])
-        onActivated: { const b = win.activeViewItem(); if (b && b.moveCursorCard) b.moveCursorCard(0, -1); }
-    }
-    BoardKey {
-        sequences: [win._kbd("board.moveLeft")].concat(win._boardOrList ? ["Ctrl+Left"] : [])
-        onActivated: { const b = win.activeViewItem(); if (b && b.moveSelectionOrCard) b.moveSelectionOrCard(-1); }
-    }
-    BoardKey {
-        sequences: [win._kbd("board.moveRight")].concat(win._boardOrList ? ["Ctrl+Right"] : [])
-        onActivated: { const b = win.activeViewItem(); if (b && b.moveSelectionOrCard) b.moveSelectionOrCard(1); }
-    }
-    // Selecting from the keyboard (APP-128).
-    BoardKey {
-        sequences: [win._kbd("board.selectDown")]
-        onActivated: { const b = win.activeViewItem(); if (b && b.extendSelection) b.extendSelection(1); }
-    }
-    BoardKey {
-        sequences: [win._kbd("board.selectUp")]
-        onActivated: { const b = win.activeViewItem(); if (b && b.extendSelection) b.extendSelection(-1); }
-    }
-    BoardKey {
-        sequences: [win._kbd("board.selectColumnLeft")]
-        onActivated: { const b = win.activeViewItem(); if (b && b.selectColumnAndStep) b.selectColumnAndStep(-1); }
-    }
-    BoardKey {
-        sequences: [win._kbd("board.selectColumnRight")]
-        onActivated: { const b = win.activeViewItem(); if (b && b.selectColumnAndStep) b.selectColumnAndStep(1); }
-    }
-    // The card menu, archive and fold, for the card/column the keyboard is on
-    // (TASKS-32 / UX-26).
-    BoardKey {
-        sequences: [win._kbd("board.cardMenu"), "Menu"]
-        onActivated: { const b = win.activeViewItem(); if (b && b.openCursorMenu) b.openCursorMenu(); }
-    }
-    BoardKey {
-        sequences: [win._kbd("board.archive")]
-        onActivated: { const b = win.activeViewItem(); if (b && b.archiveCursor) b.archiveCursor(); }
-    }
-    BoardKey {
-        sequences: [win._kbd("board.collapseColumn")]
-        onActivated: { const b = win.activeViewItem(); if (b && b.toggleCursorColumn) b.toggleCursorColumn(); }
-    }
+    BoardKey { command: "board.cursorDown"; fixedKey: "Down" }
+    BoardKey { command: "board.cursorUp"; fixedKey: "Up" }
+    BoardKey { command: "board.cursorLeft"; fixedKey: "Left" }
+    BoardKey { command: "board.cursorRight"; fixedKey: "Right" }
+    BoardKey { command: "board.open"; fixedKey: "Enter" }
+    BoardKey { command: "board.toggleSelect" }
+    BoardKey { command: "board.moveDown"; fixedKey: AppController.currentView === "board" ? "Ctrl+Down" : "" }
+    BoardKey { command: "board.moveUp"; fixedKey: AppController.currentView === "board" ? "Ctrl+Up" : "" }
+    BoardKey { command: "board.moveLeft"; fixedKey: AppController.currentView === "board" ? "Ctrl+Left" : "" }
+    BoardKey { command: "board.moveRight"; fixedKey: AppController.currentView === "board" ? "Ctrl+Right" : "" }
+    BoardKey { command: "board.selectDown" }
+    BoardKey { command: "board.selectUp" }
+    BoardKey { command: "board.selectColumnLeft" }
+    BoardKey { command: "board.selectColumnRight" }
+    BoardKey { command: "board.cardMenu"; fixedKey: "Menu" }
+    BoardKey { command: "board.archive" }
+    BoardKey { command: "board.collapseColumn" }
 
-    // s: the task (or the selection) into the next free slot of the selected
-    // day, as the menu's "Schedule" does; 1–4: priority P0…P3 (keymap.md).
-    function scheduleKeyTasks() {
-        const ids = win._keyTaskIds();
-        for (let i = 0; i < ids.length; i++)
-            AppController.scheduleTaskAtNextFreeSlot(ids[i], AppController.selectedDate);
-    }
+    // 1–4: priority P0…P3 (keymap.md).
     function priorityKeyTasks(p) {
         const ids = win._keyTaskIds();
         // The selection only when it is what the key acts on: with the panel
@@ -4946,48 +5092,21 @@ ApplicationWindow {
         if (!win._panelOpen && AppController.selectionCount > 0) { AppController.setSelectedTasksPriority(p); return; }
         if (ids.length > 0) AppController.setTaskPriority(ids[0], p);
     }
-    readonly property bool _taskKeysOn: win._boardKeysOn
-    // v marks the row on the list (H2-List's hint bar), as Space does.
-    Shortcut {
-        // The catalogue's key, not a letter of its own: a rebound
-        // selection.toggle left a bare V marking rows (review 2026-10-19).
-        // A bare key is the router's (_kbd gives ""), so this only carries a
-        // chord.
-        sequence: win._kbd("selection.toggle")
-        context: Qt.ApplicationShortcut
-        // Vim's own keys; Space marks it in either.
-        enabled: !win._viewKeysBlocked && AppController.currentView === "list" && AppController.keymapScheme === "vim"
-        onActivated: { const v = win.activeViewItem(); if (v && v.toggleCursorSelection) v.toggleCursorSelection(); }
-    }
 
     // Done (APP-268): a bare letter, held back while typing or a popup is up.
     Shortcut {
         sequence: win._kbd("task.done")
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: sequence.length > 0 && !win._viewKeysBlocked && !win._inKnowledge
         onActivated: win.markDone()
     }
     Shortcut {
         sequence: win._kbd("task.openExternal")
-        context: Qt.ApplicationShortcut
-        enabled: sequence.length > 0 && !win._viewKeysBlocked
-            && (AppController.currentView === "board"
-                || AppController.currentView === "list"
-                || AppController.currentView === "day"
-                || AppController.currentView === "week")
-        onActivated: {
-            // One selected card is unambiguous. Otherwise act on whatever the
-            // cursor is over — never on a whole multi-selection, which would
-            // open a browser tab per card.
-            let id = "";
-            if (AppController.selectionCount === 1) {
-                id = AppController.selectedTaskIds[0];
-            } else if (AppController.selectionCount === 0) {
-                const v = win.activeViewItem();
-                if (v && v.hoveredTaskId) id = v.hoveredTaskId;
-            }
-            if (id) AppController.openTaskExternal(id);
-        }
+        context: Qt.WindowShortcut
+        enabled: sequence.length > 0 && !win._inKnowledge && !win._typing && !win._overlayOpen && win._globalKeysOn
+            && (win._panelOpen ? taskDoc.opened && win._focusInPanel
+                : !win._viewKeysBlocked && !!win.activeViewItem() && typeof win.activeViewItem()._actionCardId === "function")
+        onActivated: win.runShortcut("task.openExternal")
     }
 
     Connections {
@@ -5002,14 +5121,55 @@ ApplicationWindow {
     }
 
     // ── Profile import / export via JSON file ──────────────────────────
-    FileDialog {
+    // The native panel can outlive the initiating profile. A trip from
+    // A to B and back must not resurrect the earlier choice.
+    component ProfileFileDialog: FileDialog {
+        id: picker
+        property string ownerId: ""
+        property string suggestedName: ""
+        signal fileChosen(url file)
+        function choose() {
+            if (visible || !AppController.activeProfileId) return;
+            ownerId = AppController.activeProfileId;
+            if (suggestedName) selectedFile = "file:///" + encodeURIComponent(suggestedName);
+            open();
+        }
+        function invalidateIfStale() {
+            if (!ownerId || ownerId === AppController.activeProfileId) return false;
+            ownerId = "";
+            if (visible) close();
+            win.notice(I18n.t("dialog.profileFile.changed"), "warning");
+            return true;
+        }
+        onAccepted: {
+            if (!ownerId || invalidateIfStale()) return;
+            ownerId = "";
+            fileChosen(selectedFile);
+        }
+        onRejected: ownerId = ""
+    }
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() {
+            for (const picker of [exportJsonDialog, importJsonDialog, importIcsDialog, exportIcsDialog])
+                if (picker) picker.invalidateIfStale();
+            if (calendarTransfer && calendarTransfer.visible && calendarTransfer.profileId !== AppController.activeProfileId) {
+                calendarTransfer.close();
+                exportSelection.closePicker();
+                win.notice(I18n.t("dialog.profileFile.changed"), "warning");
+            }
+        }
+    }
+    ProfileFileDialog {
         id: exportJsonDialog
+        objectName: "profile-export-file"
         fileMode: FileDialog.SaveFile
-        nameFilters: ["Tabless profile (*.json)", "All files (*)"]
+        suggestedName: ownerId + ".todocpp.json"
+        nameFilters: [I18n.t("profileImport.filter"), I18n.t("settings.net.allFiles")]
         defaultSuffix: "json"
         title: I18n.t("dialog.exportProfile.title")
-        onAccepted: {
-            if (AppController.profileTransfer.exportFile(selectedFile))
+        onFileChosen: file => {
+            if (AppController.profileTransfer.exportFile(file))
                 exportProgress.restart();
             else
                 win.notice(I18n.t(AppController.profileTransfer.busy ? "profileImport.busy" : "toast.profile.exportFail"), "error");
@@ -5026,33 +5186,37 @@ ApplicationWindow {
             exportProgress.stop();
         }
     }
-    FileDialog {
+    ProfileFileDialog {
         id: importJsonDialog
+        objectName: "profile-import-file"
         fileMode: FileDialog.OpenFile
-        nameFilters: [I18n.t("profileImport.filter"), "All files (*)"]
+        nameFilters: [I18n.t("profileImport.filter"), I18n.t("settings.net.allFiles")]
         title: I18n.t("dialog.importProfile.title")
         // A preview first, nothing is written before its button (R3-080).
-        onAccepted: win._ensureDialog(profileImportLoader).openFor(selectedFile)
+        onFileChosen: file => win._ensureDialog(profileImportLoader).openFor(file)
     }
     Loader { id: profileImportLoader; active: false; source: "ProfileImportDialog.qml" }
 
     // ── Calendar import / export via .ics ──────────────────────────────
-    FileDialog {
+    ProfileFileDialog {
         id: importIcsDialog
+        objectName: "calendar-import-file"
         fileMode: FileDialog.OpenFile
-        nameFilters: ["Calendar (*.ics)", "All files (*)"]
+        nameFilters: [I18n.t("dialog.ics.filter"), I18n.t("settings.net.allFiles")]
         title: I18n.t("dialog.importIcs.title")
-        onAccepted: calendarTransfer.beginImport(selectedFile)
+        onFileChosen: file => calendarTransfer.beginImport(file)
     }
-    FileDialog {
+    ProfileFileDialog {
         id: exportIcsDialog
+        objectName: "calendar-export-file"
         fileMode: FileDialog.SaveFile
-        nameFilters: ["Calendar (*.ics)", "All files (*)"]
+        nameFilters: [I18n.t("dialog.ics.filter"), I18n.t("settings.net.allFiles")]
+        suggestedName: (exportOptions.allProfiles ? "tabless" : ownerId) + ".ics"
         defaultSuffix: "ics"
         title: I18n.t("dialog.exportIcs.title")
         property var exportOptions: ({})
-        onAccepted: {
-            const ok = AppController.exportIcsToFile(selectedFile, exportOptions);
+        onFileChosen: file => {
+            const ok = AppController.exportIcsToFile(file, exportOptions);
             win.notice(ok ? I18n.t("toast.ics.exported") : I18n.t("toast.ics.exportFail"),
                        ok ? "success" : "error");
         }
@@ -5065,7 +5229,7 @@ ApplicationWindow {
         modal: true
         focus: true
         padding: Theme.inset
-        width: Theme.popupWidth(490, QQC.Overlay.overlay)
+        width: Theme.popupWidth(Theme.px(490), QQC.Overlay.overlay)
         height: Math.min(implicitHeight, win.height - Theme.inset * 2)
         background: ModalSurface {}
         Overlay.modal: ModalScrim {}
@@ -5073,6 +5237,11 @@ ApplicationWindow {
         property url source
         property string profileId: ""
         property var review: ({})
+        onAboutToShow: reviewScroller.contentY = 0
+        onOpened: {
+            if (calendarTransfer.importing) transferCancel.forceActiveFocus(Qt.TabFocusReason);
+            else exportSelection.focusRange();
+        }
         function beginImport(file) {
             profileId = AppController.activeProfileId;
             importing = true;
@@ -5091,6 +5260,7 @@ ApplicationWindow {
         function options() { return exportSelection.options(); }
         function refresh() { review = AppController.previewCalendarExport(options()); }
         function proceed() {
+            if (!visible || profileId !== AppController.activeProfileId || !review.token) return;
             close();
             if (importing) {
                 const r = AppController.importIcs(source, false, review.token);
@@ -5099,12 +5269,12 @@ ApplicationWindow {
                            r.skipped || (r.warnings || []).length ? "warning" : "success");
             } else {
                 exportIcsDialog.exportOptions = Object.assign(options(), {token: review.token});
-                exportIcsDialog.currentFile = "file:///" + (exportSelection.everyone ? "tabless" : profileId) + ".ics";
-                exportIcsDialog.open();
+                exportIcsDialog.choose();
             }
         }
         contentItem: ColumnLayout {
             spacing: Theme.spMd
+            Keys.onPressed: event => reviewScroller.scrollPage(event)
             Text {
                 Layout.fillWidth: true
                 color: Theme.text
@@ -5115,70 +5285,62 @@ ApplicationWindow {
                 text: I18n.t(calendarTransfer.importing ? "ics.review.add" : "ics.review.save")
                       .arg(AppController.profileById(calendarTransfer.profileId).name || calendarTransfer.profileId)
             }
-            Flickable {
+            DialogScrollBody {
                 id: reviewScroller
+                objectName: "calendar-transfer-scroll"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                contentWidth: width
-                implicitHeight: reviewContent.implicitHeight
-                clip: true
-                contentHeight: reviewContent.implicitHeight
-                boundsBehavior: Flickable.StopAtBounds
-                QQC.ScrollBar.vertical: ThinScrollBar {}
-                ColumnLayout {
-                    id: reviewContent
-                    width: reviewScroller.width - Theme.spMd
-                    spacing: Theme.spMd
-                    Text {
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
-                        color: Theme.textMuted
-                        font.pixelSize: Theme.fsMd
-                        wrapMode: Text.Wrap
-                        text: I18n.t(calendarTransfer.importing ? "ics.review.local" : "ics.review.named")
-                    }
-                    Text {
-                        visible: calendarTransfer.importing
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
-                        color: Theme.text
-                        wrapMode: Text.WrapAnywhere
-                        font.pixelSize: Theme.fsSm
-                        text: visible ? String(calendarTransfer.source).split("/").pop() : ""
-                    }
-                    CalendarExportOptions {
-                        id: exportSelection
-                        visible: !calendarTransfer.importing
-                        Layout.fillWidth: true
-                        profileId: calendarTransfer.profileId
-                        onChanged: calendarTransfer.refresh()
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        color: Theme.text
-                        font.pixelSize: Theme.fsMd
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        text: calendarTransfer.importing
-                            ? I18n.t("ics.review.new").arg(calendarTransfer.review.imported || 0)
-                              .arg(calendarTransfer.review.updated || 0).arg(calendarTransfer.review.skipped || 0)
-                            : calendarTransfer.review.invalidRange ? I18n.t("ics.review.invalidRange")
-                            : I18n.t("ics.review.count").arg(calendarTransfer.review.count || 0)
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        color: Theme.textMuted
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WrapAnywhere
-                        font.pixelSize: Theme.fsSm
-                        text: (calendarTransfer.review.warnings || []).join("\n")
-                        visible: text.length > 0
-                    }
+                Layout.minimumHeight: 0
+                scrollInset: Theme.spMd
+                Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fsMd
+                    wrapMode: Text.Wrap
+                    text: I18n.t(calendarTransfer.importing ? "ics.review.local" : "ics.review.named")
+                }
+                Text {
+                    visible: calendarTransfer.importing
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    wrapMode: Text.WrapAnywhere
+                    font.pixelSize: Theme.fsSm
+                    text: visible ? String(calendarTransfer.source).split("/").pop() : ""
+                }
+                CalendarExportOptions {
+                    id: exportSelection
+                    visible: !calendarTransfer.importing
+                    Layout.fillWidth: true
+                    profileId: calendarTransfer.profileId
+                    onChanged: calendarTransfer.refresh()
+                }
+                Text {
+                    Layout.fillWidth: true
+                    color: Theme.text
+                    font.pixelSize: Theme.fsMd
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    text: calendarTransfer.importing
+                        ? I18n.t("ics.review.new").arg(calendarTransfer.review.imported || 0)
+                          .arg(calendarTransfer.review.updated || 0).arg(calendarTransfer.review.skipped || 0)
+                        : calendarTransfer.review.invalidRange ? I18n.t("ics.review.invalidRange")
+                        : I18n.t("ics.review.count").arg(calendarTransfer.review.count || 0)
+                }
+                Text {
+                    Layout.fillWidth: true
+                    color: Theme.textMuted
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    font.pixelSize: Theme.fsSm
+                    text: (calendarTransfer.review.warnings || []).join("\n")
+                    visible: text.length > 0
                 }
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
-                PillButton { text: I18n.t("common.cancel"); onClicked: calendarTransfer.close() }
+                PillButton { id: transferCancel; text: I18n.t("common.cancel"); onClicked: calendarTransfer.close() }
                 PillButton {
                     objectName: "calendar-transfer-confirm"
                     primary: true
@@ -5193,50 +5355,121 @@ ApplicationWindow {
     }
 
     // ── Notes as a folder of .md files ─────────────────────────────────
+    // The native picker can outlive a profile change initiated elsewhere.
+    // Capture the owner before showing it, revoke the choice on any switch.
+    property string _vaultPickerOwner: ""
+    function pickVaultFolder(exporting) {
+        if (importVaultDialog.visible || exportVaultDialog.visible) return;
+        win._vaultPickerOwner = AppController.activeProfileId;
+        if (exporting) exportVaultDialog.open();
+        else importVaultDialog.open();
+    }
+    function _acceptVaultChoice() {
+        const owner = win._vaultPickerOwner;
+        win._vaultPickerOwner = "";
+        if (owner && owner === AppController.activeProfileId) return true;
+        win.notice(I18n.t("notes.vault.profileChanged"), "warning");
+        return false;
+    }
     FolderDialog {
         id: importVaultDialog
         title: I18n.t("dialog.importVault.title")
-        onAccepted: win._ensureDialog(vaultImportLoader).openFor(selectedFolder)
+        onAccepted: if (win._acceptVaultChoice()) win._ensureDialog(vaultImportLoader).openFor(selectedFolder)
+        onRejected: win._vaultPickerOwner = ""
     }
     Loader {
         id: vaultImportLoader
         active: false
         source: "VaultImportDialog.qml"
+        property var waitingReports: []
+        function report(r) {
+            if (!r.profileId || r.profileId !== AppController.activeProfileId) return;
+            const review = win._ensureDialog(vaultImportLoader);
+            if (review.visible) vaultImportLoader.waitingReports.push(r);
+            else review.showReport(r);
+        }
+        function nextReport() {
+            if (vaultImportLoader.item && (vaultImportLoader.item as VaultImportDialog).visible) return;
+            while (vaultImportLoader.waitingReports.length) {
+                const r = vaultImportLoader.waitingReports.shift();
+                if (r.profileId !== AppController.activeProfileId) continue;
+                vaultImportLoader.report(r);
+                break;
+            }
+        }
     }
     Connections {
         target: vaultImportLoader.item
         ignoreUnknownSignals: true
-        function onOtherFolderRequested() { importVaultDialog.open(); }
+        function onClosed() { Qt.callLater(vaultImportLoader.nextReport); }
+        function onOtherFolderRequested() { win.pickVaultFolder(false); }
         function onImported(r) {
             if (r.error) { win.notice(r.error, "error"); return; }
             const trouble = r.skipped > 0 || r.conflicts > 0 || r.warnings.length > 0;
-            win.notice(I18n.t("toast.notes.importedFull")
-                       .arg(r.imported).arg(r.updated).arg(r.kept).arg(r.conflicts).arg(r.skipped),
-                       trouble ? "warning" : "success");
+            const changed = r.imported > 0 || r.updated > 0 || r.conflicts > 0 || r.tasksMade > 0;
+            const undo = changed && AppController.hasPendingUndo ? I18n.shortcut("undo") : "";
+            const counts = I18n.t("toast.notes.importedFull")
+                            .arg(r.imported).arg(r.updated).arg(r.kept).arg(r.conflicts).arg(r.skipped);
+            win.notice(counts + (undo ? " · " + I18n.t("undo.action") + " " + undo : ""), trouble ? "warning" : "success");
         }
     }
     FileDialog {
         id: exportVaultDialog
         fileMode: FileDialog.SaveFile
-        nameFilters: ["All files (*)"]
+        nameFilters: [I18n.t("settings.net.allFiles")]
         title: I18n.t("dialog.exportVault.title")
         // The typed name becomes the new folder the notes go into; nothing
         // already in the chosen directory is written over.
         onAccepted: {
+            if (!win._acceptVaultChoice()) return;
             const file = String(selectedFile);
-            const name = decodeURIComponent(file.substring(file.lastIndexOf("/") + 1));
-            AppController.requestNotesExport(currentFolder, name, "");
+            const slash = file.lastIndexOf("/");
+            if (slash < 0 || !file.startsWith("file:")) {
+                win.notice(I18n.t("notes.export.fail"), "error");
+                return;
+            }
+            const name = decodeURIComponent(file.substring(slash + 1));
+            AppController.requestNotesExport(file.substring(0, slash + 1), name, "");
         }
+        onRejected: win._vaultPickerOwner = ""
     }
     Connections {
         target: AppController
+        function onActiveProfileChanged() {
+            vaultImportLoader.waitingReports = vaultImportLoader.waitingReports.filter(r => r.profileId === AppController.activeProfileId);
+            if (!win._vaultPickerOwner || win._vaultPickerOwner === AppController.activeProfileId) return;
+            win._vaultPickerOwner = "";
+            if (importVaultDialog.visible) importVaultDialog.close();
+            if (exportVaultDialog.visible) exportVaultDialog.close();
+            win.notice(I18n.t("notes.vault.profileChanged"), "warning");
+        }
         function onNotesExportReady(r) {
+            const owner = String(r.profileId || "");
+            const incomplete = r.skipped > 0 || r.missingCount > 0;
+            // A worker already writing the chosen snapshot can finish after
+            // a switch. Never show file names or paths in the other profile,
+            // or turn a second, active import review into the export report.
+            if (owner !== AppController.activeProfileId) {
+                const profile = AppController.profileById(owner);
+                const name = profile.name || I18n.t("notes.title");
+                if (!r.error && incomplete && profile.id) {
+                    toast.showWithAction(I18n.t("notes.vault.someSkipped").arg(name), I18n.t("safety.show"), 15, () => {
+                        const show = () => vaultImportLoader.report(r);
+                        if (owner === AppController.activeProfileId) show();
+                        else win.routeProfile(owner, show);
+                    }, "warning");
+                } else {
+                    const failed = !!r.error || r.ok === false || incomplete;
+                    toast.show(I18n.t(failed ? "notes.vault.exportFailedFor" : "notes.vault.exportedFor").arg(name),
+                               failed ? "warning" : "success");
+                }
+                return;
+            }
             if (r.ok !== undefined) {
                 win.notice(I18n.t(r.ok ? "notes.export.done" : "notes.export.fail"), r.ok ? "success" : "error");
                 return;
             }
-            const incomplete = r.skipped > 0 || r.missingCount > 0;
-            if (incomplete && !r.error) win._ensureDialog(vaultImportLoader).showReport(r);
+            if (incomplete && !r.error) vaultImportLoader.report(r);
             win.notice(r.error || I18n.t("notes.vault.exportSummary").arg(r.written).arg(r.attachments)
                        .arg(r.skipped).arg(r.missingCount).arg(r.folder),
                        r.error ? "error" : (incomplete ? "warning" : "success"));
@@ -5313,10 +5546,9 @@ ApplicationWindow {
         // (A1-32); above the task document's Done bar too.
         anchors.bottomMargin: 24 + win._selectionBarSpace + taskDoc.toastLift
                               + (keyPendingBar.visible ? keyPendingBar.height + Theme.spMd : 0)
-        // Dim passive info toasts while a modal popup is open so they don't
-        // obscure dialog footers or buttons.
-        opacity: (Boolean(win._taskEditor && win._taskEditor.opened) || quickCapture.opened || cmdPalette.opened)
-                 && toast.kind === "info" && toast.actionLabel.length === 0 ? 0.15 : 1.0
+        // Suppress passive receipts under the next operation. Undo, errors
+        // and actions that require a decision remain reachable.
+        visible: !(toast.passive && (win._overlayOpen || win._modalOpen || win._panelOpen))
         Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         z: 100
     }

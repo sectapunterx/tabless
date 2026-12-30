@@ -80,6 +80,28 @@ TestCase {
         compare(TaskDates.intervalTitle("every:2:month"), "Every 2 months");
     }
 
+    function test_hiding_the_clock_does_not_merge_two_different_times() {
+        const day = new Date(2027, 0, 7, 0, 0);
+        verify(!TaskDates.sameSlot(day, false, day, true));
+        verify(TaskDates.sameSlot(day, true, day, true));
+        verify(isNaN(TaskDates.daysFrom(day, undefined)));
+        compare(TaskDates.recurrenceText(undefined), "");
+        compare(TaskDates.projectedTip(null), "");
+        for (const lang of ["ru", "en"]) {
+            AppController.language = lang;
+            const row = {title: "Review", hour: 9, hasTime: true, repeatKind: "both",
+                         dueAt: new Date(2027, 0, 7, 16, 0), dueHasTime: true};
+            const shortTitle = TaskDates.projectedTitle(row, false);
+            verify(shortTitle.indexOf(I18n.t("list.plan").arg("").trim()) >= 0);
+            verify(shortTitle.indexOf(I18n.t("list.due").arg("").trim()) >= 0);
+            verify(shortTitle.indexOf(" · ") > 0);
+            row.hour = 16;
+            compare(TaskDates.projectedTitle(row, false), I18n.t("list.sameDate").arg("").trim() + " Review");
+            row.hasTime = false;
+            verify(TaskDates.projectedTitle(row, false).includes(" · "));
+        }
+    }
+
     // ── The task document's "Custom interval…" row ──
 
     function test_document_custom_row_sets_an_interval() {

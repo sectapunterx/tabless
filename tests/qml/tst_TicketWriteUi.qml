@@ -1,0 +1,432 @@
+import QtQuick
+import QtTest
+import TodoCpp
+
+// Synthetic controller only. No account, clipboard or network is consulted.
+TestCase {
+    id: tc
+    name: "TicketWriteUi"
+    width: 760
+    height: 480
+    visible: true
+    when: windowShown
+    Item { id: host; anchors.fill: parent }
+    Component {
+        id: ticket
+        TicketDialog {
+            controller: QtObject {
+                property string activeProfileId: "work"
+                property var appSettings: ({integrations:{}})
+                    property var available: [
+                        {key:"jira1", address:"jira/work", provider:"jira", name:"Jira", account:"Разработка", site:"https://issues.example.test", project:"PAY", write:true},
+                        {key:"git2", address:"git/work", provider:"gitlab", name:"GitLab", account:"Сборка", site:"https://code.example.test", project:"work/api", write:false}
+                    ]
+                    property var drafts: ({})
+                    property var sent: []
+                    property string route: ""
+                    property string peopleRequest: ""
+                    signal activeProfileChanged()
+                    signal mrRevisionChanged()
+                    signal jiraFormPeopleFound(string request, var users, string error)
+                    signal ticketActionFinished(string id, string source, var result, string error)
+                    function trackerSettingsRequested(provider, row) { route = provider + "|" + row; }
+                    function searchJiraFormPeople(id, address, project, issue, field, query, token) { peopleRequest = token; }
+                    function ticketSources(id) { return available; }
+                    function ticketDraft(id, source) { return drafts[source] || {}; }
+                    function taskById(id) { return {id:id,title:"Исправить таймауты запроса при смене VPN"}; }
+                    function saveTicketDraft(id, source, data) { drafts[source] = data; }
+                    function ticketAction(id, source, action, data) { sent = sent.concat([{id, source, action, data}]); }
+                    function jiraForm() {
+                        return {stamp:"review-1", project:"PAY", type:"1", types:[{id:"1",label:"Задача"},{id:"2",label:"Подзадача",subtask:true}],
+                            fields:[
+                                {key:"team",label:"Команда",kind:"choice",required:true,options:[{id:"12",label:"Биллинг"},{id:"28",label:"Платформа"}]},
+                                {key:"due",label:"Дата проверки",kind:"date",required:true,options:[]},
+                                {key:"person",label:"Ревьюер",kind:"user",required:false,options:[]}
+                            ]};
+                    }
+                    function reply() { ticketActionFinished("local","jira1",jiraForm(),""); }
+            }
+        }
+    }
+
+    function start() {
+        const dialog = createTemporaryObject(ticket, host);
+        dialog.start("local");
+        tryCompare(dialog, "opened", true);
+        return dialog;
+    }
+    function check(dialog) {
+        dialog.request("form");
+        compare(dialog.controller.sent[0].action, "form");
+        compare(dialog.controller.sent[0].data.body, undefined);
+        compare(dialog.controller.sent[0].data.title, undefined);
+        dialog.controller.reply();
+        const fields = findChild(dialog, "ticket-fields");
+        fields.put("team", "12");
+        fields.put("due", "2026-12-30");
+        verify(dialog.ready);
+        return fields;
+    }
+
+    function test_lookup_hides_private_draft_and_reopening_the_form_restores_it() {
+        const dialog = start();
+        const api = dialog.controller;
+        const body = findChild(dialog, "ticket-body");
+        body.text = "Body only for the new issue";
+        const fields = check(dialog);
+        compare(api.drafts.jira1.values.team, "12");
+        dialog.switchMode(false);
+        const project = findChild(dialog, "ticket-project");
+        const key = findChild(dialog, "ticket-key");
+        project.text = "OPS";
+        project.textEdited();
+        key.text = "OPS-188";
+        dialog.request("lookup");
+        compare(api.sent[1].data, {project:"OPS",lookup:"OPS-188"});
+        api.ticketActionFinished("local","jira1",{},"Not found");
+        dialog.switchMode(true);
+        compare(project.text, "PAY");
+        compare(body.text, "Body only for the new issue");
+        verify(fields.summary().includes("Биллинг"));
+        dialog.switchMode(false);
+        compare(key.text, "OPS-188");
+        compare(project.text, "OPS");
+        dialog.selectSource(1);
+        compare(body.text, "");
+        verify(!dialog.canCreate);
+        dialog.selectSource(0);
+        compare(body.text, "Body only for the new issue");
+        compare(dialog.values.due, "2026-12-30");
+        verify(!dialog.ready);
+        dialog.switchMode(false);
+        compare(key.text, "OPS-188");
+        dialog.close();
+    }
+
+    function test_long_project_does_not_change_its_target_when_the_draft_is_restored() {
+        const dialog = createTemporaryObject(ticket, host);
+        const api = dialog.controller;
+        const project = "enterprise/".repeat(3000) + "wallet";
+        api.drafts.git2 = {pending:true, project:project, title:"Fix", receipt:"23", body:"Git draft"};
+        dialog.start("local");
+        tryCompare(dialog, "opened", true);
+        compare(dialog.projectKey.length, project.length);
+        verify(dialog.projectKey.endsWith("/wallet"));
+        const address = findChild(dialog, "ticket-recovery-address");
+        tryVerify(() => address.visible && address.lineCount > 1 && !address.truncated);
+        verify(address.text.startsWith(project) && address.text.endsWith("#23"));
+        verify(!findChild(dialog, "ticket-project").visible && !findChild(dialog, "ticket-key").visible);
+        findChild(dialog, "ticket-lookup").clicked();
+        compare(api.sent.length, 1);
+        compare(api.sent[0].action, "verify");
+        compare(api.sent[0].data.project.length, project.length);
+    }
+
+    function test_project_and_type_changes_guard_the_previous_fields() {
+        const dialog = start();
+        check(dialog);
+        const api = dialog.controller;
+        const project = findChild(dialog, "ticket-project");
+        const change = findChild(dialog, "ticket-change-form");
+        const selector = findChild(dialog, "ticket-type");
+        tryCompare(project, "readOnly", true);
+        selector.currentIndex = 1;
+        selector.activated(1);
+        tryCompare(change, "opened", true);
+        verify(change.fact.includes("Биллинг"));
+        keyClick(Qt.Key_Escape);
+        tryCompare(change, "visible", false);
+        compare(selector.currentIndex, 0);
+        compare(dialog.values.team, "12");
+        findChild(dialog, "ticket-change-project").clicked();
+        tryCompare(change, "opened", true);
+        keyClick(Qt.Key_Return);
+        tryCompare(change, "visible", false);
+        verify(dialog.ready);
+        dialog.change("2");
+        tryCompare(change, "opened", true);
+        findChild(change, "ticket-confirm-change").clicked();
+        compare(api.sent[1].action, "form");
+        compare(api.sent[1].data.type, "2");
+        compare(api.drafts.jira1.values, {});
+        api.ticketActionFinished("local","jira1",{},"Offline");
+        verify(!dialog.ready && !dialog.busy);
+        compare(api.drafts.jira1.title, api.taskById("local").title);
+        dialog.close();
+    }
+
+    function test_explicit_confirmation_uses_only_the_reviewed_form_and_current_source() {
+        const dialog = start();
+        const api = dialog.controller;
+        const body = findChild(dialog, "ticket-body");
+        body.text = "Approved text";
+        const fields = check(dialog);
+        dialog.ask();
+        const confirm = findChild(dialog, "ticket-confirm");
+        tryCompare(confirm, "opened", true);
+        const send = findChild(confirm, "ticket-confirm-send");
+        verify(send.enabled);
+        verify(confirm.eyebrow.includes("Разработка") && confirm.eyebrow.includes("PAY"));
+        verify(confirm.fact.includes("Биллинг") && confirm.fact.includes("Approved text"));
+        fields.put("team", "28");
+        verify(!send.enabled);
+        verify(!confirm.fact.includes("Платформа"));
+        keyClick(Qt.Key_Escape);
+        tryCompare(confirm, "visible", false);
+        compare(api.sent.length, 1);
+        dialog.ask();
+        tryCompare(confirm, "opened", true);
+        verify(confirm.fact.includes("Платформа"));
+        api.available = [api.available[1]];
+        send.clicked();
+        tryCompare(dialog, "visible", false);
+        compare(api.sent.length, 1);
+    }
+
+    function test_recovery_requires_explicit_remote_and_local_choices_and_rechecks_after_changes() {
+        const dialog = createTemporaryObject(ticket, host);
+        const api = dialog.controller;
+        api.drafts.jira1 = {pending:true, project:"PAY", title:"Fix", body:"Keep private"};
+        dialog.start("local");
+        tryCompare(dialog, "opened", true);
+        dialog.request("find");
+        api.ticketActionFinished("local","jira1",{candidates:[
+            {key:"PAY-88",author:"Anna",created:"2026-03-20T14:12:00Z"},
+            {key:"PAY-23",author:"Boris",created:"2026-03-20T13:03:00Z"}
+        ]}, "");
+        const picker = findChild(dialog, "ticket-resolution");
+        const verifyButton = findChild(dialog, "ticket-lookup");
+        tryVerify(() => picker.visible && picker.activeFocus);
+        compare(findChild(dialog, "ticket-key").text, "");
+        verify(!verifyButton.enabled && picker.textAt(2).includes("PAY-23"));
+        dialog.request("verify");
+        compare(api.sent.length, 1);
+        picker.activated(2);
+        verify(verifyButton.enabled);
+        verifyButton.clicked();
+        compare(api.sent[1], {id:"local",source:"jira1",action:"verify",data:{project:"PAY",lookup:"PAY-23"}});
+        api.drafts.jira1.receipt = "PAY-23";
+        const matches = {key:"PAY-23", url:"https://issues.example.test/browse/PAY-23",localChoices:[
+            {choice:"first",id:"A",title:"Fix",archived:true},
+            {choice:"second",id:"B",title:"Fix",column:"Next"}
+        ]};
+        api.ticketActionFinished("local","jira1",matches,"");
+        verify(!verifyButton.enabled && picker.textAt(1).includes(I18n.t("filter.archived")));
+        picker.activated(2);
+        verifyButton.clicked();
+        compare(api.sent[2].data.localChoice, "second");
+        matches.localChoices[1].choice = "newer";
+        api.ticketActionFinished("local","jira1",matches,"");
+        verify(!verifyButton.enabled);
+        picker.activated(2);
+        verifyButton.clicked();
+        compare(api.sent[3].data.localChoice, "newer");
+        api.ticketActionFinished("local","jira1",{linked:"B",key:"PAY-23",url:matches.url,title:"Fix"},"");
+        verify(!picker.visible && !verifyButton.visible && findChild(dialog, "ticket-open").visible);
+        verify(api.sent.every(request => request.action !== "create" && !request.data.body));
+    }
+
+    function test_recovery_rechecks_a_vanished_copy_and_forgets_only_generated_keys() {
+        const dialog = createTemporaryObject(ticket, host);
+        const api = dialog.controller;
+        api.drafts.jira1 = {pending:true, project:"PAY", title:"Fix", body:"Keep private"};
+        dialog.start("local");
+        tryCompare(dialog, "opened", true);
+        const picker = findChild(dialog, "ticket-resolution");
+        const key = findChild(dialog, "ticket-key");
+        const verifyButton = findChild(dialog, "ticket-lookup");
+        dialog.request("find");
+        api.ticketActionFinished("local","jira1",{candidate:"PAY-88"},"");
+        compare(key.text, "PAY-88");
+        dialog.request("find");
+        api.ticketActionFinished("local","jira1",{},"Offline");
+        verify(!picker.visible && !verifyButton.enabled && !key.text);
+        key.text = "PAY-23";
+        dialog.request("find");
+        api.ticketActionFinished("local","jira1",{},"Offline");
+        compare(key.text, "PAY-23");
+        dialog.request("verify");
+        api.drafts.jira1.receipt = key.text;
+        api.ticketActionFinished("local","jira1",{key:"PAY-23",localChoices:[
+            {choice:"first",id:"A",title:"Fix"}, {choice:"second",id:"B",title:"Fix"}
+        ]}, "");
+        picker.activated(2);
+        verifyButton.clicked();
+        compare(api.sent[4].data.localChoice, "second");
+        api.ticketActionFinished("local","jira1",{},I18n.t("ticketForm.linkFailed"));
+        verify(!picker.visible && verifyButton.enabled && dialog.pending);
+        verifyButton.clicked();
+        compare(api.sent[5].data, {project:"PAY",lookup:"PAY-23"});
+        verify(api.sent.every(request => request.action !== "create"));
+    }
+
+    function test_reopen_starts_at_the_pending_account_and_marks_multiple_outcomes() {
+        const dialog = createTemporaryObject(ticket, host);
+        const api = dialog.controller;
+        api.drafts.git2 = {pending:true, project:"work/api", title:"Fix", receipt:"23", body:"Git draft"};
+        dialog.start("local");
+        tryCompare(dialog, "opened", true);
+        const sources = findChild(dialog, "ticket-source");
+        compare(dialog.source.key, "git2");
+        compare(sources.currentIndex, 1);
+        verify(sources.textAt(1).includes(I18n.t("ticketForm.needsCheck")));
+        compare(findChild(dialog, "ticket-key").text, "23");
+        verify(dialog.pending && !findChild(dialog, "ticket-create").visible);
+        dialog.close();
+        tryCompare(dialog, "visible", false);
+        api.drafts.jira1 = {pending:true, project:"PAY", title:"Fix", body:"Jira draft"};
+        dialog.start("local");
+        tryCompare(dialog, "opened", true);
+        tryVerify(() => sources.activeFocus);
+        verify(sources.textAt(0).includes(I18n.t("ticketForm.needsCheck")));
+        verify(sources.textAt(1).includes(I18n.t("ticketForm.needsCheck")));
+        keyClick(Qt.Key_Space);
+        tryCompare(sources.popup, "opened", true);
+        keyClick(Qt.Key_End);
+        keyClick(Qt.Key_Return);
+        tryCompare(sources.popup, "visible", false);
+        tryVerify(() => findChild(dialog, "ticket-lookup").activeFocus);
+        compare(sources.currentValue, "git2");
+        compare(findChild(dialog, "ticket-body").text, "Git draft");
+        compare(findChild(dialog, "ticket-key").text, "23");
+        verify(dialog.pending && !dialog.canCreate);
+        compare(api.sent.length, 0);
+        findChild(dialog, "ticket-lookup").clicked();
+        compare(api.sent[0].action, "verify");
+        compare(api.sent[0].source, "git2");
+        api.drafts.git2 = {};
+        api.ticketActionFinished("local","git2",{linked:"B",key:"23",title:"Fix"},"");
+        verify(!sources.textAt(1).includes(I18n.t("ticketForm.needsCheck")));
+        verify(sources.textAt(0).includes(I18n.t("ticketForm.needsCheck")));
+        compare(sources.currentIndex, 1);
+        compare(sources.currentValue, "git2");
+        sources.activated(0);
+        verify(dialog.pending && !dialog.receipt);
+        compare(findChild(dialog, "ticket-body").text, "Jira draft");
+        compare(api.sent.length, 1);
+        sources.activated(1);
+        api.drafts.jira1 = {};
+        api.ticketActionFinished("local","jira1",{linked:"A",key:"PAY-88"},"");
+        verify(!sources.textAt(0).includes(I18n.t("ticketForm.needsCheck")));
+        compare(sources.currentIndex, 1);
+        compare(sources.currentValue, "git2");
+        compare(dialog.source.key, "git2");
+        verify(!dialog.linked.linked);
+    }
+
+    function test_unknown_outcome_blocks_repeated_creation_and_allows_verification() {
+        const dialog = start();
+        const api = dialog.controller;
+        check(dialog);
+        dialog.ask();
+        const confirm = findChild(dialog, "ticket-confirm");
+        tryCompare(confirm, "opened", true);
+        findChild(confirm, "ticket-confirm-send").clicked();
+        compare(api.sent.length, 2);
+        compare(api.sent[1].action, "create");
+        api.drafts.jira1 = Object.assign({},api.drafts.jira1,{pending:true,receipt:"PAY-12"});
+        api.ticketActionFinished("local","other",{},"wrong");
+        verify(dialog.busy);
+        api.ticketActionFinished("local","jira1",{},"Disconnected");
+        verify(!dialog.ready && dialog.pending);
+        verify(!findChild(dialog, "ticket-create").visible);
+        dialog.ask();
+        compare(api.sent.length, 2);
+        findChild(dialog, "ticket-lookup").clicked();
+        compare(api.sent[2].action, "verify");
+        compare(api.sent[2].data.lookup, "PAY-12");
+        api.ticketActionFinished("local","jira1",{linked:"target",key:"PAY-12",title:"Verified"},"");
+        tryVerify(() => findChild(dialog, "ticket-open").visible);
+        api.activeProfileId = "personal";
+        api.activeProfileChanged();
+        tryCompare(dialog, "visible", false);
+        compare(findChild(dialog, "ticket-body").text, "");
+        compare(dialog.taskId, "");
+    }
+
+    function test_read_only_opens_creation_rights_for_the_selected_connection() {
+        const dialog = start();
+        const api = dialog.controller;
+        dialog.selectSource(1);
+        verify(!dialog.canCreate);
+        findChild(dialog, "ticket-permissions").clicked();
+        compare(api.route, "gitlab|int-write-create-gitlab");
+        tryCompare(dialog, "visible", false);
+        compare(api.sent.length, 0);
+    }
+
+    function test_unavailable_creation_does_not_send_people_back_to_an_enabled_grant() {
+        const dialog = start();
+        const api = dialog.controller;
+        dialog.selectSource(1);
+        const button = findChild(dialog, "ticket-permissions");
+        verify(button.visible);
+        api.appSettings = {integrations:{gitlab:{writeCreate:true}}};
+        verify(!button.visible && !dialog.canCreate);
+        button.clicked();
+        compare(api.route, "");
+        compare(api.sent.length, 0);
+    }
+
+    function test_form_disambiguates_options_rejects_bad_dates_and_preserves_orphans() {
+        const dialog = start();
+        const fields = check(dialog);
+        const form = dialog.controller.jiraForm();
+        form.fields[0].options[1].label = "Биллинг";
+        dialog.form = form;
+        tryVerify(() => !!findChild(fields, "ticket-choice-team"));
+        const box = findChild(fields, "ticket-choice-team");
+        tryVerify(() => box.textAt(1).includes("12") && box.textAt(2).includes("28"));
+        fields.put("due", "2026-02-29");
+        verify(!fields.complete && fields.feedback.includes("Дата проверки"));
+        fields.put("due", "2028-02-29");
+        verify(fields.complete);
+        fields.put("retired", "saved choice");
+        verify(!fields.complete && fields.summary().includes("saved choice"));
+        tryVerify(() => !!findChild(fields, "ticket-clear-retired"));
+        findChild(fields, "ticket-clear-retired").clicked();
+        verify(fields.complete && dialog.ready);
+        fields.put("person", "a,b");
+        verify(!fields.complete);
+        fields.put("person", "a");
+        verify(fields.complete);
+        dialog.close();
+    }
+
+    function test_optional_controls_follow_required_ones_and_stale_summary_keeps_every_id() {
+        const dialog = start();
+        const fields = check(dialog);
+        const toggle = findChild(fields, "ticket-optional-fields");
+        const due = findChild(fields, "ticket-field-due");
+        tryVerify(() => toggle.visible && toggle.mapToItem(fields, 0, 0).y > due.mapToItem(fields, 0, 0).y);
+        toggle.clicked();
+        tryVerify(() => !!findChild(fields, "ticket-query-person"));
+        fields.put("person", "a");
+        toggle.clicked();
+        verify(findChild(fields, "ticket-query-person").visible);
+        const summary = fields.summaryFor([{key:"env",kind:"many",label:"Target",
+            options:[{id:"one",label:"One"},{id:"two",label:"Two"}]}],{env:"two,retired,one"});
+        compare(summary, "Target · Two (two), retired, One (one)");
+        dialog.close();
+    }
+
+    function test_a_long_description_follows_the_caret_and_tab_reaches_the_next_field() {
+        const dialog = start();
+        check(dialog);
+        const scroll = findChild(dialog, "ticket-form-scroll");
+        const body = findChild(dialog, "ticket-body");
+        body.forceActiveFocus(Qt.TabFocusReason);
+        body.text = "A long source line\n".repeat(120);
+        body.cursorPosition = body.length;
+        tryVerify(() => scroll.contentItem.contentY > 0);
+        tryVerify(() => {
+            const y = body.mapToItem(scroll, 0, body.cursorRectangle.y).y;
+            return y >= 0 && y + body.cursorRectangle.height <= scroll.height;
+        });
+        const saved = body.text;
+        keyClick(Qt.Key_Tab);
+        tryVerify(() => !body.activeFocus);
+        compare(body.text, saved);
+        dialog.close();
+    }
+}

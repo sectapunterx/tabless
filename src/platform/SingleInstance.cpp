@@ -12,6 +12,7 @@
 #include <QThread>
 
 #include <algorithm>
+#include <utility>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -48,7 +49,8 @@ QString SingleInstance::serverName(const QString& dataDir) {
   return QLatin1String(heap::brand::kName) + QLatin1Char('-') + QString::fromLatin1(hash);
 }
 
-SingleInstance::Result SingleInstance::acquire(const QByteArray& message) {
+SingleInstance::Result SingleInstance::acquire(const QByteArray& message, bool waitForHandlers) {
+  m_waitForHandlers = waitForHandlers;
   QDir().mkpath(m_dataDir);
   m_lock = std::make_unique<QLockFile>(m_dataDir + QLatin1Char('/') + QLatin1String(heap::brand::kLockFile));
   // Never stale by age: a heap left open for a week still owns its data. A
@@ -70,11 +72,14 @@ SingleInstance::Result SingleInstance::acquire(const QByteArray& message) {
   AllowSetForegroundWindow(ASFW_ANY);
 #endif
   const QDeadlineTimer deadline(kForwardWindowMs);
-  const QString name = serverName(m_dataDir);
   while(!deadline.hasExpired()) {
-    if(forward(name, message)) {
+    bool dispatched = false;
+    const auto ack = request(m_dataDir, message, kForwardWindowMs, &dispatched);
+    if(dispatched) {
       m_lock.reset();
-      return Result::Forwarded;
+      // A late acknowledgement never justifies a second notification action
+      // or a second toggle of the companion window.
+      return ack && ack->trimmed() == "ok" ? Result::Forwarded : Result::Busy;
     }
     // A headless `tabless-cli` command holds the lock for a moment and never
     // listens: once it lets go, this is the window (DATA-10).
@@ -92,11 +97,12 @@ bool SingleInstance::forwardOnly(const QString& dataDir, const QByteArray& messa
 #ifdef Q_OS_WIN
   AllowSetForegroundWindow(ASFW_ANY);
 #endif
-  const QString name = serverName(QDir(dataDir).absolutePath());
   const QDeadlineTimer deadline(kForwardWindowMs / 2);
   while(!deadline.hasExpired()) {
-    if(forward(name, message)) {
-      return true;
+    bool dispatched = false;
+    const auto ack = request(dataDir, message, kForwardWindowMs / 2, &dispatched);
+    if(dispatched) {
+      return ack && ack->trimmed() == "ok";
     }
     QThread::msleep(100);
   }
@@ -120,8 +126,21 @@ bool SingleInstance::tryLock(bool* unavailable) {
   return false;
 }
 
+bool SingleInstance::ownsLock() const {
+  return m_lock && m_lock->isLocked();
+}
+
+void SingleInstance::declineRequests(QByteArray response) {
+  m_declining = true;
+  setRequestHandler([response = std::move(response)](const QByteArray&, Reply send) {
+    send(response);
+  });
+}
+
 void SingleInstance::setRequestHandler(RequestHandler handler) {
   m_requestHandler = std::move(handler);
+  m_waitForHandlers = false;
+  acceptPending();
 }
 
 std::optional<QByteArray> SingleInstance::request(const QString& dataDir, const QByteArray& line, int timeoutMs, bool* dispatched) {
@@ -175,52 +194,50 @@ bool SingleInstance::listen() {
     qWarning("single instance: cannot listen on %s: %s", qUtf8Printable(name), qUtf8Printable(m_server->errorString()));
     return false;
   }
-  connect(m_server, &QLocalServer::newConnection, this, [this]() {
-    while(QLocalSocket* socket = m_server->nextPendingConnection()) {
-      connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
-      connect(socket, &QLocalSocket::readyRead, this, [this, socket]() {
-        if(!socket->canReadLine()) {
-          return;
-        }
-        const QByteArray line = socket->readLine().trimmed();
-        if(line.startsWith('{') && m_requestHandler) {
-          // One command per connection. The CLI may exit before a background job finishes.
-          disconnect(socket, &QLocalSocket::readyRead, this, nullptr);
-          m_requestHandler(line, [peer = QPointer<QLocalSocket>(socket)](QByteArray reply) {
-            if(!peer || peer->state() != QLocalSocket::ConnectedState) {
-              return;
-            }
-            reply.replace('\n', ' ');
-            peer->write(reply + '\n');
-            peer->flush();
-            peer->disconnectFromServer();
-          });
-          return;
-        }
-        socket->write("ok\n");
-        socket->flush();
-        socket->disconnectFromServer();
-        emit messageReceived(line);
-      });
-    }
-  });
+  connect(m_server, &QLocalServer::newConnection, this, &SingleInstance::acceptPending);
   return true;
 }
 
-bool SingleInstance::forward(const QString& name, const QByteArray& message) {
-  QLocalSocket socket;
-  socket.connectToServer(name);
-  if(!socket.waitForConnected(500)) {
-    return false;
+void SingleInstance::acceptPending() {
+  // The server is listening while QML is still loading. Leave connections
+  // queued until both handlers exist: a premature "ok" would lose a capture
+  // or make a current client conclude that this is a pre-CLI window.
+  if(!m_server || m_waitForHandlers) {
+    return;
   }
-  QByteArray line = message;
-  line.replace('\n', ' ');
-  socket.write(line + '\n');
-  if(!socket.waitForBytesWritten(1000)) {
-    return false;
+  while(QLocalSocket* socket = m_server->nextPendingConnection()) {
+    if(socket->state() != QLocalSocket::ConnectedState) {
+      socket->deleteLater();
+      continue;
+    }
+    connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+    const auto receive = [this, socket]() {
+      if(!socket->canReadLine()) {
+        return;
+      }
+      const QByteArray line = socket->readLine().trimmed();
+      if((m_declining || line.startsWith('{')) && m_requestHandler) {
+        // One command per connection. The CLI may exit before a background job finishes.
+        disconnect(socket, &QLocalSocket::readyRead, this, nullptr);
+        m_requestHandler(line, [peer = QPointer<QLocalSocket>(socket)](QByteArray reply) {
+          if(!peer || peer->state() != QLocalSocket::ConnectedState) {
+            return;
+          }
+          reply.replace('\n', ' ');
+          peer->write(reply + '\n');
+          peer->flush();
+          peer->disconnectFromServer();
+        });
+        return;
+      }
+      socket->write("ok\n");
+      socket->flush();
+      socket->disconnectFromServer();
+      emit messageReceived(line);
+    };
+    connect(socket, &QLocalSocket::readyRead, this, receive);
+    receive();  // A line may already have arrived while the socket waited.
   }
-  // Wait for the acknowledgement, so "Forwarded" means the other side has it.
-  return socket.waitForReadyRead(2000) && socket.readLine().trimmed() == "ok";
 }
 
 }  // namespace heap::platform

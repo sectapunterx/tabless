@@ -439,6 +439,9 @@ TestCase {
         keyClick(Qt.Key_Z);
         keyClick(Qt.Key_A);
         tryVerify(function () { return b.isFolded("todo"); }, 1000);
+        compare(tc.win._cursorTaskId(), "");
+        keyClick(Qt.Key_Delete);
+        verify(!!AppController.taskById("VIM-0").id, "Delete targeted a folded cursor");
         b.selectAllVisible();
         verify(AppController.selectedTaskIds.indexOf("VIM-0") < 0, "Ctrl+A took a card of a folded column");
         AppController.clearSelection();
@@ -446,5 +449,117 @@ TestCase {
         keyClick(Qt.Key_Z);
         keyClick(Qt.Key_A);
         tryVerify(function () { return !b.isFolded("todo"); }, 1000, "z a folded another column");
+    }
+
+    function test_folding_selected_cards_offers_a_way_to_see_them_before_deleting() {
+        const b = boardWithCursor();
+        keyClick(Qt.Key_A, Qt.ControlModifier);
+        tryCompare(AppController, "selectionCount", 2);
+        keyClick(Qt.Key_Z);
+        keyClick(Qt.Key_A);
+        const bar = byName(tc.win.contentItem, "selection-bar");
+        tryCompare(bar, "foldedCount", 2);
+        const reveal = byName(bar, "sel-reveal");
+        tryVerify(() => reveal && reveal.visible && reveal.width > 0 && reveal.height > 0);
+        // The extra action changes the row's implicit width. Hit the first
+        // painted position, after the bar has re-centred around its actions.
+        waitForRendering(reveal);
+        mouseClick(reveal, reveal.width / 2, reveal.height / 2, Qt.LeftButton);
+        tryVerify(() => !b.isFolded("todo") && !reveal.visible);
+        compare(AppController.selectionCount, 2);
+        tc.win.focusActiveView();
+        keyClick(Qt.Key_Delete);
+        tryCompare(AppController, "selectionCount", 0);
+        verify(!AppController.taskById("VIM-0").id && !AppController.taskById("VIM-1").id);
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        tryVerify(() => !!AppController.taskById("VIM-0").id && !!AppController.taskById("VIM-1").id);
+    }
+
+    function withLongColumns(exercise) {
+        const owner = AppController.activeProfileId;
+        const oldGroup = tc.win.listGroupBy;
+        const tasks = [];
+        for (let i = 0; i < 72; ++i)
+            tasks.push({ id: "VIEW-" + i, title: (i % 2 ? "Cat" : "Fox") + " ticket " + i, status: "todo" });
+        AppController.importProfileFromJson(JSON.stringify({profile: {
+            id: "long-board", name: "Long board", tasks: tasks,
+            statuses: [{id: "todo", name: "To do", color: "#878787"}]
+        }}), true);
+        const temporary = AppController.activeProfileId;
+        verify(owner !== temporary);
+        try {
+            tc.win.searchText = "is:open";
+            tc.win.listGroupBy = "flat";
+            for (const lens of ["board", "list"]) {
+                AppController.currentView = lens;
+                tryVerify(() => !!tc.win.activeViewItem()?.moveCursor);
+                tc.win.focusActiveView();
+                const page = tc.win.activeViewItem();
+                page.clearCursor();
+                const view = lens === "board" ? page.columnAnchor("todo") : byName(page, "task-list");
+                tryCompare(view, "count", 72);
+                waitForRendering(view);
+                exercise(view, page, lens);
+            }
+        } finally {
+            AppController.currentView = "board";
+            tc.win.searchText = "is:open";
+            tc.win.listGroupBy = oldGroup;
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(temporary);
+        }
+    }
+
+    function test_wheel_hides_cursor_but_arrows_resume_it_safely() {
+        withLongColumns((view, page) => {
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            const id = page.cursorTaskId;
+            verify(!!id);
+            tryVerify(() => tc.win._cursorTaskId() === id);
+            mouseWheel(view, view.width / 2, 80, 0, -2400);
+            tryVerify(() => view.contentY - view.originY > 500 && !tc.win._cursorTaskId());
+            keyClick(Qt.Key_Delete);
+            verify(!!AppController.taskById(id).id);
+            compare(view.count, 72);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => !!tc.win._cursorTaskId() && tc.win._cursorTaskId() !== id);
+            const next = page.cursorTaskId;
+            KeyTest.press(tc.win, Qt.Key_Delete, 0, "", false);
+            tryCompare(view, "count", 71);
+            for (let i = 0; i < 3; i++) KeyTest.press(tc.win, Qt.Key_Delete, 0, "", true);
+            compare(view.count, 71);
+            verify(!AppController.taskById(next).id);
+            keyClick(Qt.Key_Z, Qt.ControlModifier);
+            tryCompare(view, "count", 72);
+        });
+    }
+
+    function test_back_to_a_filtered_board_or_list_keeps_the_same_row() {
+        withLongColumns((view, page, lens) => {
+            if (lens === "board") AppController.newNote("Saved note");
+            tc.win.searchText = "is:open fox";
+            tryCompare(view, "count", 36);
+            waitForRendering(view);
+            mouseWheel(view, view.width / 2, 80, 0, -840);
+            tryVerify(() => view.contentY > view.originY + 120);
+            // Wheel easing and displaced rows do not set Flickable.moving.
+            wait(Math.max(ScrollFeel.duration, Theme.durMove) + 35);
+            let i = view.indexAt(10, view.contentY + 2);
+            if (i < 0) i = view.indexAt(10, view.contentY + view.spacing + 3);
+            verify(i >= 0);
+            const item = view.itemAtIndex(i);
+            const id = item.taskId, offset = item.y - view.contentY;
+            keyClick(Qt.Key_3, Qt.ControlModifier);
+            tryCompare(AppController, "currentView", "notes");
+            waitForRendering(tc.win.contentItem);
+            mouseClick(tc.win.contentItem, 40, 40, Qt.BackButton);
+            tryCompare(AppController, "currentView", lens);
+            tryCompare(view, "count", 36);
+            waitForRendering(view);
+            tryVerify(() => view.itemAtIndex(i)?.taskId === id
+                && Math.abs(view.itemAtIndex(i).y - view.contentY - offset) < 1);
+            tc.win.searchText = "is:open";
+        });
     }
 }

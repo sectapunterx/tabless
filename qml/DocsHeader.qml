@@ -5,7 +5,7 @@ import TodoCpp
 
 // Creation is independent of the current tab. The smaller catalogues stay
 // reachable from the same place without competing with pages and links.
-ColumnLayout {
+GridLayout {
     id: root
     objectName: "docs-header"
     property string tab: "page"
@@ -14,16 +14,22 @@ ColumnLayout {
     signal selected(string kind)
     signal newPage()
     signal newLink()
-    readonly property int inset: width < Theme.px(500) ? Theme.spLg : Theme.px(24)
+    property bool shortWindow: false
+    // At laptop height the tabs and actions share a line when the actual
+    // translated labels fit. A wider desktop keeps its separate heading.
+    readonly property bool singleRow: shortWindow && width >= tabs.implicitWidth + actions.implicitWidth + 2 * inset + Theme.spXl
+    readonly property int inset: width < Theme.px(500) || shortWindow ? Theme.spLg : Theme.px(24)
     readonly property bool compact: width < Theme.px(480)
-    spacing: 0
+    columns: singleRow ? 2 : 1
+    columnSpacing: 0
+    rowSpacing: 0
 
     component CreateButton: Rectangle {
         id: create
         required property string label
         required property string glyph
         signal activated()
-        implicitWidth: inner.implicitWidth + 2 * (root.compact ? Theme.spSm : Theme.spXl)
+        implicitWidth: inner.implicitWidth + 2 * (root.compact ? Theme.spSm : root.shortWindow ? Theme.spLg : Theme.spXl)
         implicitHeight: Math.max(Theme.px(36), inner.implicitHeight + 2 * Theme.spSm)
         color: createCA.hovered ? Theme.panel2 : Theme.panel
         radius: Theme.radiusMd
@@ -44,7 +50,7 @@ ColumnLayout {
                 color: Theme.text
                 font.family: Theme.fontUi
                 font.weight: Theme.fwTitle
-                font.pixelSize: root.compact ? Theme.fsXs : Theme.fsSm
+                font.pixelSize: Theme.fsSm
             }
         }
         ClickArea {
@@ -56,15 +62,19 @@ ColumnLayout {
     }
 
     GridLayout {
-        Layout.fillWidth: true
-        Layout.leftMargin: root.inset
+        Layout.row: 0
+        Layout.column: root.singleRow ? 1 : 0
+        Layout.fillWidth: !root.singleRow
+        Layout.alignment: root.singleRow ? Qt.AlignRight : Qt.AlignLeft
+        Layout.leftMargin: root.singleRow ? 0 : root.inset
         Layout.rightMargin: root.inset
-        Layout.topMargin: Theme.sp2xl
-        Layout.bottomMargin: Theme.spMd
+        Layout.topMargin: root.shortWindow ? Theme.spSm : Theme.sp2xl
+        Layout.bottomMargin: root.shortWindow ? Theme.spSm : Theme.spMd
         columns: root.compact ? 1 : 2
         rowSpacing: Theme.spMd
         Text {
             objectName: "docs-heading"
+            visible: !root.singleRow && !(root.compact && root.shortWindow)
             Layout.fillWidth: true
             text: I18n.t("siderail.docs")
             textFormat: Text.PlainText
@@ -75,6 +85,8 @@ ColumnLayout {
             Accessible.role: Accessible.Heading
         }
         Row {
+            id: actions
+            Layout.alignment: root.singleRow ? Qt.AlignRight : Qt.AlignLeft
             spacing: Theme.spMd
             CreateButton {
                 objectName: "knowledge-new-page"
@@ -98,7 +110,7 @@ ColumnLayout {
         property int count: -1
         signal activated()
         implicitWidth: tabRow.implicitWidth
-        implicitHeight: Theme.px(42)
+        implicitHeight: root.singleRow ? Theme.px(36) + 2 * Theme.spSm : Theme.px(42)
         Row {
             id: tabRow
             anchors.centerIn: parent
@@ -108,7 +120,7 @@ ColumnLayout {
                 text: tabButton.label
                 color: tabButton.selected || tabArea.hovered ? Theme.accentStrong : Theme.textDim
                 font.family: Theme.fontUi
-                font.pixelSize: root.compact ? Theme.fsSm : Theme.fsMd
+                font.pixelSize: Theme.fsMd
                 font.weight: tabButton.selected ? Theme.fwHeading : Theme.fwBody
             }
             Text {
@@ -147,8 +159,12 @@ ColumnLayout {
     }
 
     Row {
+        id: tabs
+        Layout.alignment: Qt.AlignLeft
+        Layout.row: root.singleRow ? 0 : 1
+        Layout.column: 0
         Layout.leftMargin: root.inset
-        spacing: root.compact ? Theme.spLg : Theme.px(24)
+        spacing: root.compact || root.shortWindow ? Theme.spLg : Theme.px(24)
         SectionTab {
             objectName: "docs-tab-page"
             label: I18n.t("knowledge.pages")
@@ -185,5 +201,12 @@ ColumnLayout {
             }
         }
     }
-    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+    Rectangle {
+        Layout.row: root.singleRow ? 1 : 2
+        Layout.column: 0
+        Layout.columnSpan: root.columns
+        Layout.fillWidth: true
+        implicitHeight: 1
+        color: Theme.border
+    }
 }

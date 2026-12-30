@@ -92,6 +92,11 @@ class MdHighlighter : public QSyntaxHighlighter {
 
   void setTarget(QQuickTextDocument* target);
 
+  // Skip just the block margins and leading around one native text edit.
+  // Called before Undo and after Redo, with the text control retaining
+  // ownership of the user's selection, typing groups and actual edit.
+  Q_INVOKABLE void passLayoutHistory(bool redo);
+
   QVariantMap palette() const {
     return m_palette;
   }
@@ -338,6 +343,14 @@ class MdHighlighter : public QSyntaxHighlighter {
   bool m_inRevealMoved = false;
   bool m_lookPending = false;
   bool m_applyingLook = false;
+
+  struct LayoutStep {
+    int from;
+    int to;
+  };
+
+  QList<LayoutStep> m_layoutUndo;
+  QList<LayoutStep> m_layoutRedo;
   bool m_lookAllDirty = true;
   int m_dirtyBlockMin = -1;
   int m_dirtyBlockMax = -1;
@@ -352,6 +365,7 @@ class MdHighlighter : public QSyntaxHighlighter {
   QList<qreal> m_gridsLaidOut;
   mutable QPointer<QTextDocument> m_watchedDoc;
   mutable QMetaObject::Connection m_contentsWatch;
+  mutable QMetaObject::Connection m_historyWatch;
   mutable QMetaObject::Connection m_layoutSizeWatch;
   mutable QSizeF m_lastDocSize;
   qreal m_lookTextWidth = -1;

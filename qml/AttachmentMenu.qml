@@ -10,9 +10,19 @@ AppMenu {
     property bool removable: false
     property bool external: false
     property string localPath: ""
+    property string owner: ""
     signal openRequested()
     signal removeRequested()
-    onAboutToShow: menu.localPath = AppController.attachmentPath(menu.attachmentId)
+    onAboutToShow: {
+        menu.owner = AppController.activeProfileId;
+        menu.localPath = AppController.attachmentPath(menu.attachmentId);
+    }
+    onAttachmentIdChanged: if (visible) close()
+    Connections {
+        target: AppController
+        enabled: menu.visible
+        function onActiveProfileChanged() { if (menu.owner !== AppController.activeProfileId) menu.close(); }
+    }
 
     AppMenuItem {
         objectName: "attachment-menu-open"

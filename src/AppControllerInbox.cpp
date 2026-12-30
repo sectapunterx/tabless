@@ -1,6 +1,7 @@
 #include "AppController.h"
 
 #include "git/MrThreads.h"
+#include "integrations/ProviderMessage.h"
 #include "integrations/RestIssueProvider.h"
 #include "net/FeatureGate.h"
 #include "platform/Paths.h"
@@ -268,7 +269,7 @@ void AppController::inboxNotification(const QString& id, const QString& revision
       if(error.isEmpty()) {
         message = write ? tr_("inbox.unknown") : tr_("inbox.changed");
       } else {
-        message = error.startsWith(QStringLiteral("inbox.")) ? tr_(error) : providerReason(error);
+        message = heap::integrations::providerMessage(*this, error, heap::integrations::RequestStage::Read, QLatin1String("inbox."));
       }
       emit inboxNotificationResult(id, revision, {}, message);
       if(write) {

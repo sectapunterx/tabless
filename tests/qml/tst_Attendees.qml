@@ -34,6 +34,10 @@ TestCase {
 
     function test_token_at_caret() {
         compare(Attendees.tokenAt("", 0).query, "");
+        const emptyFirst = Attendees.tokenAt(", Masha", 0);
+        compare(emptyFirst.start, 0);
+        compare(emptyFirst.end, 0);
+        compare(Attendees.apply(", Masha", emptyFirst, "Oleg").text, "Oleg, Masha");
         const t = Attendees.tokenAt("Oleg, vi", 8);
         compare(t.start, 5);
         compare(t.end, 8);

@@ -138,6 +138,53 @@ TestCase {
     }
 
     // showDuplicate(id, sourceName, sourceColor) arms duplicate mode.
+    function test_long_pasted_name_and_generated_copies_keep_their_distinction() {
+        const owner = AppController.activeProfileId;
+        const editor = make('import TodoCpp; ProfileEditor { }');
+        const base = "pe-probe-".padEnd(64, "x");
+        try {
+            const id = AppController.createProfile(base, "");
+            verify(!!id);
+            editor.showCreate();
+            tryCompare(editor, "opened", true);
+            const field = findChild(editor.contentItem, "profile-name-field");
+            field.text = base + " - staging";
+            editor.activate();
+            verify(editor.opened && editor.tooLong);
+            compare(field.text, base + " - staging");
+            verify(findChild(editor.contentItem, "profile-name-error").visible);
+            field.text = base;
+            verify(!editor.tooLong);
+            editor.close();
+            tryCompare(editor, "visible", false);
+
+            editor.showDuplicate(id, base, "");
+            tryCompare(editor, "opened", true);
+            verify(field.text !== base && !editor.tooLong);
+            verify(field.text.endsWith(I18n.t("profile.copyName").arg("")));
+            editor.close();
+            tryCompare(editor, "visible", false);
+
+            // Older duplicate profiles can already have a generated " (2)"
+            // beyond the editable limit. A colour change must preserve it.
+            const copyId = AppController.duplicateProfile(id, base);
+            const copy = AppController.profiles.find(p => p.id === copyId);
+            verify(copy && copy.name !== base);
+            editor.showRename(copyId, copy.name, copy.color);
+            tryCompare(editor, "opened", true);
+            compare(field.text, copy.name);
+            verify(!editor.tooLong && !editor.dirty);
+            editor.selectedIndex = (editor.selectedIndex + 1) % editor.swatches.length;
+            editor.activate();
+            tryCompare(editor, "visible", false);
+            compare(AppController.profiles.find(p => p.id === copyId).name, copy.name);
+        } finally {
+            editor.close();
+            AppController.activeProfileId = owner;
+            cleanupProbes();
+        }
+    }
+
     function test_show_duplicate_presets() {
         const pe = make('import TodoCpp; ProfileEditor { }');
         pe.showDuplicate("prof-src", "Alpha", "");
@@ -146,6 +193,36 @@ TestCase {
         tryCompare(pe, "opened", true);
         pe.close();
         tryCompare(pe, "opened", false);
+    }
+
+    function test_rename_preserves_an_imported_colour_and_only_one_swatch_is_tabbed() {
+        const editor = make('import TodoCpp; ProfileEditor { }');
+        const owner = AppController.activeProfileId;
+        const id = AppController.createProfile("pe-probe-custom", "#34784d");
+        verify(!!id);
+        try {
+            editor.showRename(id, "pe-probe-custom", "#34784d");
+            tryCompare(editor, "opened", true);
+            compare(editor.swatches[editor.selectedIndex], "#34784d");
+            const first = findChild(editor.contentItem, "profile-swatch-0");
+            const next = findChild(editor.contentItem, "profile-swatch-1");
+            first.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            tryVerify(() => next.activeFocus && next.checked && !first.activeFocusOnTab);
+            keyClick(Qt.Key_Left);
+            tryVerify(() => first.activeFocus && first.checked && !next.activeFocusOnTab);
+            const field = findChild(editor.contentItem, "profile-name-field");
+            field.text = "pe-probe-custom-2";
+            verify(editor.dirty);
+            verify((editor.closePolicy & Popup.CloseOnPressOutside) === 0);
+            editor.activate();
+            tryCompare(editor, "visible", false);
+            compare(AppController.profileById(id).name, "pe-probe-custom-2");
+            compare(String(AppController.profileById(id).color).toLowerCase(), "#34784d");
+        } finally {
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(id);
+        }
     }
 
     // The create/rename branch of saveBtn.activate(): createProfile must

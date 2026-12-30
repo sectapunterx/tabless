@@ -2,8 +2,9 @@
 // the version on the window background, nothing else. After an unclean exit
 // (R3-018, "Запуск после сбоя") it says so under the wordmark and waits for
 // an answer: "Посмотреть отчёт" opens the report form the person sends
-// themselves, "Не отправлять" goes on. Nothing is ever sent from here.
+// themselves, "Продолжить" goes on. Nothing is ever sent from here.
 import QtQuick
+import QtQuick.Layouts
 import TodoCpp
 
 FocusScope {
@@ -35,6 +36,12 @@ FocusScope {
         root._done = true;
         root.finished();
     }
+    function _answer(report) {
+        if (!root.waiting) return;
+        AppController.dismissUncleanExit();
+        root._finish();
+        if (report) root.reportRequested();
+    }
     onReadyChanged: if (root.ready) root.dismiss()
     Component.onCompleted: {
         if (root.crashed) root.forceActiveFocus();
@@ -46,8 +53,13 @@ FocusScope {
     MouseArea {
         anchors.fill: parent
         z: -1
+        acceptedButtons: root.waiting ? Qt.AllButtons : Qt.LeftButton
+        onWheel: wheel => { wheel.accepted = root.waiting; }
         onPressed: (mouse) => {
-            if (root.crashed) return;
+            if (root.waiting) {
+                if (mouse.button === Qt.BackButton) root._answer(false);
+                return;
+            }
             mouse.accepted = false;
             root.dismiss();
         }
@@ -57,8 +69,8 @@ FocusScope {
 
     Column {
         anchors.centerIn: parent
-        width: Math.min(parent.width - 2 * Theme.sp3xl, Theme.px(400))
-        spacing: Theme.spMd
+        width: Math.max(1, Math.min(parent.width - 2 * Theme.spLg, Theme.px(448)))
+        spacing: root.crashed && root.height > Theme.px(380) ? Theme.spLg : Theme.spMd
 
         BrandLogo {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -69,7 +81,9 @@ FocusScope {
         Text {
             objectName: "splash-version"
             visible: !root.crashed
-            anchors.horizontalCenter: parent.horizontalCenter
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
             // "Стабильная 0.9.5" / "Feature-сборка · abc1234 · 20 окт. 2026".
             textFormat: Text.PlainText
             text: Brand.buildLine()
@@ -82,11 +96,12 @@ FocusScope {
             visible: root.crashed
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: I18n.t("crash.title")
-            color: Theme.textMuted
+            color: Theme.text
             font.family: Theme.fontUi
+            font.weight: Theme.fwHeading
             font.pixelSize: Theme.fsMd
         }
         Text {
@@ -94,83 +109,70 @@ FocusScope {
             visible: root.crashed
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.WordWrap
-            lineHeight: 1.5
+            wrapMode: Text.Wrap
+            lineHeight: 1.35
             textFormat: Text.PlainText
             text: {
                 const t = AppController.lastSaveTime;
-                const when = t && !isNaN(t.getTime()) ? I18n.fmtTime(t) : "";
+                const when = I18n.fmtDateTime(t, "dayMonthYear");
                 return (when ? I18n.t("crash.fact").arg(when) : I18n.t("crash.factNoTime")) + " " + I18n.t("crash.ask");
             }
-            color: Theme.textDim
+            color: Theme.textMuted
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
         }
-        Row {
+        GridLayout {
             visible: root.crashed
             anchors.horizontalCenter: parent.horizontalCenter
-            spacing: Theme.spSm
-            Text {
+            columns: viewCA.implicitWidth + skipCA.implicitWidth + columnSpacing <= parent.width ? 2 : 1
+            columnSpacing: Theme.spMd
+            rowSpacing: Theme.spSm
+            PillButton {
+                id: viewCA
                 objectName: "splash-crash-report"
-                textFormat: Text.PlainText
+                Layout.alignment: Qt.AlignHCenter
                 text: I18n.t("crash.view")
-                color: Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
-                font.underline: viewCA.hovered
-                ClickArea {
-                    id: viewCA
-                    label: parent.text
-                    onActivated: {
-                        AppController.dismissUncleanExit();
-                        root._finish();
-                        root.reportRequested();
-                    }
-                }
+                primary: true
+                KeyNavigation.tab: skipCA
+                KeyNavigation.backtab: skipCA
+                onClicked: root._answer(true)
             }
-            Text { text: "·"; color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm }
-            Text {
+            PillButton {
+                id: skipCA
                 objectName: "splash-crash-skip"
-                textFormat: Text.PlainText
+                Layout.alignment: Qt.AlignHCenter
                 text: I18n.t("crash.skip")
-                color: Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
-                font.underline: skipCA.hovered
-                ClickArea {
-                    id: skipCA
-                    label: parent.text
-                    onActivated: {
-                        AppController.dismissUncleanExit();
-                        root._finish();
-                    }
-                }
+                KeyNavigation.tab: viewCA
+                KeyNavigation.backtab: viewCA
+                onClicked: root._answer(false)
             }
         }
     }
 
-    // Enter / Esc answer the card from the keyboard: Esc = "Не отправлять".
+    // Enter opens a preview. Esc proceeds with no report.
     // A normal splash never holds the focus, so the first key goes to the app.
-    focus: root.crashed
-    onCrashedChanged: if (root.crashed) root.forceActiveFocus()
+    focus: root.waiting && root.visible
+    onCrashedChanged: if (root.waiting && root.visible) root.forceActiveFocus()
     // The view built under the card took the keyboard, and Esc / Enter no
     // longer reached it (A7-2): while it waits, the card takes it back.
     onActiveFocusChanged: {
         if (root.activeFocus || !root.waiting) return;
         Qt.callLater(function () {
-            if (root.waiting && !root.activeFocus) root.forceActiveFocus();
+            if (root.waiting && root.visible && !root.activeFocus) root.forceActiveFocus();
         });
     }
-    Keys.onEscapePressed: if (root.crashed) skipCA.activated()
-    Keys.onReturnPressed: if (root.crashed) viewCA.activated()
-    Keys.onEnterPressed: if (root.crashed) viewCA.activated()
+    Keys.onShortcutOverride: event => { if (root.waiting) event.accepted = true; }
+    Keys.onEscapePressed: event => { if (!event.isAutoRepeat) root._answer(false); }
+    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) root._answer(true); }
+    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) root._answer(true); }
     // Tab walks the card's two answers, not the hidden app under it.
     Keys.onTabPressed: (event) => root._cycle(event)
     Keys.onBacktabPressed: (event) => root._cycle(event)
     function _cycle(event) {
         if (!root.waiting) { event.accepted = false; return; }
         event.accepted = true;
-        if (viewCA.activeFocus) skipCA.forceActiveFocus(Qt.TabFocusReason);
+        if (viewCA.activeFocus || (!skipCA.activeFocus && event.key === Qt.Key_Backtab))
+            skipCA.forceActiveFocus(Qt.TabFocusReason);
         else viewCA.forceActiveFocus(Qt.TabFocusReason);
     }
     // Any other key is the card's too: nothing behind it moves.

@@ -250,7 +250,8 @@ TestCase {
         Style.apply("bold");
         const was = AppController.keymapScheme;
         AppController.keymapScheme = "classic";
-        const l = createTemporaryQmlObject('import TodoCpp; TaskListView { width: 580; height: 600 }', host);
+        addTask({title:"Navigate this list"});
+        const l = createTemporaryQmlObject('import TodoCpp; TaskListView { width: 580; height: 600; groupBy: "flat" }', host);
         const key = name => findChild(l, "list-key-list.hint." + name);
         try {
             tryVerify(() => !!key("done"));
@@ -258,11 +259,18 @@ TestCase {
             compare(key("mark").text, AppController.shortcutText("board.toggleSelect"));
             compare(key("move").text, AppController.shortcutText("board.cursorDown") + " " + AppController.shortcutText("board.cursorUp"));
             const hints = findChild(l, "list-hints");
-            for (const name of ["move", "done", "schedule", "open", "menu", "keys", "mark"]) {
+            verify(!hints.visible);
+            l.moveCursor(0, 1);
+            tryCompare(hints, "visible", true);
+            for (const name of ["done", "schedule", "menu", "mark"]) verify(!key(name).visible, name);
+            for (const name of ["move", "open", "keys"]) {
                 const group = key(name).parent;
+                tryCompare(group, "visible", true);
                 tryVerify(() => group.mapToItem(hints, group.width, group.height).x <= hints.width
                                  && group.mapToItem(hints, group.width, group.height).y <= hints.height);
             }
+            l.clearCursor();
+            tryCompare(hints, "visible", false);
             verify(AppController.setShortcut("task.done", "Ctrl+Alt+F9"));
             tryVerify(() => !!key("done") && key("done").text === AppController.keyText("Ctrl+Alt+F9"));
             verify(AppController.setShortcut("task.done", ""));

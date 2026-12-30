@@ -94,6 +94,35 @@ class LocalFeatures : public ::testing::Test {
 
 // ── APP-238: my priority and due over the tracker's ──
 
+TEST_F(LocalFeatures, ProfileListDistinguishesTheSameTaskIdInTwoWorkspaces) {
+  const auto home = app_->activeProfileId();
+  Task task;
+  task.id = "SAME-42";
+  task.title = "Local";
+  task.status = "todo";
+  app_->tasks()->upsert(task);
+  const auto work = app_->createProfile("Daily list");
+  ASSERT_FALSE(work.isEmpty());
+  app_->setActiveProfileId(work);
+  task.title = "Another owner";
+  app_->tasks()->upsert(task);
+  app_->setActiveProfileId(home);
+  QHash<QString, QString> titles;
+  for(const auto& item : app_->taskListRows({}, {}, false, "profile")) {
+    const auto row = item.toMap();
+    if(row.value("id") != task.id) {
+      continue;
+    }
+    const auto owner = row.value("profileId").toString();
+    EXPECT_EQ(row.value("own").toBool(), owner == home);
+    EXPECT_EQ(row.value("groupId").toString(), "profile:" + owner);
+    titles.insert(owner, row.value("title").toString());
+  }
+  EXPECT_EQ(titles.value(home), "Local");
+  EXPECT_EQ(titles.value(work), "Another owner");
+  app_->deleteProfile(work);
+}
+
 TEST_F(LocalFeatures, MyPriorityStaysThroughAPullAndTheChangeIsShown) {
   merge({issue("1", QStringLiteral("medium"))});
   app_->setTaskPriority(QStringLiteral("gh-1"), QStringLiteral("P0"));
@@ -545,6 +574,32 @@ TEST_F(LocalFeatures, EstimateSumsCountTheTasksWithoutOneApart) {
   EXPECT_EQ(s.value(QStringLiteral("without")).toInt(), 1);
   EXPECT_EQ(searchIds(QStringLiteral("estimate:none")), QStringList{QStringLiteral("T-3")});
   EXPECT_EQ(searchIds(QStringLiteral("estimate:>1h")), QStringList{QStringLiteral("T-1")});
+}
+
+TEST_F(LocalFeatures, SummarySeparatesMyEstimateTrackerRemainingAndResizedBlocks) {
+  addLocal(QStringLiteral("A"));
+  addLocal(QStringLiteral("B"));
+  Task a = *task(QStringLiteral("A"));
+  a.estimateMinutes = 90;
+  a.scheduledMinutes = 15;
+  a.priority = QStringLiteral("P1");
+  app_->tasks()->upsert(a);
+  Task b = *task(QStringLiteral("B"));
+  b.externalProvider = QStringLiteral("jira");
+  b.externalMeta.details.insert(QStringLiteral("estimate"), QJsonObject{{"remaining", 1200}, {"original", 3600}});
+  b.archived = true;
+  b.priority = QStringLiteral("P1");
+  b.status = app_->doneColumn();
+  app_->tasks()->upsert(b);
+  const auto summary = app_->estimateSummary({a.id, b.id});
+  EXPECT_EQ(summary.value("minutes").toInt(), 110);
+  EXPECT_EQ(summary.value("fromTracker").toInt(), 1);
+  EXPECT_EQ(summary.value("without").toInt(), 0);
+  EXPECT_EQ(summary.value("tracked").toInt(), 1);
+  EXPECT_EQ(summary.value("archived").toInt(), 1);
+  EXPECT_EQ(summary.value("done").toInt(), 1);
+  EXPECT_EQ(summary.value("priority").toString(), QStringLiteral("P1"));
+  EXPECT_TRUE(summary.value("status").toString().isEmpty());
 }
 
 // ── APP-251: timer sessions ──

@@ -128,12 +128,14 @@ target_link_libraries(heap_md_tests PRIVATE Qt6::Test)
 target_link_libraries(heap_md_tests PRIVATE heap_markdown GTest::gtest GTest::gtest_main)
 add_test(NAME heap_md_tests COMMAND heap_md_tests)
 
-# Markdown syntax highlighter. Unlike the rest of the markdown engine it is a
-# QML type living in heap_core, so this suite compiles the single TU rather than
+# Markdown syntax highlighters. These QML types live in heap_core, so
+# this suite compiles their implementation files directly rather than
 # linking the whole application. Brings its own main() (offscreen QGuiApplication
 # — QTextDocument's layout needs a GUI application object).
 add_executable(heap_md_highlighter_tests
         test_md_highlighter.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/markdown/LinkHighlighter.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/markdown/LinkHighlighter.h
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/markdown/MdHighlighter.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/markdown/MdHighlighter.h
         # A fence's language rules are the docs viewer's (CodeHighlighter::spans).
@@ -585,6 +587,7 @@ heap_add_appcontroller_test(heap_tracker_writes_tests test_tracker_writes.cpp)
 heap_add_appcontroller_test(heap_tracker_edit_tests test_tracker_edit.cpp)
 # CODEOWNERS of tracker PR / MR tickets through the tracker's API, no CLI.
 heap_add_appcontroller_test(heap_git_forge_tickets_tests test_forge_tickets.cpp)
+target_sources(heap_git_forge_tickets_tests PRIVATE test_review_worktree.cpp)
 # Live tracker updates through AppController: probe, catch-up, the switch.
 heap_add_appcontroller_test(heap_live_updates_tests test_live_updates.cpp)
 # A tracker's sync that keeps failing is paused, asked once a day (2026-10-21).
@@ -983,6 +986,8 @@ add_executable(heap_rest_providers_tests
         test_rest_providers.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/RestIssueProvider.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/ForgeReview.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/ReviewRevisions.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/ReviewBatch.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/ForgeTicket.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/OwnerReview.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp

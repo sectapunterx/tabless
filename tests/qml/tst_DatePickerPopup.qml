@@ -52,6 +52,46 @@ TestCase {
         make('import TodoCpp; DatePickerPopup { }');
     }
 
+    function test_move_day_preserves_minutes_but_selecting_hour_sets_zero_minutes() {
+        const dp = make('import TodoCpp; DatePickerPopup { withTimes: true }');
+        let picked = "";
+        dp.pickedAt.connect((d, timed) => picked = timed ? Qt.formatDateTime(d, "yyyy-MM-dd hh:mm") : "untimed");
+        const source = new Date(2028, 0, 31, 14, 37);
+        dp.openAt(source, host, true);
+        tryCompare(dp, "opened", true);
+        dp._step(1);
+        compare(dp.selected.getDate(), 29);
+        dp._step(1);
+        compare(dp.selected.getDate(), 31);
+        keyClick(Qt.Key_Return);
+        compare(picked, "2028-03-31 14:37");
+        tryCompare(dp, "visible", false);
+        dp.openAt(source, host, true);
+        tryCompare(dp, "opened", true);
+        dp._pickHour(15);
+        compare(picked, "2028-01-31 15:00");
+    }
+
+    function test_clamp_range_and_reject_pasted_suffix() {
+        const dp = make('import TodoCpp; DatePickerPopup { allowTyping: true }');
+        dp.minimumDate = new Date(2028, 2, 4);
+        dp.maximumDate = new Date(2028, 2, 21);
+        dp.openAt(new Date(2028, 0, 31), host);
+        tryCompare(dp, "opened", true);
+        compare(dp.selected.getDate(), 4);
+        dp._moveDays(-7);
+        compare(dp.selected.getDate(), 4);
+        dp._step(1);
+        compare(dp.selected.getDate(), 21);
+        const field = findChild(dp.contentItem, "calendar-date-entry");
+        field.forceActiveFocus();
+        field.text = "2028-03-14+bad";
+        keyClick(Qt.Key_Return);
+        verify(dp.opened);
+        compare(field.text, "2028-03-14+bad");
+        dp.close();
+    }
+
     // Signal contract: picked(date value) carries the exact calendar day.
     function test_picked_signal_contract() {
         const dp = make('import TodoCpp; DatePickerPopup { }');

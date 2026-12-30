@@ -1,13 +1,16 @@
 #include "platform/Brand.h"
 #include "platform/LegacyData.h"
+#include "storage/LocalReset.h"
 
 #include <QDateTime>
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QLockFile>
 #include <QSaveFile>
+#include <QTemporaryDir>
+
+#include <utility>
 
 namespace heap::platform::legacy {
 
@@ -68,69 +71,177 @@ QString nameOf(const QString& legacyDir) {
   return QFileInfo(QDir::cleanPath(legacyDir)).fileName();
 }
 
-bool copyTree(const QString& from, const QString& to, int* files, QString* error) {
-  QDirIterator it(from, QDir::Files | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-  const QDir src(from);
-  while(it.hasNext()) {
-    const QString path = it.next();
-    const QString rel = src.relativeFilePath(path);
-    if(isLockFile(QFileInfo(path).fileName()) || isMarker(rel)) {
-      continue;
-    }
-    const QString target = QDir(to).filePath(rel);
-    QDir().mkpath(QFileInfo(target).absolutePath());
-    if(!QFile::copy(path, target)) {
-      *error = QStringLiteral("could not copy %1").arg(QDir::toNativeSeparators(path));
+bool isLink(const QFileInfo& item) {
+  return item.isSymLink() || item.isAlias() || item.isShortcut() || item.isJunction();
+}
+
+bool alreadyInitialized(const QString& path) {
+  const QDir folder(path);
+  const QFileInfo identity(folder.filePath(QString::fromLatin1(heap::storage::kCredentialScopeFile)));
+  // Losing state.json after an intentional reset is not a request to import
+  // an old installation or to adopt the stable channel's credentials again.
+  return folder.exists(kState) || identity.exists() || isLink(identity) || !heap::storage::interruptedReset(path).isEmpty();
+}
+
+bool fail(MoveResult* result, const QString& path) {
+  result->kind = MoveKind::Failed;
+  result->error = QStringLiteral("could not safely copy %1").arg(QDir::toNativeSeparators(path));
+  return false;
+}
+
+bool sameBytes(const QString& first, const QString& second) {
+  QFile a(first);
+  QFile b(second);
+  if(!a.open(QIODevice::ReadOnly) || !b.open(QIODevice::ReadOnly) || a.size() != b.size()) {
+    return false;
+  }
+  while(!a.atEnd()) {
+    const auto part = a.read(65536);
+    if(part.isEmpty() || b.read(part.size()) != part) {
       return false;
     }
-    ++*files;
+  }
+  return b.atEnd() && a.error() == QFile::NoError && b.error() == QFile::NoError;
+}
+
+bool copyTree(const QDir& source, const QDir& staging, bool channel, QStringList* files, MoveResult* r) {
+  QStringList pending{QString()};
+  while(!pending.isEmpty()) {
+    const auto parent = pending.takeFirst();
+    const QDir dir(source.filePath(parent));
+    const auto entries = dir.entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    for(const auto& entry : entries) {
+      const auto name = entry.fileName();
+      const auto relative = parent.isEmpty() ? name : parent + QLatin1Char('/') + name;
+      if((!entry.isDir() && isLockFile(name)) || isMarker(relative) || (channel && relative == QLatin1String("session.open")) ||
+         relative.startsWith(QLatin1String(".tabless-residue-"))) {
+        continue;
+      }
+      if(isLink(entry) || !entry.isReadable() || entry.canonicalFilePath() != entry.absoluteFilePath() ||
+         relative.startsWith(QLatin1String(".tabless-reset-"))) {
+        return fail(r, entry.absoluteFilePath());
+      }
+      if(entry.isDir()) {
+        pending.append(relative);
+        continue;
+      }
+      if(!entry.isFile() || !staging.mkpath(parent.isEmpty() ? QStringLiteral(".") : parent) ||
+         !QFile::copy(entry.absoluteFilePath(), staging.filePath(relative))) {
+        return fail(r, entry.absoluteFilePath());
+      }
+      files->append(relative);
+      ++r->files;
+    }
+  }
+  const auto scope = QString::fromLatin1(heap::storage::kCredentialScopeFile);
+  if(!files->removeOne(kState) || !heap::storage::interruptedReset(source.path()).isEmpty() ||
+     source.exists(scope) != staging.exists(scope) ||
+     (source.exists(scope) && !sameBytes(source.filePath(scope), staging.filePath(scope)))) {
+    return fail(r, source.path());
+  }
+  if(files->removeOne(scope)) {
+    files->append(scope);
+  }
+  files->append(kState);
+  return true;
+}
+
+bool safeTarget(const QDir& dest, const QString& relative) {
+  if(isLink(QFileInfo(dest.absolutePath())) || dest.canonicalPath() != dest.absolutePath()) {
+    return false;
+  }
+  QDir parent = dest;
+  const auto parts = relative.split(QLatin1Char('/'));
+  for(qsizetype i = 0; i < parts.size(); ++i) {
+    const QFileInfo entry(parent.filePath(parts.at(i)));
+    if(isLink(entry)) {
+      return false;
+    }
+    if(!entry.exists()) {
+      return true;
+    }
+    if(entry.canonicalFilePath() != entry.absoluteFilePath()) {
+      return false;
+    }
+    if(i + 1 == parts.size()) {
+      return entry.isFile();
+    }
+    if(!entry.isDir() || !parent.cd(parts.at(i))) {
+      return false;
+    }
+  }
+  return false;
+}
+
+bool mergeIntoExisting(const QDir& dest, const QDir& staging, const QStringList& files, MoveResult* r) {
+  // A prior launch can have written logs. Never overwrite them and never
+  // silently bind the old state's attachment IDs to different local files.
+  QStringList pending;
+  for(const auto& relative : files) {
+    if(!safeTarget(dest, relative)) {
+      return fail(r, dest.filePath(relative));
+    }
+    if(!dest.exists(relative)) {
+      pending.append(relative);
+    } else if(relative == kState ||
+              (!relative.startsWith(QLatin1String("logs/")) && !sameBytes(staging.filePath(relative), dest.filePath(relative)))) {
+      return fail(r, dest.filePath(relative));
+    }
+  }
+  QStringList installed;
+  for(const auto& relative : std::as_const(pending)) {
+    const auto path = dest.filePath(relative);
+    const bool ready = safeTarget(dest, relative) && QDir().mkpath(QFileInfo(path).absolutePath()) && safeTarget(dest, relative);
+    if(!ready || !(relative == kState ? QDir().rename(staging.filePath(relative), path) : QFile::copy(staging.filePath(relative), path))) {
+      fail(r, path);
+      for(auto it = installed.crbegin(); it != installed.crend(); ++it) {
+        const auto copied = dest.filePath(*it);
+        if(!safeTarget(dest, *it) || !sameBytes(staging.filePath(*it), copied) || !QFile::remove(copied)) {
+          r->error += QStringLiteral("\nCheck the remaining files in %1").arg(QDir::toNativeSeparators(dest.path()));
+          break;
+        }
+      }
+      return false;
+    }
+    installed.append(relative);
   }
   return true;
 }
 
-// Copy beside the new folder, then move each top-level entry in: a copy
-// that stops half-way leaves the new folder without a state.json, so the
-// next launch simply tries again. False (and r->kind = Failed) on an error.
-bool copyInto(const QString& newDir, const QString& fromDir, MoveResult* r) {
-  const QString staging = QDir::cleanPath(newDir) + QStringLiteral(".moving");
-  QDir(staging).removeRecursively();
-  if(!copyTree(fromDir, staging, &r->files, &r->error)) {
-    QDir(staging).removeRecursively();
-    r->kind = MoveKind::Failed;
+bool copyInto(const QString& newDir, const QString& fromDir, MoveResult* r, bool channel = false) {
+  const QFileInfo source(fromDir);
+  const QFileInfo target(newDir);
+  if(isLink(source) || !source.isDir() || !source.isReadable() || isLink(target) || isLink(QFileInfo(target.absolutePath())) ||
+     !QDir().mkpath(target.absolutePath())) {
+    return fail(r, newDir);
+  }
+  const auto root = source.canonicalFilePath();
+  const auto destination = QDir(target.absolutePath()).canonicalPath();
+  if(root.isEmpty() || destination.isEmpty() || root == destination || destination.startsWith(root + QLatin1Char('/'))) {
+    return fail(r, newDir);
+  }
+  // An old fixed sibling path ending in ".moving" can belong to the user.
+  // Only a directory newly allocated by this invocation may be cleaned up.
+  QTemporaryDir staging(target.absoluteFilePath() + QStringLiteral(".moving-XXXXXX"));
+  if(!staging.isValid()) {
+    return fail(r, target.absolutePath());
+  }
+  QStringList files;
+  if(!copyTree(QDir(root), QDir(staging.path()), channel, &files, r)) {
     return false;
   }
-  QDir().mkpath(newDir);
-  const QDir in(staging);
-  // state.json last: until it is there, the move has not happened.
-  QStringList entries = in.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
-  entries.removeAll(kState);
-  entries.append(kState);
-  for(const QString& name : entries) {
-    const QString target = QDir(newDir).filePath(name);
-    if(QFileInfo::exists(target)) {
-      if(QFileInfo(target).isDir() && QFileInfo(in.filePath(name)).isDir()) {
-        // A folder this launch already made (logs): merge file by file.
-        QDirIterator files(in.filePath(name), QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-        while(files.hasNext()) {
-          const QString f = files.next();
-          const QString to = QDir(target).filePath(QDir(in.filePath(name)).relativeFilePath(f));
-          QDir().mkpath(QFileInfo(to).absolutePath());
-          if(!QFileInfo::exists(to)) {
-            QFile::rename(f, to);
-          }
-        }
-      }
-      continue;  // what this launch wrote stays
+  if(!target.exists()) {
+    if(!QDir().rename(staging.path(), target.absoluteFilePath())) {
+      return fail(r, newDir);
     }
-    if(!QFile::rename(in.filePath(name), target) && !QDir().rename(in.filePath(name), target)) {
-      r->kind = MoveKind::Failed;
-      r->error = QStringLiteral("could not move %1 into %2").arg(name, QDir::toNativeSeparators(newDir));
-      QDir(staging).removeRecursively();
-      return false;
-    }
+    staging.setAutoRemove(false);
+    return true;
   }
-  QDir(staging).removeRecursively();
-  return true;
+  const QFileInfo existing(newDir);
+  if(isLink(existing) || !existing.isDir() || existing.canonicalFilePath().isEmpty() || alreadyInitialized(newDir)) {
+    return fail(r, newDir);
+  }
+  return mergeIntoExisting(QDir(existing.canonicalFilePath()), QDir(staging.path()), files, r);
 }
 
 }  // namespace
@@ -157,10 +268,14 @@ MoveResult moveLegacyData(const QString& newDir, const QString& legacyDir) {
   r.from = legacyDir;
   r.to = newDir;
   r.legacyName = nameOf(legacyDir);
-  if(legacyDir.isEmpty() || QFileInfo::exists(QDir(newDir).filePath(kState)) || !QFileInfo::exists(QDir(legacyDir).filePath(kState))) {
+  if(legacyDir.isEmpty() || alreadyInitialized(newDir) || !QFileInfo::exists(QDir(legacyDir).filePath(kState))) {
     return r;
   }
   if(alreadyMoved(legacyDir)) {
+    return r;
+  }
+  if(isLink(QFileInfo(legacyDir)) || isLink(QFileInfo(QFileInfo(legacyDir).absolutePath()))) {
+    fail(&r, legacyDir);
     return r;
   }
   if(legacyRunning(legacyDir)) {
@@ -213,14 +328,12 @@ MoveResult copyStableData(const QString& channelDir) {
   r.from = stableDirFor(channelDir);
   r.to = channelDir;
   r.legacyName = QLatin1String(heap::brand::kName);
-  if(r.from.isEmpty() || QFileInfo::exists(QDir(channelDir).filePath(kState)) || !QFileInfo::exists(QDir(r.from).filePath(kState))) {
+  if(r.from.isEmpty() || alreadyInitialized(channelDir) || !QFileInfo::exists(QDir(r.from).filePath(kState))) {
     return r;
   }
-  if(!copyInto(channelDir, r.from, &r)) {
+  if(!copyInto(channelDir, r.from, &r, true)) {
     return r;
   }
-  // Left by the user's Tabless while it runs; here it would read as a crash.
-  QFile::remove(QDir(channelDir).filePath(QStringLiteral("session.open")));
   r.kind = MoveKind::Moved;
   return r;
 }

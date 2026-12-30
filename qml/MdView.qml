@@ -19,10 +19,53 @@ import QtQuick.Controls
 import QtQuick.Controls.Basic
 import QtQuick.Controls as QQC
 import TodoCpp
+import "DesktopKeys.js" as DesktopKeys
 
 ListView {
     id: view
     property int findRow: -1
+
+    // A single code block can be taller than a page. Scroll by pixels
+    // rather than advancing to the next delegate and skipping its code.
+    // The global cursor shortcuts would otherwise focus the note list.
+    readonly property var claimedKeys: view.interactive
+        ? ["cursor.pageDown", "cursor.pageUp", "cursor.first", "cursor.last", "board.cursorUp", "board.cursorDown"] : []
+    function _stepReader(delta: real) {
+        const target = view.contentY + delta;
+        // A variable-height heading can be unloaded. When crossing an edge
+        // let ListView measure it instead of stopping at its estimated origin.
+        if (target <= view.originY) view.positionViewAtBeginning();
+        else if (target >= view.originY + view.contentHeight - view.height) view.positionViewAtEnd();
+        else DesktopKeys.scrollToY(view, target);
+    }
+    function runClaimed(id: string): bool {
+        if (!view.interactive) return false;
+        if (id === "cursor.first") view.positionViewAtBeginning();
+        else if (id === "cursor.last") view.positionViewAtEnd();
+        else if (id === "cursor.pageDown" || id === "cursor.pageUp")
+            view._stepReader(view.height * (id === "cursor.pageUp" ? -0.9 : 0.9));
+        else if (id === "board.cursorUp" || id === "board.cursorDown")
+            view._stepReader(Theme.scrollLine * (id === "board.cursorUp" ? -1 : 1));
+        else return false;
+        return true;
+    }
+    function _readerAction(event): string {
+        if (!view.interactive) return "";
+        if (event.matches(StandardKey.MoveToStartOfDocument)) return "cursor.first";
+        if (event.matches(StandardKey.MoveToEndOfDocument)) return "cursor.last";
+        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return "";
+        switch (event.key) {
+        case Qt.Key_PageUp: return "cursor.pageUp";
+        case Qt.Key_PageDown: return "cursor.pageDown";
+        case Qt.Key_Home: return "cursor.first";
+        case Qt.Key_End: return "cursor.last";
+        case Qt.Key_Up: return "board.cursorUp";
+        case Qt.Key_Down: return "board.cursorDown";
+        }
+        return "";
+    }
+    Keys.onShortcutOverride: event => { if (view._readerAction(event)) event.accepted = true; }
+    Keys.onPressed: event => { if (view.runClaimed(view._readerAction(event))) event.accepted = true; }
 
     // MdDocument instance. Its model drives this view.
     required property var document
@@ -30,6 +73,117 @@ ListView {
     // the change joins the editor's undo stack instead of arriving from the
     // side. Null in a preview with no editor: the boxes then do not toggle.
     property var editorDocument: null
+    property bool fromNote: false
+    property string linkDocument: ""
+    property var _linkMenu: null
+    function linkAtPosition(pos, field) {
+        if (!field) return "";
+        if (AppController.keyboardNavigation) {
+            const r = field.positionToRectangle(pos);
+            return field.linkAt(r.x + 1, r.y + r.height / 2);
+        }
+        const point = field.mapFromGlobal(AppController.lastPressGlobalPos());
+        return field.linkAt(point.x, point.y);
+    }
+    function openMarkdownTarget(link) { view._handleLink(link, 0); }
+    // The rich text retains selection and mouse clicks. The stops above it
+    // provide the same actions to a keyboard and to assistive technology.
+    component LinkStops: Repeater {
+        id: stops
+        required property var reader
+        required property int sourceLine
+        property Flickable table: null
+        delegate: Item {
+            id: stop
+            required property var modelData
+            readonly property string mdHref: stop.modelData.href
+            x: stop.modelData.x
+            y: stop.modelData.y
+            width: stop.modelData.w
+            height: stop.modelData.h
+            ClickArea {
+                objectName: "mdLinkStop"
+                label: stop.modelData.label
+                role: Accessible.Link
+                showTip: false
+                minTarget: 0
+                acceptedButtons: Qt.NoButton
+                onActivated: stops.reader._handleLink(stop.mdHref, stops.sourceLine)
+                onActiveFocusChanged: {
+                    if (!activeFocus) return;
+                    const table = stops.table;
+                    const reader = stops.reader;
+                    if (!table) {
+                        DesktopKeys.revealField(reader, stop, Theme.spSm);
+                        return;
+                    }
+                    // A tall table only scrolls horizontally. Reveal the
+                    // actual cell vertically, even several screens into it.
+                    const pad = Theme.spSm;
+                    const cell = stop.mapToItem(table, 0, 0);
+                    if (cell.x < pad || cell.x + stop.width > table.width - pad)
+                        table.contentX = Math.max(table.originX, Math.min(table.originX + table.contentWidth - table.width,
+                            table.contentX + cell.x - pad));
+                    const hit = stop.mapToItem(reader, 0, 0);
+                    if (hit.y < pad || hit.y + stop.height > reader.height - pad)
+                        reader.contentY = Math.max(reader.originY, Math.min(reader.originY + reader.contentHeight - reader.height,
+                            reader.contentY + hit.y - pad));
+                }
+                Keys.onPressed: event => {
+                    if (event.key !== Qt.Key_Menu && !(event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))) return;
+                    event.accepted = true;
+                    if (!event.isAutoRepeat) stops.reader.showLinkMenu(stop, stop.mdHref, 0, stop.height);
+                }
+            }
+        }
+    }
+    // Headings, cells and footnotes need a document observer only if their
+    // rendered HTML actually contains an anchor. Place it before the field
+    // so pointer hit testing still reaches the text under the cursor.
+    component TextLinks: Loader {
+        id: anchorsLoader
+        required property var reader
+        required property TextEdit field
+        required property int sourceLine
+        property Flickable table: null
+        anchors.fill: anchorsLoader.field
+        sourceComponent: Item {
+            InlineCodeFrames {
+                id: frames
+                target: anchorsLoader.field.textDocument
+                family: Theme.fontMono
+            }
+            LinkStops {
+                reader: anchorsLoader.reader
+                sourceLine: anchorsLoader.sourceLine
+                table: anchorsLoader.table
+                model: frames.links
+            }
+        }
+    }
+    function showLinkMenu(at, link, x, y) {
+        if (!view.visible || !link || !at || !at.visible) return;
+        if (!view._linkMenu) view._linkMenu = linkMenuComponent.createObject(view);
+        if (view._linkMenu.visible) return;
+        view._linkMenu.renderedLink = link;
+        view._linkMenu.popup(at, x, y);
+    }
+    onVisibleChanged: if (!visible && view._linkMenu) view._linkMenu.close()
+    Component {
+        id: linkMenuComponent
+        TextEditMenu {
+            id: linkMenu
+            objectName: "md-link-menu"
+            editor: null
+            markdown: view
+            markdownDocument: view.linkDocument
+            fromNote: view.fromNote
+            readonly property Connections updates: Connections {
+                target: linkMenu.visible ? view.document : null
+                function onTextChanged() { linkMenu.invalidateSource(); }
+            }
+        }
+    }
 
     // Block editing (APP-265/269): the source lines editFirst..editLast are
     // being edited in a field the editor lays over this view; the rows they
@@ -37,6 +191,7 @@ ListView {
     property int editFirst: -1
     property int editLast: -1
     property real editHeight: 0
+    property bool fullSelection: false
     // The row that holds the field's place (the first row of the block).
     property int editRow: -1
     // A single click asks for the row's source (the block editor); otherwise
@@ -130,12 +285,6 @@ ListView {
         }
         return "";
     }
-    // The text of a piece of the rows' rich text, as the TextEdit shows it
-    // (no tags, entities read, no-break spaces as spaces).
-    function _unescape(s) {
-        return String(s).replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
-                        .replace(/&quot;/g, "\"").replace(/&#39;/g, "'").replace(/&amp;/g, "&");
-    }
     // The drawn text under a point and the character it is on: the caret
     // went to the end of the block wherever the click was.
     function _hitUnder(item, x, y) {
@@ -162,7 +311,6 @@ ListView {
         if (link.length > 0) view._handleLink(link, row.model.firstLine);
         else view.rowClicked(row.index, row.model.firstLine, view._hitUnder(row, at.x, at.y), extend);
     }
-    function _plainOf(html) { return view._unescape(String(html).replace(/<[^>]*>/g, "")); }
     function _handleLink(link, line) {
         if (link.startsWith("heap://")) {
             const rest = link.substring(7);
@@ -186,7 +334,7 @@ ListView {
         }
         // A file attached to the note or task: opened from the attachments
         // folder, under the same rules as its chip.
-        if (attOpener.openLink(link)) return;
+        if (attOpener.openLink(link, () => view.document ? view.document.text : "")) return;
         view.openExternal(link);
     }
 
@@ -256,7 +404,11 @@ ListView {
         onIndexChanged: if (view.editHostItem === rowItem) view.editHostRow = rowItem.index
         Component.onCompleted: rowItem._claimHost()
         Component.onDestruction: if (view.editHostItem === rowItem) { view.editHostItem = null; view.editHostRow = -1; }
-        implicitHeight: rowItem._editHost ? view.editHeight
+        // A selection spanning the whole document makes every row invisible.
+        // Distribute the field's height instead of letting ListView estimate
+        // one giant field per row when only the first delegate is loaded.
+        implicitHeight: view.fullSelection && view.count > 0 ? view.editHeight / view.count
+                      : rowItem._editHost ? view.editHeight
                       : rowItem._inEdit ? 0
                       : content.implicitHeight + content.anchors.topMargin + content.anchors.bottomMargin
         opacity: rowItem._inEdit ? 0 : 1
@@ -354,6 +506,15 @@ ListView {
         }
         TapHandler {
             enabled: view.clickToEdit
+            acceptedButtons: Qt.RightButton
+            onTapped: point => {
+                const at = point.position;
+                const link = view._linkUnder(rowItem, at.x, at.y);
+                if (link) view.showLinkMenu(rowItem, link, at.x, at.y);
+            }
+        }
+        TapHandler {
+            enabled: view.clickToEdit
             acceptedButtons: Qt.LeftButton
             acceptedModifiers: Qt.ControlModifier
             onTapped: point => {
@@ -384,6 +545,7 @@ ListView {
                     implicitHeight: body.implicitHeight
                 SelectableText {
                     id: body
+                    markdown: view
                     objectName: "mdParagraph"
                     width: parent.width
                     // Off for the mouse in an editable document: a readOnly
@@ -402,8 +564,7 @@ ListView {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsLg
                     onLinkActivated: (link) => view._handleLink(link, rowItem.model.firstLine)
-                    onWidthChanged: { codeFrames.refresh(); Qt.callLater(linkStops.refresh); }
-                    Component.onCompleted: Qt.callLater(linkStops.refresh)
+                    onWidthChanged: codeFrames.refresh()
                     // Inline code in a pill (R2-020): filled in bold, a
                     // hairline in quiet. Rich text cannot stroke a span, so
                     // the pills are drawn under the text.
@@ -428,53 +589,11 @@ ListView {
                             border.color: Theme.borderStrong
                         }
                     }
-                    onTextChanged: Qt.callLater(linkStops.refresh)
-                    onImplicitHeightChanged: Qt.callLater(linkStops.refresh)
                 }
-                // Every link of the paragraph is a Tab stop, Return follows it
-                // as a click does: a [[note]] could be followed only with the
-                // mouse (A4-7). Clicks still go to the text under them.
-                Repeater {
-                    id: linkStops
-                    model: []
-                    function refresh() {
-                        const out = [];
-                        const html = String(rowItem.model.html || "");
-                        const plain = body.getText(0, body.length).replace(/ /g, " ");
-                        const rx = /<a\s+href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g;
-                        let m, from = 0;
-                        while ((m = rx.exec(html)) !== null && out.length < 50) {
-                            const label = view._plainOf(m[2]).trim();
-                            if (label.length === 0) continue;
-                            const at = plain.indexOf(label, from);
-                            if (at < 0) continue;
-                            from = at + label.length;
-                            const a = body.positionToRectangle(at);
-                            const b = body.positionToRectangle(at + label.length);
-                            const w = b.y === a.y ? b.x - a.x : body.width - a.x;
-                            out.push({ href: view._unescape(m[1]), label: label,
-                                       x: a.x, y: a.y, w: Math.max(4, w), h: a.height });
-                        }
-                        linkStops.model = out;
-                    }
-                    delegate: Item {
-                        id: stop
-                        required property var modelData
-                        readonly property string mdHref: stop.modelData.href
-                        x: stop.modelData.x
-                        y: stop.modelData.y
-                        width: stop.modelData.w
-                        height: stop.modelData.h
-                        ClickArea {
-                            objectName: "mdLinkStop"
-                            label: stop.modelData.label
-                            role: Accessible.Link
-                            showTip: false
-                            minTarget: 0
-                            acceptedButtons: Qt.NoButton
-                            onActivated: view._handleLink(stop.modelData.href, rowItem.model.firstLine)
-                        }
-                    }
+                LinkStops {
+                    reader: view
+                    sourceLine: rowItem.model.firstLine
+                    model: codeFrames.links
                 }
                 }
             }
@@ -518,6 +637,7 @@ ListView {
                 // left it.
                 ClickArea {
                     objectName: "mdTaskClick"
+                    enabled: !!view.editorDocument
                     minTarget: 26
                     label: String(rowItem.model.html || "").replace(/<[^>]*>/g, "").trim() || I18n.t("notes.a11y.task")
                     role: Accessible.CheckBox
@@ -554,30 +674,42 @@ ListView {
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsLg
                     }
-                SelectableText {
-                    objectName: "mdHeading"
-                    Layout.fillWidth: true
-                    // An empty heading still holds a line, so a click finds it.
-                    Layout.minimumHeight: font.pixelSize
-                    enabled: !view.clickToEdit
-                    wrapMode: TextEdit.Wrap
-                    textFormat: TextEdit.RichText
-                    text: rowItem.model.html
-                    color: Theme.text
-                    // The top three levels in the headings' face (Golos), the
-                    // small ones in the text's.
-                    font.family: rowItem.model.level <= 3 ? Theme.fontDisplay : Theme.fontUi
-                    // A note: the title and "##" on the sheet's sizes, 600 in
-                    // bold and 500 in quiet (R3-084); deeper levels a step down.
-                    font.weight: view.noteType ? (rowItem.model.level <= 2 ? Theme.fwScreenTitle : Theme.fwTitle)
-                                               : (rowItem.model.level <= 3 ? Theme.fwHeading : Theme.fwBody)
-                    // Relative sizes, so the hierarchy reads at a glance without
-                    // any level becoming shouty.
-                    font.pixelSize: view.noteType
-                                    ? [Theme.fsNoteTitle, Theme.fsNoteHeading, Theme.fsLg, Theme.fsMd, Theme.fsMd, Theme.fsSm][Math.max(1, Math.min(rowItem.model.level, 6)) - 1]
-                                    : [24, 20, 17, 15, 14, 13][Math.max(1, Math.min(rowItem.model.level, 6)) - 1]
-                    onLinkActivated: (link) => view._handleLink(link, rowItem.model.firstLine)
-                }
+                    Item {
+                        Layout.fillWidth: true
+                        // An empty heading still holds a line, so a click finds it.
+                        Layout.minimumHeight: headingText.font.pixelSize
+                        implicitHeight: headingText.implicitHeight
+                        TextLinks {
+                            reader: view
+                            active: rowItem.model.html.includes("href=")
+                            sourceLine: rowItem.model.firstLine
+                            field: headingText
+                        }
+                        SelectableText {
+                            id: headingText
+                            width: parent.width
+                            objectName: "mdHeading"
+                            markdown: view
+                            enabled: !view.clickToEdit
+                            wrapMode: TextEdit.Wrap
+                            textFormat: TextEdit.RichText
+                            text: rowItem.model.html
+                            color: Theme.text
+                            // The top three levels in the headings' face (Golos), the
+                            // small ones in the text's.
+                            font.family: rowItem.model.level <= 3 ? Theme.fontDisplay : Theme.fontUi
+                            // A note: the title and "##" on the sheet's sizes, 600 in
+                            // bold and 500 in quiet (R3-084); deeper levels a step down.
+                            font.weight: view.noteType ? (rowItem.model.level <= 2 ? Theme.fwScreenTitle : Theme.fwTitle)
+                                                       : (rowItem.model.level <= 3 ? Theme.fwHeading : Theme.fwBody)
+                            // Relative sizes, so the hierarchy reads at a glance without
+                            // any level becoming shouty.
+                            font.pixelSize: view.noteType
+                                            ? [Theme.fsNoteTitle, Theme.fsNoteHeading, Theme.fsLg, Theme.fsMd, Theme.fsMd, Theme.fsSm][Math.max(1, Math.min(rowItem.model.level, 6)) - 1]
+                                            : [24, 20, 17, 15, 14, 13][Math.max(1, Math.min(rowItem.model.level, 6)) - 1]
+                            onLinkActivated: (link) => view._handleLink(link, rowItem.model.firstLine)
+                        }
+                    }
                 }
                 // A rule under the top two levels, the way a document separates
                 // its major sections.
@@ -689,7 +821,11 @@ ListView {
                             objectName: "mdCodeBody"
                             enabled: !view.clickToEdit
                             textFormat: TextEdit.PlainText
-                            text: rowItem.model.code
+                            // During delegate creation, install the language
+                            // and palette on the empty document first.
+                            property bool ready: false
+                            Component.onCompleted: ready = true
+                            text: ready ? rowItem.model.code : ""
                             color: Theme.text
                             font.family: Theme.fontMono
                             font.pixelSize: Theme.fsMd
@@ -711,6 +847,7 @@ ListView {
         Component {
             id: tableRow
             Flickable {
+                id: tableScroll
                 objectName: "mdTable"
                 implicitHeight: grid.implicitHeight + 2
                 contentWidth: Math.max(grid.implicitWidth, width)
@@ -736,6 +873,7 @@ ListView {
                     Repeater {
                         model: rowItem.model.tableCells
                         Rectangle {
+                            id: tableCell
                             required property int index
                             required property string modelData
                             readonly property bool isHeader: index < rowItem.model.tableHeaderCells
@@ -748,8 +886,16 @@ ListView {
                             border.width: 1
                             border.color: Theme.border
 
+                            TextLinks {
+                                reader: view
+                                active: tableCell.modelData.includes("href=")
+                                sourceLine: rowItem.model.firstLine
+                                field: cellText
+                                table: tableScroll
+                            }
                             SelectableText {
                                 id: cellText
+                                markdown: view
                                 // Which cell this is, for a click into the
                                 // table's source (row by row, pipe by pipe).
                                 readonly property int mdCell: parent.index
@@ -1141,16 +1287,28 @@ ListView {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsMd
                 }
-                SelectableText {
+                Item {
                     Layout.fillWidth: true
-                    enabled: !view.clickToEdit
-                    wrapMode: TextEdit.Wrap
-                    textFormat: TextEdit.RichText
-                    text: rowItem.model.html
-                    color: Theme.textDim
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsMd
-                    onLinkActivated: (link) => view._handleLink(link, rowItem.model.firstLine)
+                    implicitHeight: footnoteText.implicitHeight
+                    TextLinks {
+                        reader: view
+                        active: rowItem.model.html.includes("href=")
+                        sourceLine: rowItem.model.firstLine
+                        field: footnoteText
+                    }
+                    SelectableText {
+                        id: footnoteText
+                        width: parent.width
+                        markdown: view
+                        enabled: !view.clickToEdit
+                        wrapMode: TextEdit.Wrap
+                        textFormat: TextEdit.RichText
+                        text: rowItem.model.html
+                        color: Theme.textDim
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsMd
+                        onLinkActivated: (link) => view._handleLink(link, rowItem.model.firstLine)
+                    }
                 }
             }
         }

@@ -47,6 +47,83 @@ TestCase {
         AppController.clearPendingUndo();
     }
 
+    function test_file_choices_expire_on_a_profile_round_trip() {
+        function nativeChild(name) {
+            const child = Array.from(tc.win.contentData).find(d => d && d.objectName === name) || findChild(tc.win, name);
+            verify(!!child, name);
+            return child;
+        }
+        const pickers = ["profile-export-file", "profile-import-file", "calendar-export-file", "calendar-import-file"]
+            .map(nativeChild);
+        const preview = nativeChild("calendar-transfer");
+        preview.beginExport();
+        tryCompare(preview, "opened", true);
+        const start = findChild(preview.contentItem, "calendar-export-from");
+        const day = findChild(preview.contentItem, "date-picker-today");
+        start.clicked();
+        tryCompare(day, "visible", true);
+        // Model the pending native results without opening a system panel.
+        let accepted = 0;
+        for (const picker of pickers) {
+            picker.fileChosen.connect(() => ++accepted);
+            picker.ownerId = tc.pA;
+        }
+        compare(pickers[0].suggestedName, tc.pA + ".todocpp.json");
+        const other = AppController.createProfile("Transfer owner " + Date.now(), "");
+        verify(other.length > 0);
+        tc.made.push(other);
+        AppController.activeProfileId = other;
+        tryCompare(preview, "visible", false);
+        tryCompare(day, "visible", false);
+        AppController.activeProfileId = tc.pA;
+        for (const picker of pickers) {
+            compare(picker.ownerId, "");
+            picker.accepted();
+            picker.ownerId = tc.pA;
+            picker.rejected();
+            compare(picker.ownerId, "");
+        }
+        compare(accepted, 0);
+        verify(!AppController.profileTransfer.busy);
+    }
+
+    function test_recovery_selection_honours_the_reviewed_profile() {
+        const dialog = createTemporaryQmlObject("import TodoCpp; ProfileImportDialog {}", tc.win.contentItem);
+        dialog.openFor(Qt.resolvedUrl("data/recovery-copy.json"));
+        tryCompare(dialog, "opened", true);
+        tryCompare(dialog, "reading", false);
+        verify(dialog.canApply, JSON.stringify(dialog.preview));
+        const source = findChild(dialog.contentItem, "profile-import-source");
+        tryVerify(() => source.visible && source.activeFocus);
+        compare(source.count, 2);
+        compare(source.currentValue, "alpha");
+        verify(source.textAt(0) !== source.textAt(1));
+        compare(dialog.preview.tasks, 1);
+        source.popup.open();
+        tryVerify(() => source.popup.opened);
+        keyClick(Qt.Key_Escape);
+        tryCompare(source.popup, "visible", false);
+        verify(dialog.opened);
+        compare(dialog.preview.recoveryId, "alpha");
+        source.popup.open();
+        tryVerify(() => source.popup.opened);
+        keyClick(Qt.Key_Down);
+        keyClick(Qt.Key_Return);
+        tryVerify(() => dialog.canApply && dialog.preview.recoveryId === "beta");
+        compare(source.currentValue, "beta");
+        compare(dialog.preview.tasks, 2);
+        compare(dialog.preview.recoveryDrafts, 1);
+        const confirm = findChild(dialog.contentItem, "profile-import-go");
+        mouseClick(confirm);
+        tryCompare(dialog, "visible", false, 10000);
+        const imported = AppController.activeProfileId;
+        verify(imported !== tc.pA);
+        tc.made.push(imported);
+        compare(AppController.tasks.rowCount(), 2);
+        compare(AppController.notes.rowCount(), 1);
+        verify(!AppController.profileTransfer.busy);
+    }
+
     function test_json_transfer_keyboard_cancel_and_apply() {
         const profile = AppController.createProfile("Transfer " + Date.now(), "");
         verify(profile.length > 0);
@@ -200,6 +277,94 @@ TestCase {
         AppController.activeProfileId = tc.pA;
         tc.win.searchText = original;
         tc.win._flushFilters();
+    }
+
+    function test_long_profile_choices_page_while_empty_and_keep_text_navigation() {
+        for (let i = 0; i < 6; ++i)
+            tc.other("Move team with a long shared prefix " + i);
+        const id = tc.mk("Choose a profile");
+        const sw = createTemporaryQmlObject('import TodoCpp; ProfileSwitcher { width: 180 }', tc.win.contentItem);
+        const dlg = createTemporaryQmlObject('import TodoCpp; ProfileMoveDialog {}', tc.win.contentItem);
+        const picker = findChild(sw, "sidebar-profile-picker");
+        function checkNavigation(list, search) {
+            tryVerify(() => search.activeFocus && list.count > 2);
+            keyClick(Qt.Key_Home);
+            tryCompare(list, "currentIndex", 0);
+            keyClick(Qt.Key_PageDown);
+            tryVerify(() => list.currentIndex > 0);
+            keyClick(Qt.Key_End);
+            tryCompare(list, "currentIndex", list.count - 1);
+            tryVerify(() => list.currentItem && list.currentItem.y - list.contentY >= -1
+                          && list.currentItem.y - list.contentY + list.currentItem.height <= list.height + 1);
+            keyClick(Qt.Key_PageUp);
+            tryVerify(() => list.currentIndex < list.count - 1);
+            keyClick(Qt.Key_M);
+            keyClick(Qt.Key_O);
+            tryCompare(search, "text", "mo");
+            keyClick(Qt.Key_Home);
+            compare(search.cursorPosition, 0);
+            keyClick(Qt.Key_End);
+            compare(search.cursorPosition, 2);
+            compare(list.currentIndex, 0);
+            keyClick(Qt.Key_Escape);
+        }
+        try {
+            sw.openMenu();
+            tryCompare(picker, "opened", true);
+            checkNavigation(findChild(picker.contentItem, "sidebar-profile-list"),
+                            findChild(picker.contentItem, "sidebar-profile-search"));
+            tryCompare(picker, "visible", false);
+            dlg.openFor([id]);
+            tryCompare(dlg, "opened", true);
+            checkNavigation(findChild(dlg.contentItem, "profile-move-list"),
+                            findChild(dlg.contentItem, "profile-move-filter"));
+            tryCompare(dlg, "visible", false);
+            verify(!!AppController.taskById(id).id);
+        } finally {
+            picker.close();
+            dlg.close();
+            AppController.deleteTask(id);
+        }
+    }
+
+    function test_move_counts_only_local_tasks_and_marks_omitted_tracker_keys() {
+        const dialog = createTemporaryQmlObject('import TodoCpp; ProfileMoveDialog {}', tc.win.contentItem);
+        dialog.taskIds = ["local-1", "local-2", "A-1", "A-2", "A-3", "A-4", "A-5"];
+        dialog._trackerKeys = dialog.taskIds.slice(2);
+        compare(dialog.fact, I18n.count(2, "moveProfile.count"));
+        const note = findChild(dialog, "profile-move-tracker");
+        compare(note.text, I18n.t("moveProfile.trackerNote").arg("A-1, A-2, A-3 +2"));
+        dialog._trackerKeys = dialog.taskIds.slice(2, 5);
+        compare(note.text, I18n.t("moveProfile.trackerNote").arg("A-1, A-2, A-3"));
+    }
+
+    function test_move_cannot_retarget_after_the_destination_changes() {
+        const target = tc.other("Move guard");
+        const other = tc.other("Move neighbor");
+        const id = tc.mk("Guarded move " + Date.now());
+        try {
+            tc.win.moveToProfile([id]);
+            const dlg = findChild(tc.win, "profile-move-dialog");
+            tryVerify(() => dlg.opened);
+            const filter = findChild(dlg, "profile-move-filter");
+            filter.text = "Move";
+            dlg.select(dlg.choices.findIndex(p => p.id === target));
+            compare(dlg.destination.id, target);
+            AppController.renameProfile(target, "Renamed " + Date.now());
+            tryCompare(dlg, "current", -1);
+            verify(dlg.choices.some(p => p.id === other));
+            verify(!findChild(dlg, "profile-move-ok").enabled);
+            dlg.submit();
+            verify(dlg.opened);
+            verify(!!AppController.taskById(id).id);
+            filter.forceActiveFocus();
+            keyClick(Qt.Key_Down);
+            compare(dlg.current, 0);
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !dlg.opened);
+        } finally {
+            AppController.deleteTask(id);
+        }
     }
 
     function test_picker_moves_and_one_undo_from_the_target_brings_it_back() {

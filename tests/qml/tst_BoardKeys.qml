@@ -67,6 +67,57 @@ TestCase {
         return board._visibleByColumn();
     }
 
+    function test_hidden_cursor_preserves_navigation_without_stealing_actions() {
+        seed(2);
+        const board = makeBoard();
+        const ids = columns(board)[0].ids;
+        compare(ids.length, 2);
+        board.moveCursor(0, 1);
+        board.hoveredTaskId = ids[1];
+        compare(board._actionCardId(), ids[0]);
+        board.cursorVisible = false;
+        compare(board._actionCardId(), ids[1]);
+        board.hoveredTaskId = "";
+        compare(board._actionCardId(), "");
+        board.moveCursor(0, 1);
+        compare(board._actionCardId(), ids[1]);
+    }
+
+    function test_profile_switch_dismisses_destructive_actions_with_shared_ids() {
+        const owner = AppController.activeProfileId;
+        seed(1);
+        const id = tc.seeded[0];
+        const sid = AppController.statuses[0].id;
+        const other = AppController.createProfile("Board key test");
+        verify(other && other !== owner);
+        try {
+            AppController.activeProfileId = other;
+            const task = AppController.newTaskDraft(sid);
+            task.id = id;
+            task.title = tc.probe + " other";
+            verify(AppController.saveTask(task));
+            AppController.activeProfileId = owner;
+            const board = makeBoard();
+            board.cursorTaskId = id;
+            board.cursorVisible = true;
+            board.hoveredTaskId = id;
+            board.shiftAnchorId = id;
+            board.requestDeleteColumn(sid, AppController.statuses[0].name);
+            const dialog = findChild(board, "confirm-delete-column");
+            verify(!!dialog && dialog.visible);
+            AppController.activeProfileId = other;
+            tryCompare(dialog, "visible", false);
+            compare(board.cursorTaskId, "");
+            compare(board.hoveredTaskId, "");
+            compare(board.shiftAnchorId, "");
+            board.archiveCursor();
+            verify(!AppController.taskById(id).archived);
+        } finally {
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(other);
+        }
+    }
+
     // A key arriving with no cursor yet has to land somewhere sensible rather
     // than doing nothing — otherwise the first press always looks broken.
     function test_first_move_adopts_the_first_card() {
@@ -110,6 +161,23 @@ TestCase {
         b.cursorTaskId = ids[ids.length - 1];
         b.moveCursor(0, 1);
         compare(b.cursorTaskId, ids[ids.length - 1]);
+    }
+
+    function test_arrows_reach_filtered_matches_in_auto_strips() {
+        seed(1);
+        const b = createTemporaryQmlObject("import TodoCpp; KanbanBoard { width: 650; height: 525 }", host);
+        b.searchText = tc.probe;
+        tryVerify(() => AppController.statuses.some(s => b.isAutoStrip(s.id)));
+        b.cursorTaskId = "KEY-0-0";
+        for (let i = 1; i < AppController.statuses.length; ++i) {
+            b.moveCursor(1, 0);
+            compare(b.cursorTaskId, "KEY-" + i + "-0");
+            verify(!b.isAutoStrip(AppController.statuses[i].id));
+        }
+        for (let i = AppController.statuses.length - 2; i >= 0; --i) {
+            b.moveCursor(-1, 0);
+            compare(b.cursorTaskId, "KEY-" + i + "-0");
+        }
     }
 
     function test_left_and_right_change_column() {

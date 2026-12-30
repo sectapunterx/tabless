@@ -7,6 +7,7 @@
 #include "cal/MeetingLinks.h"
 #include "cal/Occurrences.h"
 #include "cal/Reminders.h"
+#include "local/DisplayDates.h"
 #include "local/Effective.h"
 #include "plan/DayPlan.h"
 #include "query/TaskQuery.h"
@@ -46,20 +47,20 @@ QVariantList AppController::dayLoads(const QDate& from, int days) const {
   QVector<heap::plan::TaskIn> timed;
   QHash<QDate, int> scheduledCounts;
   for(const Task& t : m_tasks.items()) {
-    if(!t.archived && t.scheduledAt.isValid() && t.scheduledAt.date() >= from && t.scheduledAt.date() <= to &&
-       statusCategory(t.status) != "done") {
-      ++scheduledCounts[t.scheduledAt.date()];
-    }
-    if(t.archived || !t.scheduledHasTime || !t.scheduledAt.isValid()) {
+    const auto scheduled = heap::local::displayScheduledAt(t);
+    if(t.archived || !scheduled.isValid() || scheduled.date() < from || scheduled.date() > to) {
       continue;
     }
-    if(t.scheduledAt.date() < from || t.scheduledAt.date() > to) {
+    if(statusCategory(t.status) != "done") {
+      ++scheduledCounts[scheduled.date()];
+    }
+    if(!t.scheduledHasTime) {
       continue;
     }
     heap::plan::TaskIn in;
     in.id = t.id;
     in.title = t.title;
-    in.scheduledAt = t.scheduledAt;
+    in.scheduledAt = scheduled;
     in.minutes = taskBlockMinutes(t.id);
     timed.append(in);
   }

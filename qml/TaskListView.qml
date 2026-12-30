@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Controls.Basic
 import TodoCpp
 import "QueryWords.js" as QueryWords
+import "TaskViewport.js" as TaskViewport
 import "TaskDates.js" as TaskDates
 import "KeyRules.js" as KeyRules
 import "Motion.js" as Motion
@@ -20,6 +21,14 @@ Item {
     objectName: "task-list-view"
 
     property bool activeView: true
+    // A reply in a modal saves on each edit. Keep the saved model live, but
+    // rebuild the list behind it only once when it is usable again.
+    property bool deferEdits: false
+    property bool _pendingEdits: false
+    onDeferEditsChanged: {
+        if (!root.deferEdits && root._pendingEdits)
+            root._refreshSoon();
+    }
     property string searchText: ""
     property var prioritiesFilter: ({})
     // H2-List insets rows 8px, Q-List 10px (R3-034).
@@ -31,25 +40,32 @@ Item {
     readonly property bool byRemoteStatus: QueryWords.tokens(root.searchText).some(w => /^-?(remote|трекер):/i.test(w))
     readonly property bool modern: sheet || (!_archive && groupBy === "status")
     readonly property bool wide: list.width >= Theme.px(600)
+    readonly property bool stackKey: root.modern && list.width < Theme.px(870)
+    readonly property bool roomy: Theme.roomyAt(root.width, root.Window.height || root.height)
     readonly property int statusWidth: wide ? Theme.px(132) : Theme.statusRingSize
     readonly property int dateWidth: list.width > Theme.px(860) ? Theme.px(168) : (wide ? Theme.px(126) : Theme.px(96))
     readonly property bool showDate: Workspace.listCol("date") && (!modern || list.width >= Theme.px(360))
-    readonly property int actionSpace: modern && wide ? Theme.px(44) + Theme.sp2xs : 0
+    readonly property int actionSpace: wide ? Theme.px(44) + Theme.sp2xs : 0
     property var collapsedParents: ({})
     function toggleParent(id) {
         const next = Object.assign({}, root.collapsedParents);
         if (next[id]) delete next[id]; else next[id] = true;
+        if (next[id] && root._ticketBranch && root._ticketBranch.parentId === id) {
+            root.cursorTaskId = id;
+            root._anchorId = "";
+        }
         root.collapsedParents = next;
         root._layout();
     }
     signal taskClicked(string id)
+    signal otherProfileTaskClicked(string id, string profileId)
     signal createRequested()
     signal archiveRequested()
     // "сбросить фильтр · Esc" under a filter that found nothing (DG-160).
     signal resetFilterRequested()
     // "show them" under "all done": the default "not done" lets go (EYE-27).
     signal showDoneRequested()
-    // The default "не готово" is not a search (DG-020).
+    // The default "open" filter is not a search (DG-020).
     readonly property bool _searching: root.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim().length > 0
                                        || root.activePriorities.length > 0
 
@@ -67,6 +83,8 @@ Item {
     // (EYE-27).
     readonly property int hiddenByDefault: root.taskCount === 0 && !root._searching && !root._archive
                                            ? Number(AppController.statusCounts["_total"] || 0) : 0
+    property bool _doneElsewhere: false
+    readonly property bool _onlyCompleted: root.hiddenByDefault > 0 || root._doneElsewhere
     // The archive (X-Oth-Archive-People): the list under "is:archived".
     readonly property bool _archive: QueryWords.asksArchived(root.searchText)
 
@@ -113,7 +131,12 @@ Item {
     property int _groupCount: 0
     function isFolded(groupId) {
         if (root._groupCount <= 1) return false;
-        const v = root._folds[groupId];
+        let v = root._folds[groupId];
+        if (v === undefined && root.groupBy === "profile") {
+            // Previous releases persisted this fold by profile name.
+            const group = root._all.find(g => g.kind === "group" && g.groupId === groupId);
+            if (group) v = root._folds["profile:" + group.value];
+        }
         return v === undefined ? groupId === "none:" : !!v;
     }
     function toggleGroup(groupId) {
@@ -135,7 +158,7 @@ Item {
         const selection = new Set(AppController.selectedTaskIds);
         const hidden = [], groups = {};
         for (const r of root._all) {
-            if (r.kind !== "task" || !selection.has(r.id)) continue;
+            if (r.kind !== "task" || r.own === false || !selection.has(r.id)) continue;
             if (!root.isFolded(r.groupId) && !(r.parentId && root.collapsedParents[r.parentId] && !root._searching)) continue;
             hidden.push(r);
             groups[r.groupId] = (groups[r.groupId] || 0) + 1;
@@ -157,10 +180,42 @@ Item {
         root.revealTask(hidden[0].id);
     }
 
+    property var _beforeFilter: null
+    property var _paused: null
+    function _rowKeys() {
+        return root._rows.map(r => r.kind === "group" ? "group:" + r.groupId : JSON.stringify([r.profileId, r.id]));
+    }
+    function _place() {
+        return { owner: AppController.activeProfileId, group: root.groupBy, query: root.searchText,
+                 anchor: TaskViewport.capture(list, root._rowKeys) };
+    }
+    function _restorePlace() {
+        if (!root.activeView || refreshSoon.running) return;
+        // An empty result gives the available height to the empty state.
+        // On the way back wait for the real viewport before moving the list.
+        if (root._rows.length && (list.height <= 0 || !list.count)) return;
+        const leaving = !root._searching && root._beforeFilter;
+        const place = leaving || root._paused;
+        root._paused = null;
+        if (leaving) root._beforeFilter = null;
+        if (place && place.owner === AppController.activeProfileId && place.group === root.groupBy
+                && (leaving || place.query === root.searchText))
+            TaskViewport.restore(list, place.anchor, root._rowKeys);
+    }
     function refresh() {
+        root._pendingEdits = false;
+        if (root._searching && !root._beforeFilter && root.activeView)
+            root._beforeFilter = root._paused || root._place();
+        if (root._paused || (!root._searching && root._beforeFilter)) Qt.callLater(root._restorePlace);
         root._all = AppController.taskListRows(root.searchText, root.activePriorities, root.showArchived, root.groupBy);
-        root._archivedOnly = !root._all.length && !root.showArchived && AppController.tasks.rowCount() > 0
-            && !AppController.statusCounts["_total"];
+        // The profile grouping also lists inactive workspaces. Only check
+        // those when empty, and never present the local count as their total.
+        const empty = !root._all.length && !root._searching && !root._archive;
+        const elsewhere = empty && root.groupBy === "profile"
+            && AppController.profiles.some(p => p.id !== AppController.activeProfileId && p.tasks > 0);
+        root._doneElsewhere = elsewhere && !!AppController.matchesElsewhere("is:done");
+        root._archivedOnly = empty && !root._doneElsewhere
+            && (elsewhere || AppController.tasks.rowCount() > 0) && !AppController.statusCounts["_total"];
         root._layout();
     }
     function _layout() {
@@ -182,13 +237,15 @@ Item {
             }
             out.push(r);
         }
-        const keep = list.contentY;
+        const keep = list.contentY - list.originY;
         const ids = [];
-        for (let i = 0; i < out.length; i++) if (out[i].kind === "task") ids.push(out[i].id);
+        for (const r of out) if (r.kind === "task" && r.own !== false) ids.push(r.id);
         root._fresh = Motion.arrivals(root._seen, ids);
         root._rows = out;
+        if (root._other && root._otherIndex() < 0) root.clearCursor();
+        if (root.hoveredTaskId && !ids.includes(root.hoveredTaskId)) root.hoveredTaskId = "";
         root.taskCount = n;
-        list.contentY = Math.min(keep, Math.max(0, list.contentHeight - list.height));
+        list.contentY = list.originY + Math.min(Math.max(0, keep), Math.max(0, list.contentHeight - list.height));
         // The cursor's task left the list (s moved it out of "без даты", d
         // finished it): the row that took its place gets the cursor, so the
         // triage loop goes on and no key acts on a task nobody sees (A1-3).
@@ -200,7 +257,7 @@ Item {
     property bool _dirtyWhileHidden: false
     Timer { id: refreshSoon; interval: 0; onTriggered: root.refresh() }
     function flushPendingSearch() {
-        if (!refreshSoon.running) return;
+        if (!refreshSoon.running && (!root._pendingEdits || root.deferEdits)) return;
         refreshSoon.stop();
         root.refresh();
     }
@@ -212,10 +269,16 @@ Item {
         refreshSoon.restart();
     }
     onActiveViewChanged: {
-        if (root.activeView && root._dirtyWhileHidden) {
+        if (!root.activeView) {
+            root._paused = list.count > 0 ? root._place() : null;
+            if (refreshSoon.running) {
+                refreshSoon.stop();
+                root._dirtyWhileHidden = true;
+            }
+        } else if (root._dirtyWhileHidden) {
             root._dirtyWhileHidden = false;
-            root.refresh();
-        }
+            root._refreshSoon();
+        } else if (root._paused) Qt.callLater(root._restorePlace);
     }
     onSearchTextChanged: _refreshSoon()
     onActivePrioritiesChanged: _refreshSoon()
@@ -223,7 +286,10 @@ Item {
     onGroupByChanged: _refreshSoon()
     Connections {
         target: AppController.tasks
-        function onDataChanged() { root._refreshSoon(); }
+        function onDataChanged() {
+            if (root.deferEdits) root._pendingEdits = true;
+            else root._refreshSoon();
+        }
         function onRowsInserted() { root._refreshSoon(); }
         function onRowsRemoved() { root._refreshSoon(); }
         function onModelReset() { root._refreshSoon(); }
@@ -233,34 +299,87 @@ Item {
         target: AppController
         function onStatusesChanged() { root._refreshSoon(); }
         function onTodayChanged() { root._refreshSoon(); }
-        function onActiveProfileChanged() { root.collapsedParents = ({}); root._refreshSoon(); }
+        function onSyncNewTaskIdsChanged() { if (root._searching) root._refreshSoon(); }
+        function onProfilesChanged() { if (root.groupBy === "profile") root._refreshSoon(); }
+        function onActiveProfileChanged() {
+            root._beforeFilter = null;
+            root._paused = null;
+            root._spotlightTaskId = "";
+            root.clearCursor();
+            root.hoveredTaskId = "";
+            root.collapsedParents = ({});
+            otherMenu.close();
+            listCi.close();
+            // The same local id may exist in the new workspace. Discard
+            // the old list before the next deferred layout can accept input.
+            root._rows = [];
+            root._all = [];
+            root._refreshSoon();
+        }
     }
     Component.onCompleted: { root._loadFolds(); root.refresh(); }
 
     // ── Cursor and selection (the board's names, so Main's keys work) ──
     property string cursorTaskId: ""
+    // Cross-profile rows are navigable, but never export a task id to
+    // main-window shortcuts or the local selection model.
+    property var _other: null
+    onCursorTaskIdChanged: if (root.cursorTaskId) root._other = null
+    function _otherIndex(): int {
+        if (!root._other) return -1;
+        return root._rows.findIndex(r => r.kind === "task" && r.own === false
+                                    && r.profileId === root._other.profileId && r.id === root._other.id);
+    }
+    function _focusRow(r: var) {
+        root.cursorTaskId = r.own === false ? "" : r.id;
+        root._other = r.own === false ? r : null;
+        root.cursorVisible = true;
+        root._anchorId = "";
+        if (root._other && AppController.selectionCount > 0) AppController.clearSelection();
+        root._reveal();
+    }
+    function _visit(r: var) {
+        if (r && r.own === false && r.profileId && r.id) root.otherProfileTaskClicked(r.id, r.profileId);
+    }
+    AppMenu {
+        id: otherMenu
+        objectName: "list-profile-menu"
+        property var rowData: null
+        AppMenuItem {
+            objectName: "list-open-profile"
+            text: I18n.t("taskList.openOther").arg(otherMenu.rowData ? otherMenu.rowData.profile : "")
+            onTriggered: root._visit(otherMenu.rowData)
+        }
+        AppMenuItem {
+            text: I18n.t("cmd.preview.copyId")
+            onTriggered: if (otherMenu.rowData) AppController.copyTaskKey(otherMenu.rowData.key)
+        }
+    }
     property bool cursorVisible: false
     property string hoveredTaskId: ""
     property string _anchorId: ""
-    readonly property bool cardMenuOpen: menuHost.menuOpen
-    readonly property bool dialogOpen: menuHost.menuOpen
+    readonly property bool cardMenuOpen: menuHost.menuOpen || listCi.visible || otherMenu.visible
+    readonly property bool dialogOpen: root.cardMenuOpen
+    CiPopover { id: listCi }
 
     function _taskIds() {
         const out = [];
         for (let i = 0; i < root._rows.length; i++)
-            if (root._rows[i].kind === "task") out.push(root._rows[i].id);
+            if (root._rows[i].kind === "task" && root._rows[i].own !== false) out.push(root._rows[i].id);
         return out;
     }
     function _indexOfTask(id) {
         for (let i = 0; i < root._rows.length; i++)
-            if (root._rows[i].kind === "task" && root._rows[i].id === id) return i;
+            if (root._rows[i].kind === "task" && root._rows[i].own !== false && root._rows[i].id === id) return i;
         return -1;
     }
     property string _spotlightTaskId: ""
     property int _spotlightSeq: 0
     function revealTask(taskId) {
         root.flushPendingSearch();
-        const match = root._all.find(r => r.kind === "task" && r.id === taskId);
+        root._paused = null;
+        if (!root._searching) root._beforeFilter = null;
+        const match = root._all.find(r => r.kind === "task" && r.own !== false && r.id === taskId);
         if (match && root.isFolded(match.groupId)) root.toggleGroup(match.groupId);
         if (root.groupBy === "tickets") {
             const child = root._all.find(r => r.id === taskId && r.parentId);
@@ -273,32 +392,69 @@ Item {
         root._spotlightSeq++;
     }
     function clearCursor() {
+        root._other = null;
+        root._anchorId = "";
         root.cursorTaskId = "";
         root.cursorVisible = false;
     }
+    // Only the tickets lens has a tree. During search all matches stay
+    // expanded, and a parent key on a flat row is just descriptive text.
+    readonly property var _ticketBranch: {
+        if (root.groupBy !== "tickets" || root._archive || root._searching
+                || !root.cursorVisible || !root.cursorTaskId) return null;
+        const index = root._indexOfTask(root.cursorTaskId);
+        const row = root._rows[index];
+        if (!row || row.own === false) return null;
+        if (row.parentId) {
+            const parent = root._rows[root._indexOfTask(row.parentId)];
+            return parent && parent.own !== false && parent.childCount ? { parentId: row.parentId } : null;
+        }
+        if (!row.childCount) return null;
+        if (root.collapsedParents[row.id]) return { foldedId: row.id };
+        const child = root._rows[index + 1];
+        return child && child.own !== false && child.parentId === row.id ? { firstChildId: child.id } : null;
+    }
+    function canStepTicket(dx: int): bool {
+        const branch = root._ticketBranch;
+        return !!branch && (dx < 0 ? !branch.foldedId : dx > 0 && !branch.parentId);
+    }
+    function stepTicket(dx: int): void {
+        if (!root.canStepTicket(dx)) return;
+        const branch = root._ticketBranch;
+        root._anchorId = "";
+        if (dx < 0 && branch.parentId) root.cursorTaskId = branch.parentId;
+        else if (dx > 0 && branch.firstChildId) root.cursorTaskId = branch.firstChildId;
+        else root.toggleParent(root.cursorTaskId);
+        root._reveal();
+    }
+    function canToggleCursorColumn(): bool {
+        return root.sheet ? !!root._ticketBranch
+                          : root._groupCount > 1 && root.cursorVisible && (!!root.cursorTaskId || !!root._other);
+    }
     function moveCursor(dx, dy) {
         if (dy === 0) return;
-        let ids = root._taskIds();
+        let rows = root._rows.filter(r => r.kind === "task");
         // Only folded groups on screen: j opens the first one rather than
         // doing nothing under a "j k выбор" hint.
-        if (ids.length === 0) {
+        if (rows.length === 0) {
             for (let i = 0; i < root._all.length; i++) {
                 if (root._all[i].kind === "group" && root.isFolded(root._all[i].groupId)) {
                     root.toggleGroup(root._all[i].groupId);
                     break;
                 }
             }
-            ids = root._taskIds();
+            rows = root._rows.filter(r => r.kind === "task");
         }
-        if (ids.length === 0) return;
+        if (!rows.length) return;
         root.cursorVisible = true;
-        const at = ids.indexOf(root.cursorTaskId);
-        root.cursorTaskId = at < 0 ? ids[0] : ids[Math.max(0, Math.min(ids.length - 1, at + dy))];
-        root._anchorId = "";
-        root._reveal();
+        const at = rows.findIndex(r => root._other
+                                   ? r.profileId === root._other.profileId && r.id === root._other.id
+                                   : r.own !== false && r.id === root.cursorTaskId);
+        root._focusRow(rows[at < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, at + dy))]);
     }
     // Shift + j / k: a range from where it started.
     function extendSelection(dy) {
+        if (root._other) { root.moveCursor(0, dy); return; }
         const ids = root._taskIds();
         if (ids.length === 0) return;
         root.cursorVisible = true;
@@ -314,20 +470,30 @@ Item {
         root._reveal();
     }
     function _reveal() {
-        const i = root._indexOfTask(root.cursorTaskId);
+        const i = root._other ? root._otherIndex() : root._indexOfTask(root.cursorTaskId);
         if (i >= 0) list.positionViewAtIndex(i, ListView.Contain);
         if (root.cursorTaskId) AppController.markTaskSeen(root.cursorTaskId);
     }
+    function keyboardTaskId(): string {
+        return !root._other && root.cursorVisible && TaskViewport.showsTask(list, root.cursorTaskId)
+            ? root.cursorTaskId : "";
+    }
     function _actionCardId() {
-        if (root.cursorTaskId && root._indexOfTask(root.cursorTaskId) >= 0) return root.cursorTaskId;
+        if (root._other) return "";
+        // A click remembers where arrows resume, without silently targeting
+        // shortcuts at a row whose focus ring is no longer visible.
+        const cursor = root.keyboardTaskId();
+        if (cursor) return cursor;
         if (AppController.selectionCount === 1) return AppController.selectedTaskIds[0];
-        return root.hoveredTaskId || "";
+        return TaskViewport.showsTask(list, root.hoveredTaskId) ? root.hoveredTaskId : "";
     }
     function openCursor() {
+        if (root._other) { root._visit(root._other); return; }
         if (!root.cursorTaskId || root._indexOfTask(root.cursorTaskId) < 0) { root.moveCursor(0, 1); return; }
         root.taskClicked(root.cursorTaskId);
     }
     function toggleCursorSelection() {
+        if (root._other) return;
         if (!root.cursorTaskId || root._indexOfTask(root.cursorTaskId) < 0) { root.moveCursor(0, 1); return; }
         root.cursorVisible = true;
         AppController.toggleTaskSelection(root.cursorTaskId);
@@ -339,7 +505,7 @@ Item {
         root.flushPendingSearch();
         const ids = [];
         for (let i = 0; i < root._all.length; i++)
-            if (root._all[i].kind === "task") ids.push(root._all[i].id);
+            if (root._all[i].kind === "task" && root._all[i].own !== false) ids.push(root._all[i].id);
         AppController.setSelectedTaskIds(ids);
     }
     function archiveCursor() {
@@ -350,7 +516,29 @@ Item {
         const id = root._actionCardId();
         if (id) AppController.setArchived(id, !AppController.taskById(id).archived);
     }
+    function openCursorCi() {
+        if (root._other) return;
+        const id = root._actionCardId();
+        if (!id) { root.moveCursor(0, 1); return; }
+        if (!AppController.ciOf(id).state) return;
+        const index = root._indexOfTask(id);
+        if (index < 0) return;
+        root.cursorTaskId = id;
+        root.cursorVisible = true;
+        root._reveal();
+        list.forceLayout();
+        const entry = list.itemAtIndex(index);
+        if (entry) listCi.openAt(entry, id);
+    }
     function openCursorMenu() {
+        if (root._other) {
+            root._reveal();
+            list.forceLayout();
+            const anchor = list.itemAtIndex(root._otherIndex());
+            otherMenu.rowData = root._other;
+            otherMenu.popup(anchor || root, Theme.spLg, anchor ? anchor.height : Theme.spLg);
+            return;
+        }
         const id = root._actionCardId();
         if (!id) { root.moveCursor(0, 1); return; }
         root.cursorTaskId = id;
@@ -371,7 +559,7 @@ Item {
     }
     // z a: fold the group the cursor is in.
     function toggleCursorColumn() {
-        const i = root._indexOfTask(root.cursorTaskId);
+        const i = root._other ? root._otherIndex() : root._indexOfTask(root.cursorTaskId);
         if (i < 0) return;
         const r = root._rows[i];
         if (root.sheet) {
@@ -434,6 +622,8 @@ Item {
         ListView {
             id: list
             objectName: "task-list"
+            onHeightChanged: if (height > 0 && (root._paused || (root._beforeFilter && !root._searching)))
+                                 Qt.callLater(root._restorePlace)
             Layout.fillWidth: true
             Layout.fillHeight: root.taskCount > 0
             // Rows and headers sit inset from the query bar's edge (R3-034).
@@ -461,7 +651,8 @@ Item {
                 readonly property bool nested: !!row.modelData.parentId
                 readonly property bool showParent: root.modern && !row.nested && !!row.modelData.parentKey
                 readonly property string taskId: row.isGroup ? "" : row.modelData.id
-                readonly property string returnKey: "task:" + row.taskId
+                readonly property bool elsewhere: !row.isGroup && row.modelData.own === false
+                readonly property string returnKey: row.elsewhere ? "" : "task:" + row.taskId
                 // A tracker task's sync facts, for its mark (R3-144); only a
                 // own row (this profile) can be one.
                 readonly property var _task: !row.isGroup && row.modelData.own !== false
@@ -469,14 +660,16 @@ Item {
                 readonly property var ticket: row._task ? (row._task.ticket || ({})) : ({})
                 width: list.width
                 function _arrive() {
-                    if (!row.isGroup && root._fresh[row.taskId]) { row.opacity = 0; rowFade.restart(); }
+                    if (!row.isGroup && !row.elsewhere && root._fresh[row.taskId]) { row.opacity = 0; rowFade.restart(); }
                     else { rowFade.stop(); row.opacity = 1; }
                 }
                 Component.onCompleted: row._arrive()
                 ListView.onReused: row._arrive()
                 NumberAnimation { id: rowFade; target: row; property: "opacity"; to: 1; duration: Theme.durPop; easing.type: Theme.easeEnter }
                 height: row.isGroup ? groupHead.implicitHeight + (row.index === 0 ? Theme.spLg : Theme.sp2xl) + Theme.spMd
-                                    : root.modern ? Theme.px(row.showParent ? 67 : 53) : Theme.px(36)
+                                    : root.modern ? Math.max(Theme.px(root.roomy ? 53 : 46),
+                                                 Math.ceil(titleCell.implicitHeight) + 2 * Theme.spSm)
+                                    : Theme.px(36)
 
                 // ── a group ──
                 Item {
@@ -536,8 +729,10 @@ Item {
                     objectName: "list-row"
                     visible: !row.isGroup
                     anchors.fill: parent
-                    readonly property bool cursored: root.cursorVisible && root.cursorTaskId === row.taskId
-                    readonly property bool selected: AppController.selectionCount >= 0 && AppController.isTaskSelected(row.taskId)
+                    readonly property bool cursored: root.cursorVisible && (row.elsewhere
+                        ? !!root._other && root._other.id === row.taskId && root._other.profileId === row.modelData.profileId
+                        : !!row.taskId && root.cursorTaskId === row.taskId)
+                    readonly property bool selected: !row.elsewhere && AppController.selectionCount > 0 && AppController.isTaskSelected(row.taskId)
                     radius: root.sheet ? 0 : Theme.radiusMd
                     color: taskRow.selected || taskRow.cursored ? (root.modern ? Theme.accentSoft : Theme.surfaceCard)
                          : rowHover.hovered ? Theme.surfaceCardHover
@@ -561,12 +756,12 @@ Item {
                         objectName: "list-row-spotlight"
                         radius: Theme.radiusMd
                         showBar: true
-                        pulseSeq: !row.isGroup && root._spotlightTaskId === row.taskId ? root._spotlightSeq : 0
+                        pulseSeq: !row.isGroup && !row.elsewhere && root._spotlightTaskId === row.taskId ? root._spotlightSeq : 0
                     }
                     HoverHandler {
                         id: rowHover
                         onHoveredChanged: {
-                            if (hovered) root.hoveredTaskId = row.taskId;
+                            if (hovered) root.hoveredTaskId = row.elsewhere ? "" : row.taskId;
                             else if (root.hoveredTaskId === row.taskId) root.hoveredTaskId = "";
                         }
                     }
@@ -612,14 +807,34 @@ Item {
                             }
                         }
                         Item {
-                            visible: !root.modern || taskRow.selected || taskRow.cursored
+                            visible: !root.modern || taskRow.selected || taskRow.cursored || !!row.modelData.reminder
                             Layout.preferredWidth: Theme.statusRingSize
                             Layout.preferredHeight: Theme.statusRingSize
                             StatusRing {
                                 id: ring
-                                visible: !taskRow.selected
+                                visible: !taskRow.selected && !row.modelData.reminder
                                 subject: row.taskId
                                 category: row.isGroup ? "todo" : (row.modelData.category || "todo")
+                            }
+                            Icon {
+                                objectName: "list-row-reminder"
+                                visible: !taskRow.selected && !!row.modelData.reminder
+                                anchors.centerIn: parent
+                                name: "bell"
+                                size: Theme.statusRingSize
+                                color: alarmEdit.hovered ? Theme.text : Theme.textMuted
+                                Accessible.name: I18n.t("eventLog.src.reminder")
+                                ClickArea {
+                                    id: alarmEdit
+                                    objectName: "list-row-reminder-edit"
+                                    readonly property var host: root.Window.window
+                                    enabled: !!row.modelData.reminder && !row.elsewhere && !taskRow.selected
+                                        && !row.modelData.archived && row.modelData.category !== "done"
+                                        && typeof alarmEdit.host?.openScheduleFor === "function"
+                                    shortcutId: "task.schedule"
+                                    label: enabled ? TaskDates.reminderAction(row.modelData.remindAt, AppController.today, row.modelData.title) : ""
+                                    onActivated: alarmEdit.host.openScheduleFor([row.taskId], "scheduled", row)
+                                }
                             }
                             // Selected: a check in a circle (form, not colour).
                             Rectangle {
@@ -649,59 +864,81 @@ Item {
                             visible: root.modern && !row.isGroup && provider.length > 0
                             provider: String(row.modelData.provider || "")
                         }
-                        Text {
-                            objectName: "list-row-key"
-                            visible: (root.modern || Style.chipFill) && !root._archive && Workspace.listCol("key")
-                                     && (!root.modern || list.width >= Theme.px(420))
-                            Layout.preferredWidth: root.modern ? Math.min(implicitWidth, Theme.px(root.wide ? 195 : 108)) : Theme.px(68)
-                            text: row.isGroup ? "" : row.modelData.key
-                            textFormat: Text.PlainText
-                            color: Theme.textDim
-                            font.family: Theme.fontMono
-                            font.pixelSize: Theme.fsXs
-                            elide: Text.ElideMiddle
-                            HoverHandler { id: keyHover }
-                            ToolTip.visible: keyHover.hovered && truncated
-                            ToolTip.text: text
-                        }
-                        ColumnLayout {
+                        GridLayout {
+                            id: titleCell
                             Layout.fillWidth: true
-                            spacing: Theme.sp2xs
+                            Layout.minimumWidth: 0
+                            columns: root.stackKey ? 1 : 2
+                            columnSpacing: Theme.spMd
+                            rowSpacing: Theme.sp2xs
                             Text {
-                                objectName: "list-row-title"
-                                Layout.fillWidth: true
-                                text: row.isGroup ? "" : row.modelData.title
+                                objectName: "list-row-key"
+                                visible: (root.modern || Style.chipFill) && !root._archive && Workspace.listCol("key")
+                                         && (!root.modern || list.width >= Theme.px(420))
+                                Layout.preferredWidth: root.modern ? Math.min(implicitWidth, Theme.px(root.stackKey ? 260 : 195)) : Theme.px(68)
+                                Layout.minimumWidth: 0
+                                Layout.fillWidth: root.stackKey
+                                text: row.isGroup ? "" : row.modelData.key
                                 textFormat: Text.PlainText
-                                color: rowMark.gone || root._archive ? Theme.textMuted : Theme.text
-                                font.strikeout: rowMark.gone
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsMd
-                                font.weight: row.hasChildren ? Theme.fwTitle : root._archive || root.modern ? Theme.fwBody : Theme.fwTaskTitle
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                visible: row.showParent
-                                Layout.fillWidth: true
-                                textFormat: Text.PlainText
-                                text: row.showParent ? "↳ " + row.modelData.parentKey + (row.modelData.parentTitle ? " · " + row.modelData.parentTitle : "") : ""
-                                color: Theme.textMuted
-                                font.family: Theme.fontUi
+                                color: Theme.textDim
+                                font.family: Theme.fontMono
                                 font.pixelSize: Theme.fsXs
-                                elide: Text.ElideRight
+                                elide: Text.ElideMiddle
+                                HoverHandler { id: keyHover }
+                                ToolTip.visible: keyHover.hovered && truncated
+                                ToolTip.text: text
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: Theme.sp2xs
+                                Text {
+                                    objectName: "list-row-title"
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    maximumLineCount: root.modern ? 2 : 1
+                                    wrapMode: root.modern ? Text.Wrap : Text.NoWrap
+                                    HoverHandler { id: titleHover }
+                                    ToolTip.visible: titleHover.hovered && truncated
+                                    ToolTip.text: text
+                                    text: row.isGroup ? "" : row.modelData.title
+                                    textFormat: Text.PlainText
+                                    color: rowMark.gone || root._archive ? Theme.textMuted : Theme.text
+                                    font.strikeout: rowMark.gone
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsMd
+                                    font.weight: row.hasChildren ? Theme.fwTitle : root._archive || root.modern ? Theme.fwBody : Theme.fwTaskTitle
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    visible: row.showParent || (!!row.modelData.reminder && !root.showDate
+                                        && !root._archive && Workspace.listCol("date"))
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: row.showParent ? "↳ " + row.modelData.parentKey + (row.modelData.parentTitle ? " · " + row.modelData.parentTitle : "")
+                                        : row.modelData.reminder ? TaskDates.reminderText(row.modelData.remindAt, AppController.today) : ""
+                                    color: Theme.textMuted
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsXs
+                                    elide: Text.ElideRight
+                                }
                             }
                         }
                         // A merge / pull request's two dots (dogfood 2026-10-20 item 9).
                         MrDots {
+                            id: listDots
                             objectName: "list-row-mr"
                             Layout.alignment: Qt.AlignVCenter
                             task: row._task
+                            inspectable: true
+                            onInspectRequested: listCi.openAt(listDots, row.taskId)
                         }
                         TrackerMark {
                             id: rowMark
                             objectName: "list-row-mark"
-                            Layout.maximumWidth: Theme.px(320)
+                            Layout.maximumWidth: Math.min(Theme.px(320), list.width * 0.18)
                             elide: Text.ElideRight
-                            taskId: row.taskId
+                            taskId: row.elsewhere ? "" : row.taskId
                             ticket: row.ticket
                             trackerName: row.ticket.provider ? String((AppController.providerBadges[row.ticket.provider] || {}).name || "") : ""
                             writeOn: IntegrationActivity.canPublishStatus(row.ticket)
@@ -752,6 +989,7 @@ Item {
                             visible: root.wide && row.hasChildren
                             spacing: Theme.spXs
                             Rectangle {
+                                visible: !root.stackKey
                                 implicitWidth: Theme.px(42)
                                 implicitHeight: Theme.px(4)
                                 radius: height / 2
@@ -815,7 +1053,7 @@ Item {
                             Layout.maximumWidth: Layout.preferredWidth
                             spacing: root.modern ? Theme.sp2xs : 0
                             readonly property var dates: row.isGroup ? null : root.rowDates(row.modelData, width < Theme.px(152))
-                            readonly property bool urgent: !!dates && dates.due && row.modelData.category !== "done"
+                            readonly property bool urgent: !!dates && dates.due && !row.modelData.archived && row.modelData.category !== "done"
                             HoverHandler { id: datesHover }
                             ToolTip.visible: datesHover.hovered && dates !== null
                             ToolTip.text: dates ? dates.full : ""
@@ -846,12 +1084,28 @@ Item {
                                 font.pixelSize: Theme.fsXs
                             }
                         }
-                        // Inline quick actions on hover (timer toggle & mark done)
+                        // Reserve this space before hover so that the date, status and
+                        // title stay put when the mouse crosses the row.
+                        Item {
+                            visible: row.elsewhere && root.wide && !root._archive
+                            Layout.preferredWidth: root.actionSpace
+                            Layout.preferredHeight: Theme.px(22)
+                            Icon {
+                                anchors.centerIn: parent
+                                name: "chevron-right"
+                                size: Theme.fsMd
+                                color: taskRow.cursored || rowHover.hovered ? Theme.text : Theme.textDim
+                            }
+                            HoverHandler { id: otherHover }
+                            ToolTip.visible: otherHover.hovered
+                            ToolTip.text: I18n.t("taskList.openOther").arg(row.modelData.profile || "")
+                        }
                         Row {
                             id: rowQuickActions
-                            visible: !root._archive && !row.isGroup && row.taskId.length > 0 && (root.modern ? root.wide : rowHover.hovered)
-                            Layout.preferredWidth: root.modern ? root.actionSpace : implicitWidth
-                            Layout.minimumWidth: root.modern ? root.actionSpace : implicitWidth
+                            objectName: "list-row-actions"
+                            visible: root.wide && !root._archive && !row.isGroup && !row.elsewhere && row.taskId.length > 0
+                            Layout.preferredWidth: root.actionSpace
+                            Layout.minimumWidth: root.actionSpace
                             opacity: rowHover.hovered ? 1 : 0
                             enabled: rowHover.hovered
                             spacing: Theme.sp2xs
@@ -871,8 +1125,7 @@ Item {
                                     enabled: rowQuickActions.visible
                                     label: rowQuickActions.timing ? I18n.t("today.pauseFocus") : I18n.t("task.quickTimer")
                                     onActivated: {
-                                        if (rowQuickActions.timing) AppController.stopTaskTimer(row.taskId);
-                                        else AppController.startTaskTimer(row.taskId);
+                                        TaskTimer.request(row.Window.window, row.taskId, true);
                                     }
                                 }
                             }
@@ -889,7 +1142,8 @@ Item {
                                 ClickArea {
                                     id: rqaDoneCA
                                     enabled: rowQuickActions.visible
-                                    label: I18n.t("task.quickDone")
+                                    label: I18n.t(IntegrationActivity.taskCompletionKey(row.modelData,
+                                        !!row._task && AppController.statusCategory(row._task.status || "") === "done", false))
                                     onActivated: AppController.toggleDone([row.taskId])
                                 }
                             }
@@ -899,7 +1153,7 @@ Item {
                         // the task menu. No key hint: no key is bound to it.
                         Text {
                             objectName: "list-row-restore"
-                            readonly property bool shown: root._archive && !row.isGroup && !!row.modelData.archived
+                            readonly property bool shown: root._archive && !row.isGroup && !row.elsewhere && !!row.modelData.archived
                                                           && (taskRow.cursored || rowHover.hovered)
                             Layout.preferredWidth: restoreMetrics.advanceWidth
                             opacity: shown ? 1 : 0
@@ -925,6 +1179,14 @@ Item {
                         enabled: !row.isGroup
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
                         onClicked: (mouse) => {
+                            if (row.elsewhere) {
+                                root._focusRow(row.modelData);
+                                if (mouse.button === Qt.RightButton || (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
+                                    otherMenu.rowData = row.modelData;
+                                    otherMenu.popup();
+                                } else root._visit(row.modelData);
+                                return;
+                            }
                             if (mouse.button === Qt.RightButton) { root.openTaskMenu(row.taskId); return; }
                             if (mouse.modifiers & Qt.ControlModifier) {
                                 AppController.toggleTaskSelection(row.taskId);
@@ -945,6 +1207,12 @@ Item {
                     }
                     Accessible.role: Accessible.Button
                     Accessible.name: row.isGroup ? "" : row.modelData.key + " " + row.modelData.title
+                        + (row.modelData.reminder ? " · " + I18n.t("today.reminder") + " " + TaskDates.reminderText(row.modelData.remindAt, AppController.today) : "")
+                        + (row.elsewhere ? " · " + I18n.t("taskList.openOther").arg(row.modelData.profile) : "")
+                    Accessible.onPressAction: {
+                        if (row.elsewhere) root._visit(row.modelData);
+                        else if (!row.isGroup) root.taskClicked(row.taskId);
+                    }
                 }
             }
         }
@@ -957,19 +1225,20 @@ Item {
             Layout.preferredWidth: Math.min(root.width - 96, 360)
             visible: root.taskCount === 0
             title: root.nothingFound ? I18n.t("view.empty.noMatchFor").arg(root.filterLabel)
-                 : root.hiddenByDefault > 0 ? I18n.t("list.empty.allDone")
+                 : root._onlyCompleted ? I18n.t("list.empty.allDone")
                  : root._archivedOnly ? I18n.t("board.empty.archivedTitle") : I18n.t("list.empty")
             // Where the filter would find something (A3-13).
-            hint: root.nothingFound ? AppController.matchesElsewhere(root.searchText)
-                : root.hiddenByDefault > 0 ? I18n.count(root.hiddenByDefault, "list.empty.hiddenDone") : ""
+            hint: root.nothingFound && root.groupBy !== "profile" && !root.activePriorities.length
+                ? AppController.matchesElsewhere(root.searchText)
+                : root.hiddenByDefault > 0 && !root._doneElsewhere ? I18n.count(root.hiddenByDefault, "list.empty.hiddenDone") : ""
             line: root.nothingFound ? I18n.t("view.empty.resetFilter")
-                : root.hiddenByDefault > 0 ? I18n.t("list.empty.showDone")
+                : root._onlyCompleted ? I18n.t("list.empty.showDone")
                 : root._archivedOnly ? I18n.keyHint("view.archive", "board.empty.archivedHint", "filter.showArchived")
                 : I18n.keyHint("task.new", "tasks.empty.line", "keys.row.newTask")
             lineLink: true
             onLineActivated: {
                 if (root.nothingFound) root.resetFilterRequested();
-                else if (root.hiddenByDefault > 0) root.showDoneRequested();
+                else if (root._onlyCompleted) root.showDoneRequested();
                 else if (root._archivedOnly) root.archiveRequested();
                 else root.createRequested();
             }
@@ -981,8 +1250,9 @@ Item {
             objectName: "list-hints"
             Layout.fillWidth: true
             // The selection bar takes this place with its own keys (A5-25).
-            visible: Style.keyHints && AppController.selectionCount === 0
-            implicitHeight: hintRow.implicitHeight > 0 ? hintRow.implicitHeight + 2 * Theme.spLg : 0
+            visible: Style.keyHints && root.taskCount > 0 && AppController.selectionCount === 0
+                     && (root.roomy || root.cursorVisible)
+            implicitHeight: hintRow.implicitHeight > 0 ? hintRow.implicitHeight + 2 * (root.roomy ? Theme.spLg : Theme.spSm) : 0
             color: Theme.bg
             Rectangle { anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: Theme.border }
             Flow {
@@ -998,6 +1268,7 @@ Item {
                     delegate: Row {
                         id: hint
                         required property var modelData
+                        visible: root.roomy || ["list.hint.move", "list.hint.open", "list.hint.keys"].includes(String(hint.modelData[1]))
                         spacing: Theme.spXs
                         Text {
                             textFormat: Text.PlainText
@@ -1071,8 +1342,12 @@ Item {
     function rowDates(r, compact) {
         const due = r.due && r.due.getTime && !isNaN(r.due.getTime());
         const plan = r.when && r.when.getTime && !isNaN(r.when.getTime());
-        if (!due && !plan) return null;
+        if (!due && !plan && !r.reminder) return null;
         const today = AppController.today;
+        const alarm = r.reminder ? TaskDates.reminderText(r.remindAt, today) : "";
+        const alarmLabel = r.reminder ? I18n.t("eventLog.src.reminder") + " · " + alarm : "";
+        if (!due && !plan)
+            return { due: false, days: 0, first: alarm, second: "", full: alarmLabel };
         const when = due ? r.due : r.when;
         const timed = due ? !!r.dueHasTime : !!r.whenHasTime;
         const days = TaskDates.daysFrom(when, today);
@@ -1090,9 +1365,10 @@ Item {
         return {
             due: !!due, days: days,
             first: I18n.t(label).arg(dateText(when, timed)),
-            second: second ? I18n.t("list.plan").arg(dateText(r.when, r.whenHasTime)) : "",
+            second: second ? I18n.t("list.plan").arg(dateText(r.when, r.whenHasTime)) : alarm,
             full: I18n.t(label).arg(full(when, timed))
                 + (second ? "\n" + I18n.t("list.plan").arg(full(r.when, r.whenHasTime)) : "")
+                + (alarmLabel ? "\n" + alarmLabel : "")
         };
     }
 }

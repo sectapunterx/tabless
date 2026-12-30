@@ -10,17 +10,32 @@ SmallDialog {
     objectName: "sync-scope"
     property var preview: ({})
     property bool automatic: false
-    width: Theme.popupWidth(494, Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(494), Overlay.overlay)
     title: I18n.t(root.automatic ? "settings.sync.scope.auto" : "settings.sync.scope.title")
+    factColor: Theme.textMuted
     fact: String(root.preview.remote || "") + "\n"
-        + I18n.t("settings.sync.scope.names").arg((root.preview.profileNames || []).join(", ")) + "\n\n"
-        + I18n.t("settings.sync.scope.body") + " "
-        + I18n.t(root.preview.files ? "settings.sync.scope.files" : "settings.sync.scope.noFiles")
-        + (root.automatic ? "\n\n" + I18n.t("settings.sync.auto.hint") : "")
+          + I18n.t(root.preview.files ? "settings.sync.scope.files" : "settings.sync.scope.noFiles") + "\n"
+          + (root.automatic ? I18n.t("settings.sync.auto.hint") + "\n" : "")
+          + "\n" + I18n.t("settings.sync.scope.names").arg((root.preview.profileNames || []).join(", ")) + "\n\n"
+          + I18n.t("settings.sync.scope.body")
     onOpened: cancel.forceActiveFocus(Qt.TabFocusReason)
     onClosed: root.preview = ({})
+    // A rename need not change the underlying profile identity, but the
+    // names in the consent text must still be the ones the user will send.
+    function stillCurrent() {
+        if (!root.opened || !root.preview.scope) return false;
+        const status = AppController.gitSyncStatus();
+        if (status.needsReview && !status.syncing && root.preview.scope === status.scope
+                && JSON.stringify(root.preview.profileNames) === JSON.stringify(status.profileNames))
+            return true;
+        root.close();
+        AppController.showToast(I18n.t("settings.sync.scopeChanged"));
+        return false;
+    }
     Connections {
         target: AppController
+        function onGitSyncChanged() { root.stillCurrent(); }
+        function onProfilesChanged() { root.stillCurrent(); }
         function onGitSyncReviewRequested(preview, automatic) {
             if (root.visible) return;
             root.preview = preview;
@@ -37,10 +52,11 @@ SmallDialog {
         },
         PillButton {
             objectName: "sync-scope-accept"
+            enabled: !!root.preview.scope
             text: I18n.t(root.automatic ? "settings.sync.scope.enable" : "settings.sync.scope.start")
             primary: true
             onClicked: {
-                if (!root.opened || !root.preview.scope) return;
+                if (!root.stillCurrent()) return;
                 const scope = root.preview.scope;
                 const automatic = root.automatic;
                 root.close();

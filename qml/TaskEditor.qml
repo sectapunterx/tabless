@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
@@ -20,7 +21,7 @@ Popup {
     // Wide enough for a description to be read, wider still while it is
     // expanded for writing; never taller than the window, with the body
     // scrolling between a fixed header and footer.
-    width: Math.min(descExpanded ? 880 : 640, _maxW)
+    width: Math.min(Theme.px(descExpanded ? 880 : 640), _maxW)
     height: Math.min(implicitHeight, _maxH)
     readonly property real _maxW: (Overlay.overlay ? Overlay.overlay.width : 1200) - 48
     readonly property real _maxH: (Overlay.overlay ? Overlay.overlay.height : 900) - 48
@@ -40,6 +41,7 @@ Popup {
     // Shown when opened via Ctrl+N inside the app: lets the user switch back
     // to Quick Capture while keeping what they typed.
     property bool canSwitchToQuick: false
+    property var _beside: null
     signal switchToQuickRequested(string text, string statusId, string pickedProfileId, var options)
     // The "seen this before" hint under the description was clicked (APP-159).
     signal seenBeforeActivated(var hit)
@@ -51,7 +53,8 @@ Popup {
     // descriptions, should not have to ask again for every task.
     property bool detailsOpen: false
     property bool descExpanded: false
-    readonly property real _descMinH: 120
+    readonly property bool compact: _maxH < Theme.px(665)
+    readonly property real _descMinH: compact && !descExpanded ? Theme.px(84) : Theme.px(120)
     readonly property real _descMaxH: descExpanded ? Math.max(280, _maxH - 360) : 280
     // A closed Details says what it holds.
     readonly property string _detailsSummary: {
@@ -167,6 +170,8 @@ Popup {
     // default. Saving goes there, as quick capture's picker does.
     property string _pickedProfileId: ""
     property string _titleProfileId: ""
+    property bool _literalTitle: false
+    property bool _hasTitleSyntax: false
     // The priority a "p1" in a new task's title will give, shown in the box
     // until the box is picked by hand (EYE-10: chip P1, box still P2).
     property string _titlePriority: ""
@@ -201,6 +206,7 @@ Popup {
     }
     // Takes the "+Name" out of the title: it said where, not what.
     function _cutTitleProfile() {
+        if (root._literalTitle) return "";
         const p = AppController.captureParse(titleField.text || "", new Date(), []);
         const marks = p.marks || [];
         for (let i = 0; i < marks.length; i++) {
@@ -213,7 +219,7 @@ Popup {
     }
     function _chooseProfile(id) {
         const raw = titleField.text;
-        const read = AppController.captureParse(raw, new Date(), []);
+        const read = AppController.captureParse(raw, new Date(), [], "", root._literalTitle);
         if (read.profileStart >= 0 && (read.profileAmbiguous || read.profileId !== id))
             titleField.remove(read.profileStart, read.profileEnd);
         root._pickedProfileId = id;
@@ -231,34 +237,6 @@ Popup {
     readonly property var _badge: root._isTicket
         ? (AppController.providerBadges[root._ticket.provider] || ({}))
         : ({})
-    // Only the fields the tracker actually filled in, as label/value pairs.
-    readonly property var _ticketFacts: {
-        if (!root._isTicket) return [];
-        const t = root._ticket;
-        const out = [];
-        const add = (key, value) => {
-            if (value !== undefined && value !== null && String(value).length > 0) {
-                out.push({ label: I18n.t(key), value: String(value) });
-            }
-        };
-        // No assignee: heap mirrors the issues assigned to you, so it would
-        // only ever say your own name.
-        // Where the issue really is: the column here may be the user's own
-        // when heap does not write that tracker (APP-243).
-        add("ticket.trackerStatus", t.remoteStatus);
-        add("ticket.author", t.author);
-        add("ticket.type", t.issueType);
-        add("ticket.milestone", t.milestone);
-        // -1 means the provider never said, which is not the same as none.
-        if ((t.commentCount || -1) >= 0) {
-            out.push({ label: I18n.t("ticket.comments"), value: String(t.commentCount) });
-        }
-        const when = (d) => (d && d.getTime && !isNaN(d.getTime())) ? AppController.shortDate(d) : "";
-        add("ticket.created", when(t.createdAt));
-        add("ticket.updated", when(t.updatedAt));
-        return out;
-    }
-
     // A field both heap and the tracker changed since the last sync (audit
     // INT-4). Resolving it hides the panel for the rest of this dialog.
     property bool _conflictResolved: false
@@ -334,37 +312,24 @@ Popup {
         return e.sync ? I18n.t("history.viaTracker").arg(line) : line;
     }
 
-    // Comments, held only while this dialog is open (HEAP-117).
-    property var _comments: []
-    property string _commentsError: ""
-    property bool _commentsRequested: false
-
     Connections {
         target: AppController
 
         function onTaskHistoryChanged(taskId) {
             if (taskId === root._originalId) root._historyRev++;
         }
-
-        function onTicketCommentsLoaded(taskId, comments, error) {
-            // A reply for a ticket the user has since navigated away from.
-            if (taskId !== (root._originalId || (root.draft.id || ""))) return;
-            root._comments = comments;
-            root._commentsError = error || "";
-        }
     }
 
     function showFor(initialDraft: var, initialProfileId: var, options: var) {
         root._fileOwner++;
-        // Never carry one ticket's comments over to the next.
-        _comments = [];
-        _commentsError = "";
-        _commentsRequested = false;
         _conflictResolved = false;
         historyOpen = false;
         _historyRev++;
         draft = initialDraft || {};
         isNew = !!draft._isNew;
+        root._literalTitle = root.isNew && !!(options && options.literal);
+        root._beside = root.isNew ? ((options && options.beside) || draft._beside || null) : null;
+        focusOffer.skipped = !!(options && options.skipFocus);
         _originalId = isNew ? "" : (draft.id || "");
         _newChecklist = [];
         _checklistRev++;
@@ -411,7 +376,9 @@ Popup {
         _refreshTitleChips();
         const initialStatus = root._targetProfileId === root._profileId ? draft.status : "";
         workflow.reset(options && options.status || initialStatus || "");
-        _baseline = _snapshot();
+        // A line already typed in quick capture belongs to the user. It
+        // still needs saving even before the next character in this form.
+        _baseline = (root.isNew && options && String(options.text || "").trim()) ? "" : _snapshot();
         open();
         // Keyboard-first: Ctrl+N and type. Nothing had focus, so whatever was
         // typed before reaching for the mouse went nowhere and the task was
@@ -428,13 +395,25 @@ Popup {
     }
 
     function _requestSwitchToQuick() {
-        const head = titleField.text.trim();
-        const body = descField.text.trim();
+        if (discardPrompt.visible || !root.isNew || !root.opened) return;
+        if (idField.text || deadlineField.text || scheduledField.text || labelsField.text
+                || estimateField.text || somedayBox.checked || recurBox.value() || root._attachments.length
+                || root._newChecklist.length || checklistAddField.text.trim()) {
+            discardPrompt.switching = true;
+            discardPrompt.open();
+            return;
+        }
+        root._carryToQuick();
+    }
+
+    function _carryToQuick() {
+        const head = titleField.text;
+        const body = descField.text;
         const carry = body.length > 0 ? (head + "\n" + body) : titleField.text;
         const st = workflow.selected;
         const prof = root._pickedProfileId;
-        const options = {choice: remind.choosing ? remind.choiceKey() : "", rejected: remind.rejected,
-                         dismissed: remind.dismissed, branch: branchField.text,
+        const options = {choice: remind.choosing ? remind.choiceKey() : "", rejected: remind.rejected, literal: root._literalTitle,
+                         skipFocus: focusOffer.skipped, dismissed: remind.dismissed, branch: branchField.text, beside: root._beside,
                          priority: root._priorityPicked ? priBox.currentText : ""};
         root.close();
         root.switchToQuickRequested(carry, st, prof, options);
@@ -462,7 +441,8 @@ Popup {
     function _snapshot() {
         return JSON.stringify([idField.text, titleField.text, descField.text, workflow.owner, workflow.selected,
                                priBox.currentIndex, branchField.text, deadlineField.text, scheduledField.text, sameTime.checked,
-                               labelsField.text, estimateField.text, somedayBox.checked, recurBox.currentIndex,
+                               labelsField.text, estimateField.text, somedayBox.checked, recurBox.value(),
+                               root._literalTitle, root._newChecklist, checklistAddField.text,
                                // An existing task's files are saved as they are attached.
                                root.isNew ? root._attachments.map(a => a.id) : []]);
     }
@@ -486,6 +466,7 @@ Popup {
     property var _afterPrompt: null
     function settleThen(next) {
         if (!root.isDirty()) { next(); return; }
+        discardPrompt.switching = false;
         root._afterPrompt = next;
         if (!discardPrompt.opened) discardPrompt.open();
     }
@@ -505,7 +486,7 @@ Popup {
 
     function formatDate(d) {
         if (!d || !d.getFullYear) return "";
-        return d.getFullYear() + "-" + (d.getMonth() + 1).toString().padStart(2, "0") + "-" + d.getDate().toString().padStart(2, "0");
+        return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
     }
 
     // Renders a stored datetime back into the field. The clock part is only
@@ -611,6 +592,7 @@ Popup {
 
     // Forwards to heap::text::extractMeta (C++, unit-tested).
     function _extractMeta(raw) {
+        if (root._literalTitle) return {head:raw, title:raw, desc:"", labels:[], handles:[]};
         return AppController.extractTaskMeta(raw || "");
     }
 
@@ -664,7 +646,8 @@ Popup {
     function _readTitle(raw) {
         if (!root.isNew || !raw || String(raw).trim().length === 0) return ({});
         const now = new Date();
-        let p = AppController.captureParse(raw, now, remind.rejected, root._pickedProfileId);
+        let p = AppController.captureParse(raw, now, remind.rejected, root._pickedProfileId, root._literalTitle);
+        if (root._literalTitle) return p;
         const schedTyped = scheduledField.text.trim().length > 0;
         const dueTyped = deadlineField.text.trim().length > 0;
         const estTyped = (parseInt(estimateField.text || "0") || 0) > 0;
@@ -690,6 +673,7 @@ Popup {
     function _refreshTitleChips() {
         if (!root.isNew || titleField.text.trim().length === 0) {
             root._titleChips = [];
+            root._hasTitleSyntax = false;
             root._titleProfileId = "";
             root._titlePriority = "";
             return;
@@ -698,13 +682,14 @@ Popup {
         const typedId = idField.text.trim() || root.draft.id || "";
         const read = root._readTitle(titleField.text);
         root._titleProfileId = String(read.profileId || "");
+        root._hasTitleSyntax = !!(read.ticketKey || read.desc || read.profileAmbiguous);
         const t = root._titleTokens(meta, typedId, read);
         const when = (d, hasTime) => I18n.fmtDate(d, "weekdayDay") + (hasTime ? " · " + I18n.fmtTime(d) : "");
         const chips = [];
         if (t.when) chips.push({ kind: "when", key: I18n.t("capture.when"), value: when(t.when, t.whenHasTime) });
         if (t.due) chips.push({ kind: "due", key: I18n.t("capture.due"), value: when(t.due, t.dueHasTime) });
         if (t.recurrence) chips.push({ kind: "repeat", key: I18n.t("capture.repeat"), value: root._recurText(t.recurrence) });
-        if (t.estimate) chips.push({ kind: "estimate", key: I18n.t("capture.estimate"), value: I18n.fmtMinutes(t.estimate) });
+        if (t.estimate) chips.push({ kind: "estimate", minutes: t.estimate, key: I18n.t("capture.estimate"), value: I18n.fmtMinutes(t.estimate) });
         if (t.priority) chips.push({ kind: "priority", key: I18n.t("capture.priority"), value: t.priority });
         root._titlePriority = t.priority || "";
         for (const l of (t.labels || [])) chips.push({ kind: "label", key: I18n.t("capture.label"), value: "#" + l });
@@ -918,8 +903,9 @@ Popup {
         root._profileId = String(d._targetProfileId || root._pickedProfileId || root._profileId);
         d._profileId = root._profileId;
         d.status = workflow.selected;
+        if (root._beside) d._beside = root._beside;
         if (descField.text.trim().length > 0)
-            d.desc = d.desc ? descField.text.trim() + "\n" + d.desc : descField.text;
+            d.desc = d.desc ? descField.text + "\n" + d.desc : descField.text;
         if (root._priorityPicked) d.priority = priBox.currentText;
         const typed = root.labelsFromText(labelsField.text);
         if (typed.length > 0) d.labels = root._mergeLabels(typed, d.labels || []);
@@ -932,6 +918,7 @@ Popup {
                 root._error = I18n.t("editor.err.refused");
                 return false;
             }
+            root._saveChecklist(d.id);
         } finally {
             AppController.endUndoGroup();
         }
@@ -975,14 +962,21 @@ Popup {
         }
         // Only a task and meeting created together can be removed as
         // one. A refused save leaves the draft in this editor.
-        if (!(meeting ? AppController.saveCapturedTask(d, meeting) : AppController.saveTask(d))) {
-            root._error = I18n.t("editor.err.refused");
+        if (root.isNew) focusOffer.attach(d);
+        if (root._beside) d._beside = root._beside;
+        if (!(meeting ? AppController.saveCapturedTask(d, meeting, true) : AppController.saveTask(d))) {
+            root._error = I18n.t(focusOffer.changed(d) ? "capture.focusChanged" : "editor.err.refused");
             return false;
         }
-        if (root.isNew && root._newChecklist.length > 0 && d.id) {
-            AppController.setTaskChecklistText(d.id, root._newChecklist.map(s => "- [ ] " + s).join("\n"));
-        }
+        root._saveChecklist(d.id);
         return true;
+    }
+
+    function _saveChecklist(id) {
+        if (!root.isNew || !id) return;
+        const pending = checklistAddField.text.trim();
+        const steps = pending ? root._newChecklist.concat([pending]) : root._newChecklist;
+        if (steps.length) AppController.setTaskChecklistText(id, steps.map(s => "- [ ] " + s).join("\n"));
     }
 
     anchors.centerIn: Overlay.overlay
@@ -1037,7 +1031,7 @@ Popup {
         RowLayout {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-            Layout.topMargin: Theme.sp2xl; Layout.bottomMargin: Theme.spLg
+            Layout.topMargin: root.compact ? Theme.spMd : Theme.sp2xl; Layout.bottomMargin: root.compact ? Theme.spSm : Theme.spLg
             spacing: Theme.spMd
             Item {
                 visible: root.isNew
@@ -1100,7 +1094,8 @@ Popup {
                         ClickArea {
                             id: teQuickCA
                             label: I18n.t("capture.mode.quick")
-                            tip: I18n.t("capture.mode.quickTip")
+                            tip: I18n.t("capture.mode.quickTip").arg(AppController.keyText("Ctrl+Tab"))
+                            showTip: !discardPrompt.visible
                             role: Accessible.PageTab
                             checkable: true
                             checked: false
@@ -1148,7 +1143,7 @@ Popup {
                         }
                         ClickArea {
                             label: I18n.t("capture.mode.form")
-                            tip: I18n.t("capture.mode.formTip")
+                            tip: I18n.t("capture.mode.formTip").arg(AppController.keyText("Ctrl+Tab"))
                             role: Accessible.PageTab
                             checkable: true
                             checked: true
@@ -1296,6 +1291,23 @@ Popup {
 
         ScrollView {
             id: bodyScroll
+            objectName: "te-body"
+            ScrollBar.vertical: ThinScrollBar {
+                objectName: "te-scrollbar"
+                parent: bodyScroll
+                x: bodyScroll.width - width
+                height: bodyScroll.height
+                cue: true
+            }
+            function followField() {
+                if (root.opened && bodyScroll.activeFocus)
+                    DesktopKeys.revealField(bodyScroll.contentItem, bodyScroll.Window.activeFocusItem, Theme.spLg);
+            }
+            Connections {
+                target: bodyScroll.Window.window
+                enabled: root.opened
+                function onActiveFocusItemChanged() { Qt.callLater(bodyScroll.followField); }
+            }
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredHeight: bodyCol.implicitHeight
@@ -1305,7 +1317,7 @@ Popup {
             ColumnLayout {
                 id: bodyCol
                 width: bodyScroll.availableWidth
-                spacing: Theme.spXl
+                spacing: root.compact ? Theme.spMd : Theme.spXl
 
                 // ── Mirrored tracker issue: one line of whose it is (HEAP-117) ──
                 // The rest of what the tracker says sits under Details.
@@ -1407,6 +1419,7 @@ Popup {
                 // ── Title: clean document-style heading input matching QuickCapture & TaskDocument ──
                 TextArea {
                     id: titleField
+                    Accessible.name: I18n.t("editor.label.title")
                     ContextMenu.menu: TextEditMenu { editor: titleField }
                     objectName: "te-title"
                     Layout.fillWidth: true
@@ -1433,6 +1446,7 @@ Popup {
                     placeholderTextColor: Theme.textDim
                     Keys.onPressed: (event) => {
                         // Ctrl+Tab: switch back to Quick Capture seamlessly.
+                        if (titleField.inputMethodComposing) return;
                         if (event.key === Qt.Key_Tab && (event.modifiers & Qt.ControlModifier)
                                 && root.isNew && root.canSwitchToQuick) {
                             titleAc.dismiss();
@@ -1469,7 +1483,7 @@ Popup {
                             // it used to do nothing and say nothing (A2-11, A5-2).
                             if (!(event.modifiers & Qt.ControlModifier)) {
                                 event.accepted = true;
-                                if (root.isNew && !(event.modifiers & Qt.ShiftModifier)) root._save();
+                                if (root.isNew && !event.isAutoRepeat && !(event.modifiers & Qt.ShiftModifier)) root._save();
                             }
                             return;
                         }
@@ -1481,6 +1495,7 @@ Popup {
                     }
                     onCursorPositionChanged: if (root.isNew) titleAc.refresh()
                     onTextChanged: {
+                        if (!titleField.length && root.opened) root._literalTitle = false;
                         titleReadTimer.restart();
                         // "Give the task a title" is answered by typing one
                         // (EYE-11); it stayed red until the next save.
@@ -1496,7 +1511,7 @@ Popup {
                         target: titleField
                         enablePeople: false
                         enableTickets: false
-                        enableProfiles: true
+                        enableProfiles: !root._literalTitle
                     }
                     Timer {
                         id: titleReadTimer
@@ -1512,7 +1527,7 @@ Popup {
                     id: remind
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                    text: root.isNew ? titleField.text : ""
+                    text: root.isNew && !root._literalTitle ? titleField.text : ""
                     onSubmitRequested: root._save()
                 }
 
@@ -1522,10 +1537,10 @@ Popup {
                     objectName: "te-title-read"
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                    visible: root.isNew && root._titleChips.length > 0 && !remind.active
+                    visible: root.isNew && (root._literalTitle || root._hasTitleSyntax || root._titleChips.length > 0 || remind.active)
                     spacing: Theme.spSm
                     Repeater {
-                        model: root._titleChips
+                        model: remind.active ? [] : root._titleChips
                         delegate: PropertyChip {
                             required property var modelData
                             objectName: "te-read-" + modelData.kind
@@ -1533,6 +1548,18 @@ Popup {
                             small: true
                             key: modelData.key
                             value: modelData.value
+                        }
+                    }
+                    PillButton {
+                        objectName: "te-literal"
+                        text: I18n.t(root._literalTitle ? "capture.parseText" : "capture.keepText")
+                        small: true
+                        onClicked: {
+                            root._literalTitle = !root._literalTitle;
+                            titleAc.dismiss();
+                            remind.refresh();
+                            root._refreshTitleChips();
+                            titleField.forceActiveFocus();
                         }
                     }
                 }
@@ -1621,15 +1648,30 @@ Popup {
                                     border.color: Theme.border
                                     Row {
                                         id: priRow
+                                        function optionAt(index: int): var { return priorityOptions.itemAt(index); }
+                                        Keys.onPressed: event => {
+                                            if (event.modifiers !== Qt.NoModifier) return;
+                                            const step = event.key === Qt.Key_Left || event.key === Qt.Key_Up ? -1
+                                                       : event.key === Qt.Key_Right || event.key === Qt.Key_Down ? 1 : 0;
+                                            if (!step || !priorityOptions.count) return;
+                                            const current = priBox._items.indexOf(priBox.displayText);
+                                            const target = (current + step + priorityOptions.count) % priorityOptions.count;
+                                            priBox.activated(target);
+                                            const option = priRow.optionAt(target);
+                                            if (option) option.focusOption();
+                                            event.accepted = true;
+                                        }
                                         anchors.centerIn: parent
                                         spacing: Theme.sp2xs
                                         Repeater {
+                                            id: priorityOptions
                                             model: priBox._items
                                             delegate: Rectangle {
                                                 id: priPill
                                                 required property string modelData
                                                 required property int index
                                                 readonly property bool active: priBox.displayText === modelData
+                                                function focusOption() { priCA.forceActiveFocus(Qt.TabFocusReason); }
                                                 readonly property color priCol: Theme.priorityColor(modelData)
                                                 implicitWidth: Theme.px(38)
                                                 implicitHeight: Theme.px(26)
@@ -1652,6 +1694,8 @@ Popup {
                                                 }
                                                 ClickArea {
                                                     id: priCA
+                                                    objectName: "te-priority-" + priPill.modelData
+                                                    activeFocusOnTab: activeFocus || (priPill.active && visible && enabled)
                                                     label: I18n.t("editor.label.priority") + " " + priPill.modelData
                                                     role: Accessible.RadioButton
                                                     checkable: true
@@ -1689,6 +1733,7 @@ Popup {
                                     spacing: Theme.spSm
                                     TextField {
                                         id: deadlineField
+                                        Accessible.name: I18n.t("editor.shortDeadline")
                                         objectName: "te-deadline"
                                         ContextMenu.menu: TextEditMenu { editor: deadlineField }
                                         Layout.fillWidth: true
@@ -2018,9 +2063,12 @@ Popup {
                         }
                         TextArea {
                             id: descField
+                            Accessible.name: I18n.t("editor.label.desc")
                             ContextMenu.menu: TextEditMenu {
                                 id: descMenu
                                 editor: descField
+                                markdown: descPreview
+                                markdownDocument: root._originalId
                                 onAboutToShow: descMenu.attachmentId = DesktopKeys.attachmentAt(descField)
                             }
                             PointHandler {
@@ -2051,6 +2099,7 @@ Popup {
                                 if (descMd.claimsShortcut(event.key, event.modifiers)) event.accepted = true;
                             }
                             Keys.onPressed: (event) => {
+                                if (!descField.inputMethodComposing && descPreview.historyKey(event)) return;
                                 if (DesktopKeys.atEdge(descField, event)) return;
                                 if (event.matches(StandardKey.Paste) && root.pasteAttachment(descField)) {
                                     event.accepted = true;
@@ -2110,13 +2159,7 @@ Popup {
                             required property var modelData
                             Layout.fillWidth: true
                             spacing: Theme.spSm
-                            Text {
-                                textFormat: Text.PlainText
-                                text: "☐"
-                                color: Theme.textMuted
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsSm
-                            }
+                            ChecklistMark { size: Theme.fsSm }
                             Text {
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText
@@ -2207,7 +2250,7 @@ Popup {
                             onClicked: attachDialog.open()
                             ToolTip.visible: hovered || activeFocus
                             ToolTip.delay: 400
-                            ToolTip.text: I18n.t("att.button.tip")
+                            ToolTip.text: I18n.t("att.button.tip").arg(AppController.keyText("Ctrl+Shift+A"))
                         }
                     }
                     AttachmentChips {
@@ -2310,6 +2353,7 @@ Popup {
                     FieldLabel { Layout.fillWidth: true; Layout.preferredWidth: 1; text: I18n.t("editor.label.branch") }
                     TextField {
                         id: idField
+                        Accessible.name: I18n.t("editor.label.ticketId")
                         ContextMenu.menu: TextEditMenu { editor: idField }
                         objectName: "te-id"
                         Layout.fillWidth: true
@@ -2340,6 +2384,7 @@ Popup {
                         spacing: Theme.spXs
                         TextField {
                             id: branchField
+                            Accessible.name: I18n.t("editor.label.branch")
                             ContextMenu.menu: TextEditMenu { editor: branchField }
                             Layout.fillWidth: true
                             placeholderText: "fix/..."
@@ -2365,6 +2410,7 @@ Popup {
                     AppComboBox {
                         Layout.columnSpan: 2
                         id: recurBox
+                        Accessible.name: I18n.t("editor.label.recurrence")
                         objectName: "te-recurrence"
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
@@ -2431,6 +2477,7 @@ Popup {
                         // Esc leaves the one there was.
                         DesktopField {
                             id: recurCustomField
+                            Accessible.name: I18n.t("editor.label.recurrence")
                             objectName: "te-recurrence-custom"
                             visible: recurBox._customOpen
                             anchors.fill: parent
@@ -2457,6 +2504,7 @@ Popup {
                     FieldLabel { Layout.fillWidth: true; Layout.preferredWidth: 1; text: I18n.t("editor.label.estimate") }
                     TextField {
                         id: labelsField
+                        Accessible.name: I18n.t("editor.label.labels")
                         ContextMenu.menu: TextEditMenu { editor: labelsField }
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
@@ -2471,6 +2519,7 @@ Popup {
                         spacing: Theme.spMd
                         TextField {
                             id: estimateField
+                            Accessible.name: I18n.t("editor.label.estimate")
                             onTextChanged: titleReadTimer.restart()
                             ContextMenu.menu: TextEditMenu { editor: estimateField }
                             Layout.fillWidth: true
@@ -2499,116 +2548,6 @@ Popup {
                             ToolTip.visible: hovered || visualFocus
                             ToolTip.delay: 400
                             ToolTip.text: I18n.t("editor.someday.hint")
-                        }
-                    }
-                }
-
-                // What the tracker says about the issue, and its comments.
-                ColumnLayout {
-                    visible: root.detailsOpen && root._isTicket
-                    Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                    spacing: Theme.spSm
-                    FieldLabel { text: I18n.t("editor.details.tracker") }
-                    // One "label value" pair per field the tracker actually gave.
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: Theme.sp2xl
-                        Repeater {
-                            model: root._ticketFacts
-                            delegate: Row {
-                                required property var modelData
-                                spacing: Theme.spXs
-                                Text {
-                                    text: modelData.label
-                                    textFormat: Text.PlainText
-                                    color: Theme.textDim
-                                    font.pixelSize: Theme.fsSm
-                                }
-                                Text {
-                                    text: modelData.value
-                                    textFormat: Text.PlainText
-                                    color: Theme.text
-                                    font.pixelSize: Theme.fsSm
-                                }
-                            }
-                        }
-                    }
-                    // Comments are read on demand and kept only while this
-                    // dialog is open — heap stores none of them.
-                    PillButton {
-                        objectName: "te-ticket-load-comments"
-                        visible: !root._commentsRequested
-                        text: "❝  " + I18n.t("ticket.loadComments")
-                        onClicked: {
-                            root._commentsRequested = true;
-                            AppController.fetchTicketComments(root._originalId || (root.draft.id || ""));
-                        }
-                    }
-                    Text {
-                        objectName: "te-ticket-comments-status"
-                        visible: root._commentsRequested
-                                 && (root._commentsError.length > 0 || root._comments.length === 0)
-                        text: root._commentsError.length > 0 ? root._commentsError : I18n.t("ticket.noComments")
-                        textFormat: Text.PlainText
-                        color: Theme.textDim
-                        font.pixelSize: Theme.fsSm
-                        wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
-                    }
-                    Repeater {
-                        model: root._comments
-                        delegate: ColumnLayout {
-                            id: commentRow
-                            required property var modelData
-                            Layout.fillWidth: true
-                            spacing: Theme.sp2xs
-                            RowLayout {
-                                spacing: Theme.spSm
-                                Text {
-                                    text: "@" + String(modelData.author || "")
-                                          + (modelData.createdAt && modelData.createdAt.getTime
-                                             && !isNaN(modelData.createdAt.getTime())
-                                             ? " · " + AppController.shortDate(modelData.createdAt) : "")
-                                    textFormat: Text.PlainText
-                                    color: Theme.textDim
-                                    font.pixelSize: Theme.fsXs
-                                }
-                                // Every tracker's comments can be opened where
-                                // they live; Jira and GitLab had no link at all.
-                                Text {
-                                    objectName: "te-comment-link"
-                                    visible: String(modelData.url || "").length > 0
-                                    textFormat: Text.PlainText
-                                    text: "↗ " + I18n.t("ticket.openComment")
-                                    // Hover underlines rather than turning
-                                    // to `accent`, which is 3.7:1 on heap.
-                                    // light (design audit DES-25).
-                                    color: Theme.accentStrong
-                                    font.underline: commentLinkMA.hovered || commentLinkMA.keyboardFocused
-                                    font.pixelSize: Theme.fsXs
-                                    ClickArea {
-                                        id: commentLinkMA
-                                        role: Accessible.Link
-                                        label: I18n.t("ticket.a11y.openComment").arg(String(commentRow.modelData.author || ""))
-                                        onActivated: {
-                                            const url = String(commentRow.modelData.url || "");
-                                            if (AppController.isSafeLink(url)) AppController.openExternalLink(url);
-                                        }
-                                    }
-                                }
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: String(modelData.body || "")
-                                // Written by whoever commented upstream.
-                                textFormat: Text.PlainText
-                                color: Theme.text
-                                font.pixelSize: Theme.fsSm
-                                wrapMode: Text.WordWrap
-                                maximumLineCount: 6
-                                elide: Text.ElideRight
-                            }
                         }
                     }
                 }
@@ -2717,6 +2656,18 @@ Popup {
             implicitHeight: 1
             color: Theme.border
         }
+        AutomaticFocus {
+            id: focusOffer
+            objectName: "te-focus-offer"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+            Layout.topMargin: Theme.spSm
+            eligible: root.visible && root.isNew && !remind.active && !somedayBox.checked
+                      && !scheduledField.text.trim() && !root._titlePlan && !(sameTime.checked && deadlineField.text.trim())
+                      && root._targetProfileId === AppController.activeProfileId
+            statusId: workflow.selected
+            minutes: parseInt(estimateField.text || "0") || (root._titleChips.find(c => c.kind === "estimate") || {}).minutes || 0
+        }
         Text {
             objectName: "te-error"
             visible: root._error.length > 0
@@ -2732,7 +2683,7 @@ Popup {
         RowLayout {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-            Layout.topMargin: Theme.spXl; Layout.bottomMargin: Theme.spXl
+            Layout.topMargin: root.compact ? Theme.spMd : Theme.spXl; Layout.bottomMargin: root.compact ? Theme.spMd : Theme.spXl
             spacing: Theme.spMd
             PillButton {
                 objectName: "te-delete"
@@ -2766,7 +2717,7 @@ Popup {
             Text {
                 visible: root.isNew && root.canSwitchToQuick
                 textFormat: Text.PlainText
-                text: I18n.t("editor.hint.switch")
+                text: I18n.t("editor.hint.switch").arg(AppController.keyText("Ctrl+Tab"))
                 color: Theme.textDim
                 font.family: Theme.fontUi
                 font.features: Theme.tabularNums
@@ -2775,14 +2726,15 @@ Popup {
             Item { Layout.fillWidth: true }
             Text {
                 textFormat: Text.PlainText
-                text: "Ctrl+Enter"
+                text: AppController.keyText("Ctrl+Enter")
                 color: Theme.textDim
                 font.family: Theme.fontMono
                 font.pixelSize: Theme.fsXs
             }
             PillButton {
+                objectName: "te-cancel"
                 text: I18n.t("common.cancel")
-                onClicked: root.close()
+                onClicked: root.requestClose()
             }
             PillButton {
                 text: root.isNew ? I18n.t("editor.btn.create") : I18n.t("editor.btn.save")
@@ -2798,13 +2750,14 @@ Popup {
         PopupArrival { popup: discardPrompt }
         id: discardPrompt
         objectName: "te-discard-prompt"
+        property bool switching: false
         parent: root.contentItem
         anchors.centerIn: parent
         modal: true
         focus: true
-        closePolicy: Popup.NoAutoClose
+        closePolicy: switching ? Popup.CloseOnPressOutside : Popup.NoAutoClose
         padding: Theme.inset
-        width: Math.min(380, root.width - 2 * Theme.inset)
+        width: Math.min(Theme.px(500), root.width - 2 * Theme.inset)
         background: ModalSurface {}
         Overlay.modal: ModalScrim {}
         // Bare letters decided it: typing on after Esc, a word that began
@@ -2813,8 +2766,16 @@ Popup {
         // first moments, and every other key stays here.
         property real _openedAt: 0
         onOpened: { discardPrompt._openedAt = Date.now(); promptBody.forceActiveFocus(); }
+        onClosed: discardPrompt.switching = false
+        function dismissTop() { discardPrompt.keep(); }
         function keep() { root._afterPrompt = null; discardPrompt.close(); titleField.forceActiveFocus(); }
-        function discard() { discardPrompt.close(); root.close(); root._runAfterPrompt(); }
+        function discard() {
+            const transfer = discardPrompt.switching;
+            discardPrompt.close();
+            if (transfer) { root._carryToQuick(); return; }
+            root.close();
+            root._runAfterPrompt();
+        }
         // A refused save keeps the editor open and the next step waiting.
         function save() { discardPrompt.close(); if (root._save()) root._runAfterPrompt(); else root._afterPrompt = null; }
         contentItem: ColumnLayout {
@@ -2826,13 +2787,16 @@ Popup {
                 e.accepted = true;
                 if (e.isAutoRepeat || Date.now() - discardPrompt._openedAt < 400) return;  // the burst it opened in
                 if (e.key === Qt.Key_Escape) discardPrompt.keep();
-                else if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) discardPrompt.save();
+                else if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
+                    if (discardPrompt.switching) discardPrompt.keep();
+                    else discardPrompt.save();
+                }
                 else if (e.key === Qt.Key_D && (e.modifiers & Qt.ControlModifier)) discardPrompt.discard();
             }
             Text {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
-                text: I18n.t("editor.dirty.title")
+                text: I18n.t(discardPrompt.switching ? "capture.switchTitle" : "editor.dirty.title")
                 color: Theme.text
                 font.pixelSize: Theme.fsLg
                 font.weight: Theme.fwHeading
@@ -2841,28 +2805,33 @@ Popup {
             Text {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
-                text: I18n.t("editor.dirty.body")
+                text: I18n.t(discardPrompt.switching ? "capture.switchBody" : "editor.dirty.body")
                 color: Theme.textMuted
                 font.pixelSize: Theme.fsMd
                 wrapMode: Text.Wrap
             }
-            RowLayout {
+            GridLayout {
+                id: promptButtons
                 Layout.fillWidth: true
-                spacing: Theme.spMd
+                columns: discardPrompt.availableWidth < Theme.px(discardPrompt.switching ? 340 : 410) ? 1 : 4
+                columnSpacing: Theme.spMd
+                rowSpacing: Theme.spSm
                 PillButton {
                     objectName: "te-dirty-discard"
-                    text: I18n.t("editor.dirty.discard") + "  " + AppController.keyText("Ctrl+D")
+                    text: I18n.t(discardPrompt.switching ? "capture.switchDrop" : "editor.dirty.discard") + "  " + AppController.keyText("Ctrl+D")
                     danger: true
                     onClicked: discardPrompt.discard()
                 }
-                Item { Layout.fillWidth: true }
+                Item { visible: promptButtons.columns > 1; Layout.fillWidth: true }
                 PillButton {
                     objectName: "te-dirty-keep"
-                    text: I18n.t("editor.dirty.keep") + "  Esc"
+                    text: I18n.t(discardPrompt.switching ? "capture.switchStay" : "editor.dirty.keep") + "  Esc"
+                    primary: discardPrompt.switching
                     onClicked: discardPrompt.keep()
                 }
                 PillButton {
                     objectName: "te-dirty-save"
+                    visible: !discardPrompt.switching
                     text: I18n.t("editor.btn.save") + "  ↵"
                     primary: true
                     onClicked: discardPrompt.save()
@@ -2926,7 +2895,9 @@ Popup {
     // The description drawn as a note is in rich (APP-313): one text, its
     // markup shown only on the line being edited. It replaced Text / Preview.
     MdLivePreview {
+        id: descPreview
         editor: descField
+        controller: descMd
         flickable: descScroll.contentItem as Flickable
         headingScale: 1.3
         onInternalLinkActivated: (kind, target) => root.descLinkActivated(kind, target)

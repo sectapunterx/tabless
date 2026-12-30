@@ -57,6 +57,80 @@ TestCase {
         compare(field.cursorPosition, 1);
     }
 
+    function openCommand() {
+        const ed = make('import TodoCpp; MdBlockEditor { width: 600; height: 400 }');
+        ed.focusEditor();
+        const field = findChild(ed, "md-block-field");
+        tryVerify(() => field.activeFocus);
+        keyClick(Qt.Key_Slash);
+        const menu = findChild(ed, "md-slash-menu");
+        tryVerify(() => menu.opened);
+        return {field, menu};
+    }
+
+    function typeWord(word) {
+        for (let i = 0; i < word.length; ++i) keyClick(word[i]);
+    }
+
+    function test_slash_debug_aliases_in_both_languages() {
+        const old = AppController.language;
+        try {
+            for (const language of ["ru", "en"]) {
+                AppController.language = language;
+                const view = openCommand();
+                typeWord("log");
+                compare(view.menu.itemAt(view.menu.currentIndex).objectName, "md-slash-log");
+                compare(view.field.text, "/log");
+                keyClick(Qt.Key_Return);
+                tryVerify(() => !view.menu.visible && view.field.activeFocus);
+                verify(view.field.text.startsWith("- **") && view.field.text.endsWith("** — "));
+                view.field.clear();
+                keyClick(Qt.Key_Slash);
+                tryVerify(() => view.menu.opened);
+                typeWord("hy");
+                keyClick(Qt.Key_Backspace);
+                typeWord("yp");
+                compare(view.menu.itemAt(view.menu.currentIndex).objectName, "md-slash-hyp");
+                keyClick(language === "ru" ? Qt.Key_Tab : Qt.Key_Space);
+                tryVerify(() => !view.menu.visible && view.field.activeFocus);
+                compare(view.field.text, "- [?] ");
+            }
+        } finally {
+            AppController.language = old;
+        }
+    }
+
+    function test_slash_paths_and_esc() {
+        const view = openCommand();
+        typeWord("lo");
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !view.menu.visible && view.field.activeFocus);
+        compare(view.field.text, "");
+        for (const path of ["/usr/bin", "/log/1", "//", "/today"]) {
+            view.field.clear();
+            keyClick(Qt.Key_Slash);
+            tryVerify(() => view.menu.opened);
+            typeWord(path.slice(1));
+            tryVerify(() => !view.menu.visible && view.field.activeFocus);
+            compare(view.field.text, path);
+            compare(view.field.cursorPosition, path.length);
+        }
+    }
+
+    function test_disabled_debug_commands_do_not_swallow_input() {
+        const old = AppController.devTools.debugLog !== false;
+        try {
+            AppController.setDevToolSetting("debugLog", false);
+            const view = openCommand();
+            tryCompare(findChild(view.menu, "md-slash-log"), "height", 0);
+            typeWord("log");
+            tryVerify(() => !view.menu.visible && view.field.activeFocus);
+            compare(view.field.text, "/log");
+        } finally {
+            AppController.setDevToolSetting("debugLog", old);
+        }
+    }
+
     // R2-042: name left, role right, and the add row last.
     function test_mention_add_row() {
         savePerson("ep.oleg", "Олег Т.", "Tech Lead");

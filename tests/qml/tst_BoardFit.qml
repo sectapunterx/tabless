@@ -39,6 +39,20 @@ TestCase {
         verify(!r.overflow);
     }
 
+    function test_search_reveals_done_before_empty_columns_without_forcing_overflow() {
+        const c = cols();
+        for (const column of c) column.empty = !column.done;
+        const o = { searching: true, width: 410, gap: 16, minWidth: 130,
+                    stripWidth: 36, doneFoldedWidth: 88, columns: c };
+        const one = BoardFit.fit(o);
+        verify(!one.overflow);
+        verify(!one.strips.done, "the only search result was folded");
+        for (const column of c) column.empty = false;
+        const many = BoardFit.fit(o);
+        verify(!many.overflow, "a broad search forced horizontal scrolling");
+        compare(stripped(many).length, 5);
+    }
+
     function test_done_goes_first() {
         // 859: one px short; Done to a strip (130 → 36) is enough.
         const r = run(859, cols());

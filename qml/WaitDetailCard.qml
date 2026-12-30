@@ -5,11 +5,8 @@ import QtQuick.Controls.Basic as QQC
 import QtQuick.Layouts
 import TodoCpp
 
-// The card of a "Ждут меня" row under the pointer or the keyboard (dogfood
-// 2026-10-22), beside the sidebar: "!2342 · TEL-401198", the title, each
-// reason with its age ("✕ CI упал: test-linux, lint  14 мин", "amt ждёт
-// ответа в треде  5 дн", "ревью от тебя  2 дн") and the row's keys. Only
-// shown: it never takes the keyboard from the row (the keys are the row's).
+// The preview keeps the row's keyboard focus. Its buttons run the same
+// guarded actions as the context menu and keyboard.
 QQC.Popup {
     id: root
     objectName: "sidebar-wait-detail"
@@ -20,7 +17,8 @@ QQC.Popup {
     y: root.placement ? root.placement.y : 0
     padding: Theme.spLg
     margins: Theme.spSm
-    width: Theme.popupWidth(Theme.px(300), QQC.Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(330), QQC.Overlay.overlay)
+    height: Theme.popupHeight(implicitHeight, QQC.Overlay.overlay)
     focus: false
     modal: false
     closePolicy: QQC.Popup.NoAutoClose
@@ -29,7 +27,6 @@ QQC.Popup {
     readonly property bool hasCard: root.row !== null && String(root.row.taskId || "").length > 0
     readonly property bool ciFailed: root.row !== null && root.row.ci === "failed"
     readonly property var threads: root.row !== null && root.row.threads ? root.row.threads : []
-    readonly property string forge: root.row !== null && root.row.flavor === "github" ? "GitHub" : "GitLab"
 
     function threadLine(t) {
         const who = String(t.who || "");
@@ -51,37 +48,22 @@ QQC.Popup {
         if (root.row.review) out.push({ text: I18n.t("waits.reviewYou"), ago: String(root.row.reviewAgo || ""), failed: false });
         return out;
     }
-    // [[key, what]]
-    readonly property var keys: {
-        const out = [];
-        if (root.row === null) return out;
-        if (root.hasCard) out.push(["Enter", I18n.t("waits.detail.keyTask")]);
-        if (root.ciFailed && root.hasCard) {
-            const k = I18n.shortcut("board.ciPopover");
-            if (k.length > 0) out.push([k, I18n.t("waits.detail.keyCi")]);
-        }
-        if (root.threads.length > 0) {
-            out.push(["t", I18n.t("waits.detail.keyThread").arg(root.forge)]);
-            out.push([I18n.t("threads.ignoreKeys"), I18n.t("waits.detail.keyIgnore")]);
-        } else if (!root.hasCard) {
-            out.push(["Enter", I18n.t("waits.detail.keyThread").arg(root.forge)]);
-        }
-        if (root.row && !root.row.leaving) {
-            const s = I18n.shortcut("task.schedule");
-            if (s.length > 0) out.push([s, I18n.t("waits.detail.keySnooze")]);
-        }
-        out.push(["", I18n.t("waits.detail.keyMenu")]);
-        return out;
-    }
+    readonly property int reasonLimit: QQC.Overlay.overlay && QQC.Overlay.overlay.height < Theme.px(580) ? 2 : 4
+    readonly property bool pointed: hover.hovered
+    property string source: ""
+    signal actionRequested(string action)
 
     contentItem: ColumnLayout {
         spacing: Theme.spSm
+        HoverHandler { id: hover; margin: Theme.spLg }
         Text {
             objectName: "sidebar-wait-detail-ref"
             Layout.fillWidth: true
-            text: root.row === null ? "" : root.row.ref + (String(root.row.ticket || "").length > 0 ? " · " + root.row.ticket : "")
+            text: !root.row ? "" : [root.row.ref, root.source, root.row.ticket].filter(Boolean).join(" · ")
             textFormat: Text.PlainText
-            elide: Text.ElideRight
+            wrapMode: Text.Wrap
+            maximumLineCount: 2
+            elide: Text.ElideMiddle
             color: Theme.textDim
             font.family: Theme.fontMono
             font.pixelSize: Theme.fsXs
@@ -101,7 +83,7 @@ QQC.Popup {
             font.weight: Theme.fwTitle
         }
         Repeater {
-            model: root.reasons
+            model: root.reasons.slice(0, root.reasonLimit)
             delegate: RowLayout {
                 id: reason
                 required property var modelData
@@ -136,6 +118,13 @@ QQC.Popup {
                 }
             }
         }
+        Text {
+            visible: root.reasons.length > root.reasonLimit
+            text: I18n.t("waits.more").arg(root.reasons.length - root.reasonLimit)
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsXs
+        }
         Rectangle {
             Layout.fillWidth: true
             Layout.topMargin: Theme.spXs
@@ -143,31 +132,44 @@ QQC.Popup {
             color: Theme.border
         }
         Flow {
-            objectName: "sidebar-wait-detail-keys"
+            objectName: "sidebar-wait-detail-actions"
             Layout.fillWidth: true
-            spacing: Theme.spMd
-            Repeater {
-                model: root.keys
-                delegate: Row {
-                    id: hint
-                    required property var modelData
-                    spacing: Theme.spXs
-                    Text {
-                        visible: text.length > 0
-                        text: hint.modelData[0]
-                        textFormat: Text.PlainText
-                        color: Theme.textMuted
-                        font.family: Theme.fontMono
-                        font.pixelSize: Theme.fsXs
-                    }
-                    Text {
-                        text: hint.modelData[1]
-                        textFormat: Text.PlainText
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
-                    }
-                }
+            spacing: Theme.spSm
+            PillButton {
+                objectName: "wait-action-task"
+                visible: root.hasCard
+                small: true
+                text: I18n.t("waits.menu.task")
+                keyHint: "Enter"
+                focusPolicy: Qt.NoFocus
+                onClicked: root.actionRequested("task")
+            }
+            PillButton {
+                objectName: "wait-action-thread"
+                small: true
+                text: I18n.t(root.threads.length ? "waits.discuss" : "waits.request")
+                keyHint: root.hasCard ? "T" : "Enter"
+                focusPolicy: Qt.NoFocus
+                onClicked: root.actionRequested("thread")
+            }
+            PillButton {
+                objectName: "wait-action-ci"
+                small: true
+                visible: root.ciFailed && root.hasCard
+                text: I18n.t("waits.ci")
+                shortcutId: "board.ciPopover"
+                focusPolicy: Qt.NoFocus
+                onClicked: root.actionRequested("ci")
+            }
+            PillButton {
+                objectName: "wait-action-snooze"
+                small: true
+                visible: !!root.row && !root.row.leaving
+                text: I18n.t("waits.later")
+                actionHint: I18n.t("waits.menu.snooze")
+                shortcutId: "task.schedule"
+                focusPolicy: Qt.NoFocus
+                onClicked: root.actionRequested("snooze")
             }
         }
     }

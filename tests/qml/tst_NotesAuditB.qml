@@ -138,4 +138,36 @@ TestCase {
 
         verify(!doc.allowRemoteImages, "consent carried over to another note");
     }
+
+    function test_equal_text_does_not_transfer_an_open_block_or_history() {
+        const a = note("First copy");
+        const b = note("Second copy");
+        AppController.setNoteBody(a, "shared");
+        AppController.setNoteBody(b, "shared!");
+        AppController.activeNoteId = a;
+        const nv = make();
+        nv.viewMode = "live";
+        const live = findChild(nv, "notes-live");
+        const source = findChild(nv, "notesEditor");
+        live.focusEnd();
+        tryVerify(() => live.editing);
+        live.editor.insert(live.editor.length, "!");
+        nv._flushPending();
+        compare(AppController.noteBody(a), "shared!");
+        verify(live.canUndoHere);
+        live.document.allowRemoteImages = true;
+
+        AppController.activeNoteId = b;
+        verify(!live.document.allowRemoteImages);
+        verify(!live.editing);
+        verify(!live.canUndoHere, "block history crossed the note boundary");
+        verify(!source.canUndo, "source history crossed the note boundary");
+        live.focusEnd();
+        tryVerify(() => live.editing);
+        verify(!live.editor.canUndo, "field history crossed the note boundary");
+        live.editor.insert(live.editor.length, " second");
+        nv._flushPending();
+        compare(AppController.noteBody(b), "shared! second");
+        compare(AppController.noteBody(a), "shared!");
+    }
 }

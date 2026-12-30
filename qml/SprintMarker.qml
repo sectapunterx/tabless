@@ -17,8 +17,9 @@ Item {
 
     property var sprint: ({})
     signal openRequested(var anchor)
-    readonly property string source: [String(sprint.site || "").replace(/^https?:\/\//, ""),
-                                      sprint.sprintId ? "#" + sprint.sprintId : ""].filter(Boolean).join(" · ")
+    readonly property string source: !sprint ? "" : [
+        String(sprint.site || "").replace(/^https?:\/\//i, "").split(/[?#]/)[0].replace(/^[^/]*@/, ""),
+        sprint.sprintId ? "#" + sprint.sprintId : ""].filter(Boolean).join(" · ")
     property bool rule: false
     // The chip only, no rule and no name: for a cell too small for text.
     property bool compact: false
@@ -27,15 +28,15 @@ Item {
     readonly property string tipText: {
         if (sprintName.length === 0) return "";
         const end = sprint.end ? I18n.fmtDate(new Date(sprint.end), "weekdayDay") : "";
-        let s = I18n.t("sprint.tip").replace("%1", sprintName).replace("%2", end);
+        let s = end ? I18n.t("sprint.tip").arg(sprintName).arg(end) : sprintName;
         if (sprint.tasks > 0) s += " · " + I18n.count(sprint.tasks, "sprint.cards");
         if (root.source) s += "\n" + root.source;
         return s;
     }
 
     visible: sprintName.length > 0
-    implicitWidth: compact ? Theme.spSm : chip.implicitWidth
-    implicitHeight: compact ? Theme.spSm : Theme.chipHSmall
+    implicitWidth: compact ? implicitHeight : chip.implicitWidth + (root.rule ? line.width : 0)
+    implicitHeight: compact && !hit.enabled ? Theme.spSm : Theme.chipHSmall
 
     Accessible.ignored: hit.enabled
     Accessible.role: Accessible.StaticText
@@ -60,17 +61,19 @@ Item {
         radius: Theme.radiusSm
         color: Theme.accentSoft
         implicitWidth: label.implicitWidth + Theme.spMd * 2
-        width: Math.min(implicitWidth, root.width > 0 ? root.width - x : implicitWidth)
+        width: Math.max(0, Math.min(implicitWidth, root.width - x))
 
         Text {
             id: label
+            objectName: "sprint-marker-label"
             anchors.verticalCenter: parent.verticalCenter
             x: Theme.spMd
-            width: parent.width - Theme.spMd * 2
+            width: Math.max(0, parent.width - Theme.spMd * 2)
             textFormat: Text.PlainText
-            text: I18n.t("sprint.marker").replace("%1", root.sprintName)
-                  + (root.sprint.disambiguate && root.source ? " · " + root.source : "")
+            text: (root.sprint && root.sprint.disambiguate && root.source ? root.source + " · " : "")
+                + I18n.t("sprint.marker").arg(root.sprintName)
             color: Theme.text
+            font.family: Theme.fontUi
             font.pixelSize: Theme.fsXs
             elide: Text.ElideRight
         }
@@ -88,8 +91,8 @@ Item {
     ClickArea {
         id: hit
         objectName: "sprint-marker-open"
-        enabled: !!root.sprint.key && !root.compact
+        enabled: !!root.sprint && !!root.sprint.key && !!root.sprintName
         label: root.tipText
-        onActivated: root.openRequested(root)
+        onActivated: if (enabled && visible) root.openRequested(root)
     }
 }

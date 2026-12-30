@@ -4,6 +4,7 @@
 #include "net/FeatureGate.h"
 #include "net/Network.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QHash>
@@ -400,7 +401,7 @@ struct Call {
 struct Gate {
   QHash<QString, PathState> paths;  // by URL (+ the body of a GraphQL read)
   QHash<QString, HostState> hosts;  // by API base
-  QHash<QString, Call> calls;       // waiting or on the wire, by URL + Accept
+  QHash<QString, Call> calls;       // only identical reads of the same account share a reply
   // apiBase|MR path|head sha → the status the MR's file list failed with:
   // not asked again until the MR has another head commit.
   QHash<QString, int> filesFailed;
@@ -426,8 +427,39 @@ QString pathKeyOf(const QString& url, const QByteArray& body) {
   return body.isEmpty() ? url : url + QLatin1Char('\n') + QString::fromLatin1(body.toBase64());
 }
 
-QString callKeyOf(const QString& url, const QByteArray& accept, const QByteArray& body) {
-  return url + QLatin1Char('\n') + QString::fromLatin1(accept) + QLatin1Char('\n') + QString::fromLatin1(body.toBase64());
+QString callKeyOf(const ForgeAuth& auth, const QString& url, const QByteArray& accept, const QByteArray& body) {
+  // This key exists only in the in-flight queue. Do not copy tokens into it
+  // or persist the digest. The host and failure budgets remain shared.
+  QCryptographicHash account(QCryptographicHash::Sha256);
+  const auto field = [&account](const QByteArray& bytes) {
+    account.addData(QByteArray::number(bytes.size()));
+    account.addData(QByteArrayLiteral(":"));
+    account.addData(bytes);
+  };
+  field(auth.providerId.toUtf8());
+  field(auth.apiBase.toUtf8());
+  for(const auto& header : auth.headers) {
+    field(header.first.toLower());
+    field(header.second);
+  }
+  field(accept);
+  field(body);
+  return url + QLatin1Char('\n') + QString::fromLatin1(account.result().toHex());
+}
+
+bool belongsToApi(const QUrl& base, const QUrl& page) {
+  const auto port = base.scheme() == QLatin1String("https") ? 443 : 80;
+  if(!base.isValid() || !page.isValid() || !page.userInfo().isEmpty() || !base.userInfo().isEmpty() ||
+     (base.scheme() != QLatin1String("https") && base.scheme() != QLatin1String("http")) || base.host().isEmpty() ||
+     page.host() != base.host() || page.scheme() != base.scheme() || page.port(port) != base.port(port)) {
+    return false;
+  }
+  const auto path = page.adjusted(QUrl::NormalizePathSegments).path();
+  auto root = base.adjusted(QUrl::NormalizePathSegments).path();
+  if(root.endsWith(QLatin1Char('/'))) {
+    root.chop(1);
+  }
+  return !path.split(QLatin1Char('/')).contains(QStringLiteral("..")) && (path == root || path.startsWith(root + QLatin1Char('/')));
 }
 
 void hold(QObject* ctx, const ForgeApi::Done& done, int status) {
@@ -474,7 +506,7 @@ void ForgeApi::get(const ForgeAuth& auth, const QString& path, const Done& done,
   // `path` may already be a full URL (a Link header's next page): it has to
   // stay on this API, or the token would go with it somewhere else.
   QString url = path.startsWith(QStringLiteral("http")) ? path : auth.apiBase + path;
-  if(!url.startsWith(auth.apiBase)) {
+  if(!belongsToApi(QUrl(auth.apiBase), QUrl(url))) {
     done(Reply{});
     return;
   }
@@ -505,7 +537,7 @@ void ForgeApi::enqueue(const ForgeAuth& auth, const QString& url, const QByteArr
     hold(this, done, hs.pauseStatus);
     return;
   }
-  const QString key = callKeyOf(url, accept, body);
+  const QString key = callKeyOf(auth, url, accept, body);
   auto existing = g.calls.find(key);
   if(existing != g.calls.end()) {
     existing->waiters.append({QPointer<ForgeApi>(this), done});  // already on its way
@@ -600,7 +632,7 @@ void ForgeApi::send(const Pending& p) {
     req.setHeader(QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("application/json"));
     reply = m_nam->post(req, p.body);
   }
-  const QString key = callKeyOf(p.url, p.accept, p.body);
+  const QString key = callKeyOf(p.auth, p.url, p.accept, p.body);
   const QString hostKey = p.auth.apiBase;
   const QString url = pathKeyOf(p.url, p.body);
   const QString feature = p.auth.feature;
@@ -720,7 +752,8 @@ void ForgeApi::pageStep(const ForgeAuth& auth,
       u.setQuery(q);
       next = u.toString(QUrl::FullyEncoded);
     }
-    if(next.isEmpty() || page + 1 >= maxPages) {
+    const auto current = path.startsWith(QStringLiteral("http")) ? path : auth.apiBase + path;
+    if(next.isEmpty() || page + 1 >= maxPages || QUrl(next) == QUrl(current)) {
       done(r, *pages);
       return;
     }

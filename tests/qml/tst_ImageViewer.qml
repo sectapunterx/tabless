@@ -39,6 +39,32 @@ TestCase {
         return null;
     }
 
+    function test_identical_tracker_names_require_a_choice_before_opening_a_file() {
+        const first = stored(tc.smallFile);
+        const second = stored(tc.bigFile);
+        const files = [{attId: first, name: "shot.png", attachmentId: "41"},
+                       {attId: second, name: "shot.png", attachmentId: "42"}];
+        const g = ImageGallery.build("tracker-image:loading/shot.png", "task", files, []);
+        compare(g.index, [0, 1]);
+        compare(ImageGallery.build("tracker-image:loading/SHOT.png", "task", files, []).index, [0, 1]);
+        compare(ImageGallery.build("attachments/" + second, "task", files, []).index, 1);
+        const v = viewer();
+        v.showImages(g.items, g.index);
+        const picker = findChild(v.contentItem, "file-viewer-image-choice");
+        tryCompare(v, "opened", true);
+        tryVerify(() => picker.visible && picker.activeFocus);
+        compare(v.attId, "");
+        compare(picker.count, 2);
+        tryVerify(() => picker.itemAtIndex(1) && picker.itemAtIndex(1).text.endsWith("42"));
+        mouseClick(picker.itemAtIndex(1));
+        tryCompare(picker, "visible", false);
+        compare(v.attId, second);
+        compare(v.imageIndex, 1);
+        keyClick(Qt.Key_Left);
+        compare(v.attId, first);
+        v.close();
+    }
+
     function test_the_viewer_keys() {
         const big = stored(tc.bigFile);
         const small = stored(tc.smallFile);
@@ -87,6 +113,28 @@ TestCase {
 
         keyClick(Qt.Key_Escape);
         tryCompare(v, "opened", false);
+    }
+
+    function test_image_list_without_a_file_session_closes_on_profile_change() {
+        const owner = AppController.activeProfileId;
+        const image = stored(tc.smallFile);
+        const other = AppController.createProfile("Gallery profile " + Date.now(), "");
+        verify(other && other !== owner);
+        const v = viewer();
+        try {
+            AppController.activeProfileId = owner;
+            v.showImages([{ attId: image, name: "old-profile.png" }], 0);
+            tryCompare(v, "opened", true);
+            compare(v.session, "");
+            AppController.activeProfileId = other;
+            tryCompare(v, "visible", false);
+            compare(v.images.length, 0);
+        } finally {
+            v.close();
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(other);
+            AppController.clearPendingUndo();
+        }
     }
 
     // A ticket's picture nobody fetched: a readable error, never a blank.

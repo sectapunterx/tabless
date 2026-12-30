@@ -29,20 +29,24 @@ CoachMark {
 
     title: I18n.t(root.step === 1 ? "foldhint.title" : "foldhint.title2")
     body: root.step === 1 ? I18n.t("foldhint.body").arg((root.hint.provider === "github" ? "PR " : "MR ") + root._mr).arg(root._from).arg(root._key)
-                          : I18n.t("foldhint.body2").arg(root._from)
+                          : I18n.t("foldhint.body2").arg(root._from).arg(I18n.t("settings.int.review.fold"))
     primaryText: I18n.t(root.step === 1 ? "coach.gotIt" : "coach.openSettings")
     secondaryText: I18n.t(root.step === 1 ? "foldhint.how" : "coach.back")
     onSecondaryClicked: root.step = root.step === 1 ? 2 : 1
     onPrimaryClicked: {
         if (root.step === 2)
-            root.openSettings("integrations", "int-review-fold-" + String(root.hint.provider || ""));
+            root.openSettings("integrations", "int-review-fold-" + String(root.hint.provider || ""), root.hint.provider);
         else
             root.finish();
     }
 
     // Two sources, one card: what the fold did, drawn once.
+    showExtra: root.step === 1 && Math.max(issueChip.implicitWidth, requestChip.implicitWidth)
+        + arrow.implicitWidth + combinedChip.implicitWidth + 5 * Theme.spMd <= root.availableWidth
     Rectangle {
-        visible: root.step === 1
+        objectName: "coachmark-fold-pair"
+        // The text below already names both sides. A partial diagram would
+        // conceal the end of one of two similarly named tickets.
         Layout.fillWidth: true
         implicitHeight: pair.implicitHeight + 2 * Theme.spMd
         radius: Theme.radiusMd
@@ -56,10 +60,11 @@ CoachMark {
             spacing: Theme.spMd
             ColumnLayout {
                 spacing: Theme.spXs
-                FoldChip { text: "Jira · " + root._key }
-                FoldChip { text: root._from + " · " + root._mr; ink: Theme.info }
+                FoldChip { id: issueChip; text: "Jira · " + root._key }
+                FoldChip { id: requestChip; text: root._from + " · " + root._mr; ink: Theme.info }
             }
             Text {
+                id: arrow
                 textFormat: Text.PlainText
                 text: "→"
                 color: Theme.textDim
@@ -67,6 +72,7 @@ CoachMark {
                 font.pixelSize: Theme.fsLg
             }
             FoldChip {
+                id: combinedChip
                 text: root._key + " · " + root._mr
                 edge: Theme.accent
             }
@@ -87,6 +93,7 @@ CoachMark {
         border.color: chip.edge
         Text {
             id: chipT
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             color: chip.ink
             font.family: Theme.fontUi

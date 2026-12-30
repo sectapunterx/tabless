@@ -1,22 +1,16 @@
 #include "GlobalHotkey.h"
+#include "WinHotkeyMessage.h"
 
 #include <QAbstractNativeEventFilter>
 #include <QByteArray>
 #include <QCoreApplication>
-#include <QSet>
-
-// <windows.h> must come after the Qt includes so its min/max macros don't
-// clobber Qt headers.
-#include <windows.h>
+#include <QHash>
 
 namespace heap::platform {
 
 namespace {
 
-// Base for the per-process Win32 hotkey ids. RegisterHotKey with a null window
-// handle posts WM_HOTKEY as a thread message identified by this id; the caller
-// id is added to the base so several combinations coexist in one process.
-constexpr int kHotkeyIdBase = 0xB33F;
+using win::kHotkeyIdBase;
 
 UINT toWinMods(int qtMods) {
   UINT m = 0;
@@ -97,11 +91,16 @@ class WinHotkey : public GlobalHotkey, public QAbstractNativeEventFilter {
     if(vk == 0) {
       return false;
     }
-    if(!::RegisterHotKey(nullptr, kHotkeyIdBase + id, toWinMods(mods), vk)) {
+    const UINT modifiers = toWinMods(mods);
+    if(!::RegisterHotKey(nullptr, kHotkeyIdBase + id, modifiers, vk)) {
       return false;
     }
-    m_registered.insert(id);
+    m_registered.insert(id, win::messageChord(vk, modifiers));
     return true;
+  }
+
+  bool isRegistered(int id) const override {
+    return m_registered.contains(id);
   }
 
   void unregister(int id) override {
@@ -111,29 +110,23 @@ class WinHotkey : public GlobalHotkey, public QAbstractNativeEventFilter {
   }
 
   void unregisterAll() override {
-    for(const int id : m_registered) {
-      ::UnregisterHotKey(nullptr, kHotkeyIdBase + id);
+    for(auto it = m_registered.cbegin(); it != m_registered.cend(); ++it) {
+      ::UnregisterHotKey(nullptr, kHotkeyIdBase + it.key());
     }
     m_registered.clear();
   }
 
   bool nativeEventFilter(const QByteArray& eventType, void* message, qintptr* /*result*/) override {
-    if(eventType != "windows_generic_MSG") {
+    const auto id = win::hotkeyActivation(eventType, static_cast<const MSG*>(message), m_registered);
+    if(!id) {
       return false;
     }
-    auto* msg = static_cast<MSG*>(message);
-    if(msg != nullptr && msg->message == WM_HOTKEY) {
-      const int id = static_cast<int>(msg->wParam) - kHotkeyIdBase;
-      if(m_registered.contains(id)) {
-        emit activated(id);
-        return true;
-      }
-    }
-    return false;
+    emit activated(*id);
+    return true;
   }
 
  private:
-  QSet<int> m_registered;
+  QHash<int, quint32> m_registered;
 };
 
 }  // namespace

@@ -5,6 +5,7 @@ pragma ComponentBehavior: Bound
 // step, in this profile and in the one it went to.
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls
 import TodoCpp
 
 SmallDialog {
@@ -14,6 +15,8 @@ SmallDialog {
     property var taskIds: []
     property string query: ""
     property int current: 0
+    property string ownerId: ""
+    property var destination: null
     // Tracker cards among them stay where they are; said before Enter.
     property var _trackerKeys: []
 
@@ -23,7 +26,7 @@ SmallDialog {
         const out = [];
         for (let i = 0; i < all.length; i++) {
             const p = all[i];
-            if (p.id === AppController.activeProfileId) continue;
+            if (p.id === root.ownerId) continue;
             if (q.length > 0 && String(p.name || "").toLowerCase().indexOf(q) < 0) continue;
             out.push(p);
         }
@@ -33,7 +36,17 @@ SmallDialog {
                              - (String(b.name).toLowerCase().indexOf(q) === 0 ? 0 : 1));
         return out;
     }
-    onChoicesChanged: if (root.current >= root.choices.length) root.current = Math.max(0, root.choices.length - 1)
+    // A profile may be removed, renamed or reordered while the picker
+    // is open. Never move to the new occupant of a previously selected row.
+    onChoicesChanged: {
+        if (!root.destination || !root.opened) return;
+        root.current = root.choices.findIndex(p => p.id === destination.id && p.name === destination.name
+                                                   && p.createdAt === destination.createdAt);
+    }
+    function select(index) {
+        root.current = root.choices[index] ? index : -1;
+        root.destination = root.choices[root.current] || null;
+    }
 
     title: I18n.t("moveProfile.title")
     fact: {
@@ -42,11 +55,12 @@ SmallDialog {
             const t = AppController.taskById(ids[0]);
             return t && t.id ? t.id + " · " + (t.title || "") : ids[0];
         }
-        return I18n.count(ids.length, "moveProfile.count");
+        return I18n.count(Math.max(0, ids.length - root._trackerKeys.length), "moveProfile.count");
     }
     factColor: (root.taskIds || []).length === 1 ? Theme.textMuted : Theme.textDim
 
     function openFor(ids) {
+        root.ownerId = AppController.activeProfileId;
         root.taskIds = (ids || []).slice();
         const kept = [];
         for (const id of root.taskIds) {
@@ -67,23 +81,30 @@ SmallDialog {
             return;
         }
         root.query = "";
-        root.current = 0;
         filterField.text = "";
+        root.select(0);
         open();
         filterField.focusField();
     }
 
     function move(delta) {
         if (root.choices.length === 0) return;
-        root.current = (root.current + delta + root.choices.length) % root.choices.length;
+        root.select(root.current < 0 ? 0 : (root.current + delta + root.choices.length) % root.choices.length);
     }
 
     function submit() {
+        if (!root.opened) return;
         const p = root.choices[root.current];
-        if (!p) return;
+        if (!p || !root.destination || p.id !== root.destination.id) return;
+        if (root.ownerId !== AppController.activeProfileId) {
+            root.close();
+            AppController.showToast(I18n.t("profile.err.changed"));
+            return;
+        }
         const ids = root.taskIds;
+        const result = AppController.moveTasksToProfile(ids, p.id);
+        if (result.error && result.error !== "tracker") AppController.showToast(I18n.t("profile.err.changed"));
         root.close();
-        AppController.moveTasksToProfile(ids, p.id);
     }
     onAccepted: root.submit()
 
@@ -92,11 +113,21 @@ SmallDialog {
         fieldName: "profile-move-filter"
         label: I18n.t("moveProfile.field")
         placeholderText: I18n.t("moveProfile.ph")
-        onTextChanged: { root.query = filterField.text; root.current = 0; }
+        onTextChanged: { root.query = filterField.text; root.select(0); }
         onAccepted: root.submit()
         // The field keeps the keyboard; the arrows walk the list from it.
-        Keys.onDownPressed: root.move(1)
-        Keys.onUpPressed: root.move(-1)
+        Connections {
+            target: filterField.input.Keys
+            function onPressed(event) {
+                if (filterField.input.inputMethodComposing || event.modifiers !== Qt.NoModifier) return;
+                if (event.key !== Qt.Key_PageUp && event.key !== Qt.Key_PageDown
+                        && (filterField.text.length || (event.key !== Qt.Key_Home && event.key !== Qt.Key_End))) return;
+                event.accepted = true;
+                root.select(choicesList.destination(event.key));
+            }
+        }
+        Keys.onDownPressed: event => { if (!filterField.input.inputMethodComposing) root.move(1); else event.accepted = false; }
+        Keys.onUpPressed: event => { if (!filterField.input.inputMethodComposing) root.move(-1); else event.accepted = false; }
     }
 
     Text {
@@ -111,61 +142,70 @@ SmallDialog {
         wrapMode: Text.Wrap
     }
 
-    ColumnLayout {
+    ChoiceList {
+        id: choicesList
         objectName: "profile-move-list"
         visible: root.choices.length > 0
         Layout.fillWidth: true
-        spacing: 0
-        Repeater {
-            model: root.choices
-            delegate: Item {
-                id: row
-                required property var modelData
-                required property int index
-                readonly property bool on: row.index === root.current
-                objectName: "profile-move-row-" + row.modelData.id
-                Layout.fillWidth: true
-                implicitHeight: Theme.px(32)
+        Layout.preferredHeight: Math.min(root.choices.length * Theme.px(32),
+                                         Math.max(Theme.px(64), (Overlay.overlay ? Overlay.overlay.height : 480) * 0.4))
+        activeFocusOnTab: false
+        keyNavigationEnabled: false
+        currentIndex: root.current
+        model: root.choices
+        delegate: Item {
+            id: row
+            required property var modelData
+            required property int index
+            readonly property bool on: row.index === root.current
+            objectName: "profile-move-row-" + row.modelData.id
+            width: choicesList.width - Theme.spMd
+            height: Theme.px(32)
+            Rectangle {
+                anchors.fill: parent
+                radius: Theme.radiusSm
+                color: row.on ? Theme.panel3 : "transparent"
+            }
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Theme.spMd
+                anchors.rightMargin: Theme.spMd
+                spacing: Theme.spMd
                 Rectangle {
-                    anchors.fill: parent
-                    radius: Theme.radiusSm
-                    color: row.on ? Theme.panel3 : "transparent"
+                    implicitWidth: Theme.spSm
+                    implicitHeight: Theme.spSm
+                    radius: width / 2
+                    color: Theme.profileInk(row.modelData.color)
                 }
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: Theme.spMd
-                    anchors.rightMargin: Theme.spMd
-                    spacing: Theme.spMd
-                    Rectangle {
-                        implicitWidth: Theme.spSm
-                        implicitHeight: Theme.spSm
-                        radius: width / 2
-                        color: Theme.profileInk(row.modelData.color)
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
-                        text: row.modelData.name || ""
-                        elide: Text.ElideRight
-                        color: Theme.text
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsMd
-                        font.weight: row.on ? Theme.fwTitle : Theme.fwBody
-                    }
-                    Text {
-                        textFormat: Text.PlainText
-                        text: I18n.count(row.modelData.tasks || 0, "moveProfile.count")
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.features: Theme.tabularNums
-                        font.pixelSize: Theme.fsXs
-                    }
+                Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: row.modelData.name || ""
+                    elide: Text.ElideMiddle
+                    ToolTip.visible: truncated && choose.hovered
+                    ToolTip.text: text
+                    ToolTip.delay: 450
+                    color: Theme.text
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsMd
+                    font.weight: row.on ? Theme.fwTitle : Theme.fwBody
                 }
-                ClickArea {
-                    label: row.modelData.name || ""
-                    showTip: false
-                    onActivated: { root.current = row.index; root.submit(); }
+                Text {
+                    textFormat: Text.PlainText
+                    text: I18n.count(row.modelData.tasks || 0, "moveProfile.count")
+                    color: Theme.textDim
+                    font.family: Theme.fontUi
+                    font.features: Theme.tabularNums
+                    font.pixelSize: Theme.fsXs
                 }
+            }
+            ClickArea {
+                id: choose
+                label: row.modelData.name || ""
+                activeFocusOnTab: false
+                role: Accessible.ListItem
+                Accessible.selected: row.on
+                onActivated: { root.select(row.index); root.submit(); }
             }
         }
     }
@@ -175,7 +215,8 @@ SmallDialog {
         visible: root._trackerKeys.length > 0
         Layout.fillWidth: true
         textFormat: Text.PlainText
-        text: I18n.t("moveProfile.trackerNote").arg(root._trackerKeys.slice(0, 3).join(", "))
+        text: I18n.t("moveProfile.trackerNote").arg(root._trackerKeys.slice(0, 3).join(", ")
+              + (root._trackerKeys.length > 3 ? " +" + (root._trackerKeys.length - 3) : ""))
         color: Theme.textDim
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
@@ -190,7 +231,7 @@ SmallDialog {
         },
         PillButton {
             objectName: "profile-move-ok"
-            enabled: root.choices.length > 0
+            enabled: root.current >= 0 && !!root.destination
             text: I18n.t("moveProfile.move")
             onClicked: root.submit()
         }

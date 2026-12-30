@@ -189,6 +189,46 @@ TestCase {
         compare(rule.data[0].strokeStyle, ShapePath.DashLine);
     }
 
+    function test_exact_quarter_hour_left_is_a_real_slot() {
+        const v = createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', host);
+        AppController.selectedDate = AppController.today;
+        const hour = v.nowHour;
+        v._cachedDayData = {blocks: [], fromHour: 0, toHour: 24, workEnd: 24, free: [
+            {start: hour - 1, end: hour + 0.25}
+        ]};
+        const slot = v.rows.find(r => r.kind === "free");
+        verify(!!slot);
+        compare(slot.start, hour);
+        compare(slot.end, hour + 0.25);
+        verify(v.rows.indexOf(slot) > v.rows.findIndex(r => r.kind === "now"));
+    }
+
+    function test_inline_add_drafts_follow_the_selected_day() {
+        const day = tc.probeDay();
+        const next = new Date(day);
+        next.setDate(next.getDate() + 1);
+        AppController.selectedDate = day;
+        const v = createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', host);
+        const edit = findChild(v, "today-inline-add");
+        try {
+            edit.forceActiveFocus();
+            edit.text = "Review the schema";
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !edit.activeFocus);
+            AppController.selectedDate = next;
+            tryCompare(edit, "text", "");
+            edit.text = "Roll out";
+            AppController.selectedDate = day;
+            tryCompare(edit, "text", "Review the schema");
+            AppController.selectedDate = next;
+            tryCompare(edit, "text", "Roll out");
+        } finally {
+            edit.text = "";
+            AppController.selectedDate = day;
+            edit.text = "";
+        }
+    }
+
     // R3-001: a task due today that also has a block in the day is still
     // listed under the deadlines, as the facts line counts it.
     function test_a_planned_deadline_is_still_listed() {
@@ -302,6 +342,22 @@ TestCase {
         compare(spy.count, 1);
     }
 
+    function test_people_tells_me_when_i_owe_a_reply_and_preserves_literal_questions() {
+        const view = createTemporaryQmlObject('import TodoCpp; TodayView { width: 1300; height: 800 }', host);
+        view._cachedDayData = Object.assign({}, view.dayData, { people: [
+            { id: "anna.dev", name: "Anna", question: "review <build> & verify", replyOwed: true },
+            { id: "anna.qa", name: "Anna", question: "check logs", replyOwed: true }
+        ] });
+        findChild(view, "today-people").open = true;
+        const link = findChild(view, "today-person-open");
+        verify(!!link);
+        verify(link.label.includes("@anna."));
+        compare(findChild(view, "today-wrote").text, I18n.t("people.answered"));
+        compare(findChild(view, "today-wrote-link").text, I18n.t("people.answered"));
+        if (link.label.includes("@anna.dev"))
+            verify(link.parent.text.includes(view.cards ? "&lt;build&gt; &amp;" : "<build> &"));
+    }
+
     function probeMeeting(day) {
         const ev = AppController.newEventDraft(10, day);
         ev.title = "today probe sync";
@@ -392,8 +448,8 @@ TestCase {
     }
 
     function test_wrote_is_past_tense() {
-        if (I18n.lang === "ru") compare(I18n.t("today.wrote"), "Написал");
-        else compare(I18n.t("today.wrote"), "Wrote");
+        if (I18n.lang === "ru") compare(I18n.t("today.wrote"), "Я написал");
+        else compare(I18n.t("today.wrote"), "I sent a message");
     }
 
     // The weekly recap is offered on the week's last working day only
@@ -461,6 +517,11 @@ TestCase {
             list.positionViewAtIndex(index, ListView.Center);
             tryVerify(() => list.itemAtIndex(index) !== null);
             const card = list.itemAtIndex(index);
+            const clock = findChild(card, "today-time");
+            const since = findChild(card, "today-ongoing-since");
+            verify(clock.height >= clock.implicitHeight);
+            verify(since.y >= clock.y + clock.implicitHeight);
+            verify(since.y + since.height <= card.height + 1);
             const join = findChild(card, "today-row-join");
             const note = findChild(card, "today-row-note");
             mouseMove(v, 1, 1);

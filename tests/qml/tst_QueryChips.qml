@@ -22,6 +22,31 @@ TestCase {
         verify(tc.bar !== null);
     }
 
+    function test_local_column_open_set_tracker_status_and_plan_are_distinct() {
+        for (const language of ["en", "ru"]) {
+            const previous = AppController.language;
+            try {
+                AppController.language = language;
+                const column = tc.bar._chip("status:todo");
+                const tracker = tc.bar._chip('remote:"On Hold"');
+                const open = tc.bar._chip("is:open");
+                compare(column.key, I18n.t("query.key.status"));
+                compare(tracker.key, I18n.t("query.key.remote"));
+                compare(tracker.value, "On Hold");
+                compare(open.value, I18n.t("query.is.open"));
+                verify(open.key !== column.key && open.key !== tracker.key && tracker.key !== column.key);
+                compare(tc.bar._chip("колонка:todo").key, column.key);
+                compare(tc.bar._chip("план:overdue").value, I18n.t("query.pastPlan"));
+                verify(tc.bar._chip("scheduled:overdue").value !== tc.bar._chip("due:overdue").value);
+                compare(tc.bar._chip("is:closed").value, tc.bar._chip("is:done").value);
+                compare(tc.bar._chip("has:due").value, tc.bar._chip("has:deadline").value);
+                for (const value of ["unscheduled", "someday", "recurring"])
+                    compare(tc.bar._chip("is:" + value).value, I18n.t("query.is." + value));
+                verify(tc.bar._chip("has:notes,draft").value.includes(I18n.t("query.or").toLowerCase()));
+            } finally { AppController.language = previous; }
+        }
+    }
+
     function test_lenses_follow_shortcut_changes() {
         compare(tc.bar.lenses[0].keys, AppController.shortcutText("view.board"));
         compare(tc.bar.lenses[1].keys, AppController.shortcutText("view.timeline"));
@@ -126,6 +151,115 @@ TestCase {
         compare(tc.bar.conditions.length, 0);
     }
 
+    function test_tab_navigates_without_inventing_a_search() {
+        for (const q of ["", "is:open", 'remote:"On Hold"']) {
+            tc.bar.searchText = q;
+            tc.bar.focusEnd();
+            const field = findChild(tc.bar, "topbar-search");
+            const offers = findChild(tc.bar, "task-query-offers");
+            tryCompare(offers, "opened", true);
+            compare(tc.bar.chosen, -1);
+            keyClick(Qt.Key_Tab);
+            tryCompare(field, "activeFocus", false);
+            compare(tc.bar.searchText, q);
+            compare(field.text, "");
+        }
+    }
+
+    function test_laptop_toolbar_names_the_profile_once_and_keeps_actions_in_reach() {
+        const previous = Style.name;
+        Style.apply("bold");
+        try {
+            tc.bar.width = Theme.px(1240);
+            tc.bar.profileName = "Payments";
+            tc.bar.profileInSidebar = true;
+            tc.bar.searchText = "is:open";
+            const query = findChild(tc.bar, "view-header-query");
+            const lenses = findChild(tc.bar, "view-header-lenses");
+            const profile = findChild(tc.bar, "query-chip-profile");
+            const save = findChild(tc.bar, "query-save-view");
+            const field = findChild(tc.bar, "topbar-search");
+            tryVerify(() => field.width >= Theme.px(144) && query.height > 0 && lenses.height > 0);
+            const queryCenter = query.mapToItem(tc.bar, 0, query.height / 2);
+            const lensesCenter = lenses.mapToItem(tc.bar, 0, lenses.height / 2);
+            verify(Math.abs(queryCenter.y - lensesCenter.y) < 2);
+            verify(save.visible && save.width > 0 && !profile.visible);
+            tc.bar.profileInSidebar = false;
+            tryVerify(() => profile.visible && field.width > 0);
+            tc.bar.view = "list";
+            verify(!profile.visible);
+        } finally {
+            Style.apply(previous);
+        }
+    }
+
+    function test_roomy_search_gets_a_row_and_survives_split_screen() {
+        const previous = Style.name;
+        Style.apply("bold");
+        try {
+            const bar = tc.bar;
+            bar.width = Theme.px(1490);
+            bar.viewportHeight = Theme.px(945);
+            bar.searchText = 'is:open remote:"On Hold"';
+            const query = findChild(bar, "view-header-query");
+            const lenses = findChild(bar, "view-header-lenses");
+            const center = item => item.mapToItem(bar, 0, item.height / 2).y;
+            tryVerify(() => center(query) > center(lenses) + lenses.height / 2);
+            const full = query.width;
+            bar.viewportHeight = Theme.px(780);
+            tryVerify(() => Math.abs(center(query) - center(lenses)) < 2 && query.width < full);
+            compare(bar.searchText, 'is:open remote:"On Hold"');
+            bar.width = Theme.px(590);
+            tryVerify(() => center(query) > center(lenses) + lenses.height / 2);
+            compare(bar.searchText, 'is:open remote:"On Hold"');
+        } finally {
+            Style.apply(previous);
+        }
+    }
+
+    function test_bare_status_suggestions_keep_other_words_but_replace_every_status_word() {
+        for (const before of ["", "retry "]) {
+            tc.bar.clearQuery();
+            tc.bar.focusEnd();
+            tc.bar.catalog = { remote: ["On Hold", "In Code Review"] };
+            typeText(before + "on ho");
+            const hit = tc.bar.proposals.findIndex(p => p.insert === 'remote:"On Hold" ');
+            verify(hit >= 0);
+            tc.bar.useOffer(hit);
+            compare(tc.bar.conditions.length, 1);
+            compare(tc.bar.conditions[0].raw, 'remote:"On Hold"');
+            compare(findChild(tc.bar, "topbar-search").text.trim(), before.trim());
+        }
+        tc.bar.clearQuery();
+        tc.bar.focusEnd();
+        tc.bar.catalog = { remote: ["In Code Review"] };
+        typeText("in code re");
+        keyClick(Qt.Key_Tab);
+        compare(tc.bar.searchText.trim(), 'remote:"In Code Review"');
+    }
+
+    function test_open_chip_scopes_the_whole_alternative_and_explicit_queries_keep_their_logic() {
+        const a = 'remote:"On Hold"', b = 'remote:"In Review"';
+        tc.bar.searchText = "is:open " + a;
+        tc.bar.focusEnd();
+        tc.bar.catalog = { remote: ["On Hold", "In Review"] };
+        const either = tc.bar.proposals.findIndex(p => p.insert === "OR ");
+        verify(either >= 0);
+        tc.bar.useOffer(either);
+        typeText("remote:rev");
+        keyClick(Qt.Key_Tab);
+        keyClick(Qt.Key_Return);
+        compare(tc.bar.searchText.trim(), "is:open (" + a + " OR " + b + ")");
+        compare(tc.bar.conditions.length, 1);
+        compare(tc.bar.conditions[0].raw, "is:open");
+        tc.bar.removeCondition(0);
+        compare(tc.bar.searchText.trim(), a + " OR " + b);
+        const explicit = "is:open " + a + " OR " + b;
+        tc.bar.searchText = explicit;
+        tc.bar.commitTyped();
+        compare(tc.bar.searchText, explicit);
+    }
+
     function test_multiword_tracker_status_and_or_by_keyboard() {
         tc.bar.focusEnd();
         tc.bar.catalog = { remote: ["On Hold", "In Review"] };
@@ -141,6 +275,7 @@ TestCase {
         compare(tc.bar.conditions[0].value, "On Hold");
         tryCompare(popup, "opened", true);
         compare(tc.bar.proposals[0].insert, "OR ");
+        keyClick(Qt.Key_Down);
         keyClick(Qt.Key_Tab);
         typeText("remote:rev");
         keyClick(Qt.Key_Tab);
@@ -231,6 +366,69 @@ TestCase {
         keyClick(Qt.Key_Escape);
         tryCompare(menu, "visible", false);
         compare(findChild(tc.bar, "topbar-search").text, "login");
+    }
+
+    function test_filter_groups_match_any_value_but_keep_the_other_conditions() {
+        tc.bar.searchText = 'is:open "quote OR text"';
+        tc.bar.editStatus("remote", "On Hold");
+        compare(tc.bar.searchText, 'is:open "quote OR text" remote:"On Hold"');
+        tc.bar.editStatus("remote", "In Review");
+        compare(tc.bar.searchText, 'is:open "quote OR text" remote:"On Hold,In Review"');
+        compare(tc.bar.filterCount, 1);
+        compare(tc.bar.conditions[1].value, "On Hold " + I18n.t("query.or").toLowerCase() + " In Review");
+        tc.bar.editStatus("status", "prog");
+        compare(tc.bar.filterCount, 2);
+        compare(tc.bar.searchText, 'is:open "quote OR text" remote:"On Hold,In Review" status:prog');
+        tc.bar.editStatus("remote", "on hold");
+        compare(tc.bar.searchText, 'is:open "quote OR text" remote:"In Review" status:prog');
+        tc.bar.changePreset("", true);
+        compare(tc.bar.searchText, 'is:open "quote OR text"');
+        tc.bar.editStatus("remote", 'Waiting, Team "A"');
+        compare(tc.bar.conditions[1].value, 'Waiting, Team "A"');
+        compare(tc.bar.trackerSelection.values[0], 'Waiting, Team "A"');
+    }
+
+    function test_menu_never_flattens_or_negated_and_incomplete_queries() {
+        for (const q of ['tag:api OR remote:"On Hold"', '-remote:"On Hold"', 'status = "On Hold"',
+                         '(remote:Open OR remote:Closed) is:open', 'remote:"unterminated']) {
+            tc.bar.searchText = q;
+            tc.bar.editStatus("remote", "In Review");
+            compare(tc.bar.searchText, q);
+        }
+    }
+
+    function test_value_picker_keyboard_and_back_are_local_to_the_menu() {
+        const button = findChild(tc.bar, "view-header-presets");
+        const menu = findChild(button, "query-preset");
+        tc.bar.searchText = "is:open";
+        tryVerify(() => button.visible && button.width > 0);
+        mouseClick(button);
+        tryCompare(menu, "opened", true);
+        for (let n = 0; n < tc.bar.presets.length; ++n) keyClick(Qt.Key_Down);
+        keyClick(Qt.Key_Right);
+        tryCompare(menu, "group", "status");
+        const list = findChild(menu.contentItem, "query-preset-values");
+        tryCompare(list, "activeFocus", true);
+        verify(list.count >= 2);
+        keyClick(Qt.Key_Space);
+        keyClick(Qt.Key_Down);
+        keyClick(Qt.Key_Space);
+        tryVerify(() => menu.selectedIds.length === 2);
+        compare(tc.bar.conditions.length, 2);
+        compare(tc.bar.conditions[0].raw, "is:open");
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "group", "");
+        verify(menu.opened);
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
+        compare(tc.bar.columnSelection.values.length, 2);
+        tc.bar.editCondition(1);
+        tryCompare(menu, "opened", true);
+        compare(menu.group, "status");
+        mouseClick(findChild(menu.contentItem, "query-preset-reset"));
+        tryCompare(tc.bar, "searchText", "is:open");
+        mouseClick(findChild(menu.contentItem, "query-preset-done"));
+        tryCompare(menu, "visible", false);
     }
 
     function test_presets_compose_with_search_and_reset_only_the_quick_filters() {

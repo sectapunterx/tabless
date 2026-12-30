@@ -1,17 +1,18 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
 // Find in the open note (dogfood 2026-10-30): Ctrl+F with the keyboard in
-// the note's text opens this over the note's top right corner; the words
+// the note's text opens this above the text. The words
 // selected there are the first query. Return / ↓ the next match, Shift+Return
 // / ↑ the one before, "Аа" minds the case, Esc closes with the match
 // selected in the text. Every match is tinted quietly, the current one
 // strongly; the scrollbar beside the note has a mark for each.
 //
-// Put it in the editor's Flickable: the bar stays over the viewport, the
-// tints go under the text into the flickable's content.
+// The bar stays above the viewport. The tints go under the text into
+// the flickable's content.
 Rectangle {
     id: root
     objectName: "note-find-bar"
@@ -34,6 +35,12 @@ Rectangle {
     // A paged log or a workbook owns the document. The bar still handles
     // selection, shortcuts, tinting and focus restoration for its current page.
     property bool externalSearch: false
+    // A windowed editor searches in document coordinates and displays a
+    // bounded slice. Keep ordinals and scroll marks in the full document.
+    property int windowStart: 0
+    property int documentLength: root.editor.length
+    property int leftInset: 0
+    signal ensureMatch(int offset)
     property string placeholder: I18n.t("notes.find.placeholder")
     property bool searching: false
     signal searchRequested(string query, bool sensitive, int anchor, int ordinal)
@@ -48,18 +55,33 @@ Rectangle {
     }
     readonly property bool opened: root.visible
     // The query field has the keyboard: Ctrl+F there selects the query again.
-    readonly property bool hasKeys: field.activeFocus
+    readonly property bool hasKeys: {
+        for (let p = root.Window.activeFocusItem; p; p = p.parent)
+            if (p === root) return true;
+        return false;
+    }
 
     signal closed()
 
     visible: false
     z: 20
-    implicitWidth: row.implicitWidth + 2 * Theme.spSm
+    property real maxWidth: Infinity
+    readonly property real available: Math.min(maxWidth, root.flickable && root.flickable.width > 0
+        ? Math.max(Theme.px(100), root.flickable.width - 2 * Theme.spXl) : Theme.px(500))
+    readonly property bool compact: root.available < Theme.px(300)
+    implicitWidth: Math.min(root.available, row.implicitWidth + 2 * Theme.spSm)
     implicitHeight: row.implicitHeight + 2 * Theme.spXs
     radius: Theme.popupRadius
     color: Theme.popupFill
     border.width: 1
     border.color: Theme.popupBorder
+    Keys.onShortcutOverride: event => {
+        if (event.key === Qt.Key_Escape && !field.inputMethodComposing) event.accepted = true;
+    }
+    Keys.onEscapePressed: event => {
+        if (field.inputMethodComposing) { event.accepted = false; return; }
+        if (!event.isAutoRepeat) root.close();
+    }
     ElevationShadow {
         offset: Theme.popupShadowOffset
         depth: Theme.popupShadowDepth
@@ -77,7 +99,7 @@ Rectangle {
         const picked = root.editor.selectedText;
         // Read before the field takes the keyboard: the text's selection
         // goes when it loses it.
-        const from = Math.min(root.editor.selectionStart, root.editor.cursorPosition);
+        const from = root.windowStart + Math.min(root.editor.selectionStart, root.editor.cursorPosition);
         // One line: a text item's selection separates lines with U+2029.
         if (picked.length > 0 && picked.indexOf(String.fromCharCode(0x2029)) < 0 && picked.indexOf("\n") < 0) field.text = picked;
         root.visible = true;
@@ -88,14 +110,17 @@ Rectangle {
     // Closes and hands the keyboard to the text, the match selected there.
     function close() {
         if (!root.visible) return;
-        const at = root.current >= 0 && root.current < root.matches.length ? root.matches[root.current] : -1;
+        const at = !root.searching && root.current >= 0 && root.current < root.matches.length ? root.matches[root.current] : -1;
         root.visible = false;
         searchDelay.stop();
         root.searching = false;
         if (root.virtualRows) root.returnToMatch(at, root.query.length);
         else {
             root.editor.forceActiveFocus();
-            if (at >= 0) root.editor.select(at, at + root.query.length);
+            if (at >= 0) {
+                root.ensureMatch(at);
+                root.editor.select(at - root.windowStart, at - root.windowStart + root.query.length);
+            }
         }
         root.closed();
     }
@@ -103,7 +128,25 @@ Rectangle {
     function dismiss() {
         root.visible = false;
         searchDelay.stop();
+        field.clear();
         root.present({});
+    }
+    // F3 after Escape continues from the result left selected by close().
+    // A different selection or caret starts a fresh search at that position.
+    function repeat(delta: int) {
+        if (!root.visible) {
+            const same = root.virtualRows || (root.current >= 0
+                && root.windowStart + root.editor.selectionStart === root.matches[root.current]
+                && root.editor.selectionEnd - root.editor.selectionStart === root.query.length);
+            if (!same || !root.query.length || !root.totalMatches) {
+                root.open();
+                return;
+            }
+            root.visible = true;
+        }
+        field.forceActiveFocus();
+        field.selectAll();
+        root.step(delta);
     }
     function step(delta: int) {
         if (searchDelay.running) {
@@ -145,7 +188,8 @@ Rectangle {
             return;
         }
         const before = root.current >= 0 && root.current < root.matches.length ? root.matches[root.current] : -1;
-        const anchor = from >= 0 ? from : before >= 0 ? before : Math.min(root.editor.selectionStart, root.editor.cursorPosition);
+        const anchor = from >= 0 ? from : before >= 0 ? before
+                       : root.windowStart + Math.min(root.editor.selectionStart, root.editor.cursorPosition);
         if (!immediate && (root.externalSearch || root.editor.length > 512 * 1024)) {
             root.searching = true;
             searchDelay.anchor = anchor;
@@ -163,7 +207,14 @@ Rectangle {
             root.revealMatch(root.current < 0 ? -1 : root.matches[root.current]);
             return;
         }
-        if (root.current >= 0) root.revealPosition(root.matches[root.current], root.query.length);
+        if (root.current >= 0) {
+            const pos = root.matches[root.current];
+            root.ensureMatch(pos);
+            root.revealPosition(pos - root.windowStart, root.query.length);
+            // A split preview may still show the previous section even if
+            // this match was already visible in the source.
+            root.revealMatch(pos);
+        }
     }
     function revealPosition(pos: int, length: int) {
         const f = root.flickable;
@@ -178,14 +229,14 @@ Rectangle {
             const left = Math.min(x, other);
             const right = Math.max(x, other);
             const pad = Theme.spMd;
-            if (left < f.contentX + pad || right > f.contentX + f.width - pad) {
-                const wide = right - left > f.width - 2 * pad;
-                const target = wide ? x - pad : (left + right - f.width) / 2;
+            if (left < f.contentX + root.leftInset + pad || right > f.contentX + f.width - pad) {
+                const wide = right - left > f.width - root.leftInset - 2 * pad;
+                const target = wide ? x - pad - root.leftInset : (left + right - f.width - root.leftInset) / 2;
                 f.contentX = Math.max(f.originX, Math.min(target, f.originX + f.contentWidth - f.width));
             }
         }
         const top = root.editor.y + r.y;
-        if (top >= f.contentY + root.height + Theme.spMd && top + r.height <= f.contentY + f.height) return;
+        if (top >= f.contentY && top + r.height <= f.contentY + f.height) return;
         const want = top - f.height / 3;
         f.contentY = Math.max(0, Math.min(want, Math.max(0, f.contentHeight - f.height)));
     }
@@ -197,20 +248,24 @@ Rectangle {
         function onTextChanged() { root._search(-1) }
     }
 
-    Row {
+    GridLayout {
         id: row
         anchors.centerIn: parent
-        spacing: Theme.spSm
+        width: Math.max(1, root.width - 2 * Theme.spSm)
+        columns: root.compact ? 4 : 6
+        columnSpacing: Theme.spSm
+        rowSpacing: Theme.spXs
 
         QQC.TextField {
             id: field
             objectName: "note-find-field"
             QQC.ContextMenu.menu: TextEditMenu { editor: field }
-            anchors.verticalCenter: parent.verticalCenter
-            width: root.flickable && root.flickable.width > 0
-                ? Math.max(Theme.px(64), Math.min(Theme.px(200), root.flickable.width - countText.implicitWidth - Theme.px(185)))
-                : Theme.px(200)
+            Layout.columnSpan: root.compact ? 3 : 1
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.preferredWidth: Theme.px(200)
             placeholderText: root.placeholder
+            Accessible.name: placeholderText
             placeholderTextColor: Theme.textDim
             color: Theme.text
             font.family: Theme.fontUi
@@ -219,11 +274,13 @@ Rectangle {
             background: Item { implicitHeight: Theme.px(26) }
             onTextChanged: if (root.visible) root._search(root.current >= 0 ? root.matches[root.current] : -1)
             Keys.onShortcutOverride: event => {
+                if (field.inputMethodComposing) return;
                 if (event.matches(StandardKey.Find) || event.matches(StandardKey.FindNext) || event.matches(StandardKey.FindPrevious)
                         || (event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier))
                     event.accepted = true;
             }
             Keys.onPressed: (event) => {
+                if (field.inputMethodComposing) return;
                 const mods = event.modifiers & ~Qt.KeypadModifier;
                 if (event.matches(StandardKey.Find)) {
                     field.selectAll();
@@ -232,7 +289,7 @@ Rectangle {
                     root.step(event.matches(StandardKey.FindPrevious) ? -1 : 1);
                     event.accepted = true;
                 } else if (event.key === Qt.Key_Escape && mods === Qt.NoModifier) {
-                    root.close();
+                    if (!event.isAutoRepeat) root.close();
                     event.accepted = true;
                 } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (mods === Qt.NoModifier || mods === Qt.ShiftModifier)) {
                     root.step(mods === Qt.ShiftModifier ? -1 : 1);
@@ -249,7 +306,9 @@ Rectangle {
         Text {
             id: countText
             objectName: "note-find-count"
-            anchors.verticalCenter: parent.verticalCenter
+            Layout.minimumWidth: 0
+            Layout.maximumWidth: root.compact ? Theme.px(90) : Theme.px(138)
+            elide: Text.ElideRight
             textFormat: Text.PlainText
             text: root.query.length === 0 ? ""
                 : root.searching ? "…"
@@ -264,14 +323,14 @@ Rectangle {
             delegate: Rectangle {
                 id: stepButton
                 required property var modelData
-                anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-                width: Theme.px(22)
-                height: Theme.px(20)
+                implicitWidth: Theme.px(24)
+                implicitHeight: Theme.px(24)
                 radius: Theme.radiusSm
                 color: stepCA.hovered ? Theme.panel3 : "transparent"
                 border.width: 1
                 border.color: Theme.border
-                opacity: root.matches.length > 0 ? 1 : 0.5
+                enabled: root.totalMatches > 0 && !root.searching
+                opacity: enabled ? 1 : 0.5
                 Text {
                     anchors.centerIn: parent
                     textFormat: Text.PlainText
@@ -290,9 +349,8 @@ Rectangle {
         Rectangle {
             id: caseButton
             objectName: "note-find-case"
-            anchors.verticalCenter: parent.verticalCenter
-            width: caseText.implicitWidth + 2 * Theme.spXs
-            height: Theme.px(20)
+            implicitWidth: caseText.implicitWidth + 2 * Theme.spXs
+            implicitHeight: Theme.px(24)
             radius: Theme.radiusSm
             color: root.caseSensitive ? Theme.accentSoft : caseCA.hovered ? Theme.panel3 : "transparent"
             border.width: root.caseSensitive ? 1 : 0
@@ -314,17 +372,33 @@ Rectangle {
                 onActivated: root.caseSensitive = !root.caseSensitive
             }
         }
-        KeyHint {
-            anchors.verticalCenter: parent.verticalCenter
-            keys: "Esc"
-            always: true
+        Rectangle {
+            objectName: "note-find-close"
+            implicitWidth: Theme.px(24)
+            implicitHeight: Theme.px(24)
+            radius: Theme.radiusSm
+            color: closeCA.hovered ? Theme.panel3 : "transparent"
+            Icon {
+                anchors.centerIn: parent
+                name: "close"
+                color: Theme.textMuted
+                size: Theme.px(14)
+            }
+            ClickArea {
+                id: closeCA
+                label: I18n.t("common.close")
+                tip: label + " · Esc"
+                onActivated: root.close()
+            }
         }
     }
 
     // ── The tints, under the text ───────────────────────────────────
     // positionToRectangle is not a binding source: the layout's own size and
     // the text stand in for "the lines moved".
-    readonly property int _layoutKey: root.visible ? Math.round(root.editor.contentHeight) * 100000 + Math.round(root.editor.width) : 0
+    // A tall diff or note exceeds the signed int range at just 21,475 px.
+    // A negative key would hide the matches and pin the marks to the top.
+    readonly property real _layoutKey: root.visible ? Math.round(root.editor.contentHeight) * 100000 + Math.round(root.editor.width) : 0
     readonly property real _viewTop: root.visible ? Math.max(0, Math.floor((root.flickable.contentY - root.editor.y - 400) / 200) * 200) : 0
     readonly property real _viewBottom: root.visible && root.flickable.height > 0
         ? Math.ceil((root.flickable.contentY + root.flickable.height - root.editor.y + 400) / 200) * 200
@@ -332,13 +406,17 @@ Rectangle {
     readonly property var _visibleMatches: {
         if (root.virtualRows || !root.visible || root.matches.length === 0) return [];
         const list = root.matches;
+        const offset = root.windowStart;
+        const end = offset + root.editor.length;
         if (list.length <= 150 || root._viewBottom <= 0) {
             const all = [];
-            for (let i = 0; i < list.length; i++) all.push({ idx: i, pos: list[i] });
+            for (let i = 0; i < list.length; i++) {
+                if (list[i] >= offset && list[i] < end) all.push({idx:i, pos:list[i] - offset});
+            }
             return all;
         }
-        const minPos = Math.max(0, root.editor.positionAt(0, root._viewTop) - root.query.length);
-        const maxPos = Math.max(minPos, root.editor.positionAt(root.editor.width, root._viewBottom));
+        const minPos = offset + Math.max(0, root.editor.positionAt(0, root._viewTop) - root.query.length);
+        const maxPos = Math.min(end - 1, Math.max(minPos, offset + root.editor.positionAt(root.editor.width, root._viewBottom)));
         let lo = 0, hi = list.length;
         while (lo < hi) {
             const mid = (lo + hi) >> 1;
@@ -349,10 +427,11 @@ Rectangle {
         let hasCur = false;
         for (let i = lo; i < list.length && list[i] <= maxPos && out.length < 200; i++) {
             if (i === root.current) hasCur = true;
-            out.push({ idx: i, pos: list[i] });
+            out.push({ idx: i, pos: list[i] - offset });
         }
-        if (!hasCur && root.current >= 0 && root.current < list.length)
-            out.push({ idx: root.current, pos: list[root.current] });
+        if (!hasCur && root.current >= 0 && root.current < list.length &&
+                list[root.current] >= offset && list[root.current] < end)
+            out.push({ idx: root.current, pos: list[root.current] - offset });
         return out;
     }
     readonly property var _scrollbarMarks: {
@@ -404,7 +483,9 @@ Rectangle {
         parent: root.editor.parent
         x: root.editor.x
         y: root.editor.y
-        z: root.editor.z - 0.5
+        // QTextCharFormat draws an opaque background on code and logs.
+        // Tint above that layer, lightly enough to keep the glyphs legible.
+        z: root.editor.z + 0.25
         visible: root.visible
         Repeater {
             model: root._visibleMatches
@@ -422,7 +503,8 @@ Rectangle {
                         width: modelData.width + 2
                         height: modelData.height
                         radius: Theme.radiusXs
-                        color: hit.isCurrent ? Theme.withAlpha(Theme.warning, 0.55) : Theme.highlightBg
+                        color: hit.isCurrent ? Theme.withAlpha(Theme.warning, 0.22)
+                                             : Theme.withAlpha(Theme.warning, 0.12)
                         border.width: hit.isCurrent ? 1 : 0
                         border.color: Theme.warning
                     }
@@ -451,9 +533,9 @@ Rectangle {
                 y: {
                     if (root._layoutKey < 0 || root.flickable.contentHeight <= 0) return 0;
                     const h = parent ? parent.height : 0;
-                    if (markBar.modelData.exact)
+                    if (markBar.modelData.exact && root.documentLength === root.editor.length)
                         return Math.round((root.editor.y + root._rect(markBar.modelData.pos).y) / root.flickable.contentHeight * h);
-                    return Math.round(markBar.modelData.pos / Math.max(1, root.editor.length) * h);
+                    return Math.round(markBar.modelData.pos / Math.max(1, root.documentLength) * h);
                 }
                 color: markBar.modelData.cur ? Theme.warning : Theme.withAlpha(Theme.warning, 0.5)
             }

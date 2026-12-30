@@ -1,7 +1,10 @@
 // Create / rename / re-color a profile (X-Dlg-Small "Новый профиль"): the
 // fact line, the name, eight swatches, Cancel and an outlined Create.
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls
 import TodoCpp
 
 SmallDialog {
@@ -10,8 +13,13 @@ SmallDialog {
 
     // Not `palette`: that is QQuickPopup's own property, which every
     // Control inside this dialog resolves its colours through.
-    // The sheet offers eight.
-    readonly property var swatches: Theme.profileSwatches
+    // Imported profiles can use colours outside the built-in eight. Keep
+    // that colour visible and selected when only the name is being edited.
+    readonly property var swatches: {
+        const colors = Theme.profileSwatches;
+        if (!presetColor || colors.some(c => String(c).toLowerCase() === presetColor.toLowerCase())) return colors;
+        return [presetColor].concat(colors);
+    }
 
     property string mode: "create"      // "create" | "rename" | "duplicate"
     property string profileId: ""       // for rename / duplicate
@@ -19,10 +27,31 @@ SmallDialog {
     property string presetColor: ""
     property var profileRoute: null
     property string ownerId: ""
+    property string originalColor: ""
+    property string originalCreatedAt: ""
+    property string originalName: ""
+    property int originalIndex: 0
     property int selectedIndex: 0
+    readonly property bool dirty: nameField.text !== originalName || selectedIndex !== originalIndex
+    closePolicy: dirty ? Popup.CloseOnEscape : Popup.CloseOnEscape | Popup.CloseOnPressOutside
     // Why Enter did not close it: a taken or empty name, said under the field
     // with the name still there (IDIOT-SHELL-12).
     property string nameError: ""
+    readonly property int nameLimit: 64  // AppController.kMaxProfileName
+    readonly property bool keepName: mode === "rename" && nameField.text === originalName
+    readonly property int nameLength: nameField.text.trim().length
+    readonly property bool tooLong: !keepName && nameLength > nameLimit
+
+    // Make room for the localized suffix only in the generated suggestion.
+    // User input and longer names from existing profiles must stay intact.
+    function copyName(name: string): string {
+        const format = I18n.t("profile.copyName");
+        const proposed = format.arg(name);
+        if (proposed.length <= nameLimit) return proposed;
+        const end = nameLimit - format.arg("").length - 1;
+        const prefix = name.slice(0, end).replace(/[\uD800-\uDBFF]$/, "").trim();
+        return format.arg(prefix + "…");
+    }
 
     title: root.mode === "create" ? I18n.t("editor.profile.new")
          : root.mode === "rename" ? I18n.t("editor.profile.rename")
@@ -39,6 +68,7 @@ SmallDialog {
     // outgoing one first so cancelling that prompt never creates a profile.
     function _prepare(modeName, id, sourceName, sourceColor) {
         const owner = AppController.activeProfileId;
+        const source = id ? AppController.profiles.find(p => p.id === id) : null;
         const show = function () {
             if (owner !== AppController.activeProfileId) return;
             root.ownerId = owner;
@@ -46,13 +76,18 @@ SmallDialog {
             root.profileId = id;
             root.presetName = sourceName;
             root.presetColor = sourceColor;
-            nameField.text = modeName === "duplicate" ? I18n.t("profile.copyName").arg(sourceName) : sourceName;
+            root.originalColor = source ? String(source.color || "") : "";
+            root.originalCreatedAt = source ? String(source.createdAt || "") : "";
+            nameField.text = modeName === "duplicate" ? root.copyName(sourceName) : sourceName;
+            root.originalName = nameField.text;
             root.nameError = "";
             root.selectedIndex = root._indexOf(sourceColor);
+            root.originalIndex = root.selectedIndex;
             root.open();
             nameField.focusField();
         };
-        if (modeName !== "rename" && typeof root.profileRoute === "function") root.profileRoute(owner, show);
+        const route = root.profileRoute;
+        if (modeName !== "rename" && typeof route === "function") route(owner, show);
         else show();
     }
     function showCreate() {
@@ -67,9 +102,16 @@ SmallDialog {
 
     function activate() {
         if (!root.opened) return;
+        const current = AppController.profiles.find(p => p.id === root.profileId);
         if (root.ownerId !== AppController.activeProfileId
-                || (root.mode !== "create" && AppController.profileById(root.profileId).name !== root.presetName)) {
+                || (root.mode !== "create" && (!current || current.name !== root.presetName
+                    || String(current.createdAt || "") !== root.originalCreatedAt
+                    || String(current.color || "") !== root.originalColor))) {
             root.nameError = I18n.t("profile.err.changed");
+            return;
+        }
+        if (root.tooLong) {
+            nameField.input.forceActiveFocus(Qt.TabFocusReason);
             return;
         }
         const name = nameField.text.trim();
@@ -79,7 +121,7 @@ SmallDialog {
         }
         // A duplicate gets "(2)" on its own; a create or rename with a taken
         // name closed the dialog and did nothing (IDIOT-SHELL-12).
-        if (root.mode !== "duplicate"
+        if (!root.keepName && root.mode !== "duplicate"
                 && AppController.profileNameTaken(name, root.mode === "rename" ? root.profileId : "")) {
             root.nameError = I18n.t("profile.err.taken");
             nameField.focusField();
@@ -92,15 +134,15 @@ SmallDialog {
                 return;
             }
         } else if (root.mode === "rename") {
-            AppController.renameProfile(root.profileId, name);
-            AppController.setProfileColor(root.profileId, color);
+            if (!root.keepName) AppController.renameProfile(root.profileId, name);
+            if (root.selectedIndex !== root.originalIndex) AppController.setProfileColor(root.profileId, color);
         } else if (root.mode === "duplicate") {
             const copy = AppController.duplicateProfile(root.profileId, name);
             if (!copy) {
                 root.nameError = I18n.t("profile.err.changed");
                 return;
             }
-            AppController.setProfileColor(copy, color);
+            if (root.selectedIndex !== root.originalIndex) AppController.setProfileColor(copy, color);
         }
         root.close();
     }
@@ -110,33 +152,42 @@ SmallDialog {
         fieldName: "profile-name-field"
         label: I18n.t("common.title")
         placeholderText: I18n.t("profile.ph.name")
-        maximumLength: 64  // AppController.kMaxProfileName (IDIOT-SHELL-16)
         onAccepted: root.activate()
         onTextChanged: root.nameError = ""
     }
     Text {
         objectName: "profile-name-error"
         Layout.fillWidth: true
-        visible: root.nameError.length > 0
+        visible: text.length > 0
         textFormat: Text.PlainText
-        text: root.nameError
+        text: root.nameError || (root.tooLong ? I18n.t("profile.err.long").arg(root.nameLimit).arg(root.nameLength) : "")
         color: Theme.warning
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsXs
         wrapMode: Text.WordWrap
     }
-    Row {
+    Flow {
         id: colorSwatch
         objectName: "profile-swatches"
+        Layout.fillWidth: true
         Layout.topMargin: Theme.spXs
         spacing: Theme.spSm
+        function step(delta: int) {
+            const idx = (root.selectedIndex + delta + colors.count) % colors.count;
+            root.selectedIndex = idx;
+            const choice = colors.itemAt(idx) as ProfileSwatch;
+            if (choice) choice.focusChoice();
+        }
         Repeater {
+            id: colors
             model: root.swatches
-            delegate: Item {
+            delegate: ProfileSwatch {}
+            component ProfileSwatch: Item {
                 id: swatch
                 required property string modelData
                 required property int index
                 readonly property bool picked: root.selectedIndex === swatch.index
+                function focusChoice() { swatchAction.forceActiveFocus(Qt.TabFocusReason); }
                 width: Theme.chipH; height: Theme.chipH
                 // The picked one: a ring with the surface between.
                 Rectangle {
@@ -153,10 +204,15 @@ SmallDialog {
                     color: swatch.modelData
                 }
                 ClickArea {
+                    id: swatchAction
+                    objectName: "profile-swatch-" + swatch.index
                     label: I18n.t("swatch.name").arg(swatch.index + 1)
                     role: Accessible.RadioButton
                     checkable: true
                     checked: swatch.picked
+                    activeFocusOnTab: activeFocus || checked
+                    Keys.onLeftPressed: colorSwatch.step(-1)
+                    Keys.onRightPressed: colorSwatch.step(1)
                     onActivated: root.selectedIndex = swatch.index
                 }
             }

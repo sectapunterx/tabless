@@ -52,6 +52,9 @@ TestCase {
         const dlg = createTemporaryQmlObject('import TodoCpp; SyncConflictDialog { }', host);
         dlg.showFor(conflictTask());
         tryCompare(dlg, "opened", true);
+        // opened precedes the first polish of the two positioners. The
+        // pointer needs the rendered cell and its actual window position.
+        waitForRendering(dlg.contentItem);
         compare(dlg.rows.length, 2);
         verify(findChild(dlg.contentItem, "sync-conflict-title").text.indexOf("APP-101") === 0);
         // Every row starts on the local value: nothing changes by itself.
@@ -67,6 +70,68 @@ TestCase {
             verify(findChild(dlg.contentItem, n) !== null, n);
         mouseClick(findChild(dlg.contentItem, "sync-conflict-later"));
         tryCompare(dlg, "visible", false);
+    }
+
+    function test_bulk_choices_wait_for_apply_and_long_bodies_can_be_compared() {
+        const dlg = createTemporaryQmlObject('import TodoCpp; SyncConflictDialog {}', host);
+        const t = conflictTask();
+        dlg.width = Theme.px(318);
+        dlg.height = Theme.px(414);
+        const prefix = "A description with the same prefix. ".repeat(100);
+        t.desc = prefix + "local";
+        t.ticket.remoteBody = prefix + "remote";
+        t.ticket.conflicts = ["title", "body"];
+        dlg.showFor(t);
+        tryCompare(dlg, "opened", true);
+        waitForRendering(dlg.contentItem);
+        const local = findChild(dlg.contentItem, "sync-conflict-mine-body");
+        const remote = findChild(dlg.contentItem, "sync-conflict-theirs-body");
+        mouseClick(findChild(dlg.contentItem, "sync-conflict-all-theirs"));
+        compare(dlg.pickOf("body"), "theirs");
+        compare(dlg.pickOf("title"), "theirs");
+        verify(dlg.opened);
+        mouseClick(findChild(dlg.contentItem, "sync-conflict-details"));
+        tryVerify(() => dlg.expanded && local.text.endsWith("local") && remote.text.endsWith("remote"));
+        const scroll = findChild(dlg.contentItem, "sync-conflict-table");
+        tryVerify(() => scroll.activeFocus && scroll.contentHeight > scroll.height);
+        tryVerify(() => local.mapToItem(scroll, 0, 0).y >= -1
+                          && local.mapToItem(scroll, 0, 0).y < scroll.height / 2);
+        const before = scroll.contentY;
+        keyClick(Qt.Key_PageDown);
+        verify(scroll.contentY > before);
+        keyClick(Qt.Key_End);
+        tryVerify(() => scroll.contentY + scroll.height >= scroll.contentHeight - 1);
+        keyClick(Qt.Key_Home);
+        tryVerify(() => scroll.contentY <= 1);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !dlg.expanded && dlg.opened);
+        verify(dlg.comparison(t) !== dlg.comparison(Object.assign({}, t, { desc: t.desc + "!" })));
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !dlg.visible);
+    }
+
+    function test_recovery_includes_contact_only_history_and_preserves_folder_names() {
+        const dlg = createTemporaryQmlObject('import TodoCpp; DamagedFileDialog {}', host);
+        const old = { name: "history", at: "2020-06-08T10:00:00", tasks: 0, notes: 0, docs: 0, events: -1 };
+        verify(!dlg.usable(old));
+        verify(dlg.usable(Object.assign({}, old, { people: 1 })));
+        verify(dlg.usable(Object.assign({}, old, { events: 1 })));
+        compare(dlg.folderUrl("/tmp/work #1"), "file:///tmp/work%20%231");
+        compare(dlg.folderUrl("C:/A #2"), "file:///C:/A%20%232");
+        compare(dlg.folderUrl("//server/path"), "file://server/path");
+    }
+
+    function test_long_storage_error_keeps_save_copy_reachable() {
+        const banner = createTemporaryQmlObject("import TodoCpp; StorageBanner { width: 650; height: implicitHeight }", host);
+        banner.state_ = "writeFailed";
+        banner.reason = "PathWithoutSeparators".repeat(12);
+        const copy = findChild(banner, "storage-banner-copy");
+        const title = findChild(banner, "storage-banner-title");
+        tryVerify(() => copy.visible && copy.width > 0 && title.height > 0);
+        waitForPolish(banner);
+        verify(title.paintedWidth <= title.width + 2);
+        verify(copy.mapToItem(banner, copy.width, copy.height).x <= banner.width);
+        verify(copy.mapToItem(banner, copy.width, copy.height).y <= banner.height);
     }
 
     // ── R2-035/036: the strip and the first load ──
@@ -209,7 +274,17 @@ TestCase {
         verify(!line.visible);
         sb.updateVersion = "0.8.2";
         verify(line.visible);
-        verify(findChild(sb, "sidebar-update-text").text.indexOf("0.8.2") >= 0);
+        const version = findChild(sb, "sidebar-update-text");
+        const action = findChild(sb, "sidebar-update-action");
+        verify(version.text.includes("0.8.2"));
+        verify(!findChild(sb, "sidebar-update-notes").enabled);
+        compare(action.text, I18n.t("update.line.download"));
+        for (const w of [160, 208, 264]) {
+            sb.width = w;
+            tryVerify(() => Math.abs(sb.width - w) < 1 && action.width > 0 && version.width > 0
+                && action.mapToItem(line, action.width, 0).x <= line.width
+                && !version.truncated && action.paintedWidth <= action.width + 1, 1500);
+        }
     }
 
     // ── R2-054: what's new, once ──
@@ -303,6 +378,52 @@ TestCase {
         dlg.close();
     }
 
+    function test_report_protects_edits_and_isolates_the_message_by_profile() {
+        const owner = AppController.activeProfileId;
+        const other = AppController.createProfile("Report probe", "");
+        const dlg = createTemporaryQmlObject('import TodoCpp; ReportIssueDialog {}', host);
+        try {
+            AppController.activeProfileId = owner;
+            dlg.showNow();
+            tryCompare(dlg, "opened", true);
+            const user = findChild(dlg.contentItem, "report-issue-preview");
+            const include = findChild(dlg.contentItem, "report-issue-titles");
+            const titles = findChild(dlg.contentItem, "report-issue-task-list");
+            const discard = findChild(dlg, "report-extras-discard");
+            verify(!findChild(dlg.contentItem, "report-issue-open").enabled);
+            user.text = "Local draft";
+            include.toggled();
+            titles.text = "Edited checklist";
+            titles.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            tryCompare(discard, "opened", true);
+            keyClick(Qt.Key_Escape);
+            tryCompare(discard, "visible", false);
+            verify(dlg.opened && dlg.withTitles);
+            compare(titles.text, "Edited checklist");
+            verify(dlg.dismissTop());
+            tryCompare(discard, "opened", true);
+            findChild(discard.contentItem, "report-extra-discard-button").clicked();
+            tryCompare(dlg, "visible", false);
+            AppController.activeProfileId = other;
+            dlg.showNow();
+            tryCompare(dlg, "opened", true);
+            compare(dlg.preview, "");
+            user.text = "Second profile";
+            AppController.activeProfileId = owner;
+            tryCompare(dlg, "visible", false);
+            dlg.showNow();
+            tryCompare(dlg, "opened", true);
+            compare(dlg.preview, "Local draft");
+            compare(titles.text, "");
+            verify(!dlg.withTitles && !dlg.withDiagnostics);
+        } finally {
+            dlg.close();
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(other);
+        }
+    }
+
     function test_strings_exist_in_both_languages() {
         const keys = ["conflict.title", "conflict.apply", "tracker.notMine.body", "taskcard.mark.waiting",
                       "trk.strip.auth", "trk.first.title", "storage.strip.title", "storage.damaged.title",
@@ -311,5 +432,197 @@ TestCase {
             verify(I18n.dict.en[k] !== undefined, k + " missing in en");
             verify(I18n.dict.ru[k] !== undefined, k + " missing in ru");
         }
+    }
+
+    Component {
+        id: sentryApi
+        QtObject {
+            property string activeProfileId: "work"
+            property var pausedFeatures: []
+            property var appSettings: ({integrations:{sentry:{connected:true}}})
+            property int mrRevision: 0
+            property string address: "web|payments|trace-2"
+            property bool allowed: true
+            property bool loading: false
+            property string route: ""
+            property int reads: 0
+            signal sentryEventReady(string taskId, string targetKey, var event, string error)
+            signal activeProfileChanged()
+            function sentryTarget(id) {
+                return {key:address,enabled:allowed,busy:loading,project:"payments-checkout",shortId:"CHECKOUT-42",
+                    count:128,users:0,seen:"2026-12-29T12:15:40Z"};
+            }
+            function fetchSentryEvent(id,key) { ++reads; loading=true; ++mrRevision; }
+            function trackerSettingsRequested(provider,row) { route=provider+"|"+row; }
+            function answer(event,error) {
+                loading=false;
+                ++mrRevision;
+                sentryEventReady("ticket",address,event,error);
+            }
+        }
+    }
+    function test_sentry_retains_the_checked_event_on_failure_and_rechecks_scope() {
+        const panel = createTemporaryQmlObject("import TodoCpp; SentryEventPanel { width: 290 }", host);
+        const api = createTemporaryObject(sentryApi, host);
+        panel.api = api;
+        panel.taskId = "ticket";
+        const decisions = [];
+        panel.recordDecision.connect((key, note) => decisions.push({key, note}));
+        compare(api.reads, 0);
+        api.sentryEventReady("ticket", api.address, {eventId:"previous-window"}, "");
+        verify(!panel.incident.eventId);
+        panel.read();
+        panel.read();
+        compare(api.reads, 1);
+        api.sentryEventReady("ticket", "other", {eventId:"wrong"}, "");
+        verify(!panel.incident.eventId);
+        api.answer({eventId:"event-1",type:"TimeoutError",release:"checkout@1",environment:"live",
+                    checked:"2026-12-29T12:15:40Z",frames:["one","two","three","four"]}, "");
+        const trace = findChild(panel, "sentry-frames");
+        compare(trace.text, "one\ntwo\nthree");
+        findChild(panel, "sentry-frames-toggle").clicked();
+        compare(trace.text, "one\ntwo\nthree\nfour");
+        const decision = findChild(panel, "sentry-decision");
+        decision.currentIndex = 1;
+        panel.read();
+        panel.record();
+        compare(decisions.length, 0);
+        api.answer({}, "VPN");
+        compare(panel.failure, "VPN");
+        verify(panel.expanded);
+        compare(decision.currentIndex, 1);
+        panel.record();
+        compare(decisions.length, 1);
+        verify(decisions[0].note.includes("event-1") && decisions[0].note.includes("checkout@1"));
+        compare(decision.currentIndex, 0);
+        decision.currentIndex = 3;
+        api.address = "second-project";
+        ++api.mrRevision;
+        panel.record();
+        compare(decisions.length, 1);
+        compare(decision.currentIndex, 0);
+        verify(!panel.incident.eventId);
+        api.allowed = false;
+        ++api.mrRevision;
+        panel.read();
+        compare(api.reads, 2);
+        const settings = findChild(panel, "sentry-settings");
+        tryVerify(() => settings.activeFocus);
+        settings.clicked();
+        compare(api.route, "sentry|int-card-sentry");
+        api.allowed = true;
+        ++api.mrRevision;
+        tryVerify(() => findChild(panel, "sentry-read-event").activeFocus);
+    }
+
+    function test_sync_actions_follow_focus_and_calendar_kinds() {
+        const pop = createTemporaryQmlObject("import TodoCpp; SyncPopover {}", host);
+        const anchor = createTemporaryQmlObject("import QtQuick; Item { x:820; y:660; width:76; height:36 }", host);
+        pop.sources = [
+            {id:"jira",name:"Jira",failing:true,kind:"auth",inFlight:true},
+            {id:"gitlab",name:"GitLab",failing:true,kind:"auth",enabled:false},
+            {id:"github",name:"GitHub",failing:true,kind:"auth",elsewhere:true,profileName:"Other"}
+        ];
+        pop.paused = [];
+        const calendars = [
+            {id:"cal",name:"Team",kind:"caldav",busy:true},
+            {id:"office",name:"Office",kind:"outlook"},
+            {id:"ical",name:"Personal",kind:"link"}
+        ];
+        for (let n=0; n<28; ++n)
+            calendars.push({id:"work-"+n,kind:"link",name:"Corporate calendar "+n,error:"VPN unavailable".repeat(4)});
+        pop.calendars = calendars;
+        compare(pop.rows[0].state, "syncing");
+        compare(pop.rows[0].action, "");
+        compare(pop.rows[1].action, "enable");
+        compare(pop.rows[2].action, "profile");
+        verify(pop.rows[3].detail.includes("CalDAV"));
+        verify(pop.rows[4].detail.includes("Outlook"));
+        verify(pop.rows[5].detail.includes("ICS"));
+        pop.openAt(anchor);
+        tryCompare(pop, "opened", true);
+        const scroll = findChild(pop, "sync-popover-scroll");
+        const footer = findChild(pop, "sync-popover-all");
+        tryVerify(() => scroll.contentHeight > scroll.height && scroll.height > 0);
+        const currentAction = () => pop.rows.findIndex((row, i) => pop.entryAt(i).link.activeFocus);
+        pop.entryAt(1).link.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_PageDown);
+        tryVerify(() => currentAction() > 5 && scroll.contentY > 0);
+        const page = currentAction();
+        keyClick(Qt.Key_Down);
+        tryVerify(() => currentAction() === page + 1);
+        keyClick(Qt.Key_Home);
+        tryVerify(() => currentAction() === 1);
+        const last = pop.entryAt(pop.rows.length - 1).link;
+        verify(last && last.visible);
+        keyClick(Qt.Key_End);
+        tryVerify(() => last.activeFocus);
+        tryVerify(() => scroll.contentY > 0);
+        const y = last.mapToItem(scroll, 0, 0).y;
+        verify(y >= 0 && y + last.height <= scroll.height + 1);
+        verify(footer.mapToItem(host,0,footer.height).y <= host.height);
+        keyClick(Qt.Key_Escape);
+        tryCompare(pop, "visible", false);
+    }
+
+    function test_calendar_popover_dates_last_success_after_failure() {
+        const pop = createTemporaryQmlObject("import TodoCpp; SyncPopover {}", host);
+        const at = "2024-09-10T09:00:00Z";
+        const stamp = I18n.fmtDateTime(new Date(at), "dayMonthYear");
+        pop.sources = [];
+        pop.calendars = [
+            {id:"past",kind:"caldav",lastSync:at,error:"Offline"},
+            {id:"bad",kind:"link",lastSync:"invalid"},
+            {id:"cached",kind:"link",lastSync:at,cached:true}
+        ];
+        compare(pop.rows[0].state, "error");
+        verify(pop.rows[0].detail.includes("Offline"));
+        verify(pop.rows[0].detail.includes(I18n.t("sync.src.saved").arg(stamp)));
+        compare(pop.rows[1].state, "never");
+        verify(pop.rows[1].detail.includes(I18n.t("sync.src.never")));
+        verify(pop.rows[2].detail.includes(I18n.t("sync.src.saved").arg(stamp)));
+    }
+
+    function test_calendar_only_profiles_and_other_accounts() {
+        const ps = createTemporaryQmlObject("import TodoCpp; ProfileSwitcher {}", host);
+        ps.sources = [{id:"jira",name:"Jira",elsewhere:true,failing:true,kind:"auth"}];
+        ps.calendars = [];
+        compare(ps._errors, 0);
+        ps.sources = [];
+        ps.calendars = [{id:"team",kind:"caldav",error:"VPN failed"}];
+        compare(ps.syncState, "error");
+        ps.calendars = [{id:"team",kind:"caldav",lastSync:"2026-12-29T10:20:00Z"}];
+        compare(ps.syncState, "synced");
+    }
+
+    function test_tracker_strip_leaves_space_for_work_and_excludes_other_profiles() {
+        const strip = createTemporaryQmlObject('import TodoCpp; TrackerStrip { width: 306 }', host);
+        strip.paused = [{id:"sync:jira",feature:"sync",nameArg:"Jira",kind:"noAccess",status:403,host:"jira.example.test",count:2,since:"11:20"}];
+        strip.sources = [
+            {id:"jira",name:"Jira",elsewhere:true,failing:true,kind:"auth"},
+            {id:"gitlab",name:"GitLab",enabled:false,failing:true,kind:"network"},
+            {id:"sentry",name:"Sentry",inFlight:true,everOk:false}
+        ];
+        compare(strip.rows.length, 0);
+        compare(strip.firstLoads.length, 1);
+        strip.paused = [
+            {id:"codeowners",feature:"codeowners",kind:"errors",status:500,host:"git.development.example.test",count:6,since:"15:23"},
+            {id:"mrThreads",feature:"mrThreads",kind:"errors",status:503,host:"git.another.example.test",count:8,since:"11:30"}
+        ];
+        tryVerify(() => strip.contentHeight > strip.height && strip.height > 0);
+        verify(strip.height < host.height / 3);
+        const row = findChild(strip, "tracker-strip-row-1");
+        const off = findChild(row, "tracker-strip-action2-open");
+        off.forceActiveFocus(Qt.TabFocusReason);
+        tryVerify(() => strip.contentY > 0);
+        const p = off.mapToItem(strip, 0, 0);
+        verify(p.y >= 0 && p.y + off.height <= strip.height + 1);
+        verify(p.x >= 0 && p.x + off.width <= strip.width + 1);
+        strip.width = 812;
+        tryVerify(() => off.mapToItem(strip, 0, 0).y >= 0
+                  && off.mapToItem(strip, 0, off.height).y <= strip.height + 1);
+        strip.width = 290;
+        tryVerify(() => off.mapToItem(strip, 0, 0).y >= 0
+                  && off.mapToItem(strip, 0, off.height).y <= strip.height + 1);
     }
 }

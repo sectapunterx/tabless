@@ -158,6 +158,40 @@ TestCase {
         doc.close();
     }
 
+    function test_estimate_has_a_mouse_action_and_confirming_one_conflict_never_overwrites_a_newer_edit() {
+        const id = importTicket({ original: 36000, spent: 7200, remaining: 1800 }, 0);
+        const doc = make();
+        doc.open(id);
+        doc.openEstimate();
+        const p = openedPopup(doc);
+        settled();
+        compare(findChild(p.contentItem, "estimate-left").text, fmt(30));
+        typeIn(p, "2h");
+        const apply = findChild(p.contentItem, "estimate-save");
+        function editElsewhere(minutes) {
+            const task = AppController.taskById(id);
+            task._originalId = id;
+            task.estimateMinutes = minutes;
+            verify(AppController.saveTask(task));
+        }
+        editElsewhere(75);
+        keyClick(Qt.Key_Return);
+        tryCompare(p, "_other", 75);
+        compare(AppController.taskById(id).estimateMinutes, 75);
+        editElsewhere(90);
+        waitForRendering(apply);
+        mouseClick(apply, apply.width / 2, apply.height / 2);
+        tryCompare(p, "_other", 90);
+        compare(findChild(p.contentItem, "estimate-input").text, "2h");
+        compare(AppController.taskById(id).estimateMinutes, 90);
+        mouseClick(apply, apply.width / 2, apply.height / 2);
+        tryCompare(p, "visible", false);
+        compare(AppController.taskById(id).estimateMinutes, 120);
+        AppController.undo();
+        tryVerify(() => AppController.taskById(id).estimateMinutes === 90);
+        doc.close();
+    }
+
     function test_esc_cancels_and_junk_is_not_saved() {
         const id = importTicket({ original: 36000 }, 0);
         const doc = make();

@@ -326,8 +326,8 @@ TestCase {
         tryVerify(() => cardIn(c0, ids[0][2]) !== null && cardIn(c1, ids[1][0]) !== null);
         const card = cardIn(c0, ids[0][0]);
         const rest = card.height;
-        // The pointer rests on it (no hover offscreen): it opens.
-        card._hoverRested = true;
+        // The user has expanded its details before picking the card up.
+        card._expansion = 1;
         tryVerify(() => card.height > rest, 1000, "the card did not open");
         wait(Theme.durMove + 50);
         compare(overlapsIn(c0), [], "the column is not laid out before the drag");
@@ -339,7 +339,7 @@ TestCase {
         tryVerify(() => !c0.dragOver && c0.originCollapsed, 1000);
         wait(Theme.durSlot + 50);
         // Esc, the pointer far from the card.
-        card._hoverRested = false;
+        card._expansion = 0;
         verify(b.cancelDrag(), "there was a drag to cancel");
         tryVerify(() => !b.dragActive, 1000, "Esc did not let go of the card");
         tryVerify(() => shiftsOf(c0).every(s => s === 0), 1000, "cards stayed moved aside after Esc");
@@ -448,6 +448,86 @@ TestCase {
         // Wide again: everything opens.
         b.width = 1200;
         tryVerify(() => columns(b).every(c => !c.autoStrip), 1000);
+    }
+
+    function test_large_filtered_range_and_selection_in_last_column_stay_visible() {
+        const owner = AppController.activeProfileId;
+        const statuses = AppController.statuses;
+        const first = statuses[0].id;
+        const next = statuses[1].id;
+        const done = AppController.doneColumn();
+        const tasks = [];
+        for (let i = 0; i < 245; ++i)
+            tasks.push({id: "BULK-" + i, status: first, title: tc.probe + " " + i});
+        tasks.push({id: "BULK-NEIGHBOUR", status: next, title: tc.probe + " neighbour"});
+        tasks.push({id: "BULK-DONE", status: done, title: tc.probe + " complete"});
+        tasks.push({id: "BULK-HIDDEN", status: first, title: "Not in the filter"});
+        compare(AppController.importProfileFromJson(JSON.stringify({profile: {
+            id: "board-bulk", name: "Large selection", statuses: statuses, tasks: tasks
+        }}), true), "");
+        const imported = AppController.activeProfileId;
+        verify(imported && imported !== owner);
+        try {
+            const board = makeBoard(1200);
+            const source = column(board, first);
+            const destination = column(board, next);
+            const tail = column(board, done);
+            const ids = source.taskFilter.ids();
+            compare(ids.length, 245);
+            compare(tail.visibleCount, 1);
+            const last = tail.taskFilter.ids()[0];
+            AppController.setSelectedTaskIds([last, ids[0]]);
+            board.shiftAnchorId = ids[0];
+            board._rangeSelect(ids[244]);
+            compare(AppController.selectionCount, 246);
+            verify(AppController.isTaskSelected(last));
+            board.width = widthFor(board, 2);
+            waitForRendering(board);
+            verify(!source.folded && !tail.folded, "a selected result after the first 200 was hidden");
+            // Move from the middle of a virtualised list, after scrolling
+            // well past the delegates built for the original viewport. No
+            // prefetch in this test: the moved card must be in view.
+            source.taskList.cacheBuffer = 0;
+            destination.taskList.cacheBuffer = 0;
+            waitForRendering(board);
+            const middle = Math.floor(ids.length / 2);
+            source.taskList.positionViewAtIndex(middle, ListView.Center);
+            waitForRendering(board);
+            verify(source.taskList.contentY > 0 && !!source.taskList.itemAtIndex(middle));
+            board.cursorTaskId = ids[middle];
+            board.cursorVisible = true;
+            board.moveSelectionOrCard(1);
+            tryCompare(destination, "visibleCount", 247);
+            compare(AppController.countByStatus(first), 1);
+            verify(!destination.folded);
+            const moved = destination.taskFilter.ids().indexOf(ids[middle]);
+            verify(moved >= 0);
+            tryVerify(() => {
+                const list = destination.taskList;
+                const item = list.itemAtIndex(moved);
+                return !!item && item.y < list.contentY + list.height && item.y + item.height > list.contentY;
+            });
+        } finally {
+            AppController.clearSelection();
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(imported);
+        }
+    }
+
+    function test_manually_folded_column_stays_open_after_click_on_narrow_board() {
+        seedAllOpen();
+        const board = makeBoard(1200);
+        const outer = column(board, AppController.statuses[nonDone()[0]].id);
+        verify(!outer.folded);
+        board.toggleCollapsed(outer.statusId);
+        board.width = widthFor(board, 2);
+        waitForRendering(board);
+        verify(outer.folded);
+        const area = named(outer, "column-expand");
+        verify(!!area && area.visible);
+        mouseClick(area, area.width / 2, 40);
+        tryVerify(() => !outer.folded, 1000);
+        verify(columns(board).some(c => c.autoStrip));
     }
 
     function test_click_on_a_strip_opens_it_and_another_gives_way() {

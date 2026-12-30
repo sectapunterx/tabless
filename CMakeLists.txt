@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 # C is enabled for the vendored md4c parser (third_party/md4c), the only C in
 # the tree.
-project(heap VERSION 0.14.1 LANGUAGES C CXX)
+project(heap VERSION 0.14.2 LANGUAGES C CXX)
 
 # Windows resource compiler (windres on mingw / rc.exe on MSVC). Required so
 # design/brand-export/tabless/tabless-icon.rc is actually compiled into tabless.exe —
@@ -216,6 +216,7 @@ target_compile_options(heap_markdown PRIVATE "${HEAP_WARNING_OPTIONS}")
 # executable below becomes a thin shell that just loads Main.qml.
 qt_add_library(heap_core STATIC
     src/AppController.cpp
+    src/AppControllerCompletion.cpp
     src/Logger.cpp
     src/Models.cpp
     src/TaskFilterProxy.cpp
@@ -229,6 +230,7 @@ qt_add_library(heap_core STATIC
     src/local/Checklist.cpp
     src/local/Sessions.cpp
     src/CodeHighlighter.cpp
+    src/ReviewIndex.cpp
     src/chrono/ChronoTokenizer.cpp
     src/chrono/ChronoLocale_en.cpp
     src/chrono/ChronoLocale_ru.cpp
@@ -265,6 +267,8 @@ qt_add_library(heap_core STATIC
     src/AppControllerConnections.cpp
     src/AppControllerTrackerEdit.cpp
     src/git/GitRunner.cpp
+    src/git/GitCommand.cpp
+    src/git/ReviewWorktree.cpp
     src/git/GitWatcher.cpp
     src/git/RemoteRepo.cpp
     src/git/PrFacts.cpp
@@ -297,12 +301,15 @@ qt_add_library(heap_core STATIC
     src/platform/WindowFrame.cpp
     src/TypeAhead.cpp
     src/TextLeading.cpp
+    src/markdown/LinkHighlighter.cpp
     # The 0.8.0 keymap: physical keys, two-key sequences (APP-272).
     src/keys/KeyNames.cpp
     src/keys/KeyRouter.cpp
     src/query/CommandQuery.cpp
     # ── audit-plat: begin ──
     src/storage/StateIO.cpp
+    src/storage/LocalReset.cpp
+    src/storage/LocalReset.h
     src/storage/AsyncSaver.cpp
     src/storage/Snapshots.cpp
     src/AppControllerHistory.cpp
@@ -326,6 +333,7 @@ qt_add_library(heap_core STATIC
     src/AppControllerGitWork.cpp
     src/AppControllerMr.cpp
     src/AppControllerReview.cpp
+    src/AppControllerReviewBatch.cpp
     src/AppControllerInbox.cpp
     src/AppControllerTickets.cpp
     src/AppControllerWorklog.cpp
@@ -399,6 +407,8 @@ qt_add_library(heap_core STATIC
     src/integrations/GitlabProvider.cpp
     src/integrations/RestIssueProvider.cpp
     src/integrations/ForgeReview.cpp
+    src/integrations/ReviewRevisions.cpp
+    src/integrations/ReviewBatch.cpp
     src/integrations/ForgeTicket.cpp
     src/integrations/OwnerReview.cpp
     src/integrations/TrelloProvider.cpp
@@ -444,13 +454,14 @@ set_source_files_properties(qml/I18n.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
     QT_QML_SKIP_CACHEGEN TRUE)
 set_source_files_properties(qml/IntegrationActivity.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 set_source_files_properties(qml/Workspace.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+set_source_files_properties(qml/TaskTimer.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
 # These scripts use the context of their explicit importers (for example
 # I18n, Theme and AppController). Exporting them in qmldir would evaluate
-# all seven for every component importing TodoCpp, including every delegate.
+# all of them for every component importing TodoCpp, including every delegate.
 set_source_files_properties(
     qml/TaskDates.js qml/Effort.js qml/NotesWidth.js qml/SidebarWidth.js
-    qml/QueryWords.js qml/Search.js qml/SettingsIndex.js
+    qml/QueryWords.js qml/Search.js qml/SettingsIndex.js qml/TaskViewport.js qml/ReviewAddress.js
     PROPERTIES QT_QML_SKIP_QMLDIR_ENTRY TRUE
 )
 
@@ -503,6 +514,14 @@ qt_add_qml_module(heap_core
         qml/TextCaret.qml
         qml/TaskCiPanel.qml
         qml/ReviewDialog.qml
+        qml/ReviewDrafts.qml
+        qml/ReviewVersions.qml
+        qml/ReviewWorktreeDialog.qml
+        qml/ReviewFeed.qml
+        qml/ReviewPatch.qml
+        qml/AuthorAvatar.qml
+        qml/ReviewDiff.js
+        qml/ReviewEntry.qml
         qml/TicketDialog.qml
         qml/TrackerFormFields.qml
         qml/CiPopover.qml
@@ -563,6 +582,7 @@ qt_add_qml_module(heap_core
         qml/VaultFileDialog.qml
         qml/GitRepoPicker.qml
         qml/GitWorkDialog.qml
+        qml/GitChoiceBox.qml
         qml/GitContextDialog.qml
         qml/TableImportDialog.qml
         qml/LinkConfirmDialog.qml
@@ -577,10 +597,12 @@ qt_add_qml_module(heap_core
         qml/ClickArea.qml
         qml/DialogHeader.qml
         qml/DialogFooter.qml
+        qml/DialogScrollBody.qml
         qml/ActionButton.qml
         qml/EmptyState.qml
         qml/Motion.js
         qml/BoardFit.js
+        qml/TaskViewport.js
         qml/ImageGallery.js
         qml/TaskDates.js
         qml/Effort.js
@@ -599,6 +621,7 @@ qt_add_qml_module(heap_core
         # ── audit-perf: end ──
         qml/I18n.qml
         qml/TopBar.qml
+        qml/ChoiceList.qml
         qml/ChoicePopup.qml
         qml/GitWorkingLine.qml
         qml/Sidebar.qml
@@ -614,11 +637,13 @@ qt_add_qml_module(heap_core
         qml/ExitGuard.qml
         qml/GitSyncReview.qml
         qml/TaskDocument.qml
+        qml/TaskFormDraft.js
         qml/WaitingQuestion.qml
         # The local layer in the document and on the card (APP-236…241, 251).
         qml/TaskLocalChecklist.qml
         qml/TaskSmartChecklist.qml
         qml/ChecklistStatusMark.qml
+        qml/ChecklistMark.qml
         qml/TaskBlockHead.qml
         qml/TrackerAssigneePicker.qml
         qml/TrackerEditConflict.qml
@@ -631,6 +656,7 @@ qt_add_qml_module(heap_core
         qml/WorklogDialog.qml
         qml/TaskCardLocal.qml
         qml/MdBlockEditor.qml
+        qml/MarkdownSource.js
         qml/MdLiveDecorations.qml
         qml/NoteColumnEdge.qml
         qml/MdLivePreview.qml
@@ -643,6 +669,7 @@ qt_add_qml_module(heap_core
         qml/TrackerWriteAskDialog.qml
         qml/TaskListView.qml
         qml/SelectionBar.qml
+        qml/CalendarEventMenu.qml
         qml/WeekView.qml
         qml/CalendarView.qml
         qml/CalendarEmptyState.qml
@@ -669,7 +696,6 @@ qt_add_qml_module(heap_core
         qml/ToastTiming.js
         qml/AppMenu.qml
         qml/PopEnter.qml
-        qml/PopExit.qml
         qml/PopupArrival.qml
         qml/PanelArrival.qml
         qml/AppMenuItem.qml
@@ -722,6 +748,7 @@ qt_add_qml_module(heap_core
         qml/Brand.qml
         qml/BrandLogo.qml
         qml/SplashScreen.qml
+        qml/AutomaticFocus.qml
         qml/QuickCapturePopup.qml
         qml/ReminderCapture.qml
         qml/ToolWindow.qml
@@ -729,10 +756,13 @@ qt_add_qml_module(heap_core
         qml/CompanionWindow.qml
         qml/ScratchpadBinding.qml
         qml/FocusState.qml
+        qml/TimerSwitchDialog.qml
+        qml/TaskTimer.qml
         qml/FocusPillWindow.qml
         qml/QuickCaptureNotesPopup.qml
         qml/MentionAutocomplete.qml
         qml/Mention.js
+        qml/ReviewAddress.js
         qml/Attendees.js
         qml/EventRule.js
         qml/EventCapture.qml
@@ -762,6 +792,7 @@ qt_add_qml_module(heap_core
         src/TaskFilterProxy.h
         src/SampleData.h
         src/CodeHighlighter.h
+        src/ReviewIndex.h
         src/capture/SpanHighlighter.h
         src/cal/EventClamp.h
         src/chrono/ChronoTypes.h
@@ -774,6 +805,9 @@ qt_add_qml_module(heap_core
         src/git/MrThreads.h
         src/git/WaitsCleanup.h
         src/git/GitRunner.h
+        src/git/GitCommand.h
+        src/git/ReviewTree.h
+        src/ReviewWorktree.h
         src/git/GitTypes.h
         src/git/RemoteRepo.h
         src/git/GitWatcher.h
@@ -801,6 +835,7 @@ qt_add_qml_module(heap_core
         src/hints/CoachMarks.h
         src/TypeAhead.h
         src/TextLeading.h
+        src/markdown/LinkHighlighter.h
         src/keys/KeyRouter.h
         src/integrations/IntegrationTypes.h
         src/integrations/StatusMap.h
@@ -858,6 +893,7 @@ target_link_libraries(heap_core PUBLIC
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::Widgets
+    PRIVATE ZLIB::ZLIB
 )
 # DPAPI (CryptProtectData) wraps the tokens in the secrets.json fallback.
 if (WIN32)

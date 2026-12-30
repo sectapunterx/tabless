@@ -193,6 +193,9 @@ TEST_F(OAuthTest, LoopbackAcceptsTheMatchingCallback) {
   const QByteArray response = httpGet(receiver.port(), "/?code=abc123&state=good-state");
   EXPECT_EQ(statusOf(response), 200);
   EXPECT_TRUE(response.contains("You can close this tab"));
+  EXPECT_TRUE(response.contains("check your sign-in"));
+  EXPECT_FALSE(response.contains("abc123"));
+  EXPECT_FALSE(response.contains("good-state"));
   // A page holding an authorization code must not be cached or leak a referrer.
   EXPECT_TRUE(response.contains("Cache-Control: no-store"));
   EXPECT_TRUE(response.contains("Referrer-Policy: no-referrer"));
@@ -245,11 +248,33 @@ TEST_F(OAuthTest, LoopbackReportsAProviderError) {
   ASSERT_TRUE(receiver.listen(0));
   QSignalSpy failed(&receiver, &LoopbackReceiver::failed);
 
-  EXPECT_EQ(statusOf(httpGet(receiver.port(), "/?error=access_denied&state=good-state")), 200);
+  const auto page = httpGet(receiver.port(), "/?error=access_denied&state=good-state");
+  EXPECT_EQ(statusOf(page), 200);
+  EXPECT_TRUE(page.contains("Access denied"));
   ASSERT_TRUE(waitUntil([&failed]() {
     return !failed.isEmpty();
   }));
   EXPECT_TRUE(failed.first().first().toString().contains(QStringLiteral("declined")));
+}
+
+TEST_F(OAuthTest, LocalizedCallbackDistinguishesAProviderFailureFromUserCancellation) {
+  LoopbackReceiver receiver(LoopbackReceiver::Mode::Query, "good-state", nullptr, true);
+  ASSERT_TRUE(receiver.listen(0));
+  QSignalSpy failed(&receiver, &LoopbackReceiver::failed);
+  QSignalSpy received(&receiver, &LoopbackReceiver::received);
+  const auto missing = httpGet(receiver.port(), "/?state=good-state");
+  EXPECT_EQ(statusOf(missing), 400);
+  EXPECT_TRUE(missing.contains("Не удалось завершить вход"));
+  EXPECT_TRUE(failed.isEmpty());
+  const auto page = httpGet(receiver.port(), "/?state=good-state&error=invalid_client&error_description=private-value");
+  EXPECT_EQ(statusOf(page), 200);
+  EXPECT_TRUE(page.contains("lang=\"ru\""));
+  EXPECT_TRUE(page.contains("Не удалось завершить вход"));
+  EXPECT_FALSE(page.contains("Доступ отклонён"));
+  EXPECT_FALSE(page.contains("private-value"));
+  ASSERT_EQ(failed.size(), 1);
+  EXPECT_EQ(failed.first().first().toString(), QStringLiteral("invalid_client"));
+  EXPECT_TRUE(received.isEmpty());
 }
 
 TEST_F(OAuthTest, LoopbackFragmentModeTakesTheTokenFromThePagePost) {
@@ -262,6 +287,13 @@ TEST_F(OAuthTest, LoopbackFragmentModeTakesTheTokenFromThePagePost) {
   const QByteArray page = httpGet(receiver.port(), "/?state=good-state");
   EXPECT_EQ(statusOf(page), 200);
   EXPECT_TRUE(page.contains("location.hash"));
+  EXPECT_TRUE(page.contains("reply.ok"));
+  EXPECT_TRUE(page.contains("await reply.text()==='ok'"));
+  EXPECT_TRUE(page.contains("redirect:'error'"));
+  EXPECT_FALSE(page.contains("Connected to Tabless"));
+  EXPECT_FALSE(page.contains("good-state"));
+  ASSERT_TRUE(page.contains("history.replaceState"));
+  EXPECT_LT(page.indexOf("history.replaceState"), page.indexOf("fetch('/token'"));
   // The inline script runs only under its nonce, and nothing else may load.
   EXPECT_TRUE(page.contains("Content-Security-Policy: default-src 'none'"));
   EXPECT_TRUE(page.contains("script-src 'nonce-"));

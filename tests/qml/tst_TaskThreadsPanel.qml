@@ -5,6 +5,7 @@
 // brings it back by itself. Nothing is sent to the forge.
 import QtQuick
 import QtTest
+import "qrc:/qt/qml/TodoCpp/qml/ReviewDiff.js" as Diff
 import TodoCpp
 
 TestCase {
@@ -96,17 +97,634 @@ TestCase {
         compare(worklog.duration(3661), "01:01:01");
     }
 
+    function test_file_filter_and_character_offsets_keep_the_target() {
+        const files = [{path:"a/lib.js"},{path:"src/Retry.cpp",oldPath:"src/Old.cpp"},{path:"tests/retry_spec.cpp"}];
+        compare(Diff.matchingFiles(files, "Retry"), [1,2]);
+        compare(Diff.matchingFiles(files, "Old.cpp"), [1]);
+        compare(Diff.matchingFiles(files, "tests\\ retry"), [2]);
+        compare(Diff.matchingFiles(files, "missing"), []);
+        const lines = ReviewIndex.parse("@@ -12,2 +12,2 @@\r\n   before 🚀\r\n- fail();\r\n+ retry();\r\n");
+        const doc = lines;
+        compare(doc.code, "@@ -12,2 +12,2 @@\n  before 🚀\n fail();\n retry();\n");
+        compare(doc.added, 1);
+        compare(doc.removed, 1);
+        compare(doc.lineAt(doc.code.indexOf("retry")), 3);
+        compare(doc.lineAt(doc.code.length), 4);
+        for (let i=0; i<doc.length; ++i) compare(doc.lineAt(doc.offset(i)), i);
+    }
+
+    Component {
+        id: patchSurface
+        ReviewPatch {
+            width: parent ? parent.width : 440
+            height: 312
+            path: "src/Retry.cpp"
+            loading: false
+            failed: false
+            canComment: true
+            showPath: true
+            busy: false
+            anchorRow: -1
+            selection: ({})
+            property string choice: ""
+            onComment: row => choice = row.side + "/" + (row.startLine ? row.startLine + "-" : "") + row.line
+            onRead: thread => choice = thread.id
+            lines: ReviewIndex.parse("@@ -20,2 +20,3 @@\n-original();\n+prepare();\n+retry();\n done();")
+            comments: ({"3":[{id:"thread-12"}]})
+        }
+    }
+
+    function test_more_files_preserve_page_addresses_and_refuse_changed_revisions() {
+        const first = {head:"h", base:"b", start:"s", target:"main", page:1,
+                       files:[{path:"a"}], next:true};
+        const second = {head:"h", base:"b", start:"s", target:"main", page:2,
+                        files:[{path:"b"}], next:true};
+        const last = Object.assign({}, second, {page:3, files:[], next:false});
+        const combined = Diff.extendPage(first, second);
+        compare(combined.files.map(f => f.path), ["a","b"]);
+        compare(combined.files.map(f => f.page), [1,2]);
+        compare(combined.through, 2);
+        compare(combined.page, 1);
+        compare(combined.next, true);
+        compare(Diff.extendPage(second, first), combined);
+        compare(Diff.extendPage(combined, last).files, combined.files);
+        compare(Diff.extendPage(combined, last).next, false);
+        compare(Diff.extendPage(first, last), null);
+        for (const key of ["head","base","start","target"]) {
+            const changed = Object.assign({}, second);
+            changed[key] = "new";
+            compare(Diff.extendPage(first, changed), null);
+        }
+        compare(Diff.extendPage(first, Object.assign({}, second, {files:first.files})), null);
+        compare(first.files[0].page, undefined);
+        compare(first.next, true);
+    }
+
+    function test_complete_diff_clears_only_the_pagination_warning() {
+        const first = {head:"h", page:1, next:true, readOnly:true, partial:true, files:[{path:"a"}]};
+        const last = {head:"h", page:2, next:false, readOnly:true, partial:true, files:[{path:"b"}]};
+        compare(Diff.extendPage(first, last).partial, false);
+        compare(Diff.extendPage(last, first).partial, false);
+        compare(Diff.extendPage(first, Object.assign({}, last, {files:[]})).partial, false);
+        compare(Diff.extendPage(first, Object.assign({}, last, {next:true})).partial, true);
+        // A server-side limit can exclude entire files without flagging any returned patch.
+        for (const limit of [{limited:true}, {timeout:true}, {totalFiles:3}]) {
+            const end = Object.assign({}, last, limit);
+            compare(Diff.extendPage(first, end).partial, true);
+            compare(Diff.extendPage(end, first).partial, true);
+            compare(Diff.extendPage(first, Object.assign({}, end, {files:[]})).partial, true);
+            compare(Diff.extendPage(Object.assign({}, first, limit), last).partial, true);
+        }
+        const folded = Object.assign({}, first, {files:[{path:"a", partial:true}]});
+        const combined = Diff.extendPage(folded, last);
+        compare(combined.partial, true);
+        compare(Diff.isPartial(combined, [{path:"a", patch:"+all"}, last.files[0]]), false);
+        const large = Object.assign({}, first, {limited:true,
+                                              files:Array.from({length:500}, (_, i) => ({path:"f"+i}))});
+        const window = Diff.extendPage(large, last);
+        compare(window.files, last.files);
+        compare(window.limited, true);
+        compare(window.page, 2);
+        compare(window.partial, true);
+        compare(first.partial, true);
+        compare(last.limited, undefined);
+    }
+
+    function test_multiple_discussions_on_a_line_have_individual_targets() {
+        const patch = createTemporaryObject(patchSurface, host);
+        verify(!!patch);
+        patch.comments = ({"3":[{id:"one", notes:[{author:"first",body:"Response?"}]},
+                                 {id:"two", notes:[{author:"second",displayName:"Ana May",body:"Which timeout?"}]}]});
+        waitForRendering(patch);
+        const first = findChild(patch, "review-line-thread-3");
+        verify(first && first.visible);
+        mouseClick(first);
+        const menu = findChild(patch, "review-line-threads");
+        tryCompare(menu, "visible", true);
+        compare(menu.count, 2);
+        compare(menu.itemAt(1).text, "Ana May");
+        compare(menu.itemAt(1).note, "Which timeout?");
+        compare(patch.choice, "");
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
+        compare(patch.choice, "");
+        mouseClick(first);
+        tryCompare(menu, "visible", true);
+        tryCompare(menu, "opened", true);
+        waitForRendering(menu.contentItem);
+        mouseClick(menu.itemAt(1));
+        tryCompare(patch, "choice", "two");
+        tryCompare(menu, "visible", false);
+    }
+
+    function test_select_multiple_lines_and_shift_click_use_one_exact_range() {
+        const patch = createTemporaryObject(patchSurface, host);
+        waitForRendering(patch);
+        const code = findChild(patch, "review-code");
+        patch.focusCode();
+        const first = code.text.indexOf("prepare");
+        const end = code.text.indexOf("done();");
+        code.select(first, end);
+        keyClick(Qt.Key_Return); // existing thread at the end must not steal it
+        compare(patch.choice, "RIGHT/20-21");
+        patch.choice = "";
+        code.select(end, first);
+        mouseClick(findChild(patch, "review-add-comment-2"));
+        compare(patch.choice, "RIGHT/20-21");
+        code.deselect();
+        patch.choice = "";
+        patch.selection = {side:"RIGHT", line:20};
+        mouseClick(findChild(patch, "review-add-comment-3"), 4, 4, Qt.LeftButton, Qt.ShiftModifier);
+        compare(patch.choice, "RIGHT/20-21");
+        patch.choice = "";
+        mouseClick(findChild(patch, "review-add-comment-3"));
+        compare(patch.choice, "RIGHT/21", "Shift from the previous click did not leak");
+        patch.choice = "";
+        code.select(code.text.indexOf("original"), code.text.indexOf("retry") + 2);
+        keyClick(Qt.Key_Return);
+        compare(patch.choice, "", "a replacement is not silently shortened to one side");
+        patch.selection = {};
+        patch.lines = ReviewIndex.parse("@@ -20,1 +20,1 @@\n-removed\n+added\n@@ -50,1 +50,1 @@\n-old\n+new");
+        tryVerify(() => patch.ready && code.text.includes("new"));
+        code.select(code.text.indexOf("added"), code.text.indexOf("new")+1);
+        compare(patch.selectedRange(5, false, true), null, "never span hidden code between hunks");
+    }
+
+    function test_multi_line_draft_has_its_own_address_and_validates_both_endpoints() {
+        const dialog = createTemporaryQmlObject('import TodoCpp; ReviewDialog {}', host);
+        const file = {path:"src/Retry.cpp", oldPath:"src/Retry.cpp",
+            patch:"@@ -20,2 +20,3 @@\n-original();\n+prepare();\n+retry();\n done();"};
+        dialog.version = {head:"h1", page:1, files:[file]};
+        dialog.targetKey = "test";
+        dialog.fileIndex = 0;
+        dialog.chooseLine({side:"RIGHT", line:21, startLine:20});
+        compare(dialog.threadId, 'line:["src/Retry.cpp","RIGHT",21,20]');
+        compare(dialog.place, "src/Retry.cpp:20–21");
+        const item = Object.assign({thread:dialog.threadId, body:"check", head:"h1"}, dialog.selection);
+        compare(dialog.lineInFiles(item).row.startLine, 20);
+        compare(dialog.lineInFiles(Object.assign({}, item, {startLine:18})), null);
+        compare(dialog.lineInFiles(Object.assign({}, item, {startLine:21})), null);
+        dialog.chooseLine({side:"RIGHT", line:21});
+        compare(dialog.threadId, 'line:["src/Retry.cpp","RIGHT",21]');
+    }
+
+    function test_selectable_diff_and_gutter_are_independent() {
+        const patch = createTemporaryObject(patchSurface, host);
+        verify(!!patch);
+        waitForRendering(patch);
+        const code = findChild(patch, "review-code");
+        verify(!!code && code.readOnly && code.selectByMouse);
+        const offset = code.text.indexOf("prepare");
+        verify(offset > 0);
+        const end = code.text.indexOf("done();");
+        verify(end > offset);
+        code.select(offset, end);
+        compare(code.selectedText.replace(/\u2029/g, "\n"), "prepare();\nretry();\n");
+        compare(patch.choice, "");
+        const number = findChild(patch, "review-add-comment-1");
+        verify(number && number.visible && number.enabled);
+        mouseClick(number);
+        compare(patch.choice, "LEFT/20");
+        const thread = findChild(patch, "review-line-thread-3");
+        verify(thread && thread.visible);
+        mouseClick(thread);
+        compare(patch.choice, "thread-12");
+        code.cursorPosition = offset;
+        patch.focusCode();
+        keyClick(Qt.Key_Return);
+        compare(patch.choice, "RIGHT/20");
+        patch.busy = true;
+        keyClick(Qt.Key_Return);
+        verify(!number.enabled);
+        patch.busy = false;
+        const search = findChild(patch, "review-find-code");
+        const point = search.mapToItem(patch, search.width / 2, search.height / 2);
+        verify(point.x > patch.width - search.width, "the search target is on the outside edge from the first frame");
+        mouseClick(search);
+        tryVerify(() => patch.finding);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => code.activeFocus && !patch.finding);
+    }
+
+    function test_switch_file_and_language_without_showing_an_old_diff() {
+        const patch = createTemporaryObject(patchSurface, host);
+        const code = findChild(patch, "review-code");
+        tryVerify(() => patch.ready && code.text.includes("prepare();"));
+        patch.loading = true;
+        patch.lines = ReviewIndex.parse("@@ -1 +1 @@\n-void obsolete();\n+def request():");
+        patch.path = "src/retry.py";
+        patch.loading = false;
+        patch.visible = false;
+        wait(30);
+        verify(!patch.ready);
+        patch.visible = true;
+        tryVerify(() => patch.ready && code.text.includes("def request():"));
+        verify(!code.text.includes("prepare();"));
+        patch.lines = ReviewIndex.parse("@@ -1 +1 @@\n-a\n+fn ready() {}");
+        patch.path = "src/lib.rs";
+        patch.search();
+        tryVerify(() => patch.finding);
+        const bar = findChild(patch, "review-code-find");
+        findChild(bar, "note-find-field").text = "ready";
+        tryCompare(bar, "totalMatches", 1);
+        compare(code.getText(bar.matches[bar.current], bar.matches[bar.current] + 5), "ready");
+        patch.lines = ReviewIndex.parse("");
+        tryCompare(code, "length", 0);
+    }
+
+    function test_deep_diff_scroll_and_wrap_keep_the_line_address() {
+        const patch = createTemporaryObject(patchSurface, host);
+        verify(!!patch);
+        patch.width = 352;
+        patch.height = 263;
+        const code = findChild(patch, "review-code");
+        const text = "@@ -16 +29,501 @@\n-original\n" + Array.from({length:501},
+            (_, i) => "+line_" + i + "(" + (i % 25 === 0 ? "payload".repeat(12) : "n") + ");").join("\n");
+        patch.lines = ReviewIndex.parse(text);
+        waitForRendering(patch);
+        patch.focusCode();
+        patch.center(502);
+        tryVerify(() => patch.firstRow > 440);
+        const last = findChild(patch, "review-add-comment-502");
+        verify(!!last && last.visible && last.enabled);
+        compare(patch.cursorRow, 502);
+        mouseClick(last);
+        compare(patch.choice, "RIGHT/529");
+    }
+
+    function test_dragging_a_big_diff_keeps_the_last_gutter_actions_on_their_lines() {
+        const pane = createTemporaryObject(patchSurface, host);
+        const scroll = findChild(pane, "review-diff");
+        const input = "@@ -11 +1,100000 @@\n-void obsolete();\n" +
+            Array.from({length:100000}, (_, i) => "+void run_" + i + "() {}").join("\n");
+        pane.lines = ReviewIndex.parse(input);
+        pane.comments = ({"100001":[{id:"tail"}]});
+        waitForRendering(pane);
+        tryVerify(() => pane.ready);
+        compare(pane.doc.length, 100002);
+        // Same number of visible lines, very different offsets per row.
+        // Jump directly, without a second scroll event to refresh the gutter.
+        scroll.contentY = scroll.contentHeight - scroll.height;
+        tryCompare(pane, "end", pane.doc.length);
+        compare(pane.firstRow, pane.rowAt(scroll.contentY) - 1);
+        const last = findChild(pane, "review-add-comment-100001");
+        verify(last && last.visible && last.enabled);
+        const center = last.mapToItem(scroll, last.width / 2, last.height / 2);
+        verify(center.y > 0 && center.y < scroll.height);
+        mouseClick(last);
+        compare(pane.choice, "RIGHT/100000");
+        const thread = findChild(pane, "review-line-thread-100001");
+        verify(thread && thread.visible && thread.enabled);
+        mouseClick(thread);
+        compare(pane.choice, "tail");
+        scroll.contentY = 0;
+        tryCompare(pane, "firstRow", 0);
+        const first = findChild(pane, "review-add-comment-2");
+        verify(first && first.visible && first.enabled);
+        mouseClick(first);
+        compare(pane.choice, "RIGHT/1");
+    }
+
+    function test_large_patch_scroll_find_and_selection_keep_absolute_addresses() {
+        const pane = createTemporaryObject(patchSurface, host);
+        const code = findChild(pane, "review-code");
+        const scroll = findChild(pane, "review-diff");
+        const bar = findChild(pane, "review-code-find");
+        const input = "@@ -11 +1,6000 @@\n-void obsolete();\n" +
+            Array.from({length:6000}, (_, i) => "+void run_" + i + "() {}").join("\n");
+        pane.lines = ReviewIndex.parse(input);
+        pane.comments = ({});
+        waitForRendering(pane);
+        tryVerify(() => pane.ready);
+        verify(pane.windowed);
+        verify(code.length < pane.doc.chars / 3);
+        compare(pane.doc.length, 6002);
+        compare(pane.doc.anchor("LEFT", 11), 1);
+        compare(pane.doc.anchor("RIGHT", 11), 12);
+        compare(pane.doc.added, 6000);
+        compare(pane.doc.removed, 1);
+        compare(pane.doc.changeCount, 1);
+        scroll.contentY = scroll.contentHeight - scroll.height;
+        tryVerify(() => pane.firstRow > 5900);
+        const end = findChild(pane, "review-add-comment-6001");
+        verify(end && end.visible && end.enabled);
+        mouseClick(end);
+        compare(pane.choice, "RIGHT/6000");
+        pane.focusCode();
+        keyClick(Qt.Key_Home, Qt.ControlModifier);
+        tryCompare(pane, "cursorRow", 0);
+        compare(pane.firstRow, 0);
+        keyClick(Qt.Key_End, Qt.ControlModifier);
+        tryCompare(pane, "cursorRow", 6001);
+        verify(pane.firstRow > 5900);
+        pane.search();
+        const field = findChild(bar, "note-find-field");
+        field.text = "run_3400()";
+        tryCompare(bar, "totalMatches", 1);
+        tryVerify(() => pane.firstRow > 3350 && pane.firstRow < 3402);
+        tryVerify(() => {
+            const hit = findChild(pane, "note-find-current");
+            if (!hit || !hit.visible || hit.width < 5) return false;
+            const y = hit.mapToItem(scroll, 0, 0).y;
+            return y >= -1 && y + hit.height <= scroll.height + 1;
+        });
+        keyClick(Qt.Key_Escape);
+        tryCompare(code, "selectedText", "run_3400()");
+        compare(pane.cursorRow, 3402);
+        const place = pane.place();
+        pane.center(5001);
+        pane.restorePlace(place);
+        compare(pane.place().row, place.row);
+        compare(pane.place().cursor, place.cursor);
+        keyClick(Qt.Key_A, Qt.ControlModifier);
+        compare(pane.farAnchor, 0);
+        compare(pane.farCursor, pane.doc.chars);
+        scroll.contentY = 0;
+        tryCompare(pane, "begin", 0);
+        compare(pane.farCursor, pane.doc.chars);
+        compare(code.selectionStart, 0);
+        compare(code.selectionEnd, code.length);
+        verify(pane.doc.code.endsWith("void run_5999() {}"));
+        pane.path = "src/other.cpp";
+        pane.lines = ReviewIndex.parse("@@ -12 +18 @@\n-old\n+new");
+        tryVerify(() => pane.ready && code.text.endsWith("new"));
+        compare(pane.farAnchor, -1);
+        compare(pane.firstRow, 0);
+        compare(code.selectionStart, code.selectionEnd);
+    }
+
+    function test_review_progress_scoped_to_account_comparison_and_exact_path() {
+        const state = createTemporaryQmlObject('import TodoCpp; ReviewReading {}', host);
+        const paths = ["left/config.yml", "right/config.yml"];
+        state.openRevision("account-A/mr1/old/new", true);
+        verify(!state.viewed(paths[0]));
+        state.toggle(paths[0]);
+        verify(state.viewed(paths[0]));
+        verify(!state.viewed(paths[1]));
+        state.remember(paths[1], 3, {row:42, delta:4, x:6, cursor:555, body:"must not be retained"});
+        state.leave();
+        for (const id of ["account-B/mr1/old/new", "account-A/mr1/other/new", "account-A/mr1/old/updated"]) {
+            state.openRevision(id, true);
+            compare(state.page, 1);
+            compare(state.lastFile(paths), -1);
+            verify(!state.viewed(paths[0]));
+            compare(state.place(paths[1]).row, undefined);
+        }
+        state.openRevision("account-A/mr1/old/new", true);
+        compare(state.page, 3);
+        compare(state.lastFile(paths), 1);
+        compare(state.lastFile([paths[1], paths[0]]), 0);
+        compare(state.place(paths[1]).row, 42);
+        compare(state.place(paths[1]).body, undefined);
+        verify(state.viewed(paths[0]));
+        state.toggle(paths[0]);
+        verify(!state.viewed(paths[0]));
+    }
+
+    function test_next_change_and_expanded_context_respect_the_hunk() {
+        const pane = createTemporaryObject(patchSurface, host);
+        pane.lines = ReviewIndex.parse("@@ -10,4 +10,5 @@\n same\n-first\n+new\n+extra\n same\n-then\n+now\n@@ -200 +201 @@\n-old\n+last");
+        waitForRendering(pane);
+        tryVerify(() => pane.ready);
+        compare(pane.doc.changeCount, 3);
+        const next = findChild(pane, "review-next-change");
+        const prev = findChild(pane, "review-previous-change");
+        verify(next.visible && prev.visible);
+        mouseClick(next);
+        compare(pane.cursorRow, 6);
+        mouseClick(next);
+        compare(pane.cursorRow, 9);
+        mouseClick(prev);
+        compare(pane.cursorRow, 6);
+        const context = Diff.excerpt(pane.doc, 4, true);
+        verify(context.expandable);
+        compare(context.lines.length, 7);
+        compare(context.lines.filter(r => r.marked).length, 1);
+        compare(context.lines.filter(r => r.marked)[0].text, "+extra");
+        verify(context.lines.every(r => r.number < 200));
+    }
+
     function test_diff_targets_use_correct_side_and_independent_line_numbers() {
         const dialog = createTemporaryQmlObject('import TodoCpp; ReviewDialog {}', host);
         verify(dialog !== null);
-        const rows = dialog.rows("--- src/a\n+++ src/b\n@@ -21,2 +23,3 @@\n same\n-old\n+new\n+extra\n@@ -70,0 +85 @@\n+last");
-        compare(rows[0].side, "");
-        compare(rows[3].side, "");
-        compare(rows[4].side, "LEFT");
-        compare(rows[4].line, 22);
-        compare(rows[5].side, "RIGHT");
-        compare(rows[5].line, 24);
-        compare(rows[8].line, 85);
+        const rows = ReviewIndex.parse("--- src/a\n+++ src/b\n@@ -21,2 +23,3 @@\n same\n-old\n+new\n+extra\n@@ -70,0 +85 @@\n+last");
+        compare(rows.row(0).side, "");
+        compare(rows.row(3).side, "");
+        compare(rows.row(4).side, "LEFT");
+        compare(rows.row(4).line, 22);
+        compare(rows.row(5).side, "RIGHT");
+        compare(rows.row(5).line, 24);
+        compare(rows.row(8).line, 85);
+    }
+
+    Component {
+        id: discussion
+        ReviewFeed {
+            width: parent ? parent.width : 460
+            height: 565
+            waits: [{id:"a",wait:"me"}]
+            target: ({provider:"gitlab",canReview:false,threadsEnabled:true})
+            history: ({})
+            selected: ""
+            fetching: false
+            locked: false
+            contextFor: thread => ({file:0, at:2, previous:false, lines:[
+                {number:21,text:"-old",side:"LEFT",marked:false},
+                {number:21,text:"+new",side:"RIGHT",marked:true}]})
+            discussions: [
+                {id:"b",notes:[{id:"b1",author:"bot",body:"Build complete"}]},
+                {id:"a",reply:true,path:"a.cpp",place:"a.cpp:21",line:21,
+                 notes:[{id:"a1",author:"ir",displayName:"Ira Green",email:"ir@example.invalid",
+                         at:"2026-10-24T18:11:00Z",body:"Can we retry?"},
+                        {id:"a2",author:"dev",displayName:"Alex Knox",body:"Yes"}]}]
+        }
+    }
+
+    function test_people_and_code_have_real_space_in_the_discussion_feed() {
+        const feed = createTemporaryObject(discussion, host);
+        tryVerify(() => feed.count === 2 && !!feed.itemAtIndex(0));
+        const first = feed.itemAtIndex(0);
+        const name = findChild(first, "review-name-a1");
+        const avatar = findChild(first, "review-avatar-a1");
+        const snippet = findChild(first, "review-snippet-a-1");
+        const person = findChild(first, "review-person-a1");
+        const menu = findChild(feed, "review-person-menu");
+        verify(!!name && !!person && !!avatar && !!snippet && !!menu);
+        for (const w of [480, 340, 620]) {
+            feed.width = w;
+            tryVerify(() => name.visible && name.width > 40 && name.height > 10);
+            compare(name.text, "Ira Green");
+            verify(avatar.visible && avatar.width > 20);
+            compare(avatar.initials, "IG");
+            // The header can still have a valid width from the previous
+            // layout pass while the snippet is waiting for its new width.
+            tryVerify(() => snippet.visible && snippet.width > w * .6 && snippet.width <= w
+                            && snippet.modelData.marked && name.mapToItem(first, name.width, 0).x <= first.width,
+                      1000, "Diff and author after resize to " + w);
+            const sent = findChild(first, "review-name-a2");
+            tryVerify(() => sent.visible && sent.width > 40, 1000, "Reply name at " + w);
+            compare(sent.text, "Alex Knox");
+        }
+        mouseClick(person, 14, person.height / 2);
+        tryCompare(menu, "opened", true);
+        compare(menu.email, "ir@example.invalid");
+        compare(menu.handle, "@ir");
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
+        verify(feed.visible && name.visible);
+        feed.onlyMine = true;
+        tryCompare(feed, "count", 1);
+        feed.onlyMine = false;
+        tryCompare(feed, "count", 2);
+    }
+
+    function test_context_keeps_the_original_side_revision_and_path() {
+        const file = {path:"api/new.cpp", oldPath:"api/old.cpp"};
+        const rows = ReviewIndex.parse("@@ -20,3 +20,3 @@\n before\n-beforeCall()\n+afterCall()\n next\n@@ -78 +78 @@\n-t\n+z");
+        const read = index => { compare(index, 0); return rows; };
+        const left = {path:file.oldPath, side:"LEFT", line:21, diffHead:"h1"};
+        const right = {path:file.path, side:"RIGHT", line:21, diffHead:"h1"};
+        const context = (t, version) => Diff.context(t, "gitlab", version, false, [file], read, hunk => ReviewIndex.parse(hunk));
+        compare(context(left, "h1").at, 2);
+        compare(context(right, "h1").at, 3);
+        compare(context(left, "h1").lines.filter(x => x.marked)[0].text, "-beforeCall()");
+        compare(context(right, "h1").lines.filter(x => x.marked)[0].text, "+afterCall()");
+        compare(context(right, "h1").lines.some(x => x.number === 78), false);
+        compare(context(right, "h2").previous, true);
+        compare(context(right, "h2").file, -1);
+        compare(context(Object.assign({}, right, {diffHead:""}), "h1").file, -1);
+        compare(context(Object.assign({}, right, {path:file.oldPath}), "h1").file, -1);
+        const old = Diff.context(Object.assign({}, left, {outdated:true, originalLine:7,
+                          hunk:"@@ -7 +7 @@\n-first\n+second"}), "github", "h2", false, [file], read, hunk => ReviewIndex.parse(hunk));
+        compare(old.file, -1);
+        compare(old.previous, true);
+        compare(old.lines[0].text, "-first");
+        compare(old.lines[0].marked, true);
+    }
+
+    function test_ranges_match_only_their_side_and_cannot_jump_between_revisions_or_renames() {
+        const file = {path:"api/new.cpp",oldPath:"api/old.cpp"};
+        const raw = "@@ -18,5 +30,5 @@\n before\n-a\n+b\n-c\n+d\n-e\n+f\n last";
+        const rows = ReviewIndex.parse(raw);
+        const read = index => { compare(index,0); return rows; };
+        const left = {path:file.path, side:"LEFT", line:21, startLine:19, reviewHead:"h1"};
+        const right = {path:file.path, side:"RIGHT", line:33, startLine:31, diffHead:"h1"};
+        const context = (t, provider, files) => Diff.context(t, provider, "h1", false, files || [file],
+            read, hunk => ReviewIndex.parse(hunk), true);
+        const marks = c => c.lines.filter(r => r.marked).map(r => r.text).join(",");
+        compare(marks(context(left,"github")), "-a,-c,-e");
+        compare(marks(context(right,"gitlab")), "+b,+d,+f");
+        compare(context(left,"gitlab").file,-1);
+        const renamed = Object.assign({},left,{path:file.oldPath,diffHead:"h1"});
+        compare(marks(context(renamed,"gitlab")), "-a,-c,-e");
+        compare(marks(context(renamed,"github")), "-a,-c,-e");
+        const ambiguous = context(left,"github",[file,{path:"api/other.cpp",oldPath:file.path}]);
+        compare(ambiguous.file,-1);
+        verify(!ambiguous.absent);
+        const old = context(Object.assign({},left,{reviewHead:"h0",originalLine:20,originalStartLine:19,hunk:raw}),"github");
+        verify(old.previous);
+        compare(old.file,-1);
+        compare(marks(old),"-a,-c");
+        const missing = context(Object.assign({},left,{line:0,originalLine:21,hunk:raw}),"github");
+        verify(missing.previous);
+        compare(missing.file,-1);
+        compare(marks(missing),"-e");
+        const clipped = context(Object.assign({},right,{startLine:12}),"gitlab");
+        compare(marks(clipped),"+f");
+    }
+
+    function test_long_discussion_has_an_earlier_page_only_when_its_source_is_available() {
+        const messages = (from,n) => Array.from({length:n}, (_,i) => ({
+            id:String(i+from), author:"dev", body:"Comment " + (i+from)}));
+        const feed = createTemporaryObject(discussion,host);
+        const target = {provider:"github", connected:true, head:"h1"};
+        feed.target = target;
+        const topic = {id:"conversation",last:"70",before:"a",count:70,notes:messages(51,20),reviewHead:"h1"};
+        feed.discussions = [topic];
+        tryVerify(() => feed.count === 1 && !!feed.itemAtIndex(0));
+        const card = feed.itemAtIndex(0);
+        const earlier = findChild(card,"review-history-conversation");
+        verify(earlier && !earlier.visible);
+        compare(card.hiddenCount,17);
+        const more = findChild(card,"review-more-notes-conversation");
+        verify(more && more.visible);
+        mouseClick(more);
+        tryCompare(card,"hiddenCount",0);
+        feed.positionViewAtBeginning();
+        waitForRendering(feed);
+        tryCompare(earlier,"visible",true);
+        feed.target = Object.assign({}, target, {connected:false});
+        tryCompare(earlier,"visible",false);
+        feed.target = Object.assign({}, target, {head:"h2"});
+        compare(earlier.visible,false);
+        feed.target = target;
+        tryCompare(earlier,"visible",true);
+        let requested = "";
+        feed.earlier.connect((thread,last,before) => { requested = thread + "/" + last + "/" + before; });
+        mouseClick(earlier);
+        compare(requested,"conversation/70/a");
+        const buttonY = earlier.mapToItem(feed,0,0).y;
+        feed.history = ({conversation:{cursor:"a",last:"70",before:"",notes:messages(1,51)}});
+        feed.historyArrived(topic);
+        tryCompare(earlier,"visible",false);
+        compare(card.notes.length,70);
+        compare(card.notes[0].id,"1");
+        compare(card.notes[69].id,"70");
+        compare(card.begin,0);
+        compare(card.end,50);
+        const newer = findChild(card,"review-newer-conversation");
+        verify(newer && newer.visible);
+        waitForRendering(feed);
+        tryVerify(() => Math.abs(newer.mapToItem(feed,0,0).y - buttonY) < 3);
+        mouseClick(newer);
+        tryCompare(card,"begin",50);
+        compare(card.end,70);
+        verify(findChild(card,"review-message-70").visible);
+        waitForRendering(feed);
+        mouseClick(earlier);
+        tryCompare(card,"begin",0);
+        compare(requested,"conversation/70/a");
+    }
+
+    function test_one_long_conversation_pages_locally_without_hiding_other_threads_or_jumping() {
+        const feed = createTemporaryObject(discussion,host);
+        const messages = Array.from({length:300}, (_,i) => ({
+            id:String(i+1), author:"dev", body:"Comment " + (i+1)}));
+        feed.discussions = [{id:"long",last:"300",count:300,notes:messages},feed.discussions[0]];
+        let requests = 0;
+        feed.earlier.connect(() => requests++);
+        tryVerify(() => feed.count === 2 && !!feed.itemAtIndex(0));
+        const card = feed.itemAtIndex(0);
+        compare(card.hiddenCount,297);
+        const more = findChild(card,"review-more-notes-long");
+        verify(more && more.visible);
+        mouseClick(more);
+        tryCompare(card,"hiddenCount",0);
+        waitForRendering(feed);
+        const older = findChild(card,"review-history-long");
+        const range = findChild(card,"review-message-range-long");
+        verify(older && older.visible && range.visible);
+        compare(range.text,"251–300 / 300");
+        const y = older.mapToItem(feed,0,0).y;
+        verify(y >= 0 && y < feed.height);
+        for (let i=1;i<=5;++i) {
+            mouseClick(older);
+            tryCompare(card,"page",i);
+            compare(card.begin,250-50*i);
+            compare(card.end,300-50*i);
+            compare(feed.count,2);
+            compare(requests,0);
+            waitForRendering(feed);
+            verify(Math.abs(range.mapToItem(feed,0,0).y-y)<3);
+        }
+        compare(range.text,"1–50 / 300");
+        verify(!older.visible);
+        const latest = findChild(card,"review-latest-long");
+        verify(latest.visible);
+        mouseClick(latest);
+        tryCompare(card,"page",0);
+        compare(range.text,"251–300 / 300");
+        verify(findChild(card,"review-message-300").visible);
     }
 
     function test_unlinked_reply_has_its_own_address_and_no_destination_on_the_current_review() {
@@ -155,6 +773,11 @@ TestCase {
         verify(findChild(p, "task-threads-title").text.indexOf(" · 2") > 0, "the count is in the head");
         verify(!findChild(p, "task-threads-ignored").visible, "nothing aside yet");
         tryVerify(() => item(p, 1) !== null, 1000);
+        const reply = p.threads.findIndex(row => row.id === "d1");
+        verify(reply >= 0);
+        verify(open(p, reply).label.includes("ira"));
+        verify(open(p, reply).label.includes("Retry-After"));
+        verify(open(p, reply).label.includes(I18n.t("threads.onMe")));
         open(p, 0).forceActiveFocus();
         keyClick(Qt.Key_I);
         tryVerify(() => p.threads.length === 1, 1000, "i did not set the thread aside");

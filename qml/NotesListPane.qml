@@ -2,7 +2,9 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import "DesktopKeys.js" as DesktopKeys
+import "MarkdownSource.js" as Source
 import "PopupStack.js" as PopupStack
+import "PlainText.js" as Plain
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import QtQuick.Dialogs
@@ -20,12 +22,14 @@ Rectangle {
     id: root
 
     property string filter: ""
+    readonly property bool filtering: filterField.activeFocus && !!filterField.text
     // "notes": the notes alone. "docs": the pages, snippets, links and
     // contacts (Knowledge is two screens, DG-070 revised).
     property string mode: "notes"
     readonly property bool docs: root.mode === "docs"
     property string docTab: "page"
     readonly property bool links: root.docs && root.docTab === "ref"
+    readonly property bool firstLink: root.links && root.addingLink && !root.linkCount && !root.filter
     readonly property bool fullList: root.links || (root.docs && root.docTab === "contact")
     signal createPageRequested(string parentId)
     signal editPageRequested(string id)
@@ -117,23 +121,33 @@ Rectangle {
 
     signal noteActivated(string id)
     signal noteMatchActivated(string id, int offset)
+    signal copyNoteLinkRequested(string id, string title, string folder)
     // A note's "Экспорт в .md" (R2-062): where to, then one file.
     function exportNote(id: string, title: string) {
+        if (noteExportDialog.visible || AppController.notes.indexOfId(id) < 0) return;
+        noteExportDialog.owner = AppController.activeProfileId;
         noteExportDialog.noteId = id;
-        noteExportDialog.currentFile = "file:///" + (title.replace(/[\\/:*?"<>|]/g, " ").trim() || "note") + ".md";
+        const name = title.replace(/[\\/:*?"<>|]/g, " ").trim() || "note";
+        noteExportDialog.currentFile = "file:///" + encodeURIComponent(name) + ".md";
         noteExportDialog.open();
     }
     FileDialog {
         id: noteExportDialog
         property string noteId: ""
+        property string owner: ""
         fileMode: FileDialog.SaveFile
-        nameFilters: ["Markdown (*.md)", "All files (*)"]
+        nameFilters: ["Markdown (*.md)", I18n.t("settings.net.allFiles")]
         defaultSuffix: "md"
         title: I18n.t("notes.menu.export")
-        onAccepted: if (noteExportDialog.noteId) AppController.requestNotesExport(selectedFile, "", noteExportDialog.noteId)
+        onAccepted: {
+            if (noteExportDialog.owner === AppController.activeProfileId
+                    && AppController.notes.indexOfId(noteExportDialog.noteId) >= 0)
+                AppController.requestNotesExport(selectedFile, "", noteExportDialog.noteId);
+            else AppController.showToast(I18n.t("notes.export.changed"));
+        }
     }
-    // After "+": the view puts the cursor in the new note.
-    signal noteCreated(string id)
+    // Let the view finish saving its open editor before changing the id.
+    signal newNoteRequested()
     // Return on the list: the caret into the document on screen
     // (IDIOT-KNOW-7/8).
     signal editRequested()
@@ -384,6 +398,11 @@ Rectangle {
         // A native Save As panel can outlive a profile switch. Never
         // resolve an old id against the newly active workspace.
         noteExportDialog.noteId = "";
+        if (noteExportDialog.visible && noteExportDialog.owner !== AppController.activeProfileId) {
+            noteExportDialog.owner = "";
+            noteExportDialog.close();
+            AppController.showToast(I18n.t("notes.export.changed"));
+        }
         root.closeLinkForm();
     }
     function cancelLink() {
@@ -434,7 +453,10 @@ Rectangle {
     function noteRows(needle) {
         const pinned = [], loose = [], rows = [];
         const byFolder = Object.create(null);
-        for (const note of AppController.noteListRows(needle)) {
+        const notes = AppController.noteListRows(needle);
+        const hints = Source.noteHints(notes, AppController.notes);
+        for (const item of notes) {
+            const note = hints[item.id] ? Object.assign({}, item, { hint: hints[item.id] }) : item;
             if (note.pinned) pinned.push(note);
             else if (note.folder.length > 0) {
                 if (!byFolder[note.folder]) byFolder[note.folder] = [];
@@ -608,6 +630,18 @@ Rectangle {
         pageRenamePopup.openFor(id, String(m.data(m.index(row, 0), m.roleOf("title")) || ""));
     }
     function takeFocus() { list.forceActiveFocus(); }
+    readonly property bool listFocused: list.activeFocus
+    function openCursorMenu() {
+        if (!root.visible) return;
+        // In Docs, arrows select without opening. Keep this explicit choice
+        // when the menu shortcut comes from the keymap instead of Shift+F10.
+        if (root._rebuildQueued) root.rebuildNow();
+        const selected = root.docs && list.activeFocus ? list.currentItem as Loader : null;
+        const row = selected ? selected.item : root._activeRowItem();
+        if (!row || !row.openMenu) return;
+        list.forceActiveFocus(Qt.OtherFocusReason);
+        row.openMenu();
+    }
     // Arrow keys move the ring in Docs without opening the page. A key
     // issued here must act on that row, never the document behind it.
     function listTarget() {
@@ -688,6 +722,7 @@ Rectangle {
         return true;
     }
     function focusFilter() {
+        if (root.firstLink) { address.forceActiveFocus(); return; }
         filterField.forceActiveFocus();
         filterField.selectAll();
     }
@@ -706,6 +741,7 @@ Rectangle {
         else if (r.kind === "contact") root.contactActivated(r.handle);
     }
     function openSelected() {
+        if (root._rebuildQueued) root.rebuildNow();
         if (!root.docs) {
             const row = root.rows.find(r => r.kind === "note" && r.note.id === AppController.activeNoteId);
             if (row) root.openNoteHit(row.note);
@@ -831,14 +867,19 @@ Rectangle {
     // The labels in notes (APP-320), as chips that filter by the tag: read
     // a moment after the notes change, never from the row build.
     property int _tagRev: 0
-    readonly property var tagChips: root._tagRev >= 0 && !root.docs ? AppController.noteTagCounts().slice(0, 12) : []
+    readonly property var tagChips: root.visible && root._tagRev >= 0 && !root.docs ? AppController.noteTagCounts().slice(0, 12) : []
     Timer { id: tagTimer; interval: 400; onTriggered: root._tagRev++ }
     Connections {
         target: AppController.notes
         function onRowsInserted() { tagTimer.restart() }
         function onRowsRemoved() { tagTimer.restart() }
         function onDataChanged() { tagTimer.restart() }
-        function onModelReset() { tagTimer.restart() }
+        function onModelReset() {
+            // A new profile must never display the previous team's tags
+            // during the ordinary edit debounce.
+            tagTimer.stop();
+            root._tagRev++;
+        }
     }
     Connections {
         target: AppController
@@ -863,19 +904,22 @@ Rectangle {
         width: 1; color: Theme.border
     }
 
+    readonly property bool compact: root.height < Theme.px(500) || root.width < Theme.px(230)
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: root.fullList ? Theme.px(22) : Theme.spLg
-        anchors.topMargin: root.docs ? Theme.sp2xl : Theme.spLg
+        anchors.margins: root.fullList && !root.compact ? Theme.px(22) : Theme.spLg
+        anchors.topMargin: root.docs && !root.compact ? Theme.sp2xl : Theme.spLg
         spacing: Theme.spMd
 
         RowLayout {
             Layout.fillWidth: true
             visible: !root.docs
             spacing: Theme.spSm
-            Layout.topMargin: Style.quiet ? Theme.px(18) : Theme.spXs
+            Layout.topMargin: Style.quiet && !root.compact ? Theme.px(18) : Theme.spXs
             Text {
+                id: noteListTitle
                 objectName: "knowledge-title"
+                visible: parent.width >= implicitWidth + importButton.implicitWidth + newButton.implicitWidth + 2 * parent.spacing
                 textFormat: Text.PlainText
                 text: I18n.t(root.docs ? "siderail.docs" : "siderail.notes")
                 color: Theme.text
@@ -884,25 +928,36 @@ Rectangle {
                 font.weight: Theme.fwHeading
                 Layout.fillWidth: true
             }
-            // "Импорт ▾": a table from a file or the clipboard, text as a
+            Item { visible: !noteListTitle.visible; Layout.fillWidth: true }
+            // A table from a file or the clipboard, text as a
             // note, a Markdown folder (dogfood 2026-10-23 #9, Import.dc.html).
             Rectangle {
+                id: importButton
                 objectName: "notes-import"
                 visible: !root.docs
                 implicitWidth: importMenuLabel.implicitWidth + 2 * Theme.spMd
-                implicitHeight: Theme.px(26)
+                implicitHeight: Theme.px(32)
                 radius: Theme.radiusSm
                 color: importMenuCA.hovered || importMenu.opened ? Theme.panel3 : (Style.quiet ? "transparent" : Theme.panel2)
                 border.color: Style.quiet ? "transparent" : Theme.border
                 border.width: 1
-                Text {
+                Row {
                     id: importMenuLabel
                     anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: I18n.t("notes.import") + " ▾"
-                    color: Theme.text
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
+                    spacing: Theme.spXs
+                    Text {
+                        textFormat: Text.PlainText
+                        text: I18n.t("notes.import")
+                        color: Theme.text
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                    }
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "chevron-down"
+                        size: Theme.px(13)
+                        color: Theme.textDim
+                    }
                 }
                 ClickArea {
                     id: importMenuCA
@@ -943,29 +998,28 @@ Rectangle {
                     }
                 }
             }
-            // Bold: a framed "+"; quiet: the mark alone (sheets H2/Q-Knowledge).
             Rectangle {
+                id: newButton
                 objectName: "note-new"
-                implicitWidth: Theme.px(26); implicitHeight: Theme.px(26); radius: Theme.radiusSm
-                color: newMA.hovered ? Theme.panel3 : (Style.quiet ? "transparent" : Theme.panel2)
+                implicitWidth: Theme.px(32)
+                implicitHeight: Theme.px(32)
+                radius: Theme.radiusSm
+                color: newMA.hovered ? Theme.panel3 : Theme.panel
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                border.color: Style.quiet ? "transparent" : Theme.border
+                border.color: newMA.hovered ? Theme.borderStrong : Theme.border
                 border.width: 1
-                PlusGlyph {
+                Icon {
                     anchors.centerIn: parent
-                    size: Theme.px(9)
-                    color: Style.quiet ? Theme.textMuted : Theme.text
+                    name: "plus"
+                    size: Theme.px(17)
+                    color: Theme.accentStrong
                 }
                 ClickArea {
                     id: newMA
                     objectName: "notes-new"
                     label: I18n.t("notes.newNote")
                     shortcutId: "notes.new"
-                    onActivated: {
-                        const id = AppController.newNote();
-                        root.noteActivated(id);
-                        root.noteCreated(id);
-                    }
+                    onActivated: root.newNoteRequested()
                 }
             }
         }
@@ -988,8 +1042,9 @@ Rectangle {
             objectName: "docs-link-form"
             visible: root.docs && root.docTab === "ref" && root.addingLink
             property bool invalid: false
+            readonly property int inset: root.compact ? Theme.spLg : Theme.sp2xl
             Layout.fillWidth: true
-            implicitHeight: linkFields.implicitHeight + 2 * Theme.sp2xl
+            implicitHeight: linkFields.implicitHeight + 2 * linkForm.inset
             color: Theme.surfaceNav
             radius: Theme.radiusMd
             Keys.onShortcutOverride: e => { if (e.key === Qt.Key_Escape) e.accepted = true; }
@@ -997,9 +1052,10 @@ Rectangle {
             ColumnLayout {
                 id: linkFields
                 anchors.fill: parent
-                anchors.margins: Theme.sp2xl
-                spacing: Theme.spLg
+                anchors.margins: linkForm.inset
+                spacing: root.compact ? Theme.spMd : Theme.spLg
                 Text {
+                    visible: !root.compact
                     text: I18n.t("docs.addLink")
                     color: Theme.text
                     font.family: Theme.fontUi
@@ -1076,6 +1132,7 @@ Rectangle {
 
         QQC.TextField {
             id: filterField
+            visible: !root.firstLink
             QQC.ContextMenu.menu: TextEditMenu { editor: filterField }
             objectName: "note-filter"
             Layout.fillWidth: true
@@ -1171,7 +1228,7 @@ Rectangle {
         EmptyState {
             objectName: "notes-empty"
             // No notes, even with pinned links and snippets listed (R3-134).
-            visible: root.displayRows.length === 0 && !(root.docs && root.docTab === "page" && !root.filter)
+            visible: root.displayRows.length === 0 && !root.firstLink && !(root.docs && root.docTab === "page" && !root.filter)
             Layout.fillWidth: true
             Layout.topMargin: Theme.sp2xl
             title: root.docs ? I18n.t(root.filter.length ? "docs.noPageMatches" : root.links ? "docs.noLinks"
@@ -1246,9 +1303,7 @@ Rectangle {
                     return;
                 }
                 if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))) {
-                    const selected = list.currentItem as Loader;
-                    const r = root.docs && selected ? selected.item : root._activeRowItem();
-                    if (r && r.openMenu) r.openMenu();
+                    root.openCursorMenu();
                     event.accepted = true;
                     return;
                 }
@@ -1562,7 +1617,7 @@ Rectangle {
                     property var rowData: ({})
                     readonly property var note: rowData.note || ({})
                     objectName: "note-row-" + (row.note.id || "")
-                    readonly property string detail: row.note.excerpt || row.note.path
+                    readonly property string detail: row.note.hint || row.note.excerpt || row.note.path
                         || (row.note.pinned ? row.note.folder : "") || ""
                     height: Theme.px(detail.length ? 48 : 30)
                     radius: Theme.radiusMd
@@ -1572,6 +1627,7 @@ Rectangle {
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     Accessible.role: Accessible.ListItem
                     Accessible.name: row.note.title || ""
+                    Accessible.description: row.detail
                     readonly property alias menu: rowMenu
                     // The row sits in a Loader, the ListView's delegate.
                     readonly property bool listFocused: !!row.parent && !!row.parent.ListView.view
@@ -1626,13 +1682,14 @@ Rectangle {
                             }
                         }
                         Text {
+                            id: noteDetail
                             textFormat: Text.PlainText
                             text: row.detail
                             // textMuted on the selected row: textDim on the 14%
                             // accent tint fell to 3.3:1 (design audit DES-21).
                             color: row.current ? Theme.textMuted : Theme.textDim
                             font.pixelSize: Theme.fsXs
-                            elide: Text.ElideRight
+                            elide: row.note.path || row.note.hint ? Text.ElideMiddle : Text.ElideRight
                             Layout.fillWidth: true
                             visible: row.detail.length > 0
                         }
@@ -1644,9 +1701,10 @@ Rectangle {
                         hoverEnabled: true
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
                         cursorShape: drag.active ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-                        QQC.ToolTip.visible: containsMouse && !drag.active && !!row.note.path
+                        QQC.ToolTip.visible: containsMouse && !drag.active
+                                             && (!!row.note.path || noteTitleTxt.truncated || noteDetail.truncated)
                         QQC.ToolTip.delay: 550
-                        QQC.ToolTip.text: row.note.path || ""
+                        QQC.ToolTip.text: [noteTitleTxt.truncated ? row.note.title : "", row.note.path || row.detail].filter(Boolean).join("\n")
                         // APP-116: drag a note onto another to merge it in.
                         // The ghost moves, not the row, so the list stays put.
                         drag.target: dragGhost
@@ -1716,7 +1774,7 @@ Rectangle {
                             objectName: "note-menu-open"
                             text: I18n.t("notes.menu.open")
                             keyText: "↵"
-                            onTriggered: root.noteActivated(row.note.id)
+                            onTriggered: root.openNoteHit(row.note)
                         }
                         AppMenuItem {
                             objectName: "note-menu-pin"
@@ -1732,7 +1790,7 @@ Rectangle {
                         AppMenuItem {
                             objectName: "note-menu-copy-link"
                             text: I18n.t("notes.menu.copyLink")
-                            onTriggered: { AppController.copyToClipboard("[[" + (row.note.title || "") + "]]"); AppController.showToast(I18n.t("md.link.copied")); }
+                            onTriggered: root.copyNoteLinkRequested(row.note.id, row.note.title || "", row.note.folder || "")
                         }
                         AppMenuItem {
                             objectName: "note-menu-export"
@@ -1800,14 +1858,17 @@ Rectangle {
         id: folderPopup
         objectName: "note-folder-rename"
         property string folder: ""
+        readonly property bool canRename: /[^\s/]/.test(folderName.text)
+        focus: true
         modal: true
         QQC.Overlay.modal: ModalScrim {}
         anchors.centerIn: QQC.Overlay.overlay
         parent: QQC.Overlay.overlay
         padding: Theme.inset
         margins: Theme.spSm
-        width: Theme.popupWidth(380, QQC.Overlay.overlay)
-        title: I18n.t("notes.folder.rename")
+        width: Theme.popupWidth(Theme.px(380), QQC.Overlay.overlay)
+        title: I18n.t("notes.folder.rename").replace(/…$/, "")
+        header: DialogHeader { text: folderPopup.title }
 
         function openFor(folder) {
             folderPopup.folder = folder;
@@ -1817,6 +1878,9 @@ Rectangle {
             folderName.selectAll();
         }
         function commit() {
+            // Removing the folder has its own action. Clearing the name
+            // during a rename must not move all descendants to the root.
+            if (!folderPopup.opened || !folderPopup.canRename) return;
             AppController.renameNoteFolder(folderPopup.folder, folderName.text);
             folderPopup.close();
         }
@@ -1826,18 +1890,18 @@ Rectangle {
             id: folderName
             objectName: "note-folder-name"
             QQC.ContextMenu.menu: TextEditMenu { editor: folderName }
+            Accessible.name: folderPopup.title
+            placeholderText: I18n.t("notes.rename.folder")
             color: Theme.text
             font.family: Theme.fontMono
             font.pixelSize: Theme.fsSm
             background: FieldFrame {}
             onAccepted: folderPopup.commit()
         }
-        footer: RowLayout {
-            spacing: Theme.spMd
-            Layout.margins: Theme.sp2xl
-            Item { Layout.fillWidth: true }
+        footer: DialogFooter {
+            topGap: Theme.spMd
             PillButton { text: I18n.t("common.cancel"); onClicked: folderPopup.close() }
-            PillButton { text: I18n.t("editor.btn.save"); primary: true; onClicked: folderPopup.commit() }
+            PillButton { text: I18n.t("editor.btn.save"); enabled: folderPopup.canRename; primary: true; onClicked: folderPopup.commit() }
         }
     }
 
@@ -1925,14 +1989,16 @@ Rectangle {
         id: pageRenamePopup
         objectName: "knowledge-page-rename"
         property string pageId: ""
+        focus: true
         modal: true
         QQC.Overlay.modal: ModalScrim {}
         anchors.centerIn: QQC.Overlay.overlay
         parent: QQC.Overlay.overlay
         padding: Theme.inset
         margins: Theme.spSm
-        width: Theme.popupWidth(380, QQC.Overlay.overlay)
-        title: I18n.t("notes.rename")
+        width: Theme.popupWidth(Theme.px(380), QQC.Overlay.overlay)
+        title: I18n.t("docs.renamePage").replace(/…$/, "")
+        header: DialogHeader { text: pageRenamePopup.title }
         function openFor(id, title) {
             pageRenamePopup.pageId = id;
             pageName.text = title;
@@ -1949,14 +2015,15 @@ Rectangle {
         contentItem: QQC.TextField {
             id: pageName
             QQC.ContextMenu.menu: TextEditMenu { editor: pageName }
+            Accessible.name: I18n.t("notes.rename.name")
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsMd
             color: Theme.text
             background: FieldFrame {}
             onAccepted: pageRenamePopup.commit()
         }
-        footer: RowLayout {
-            spacing: Theme.spMd
-            Layout.margins: Theme.sp2xl
-            Item { Layout.fillWidth: true }
+        footer: DialogFooter {
+            topGap: Theme.spMd
             PillButton { text: I18n.t("common.cancel"); onClicked: pageRenamePopup.close() }
             PillButton { text: I18n.t("editor.btn.save"); enabled: !!pageName.text.trim(); primary: true; onClicked: pageRenamePopup.commit() }
         }
@@ -1969,11 +2036,20 @@ Rectangle {
         id: docDialog
         objectName: "knowledge-doc-dialog"
         property string initialFields: ""
+        property string owner: ""
+        readonly property bool compact: !!parent && parent.height < Theme.px(580)
         function fields() { return JSON.stringify([f1.text, f2.text, f3.text, codeArea.text]); }
         readonly property bool dirty: docDialog.visible && docDialog.fields() !== docDialog.initialFields
         function cancelDraft() {
             if (docDialog.dirty) discard.ask(() => docDialog.close());
             else docDialog.close();
+        }
+        function dismissTop() { docDialog.cancelDraft(); }
+        function submitFromField(field, event) {
+            if (field.inputMethodComposing || (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
+                    || !(event.modifiers & Qt.ControlModifier)) return;
+            event.accepted = true;
+            if (!event.isAutoRepeat) docDialog.commit();
         }
         focus: true
         closePolicy: QQC.Popup.NoAutoClose
@@ -1989,11 +2065,14 @@ Rectangle {
         QQC.Overlay.modal: ModalScrim {}
         anchors.centerIn: QQC.Overlay.overlay
         parent: QQC.Overlay.overlay
-        padding: Theme.inset
+        padding: docDialog.compact ? Theme.spMd : Theme.inset
         margins: Theme.spSm
-        width: Theme.popupWidth(520, QQC.Overlay.overlay)
+        width: Theme.popupWidth(Theme.px(docDialog.kind === "snippet" ? 640 : 520), QQC.Overlay.overlay)
+        height: Theme.popupHeight(implicitHeight, QQC.Overlay.overlay)
+        header: DialogHeader { text: docDialog.title }
         title: I18n.t("knowledge." + docDialog.kind + (docDialog.isNew ? ".new" : ".edit"))
         function openFor(kind, data) {
+            docDialog.owner = AppController.activeProfileId;
             docDialog.invalidAddress = false;
             docDialog.saveCopy = false;
             docDialog.kind = kind;
@@ -2035,7 +2114,7 @@ Rectangle {
                                         : docDialog.kind === "ref" ? f3.text.trim().length > 0
                                         : f1.text.trim().length > 0
         function commit() {
-            if (!docDialog.opened || !docDialog.canSave) return;
+            if (!docDialog.opened || !docDialog.canSave || docDialog.owner !== AppController.activeProfileId) return;
             const d = root._docsForWrite();
             if (!d) return;
             const create = docDialog.isNew || docDialog.saveCopy;
@@ -2046,7 +2125,7 @@ Rectangle {
             }
             if (docDialog.kind === "snippet") {
                 const title = f1.text.trim().length > 0 ? f1.text.trim()
-                                                        : codeArea.text.trim().split("\n")[0].slice(0, 60);
+                                                        : Plain.prefix(codeArea.text.trim().split("\n", 1)[0], 60).text;
                 root.saveSnippet(create ? -1 : a.idx, title, f2.text.trim(), codeArea.text);
             } else if (docDialog.kind === "ref") {
                 const url = root.linkAddress(f3.text);
@@ -2078,6 +2157,7 @@ Rectangle {
             QQC.TextField {
                 id: f1
                 objectName: "knowledge-doc-f1"
+                Keys.onPressed: event => docDialog.submitFromField(f1, event)
                 QQC.ContextMenu.menu: TextEditMenu { editor: f1 }
                 Layout.fillWidth: true
                 placeholderText: I18n.t(docDialog.kind === "contact" ? "docs.field.name" : "docs.field.title")
@@ -2089,6 +2169,7 @@ Rectangle {
             QQC.TextField {
                 id: f2
                 objectName: "knowledge-doc-f2"
+                Keys.onPressed: event => docDialog.submitFromField(f2, event)
                 QQC.ContextMenu.menu: TextEditMenu { editor: f2 }
                 Layout.fillWidth: true
                 placeholderText: I18n.t(docDialog.kind === "snippet" ? "docs.field.language"
@@ -2103,6 +2184,7 @@ Rectangle {
                 id: f3
                 onTextChanged: docDialog.invalidAddress = false
                 objectName: "knowledge-doc-f3"
+                Keys.onPressed: event => docDialog.submitFromField(f3, event)
                 visible: docDialog.kind !== "snippet"
                 QQC.ContextMenu.menu: TextEditMenu { editor: f3 }
                 Layout.fillWidth: true
@@ -2123,7 +2205,10 @@ Rectangle {
             QQC.ScrollView {
                 visible: docDialog.kind === "snippet"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Theme.px(200)
+                Layout.fillHeight: true
+                Layout.minimumHeight: Theme.px(56)
+                Layout.preferredHeight: Theme.px(docDialog.compact ? 150 : 260)
+                clip: true
                 QQC.TextArea {
                     selectByMouse: true
                     id: codeArea
@@ -2134,29 +2219,26 @@ Rectangle {
                     color: Theme.text
                     font.family: Theme.fontMono
                     font.pixelSize: Theme.fsSm
+                    textFormat: TextEdit.PlainText
                     wrapMode: TextEdit.NoWrap
                     background: FieldFrame {}
                     // Enter is a new line in code; Ctrl+Enter saves.
                     Keys.onPressed: (e) => {
                         if (DesktopKeys.atEdge(codeArea, e)) return;
-                        if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && (e.modifiers & Qt.ControlModifier)) {
-                            docDialog.commit();
-                            e.accepted = true;
-                        }
+                        docDialog.submitFromField(codeArea, e);
                     }
                 }
             }
         }
-        footer: RowLayout {
+        footer: DialogFooter {
             Keys.onShortcutOverride: e => { if (e.key === Qt.Key_Escape) e.accepted = true; }
             Keys.onEscapePressed: docDialog.cancelDraft()
-            spacing: Theme.spMd
-            Layout.margins: Theme.sp2xl
-            Item { Layout.fillWidth: true }
+            topGap: docDialog.compact ? Theme.spSm : Theme.spMd
             PillButton { text: I18n.t("common.cancel"); onClicked: docDialog.cancelDraft() }
             PillButton {
                 objectName: "knowledge-doc-save"
                 text: I18n.t(docDialog.saveCopy ? "docs.saveCopy" : "editor.btn.save")
+                keyHint: docDialog.width >= Theme.px(410) ? AppController.keyText("Ctrl+Enter") : ""
                 primary: true
                 enabled: docDialog.canSave
                 onClicked: docDialog.commit()
@@ -2180,15 +2262,19 @@ Rectangle {
         id: renamePopup
         objectName: "note-rename"
         property string noteId: ""
+        focus: true
         modal: true
         QQC.Overlay.modal: ModalScrim {}
         anchors.centerIn: QQC.Overlay.overlay
         parent: QQC.Overlay.overlay
         padding: Theme.inset
         margins: Theme.spSm
-        width: Theme.popupWidth(380, QQC.Overlay.overlay)
+        width: Theme.popupWidth(Theme.px(380), QQC.Overlay.overlay)
+        height: visible ? Theme.popupHeight(implicitHeaderHeight + implicitFooterHeight + 2 * (padding + spacing)
+            + renameViewport.contentHeight, parent) : 0
         // The menu item's "…" is not the dialog's (A4-11).
         title: I18n.t("notes.rename.title")
+        header: DialogHeader { text: renamePopup.title }
 
         // Why Save did nothing: an empty name, a name taken (IDIOT-KNOW-3/13).
         property string error: ""
@@ -2215,6 +2301,7 @@ Rectangle {
             titleField.text = title;
             folderField.text = folder;
             renamePopup.error = "";
+            renameViewport.contentY = 0;
             renamePopup.open();
             titleField.forceActiveFocus();
             titleField.selectAll();
@@ -2223,6 +2310,7 @@ Rectangle {
         // The dialog stays open with a word why instead of closing on a
         // name that was not taken.
         function commit() {
+            if (!renamePopup.opened) return;
             const title = titleField.text.trim();
             if (title.length === 0) {
                 renamePopup.error = I18n.t("notes.rename.err.empty");
@@ -2238,14 +2326,17 @@ Rectangle {
 
         background: ModalSurface {}
 
-        contentItem: ColumnLayout {
-            spacing: Theme.spMd
+        contentItem: DialogScrollBody {
+            id: renameViewport
+            scrollInset: Theme.spSm
             FieldLabel { text: I18n.t("notes.rename.name") }
             QQC.TextField {
                 id: titleField
                 QQC.ContextMenu.menu: TextEditMenu { editor: titleField }
                 Accessible.name: I18n.t("notes.rename.name")
                 objectName: "note-rename-title"
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
                 Layout.fillWidth: true
                 Layout.preferredWidth: 320
                 color: Theme.text
@@ -2271,7 +2362,7 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 320
                 textFormat: Text.PlainText
-                text: I18n.t("notes.rename.warn.elsewhere").arg(titleField.text.trim()).arg(renamePopup.elsewhere)
+                text: I18n.t("notes.rename.warn.elsewhere").arg(renamePopup.elsewhere)
                 color: Theme.warning
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
@@ -2295,10 +2386,8 @@ Rectangle {
             }
         }
 
-        footer: RowLayout {
-            spacing: Theme.spMd
-            Layout.margins: Theme.sp2xl
-            Item { Layout.fillWidth: true }
+        footer: DialogFooter {
+            topGap: Theme.spMd
             PillButton { text: I18n.t("common.cancel"); onClicked: renamePopup.close() }
             PillButton { text: I18n.t("editor.btn.save"); primary: true; solid: Style.fills; onClicked: renamePopup.commit() }
         }

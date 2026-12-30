@@ -6,5 +6,12 @@ import TodoCpp
 // also protects passwords and honours read-only fields.
 QQC.TextField {
     id: field
-    QQC.ContextMenu.menu: TextEditMenu { editor: field }
+    selectByMouse: true
+    property bool _menuActive: false
+    persistentSelection: _menuActive
+    QQC.ContextMenu.menu: TextEditMenu {
+        editor: field
+        onAboutToShow: field._menuActive = true
+        onClosed: field._menuActive = false
+    }
 }

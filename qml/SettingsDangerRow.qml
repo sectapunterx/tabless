@@ -7,19 +7,35 @@ import "ArmGuard.js" as ArmGuard
 SettingsRow {
     id: dangerRow
     property string buttonText: ""
+    property string buttonName: "danger-row-button"
+    property string buttonKind: "danger"
     // Two-step: the first click arms, the second commits.
     property string confirmText: I18n.t("settings.data.wipe.confirm")
     property bool armed: false
     property real _armedAt: 0
     signal triggered()
+    function cancelSettingsEdit() {
+        if (!dangerRow.armed) return false;
+        dangerDisarm.stop();
+        dangerRow.armed = false;
+        return true;
+    }
+    onVisibleChanged: if (!visible && armed) cancelSettingsEdit()
     Timer { id: dangerDisarm; interval: 3500; onTriggered: dangerRow.armed = false }
     ActionButton {
-        objectName: "danger-row-button"
-        kind: "danger"
+        objectName: dangerRow.buttonName
+        kind: dangerRow.armed ? "danger" : dangerRow.buttonKind
+        onActiveFocusChanged: if (!activeFocus) dangerRow.cancelSettingsEdit()
         armed: dangerRow.armed
         text: dangerRow.armed ? dangerRow.confirmText : dangerRow.buttonText
         onActivated: {
-            if (!dangerRow.armed) { dangerRow.armed = true; dangerRow._armedAt = Date.now(); dangerDisarm.restart(); return; }
+            if (!dangerRow.armed) {
+                forceActiveFocus(Qt.OtherFocusReason);
+                dangerRow.armed = true;
+                dangerRow._armedAt = Date.now();
+                dangerDisarm.restart();
+                return;
+            }
             if (ArmGuard.tooSoon(dangerRow._armedAt)) return;  // a double-click (IDIOT-SHELL-5)
             dangerRow.armed = false; dangerDisarm.stop(); dangerRow.triggered();
         }

@@ -76,17 +76,21 @@ QStringList pickToDelete(const QVector<SnapshotFile>& files, const QDateTime& no
 // Counts the summary line carries, from a parsed state document.
 QJsonObject summarize(const QJsonObject& stateRoot);
 
+// The per-file safety limit is independent of the total disk retention policy.
+// A restore must also be able to read back its own recovery copy.
+inline constexpr qint64 kMaxSnapshotBytes = 512LL * 1024 * 1024;
+
 // The file bytes for `stateJson` with `summary`.
 QByteArray encode(const QByteArray& stateJson, const QJsonObject& summary);
 
 // The other way: false when `fileBytes` is not a snapshot (or is damaged).
-bool decode(const QByteArray& fileBytes, QByteArray* stateJson, QJsonObject* summary = nullptr);
+bool decode(const QByteArray& fileBytes, QByteArray* stateJson, QJsonObject* summary = nullptr, bool* tooLarge = nullptr);
 
 // The summary line alone, read without inflating the rest. Empty on failure.
 QJsonObject readSummary(const QString& path);
 
 // Reads and inflates one snapshot. Empty with `error` set on failure.
-QByteArray read(const QString& path, QString* error = nullptr);
+QByteArray read(const QString& path, QString* error = nullptr, bool* tooLarge = nullptr);
 
 // Writes `stateJson` as a snapshot taken `at` into `dir` (created), atomically.
 // A name already taken gets "-2", "-3"… after the tag. Returns the file name,

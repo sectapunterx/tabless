@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
+import QtQuick.Controls as QQC
 import TodoCpp
 
 // Always-on-top slim Focus Pill: stays quietly visible over the developer's IDE
@@ -22,9 +23,9 @@ ToolWindow {
     signal expandRequested()
     signal exitRequested()
 
-    onClosing: root.exitRequested()
+    onToolDismissing: root.exitRequested()
     readonly property var nextMeeting: root.session.meeting
-    readonly property bool nextSoon: !!root.nextMeeting && (!!root.nextMeeting.ongoing || Number(root.nextMeeting.inMinutes || 999) <= 15)
+    readonly property bool nextSoon: !!root.nextMeeting && (!!root.nextMeeting.ongoing || Number(root.nextMeeting.inMinutes ?? 999) <= 15)
     readonly property int timeboxMinutes: root.session.timeboxMinutes
     readonly property bool timeboxFinished: root.session.timeboxFinished
     readonly property real timeboxProgress: root.session.timeboxProgress
@@ -50,7 +51,13 @@ ToolWindow {
 
         focus: true
         Keys.onPressed: (e) => {
-            if (e.key === Qt.Key_Escape) root.exitRequested();
+            if (e.isAutoRepeat) return;
+            if (e.key === Qt.Key_Escape) {
+                if (root.checklistOpen && root.checklist.length > 0) {
+                    root.checklistOpen = false;
+                    pillCkCA.forceActiveFocus(Qt.TabFocusReason);
+                } else root.exitRequested();
+            }
             else if (AppController.keyMatches("task.timer", e.key, e.modifiers, e.text, e.nativeScanCode))
                 root.session.toggleTimer();
             else if (AppController.keyMatches("task.done", e.key, e.modifiers, e.text, e.nativeScanCode) && root.hasTask)
@@ -82,7 +89,13 @@ ToolWindow {
                     StatusRing { category: root.task.category || "todo" }
 
                     Text {
+                        id: taskTitle
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: Theme.px(30)
                         Layout.maximumWidth: Theme.px(200)
+                        QQC.ToolTip.visible: taskTitle.truncated && taskHover.hovered
+                        QQC.ToolTip.text: taskTitle.text
+                        HoverHandler { id: taskHover }
                         textFormat: Text.PlainText
                         text: {
                             if (root.hasTask) return (root.task.profileId !== AppController.activeProfileId
@@ -108,6 +121,8 @@ ToolWindow {
                         ClickArea {
                             id: pillCkCA
                             label: I18n.t("focus.pill.checklist")
+                            checkable: true
+                            checked: root.checklistOpen
                             onActivated: root.checklistOpen = !root.checklistOpen
                         }
                     }
@@ -131,7 +146,8 @@ ToolWindow {
                         primary: true
                         solid: Style.fills
                         text: I18n.t("today.join")
-                        onClicked: if (root.nextMeeting && root.nextMeeting.url) AppController.openExternalLink(root.nextMeeting.url)
+                        actionHint: root.nextMeeting ? root.nextMeeting.title : ""
+                        onClicked: root.session.joinMeeting()
                     }
 
                     Text {
@@ -148,7 +164,8 @@ ToolWindow {
                         objectName: "focus-pill-timer"
                         visible: root.hasTask
                         text: root.task.isTiming ? "⏸" : "▶"
-                        actionHint: I18n.t(root.task.isTiming ? "today.stopTimer" : "today.startTimer")
+                        actionHint: I18n.t(root.task.isTiming ? "taskdoc.pause" : "today.startTimer")
+                        Accessible.name: actionHint
                         shortcutId: "task.timer"
                         onClicked: root.session.toggleTimer()
                     }
@@ -157,6 +174,7 @@ ToolWindow {
                         objectName: "focus-pill-expand"
                         text: "⤢"
                         actionHint: I18n.t("focus.expand")
+                        Accessible.name: actionHint
                         onClicked: root.expandRequested()
                     }
 
@@ -164,6 +182,7 @@ ToolWindow {
                         objectName: "focus-pill-exit"
                         text: "×"
                         actionHint: I18n.t("immersion.exit")
+                        Accessible.name: actionHint
                         onClicked: root.exitRequested()
                     }
                 }
@@ -184,46 +203,49 @@ ToolWindow {
                 font.pixelSize: Theme.fsSm
             }
             // Optional expandable inline checklist inside floating pill
-            ColumnLayout {
+            ListView {
                 id: pillCkCol
-                visible: root.checklistOpen && root.checklist.length > 0
+                objectName: "focus-pill-checklist"
+                visible: root.checklistOpen && count > 0
                 Layout.fillWidth: true
+                Layout.fillHeight: true
                 Layout.leftMargin: Theme.spLg; Layout.rightMargin: Theme.spLg
                 Layout.bottomMargin: Theme.spSm
-                spacing: Theme.sp2xs
-                Repeater {
-                    model: root.checklist.slice(0, 5)
-                    delegate: Item {
-                        id: pCk
-                        required property var modelData
-                        Layout.fillWidth: true
-                        implicitHeight: Theme.px(22)
-                        RowLayout {
-                            anchors.fill: parent
-                            spacing: Theme.spSm
-                            Text {
-                                textFormat: Text.PlainText
-                                text: pCk.modelData.done ? "☑" : "☐"
-                                color: pCk.modelData.done ? Theme.accent : Theme.textMuted
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                textFormat: Text.PlainText
-                                text: pCk.modelData.text || pCk.modelData.title || ""
-                                elide: Text.ElideRight
-                                color: pCk.modelData.done ? Theme.textDim : Theme.text
-                                font.strikeout: !!pCk.modelData.done
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
-                            }
+                implicitHeight: Math.min(count, 5) * Theme.px(26)
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+                model: root.checklist
+                QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
+                delegate: Item {
+                    id: pCk
+                    required property var modelData
+                    required property int index
+                    objectName: "focus-pill-step-" + pCk.modelData.id
+                    width: pillCkCol.width - Theme.spSm
+                    height: Theme.px(26)
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: Theme.spSm
+                        ChecklistMark { size: Theme.fsXs; done: !!pCk.modelData.done }
+                        Text {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: pCk.modelData.text || pCk.modelData.title || ""
+                            elide: Text.ElideRight
+                            color: pCk.modelData.done ? Theme.textDim : Theme.text
+                            font.strikeout: !!pCk.modelData.done
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
                         }
-                        ClickArea {
-                            label: pCk.modelData.text || ""
-                            onActivated: {
-                                root.session.act("check", pCk.modelData.id);
-                            }
+                    }
+                    ClickArea {
+                        label: pCk.modelData.text || ""
+                        role: Accessible.CheckBox
+                        checkable: true
+                        checked: !!pCk.modelData.done
+                        onActiveFocusChanged: if (activeFocus) pillCkCol.positionViewAtIndex(pCk.index, ListView.Contain)
+                        onActivated: {
+                            root.session.act("check", pCk.modelData.id);
                         }
                     }
                 }

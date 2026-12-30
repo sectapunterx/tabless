@@ -29,6 +29,41 @@ TestCase {
         return o;
     }
 
+    function test_switching_or_closing_a_draft_asks_before_discarding() {
+        const card = make('import TodoCpp; CalendarSubscriptionsCard { width: 460 }');
+        const address = findChild(card, "calsub-link");
+        address.text = "not a URL";
+        const guard = findChild(card, "calendar-source-discard");
+        card.selectKind("caldav");
+        tryCompare(guard, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(guard, "visible", false);
+        compare(card.addKind, "link");
+        compare(address.text, "not a URL");
+        let dismissed = false;
+        card.confirmClose(() => dismissed = true);
+        tryCompare(guard, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(guard, "visible", false);
+        verify(!dismissed);
+        compare(address.text, "not a URL");
+        card.clearCredentials();
+        card.confirmClose(() => dismissed = true);
+        verify(dismissed);
+    }
+
+    function test_enter_in_remove_confirmation_keeps_the_source() {
+        AppController.appSettingsJson = JSON.stringify({ calendars: { subscriptions: [
+                { id: "qprobe", name: "Team", minutes: 30 } ] } });
+        const card = make('import TodoCpp; CalendarSubscriptionsCard { width: 460 }');
+        const remove = findChild(card, "calendar-source-remove");
+        findChild(card, "calsub-remove-qprobe").clicked();
+        tryCompare(remove, "opened", true);
+        keyClick(Qt.Key_Return);
+        tryCompare(remove, "visible", false);
+        verify(AppController.calendarSubscriptions.some(s => s.id === "qprobe"));
+    }
+
     function test_enter_walks_the_caldav_fields_before_attempting_a_connection() {
         const card = make('import TodoCpp; CalendarSubscriptionsCard { width: 860 }');
         findChild(card, "calsub-kind-caldav").clicked();
@@ -84,6 +119,21 @@ TestCase {
 
     // A calendar in the settings is listed with its refresh interval and how
     // its last fetch went; this one has no link in the keychain, which it says.
+    function test_failed_refresh_dates_the_last_copy_instead_of_the_error() {
+        const card = make('import TodoCpp; CalendarSubscriptionsCard { width: 860 }');
+        const lastSync = "2026-09-10T09:00:00Z";
+        const cached = card.statusOf({ lastSync: lastSync, cached: true });
+        const failed = card.statusOf({ error: "offline" });
+        verify(failed.includes("offline"));
+        compare(card.statusOf({ error: "offline", lastSync: lastSync }), failed + " · " + cached);
+        compare(card.statusOf({ error: "offline", lastSync: "invalid" }), failed);
+        const stamp = I18n.fmtDateTime(new Date(lastSync), "dayMonthYear");
+        compare(card.summaryOf({ name: "Team", lastSync: lastSync }), I18n.t("settings.cal.ics.item").arg("Team").arg(stamp));
+        compare(card.summaryOf({ name: "Team", lastSync: lastSync, error: "offline" }), "Team · " + cached);
+        compare(card.summaryOf({ name: "Team", lastSync: lastSync, cached: true }), "Team · " + cached);
+        compare(card.summaryOf({ name: "Team", lastSync: "invalid" }), I18n.t("calendar.notSynced").arg("Team"));
+    }
+
     function test_a_subscription_is_listed_with_its_status() {
         AppController.appSettingsJson = JSON.stringify({ calendars: { subscriptions: [
             { id: "qprobe", name: "Work", minutes: 30 } ] } });

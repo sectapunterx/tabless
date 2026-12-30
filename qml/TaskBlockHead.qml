@@ -34,8 +34,13 @@ Item {
     function focusHead() { headCA.forceActiveFocus(Qt.TabFocusReason); }
 
     objectName: "task-block-head-" + root.kind
-    implicitHeight: row.implicitHeight + 2 * Theme.spXs
+    implicitHeight: Math.max(Theme.px(26), row.implicitHeight + 2 * Theme.spXs)
     implicitWidth: row.implicitWidth
+    readonly property bool _hasSummary: root.summary.length > 0 && (root.summaryWhenOpen || !root.open)
+    readonly property bool _stackSummary: root._hasSummary && root.width > 0
+        && root.width < Theme.px(12) + heading.implicitWidth + Theme.spMd
+            + (root.sub ? subheading.implicitWidth + Theme.spSm : 0)
+            + (actionRow.children.length ? actionRow.implicitWidth + Theme.spSm : 0) + detail.implicitWidth
 
     // The keyboard ring, and the faintest light under the pointer.
     Rectangle {
@@ -51,20 +56,28 @@ Item {
         id: headCA
         objectName: "task-block-toggle-" + root.kind
         label: I18n.t("taskdoc.block.toggle").arg(root.title)
-        showTip: false
+        Accessible.description: root._hasSummary ? root.summary.replace(/<[^>]*>/g, "") : ""
+        showTip: heading.truncated || detail.truncated || subheading.truncated
+        tip: [root.title, root.sub, Accessible.description].filter(Boolean).join(" · ")
         role: Accessible.Button
         checkable: true
         checked: root.open
         onActivated: root.toggled()
+        Keys.onLeftPressed: if (root.open) root.toggled()
+        Keys.onRightPressed: if (!root.open) root.toggled()
     }
-    RowLayout {
+    GridLayout {
         id: row
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 0
+        columns: 5
+        rowSpacing: Theme.spXs
+        columnSpacing: 0
         Text {
             objectName: "task-block-chevron"
+            Layout.row: 0
+            Layout.column: 0
             Layout.preferredWidth: Theme.px(12)
             textFormat: Text.PlainText
             text: root.open ? "▾" : "▸"
@@ -74,7 +87,12 @@ Item {
             Accessible.ignored: true
         }
         Text {
+            id: heading
             objectName: "task-block-title"
+            Layout.row: 0
+            Layout.column: 1
+            Layout.minimumWidth: 0
+            elide: Text.ElideRight
             text: root.title
             textFormat: Text.PlainText
             color: headCA.hovered ? Theme.text : Theme.textMuted
@@ -85,6 +103,11 @@ Item {
             Accessible.name: text
         }
         Text {
+            id: subheading
+            Layout.row: 0
+            Layout.column: 2
+            Layout.minimumWidth: 0
+            elide: Text.ElideRight
             visible: root.sub.length > 0
             Layout.leftMargin: Theme.spSm
             text: root.sub
@@ -93,13 +116,22 @@ Item {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsXs
         }
-        Item { Layout.fillWidth: true; Layout.minimumWidth: Theme.spMd }
+        Item {
+            Layout.column: 3
+            Layout.row: 0
+            Layout.fillWidth: true
+            visible: !root._hasSummary || root._stackSummary
+        }
         Text {
+            id: detail
             objectName: "task-block-summary"
-            visible: root.summary.length > 0 && (root.summaryWhenOpen || !root.open)
-            Layout.maximumWidth: row.width * 0.65
-            // Elided, never squeezed to nothing beside the actions.
-            Layout.minimumWidth: Math.min(implicitWidth, Theme.px(96))
+            visible: root._hasSummary
+            Layout.row: root._stackSummary ? 1 : 0
+            Layout.column: root._stackSummary ? 1 : 3
+            Layout.columnSpan: root._stackSummary ? 4 : 1
+            Layout.minimumWidth: 0
+            Layout.fillWidth: true
+            horizontalAlignment: root._stackSummary ? Text.AlignLeft : Text.AlignRight
             text: root.summary
             textFormat: Text.StyledText
             elide: Text.ElideRight
@@ -110,6 +142,8 @@ Item {
         }
         RowLayout {
             id: actionRow
+            Layout.column: 4
+            Layout.row: 0
             Layout.leftMargin: Theme.spSm
             spacing: Theme.spLg
             visible: actionRow.children.length > 0

@@ -106,6 +106,7 @@ TestCase {
         card.task = AppController.taskById(id);
         const chip = findChild(card, "tc-waiting");
         tryVerify(() => chip.visible);
+        compare(chip.text, I18n.t("waiting.label"), "a reply requested today does not say zero days");
         verify(chip.text.indexOf("Safety Probe Person") < 0, chip.text);
 
         const te = createTemporaryQmlObject('import TodoCpp; TaskEditor { }', host);
@@ -149,6 +150,90 @@ TestCase {
         hint.excludeTaskId = id;
         hint.refresh();
         verify(!hint.shown);
+    }
+
+    function test_search_hint_leaves_the_filter_and_opens_the_named_result() {
+        safetyOn({seenBefore: true});
+        const token = "qml_probe_hint_" + Date.now().toString(36);
+        const text = "KeyError: '" + token + "'";
+        const id = makeTask("Retry ".repeat(24) + "while forwarding invoice", "line one\n" + text);
+        const bar = createTemporaryQmlObject('import TodoCpp; TopBar { width: 895 }', host);
+        const field = findChild(bar, "topbar-search");
+        const click = findChild(bar, "seen-before-open");
+        let target = null;
+        bar.seenBeforeActivated.connect(hit => { target = hit; });
+        bar.typeAhead(text);
+        tryVerify(() => field.activeFocus && click.visible, 3000);
+        const title = findChild(bar, "seen-before-hint");
+        const address = findChild(bar, "seen-before-address");
+        const position = findChild(bar, "seen-before-position");
+        verify(title.truncated);
+        verify(address.visible && !address.truncated);
+        verify(position.text.startsWith("L2") && !position.truncated);
+        verify(click.height > title.height);
+        keyClick(Qt.Key_Escape);
+        tryCompare(click, "visible", false);
+        compare(field.text, text);
+        host.forceActiveFocus();
+        field.forceActiveFocus();
+        tryCompare(click, "visible", true);
+        host.forceActiveFocus();
+        tryCompare(click, "visible", false);
+        field.forceActiveFocus();
+        tryCompare(click, "visible", true);
+        keyClick(Qt.Key_Down);
+        tryCompare(click, "activeFocus", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(click, "visible", false);
+        tryCompare(field, "activeFocus", true);
+        compare(field.text, text);
+        host.forceActiveFocus();
+        field.forceActiveFocus();
+        tryCompare(click, "visible", true);
+        waitForRendering(click);
+        mouseClick(click, Math.round(click.width / 2), Math.round(click.height / 2));
+        tryVerify(() => !!target);
+        compare(target.id, id);
+        compare(target.profileId, AppController.activeProfileId);
+        compare(target.line, 1);
+        tryCompare(click, "visible", false);
+        target = null;
+        bar.typeAhead(text);
+        tryCompare(click, "visible", true, 3000);
+        keyClick(Qt.Key_Down);
+        tryCompare(click, "activeFocus", true);
+        keyClick(Qt.Key_Return);
+        tryVerify(() => !!target);
+        compare(target.id, id);
+        tryCompare(click, "visible", false);
+    }
+
+    function test_search_hint_rejects_an_old_profile_and_late_results() {
+        safetyOn({seenBefore: true});
+        const text = "KeyError: 'hint_" + Date.now().toString(36) + "'";
+        makeTask("Earlier incident", text);
+        const hint = createTemporaryQmlObject('import TodoCpp; SeenBeforeHint { width: 280 }', host);
+        const home = AppController.activeProfileId;
+        const other = AppController.createProfile("Hint switch", "");
+        verify(!!other);
+        try {
+            AppController.activeProfileId = home;
+            hint.text = text;
+            hint.refresh();
+            verify(!!hint.request);
+            AppController.activeProfileId = other;
+            compare(hint.request, "");
+            verify(!hint.shown);
+            AppController.activeProfileId = home;
+            hint.refresh();
+            tryCompare(hint, "shown", true, 3000);
+            AppController.activeProfileId = other;
+            compare(hint.request, "");
+            verify(!hint.shown);
+        } finally {
+            AppController.activeProfileId = home;
+            AppController.deleteProfile(other);
+        }
     }
 
     function test_the_hint_stays_quiet_when_off() {

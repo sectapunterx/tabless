@@ -22,7 +22,8 @@ Rectangle {
     property bool haloInside: false
     anchors.fill: parent
     anchors.margins: -3
-    radius: (target && typeof target.radius === "number" ? target.radius : Theme.radiusSm) + 3
+    readonly property Rectangle frame: target as Rectangle
+    radius: (ring.frame ? ring.frame.radius : Theme.radiusSm) + 3
     color: "transparent"
     border.color: Theme.focusRing
     border.width: 2

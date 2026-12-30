@@ -125,6 +125,77 @@ TestCase {
     }
 
     // The ticket's check: "block p0" → one task → "Mark done" closes it.
+    function test_familiar_screen_names_work_with_and_without_the_command_prefix() {
+        const cmd = openLine();
+        const phrases = [
+            ["доска", "view.board"], ["канбан", "view.board"], ["board", "view.board"],
+            ["задачи списком", "view.timeline"], ["list", "view.timeline"],
+            ["календарь", "section.calendar"], ["calendar", "section.calendar"],
+            ["план дня", "section.today"], ["заметка на сегодня", "capture.daily"],
+            ["daily note", "capture.daily"], ["итоги года", "retro.open"],
+            ["стендап", "standup.draft"], ["standup draft", "standup.draft"],
+            ["кому написать", "pings.open"], ["входящие", "inbox.open"],
+            ["ждут меня", "waits.open"], ["ревью", "reviews.open"],
+            ["горячие клавиши", "hotkeys.open"], ["add event", "event.new"]
+        ];
+        for (const prefix of ["", "> "]) {
+            for (const [q, id] of phrases) {
+                cmd.openWith(prefix + q);
+                const first = cmd._matches[0];
+                verify(!!first, prefix + q);
+                compare(first.commandId, id, prefix + q + " → " + first.label);
+            }
+        }
+        compare(cmd._commands().filter(c => c.commandId === "settings:integrations").length, 1);
+        cmd.openWith("список");
+        keyClick(Qt.Key_Return);
+        tryCompare(AppController, "currentView", "list");
+        tryCompare(cmd, "opened", false);
+        openLine().openWith("канбан");
+        keyClick(Qt.Key_Return);
+        tryCompare(AppController, "currentView", "board");
+        tryCompare(cmd, "opened", false);
+    }
+
+    function test_plain_status_offer_does_not_replace_literal_search() {
+        const cmd = openLine();
+        cmd._statusCatalog = {remote:["On Hold"]};
+        cmd.openWith("On Hold");
+        const hit = cmd._matches.find(e => e.action === "byStatus");
+        verify(!!hit);
+        compare(hit.query, 'remote:"On Hold"');
+        compare(cmd._fullText(), "On Hold");
+        cmd.openWith("на паузе");
+        compare(cmd._matches[0].action, "byStatus");
+        compare(cmd._matches[0].query, 'remote:"On Hold"');
+        compare(cmd._fullText(), "на паузе");
+        cmd.openWith('"On Hold"');
+        verify(!cmd._matches.some(e => e.action === "byStatus"));
+        cmd.openWith('remote:"On Hold"');
+        verify(!cmd._matches.some(e => e.action === "byStatus"));
+    }
+
+    function test_reminder_search_offers_the_same_untouched_capture() {
+        const cmd = openLine();
+        for (const q of ["напомни проверить отчёт", "напомни написать завтра в 12:00", "remind me to file a report"]) {
+            cmd.openWith(q);
+            const first = cmd._matches[0];
+            verify(!!first);
+            compare(first.action, "create", q);
+            compare(first.text, q);
+            verify(first.label !== I18n.t("cmd.createRow").arg(q));
+        }
+        cmd.openWith("напоминание");
+        compare(cmd._matches[0].commandId, "capture.reminder");
+        cmd.openWith("напомни проверить отчёт");
+        keyClick(Qt.Key_Return);
+        const capture = popup("QuickCapturePopup");
+        tryCompare(capture, "opened", true);
+        compare(byName(capture.contentItem, "qc-input").text, "напомни проверить отчёт");
+        byName(capture.contentItem, "qc-input").clear();
+        capture.close();
+    }
+
     function test_block_p0_finds_one_task_and_d_closes_it() {
         const cmd = openLine();
         type("block p0 cmdlprobe");
@@ -137,6 +208,7 @@ TestCase {
         const done = indexOfAction(cmd, "doneFound");
         verify(done > 0, "no Mark done row");
         compare(cmd._matches[done].keys, AppController.shortcutText("task.done"));
+        compare(cmd._matches[done].label, I18n.count(1, "cmd.doneFound"));
         while (cmd._selectedIdx < done) keyClick(Qt.Key_Down);
         keyClick(Qt.Key_Return);
         tryCompare(cmd, "opened", false);
@@ -242,6 +314,7 @@ TestCase {
             const done = indexOfAction(cmd, "doneFound");
             verify(done >= 0);
             compare(cmd._matches[done].ids.slice().sort().join(","), "CMDL-1,CMDL-2");
+            compare(cmd._matches[done].label, I18n.count(2, "cmd.doneFound"));
             verify(indexOfAction(cmd, "saveView") > 0);
         }
         // Local IDs in links are case-sensitive, even inside a group.
@@ -320,6 +393,52 @@ TestCase {
     }
 
     // The task the cursor was on has its own group, on an empty line.
+    function test_date_commands_open_the_picker_for_every_selected_task() {
+        AppController.currentView = "board";
+        const ids = ["CMDL-1", "CMDL-3"];
+        for (const action of ["due", "schedule"]) {
+            AppController.setSelectedTaskIds(ids);
+            const cmd = openLine();
+            verify(cmd._contextActions("").every(e => !["timer", "branch", "external"].includes(e.action)));
+            const choice = indexOfAction(cmd, action);
+            verify(choice >= 0);
+            cmd._selectedIdx = choice;
+            keyClick(Qt.Key_Return);
+            const picker = findChild(tc.win, "schedule-popup");
+            tryCompare(picker, "opened", true);
+            compare(picker.field, action === "due" ? "due" : "scheduled");
+            compare(picker.taskIds.join(","), ids.join(","));
+            keyClick(Qt.Key_Escape);
+            tryCompare(picker, "visible", false);
+            verify(!AppController.taskById("CMDL-1").scheduledHasTime);
+        }
+    }
+
+    function test_timer_has_one_destination_and_esc_keeps_the_current_run() {
+        AppController.currentView = "board";
+        AppController.setSelectedTaskIds(["CMDL-1", "CMDL-2"]);
+        tc.win.runShortcut("task.timer");
+        verify(!AppController.runningTimer().id);
+        TaskTimer.request(tc.win, "CMDL-1", true);
+        compare(AppController.runningTimer().id, "CMDL-1");
+        TaskTimer.request(tc.win, "CMDL-2", true);
+        tryVerify(() => TaskTimer.prompt && TaskTimer.prompt.opened);
+        keyClick(Qt.Key_Escape);
+        tryCompare(TaskTimer.prompt, "visible", false);
+        compare(AppController.runningTimer().id, "CMDL-1");
+        AppController.stopTaskTimer("CMDL-1", AppController.activeProfileId);
+    }
+
+    function test_rename_focuses_the_visible_title() {
+        AppController.currentView = "board";
+        AppController.setSelectedTaskIds(["CMDL-2"]);
+        tc.win.runShortcut("task.rename");
+        const title = findChild(tc.win, "task-doc-title");
+        tryCompare(title, "activeFocus", true);
+        compare(title.cursorPosition, title.length);
+        findChild(tc.win, "task-doc").close();
+    }
+
     function test_the_selected_task_has_its_actions() {
         AppController.currentView = "board";
         const b = tc.win.activeViewItem();

@@ -15,6 +15,10 @@ TestCase {
 
     Item { id: host; anchors.fill: parent }
 
+    function cleanup() {
+        AppController.saveCaptureDraft(AppController.activeProfileId, ({}), "first");
+    }
+
     function test_the_line_makes_a_task_with_its_date() {
         const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 800 }', host);
         const input = findChild(hero, "first-run-input");
@@ -80,6 +84,23 @@ TestCase {
             tryVerify(() => empty.visible && empty.text.indexOf("Check retry logs") >= 0);
             const opened = [];
             v.taskClicked.connect((key) => opened.push(key));
+            const board = findChild(v, "today-first-board");
+            const routes = [];
+            v.taskBoardRequested.connect(key => routes.push(key));
+            tryVerify(() => board.visible && !findChild(v, "today-undated").visible);
+            verify(!findChild(v, "today-facts").visible);
+            verify(!action.showTip);
+            const dayList = findChild(v, "today-day");
+            const side = findChild(v, "today-side");
+            tryVerify(() => dayList.footerItem && dayList.footerItem.height > 0);
+            if (v.stacked && side.visible) {
+                tryVerify(() => dayList.footerItem.mapToItem(side, 0, dayList.footerItem.height).y <= 0,
+                          1000, "People obscures the next task input");
+            }
+            board.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(routes.length, 1);
+            compare(routes[0], id);
             action.forceActiveFocus();
             keyClick(Qt.Key_Return);
             tryVerify(() => opened.length === 1);
@@ -89,7 +110,55 @@ TestCase {
             v.activeView = false;
             AppController.activeProfileId = owner;
             action.activated();
+            board.clicked();
             compare(opened.length, 1);
+            compare(routes.length, 1);
+        } finally {
+            AppController.activeProfileId = owner;
+            AppController.selectedDate = oldDate;
+            AppController.deleteProfile(fresh);
+        }
+    }
+
+    function test_undated_task_can_be_planned_or_completed_after_the_toast() {
+        const owner = AppController.activeProfileId;
+        const oldDate = AppController.selectedDate;
+        const fresh = AppController.createProfile("FirstActions", "");
+        try {
+            AppController.activeProfileId = fresh;
+            const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 540 }', host);
+            findChild(hero, "first-run-input").text = "Check retry logs";
+            const id = hero.submit();
+            verify(!!id);
+            const view = createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', host);
+            const plan = findChild(view, "today-first-plan");
+            const done = findChild(view, "today-first-done");
+            const picker = findChild(view, "today-first-plan-picker");
+            tryVerify(() => plan.visible && done.visible);
+            plan.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(picker, "opened", true);
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !picker.visible && plan.activeFocus);
+            keyClick(Qt.Key_Return);
+            tryCompare(picker, "opened", true);
+            const day = new Date(AppController.today);
+            day.setDate(day.getDate() + 1);
+            day.setHours(11, 0, 0, 0);
+            picker.pickedAt(day, true);
+            picker.close();
+            const planned = AppController.taskById(id);
+            compare(planned.scheduledAt.getTime(), day.getTime());
+            verify(planned.scheduledHasTime);
+            verify(!planned.dueAt || isNaN(planned.dueAt.getTime()));
+            tryVerify(() => !plan.visible);
+            AppController.undo();
+            AppController.selectedDate = AppController.today;
+            tryVerify(() => done.visible);
+            done.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(AppController.statusCategory(AppController.taskById(id).status), "done");
+            tryVerify(() => !done.visible);
         } finally {
             AppController.activeProfileId = owner;
             AppController.selectedDate = oldDate;
@@ -121,66 +190,151 @@ TestCase {
         }
     }
 
-    function test_no_stale_hint_for_a_rebound_or_cleared_key() {
-        const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 800 }', host);
-        const original = AppController.shortcutFor("task.done");
+    function test_sources_are_one_menu_and_cancel_restores_the_trigger() {
+        const saved = AppController.appSettingsJson;
         try {
-            compare(hero.keyCards[1].keys, AppController.shortcutText("task.done"));
-            verify(AppController.setShortcut("task.done", ""));
-            tryVerify(() => hero.keyCards.length === 2);
-            verify(!hero.keyCards.some(card => card.text === I18n.t("first.key.done")));
+            for (const style of ["bold", "quiet"]) {
+                Style.apply(style);
+                const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 455 }', host);
+                const trigger = findChild(hero, "first-run-sources-click");
+                const menu = findChild(hero, "first-run-source-menu");
+                const input = findChild(hero, "first-run-input");
+                input.text = "draft-import";
+                verify(!menu.visible);
+                trigger.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                tryCompare(menu, "opened", true);
+                for (const id of ["connect", "import", "example", "find-repos"])
+                    verify(findChild(hero, "first-run-" + id) !== null, id);
+                keyClick(Qt.Key_Escape);
+                tryCompare(menu, "visible", false);
+                tryVerify(() => trigger.activeFocus);
+                compare(input.text, "draft-import");
+                hero.visible = false;
+            }
         } finally {
-            AppController.setShortcut("task.done", original);
+            AppController.appSettingsJson = saved;
         }
     }
 
-    function test_three_keys_and_the_ways_in() {
-        const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 800 }', host);
-        verify(findChild(hero, "first-run-connect") !== null);
-        verify(findChild(hero, "first-run-import") !== null);
-        verify(findChild(hero, "first-run-example") !== null);
-    }
-
-    // Copy deck §7: the first line names the capture key the keymap really
-    // has, not a fixed "Ctrl+Shift+Space".
-    function test_first_line_names_the_capture_key() {
-        const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 800 }', host);
-        const sub = findChild(hero, "first-run-sub");
-        verify(sub !== null);
-        verify(sub.visible);
-        const key = AppController.shortcutText("quick-capture");
-        verify(key.length > 0, "quick capture has no key");
-        verify(sub.text.indexOf(key) >= 0, "the line does not name " + key);
-    }
-
-    // DG-110 / DG-111: bold has three equal key cards, the third "?"; quiet
-    // has no cards, only hint lines and text links.
-    function test_bold_cards_and_quiet_links() {
-        const saved = AppController.appSettingsJson;
+    function test_key_link_works_when_the_shortcut_is_unbound() {
+        const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 500 }', host);
+        const link = findChild(hero, "first-run-keys");
+        const trigger = findChild(hero, "first-run-keys-click");
+        const original = AppController.shortcutFor("hotkeys.open");
+        let opened = 0;
+        hero.keysRequested.connect(() => ++opened);
         try {
-            Style.apply("bold");
-            const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 800 }', host);
-            const cards = [];
-            (function walk(it) {
-                if (!it) return;
-                if (it.objectName === "first-run-key") cards.push(it);
-                for (const k of it.children || []) walk(k);
-            })(hero);
-            compare(cards.length, 3);
-            compare(cards[2].modelData.keys, "?");
-            wait(50);
-            compare(cards[0].height, cards[2].height, "the key cards are not one height");
-            verify(cards[0].visible);
-            Style.apply("quiet");
-            verify(hero.quiet);
-            verify(!cards[0].visible, "quiet still shows the key cards");
-            // a-17 (Q-First): "? — все клавиши", the page key, not Ctrl /.
-            const qkeys = findChild(hero, "first-run-q-keys").text;
-            verify(qkeys.indexOf(">?</font>") >= 0, qkeys);
-            verify(qkeys.indexOf("Ctrl /") < 0, qkeys);
-            verify(!findChild(hero, "first-run-connect").visible);
+            verify(link.visible && link.text.includes(I18n.shortcut("hotkeys.open")));
+            verify(AppController.setShortcut("hotkeys.open", ""));
+            tryCompare(link, "text", I18n.t("first.key.keys"));
+            trigger.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(opened, 1);
         } finally {
-            AppController.appSettingsJson = saved;
+            AppController.setShortcut("hotkeys.open", original);
+        }
+    }
+
+    function test_ticket_key_is_a_local_title_and_does_not_claim_the_number() {
+        const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 520 }', host);
+        const input = findChild(hero, "first-run-input");
+        const keepDay = AppController.selectedDate;
+        input.text = "PAY-211";
+        tryCompare(findChild(hero, "first-run-sub"), "text", I18n.t("first.localKey"));
+        verify(!findChild(hero, "first-run-literal").visible);
+        const id = hero.submit();
+        verify(!!id && id !== "PAY-211");
+        try {
+            const task = AppController.taskById(id);
+            compare(task.title, "PAY-211");
+            compare(task.externalProvider, "");
+            compare(AppController.captureDraftFor(AppController.activeProfileId, "first").text || "", "");
+        } finally {
+            AppController.deleteTask(id);
+            AppController.selectedDate = keepDay;
+        }
+    }
+
+    function test_estimate_and_tags_are_visible_and_can_stay_in_the_title() {
+        const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 520 }', host);
+        const input = findChild(hero, "first-run-input");
+        const estimate = findChild(hero, "first-run-estimate");
+        const details = findChild(hero, "first-run-details");
+        input.text = "таймаут 15м p1 #api";
+        tryVerify(() => estimate.visible && details.visible);
+        compare(estimate.value, I18n.fmtMinutes(15));
+        verify(details.text.includes("P1") && details.text.includes("#api"));
+        estimate.removed();
+        verify(!estimate.visible && hero._preview.title.includes("15м"));
+        hero.toggleLiteral();
+        verify(!details.visible);
+        compare(hero._preview.title, input.text);
+        input.clear();
+        verify(!hero._literal && !hero._shown);
+    }
+
+    function test_first_reminder_opens_review_instead_of_scheduling_a_task() {
+        const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 520 }', host);
+        const input = findChild(hero, "first-run-input");
+        const before = AppController.tasks.rowCount();
+        const opened = [];
+        hero.reviewRequested.connect(raw => opened.push(raw));
+        input.text = "напомни завтра в 17:00 проверить возврат";
+        tryVerify(() => findChild(hero, "first-run-remind").visible);
+        verify(!findChild(hero, "first-run-when").visible);
+        compare(findChild(hero, "first-run-add").text, I18n.t("first.reviewTime"));
+        compare(hero.submit(), "");
+        compare(opened.length, 1);
+        compare(opened[0], input.text);
+        compare(AppController.tasks.rowCount(), before);
+        hero.toggleLiteral();
+        verify(!findChild(hero, "first-run-remind").visible);
+        compare(hero._preview.title, input.text);
+    }
+
+    function test_existing_ticket_goes_to_capture_review_without_a_duplicate() {
+        const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 520 }', host);
+        const input = findChild(hero, "first-run-input");
+        const existing = AppController.quickTaskDraft("PAY-515 Already here", new Date());
+        verify(AppController.saveCapturedTask(existing, ({})));
+        const before = AppController.tasks.rowCount();
+        try {
+            let review = "";
+            hero.reviewRequested.connect(raw => { review = raw; });
+            input.text = "PAY-515";
+            compare(hero.submit(), "");
+            compare(review, "PAY-515");
+            compare(AppController.tasks.rowCount(), before);
+            compare(AppController.taskById(existing.id).title, "Already here");
+        } finally {
+            AppController.deleteTask(existing.id);
+        }
+    }
+
+    function test_date_only_can_stay_text_after_closing_and_reopening_the_editor() {
+        const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 480 }', host);
+        const input = findChild(hero, "first-run-input");
+        const keepDay = AppController.selectedDate;
+        input.text = "tomorrow 10:00";
+        compare(hero.submit(), "");
+        compare(findChild(hero, "first-run-error").text, I18n.t("first.dateOnly"));
+        const keep = findChild(hero, "first-run-literal-click");
+        keep.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        tryVerify(() => input.activeFocus && hero._literal);
+        hero.visible = false;
+        const restored = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 480 }', host);
+        verify(restored._literal);
+        const id = restored.submit();
+        verify(!!id);
+        try {
+            const task = AppController.taskById(id);
+            compare(task.title, "tomorrow 10:00");
+            verify(!task.scheduledAt || isNaN(task.scheduledAt.getTime()));
+        } finally {
+            AppController.deleteTask(id);
+            AppController.selectedDate = keepDay;
         }
     }
 
@@ -201,9 +355,7 @@ TestCase {
         compare(AppController.tasks.rowCount(), ownTasks, "the person's tasks changed");
     }
 
-    // A5-9: the placeholder typed out as shown, lead word and all, makes the
-    // task the example names, not "например: …".
-    function test_the_placeholder_typed_literally_drops_its_lead_word() {
+    function test_the_placeholder_can_be_copied_literally() {
         const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 800 }', host);
         const input = findChild(hero, "first-run-input");
         const ph = I18n.t("first.placeholder");
@@ -212,9 +364,8 @@ TestCase {
         const id = hero.submit();
         verify(id.length > 0);
         const t = AppController.taskById(id);
-        const lead = ph.slice(0, ph.indexOf(":") + 1);
-        verify(t.title.indexOf(lead) < 0, "the lead word stayed: " + t.title);
-        verify(t.title.length > 0);
+        verify(t.title.length > 0 && ph.startsWith(t.title));
+        verify(t.scheduledAt && !isNaN(t.scheduledAt.getTime()));
         AppController.deleteTask(id);
         AppController.selectedDate = keepDay;
     }
@@ -234,8 +385,7 @@ TestCase {
         AppController.selectedDate = keepDay;
     }
 
-    // A5-13: "d" and "?" are page keys; the line over the cards says so and
-    // Esc takes the caret out of the field, so they no longer type "d?".
+    // Esc takes the caret out of the field before page shortcuts run.
     function test_esc_leaves_the_field_for_the_page_keys() {
         const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 800 }', host);
         const input = findChild(hero, "first-run-input");
@@ -245,8 +395,5 @@ TestCase {
         verify(!input.activeFocus, "Esc left the caret in the field");
         keyClick(Qt.Key_D);
         compare(input.text, "", "d went into the field");
-        const where = findChild(hero, "first-run-keys-where");
-        verify(where !== null);
-        compare(where.text, I18n.t("first.keys.outside"));
     }
 }

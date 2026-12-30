@@ -21,18 +21,40 @@ ColumnLayout {
     function refresh() {
         if (root.taskId.length > 0) AppController.refreshGitForTaskBranch(root.taskId);
     }
-    onTaskIdChanged: { root.selection = ""; root.refresh(); }
-    Component.onCompleted: root.refresh()
+    function reset() {
+        root.selection = "";
+        root.selectedReviewer = "";
+        projects.popup.close();
+        reviewer.popup.close();
+        fileList.close();
+        confirmReview.close();
+    }
+    onTaskIdChanged: { root.reset(); root.refresh(); }
 
     property int _rev: 0
     Connections {
         target: AppController
         function onCodeOwnersChanged() { root._rev++; }
+        function onActiveProfileChanged() { root.reset(); root._rev++; }
     }
     property string selection: ""
     readonly property var reports: root._rev >= 0 && root.taskId.length > 0 ? AppController.codeOwnersReports(root.taskId) : []
-    readonly property int position: Math.max(0, reports.findIndex(r => r.identity === selection))
+    // A PR number, or yesterday's index in the picker, is not a project.
+    // Never switch an action to a different PR when a report goes away.
+    readonly property int position: root.selection ? reports.findIndex(r => r.identity === selection)
+                                                   : root.reports.length === 1 ? 0 : -1
     readonly property var report: reports[position] || ({})
+    readonly property bool hasReport: root.reports.some(r => !!r.reason || r.found === true
+                                                          || (r.found === false && !!r.prUrl))
+    property string selectedReviewer: ""
+    readonly property string activeReviewer: root.selectedReviewer
+        ? (root.candidates.includes(root.selectedReviewer) ? root.selectedReviewer : "")
+        : root.candidates.length === 1 ? root.candidates[0] : ""
+    onSelectionChanged: {
+        root.selectedReviewer = "";
+        confirmReview.close();
+        fileList.close();
+    }
     readonly property bool known: root.report.found !== undefined
     readonly property var requirements: root.report.requirements || []
     readonly property var toPing: root.report.toPing || []
@@ -52,23 +74,32 @@ ColumnLayout {
         const s = I18n.t(key);
         return s.indexOf("%1") >= 0 ? s.arg(String(root.report.host || "")) : s;
     }
-    visible: root.known || root.reason.length > 0
+    visible: root.hasReport
+    onVisibleChanged: if (!visible) { fileList.close(); confirmReview.close(); }
 
-    QQC.ComboBox {
+    FontMetrics { id: projectMetrics; font: projects.font }
+    AppComboBox {
         id: projects
         objectName: "task-owners-projects"
         Layout.fillWidth: true
-        visible: root.reports.length > 1
+        Layout.minimumWidth: 0
+        visible: root.reports.length > 1 || (root.reports.length === 1 && root.position < 0)
         model: root.reports
         textRole: "label"
+        valueRole: "identity"
         currentIndex: root.position
-        onActivated: index => { root.selection = root.reports[index].identity; }
+        displayText: root.report.label || I18n.t("ticket.owners.choose")
+        Accessible.name: I18n.t("ticket.owners.choose")
+        onActivated: index => {
+            if (index >= 0 && root.reports[index]) root.selection = root.reports[index].identity;
+        }
     }
     Text {
         Layout.fillWidth: true
         visible: root.known && text.length > 0
         textFormat: Text.PlainText
-        text: [projects.visible ? "" : root.report.label, root.report.branch,
+        text: [projects.visible && projectMetrics.advanceWidth(root.report.label || "") <= projects.availableWidth - Theme.px(18)
+               ? "" : root.report.label, root.report.branch,
                root.report.baseRef ? "→ " + root.report.baseRef : "", String(root.report.headSha || "").slice(0, 10)]
               .filter(Boolean).join("  ·  ")
         wrapMode: Text.Wrap
@@ -101,6 +132,7 @@ ColumnLayout {
     // "Владельцы кода · .github/CODEOWNERS"
     RowLayout {
         visible: root.showTitle || root.report.found === true
+        Layout.fillWidth: true
         spacing: Theme.spSm
         Text {
             visible: root.showTitle
@@ -113,6 +145,9 @@ ColumnLayout {
         }
         Text {
             visible: root.report.found === true
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: String(root.report.location || "")
             color: Theme.textDim
@@ -158,6 +193,8 @@ ColumnLayout {
             // GitLab: the section, and what it asks for.
             Text {
                 visible: root.gitlab || need.modelData.optional || need.modelData.approvals > 1
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 text: [String(need.modelData.section || ""),
                        need.modelData.optional ? I18n.t("owners.optional") : "",
@@ -168,6 +205,7 @@ ColumnLayout {
                 font.pixelSize: Theme.fsXs
             }
             Flow {
+                id: ownerFlow
                 Layout.fillWidth: true
                 spacing: Theme.spSm
                 Repeater {
@@ -175,6 +213,8 @@ ColumnLayout {
                     delegate: Text {
                         required property var modelData
                         objectName: "task-owners-owner"
+                        width: Math.min(implicitWidth, ownerFlow.width)
+                        wrapMode: Text.Wrap
                         text: modelData.handle + " · " + I18n.t("owners.state." + modelData.state)
                         textFormat: Text.PlainText
                         color: root.stateColor(modelData.state)
@@ -183,19 +223,32 @@ ColumnLayout {
                     }
                 }
                 Text {
+                    objectName: "task-owners-files"
+                    visible: (need.modelData.files || []).length > 0
+                    height: Math.max(Theme.px(24), implicitHeight)
+                    verticalAlignment: Text.AlignVCenter
                     textFormat: Text.PlainText
                     text: I18n.t("owners.files").arg((need.modelData.files || []).length)
-                    color: Theme.textDim
+                    color: filesCA.hovered || filesCA.keyboardFocused ? Theme.text : Theme.textMuted
+                    font.underline: true
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsXs
                     ClickArea {
+                        id: filesCA
                         label: parent.text
-                        tip: (need.modelData.files || []).slice(0, 12).join("\n")
+                        showTip: false
+                        onActivated: {
+                            fileList.items = need.modelData.files || [];
+                            fileList.origin = root.report.identity;
+                            fileList.open();
+                        }
                     }
                 }
             }
             Text {
                 visible: need.modelData.state === "maybe"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 text: I18n.t("owners.maybe")
                 color: Theme.textDim
@@ -206,13 +259,23 @@ ColumnLayout {
     }
 
     // "Кого пингануть: @a @b   Скопировать ники"
-    RowLayout {
+    GridLayout {
         objectName: "task-owners-ping"
+        id: ping
+        Layout.fillWidth: true
         visible: root.toPing.length > 0
-        spacing: Theme.spSm
+        readonly property bool stacked: root.width < Theme.px(400)
+        columns: 3
+        columnSpacing: Theme.spSm
+        rowSpacing: Theme.spXs
         Text {
+            Layout.row: 0
+            Layout.column: 0
+            Layout.fillWidth: ping.stacked
+            Layout.minimumWidth: 0
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: I18n.t("owners.toPing") + ": "
+            text: I18n.t("owners.toPing")
             color: Theme.text
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
@@ -220,19 +283,27 @@ ColumnLayout {
         }
         Text {
             objectName: "task-owners-ping-list"
+            Layout.row: ping.stacked ? 1 : 0
+            Layout.column: ping.stacked ? 0 : 1
+            Layout.columnSpan: ping.stacked ? 3 : 1
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             text: root.toPing.join(" ")
             textFormat: Text.PlainText
-            elide: Text.ElideRight
+            wrapMode: Text.Wrap
             color: Theme.text
             font.family: Theme.fontMono
             font.pixelSize: Theme.fsSm
         }
         Text {
             objectName: "task-owners-copy"
+            Layout.row: 0
+            Layout.column: 2
+            Layout.minimumHeight: Theme.px(24)
+            verticalAlignment: Text.AlignVCenter
             textFormat: Text.PlainText
             text: I18n.t("owners.copy")
-            color: copyCA.hovered ? Theme.text : Theme.textDim
+            color: copyCA.hovered || copyCA.keyboardFocused ? Theme.text : Theme.textMuted
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
             font.underline: true
@@ -241,6 +312,8 @@ ColumnLayout {
     }
     Text {
         objectName: "task-owners-allset"
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
         visible: root.report.found === true && root.requirements.length > 0 && root.toPing.length === 0
         textFormat: Text.PlainText
         text: I18n.t("owners.allSet")
@@ -248,24 +321,51 @@ ColumnLayout {
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
     }
-    RowLayout {
+    GridLayout {
+        Layout.fillWidth: true
+        columns: root.width < Theme.px(400) ? 1 : 2
         visible: !!root.reviewAddress.key && root.candidates.length > 0
         enabled: !root.reviewAddress.busy
-        QQC.ComboBox {
+        AppComboBox {
             id: reviewer
+            objectName: "task-owners-reviewer"
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             model: root.candidates
+            currentIndex: root.candidates.indexOf(root.activeReviewer)
+            displayText: root.activeReviewer || I18n.t("ticket.owners.reviewer")
             Accessible.name: I18n.t("owners.reviewer")
+            onActivated: index => { root.selectedReviewer = root.candidates[index] || ""; }
         }
         PillButton {
+            objectName: "task-owners-request"
             text: I18n.t("owners.request")
-            enabled: reviewer.currentText.length > 0
+            enabled: !!root.activeReviewer && !!root.reviewAddress.key && !root.reviewAddress.busy
             onClicked: {
-                confirmReview.snapshot = { task: root.taskId, key: root.reviewAddress.key, head: root.report.headSha,
-                                           url: root.report.prUrl, handle: reviewer.currentText, gitlab: root.gitlab };
+                if (!visible || !enabled) return;
+                confirmReview.snapshot = { owner: AppController.activeProfileId, identity: root.report.identity,
+                                           task: root.taskId, key: root.reviewAddress.key, head: root.report.headSha,
+                                           url: root.report.prUrl, handle: root.activeReviewer, gitlab: root.gitlab };
                 confirmReview.open();
             }
         }
+    }
+
+    SmallDialog {
+        id: fileList
+        objectName: "task-owners-file-list"
+        parent: QQC.Overlay.overlay
+        property var items: []
+        property string origin: ""
+        title: I18n.t("owners.files").arg(items.length)
+        eyebrow: origin && root.report.identity === origin ? root.report.label : ""
+        fact: items.join("\n")
+        factColor: Theme.text
+        onClosed: { items = []; origin = ""; }
+        onOpened: closeFiles.forceActiveFocus(Qt.TabFocusReason)
+        buttons: [
+            PillButton { id: closeFiles; text: I18n.t("review.close"); onClicked: fileList.close() }
+        ]
     }
 
     // A long project URL or translated title may wrap on a narrow screen.
@@ -276,13 +376,16 @@ ColumnLayout {
         parent: QQC.Overlay.overlay
         property var snapshot: ({})
         readonly property bool current: !!snapshot.key && root.taskId === snapshot.task
+            && AppController.activeProfileId === snapshot.owner && root.report.identity === snapshot.identity
             && root.reviewAddress.key === snapshot.key && root.report.headSha === snapshot.head
-            && root.report.prUrl === snapshot.url && root.toPing.includes(snapshot.handle)
+            && root.report.prUrl === snapshot.url && root.activeReviewer === snapshot.handle
+            && root.candidates.includes(snapshot.handle)
         title: I18n.t("owners.request")
         factColor: Theme.text
         fact: I18n.t("owners.confirm").arg(snapshot.handle || "") + "\n"
             + (snapshot.url || "") + "\n" + (snapshot.head || "")
             + (snapshot.gitlab ? "\n\n" + I18n.t("owners.keep") : "")
+            + (current ? "" : "\n\n" + I18n.t("ticketForm.changed"))
         onOpened: reviewCancel.forceActiveFocus(Qt.TabFocusReason)
         onClosed: snapshot = ({})
         buttons: [

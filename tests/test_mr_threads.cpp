@@ -13,6 +13,7 @@
 #include "net/FeatureGate.h"
 #include "undo/JsonFields.h"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 
@@ -329,7 +330,7 @@ const QByteArray kGithubAnswer = R"({"data":{"viewer":{"login":"fin"},"repositor
    "head":{"nodes":[{"author":{"login":"fin"}}]},
    "comments":{"totalCount":25,"pageInfo":{"hasPreviousPage":true,"startCursor":"earlier"},"nodes":[
      {"databaseId":9,"author":{"login":"ira"},"body":"ok?","createdAt":"2026-10-20T10:00:00Z","url":"https://github.com/o/r/pull/7#discussion_r9"}]}},
-  {"id":"T2","isResolved":true,"path":"src/b.cpp","line":3,
+  {"id":"T2","isResolved":true,"viewerCanUnresolve":true,"path":"src/b.cpp","line":3,
    "head":{"nodes":[{"author":{"login":"ira"}}]},
    "comments":{"totalCount":1,"nodes":[
      {"databaseId":10,"author":{"login":"ira"},"body":"nit","createdAt":"2026-10-20T10:00:00Z","url":"https://github.com/o/r/pull/7#discussion_r10"}]}}]},
@@ -351,11 +352,17 @@ TEST(MrThreadsParse, GitlabDiscussionsEveryPageSystemNotesAndNoteLinks) {
   const MrThread& d1 = f.threads.at(0);
   EXPECT_TRUE(d1.resolvable);
   EXPECT_FALSE(d1.resolved);
+  EXPECT_TRUE(d1.canResolve);
+  EXPECT_FALSE(d1.canReopen);
+  EXPECT_FALSE(d1.lastStamp.isEmpty());
   EXPECT_EQ(d1.path, QStringLiteral("src/webhooks/retry.cpp"));
   EXPECT_EQ(d1.line, 88);
   EXPECT_EQ(d1.notes.size(), 3);
   EXPECT_EQ(d1.notes.at(2).url, QStringLiteral("https://gl/g/app/-/merge_requests/482#note_103"));
   EXPECT_TRUE(f.threads.at(1).resolved);
+  EXPECT_TRUE(f.threads.at(1).canReopen);
+  EXPECT_FALSE(f.threads.at(1).canResolve);
+  EXPECT_FALSE(f.threads.at(1).canReply);
   EXPECT_FALSE(f.threads.at(2).resolvable);
   int pushes = 0;
   int asked = 0;
@@ -384,6 +391,109 @@ TEST(MrThreadsParse, GitlabDiscussionsEveryPageSystemNotesAndNoteLinks) {
   EXPECT_FALSE(bad);
 }
 
+TEST(MrThreadsParse, GitlabDeletedLineAndPublicAuthorMetadata) {
+  const QByteArray raw = R"([{"id":"d3","notes":[
+    {"id":800,"body":"Please keep this","created_at":"2026-10-25T10:00:00Z",
+     "type":"DiffNote","resolvable":true,
+     "author":{"name":"Emma Knight","username":"emma","avatar_url":"/uploads/-/emma.png",
+               "public_email":"e@example.invalid","email":"private@example.invalid"},
+     "position":{"new_path":"new.cpp","new_line":null,"old_path":"old.cpp","old_line":22,"head_sha":"abc"}},
+    {"id":801,"body":"Done","author":{"username":"dev","email":"hidden@example.invalid"},
+     "created_at":"2026-10-25T10:04:00Z"}]}])";
+  bool ok = false;
+  const auto result = parseGitlabDiscussions(raw, QStringLiteral("https://gl/g/app/-/merge_requests/8"), &ok);
+  ASSERT_TRUE(ok);
+  ASSERT_EQ(result.threads.size(), 1);
+  const auto& thread = result.threads.first();
+  ASSERT_EQ(thread.notes.size(), 2);
+  EXPECT_EQ(thread.side, QStringLiteral("LEFT"));
+  EXPECT_EQ(thread.path, QStringLiteral("old.cpp"));
+  EXPECT_EQ(thread.line, 22);
+  EXPECT_EQ(thread.diffHead, QStringLiteral("abc"));
+  const auto& author = thread.notes.first();
+  EXPECT_EQ(author.author, QStringLiteral("emma"));
+  EXPECT_EQ(author.displayName, QStringLiteral("Emma Knight"));
+  EXPECT_EQ(author.avatar, QStringLiteral("/uploads/-/emma.png"));
+  EXPECT_EQ(author.email, QStringLiteral("e@example.invalid"));
+  EXPECT_TRUE(thread.notes.last().email.isEmpty());
+}
+
+TEST(MrThreadsParse, GitlabRangesMustBelongToTheSameSideAndEndAtThePosition) {
+  const QByteArray raw = R"([{"id":"d3","notes":[{"id":800,"body":"Range",
+    "position":{"new_path":"new.cpp","old_path":"old.cpp","old_line":22,"new_line":null,"head_sha":"abc",
+    "line_range":{"start":{"old_line":18,"type":"old"},"end":{"old_line":22,"type":"old"}}}}]}])";
+  const auto left = parseGitlabDiscussions(raw, {});
+  ASSERT_EQ(left.threads.size(), 1);
+  EXPECT_EQ(left.threads.first().path, "old.cpp");
+  EXPECT_EQ(left.threads.first().side, "LEFT");
+  EXPECT_EQ(left.threads.first().startLine, 18);
+  EXPECT_EQ(left.threads.first().line, 22);
+  const QByteArray rightData = R"([{"id":"d3","notes":[{"id":801,"body":"Range",
+    "position":{"new_path":"new.cpp","old_path":"old.cpp","old_line":null,"new_line":26,"head_sha":"abc",
+    "line_range":{"start":{"new_line":23,"old_line":19},"end":{"new_line":26,"type":"new"}}}}]}])";
+  const auto right = parseGitlabDiscussions(rightData, {});
+  ASSERT_EQ(right.threads.size(), 1);
+  EXPECT_EQ(right.threads.first().path, "new.cpp");
+  EXPECT_EQ(right.threads.first().startLine, 23);
+  EXPECT_EQ(right.threads.first().line, 26);
+  for(const auto& changed : {QByteArray(raw).replace(R"("old_line":18)", R"("old_line":22)"),
+                             QByteArray(raw).replace(R"("old_line":18,"type":"old")", R"("old_line":18,"type":"new")"),
+                             QByteArray(raw).replace(R"("old_line":22,"type":"old")", R"("old_line":27,"type":"old")")}) {
+    const auto single = parseGitlabDiscussions(changed, {});
+    ASSERT_EQ(single.threads.size(), 1);
+    EXPECT_EQ(single.threads.first().startLine, 0);
+    EXPECT_EQ(single.threads.first().line, 22);
+  }
+}
+
+TEST(MrThreadsParse, GithubKeepsTheOriginalAndCurrentRangesSeparate) {
+  QByteArray answer = kGithubAnswer;
+  answer.replace(
+      R"("line":12,)",
+      R"("line":12,"startLine":8,"originalLine":55,"originalStartLine":52,"diffSide":"LEFT","startDiffSide":"LEFT","isOutdated":false,)");
+  const auto current = parseGithubThreads(answer);
+  ASSERT_EQ(current.threads.size(), 3);
+  const auto& thread = current.threads.first();
+  EXPECT_FALSE(thread.outdated);
+  EXPECT_EQ(thread.startLine, 8);
+  EXPECT_EQ(thread.line, 12);
+  EXPECT_EQ(thread.originalStartLine, 52);
+  EXPECT_EQ(thread.originalLine, 55);
+  const auto missing = parseGithubThreads(QByteArray(answer).replace(R"("line":12)", R"("line":null)"));
+  ASSERT_EQ(missing.threads.size(), 3);
+  EXPECT_TRUE(missing.threads.first().outdated);
+  EXPECT_EQ(missing.threads.first().line, 55);
+  EXPECT_EQ(missing.threads.first().startLine, 52);
+  const auto mixed = parseGithubThreads(QByteArray(answer).replace(R"("startDiffSide":"LEFT")", R"("startDiffSide":"RIGHT")"));
+  ASSERT_EQ(mixed.threads.size(), 3);
+  EXPECT_EQ(mixed.threads.first().startLine, 0);
+  EXPECT_EQ(mixed.threads.first().originalStartLine, 0);
+}
+
+TEST(MrThreadsParse, GithubOutdatedThreadKeepsItsOwnHunk) {
+  QByteArray answer = kGithubAnswer;
+  answer.replace(R"("line":12,)", R"("line":null,"originalLine":55,"diffSide":"LEFT","isOutdated":true,)");
+  answer.replace(R"("author":{"login":"fin"})",
+                 R"("author":{"login":"fin"},"diffHunk":"@@ -55 +55 @@\n-old\n+new","originalCommit":{"oid":"was"})");
+  answer.replace(R"("author":{"login":"ira"},"body":"ok?")",
+                 R"("author":{"login":"ira","name":"Ira F.","email":"i@example.invalid","avatarUrl":"image"},"body":"ok?")");
+  bool ok = false;
+  const auto result = parseGithubThreads(answer, &ok);
+  ASSERT_TRUE(ok);
+  ASSERT_EQ(result.threads.size(), 3);
+  const auto& thread = result.threads.first();
+  EXPECT_TRUE(thread.outdated);
+  EXPECT_EQ(thread.line, 55);
+  EXPECT_EQ(thread.originalLine, 55);
+  EXPECT_EQ(thread.side, QStringLiteral("LEFT"));
+  EXPECT_EQ(thread.diffHead, QStringLiteral("was"));
+  EXPECT_TRUE(thread.hunk.contains(QStringLiteral("\n-old")));
+  ASSERT_FALSE(thread.notes.isEmpty());
+  EXPECT_EQ(thread.notes.first().displayName, QStringLiteral("Ira F."));
+  EXPECT_EQ(thread.notes.first().email, QStringLiteral("i@example.invalid"));
+  EXPECT_EQ(thread.notes.first().avatar, QStringLiteral("image"));
+}
+
 TEST(MrThreadsParse, GithubGraphqlThreadsConversationAndTimeline) {
   bool ok = false;
   const MrThreadFacts f = parseGithubThreads(kGithubAnswer, &ok);
@@ -395,9 +505,15 @@ TEST(MrThreadsParse, GithubGraphqlThreadsConversationAndTimeline) {
   EXPECT_EQ(f.threads.at(0).before, QStringLiteral("earlier"));
   EXPECT_TRUE(f.threads.at(0).canReply);
   EXPECT_FALSE(f.threads.at(0).canResolve);
+  EXPECT_FALSE(f.threads.at(0).canReopen);
+  EXPECT_FALSE(f.threads.at(0).lastStamp.isEmpty());
   EXPECT_TRUE(f.threads.at(1).before.isEmpty());
   EXPECT_TRUE(githubThreadsQuery(QStringLiteral("o"), QStringLiteral("r"), 7).contains("fullDatabaseId"));
+  EXPECT_TRUE(githubThreadsQuery(QStringLiteral("o"), QStringLiteral("r"), 7).contains("viewerCanUnresolve"));
   EXPECT_TRUE(f.threads.at(1).resolved);
+  EXPECT_TRUE(f.threads.at(1).canReopen);
+  EXPECT_FALSE(f.threads.at(1).canResolve);
+  EXPECT_FALSE(f.threads.at(1).canReply);
   const ThreadVerdict v = judgeThread(f.threads.at(0), kMe, QStringLiteral("ira"));
   EXPECT_EQ(v.wait, ThreadWait::OnMe);
   EXPECT_EQ(v.reason, QStringLiteral("replied"));
@@ -477,6 +593,49 @@ WatchedMr glMr(const FakeHttpServer& server, const char* updated, int notes) {
   m.me = kMe;
   m.open = true;
   return m;
+}
+
+WatchedMr ghMr(const FakeHttpServer& server) {
+  auto mr = glMr(server, "2026-10-20T12:00:00Z", -1);
+  mr.url = QStringLiteral("https://ghe.corp/o/r/pull/7");
+  mr.auth = github(server);
+  mr.project = QStringLiteral("o/r");
+  mr.number = 7;
+  return mr;
+}
+
+QByteArray ghPage(int page, int total, int remaining = 1200) {
+  auto data = QJsonDocument::fromJson(kGithubAnswer).object().value("data").toObject();
+  auto project = data.value("repository").toObject();
+  auto pr = project.value("pullRequest").toObject();
+  if(page > 1) {
+    pr.remove("comments");
+    pr.remove("timelineItems");
+  }
+  pr["id"] = "PR7";
+  pr["number"] = 7;
+  pr["updatedAt"] = "2026-10-20T12:00:00Z";
+  pr["headRefOid"] = "head01";
+  const auto model = pr.value("reviewThreads").toObject().value("nodes").toArray().first().toObject();
+  QJsonArray rows;
+  for(int n = (page - 1) * 100 + 1; n <= qMin(page * 100, total); ++n) {
+    auto item = model;
+    item["id"] = QStringLiteral("R%1").arg(n);
+    auto comments = model.value("comments").toObject();
+    auto note = comments.value("nodes").toArray().first().toObject();
+    note["databaseId"] = 3000 + n;
+    comments["nodes"] = QJsonArray{note};
+    item["comments"] = comments;
+    rows.append(item);
+  }
+  const QJsonObject info{{"hasNextPage", page * 100 < total}, {"endCursor", QStringLiteral("cursor%1").arg(page)}};
+  pr["reviewThreads"] = QJsonObject{{"totalCount", total}, {"nodes", rows}, {"pageInfo", info}};
+  project["pullRequest"] = pr;
+  project["nameWithOwner"] = "o/r";
+  data["repository"] = project;
+  data["viewer"] = QJsonObject{{"id", "actor1"}, {"login", "fin"}};
+  data["rateLimit"] = QJsonObject{{"cost", 3}, {"remaining", remaining}};
+  return QJsonDocument(QJsonObject{{"data", data}}).toJson(QJsonDocument::Compact);
 }
 
 const QByteArray kDiscussions = "/api/v4/projects/tel%2Fapp/merge_requests/482/discussions";
@@ -611,6 +770,163 @@ TEST(MrThreadWatchRequests, GithubThreadsAreOneGraphqlReadAndAMutationNeverLeave
   EXPECT_EQ(server.requests().size(), 1) << "a mutation is refused before it is sent";
   EXPECT_EQ(forgeGraphqlUrl(QStringLiteral("https://api.github.com")), QStringLiteral("https://api.github.com/graphql"));
   EXPECT_EQ(forgeGraphqlUrl(QStringLiteral("https://ghe.corp/api/v3")), QStringLiteral("https://ghe.corp/api/graphql"));
+}
+
+TEST(MrThreadWatchRequests, GithubReadsFurtherPagesOnceAndKeepsOneConversationAndOneTimeline) {
+  ManualClock clock;
+  FakeHttpServer server;
+  server.routeSequence("POST /api/graphql", {{200, ghPage(1, 201), {}}, {200, ghPage(2, 201), {}}, {200, ghPage(3, 201), {}}});
+  ForgeApi api;
+  MrThreadWatch watch(&api);
+  const auto request = ghMr(server);
+  for(int i = 0; i < 60; ++i) {
+    watch.sync({request});
+    settle(watch);
+    clock.advanceMinutes(1);
+  }
+  ASSERT_EQ(server.requests().size(), 3);
+  const auto facts = watch.factsFor(request.url);
+  ASSERT_TRUE(facts.ok);
+  EXPECT_FALSE(facts.partial);
+  EXPECT_EQ(facts.head, "head01");
+  ASSERT_EQ(facts.threads.size(), 202);
+  EXPECT_EQ(facts.threads[100].id, "R101");
+  EXPECT_EQ(facts.threads[200].id, "R201");
+  EXPECT_EQ(facts.threads.last().id, "conversation");
+  EXPECT_EQ(facts.events.size(), 3);
+  for(int page = 0; page < 3; ++page) {
+    const auto body = QJsonDocument::fromJson(server.requests().at(page).body).object();
+    const auto query = body.value("query").toString();
+    EXPECT_TRUE(query.startsWith("query"));
+    EXPECT_FALSE(query.contains("mutation"));
+    EXPECT_EQ(query.count('{'), query.count('}'));
+    EXPECT_TRUE(query.contains("startDiffSide"));
+    EXPECT_TRUE(query.contains("originalStartLine"));
+    EXPECT_TRUE(query.contains("rateLimit"));
+    EXPECT_EQ(query.contains("timelineItems"), page == 0);
+    EXPECT_EQ(query.contains("comments(last:50)"), page == 0);
+    const auto vars = body.value("variables").toObject();
+    EXPECT_EQ(vars.value("after").toString(), page ? QStringLiteral("cursor%1").arg(page) : QString());
+  }
+}
+
+TEST(MrThreadWatchRequests, GithubInterruptedOrInconsistentWalkPreservesTheConfirmedPageOnly) {
+  const auto second = ghPage(2, 101);
+  const QList<FakeHttpServer::Response> cases{{503, "{}", {}},
+                                              {200, R"({"errors":[{"message":"rate limit"}]})", {}},
+                                              {200, QByteArray(second).replace("head01", "head02"), {}},
+                                              {200, QByteArray(second).replace("actor1", "actor2"), {}},
+                                              {200, QByteArray(second).replace("o/r", "o/s"), {}},
+                                              {200, QByteArray(second).replace("PR7", "PR8"), {}},
+                                              {200, QByteArray(second).replace("R101", "R1"), {}},
+                                              {200, QByteArray(second).replace("12:00:00Z", "12:01:00Z"), {}},
+                                              {200, ghPage(2, 102), {}}};
+  for(const auto& last : cases) {
+    ManualClock clock;
+    FakeHttpServer server;
+    server.routeSequence("POST /api/graphql", {{200, ghPage(1, 101), {}}, last});
+    ForgeApi api;
+    MrThreadWatch watch(&api);
+    const auto request = ghMr(server);
+    for(int i = 0; i < 40; ++i) {
+      watch.sync({request});
+      settle(watch);
+      clock.advanceMinutes(1);
+    }
+    ASSERT_EQ(server.requests().size(), 2);
+    const auto facts = watch.factsFor(request.url);
+    ASSERT_TRUE(facts.ok);
+    EXPECT_TRUE(facts.partial);
+    ASSERT_EQ(facts.threads.size(), 101);
+    EXPECT_EQ(facts.threads.at(99).id, "R100");
+    EXPECT_EQ(facts.threads.last().id, "conversation");
+  }
+}
+
+TEST(MrThreadWatchRequests, GithubLowQuotaAndRepeatedCursorStopWithoutLooping) {
+  for(const bool limited : {false, true}) {
+    ManualClock clock;
+    FakeHttpServer server;
+    server.routeSequence("POST /api/graphql",
+                         {{200, ghPage(1, 305, limited ? 20 : 1000), {}}, {200, ghPage(2, 305).replace("cursor2", "cursor1"), {}}});
+    ForgeApi api;
+    MrThreadWatch watch(&api);
+    const auto request = ghMr(server);
+    watch.sync({request});
+    settle(watch);
+    const auto facts = watch.factsFor(request.url);
+    EXPECT_TRUE(facts.partial);
+    EXPECT_EQ(server.requests().size(), limited ? 1 : 2);
+    EXPECT_EQ(facts.threads.size(), limited ? 101 : 201);
+  }
+}
+
+TEST(MrThreadWatchRequests, GithubLargeRequestHasAPageCeilingAndSharedFollowupBudget) {
+  ManualClock clock;
+  FakeHttpServer server;
+  QList<FakeHttpServer::Response> sequence;
+  for(int n = 1; n <= 10; ++n) {
+    sequence.append({200, ghPage(n, 1001), {}});
+  }
+  sequence.append({200, ghPage(1, 1001), {}});
+  sequence.append({200, ghPage(1, 1001).replace("head01", "head02"), {}});
+  server.routeSequence("POST /api/graphql", sequence);
+  ForgeApi api;
+  MrThreadWatch watch(&api);
+  const auto request = ghMr(server);
+  watch.sync({request});
+  ASSERT_TRUE(heap::testing::waitUntil(
+      [&watch]() {
+        return !watch.busy();
+      },
+      10000));
+  EXPECT_EQ(server.requests().size(), 10);
+  EXPECT_TRUE(watch.factsFor(request.url).partial);
+  EXPECT_EQ(watch.factsFor(request.url).threads.size(), 1001);
+  watch.invalidate(request.url);
+  watch.sync({request});
+  settle(watch);
+  EXPECT_EQ(server.requests().size(), 11);
+  EXPECT_TRUE(watch.factsFor(request.url).partial);
+  EXPECT_EQ(watch.factsFor(request.url).threads.size(), 1001);
+  watch.invalidate(request.url);
+  watch.sync({request});
+  settle(watch);
+  EXPECT_EQ(server.requests().size(), 12);
+  EXPECT_EQ(watch.factsFor(request.url).threads.size(), 101);
+  EXPECT_EQ(watch.factsFor(request.url).head, "head02");
+}
+
+TEST(MrThreadWatchRequests, GitlabRepeatingPageDoesNotDuplicateThreadsOrKeepPolling) {
+  ManualClock clock;
+  FakeHttpServer server;
+  server.route("GET " + kDiscussions, {200, kGitlabPage1, {{"X-Next-Page", "2"}}});
+  ForgeApi api;
+  MrThreadWatch watch(&api);
+  const auto request = glMr(server, "2026-10-20T12:00:00Z", 3);
+  watch.sync({request});
+  settle(watch);
+  const auto facts = watch.factsFor(request.url);
+  EXPECT_EQ(server.requests().size(), 2);
+  EXPECT_TRUE(facts.ok);
+  EXPECT_TRUE(facts.partial);
+  EXPECT_EQ(facts.threads.size(), parseGitlabDiscussions(kGitlabPage1, {}).threads.size());
+}
+
+TEST(MrThreadWatchRequests, GitlabFailedSecondPageRetainsVisibleDiscussionsAndMarksTheListPartial) {
+  ManualClock clock;
+  FakeHttpServer server;
+  server.routeSequence("GET " + kDiscussions, {{200, kGitlabPage1, {{"X-Next-Page", "2"}}}, {503, "{}", {}}});
+  ForgeApi api;
+  MrThreadWatch watch(&api);
+  const auto request = glMr(server, "2026-10-20T12:00:00Z", 3);
+  watch.sync({request});
+  settle(watch);
+  const auto facts = watch.factsFor(request.url);
+  EXPECT_EQ(server.requests().size(), 2);
+  EXPECT_TRUE(facts.ok);
+  EXPECT_TRUE(facts.partial);
+  EXPECT_FALSE(facts.threads.isEmpty());
 }
 
 TEST(MrThreadWatchRequests, PausedAfterFailingNothingIsReadForDaysButOneProbeADay) {

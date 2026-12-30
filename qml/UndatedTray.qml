@@ -3,16 +3,17 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Basic
 import TodoCpp
+import "Reschedule.js" as Resched
 
-// "Without a date" (APP-264): the tasks with no plan and no deadline, beside
-// the calendar that has the days and hours for them. Drag one onto an hour or
-// a day, or pick it and click the slot (or use the schedule shortcut).
-// The same rule as "is:undated" in the list and the count on Today, narrowed
-// by the section's query. Empty, it is not there at all.
+// The same tray handles tasks without a date and tasks due in the visible
+// grid. The former need a plan, the latter a focus block. Keep one keyboard,
+// pointer and drag implementation for both routes into the calendar.
 Rectangle {
     id: root
     objectName: "undated-tray"
 
+    property bool includeUndated: true
+    property var deadlineItems: []
     property string searchText: ""
     property var prioritiesFilter: ({})
     // Narrow beside a tight grid: slimmer margins, the hint left out, so
@@ -28,7 +29,7 @@ Rectangle {
     implicitWidth: Theme.px(260)
 
     property bool hostVisible: true
-    ChangeTick { id: taskTick; active: root.hostVisible }
+    ChangeTick { id: taskTick; active: root.hostVisible && root.includeUndated }
     Connections {
         target: AppController.tasks
         function onDataChanged() { taskTick.bump() }
@@ -38,18 +39,62 @@ Rectangle {
     }
     // The revision is read in the expression itself: an unused local that
     // only reads it is dropped by the compiler, and with it the dependency.
-    readonly property var queried: taskTick.rev >= 0 ? AppController.undatedTasks(root.searchText) : []
-    readonly property var items: Object.keys(root.prioritiesFilter).some(k => root.prioritiesFilter[k])
+    readonly property var queried: root.includeUndated && taskTick.rev >= 0 ? AppController.undatedTasks(root.searchText) : []
+    readonly property var undatedItems: Object.keys(root.prioritiesFilter).some(k => root.prioritiesFilter[k])
         ? root.queried.filter(t => root.prioritiesFilter[t.priority]) : root.queried
+    property bool _wantsFocus: false
+    readonly property bool both: root.undatedItems.length > 0 && root.deadlineItems.length > 0
+    readonly property bool focusMode: root.deadlineItems.length > 0 && (root._wantsFocus || !root.undatedItems.length)
+    readonly property var items: root.focusMode ? root.deadlineItems : root.undatedItems
     readonly property int count: root.items.length
+    readonly property int totalCount: root.undatedItems.length + root.deadlineItems.length
+    onFocusModeChanged: {
+        root.armedId = "";
+        root.cancelDrag();
+        if (findField) findField.clear();
+    }
     // A long tray gets its own find field (100+ tasks are a scroll otherwise).
-    readonly property bool findable: root.count > 12
+    readonly property bool findable: root.count > 12 || findField.text.length > 0
     readonly property var shown: {
         const needle = findField.text.trim().toLowerCase();
         if (!root.findable || needle.length === 0) return root.items;
         return root.items.filter(t => (t.id + " " + t.title).toLowerCase().indexOf(needle) >= 0);
     }
-    onItemsChanged: if (root.armedId && !root.items.some(t => t.id === root.armedId)) root.armedId = ""
+    onShownChanged: {
+        if (root.armedId && !root.shown.some(t => t.id === root.armedId)) root.armedId = "";
+        if (root._dragging && !root.shown.some(t => t.id === ghost.taskId)) root.cancelDrag();
+    }
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() {
+            root.cancelDrag();
+            root.armedId = "";
+            root._wantsFocus = false;
+            findField.clear();
+            taskTick.bump();
+        }
+    }
+    onVisibleChanged: {
+        if (!visible) { root.cancelDrag(); root.armedId = ""; }
+    }
+    function focusSearch() {
+        if (root.findable) { findField.forceActiveFocus(); findField.selectAll(); }
+        else root.focusRow(0);
+    }
+    function cancelDrag() {
+        if (!root._dragging || root._dropping || root._cancelled) return false;
+        ghost.Drag.cancel();
+        root._cancelled = true;
+        return true;
+    }
+    Keys.onShortcutOverride: e => {
+        if (e.key === Qt.Key_Escape && (root._dragging || root.armedId)) e.accepted = true;
+    }
+    Keys.onEscapePressed: e => {
+        if (root.cancelDrag()) e.accepted = true;
+        else if (root.armedId) { root.armedId = ""; e.accepted = true; }
+        else e.accepted = false;
+    }
 
     // Down / Up (j / k) walk the rows' key stops, so S on any of them asks
     // when: the list's own arrows put focus on a bare row, where S was the
@@ -80,66 +125,109 @@ Rectangle {
         color: Theme.border
     }
 
-    ColumnLayout {
+    readonly property bool across: root.compact && root.width >= Theme.px(430)
+    GridLayout {
+        columns: root.across ? 2 : 1
         anchors.fill: parent
         anchors.leftMargin: root.compact ? Theme.spSm : Theme.spXl
         anchors.rightMargin: root.compact ? Theme.spXs : Theme.spLg
-        anchors.topMargin: Theme.spLg
-        spacing: Theme.spXs
+        anchors.topMargin: root.compact ? Theme.spXs : Theme.spLg
+        rowSpacing: Theme.spXs
+        columnSpacing: Theme.spLg
 
-        // A compact tray elides its title before the count goes off the edge.
-        RowLayout {
-            Layout.fillWidth: true
+        ColumnLayout {
+            Layout.fillWidth: !root.across
+            Layout.preferredWidth: root.across ? Math.min(Theme.px(198), root.width * 0.35) : -1
+            Layout.alignment: Qt.AlignTop
             spacing: Theme.spXs
-            Text {
-                objectName: "undated-tray-title"
+            // A compact tray elides its title before the count goes off the edge.
+            AppComboBox {
+                objectName: "tray-group"
+                visible: root.both
+                compact: true
                 Layout.fillWidth: true
-                Layout.maximumWidth: implicitWidth
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-                text: I18n.t("tray.title") + (root.plain ? " · " + root.count : "")
-                color: root.plain ? Theme.textDim : Theme.text
-                font.pixelSize: Theme.fsMd
-                font.weight: root.plain ? Theme.fwBody : Theme.fwHeading
-                font.features: Theme.tabularNums
+                Layout.minimumWidth: 0
+                model: [I18n.t("tray.title") + " · " + root.undatedItems.length,
+                        I18n.t("tray.withDue") + " · " + root.deadlineItems.length]
+                currentIndex: model.length > 1 && root.focusMode ? 1 : 0
+                onActivated: index => {
+                    root._wantsFocus = index === 1;
+                    Qt.callLater(() => { if (root.visible) root.focusRow(0); });
+                }
+            }
+            RowLayout {
+                visible: !root.both
+                Layout.fillWidth: true
+                spacing: Theme.spXs
+                Text {
+                    objectName: "undated-tray-title"
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: implicitWidth
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                text: I18n.t(root.focusMode ? "tray.withDue" : "tray.title") + (root.plain ? " · " + root.shown.length : "")
+                    color: root.plain ? Theme.textDim : Theme.text
+                    font.pixelSize: Theme.fsMd
+                    font.weight: root.plain ? Theme.fwBody : Theme.fwHeading
+                    font.features: Theme.tabularNums
+                }
+                Text {
+                    objectName: "undated-tray-count"
+                    visible: !root.plain
+                    textFormat: Text.PlainText
+                text: root.shown.length
+                    color: Theme.textDim
+                    font.pixelSize: Theme.fsMd
+                    font.features: Theme.tabularNums
+                }
             }
             Text {
-                objectName: "undated-tray-count"
-                visible: !root.plain
+                visible: !root.plain && !root.compact
+                Layout.fillWidth: true
                 textFormat: Text.PlainText
-                text: root.count
+                text: root.focusMode ? I18n.t("tray.focus")
+                                     : I18n.keyHint("task.schedule", "tray.hint", "tray.hint.drag")
                 color: Theme.textDim
-                font.pixelSize: Theme.fsMd
-                font.features: Theme.tabularNums
+                font.pixelSize: Theme.fsXs
+                wrapMode: Text.Wrap
+            }
+            DesktopField {
+                id: findField
+                objectName: "undated-tray-find"
+                visible: root.findable
+                Layout.fillWidth: true
+                placeholderText: I18n.t("tray.find")
+                Accessible.name: placeholderText
+                Keys.onDownPressed: e => e.accepted = root.focusRow(0)
+                Keys.onEscapePressed: e => {
+                    if (findField.text.length) { findField.clear(); e.accepted = true; }
+                    else e.accepted = false;
+                }
+                onAccepted: root.focusRow(0)
+                color: Theme.text
+                placeholderTextColor: Theme.textDim
+                font.pixelSize: Theme.fsSm
+                background: FieldFrame {}
             }
         }
-        Text {
-            visible: !root.plain && !root.compact
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: I18n.keyHint("task.schedule", "tray.hint", "tray.hint.drag")
-            color: Theme.textDim
-            font.pixelSize: Theme.fsXs
-            wrapMode: Text.Wrap
-        }
-        DesktopField {
-            id: findField
-            objectName: "undated-tray-find"
-            visible: root.findable
-            Layout.fillWidth: true
-            placeholderText: I18n.t("tray.find")
-            color: Theme.text
-            placeholderTextColor: Theme.textDim
-            font.pixelSize: Theme.fsSm
-            background: FieldFrame {}
+        PillButton {
+            id: clearSearch
+            objectName: "undated-clear-search"
+            visible: root.findable && root.shown.length === 0
+            text: I18n.t("docs.a11y.clearSearch")
+            small: true
+            Layout.maximumWidth: parent.width
+            Layout.alignment: Qt.AlignTop
+            onClicked: { findField.clear(); root.focusSearch(); }
         }
 
         ListView {
             id: list
             objectName: "undated-tray-list"
+            visible: !clearSearch.visible
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.topMargin: Theme.spSm
+            Layout.topMargin: root.compact ? 0 : Theme.spSm
             clip: true
             model: root.shown
             boundsBehavior: Flickable.StopAtBounds
@@ -149,9 +237,14 @@ Rectangle {
                 id: row
                 required property var modelData
                 required property int index
-                objectName: "undated-" + row.modelData.id
+                readonly property string taskId: row.modelData.id
+                readonly property string deadline: root.focusMode && row.modelData.deadline
+                    ? I18n.fmtDate(row.modelData.deadline, "weekdayDay")
+                        + (row.modelData.dueHasTime ? " " + I18n.fmtTime(row.modelData.dueAt) : "") : ""
+                objectName: (root.focusMode ? "unscheduled-" : "undated-") + row.taskId
                 width: list.width
-                height: Theme.px(34)
+                readonly property bool wide: root.across && row.width >= Theme.px(360)
+                height: Theme.px(root.focusMode && !row.wide ? 50 : 34)
                 readonly property bool armed: root.armedId === row.modelData.id
                 Connections {
                     target: root
@@ -181,15 +274,32 @@ Rectangle {
                     anchors.rightMargin: Theme.spXs
                     spacing: Theme.spSm
                     StatusRing {
-                        category: row.modelData.category || "todo"
+                        category: row.modelData.category || AppController.statusCategory(row.modelData.status)
                     }
-                    Text {
+                    GridLayout {
+                        columns: row.wide ? 2 : 1
                         Layout.fillWidth: true
-                        text: row.modelData.title
-                        textFormat: Text.PlainText
-                        color: Theme.text
-                        font.pixelSize: Theme.fsSm
-                        elide: Text.ElideRight
+                        rowSpacing: 0
+                        columnSpacing: Theme.spSm
+                        Text {
+                            Layout.fillWidth: true
+                            text: row.modelData.title
+                            textFormat: Text.PlainText
+                            color: Theme.text
+                            font.pixelSize: Theme.fsSm
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            Layout.fillWidth: !row.wide
+                            Layout.maximumWidth: row.wide ? row.width * 0.5 : Infinity
+                            visible: !!row.deadline
+                            text: row.deadline ? I18n.t("cal.dueColon") + " " + row.deadline + " · "
+                                               + I18n.fmtMinutes(row.modelData.blockMinutes) : ""
+                            textFormat: Text.PlainText
+                            color: Theme.textDim
+                            font.pixelSize: Theme.fsXs
+                            elide: Text.ElideRight
+                        }
                     }
                 }
                 // The focused row owns both single keys and rebound chords.
@@ -197,7 +307,7 @@ Rectangle {
                 ClickArea {
                     id: rowKey
                     objectName: "undated-key-" + row.modelData.id
-                    label: row.modelData.title
+                    label: row.modelData.title + (row.deadline ? " · " + I18n.t("cal.dueColon") + " " + row.deadline : "")
                     showTip: false
                     acceptedButtons: Qt.NoButton
                     onActivated: root.armedId = row.armed ? "" : row.modelData.id
@@ -234,20 +344,44 @@ Rectangle {
                 // opens it, a drag carries it onto the grid.
                 MouseArea {
                     id: rowArea
+                    ToolTip.visible: containsMouse && !pressed && !root._dragging
+                    ToolTip.delay: 450
+                    ToolTip.text: row.taskId + " · " + rowKey.label
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     drag.target: ghost
                     drag.threshold: 6
-                    onPressed: (mouse) => {
+                    function moveGhost(mouse) {
                         const p = rowArea.mapToItem(root, mouse.x, mouse.y);
+                        ghost.x = p.x - ghost.Drag.hotSpot.x;
+                        ghost.y = p.y - ghost.Drag.hotSpot.y;
+                    }
+                    onPressed: (mouse) => {
+                        rowKey.forceActiveFocus(Qt.MouseFocusReason);
+                        root._cancelled = false;
+                        ghost.owner = AppController.activeProfileId;
+                        ghost.bookFocus = root.focusMode;
+                        ghost.planVersion = Resched.planStamp(AppController.taskById(row.taskId));
                         ghost.taskId = row.modelData.id;
                         ghost.title = row.modelData.title;
-                        ghost.x = p.x - Theme.spMd;
-                        ghost.y = p.y - ghost.height / 2;
+                        rowArea.moveGhost(mouse);
                     }
-                    onReleased: if (ghost.Drag.active) ghost.Drag.drop()
+                    // MouseArea anchors its drag to the point where the threshold
+                    // was crossed. A fast pointer can move an entire slot by then.
+                    onPositionChanged: mouse => {
+                        if (rowArea.drag.active && !root._cancelled) rowArea.moveGhost(mouse);
+                    }
+                    onCanceled: root.cancelDrag()
+                    onReleased: mouse => {
+                        if (root._cancelled || !ghost.Drag.active) return;
+                        rowArea.moveGhost(mouse);
+                        // Committing a plan removes this row while drop() runs.
+                        root._dropping = true;
+                        try { ghost.Drag.drop(); } finally { root._dropping = false; }
+                    }
                     onClicked: {
+                        if (root._cancelled) return;
                         rowKey.forceActiveFocus(Qt.MouseFocusReason);
                         rowKey.activated();
                     }
@@ -268,14 +402,18 @@ Rectangle {
     }
 
     // What a drag carries: the grid's DropArea reads `taskId`, and
-    // `plainSchedule` tells it to plan the task rather than book a block.
+    // Freeze the intent and plan at mouse-down, before the tray can change.
     property bool _dragging: false
+    property bool _cancelled: false
+    property bool _dropping: false
     Rectangle {
         id: ghost
         objectName: "undated-ghost"
         property string taskId: ""
+        property string owner: ""
         property string title: ""
-        readonly property bool plainSchedule: true
+        property bool bookFocus: false
+        property string planVersion: ""
         visible: ghost.Drag.active
         z: 100
         width: Math.min(Theme.px(220), ghostText.implicitWidth + 2 * Theme.spMd)
@@ -284,7 +422,7 @@ Rectangle {
         color: Theme.panel2
         border.color: Theme.accent
         border.width: 1
-        Drag.active: root._dragging
+        Drag.active: root._dragging && !root._cancelled
         Drag.source: ghost
         Drag.hotSpot.x: Theme.spMd
         Drag.hotSpot.y: ghost.height / 2

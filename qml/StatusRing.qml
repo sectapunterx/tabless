@@ -31,6 +31,10 @@ Item {
     property string _lastCategory: ""
     readonly property bool popping: popAnim.running
     function _settle() {
+        if (popAnim.running && (root.subject !== root._lastSubject || root.category !== "done")) {
+            popAnim.stop();
+            shape.scale = 1;
+        }
         if (root.subject.length > 0 && root.subject === root._lastSubject
                 && root.category === "done" && root._lastCategory !== "done"
                 && Theme.motion > 0)
@@ -54,7 +58,7 @@ Item {
     readonly property bool _dashed: category === "backlog" || category === "orphan"
 
     Accessible.role: Accessible.Graphic
-    Accessible.name: I18n.t("status.stage." + category)
+    Accessible.name: I18n.t("status.stage." + category) + (repeats ? " · " + I18n.t("taskdoc.prop.repeat") : "")
 
     Shape {
         id: shape

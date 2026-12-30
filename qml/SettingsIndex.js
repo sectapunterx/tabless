@@ -73,10 +73,6 @@ var ITEMS = [
     ["appearance", "row", "settings.appearance.scale"],
     ["appearance", "row", "settings.appearance.font"],
     ["appearance", "row", "settings.appearance.contrast"],
-    ["appearance", "group", "settings.appearance.group.window"],
-    ["appearance", "row", "settings.system.closeToTray"],
-    ["appearance", "row", "settings.system.startAtLogin"],
-    ["appearance", "row", "settings.system.startMinimized"],
     ["appearance", "row", "settings.appearance.cursorColor"],
     ["appearance", "group", "settings.notes.group"],
     ["appearance", "row", "settings.notes.textWidth"],
@@ -131,6 +127,7 @@ var ITEMS = [
     ["notifications", "row", "settings.notif.blockedDigest"],
     ["notifications", "row", "settings.notif.weeklyRecap"],
     ["notifications", "row", "settings.sound.volume"],
+    ["notifications", "row", "settings.notif.soundOnPing"],
     ["notifications", "row", "settings.sound.meeting"],
     ["notifications", "row", "settings.sound.meetingMinutes"],
     ["safety", "group", "settings.safety.group.history"],
@@ -163,6 +160,8 @@ var ITEMS = [
     ["shortcuts", "row", "settings.shortcuts.mouseHints"],
     ["shortcuts", "row", "settings.keys.resetAll"],
     ["integrations", "group", "settings.trk.group.sync"],
+    ["integrations", "group", "settings.trk.group.access"],
+    ["integrations", "group", "settings.trk.group.cards"],
     ["integrations", "group", "settings.trk.group.reviews"],
     ["integrations", "row", "settings.trk.filter"],
     ["integrations", "row", "settings.trk.profile"],
@@ -185,6 +184,7 @@ var ITEMS = [
     ["integrations", "row", "settings.trk.wiki"],
     ["integrations", "row", "settings.trk.outside"],
     ["integrations", "row", "settings.int.review.pull"],
+    ["integrations", "row", "settings.int.review.prRoles"],
     ["integrations", "row", "settings.int.review.roles"],
     ["integrations", "row", "settings.int.review.movable"],
     ["integrations", "row", "settings.int.review.fold"],
@@ -209,7 +209,7 @@ var ITEMS = [
     ["data", "row", "settings.data.interval"],
     ["data", "row", "settings.data.importJson"],
     ["data", "row", "settings.sync.remote"],
-    ["data", "row", "settings.sync.now"],
+    ["data", "row", "settings.sync.status"],
     ["data", "row", "settings.sync.files"],
     ["data", "row", "settings.sync.auto"],
     ["data", "row", "att.cleanup.title"],
@@ -267,18 +267,36 @@ function visibleProviders(all, showArchived) {
 // the glossary retired "бэкап" for "резервная копия" (A5-26), but a user
 // still types it, and the guide used to say it.
 var SYNONYMS = {
-    "settings.data.backups": ["бэкап", "бекап", "резервная копия", "восстановить", "backup", "restore"],
+    "settings.data.backups": ["бэкап", "бекап", "резервная копия", "резервные копии", "резервное копирование", "восстановить", "восстановление", "машина времени", "backup", "backups", "back up", "restore", "time machine"],
+    "settings.sync.status": ["синхронизировать", "синхронизировать сейчас", "состояние синхронизации", "sync now", "sync status"],
+    "settings.sync.group": ["синхронизировать данные", "синхронизация данных", "синхронизация через git", "git sync", "sync data"],
+    "settings.about.updates": ["обновить приложение", "обновить tabless", "обновление приложения", "проверить обновления", "update app", "check for updates"],
     "settings.notif.quietHours": ["не беспокоить", "тишина", "do not disturb", "dnd"],
-    "settings.notif.desktopNotif": ["напоминания", "reminders", "пуш", "push"],
+    "settings.notif.desktopNotif": ["уведомление", "напоминание", "напоминания", "reminder", "reminders", "пуш", "push"],
     "settings.cal.ics": ["CalDAV", "Outlook", "ics", "iCalendar", "подписки", "подключить календарь", "Google Calendar"],
-    "settings.trk.live": ["обновления", "события", "polling", "activity", "live updates"],
+    "settings.cal.autoFocus": ["автоплан", "автопланирование", "планирование", "расписание", "блок времени", "блок фокуса", "фокус-блок автоматически", "автоматически планировать", "auto focus block", "auto schedule", "auto scheduling", "time block", "time blocking", "auto plan"],
+    "settings.cal.focusDuration": ["длина блока", "длительность блока", "длительность фокус-блока", "focus duration", "focus block duration", "block duration"],
+    "settings.language.parsing": ["разбор дат", "даты в вводе", "русский и английский", "ru + en", "date parsing", "dates in typing", "russian and english"],
+    "settings.safety.immersion": ["погружение", "настройки погружения", "настроить погружение", "режим погружения", "включить погружение", "фокус", "режим фокуса", "сосредоточиться", "не отвлекаться", "одна задача", "focus", "focus mode", "focus settings", "immersion", "immersion settings", "distraction free", "помидор", "помодоро", "pomodoro", "таймер фокуса", "focus timer"],
+    "settings.safety.immersionPassMeetings": ["пропускать встречи", "встречи в погружении", "не пропустить встречу", "напоминания в погружении", "focus reminders", "meetings in focus", "immersion meetings"],
+    "focus.immersion": ["клавиша погружения", "горячая клавиша погружения", "сочетание для погружения", "клавиши фокуса", "focus shortcut", "focus hotkey", "immersion shortcut"],
+    "settings.trk.live": ["обновлять задачи", "обновление задач", "события", "живые обновления", "polling", "activity", "live updates", "refresh tasks"],
+    "settings.trk.often": ["полная синхронизация по таймеру", "интервал синхронизации", "периодичность синхронизации", "sync interval"],
+    "settings.trk.autoSync": ["синхронизировать автоматически", "автосинхронизация", "автообновление", "automatic sync"],
+    "settings.trk.images": ["картинки из трекера", "tracker images"],
+    "settings.trk.ci": ["ci", "ci у mr", "ci у pr", "пайплайн", "pipeline"],
+    "settings.integrations.writeStatus": ["изменение статуса", "смена статуса", "change status", "write status"],
+    "settings.trk.group.access": ["права", "доступ", "разрешения", "права записи", "только чтение", "permissions", "write access", "read only"],
+    "settings.int.review.roles": ["мои mr", "роли mr", "автор mr", "мои merge requests", "gitlab mr", "gitlab review", "my merge requests", "mr roles", "mr author"],
+    "settings.int.review.prRoles": ["мои pr", "роли pr", "автор pr", "мои pull requests", "github pr", "github review", "my pull requests", "pr roles", "pr author"],
     "settings.data.autoBackup": ["бэкап", "backup"],
     "settings.appearance.reducedMotion": ["анимация", "анимации", "плавность", "animation", "animations", "motion", "transition"],
-    "settings.appearance.theme": ["тёмная", "темная", "светлая", "dark", "light", "palette"],
+    "settings.appearance.theme": ["тема", "тёмная", "светлая", "тёмная тема", "светлая тема", "сменить тему", "тема как в системе",
+                                  "theme", "dark", "light", "dark theme", "light theme", "change theme", "system theme", "palette"],
     "settings.appearance.font": ["шрифт", "шрифты", "font", "mono"],
     "settings.appearance.scale": ["масштаб", "размер", "zoom", "dpi"],
     "settings.system.closeToTray": ["трей", "свернуть", "tray", "background"],
-    "settings.system.startAtLogin": ["автозапуск", "старт", "autostart", "boot"],
+    "settings.system.startAtLogin": ["автозапуск", "старт", "при старте", "при запуске", "запуск", "autostart", "start on login", "startup", "boot"],
     "settings.dev.retro": ["ретро", "ретроспектива", "год", "brag", "статистика", "retro", "year", "heatmap"],
     "settings.dev.utils": ["утилиты", "jwt", "base64", "unix", "uuid", "hex", "калькулятор", "devtools"],
     "settings.dev.errorMemory": ["ошибки", "стектрейс", "память", "грабли", "postmortem", "error", "stacktrace"],
@@ -287,13 +305,89 @@ var SYNONYMS = {
     "settings.dev.breadcrumb": ["контекст", "крошки", "пауза", "breadcrumb"],
     "settings.dev.deepWork": ["deep work", "фокус", "бюджет", "слоты"],
     "settings.dev.branchTodos": ["todo", "fixme", "diff", "ветка", "git"],
-    "settings.keys.scheme": ["хоткеи", "хоткей", "сочетания клавиш", "shortcuts", "горячие клавиши", "шорткаты", "vim", "classic", "keymap", "hotkeys"],
+    "settings.keys.scheme": ["хоткеи", "хоткей", "сочетания клавиш", "сочетание клавиш", "shortcuts", "shortcut", "горячие клавиши", "горячая клавиша", "шорткаты", "шорткат", "vim", "classic", "keymap", "hotkeys", "hotkey"],
+    "quick-capture": ["быстрый ввод", "быстрое создание задачи", "быстрый захват", "quick capture", "quick task", "quick add"],
+    "quick-capture-notes": ["быстрая заметка", "quick note", "quick capture note"],
     "settings.net.proxyMode": ["прокси", "proxy", "http", "socks", "vpn"]
+};
+
+// Settings that exist on just one provider must never open the last
+// visited tracker by accident. Shared rows keep the current selection.
+var PROVIDER_FOR = {
+    "settings.int.review.pull": "github",
+    "settings.int.review.prRoles": "github",
+    "settings.int.review.roles": "gitlab",
+    "settings.trk.writeReadState": "github",
+    "settings.trk.writeWorklog": "jira",
+    "settings.trk.wiki": "jira"
+};
+
+// Keep the choice of a provider and the availability of its controls in
+// sync. A shared result may only point to a provider that actually has it.
+function filterField(provider) {
+    return (provider.fields || []).find(f => f.key === "jql" || f.key === "filter" || f.key === "query") || null;
+}
+function supportsSetting(p, key) {
+    if (p.archiveOnly) return false;
+    if (PROVIDER_FOR[key]) return p.id === PROVIDER_FOR[key];
+    switch (key) {
+    case "settings.trk.filter": return !!filterField(p);
+    case "settings.trk.ci": return !!p.hasCi;
+    case "settings.trk.group.access": return !!(p.writesStatus || p.writesComments || p.createsTickets);
+    case "settings.integrations.writeStatus": return !!p.writesStatus;
+    case "settings.trk.writeComments": return !!p.writesComments;
+    case "settings.trk.writeCreate": return !!p.createsTickets;
+    case "settings.trk.writeCi":
+    case "settings.trk.writeReviews":
+    case "settings.trk.writeRequestReview": return p.id === "github" || p.id === "gitlab";
+    case "settings.trk.group.reviews":
+    case "settings.int.review.movable":
+    case "settings.int.review.fold": return p.reviewRolesKey !== undefined;
+    case "settings.trk.group.cards":
+    case "settings.trk.outside": return !p.directory;
+    }
+    return true;
+}
+// Only the set of connected providers with recorded statuses affects the
+// index. Editing an unrelated setting must not rebuild hundreds of rows.
+function statusProviders(integrations) {
+    const found = [];
+    for (const id of Object.keys(integrations || {})) {
+        const c = integrations[id];
+        if (c && c.connected && ((c.seenStatuses || []).length || Object.keys(c.statusMap || {}).length
+                   || Object.keys(c.projectStatuses || {}).some(project => (c.projectStatuses[project] || []).length)))
+            found.push(id);
+    }
+    return found.sort().join(" ");
+}
+// Use the same provider-specific name in the palette, the search list
+// and the row itself. Keep the unqualified label for locating the row.
+function settingTitle(i18n, key, title, providerName) {
+    if (key === "settings.integrations.writeStatus") return i18n.t(key).replace("%1", providerName);
+    return title && !title.includes(providerName) ? title + " · " + providerName : title;
+}
+var PROVIDER_ALIASES = {
+    "settings.trk.group.access": ["писать в %1", "запись в %1", "права %1", "доступ %1",
+        "write to %1", "write access %1", "%1 permissions", "%1 write access"],
+    "settings.integrations.writeStatus": ["изменение статуса %1", "смена статуса %1", "%1 status changes"],
+    "settings.trk.ci": ["%1 ci", "ci %1", "пайплайн %1", "%1 pipeline"],
+    "settings.trk.writeCi": ["перезапуск CI %1", "retry %1 CI"],
+    "settings.trk.writeComments": ["комментарии %1", "%1 comments"],
+    "settings.trk.writeCreate": ["создать тикет в %1", "create issue in %1"]
 };
 
 function _en(i18n, key) {
     if (!i18n.hasLang("en", key)) return "";
     return String(i18n.tLang("en", key));
+}
+// The provider registry owns field names and examples. Localise only
+// presentation here, with identical labels in search and in the form.
+function fieldText(i18n, provider, field, placeholder, language) {
+    const key = "settings.field." + field.key + (placeholder ? ".example" : "");
+    const specific = key + "." + provider;
+    const chosen = i18n.hasLang("en", specific) ? specific : key;
+    if (!i18n.hasLang("en", chosen)) return String((placeholder ? field.placeholder : field.label) || "");
+    return language ? i18n.tLang(language, chosen) : i18n.t(chosen);
 }
 
 // The same row as Settings → Keys, including its alternate shortcuts.
@@ -301,7 +395,8 @@ function shortcutItems(shortcuts) {
     return KeyRules.shortcutRows(shortcuts).map(a => ({
         id: "shortcuts:key:" + a.id, section: "shortcuts", kind: "key", key: "",
         objectName: "settings-key-" + a.id,
-        title: a.label, titleEn: a.labelEn, hint: a.description, hintEn: "", also: "", keys: a.keys
+        title: a.label, titleEn: a.labelEn, hint: a.description, hintEn: "", keys: a.keys,
+        aliases: SYNONYMS[a.id] || [], also: (SYNONYMS[a.id] || []).join(" ")
     }));
 }
 
@@ -312,30 +407,65 @@ function serverAliases(prov) {
     return aliases;
 }
 
+// A settings row supplies the live values for placeholders when it opens.
+// The search index is also used before the row exists, including from Ctrl+K.
+function searchHint(i18n, key, language) {
+    const read = suffix => language ? i18n.tLang(language, key + suffix) : i18n.t(key + suffix);
+    const hint = read(".hint");
+    if (!/%[1-9]/.test(hint)) return hint;
+    return i18n.hasLang("en", key + ".noKey") ? read(".noKey") : "";
+}
+
 // The searchable list. `lang` is only there so a binding that calls this
 // re-runs when the language flips; `catalog` is
 // AppController.integrationCatalog(), `shortcuts` AppController.shortcuts
 // (optional: the hotkey rows).
-function build(i18n, lang, catalog, shortcuts) {
+function build(i18n, lang, catalog, shortcuts, statusSources = "", trayAvailable = true) {
     const out = [];
     for (let i = 0; i < ITEMS.length; i++) {
         const it = ITEMS[i];
         const key = it[2];
+        if (key === "settings.system.closeToTray" && !trayAvailable) continue;
         const hasHint = i18n.hasLang("en", key + ".hint");
         // A title with a "%1" gets the word named by the entry's 4th field.
         const argKey = it.length > 3 ? it[3] : "";
-        const fill = (s, lang) => argKey === "" ? s : s.replace("%1", lang === "en" ? _en(i18n, argKey) : i18n.t(argKey));
+        const fill = (s, lang) => argKey === "" ? s : s.replace("%1", lang ? i18n.tLang(lang, argKey) : i18n.t(argKey));
+        const aliases = (SYNONYMS[key] || []).slice();
+        if (lang !== "ru" && i18n.hasLang("ru", key))
+            aliases.push(fill(i18n.tLang("ru", key), "ru"));
+        // Keep the words in a dynamic hint searchable even though it
+        // cannot be rendered before opening its page.
+        const hintTerms = hasHint ? ["en", "ru"]
+            .filter(l => i18n.hasLang(l, key + ".hint"))
+            .map(l => i18n.tLang(l, key + ".hint"))
+            .filter(h => /%[1-9]/.test(h)).join(" ").replace(/%[1-9]/g, " ") : "";
+        const qualified = {};
+        if (PROVIDER_ALIASES[key]) {
+            const patterns = PROVIDER_ALIASES[key].slice();
+            if (argKey) patterns.push(i18n.tLang("ru", key), _en(i18n, key));
+            for (const p of catalog || []) {
+                if (!supportsSetting(p, key)) continue;
+                const target = {id: p.id, title: settingTitle(i18n, key, i18n.t(key), p.name)};
+                for (const pattern of patterns) {
+                    const phrase = pattern.replace("%1", p.name);
+                    qualified[norm(phrase)] = target;
+                    aliases.push(phrase);
+                }
+            }
+        }
         out.push({
             id: it[0] + ":" + key,
             section: it[0],
             kind: it[1],
             key: key,
+            provider: PROVIDER_FOR[key] || "",
             objectName: "",
             title: fill(i18n.t(key), ""),
             titleEn: fill(_en(i18n, key), "en"),
-            hint: hasHint ? i18n.t(key + ".hint") : "",
-            hintEn: hasHint ? _en(i18n, key + ".hint") : "",
-            aliases: SYNONYMS[key] || [], also: (SYNONYMS[key] || []).join(" ")
+            hint: hasHint ? searchHint(i18n, key, "") : "",
+            hintEn: hasHint ? searchHint(i18n, key, "en") : "",
+            hintTerms, qualified,
+            aliases, also: aliases.join(" ")
         });
     }
     // These controls live in the shell. Show the real action before
@@ -355,12 +485,19 @@ function build(i18n, lang, catalog, shortcuts) {
     const providers = catalog || [];
     for (let p = 0; p < providers.length; p++) {
         const prov = providers[p];
-        const fields = prov.fields || [];
+        const fields = (prov.fields || []).concat(prov.loginFields || []);
         const host = fields.find(f => f.key === "baseUrl" || f.key === "host");
         const aliases = host ? [prov.name + " " + host.label, prov.name + " server", prov.name + " сервер"] : [];
         if (prov.id === "jira") aliases.push("джира", "джира сервер", "Jira Data Center", "Jira Server", "Jira DC");
         if (prov.id === "gitlab") aliases.push("гитлаб", "GitLab self-hosted", "GitLab self-managed");
         if (prov.id === "github") aliases.push("гитхаб");
+        if (!prov.archiveOnly) {
+            const names = [prov.name];
+            if (norm(prov.id) !== norm(prov.name)) names.push(prov.id);
+            const local = { jira: "джира", github: "гитхаб", gitlab: "гитлаб" }[prov.id];
+            if (local) names.push(local);
+            for (const name of names) aliases.push("подключить " + name, "connect " + name);
+        }
         if (["jira", "gitlab", "github"].indexOf(prov.id) >= 0)
             aliases.push(prov.name + " account", prov.name + " connection", prov.name + " аккаунт",
                          prov.name + " подключение", prov.name + " учётная запись");
@@ -371,15 +508,30 @@ function build(i18n, lang, catalog, shortcuts) {
             title: String(prov.name), titleEn: "", hint: "", hintEn: ""
         });
         if (prov.archiveOnly) continue;
+        if (!prov.directory && statusSources.split(" ").includes(prov.id)) {
+            const titleKey = "settings.trk.statusMap";
+            const words = ["сопоставление статусов", "колонки по статусам", "статусы " + prov.name,
+                           "status mapping", "status map", prov.name + " statuses", prov.name + " status mapping"];
+            out.push({
+                id: "integrations:" + prov.id + ":statusMap", section: "integrations", kind: "card", key: "",
+                objectName: "status-map-" + prov.id, provider: prov.id,
+                aliases: words, also: words.join(" "),
+                title: i18n.t(titleKey).replace("%1", prov.name),
+                titleEn: _en(i18n, titleKey).replace("%1", prov.name), hint: "", hintEn: ""
+            });
+        }
         for (let f = 0; f < fields.length; f++) {
             // Qt 6.9 can wrap the same QVariantMap anew on each fields[i] read.
             const field = fields[f];
             const terms = host && host.key === field.key ? serverAliases(prov) : [];
+            const title = String(prov.name) + ": ";
+            terms.push(title + field.label, title + fieldText(i18n, prov.id, field, false, "ru"));
             out.push({
                 id: "integrations:" + prov.id + ":" + field.key, section: "integrations", kind: "card",
                 key: "", objectName: "int-card-" + prov.id, provider: prov.id, fieldKey: field.key,
                 aliases: terms, also: terms.join(" "),
-                title: String(prov.name) + ": " + String(field.label), titleEn: "", hint: "", hintEn: ""
+                title: title + fieldText(i18n, prov.id, field, false, ""),
+                titleEn: title + fieldText(i18n, prov.id, field, false, "en"), hint: "", hintEn: ""
             });
         }
     }
@@ -394,11 +546,11 @@ function build(i18n, lang, catalog, shortcuts) {
 }
 
 function norm(q) {
-    return String(q || "").toLowerCase().trim();
+    return String(q || "").toLowerCase().replace(/ё/g, "е").trim().replace(/\s+/g, " ");
 }
 
 function _has(s, q) {
-    return s.length > 0 && s.toLowerCase().indexOf(q) >= 0;
+    return s.length > 0 && norm(s).indexOf(q) >= 0;
 }
 
 // Does `text` (in either language) contain the normalised query `q`?
@@ -407,14 +559,15 @@ function textMatches(q, a, b) {
 }
 
 // A hotkey row whose key is what was typed ("ctrl k", "g b").
-function keyMatches(item, query) {
-    return !!item.keys && item.keys.length > 0 && KeyRules.keyQueryMatches(query, item.keys);
+function keyMatches(item, query, filter = undefined) {
+    return !!item.keys && item.keys.length > 0
+        && KeyRules.filterMatches(filter === undefined ? KeyRules.keyFilter(query) : filter, item.keys);
 }
 
 function itemMatches(item, q) {
     if (q.length === 0) return false;
     return textMatches(q, item.title, item.titleEn) || textMatches(q, item.hint, item.hintEn)
-        || textMatches(q, item.also, "") || keyMatches(item, q);
+        || textMatches(q, item.also, item.hintTerms) || keyMatches(item, q);
 }
 
 // Ctrl+K reuses the same catalogue, but should not turn every casual
@@ -426,9 +579,15 @@ function destinations(items, query) {
     const out = [];
     for (const item of search(items, query)) {
         const key = item.key || item.id;
-        if (seen[key] || item.kind === "action" || item.kind === "key" || item.kind === "group") continue;
-        // The palette already offers the Time Machine by name.
-        if (key === "settings.data.backups" || key === "settings.data.autoBackup") continue;
+        // A provider-qualified permission request has a single destination
+        // even though it opens the provider's access group.
+        if (seen[key] || item.kind === "action" || item.kind === "key"
+                || (item.kind === "group" && !item.provider)) continue;
+        // Backups includes the folder, individual copies and restore. Keep
+        // explicit recovery verbs on Time Machine, and automation separate.
+        if (key === "settings.data.backups"
+            && ["восстановить", "восстановление", "машина времени", "restore", "time machine"].includes(q)) continue;
+        if (key === "settings.data.autoBackup" && ["бэкап", "backup"].includes(q)) continue;
         const names = [item.title, item.titleEn].concat(item.aliases || []).map(x => norm(x));
         const exact = names.indexOf(q) >= 0;
         if (!exact && out.length && out[0].exact) break;
@@ -446,16 +605,27 @@ function destinations(items, query) {
 function search(items, query) {
     const q = norm(query);
     if (q.length === 0) return [];
+    const filter = KeyRules.keyFilter(query);
     const exact = [];
     const byTitle = [];
     const byHint = [];
     for (let i = 0; i < items.length; i++) {
         const it = items[i];
-        if (norm(it.title) === q || norm(it.titleEn) === q || (it.aliases || []).some(a => norm(a) === q)) exact.push(it);
-        else if (textMatches(q, it.title, it.titleEn) || textMatches(q, it.also, "") || keyMatches(it, query)) byTitle.push(it);
-        else if (textMatches(q, it.hint, it.hintEn)) byHint.push(it);
+        if (norm(it.title) === q || norm(it.titleEn) === q || (it.aliases || []).some(a => norm(a) === q)) {
+            const provider = it.qualified && it.qualified[q];
+            if (provider && provider.id) {
+                exact.push(Object.assign({}, it, {provider: provider.id, addressedTitle: provider.title}));
+                continue;
+            }
+            exact.push(it);
+        }
+        else if (textMatches(q, it.title, it.titleEn) || textMatches(q, it.also, "") || keyMatches(it, query, filter)) byTitle.push(it);
+        else if (textMatches(q, it.hint, it.hintEn) || _has(it.hintTerms || "", q)) byHint.push(it);
     }
-    return exact.concat(byTitle, byHint);
+    const ranked = exact.concat(byTitle, byHint);
+    // The title "Focus" and its one switch are the same destination.
+    return ranked.some(it => it.key === "settings.safety.immersion")
+        ? ranked.filter(it => it.key !== "settings.safety.group.immersion") : ranked;
 }
 
 // The General page repeats controls from other sections. Show a setting

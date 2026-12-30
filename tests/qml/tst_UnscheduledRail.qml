@@ -23,9 +23,13 @@ TestCase {
     readonly property string probe: "railprobe"
     property var seeded: []
 
+    property var oldDay
+    function init() { tc.oldDay = AppController.selectedDate; }
+
     function probeDay(offset) {
         const d = new Date();
         d.setDate(d.getDate() + offset);
+        d.setDate(d.getDate() + (8 - d.getDay()) % 7); // Monday, including when weekends are hidden.
         d.setHours(0, 0, 0, 0);
         return d;
     }
@@ -51,7 +55,11 @@ TestCase {
             const at = new Date(day);
             if (opts && opts.hour !== undefined) at.setHours(opts.hour, 0, 0, 0);
             d.dueAt = at;
-            d.hasTime = !!(opts && opts.hasTime);
+            d.dueHasTime = !!(opts && opts.hasTime);
+            if (opts && opts.planned) {
+                d.scheduledAt = new Date(at);
+                d.scheduledHasTime = true;
+            }
         }
         if (opts && opts.status) d.status = opts.status;
         AppController.saveTask(d);
@@ -62,16 +70,19 @@ TestCase {
     function cleanup() {
         for (let i = 0; i < tc.seeded.length; i++) AppController.deleteTask(tc.seeded[i]);
         tc.seeded = [];
+        AppController.selectedDate = tc.oldDay;
         AppController.clearPendingUndo();
     }
 
     function makeRail(days) {
-        const r = createTemporaryQmlObject(
-            'import TodoCpp; UnscheduledRail { width: 240; height: 500 }', host);
+        if (!days.length) return createTemporaryQmlObject('import TodoCpp; UnscheduledRail { width: 240; height: 500 }', host);
+        AppController.selectedDate = days[0];
+        const w = createTemporaryQmlObject(
+            'import TodoCpp; WeekView { width: 1800; height: 600; railWanted: true }', host);
+        w.searchText = "is:open " + tc.probe;
+        const r = findChild(w, "unscheduled-rail");
         verify(r !== null);
-        r.days = days;
-        r.searchText = tc.probe;
-        r.taskRev = r.taskRev + 1;   // force a rebuild after the filter is set
+        tryVerify(() => r.days.length >= 5);
         return r;
     }
 
@@ -93,13 +104,22 @@ TestCase {
 
     // The rail is what is MISSING from the grid. A task already standing in it
     // must not also stand in the list of what is not.
-    function test_a_task_with_a_time_is_not_listed() {
+    function test_a_task_with_a_timed_plan_is_not_listed() {
         const day = probeDay(865);
-        seedTask("RAIL-TIMED", day, { hour: 10, hasTime: true });
+        seedTask("RAIL-TIMED", day, { hour: 10, hasTime: true, planned: true });
 
         const rail = makeRail(week(day));
 
         compare(idsOf(rail).indexOf("RAIL-TIMED"), -1);
+    }
+
+    function test_a_timed_deadline_is_not_a_reservation() {
+        const day = probeDay(865);
+        seedTask("RAIL-DUE", day, { hour: 17, hasTime: true });
+        const rail = makeRail(week(day));
+        compare(idsOf(rail), ["RAIL-DUE"]);
+        compare(rail.items[0].dueAt.getHours(), 17);
+        compare(rail.items[0].dueHasTime, true);
     }
 
     function test_a_task_outside_the_range_is_not_listed() {
@@ -124,7 +144,6 @@ TestCase {
 
     function test_a_done_task_is_not_listed() {
         const day = probeDay(880);
-        const statuses = AppController.statuses;
         seedTask("RAIL-DONE", day, { status: "done" });
 
         const rail = makeRail(week(day));
@@ -165,6 +184,7 @@ TestCase {
         seedTask("RAIL-DRAG", day, {});
 
         const rail = makeRail(week(day));
+        tryVerify(() => !!findChild(rail, "unscheduled-RAIL-DRAG"));
         const chip = findChild(rail, "unscheduled-RAIL-DRAG");
 
         verify(chip !== null, "the chip must render");
@@ -179,10 +199,13 @@ TestCase {
         const rail = makeRail(week(day));
         compare(idsOf(rail), ["RAIL-GOES"]);
 
-        AppController.scheduleTask("RAIL-GOES", 10, day);
-        rail.taskRev = rail.taskRev + 1;
-
-        compare(idsOf(rail).indexOf("RAIL-GOES"), -1);
+        try {
+            AppController.scheduleTask("RAIL-GOES", 10, day);
+            tryVerify(() => idsOf(rail).indexOf("RAIL-GOES") === -1);
+        } finally {
+            for (const e of AppController.eventOccurrences(day, day))
+                if (e.taskId === "RAIL-GOES") AppController.deleteEvent(e.id);
+        }
     }
 
     function test_an_empty_range_lists_nothing() {

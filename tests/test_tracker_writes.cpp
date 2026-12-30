@@ -6,6 +6,7 @@
 #include "AppController.h"
 #include "FakeHttpServer.h"
 #include "Models.h"
+#include "ReviewSummary.h"
 
 #include "integrations/IntegrationTypes.h"
 #include "integrations/JiraProvider.h"
@@ -20,6 +21,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkProxy>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -116,6 +118,7 @@ class TrackerWrites : public ::testing::Test {
   // route a write would need answers as if all is well, so a missing request
   // can only mean heap chose not to make it.
   QString currentJiraSite;
+
   void connectTracker(const Tracker& tr, FakeHttpServer& server, bool writes, bool selfScope = false) {
     if(tr.id == QLatin1String("jira")) {
       currentJiraSite = server.base();
@@ -1182,6 +1185,129 @@ TEST_F(TrackerWrites, ACreateWithALostReplyStaysLockedUntilAnExplicitReadConfirm
   EXPECT_EQ(task(local.id)->local.related.size(), 1);
 }
 
+TEST_F(TrackerWrites, JiraRecoveryShowsEachMatchingKeyWithoutPostingOrExposingPrivateDraftText) {
+  FakeHttpServer server;
+  const Tracker jira = trackerFor(QStringLiteral("jira"));
+  connectTracker(jira, server, false);
+  const QByteArray search = "GET /rest/api/3/search/jql";
+  server.route(search,
+               {200,
+                R"({"issues":[
+    {"key":"HT-42","fields":{"summary":"Fix","created":"2026-03-20T14:12:07Z","creator":{"displayName":"Anna"}}},
+    {"key":"HT-41","fields":{"summary":"Unrelated"}},
+    {"key":"HT-40","fields":{"summary":"Fix","created":"2026-03-20T12:09:48Z","creator":{"displayName":"Boris"}}}
+  ]})",
+                {}});
+  Task local;
+  local.id = "LOCAL";
+  local.title = "Local task";
+  app_->tasks()->reset({local});
+  const auto source = app_->ticketSources(local.id).value(0).toMap();
+  const auto key = source.value("key").toString();
+  ASSERT_FALSE(key.isEmpty());
+  EXPECT_FALSE(source.value("write").toBool());
+  const QJsonObject draft{{"pending", true}, {"project", "HT"}, {"title", "Fix"}, {"body", "unpublished"}};
+  local.local.issueDrafts.insert(source.value("address").toString(), draft);
+  app_->tasks()->reset({local});
+  QSignalSpy completed(app_.get(), &AppController::ticketActionFinished);
+  app_->ticketAction(local.id, key, "find", {});
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !completed.isEmpty();
+  }));
+  EXPECT_TRUE(completed.first().at(3).toString().isEmpty()) << completed.first().at(3).toString().toStdString();
+  const auto matches = completed.first().at(2).toMap().value("candidates").toList();
+  ASSERT_EQ(matches.size(), 2);
+  EXPECT_EQ(matches[0].toMap().value("key").toString(), "HT-42");
+  EXPECT_EQ(matches[0].toMap().value("author").toString(), "Anna");
+  EXPECT_EQ(matches[1].toMap().value("key").toString(), "HT-40");
+  EXPECT_EQ(matches[1].toMap().value("created").toString(), "2026-03-20T12:09:48Z");
+  EXPECT_EQ(app_->ticketDraft(local.id, key), draft.toVariantMap());
+  EXPECT_TRUE(task(local.id)->local.related.isEmpty());
+  const auto request = server.lastRequest(search);
+  EXPECT_TRUE(request.query.contains("creator"));
+  EXPECT_FALSE(request.query.contains("unpublished"));
+  EXPECT_TRUE(request.body.isEmpty());
+  EXPECT_EQ(server.seen().count("POST /rest/api/3/issue"), 0);
+}
+
+TEST_F(TrackerWrites, TicketRecoveryRequiresTheChosenIssueAndTheChosenLocalCard) {
+  FakeHttpServer server;
+  const QString provider = QStringLiteral("gitlab");
+  app_->setIntegrationSecret(provider, "token", "tok");
+  writeConfig(provider, QJsonObject{{"host", server.base()}, {"connected", true}, {"profileId", app_->activeProfileId()}});
+  const auto project = QStringLiteral("acme/platform/mobile");
+  const auto url = server.base() + "/" + project + "/-/issues/17";
+  const auto endpoint = QByteArray("/api/v4/projects/acme%2Fplatform%2Fmobile/issues");
+  server.route("GET " + endpoint, {200, R"([{"iid":23,"title":"Fix"},{"iid":17,"title":"Fix"},{"iid":10,"title":"Old"}])", {}});
+  server.route("GET " + endpoint + "/17",
+               {200, QByteArray(R"({"iid":17,"title":"Fix","state":"opened","web_url":")") + url.toUtf8() + R"("})", {}});
+  Task local;
+  local.id = "LOCAL";
+  local.title = "Local task";
+  app_->tasks()->reset({local});
+  const auto source = app_->ticketSources(local.id).value(0).toMap();
+  const auto key = source.value("key").toString();
+  ASSERT_FALSE(key.isEmpty());
+  EXPECT_FALSE(source.value("write").toBool());
+  local.local.issueDrafts.insert(source.value("address").toString(),
+                                 QJsonObject{{"pending", true}, {"project", project}, {"title", "Fix"}});
+  Task one;
+  one.id = "A";
+  one.title = "First copy";
+  one.externalProvider = provider;
+  one.externalId = "17";
+  one.externalUrl = url;
+  one.externalMeta.project = project;
+  auto two = one;
+  two.id = "17";
+  two.title = "Second copy";
+  app_->tasks()->reset({local, one, two});
+  EXPECT_FALSE(app_->addRelatedLink(local.id, two.id));
+  QSignalSpy completed(app_.get(), &AppController::ticketActionFinished);
+  const auto request = [&](const QString& name, const QVariantMap& data) -> QVariantMap {
+    completed.clear();
+    app_->ticketAction(local.id, key, name, data);
+    if(completed.isEmpty() && !completed.wait(5000)) {
+      ADD_FAILURE() << "ticket action timed out";
+      return {};
+    }
+    EXPECT_TRUE(completed.first().at(3).toString().isEmpty()) << completed.first().at(3).toString().toStdString();
+    return completed.first().at(2).toMap();
+  };
+  const auto found = request("find", {});
+  EXPECT_EQ(found.value("candidates").toList().size(), 2);
+  EXPECT_FALSE(found.contains("candidate"));
+  const auto matches = request("verify", {{"lookup", "17"}}).value("localChoices").toList();
+  ASSERT_EQ(matches.size(), 2);
+  EXPECT_EQ(app_->ticketDraft(local.id, key).value("receipt").toString(), "17");
+  EXPECT_TRUE(task(local.id)->local.related.isEmpty());
+  EXPECT_EQ(task(one.id)->title, one.title);
+  const auto pick = [&two](const QVariantList& choices) -> QString {
+    for(const auto& item : choices) {
+      if(item.toMap().value("id").toString() == two.id) {
+        return item.toMap().value("choice").toString();
+      }
+    }
+    return {};
+  };
+  ASSERT_FALSE(pick(matches).isEmpty());
+  two.title = "Renamed";
+  app_->tasks()->upsert(two);
+  const auto fresh = request("verify", {{"lookup", "17"}, {"localChoice", pick(matches)}}).value("localChoices").toList();
+  EXPECT_TRUE(task(local.id)->local.related.isEmpty());
+  ASSERT_FALSE(pick(fresh).isEmpty());
+  EXPECT_NE(pick(fresh), pick(matches));
+  const auto answer = request("verify", {{"lookup", "17"}, {"localChoice", pick(fresh)}});
+  EXPECT_EQ(answer.value("linked").toString(), two.id);
+  EXPECT_TRUE(app_->ticketDraft(local.id, key).isEmpty());
+  EXPECT_TRUE(task(one.id)->local.related.isEmpty());
+  ASSERT_EQ(task(local.id)->local.related.size(), 1);
+  EXPECT_EQ(task(local.id)->local.related.front().target, two.id);
+  ASSERT_EQ(task(two.id)->local.related.size(), 1);
+  EXPECT_EQ(task(two.id)->local.related.front().target, local.id);
+  EXPECT_EQ(server.seen().count("POST " + endpoint), 0);
+}
+
 TEST_F(TrackerWrites, InboxFollowsTheExactCardWorkspaceAndCommentRevision) {
   auto issue = issue17();
   // The local inbox is deliberately persistent. Use a fresh server so the
@@ -1603,12 +1729,15 @@ TEST_F(TrackerWrites, ASessionWorklogNeedsAnExplicitFreshGrantAndOnlyLogsTheRema
   };
   ASSERT_TRUE(source().value(QStringLiteral("active")).toBool());
   EXPECT_FALSE(source().value(QStringLiteral("write")).toBool());
+  EXPECT_EQ(source().value(QStringLiteral("writeBlock")).toString(), "worklog.off");
   const auto read = answer({});
+  EXPECT_EQ(results.value(0).value(4).toString(), app_->tr_("worklog.off"));
   EXPECT_EQ(read.value(QStringLiteral("seconds")).toInt(), 2700);
   EXPECT_FALSE(read.contains(QStringLiteral("consent")));
   cfg.insert(QStringLiteral("writeWorklog"), true);
   writeConfig(id, cfg);
   ASSERT_TRUE(source().value(QStringLiteral("write")).toBool());
+  EXPECT_TRUE(source().value(QStringLiteral("writeBlock")).toString().isEmpty());
   const auto preview = answer({});
   const auto consent = preview.value(QStringLiteral("consent")).toString();
   ASSERT_FALSE(consent.isEmpty());
@@ -1764,6 +1893,120 @@ TEST_F(TrackerWrites, ReviewDraftFollowsTheSameUrlAndAccountAcrossRoleFilters) {
   }
 }
 
+TEST_F(TrackerWrites, GithubSummaryStaysLocalToTheExactPullAndSurvivesOnlyPartialOrOlderReceipts) {
+  // Use the normal disconnected provider. The synthetic receipts below
+  // exercise storage and reconciliation without contacting github.com.
+  auto review = mergeRequest("PR open", "open");
+  review.providerId = "github";
+  review.externalId = "17";
+  review.url = "https://github.com/acme/app/pull/17";
+  review.issueType = "PR";
+  const QString head(40, QChar('d'));
+  const QString base(40, QChar('e'));
+  review.details["kind"] = "pr";
+  review.details["headSha"] = head;
+  const QString card = "github-17";
+  const auto select = [&](const QString& account) {
+    writeConfig("github", {{"accountId", account}});
+    app_->mergeExternalTasks("github", "github-", {review}, true);
+    return app_->reviewTarget(card).value("key").toString();
+  };
+  const auto key = select("first");
+  ASSERT_FALSE(key.isEmpty());
+  EXPECT_FALSE(app_->reviewTarget(card).value("connected").toBool());
+  const QString one = QStringLiteral("line:[\"a.cpp\",\"RIGHT\",3,2]");
+  const QString two = QStringLiteral("line:[\"a.cpp\",\"RIGHT\",8]");
+  const auto version = QJsonObject{{"head", head}, {"base", base}, {"start", ""}, {"target", "main"}, {"oldPath", "a.cpp"}};
+  const auto groupFor = [&](const QJsonArray& members) {
+    const auto json = QJsonDocument(QJsonArray{head, base, "", "main", members}).toJson(QJsonDocument::Compact);
+    return QStringLiteral("summary:") + QString::fromUtf8(json);
+  };
+  const auto whole = groupFor({one, two});
+  const auto subset = groupFor({two});
+  const auto read = [&](const QString& thread) {
+    return app_->reviewDraft(card, key, thread);
+  };
+  EXPECT_TRUE(heap::review::summary::matches(whole, version, {two, one}));
+  EXPECT_FALSE(heap::review::summary::matches(whole, version, {two}));
+  EXPECT_FALSE(heap::review::summary::matches(groupFor({one, one}), version, {one, one}));
+  auto other = version;
+  other["head"] = base;
+  EXPECT_FALSE(heap::review::summary::matches(whole, other, {one, two}));
+  app_->saveReviewDraft(card, key, "", head, "General comment");
+  app_->saveReviewDraft(card, key, subset, head, "Only the last line");
+  app_->saveReviewDraft(card, key, whole, head, "First pass");
+  const auto initial = read(whole).value("summaryId").toString();
+  ASSERT_FALSE(initial.isEmpty());
+  const QString body = QStringLiteral(" Review\r\nsummary ");
+  QSignalSpy changed(app_.get(), &AppController::mrRevisionChanged);
+  app_->saveReviewDraft(card, key, whole, head, body);
+  const auto revision = read(whole).value("summaryId").toString();
+  ASSERT_FALSE(revision.isEmpty());
+  EXPECT_NE(initial, revision);
+  app_->saveReviewDraft(card, key, whole, head, body);
+  app_->saveReviewDraft(card, key, whole, base, "Wrong head");
+  EXPECT_EQ(read(whole).value("summaryId").toString(), revision);
+  EXPECT_EQ(read(whole).value("body").toString(), body);
+  EXPECT_EQ(changed.size(), 0);
+  const auto detached = app_->reviewDraftsForTarget(card, key);
+  EXPECT_EQ(std::count_if(detached.cbegin(),
+                          detached.cend(),
+                          [](const auto& item) {
+                            return item.toMap().value("summary").toBool();
+                          }),
+            2);
+  const auto pending = [&](const QString& thread, const QString& id, const QString& group) {
+    app_->saveReviewDraft(card, key, thread, head, "Inline text", 1, version.toVariantMap());
+    auto local = task(card)->local;
+    auto& drafts = local.reviewDrafts;
+    const auto addresses = drafts.keys();
+    for(const auto& address : addresses) {
+      if(QJsonDocument::fromJson(address.toUtf8()).array().at(3).toString() != thread) {
+        continue;
+      }
+      auto draft = drafts.value(address).toObject();
+      auto line = draft;
+      line["id"] = id;
+      line["group"] = group;
+      line["checked"] = true;
+      line["thread"] = thread;
+      line["summaryId"] = read(whole).value("summaryId").toString();
+      line["summaryDigest"] = heap::review::summary::digest(body);
+      draft["pendingLine"] = line;
+      drafts.insert(address, draft);
+      app_->tasks()->setMessageDrafts(card, local);
+      return;
+    }
+    FAIL() << "Missing local line";
+  };
+  pending(one, "a", "first");
+  pending(two, "b", "first");
+  ASSERT_TRUE(app_->resolveReviewLine(card, key, two, "b", true));
+  EXPECT_FALSE(app_->resolveReviewLine(card, key, two, "b", true));
+  EXPECT_EQ(read(whole).value("body").toString(), body);
+  app_->saveReviewDraft(card, key, one, head, "Later inline edit", 1, version.toVariantMap());
+  ASSERT_TRUE(app_->resolveReviewLine(card, key, one, "a", true));
+  EXPECT_TRUE(read(whole).isEmpty());
+  EXPECT_EQ(read(one).value("body").toString(), "Later inline edit");
+  EXPECT_EQ(read(subset).value("body").toString(), "Only the last line");
+  EXPECT_EQ(read("").value("body").toString(), "General comment");
+
+  app_->saveReviewDraft(card, key, whole, head, body);
+  pending(one, "c", "second");
+  pending(two, "d", "second");
+  ASSERT_TRUE(app_->resolveReviewLine(card, key, one, "c", true));
+  app_->saveReviewDraft(card, key, whole, head, "Changed after the POST");
+  app_->saveReviewDraft(card, key, whole, head, body);
+  ASSERT_TRUE(app_->resolveReviewLine(card, key, two, "d", true));
+  EXPECT_EQ(read(whole).value("body").toString(), body);
+  const auto foreign = select("second");
+  EXPECT_NE(key, foreign);
+  app_->saveReviewDraft(card, key, whole, head, "Stale dialog");
+  EXPECT_TRUE(app_->reviewDraft(card, foreign, whole).isEmpty());
+  const auto returned = select("first");
+  EXPECT_EQ(app_->reviewDraft(card, returned, whole).value("body").toString(), body);
+}
+
 TEST_F(TrackerWrites, GitlabThreadsIgnoreAndSnoozeStayWithTheirOriginalConnection) {
   const auto lab = QStringLiteral("gitlab");
   const auto& server = FakeHttpServer{};
@@ -1799,9 +2042,17 @@ TEST_F(TrackerWrites, GitlabThreadsIgnoreAndSnoozeStayWithTheirOriginalConnectio
   ASSERT_EQ(popup.value("id").toString(), "d1");
   const auto wait = app_->mrWaitRows().value(0).toMap();
   ASSERT_EQ(wait.value("url").toString(), url);
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return !app_->inboxThreadContext().isEmpty();
+  }));
+  const auto snippets = app_->inboxThreadContext();
+  ASSERT_EQ(snippets.size(), 1);
+  EXPECT_EQ(snippets.first().toMap().value("text").toString(), "Please reply");
+  EXPECT_EQ(snippets.first().toMap().value("login").toString(), "ira");
   ASSERT_TRUE(app_->snoozeMrWait(url, wait));
   ASSERT_TRUE(app_->ignoreMrThread(url, "d1", popup));
   ASSERT_TRUE(select("add", "Consulting"));
+  EXPECT_TRUE(app_->inboxThreadContext().isEmpty());
   auto cfg = QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object().value("integrations").toObject().value(lab).toObject();
   cfg.insert("host", server.base());
   writeConfig(lab, cfg);
@@ -2217,6 +2468,7 @@ TEST_F(TrackerWrites, DesktopCiClickOpensTheFailedFoldAcrossProfilesAndCannotFol
   }
   ASSERT_FALSE(firstId.isEmpty());
   ASSERT_FALSE(app_->openInboxReview(firstId, "ci").isEmpty());
+  EXPECT_TRUE(app_->reviewTarget(jira).value("multipleLinks").toBool());
   const auto& messages = QSignalSpy(app_.get(), &AppController::notification);
   QSignalSpy clicked(app_.get(), &AppController::ciInboxRequested);
   const auto& wrong = QSignalSpy(app_.get(), &AppController::openTaskRequested);
@@ -2582,11 +2834,669 @@ TEST_F(TrackerWrites, Ci_OfAFoldedMrWithNoCardOfItsOwn) {
   ASSERT_TRUE(heap::testing::waitUntil([&] {
     return answers == 1;
   }));
-  EXPECT_NE(error, QStringLiteral("no pipeline"));
+  EXPECT_NE(error, app_->tr_("ci.noRun"));
+  EXPECT_EQ(error, app_->tr_("provider.failure.connection"));
   EXPECT_FALSE(error.isEmpty());
   // A failed read is not asked again at once: answered from memory.
   app_->fetchCiJobs(id);
   EXPECT_EQ(answers, 2) << "answered at once, nothing asked";
+}
+
+TEST_F(TrackerWrites, ACollapsedReviewFileIsASeparateReadScopedToItsConnectionHeadAndRequest) {
+  FakeHttpServer server;
+  app_->setIntegrationSecret("gitlab", "token", "tok");
+  writeConfig("gitlab", {{"host", server.base()}, {"connected", true}, {"profileId", app_->activeProfileId()}});
+  const auto id = QStringLiteral("gitlab-MR17");
+  auto review = mergeRequest("MR opened", "opened");
+  review.url = server.base() + "/acme/app/-/merge_requests/17";
+  review.details.insert("headSha", "abc");
+  const QByteArray mr = "GET /api/v4/projects/acme%2Fapp/merge_requests/17";
+  QJsonObject metadata{{"iid", 17},
+                       {"state", "opened"},
+                       {"sha", "abc"},
+                       {"target_branch", "main"},
+                       {"web_url", review.url},
+                       {"diff_refs", QJsonObject{{"head_sha", "abc"}, {"base_sha", "base"}, {"start_sha", "start"}}}};
+  server.route(mr, {200, QJsonDocument(metadata).toJson(), {}});
+  server.route(mr + "/discussions", {200, "[]", {}});
+  server.route(mr + "/notes", {200, "[]", {}});
+  server.route(mr + "/diffs", {200, R"([{"new_path":"new","old_path":"old","collapsed":true}])", {}});
+  metadata["changes"] = QJsonArray{QJsonObject{{"new_path", "new"}, {"old_path", "old"}, {"diff", "@@ -7 +7 @@\n-old\n+new\n"}}};
+  server.route(mr + "/changes", {200, QJsonDocument(metadata).toJson(), {}});
+  app_->mergeExternalTasks("gitlab", "gitlab-", {review}, false);
+  const auto target = app_->reviewTarget(id);
+  const auto key = target.value("key").toString();
+  ASSERT_TRUE(target.value("connected").toBool());
+  ASSERT_FALSE(target.value("canReview").toBool());
+  ASSERT_FALSE(target.value("canComment").toBool());
+  app_->saveReviewDraft(id, key, "thread", "abc", "local draft");
+  QSignalSpy files(app_.get(), &AppController::reviewFileReady);
+  QSignalSpy pages(app_.get(), &AppController::reviewPageReady);
+  QVariantMap request{{"requestId", "a"},
+                      {"head", "abc"},
+                      {"base", "base"},
+                      {"start", "start"},
+                      {"target", "main"},
+                      {"path", "new"},
+                      {"oldPath", "old"},
+                      {"reason", "collapsed"},
+                      {"patch", ""}};
+  app_->fetchReviewPage(id, key, 1, request);
+  request["requestId"] = "b";
+  app_->fetchReviewPage(id, key, 1, request);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return files.size() == 2;
+  }));
+  const auto denied = files.takeFirst();
+  EXPECT_EQ(denied.at(2).toString(), "b");
+  EXPECT_TRUE(denied.at(3).toMap().isEmpty());
+  EXPECT_FALSE(denied.at(4).toString().isEmpty());
+  const auto read = files.takeFirst();
+  EXPECT_EQ(read.at(0).toString(), id);
+  EXPECT_EQ(read.at(1).toString(), key);
+  EXPECT_EQ(read.at(2).toString(), "a");
+  EXPECT_EQ(read.at(3).toMap().value("patch").toString(), "@@ -7 +7 @@\n-old\n+new\n");
+  EXPECT_TRUE(read.at(4).toString().isEmpty()) << read.at(4).toString().toStdString();
+  EXPECT_TRUE(pages.isEmpty());
+  EXPECT_FALSE(app_->reviewTarget(id).value("reviewBusy").toBool());
+  EXPECT_FALSE(app_->reviewTarget(id).value("canComment").toBool());
+  EXPECT_FALSE(app_->reviewTarget(id).value("canReview").toBool());
+  EXPECT_EQ(app_->reviewDraft(id, key, "thread").value("body").toString(), "local draft");
+  request["requestId"] = "c";
+  app_->fetchReviewPage(id, "different-connection", 1, request);
+  request["requestId"] = "d";
+  request["head"] = "stale";
+  app_->fetchReviewPage(id, key, 1, request);
+  ASSERT_EQ(files.size(), 2);
+  for(const auto& failure : files) {
+    EXPECT_TRUE(failure.at(3).toMap().isEmpty());
+    EXPECT_FALSE(failure.at(4).toString().isEmpty());
+  }
+  files.clear();
+  request["requestId"] = "e";
+  request["head"] = "abc";
+  app_->fetchReviewPage(id, key, 1, request);
+  ASSERT_TRUE(app_->reviewTarget(id).value("reviewBusy").toBool());
+  writeConfig("gitlab", {{"host", server.base()}, {"connected", false}, {"profileId", app_->activeProfileId()}});
+  settle();
+  EXPECT_FALSE(app_->reviewTarget(id).value("reviewBusy").toBool());
+  for(const auto& late : files) {
+    EXPECT_TRUE(late.at(3).toMap().isEmpty());
+    EXPECT_FALSE(late.at(4).toString().isEmpty());
+  }
+  EXPECT_EQ(count(server, mr + "/changes"), 1);
+  EXPECT_EQ(count(server, mr + "/diffs"), 1);
+  for(const auto& req : server.requests()) {
+    EXPECT_EQ(req.method, "GET");
+  }
+}
+
+TEST_F(TrackerWrites, ReviewRevisionCheckpointsAreExplicitLocalPrivateAndScopedToTheActualPage) {
+  FakeHttpServer server;
+  app_->setIntegrationSecret("gitlab", "token", "tok");
+  writeConfig("gitlab", {{"host", server.base()}, {"connected", true}, {"profileId", app_->activeProfileId()}, {"writeComments", true}});
+  const auto id = QStringLiteral("gitlab-MR17");
+  const auto old = QString(40, QChar('a'));
+  const auto head = QString(40, QChar('b'));
+  const auto base = QString(40, QChar('c'));
+  auto review = mergeRequest("MR opened", "opened");
+  review.url = server.base() + "/acme/app/-/merge_requests/17";
+  const QByteArray repo = "GET /api/v4/projects/acme%2Fapp";
+  const auto mr = repo + "/merge_requests/17";
+  server.route(mr + "/discussions", {200, "[]", {}});
+  server.route(mr + "/notes", {200, "[]", {}});
+  server.route(mr + "/diffs", {200, R"([{"new_path":"new","old_path":"old","diff":"@@ -7 +7 @@\n-old\n+new\n"}])", {}});
+  const auto switchHead = [&](const QString& commit) {
+    review.details.insert("headSha", commit);
+    QJsonObject metadata{{"id", 100},
+                         {"iid", 17},
+                         {"state", "opened"},
+                         {"sha", commit},
+                         {"target_branch", "main"},
+                         {"web_url", review.url},
+                         {"diff_refs", QJsonObject{{"head_sha", commit}, {"base_sha", base}, {"start_sha", base}}}};
+    server.route(mr, {200, QJsonDocument(metadata).toJson(), {}});
+    app_->mergeExternalTasks("gitlab", "gitlab-", {review}, false);
+  };
+  switchHead(old);
+  const auto key = app_->reviewTarget(id).value("key").toString();
+  ASSERT_FALSE(key.isEmpty());
+  EXPECT_FALSE(app_->markReviewBaseline(id, key, old, "main"));
+  QSignalSpy pages(app_.get(), &AppController::reviewPageReady);
+  QSignalSpy revisions(app_.get(), &AppController::reviewRevisionReady);
+  QSignalSpy publishing(app_.get(), &AppController::reviewFinished);
+  app_->fetchReviewPage(id, key, 1);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return pages.size() == 1;
+  }));
+  ASSERT_TRUE(pages.takeFirst().at(3).toString().isEmpty());
+  EXPECT_TRUE(app_->reviewBaseline(id, key, "main").isEmpty());
+  EXPECT_FALSE(app_->markReviewBaseline(id, key, head, "main"));
+  EXPECT_FALSE(app_->markReviewBaseline(id, key, old, "release"));
+  EXPECT_FALSE(app_->markReviewBaseline(id, "foreign", old, "main"));
+  ASSERT_TRUE(app_->markReviewBaseline(id, key, old, "main"));
+  const auto saved = app_->reviewBaseline(id, key, "main");
+  EXPECT_EQ(saved.value("head").toString(), old);
+  EXPECT_TRUE(QDateTime::fromString(saved.value("date").toString(), Qt::ISODateWithMs).isValid());
+  EXPECT_TRUE(app_->reviewBaseline(id, "foreign", "main").isEmpty());
+  EXPECT_TRUE(app_->reviewBaseline(id, key, "release").isEmpty());
+  const auto path = heap::paths::dataDir() + "/review-baselines.ini";
+  {
+    QFile data(path);
+    ASSERT_TRUE(data.open(QIODevice::ReadOnly));
+    const auto bytes = data.readAll();
+    EXPECT_FALSE(bytes.contains("acme"));
+    EXPECT_FALSE(bytes.contains("main"));
+    EXPECT_FALSE(bytes.contains("127.0.0.1"));
+    EXPECT_FALSE(bytes.contains("@@"));
+  }
+  switchHead(head);
+  ASSERT_EQ(app_->reviewTarget(id).value("head").toString(), head);
+  EXPECT_EQ(app_->reviewBaseline(id, key, "main"), saved);
+  EXPECT_FALSE(app_->markReviewBaseline(id, key, old, "main"));
+  server.route(repo + "/repository/merge_base", {200, QJsonDocument(QJsonObject{{"id", old}}).toJson(), {}});
+  const auto diff = QJsonObject{{"new_path", "a.cpp"}, {"old_path", "a.cpp"}, {"diff", "@@ -7 +7 @@\n-old\n+new\n"}};
+  const auto comparison = QJsonObject{{"commit", QJsonObject{{"id", head}}}, {"diffs", QJsonArray{diff}}};
+  const auto compare = repo + "/repository/compare";
+  server.route(compare, {200, QJsonDocument(comparison).toJson(), {}});
+  QVariantMap request{
+      {"requestId", "a"}, {"mode", "since"}, {"baseline", base}, {"head", head}, {"base", base}, {"start", base}, {"target", "main"}};
+  app_->fetchReviewPage(id, key, 1, request);
+  ASSERT_EQ(revisions.size(), 1);
+  EXPECT_FALSE(revisions.takeFirst().at(4).toString().isEmpty());
+  request["baseline"] = old;
+  request["requestId"] = "b";
+  app_->fetchReviewPage(id, key, 1, request);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return revisions.size() == 1;
+  }));
+  const auto answer = revisions.takeFirst();
+  EXPECT_EQ(answer.at(2).toString(), "b");
+  ASSERT_TRUE(answer.at(4).toString().isEmpty()) << answer.at(4).toString().toStdString();
+  auto view = answer.at(3).toMap();
+  EXPECT_EQ(view.value("from").toString(), old);
+  EXPECT_EQ(view.value("to").toString(), head);
+  EXPECT_TRUE(view.value("readOnly").toBool());
+  EXPECT_EQ(app_->reviewBaseline(id, key, "main"), saved);
+  EXPECT_TRUE(pages.isEmpty());
+  EXPECT_FALSE(app_->reviewTarget(id).value("reviewBusy").toBool());
+  EXPECT_FALSE(app_->markReviewBaseline(id, key, head, "main"));
+  EXPECT_EQ(count(server, compare), 1);
+  ASSERT_TRUE(app_->reviewTarget(id).value("canComment").toBool());
+  view["action"] = "comment";
+  view["body"] = "wrong tree";
+  app_->publishReview(id, key, view);
+  ASSERT_EQ(publishing.size(), 1);
+  EXPECT_FALSE(publishing.takeFirst().at(3).toBool());
+  EXPECT_EQ(count(server, mr + "/diffs"), 1);
+
+  app_->fetchReviewPage(id, key, 1);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return pages.size() == 1;
+  }));
+  {
+    QSettings store(path, QSettings::IniFormat);
+    const auto staleDate = QStringLiteral("2000-01-01T00:00:00.000Z");
+    for(int i = 0; i < 1500; ++i) {
+      store.setValue(QString::number(i, 16).rightJustified(64, QChar('0')), QStringList{old, staleDate});
+    }
+    store.sync();
+    ASSERT_TRUE(app_->markReviewBaseline(id, key, head, "main"));
+    store.sync();
+    EXPECT_EQ(store.childKeys().size(), 1500);
+  }
+  EXPECT_EQ(app_->reviewBaseline(id, key, "main").value("head").toString(), head);
+  writeConfig("gitlab", {{"host", server.base()}, {"connected", false}, {"profileId", app_->activeProfileId()}});
+  EXPECT_TRUE(app_->reviewBaseline(id, key, "main").isEmpty());
+  EXPECT_FALSE(app_->markReviewBaseline(id, key, head, "main"));
+  for(const auto& req : server.requests()) {
+    EXPECT_EQ(req.method, "GET");
+  }
+}
+
+class ReviewLineWrites : public TrackerWrites {
+ protected:
+  FakeHttpServer server;
+  const QString card = QStringLiteral("gitlab-MR17");
+  const QString head = QString(40, QChar('d'));
+  const QString base = QString(40, QChar('c'));
+  const QString range = QStringLiteral("line:[\"b.cpp\",\"RIGHT\",3,2]");
+  const QString fourth = QStringLiteral("line:[\"b.cpp\",\"RIGHT\",4]");
+  const QString other = QStringLiteral("line:[\"b.cpp\",\"LEFT\",2]");
+  const QByteArray subject = "GET /api/v4/projects/acme%2Fapp/merge_requests/17";
+  const QByteArray write = "POST " + subject.mid(4) + "/discussions";
+  QString key;
+  QVariantMap position;
+
+  void SetUp() override {
+    TrackerWrites::SetUp();
+    if(HasFatalFailure()) {
+      return;
+    }
+    app_->setIntegrationSecret("gitlab", "token", "tok");
+    writeConfig("gitlab", {{"host", server.base()}, {"connected", true}, {"profileId", app_->activeProfileId()}, {"writeComments", true}});
+    auto review = mergeRequest("MR opened", "opened");
+    review.url = server.base() + "/acme/app/-/merge_requests/17";
+    review.details.insert("headSha", head);
+    const QJsonObject metadata{{"id", 100},
+                               {"iid", 17},
+                               {"state", "opened"},
+                               {"sha", head},
+                               {"target_branch", "main"},
+                               {"web_url", review.url},
+                               {"diff_refs", QJsonObject{{"head_sha", head}, {"base_sha", base}, {"start_sha", base}}}};
+    server.route(subject, {200, QJsonDocument(metadata).toJson(), {}});
+    server.route("GET /api/v4/user", {200, R"({"id":7,"username":"me"})", {}});
+    server.route(subject + "/notes", {200, "[]", {}});
+    server.route(subject + "/notes?sort=desc&order_by=created_at&per_page=1", {200, R"([{"id":100}])", {}});
+    server.route(subject + "/discussions", {200, "[]", {}});
+    server.route(
+        subject + "/diffs",
+        {200,
+         R"([{"new_path":"b.cpp","old_path":"a.cpp","diff":"@@ -1,3 +1,5 @@\n a\n-old\n+new\n+two\n+three\n z\n@@ -9 +11 @@\n-test\n+more\n"}])",
+         {}});
+    app_->mergeExternalTasks("gitlab", "gitlab-", {review}, false);
+    key = app_->reviewTarget(card).value("key").toString();
+    position = {{"base", base}, {"start", base}, {"target", "main"}, {"oldPath", "a.cpp"}};
+    ASSERT_TRUE(app_->reviewTarget(card).value("canComment").toBool());
+    ASSERT_FALSE(app_->reviewTarget(card).value("canReview").toBool());
+  }
+
+  void TearDown() override {
+    AppController::setStateWriterForTesting({});
+    TrackerWrites::TearDown();
+  }
+
+  void draft(const QString& thread, const QString& body = "Same comment") {
+    app_->saveReviewDraft(card, key, thread, head, body, 1, position);
+  }
+
+  QVariantMap row(const QString& thread) const {
+    const auto list = app_->reviewDraftsForTarget(card, key);
+    for(const auto& item : list) {
+      if(item.toMap().value("thread").toString() == thread) {
+        return item.toMap();
+      }
+    }
+    return {};
+  }
+
+  QVariantMap batch(const QStringList& threads, bool checking = false) const {
+    QVariantList list;
+    for(const auto& thread : threads) {
+      list.append(row(thread));
+    }
+    return {
+        {"requestId", "set-1"}, {"check", checking}, {"items", list}, {"head", head}, {"base", base}, {"start", base}, {"target", "main"}};
+  }
+
+  QJsonObject discussion(int line, int start = 0) const {
+    QJsonObject pos{
+        {"head_sha", head}, {"base_sha", base}, {"start_sha", base}, {"old_path", "a.cpp"}, {"new_path", "b.cpp"}, {"new_line", line}};
+    if(start > 0) {
+      pos["line_range"] = QJsonObject{{"start", QJsonObject{{"type", "new"}, {"new_line", start}}},
+                                      {"end", QJsonObject{{"type", "new"}, {"new_line", line}}}};
+    }
+    const QJsonObject note{{"id", line + 100}, {"position", pos}, {"author", QJsonObject{{"id", 7}}}, {"body", "Same comment"}};
+    return {{"id", "discussion" + QString::number(line)}, {"notes", QJsonArray{note}}};
+  }
+
+  QVariantMap perform(const QVariantMap& request, bool success) {
+    QSignalSpy spy(app_.get(), &AppController::reviewBatchFinished);
+    app_->publishReviewBatch(card, key, request);
+    EXPECT_TRUE(heap::testing::waitUntil(
+        [&] {
+          return !spy.isEmpty();
+        },
+        12000));
+    if(spy.isEmpty()) {
+      return {};
+    }
+    const auto answer = spy.takeFirst();
+    EXPECT_EQ(answer.at(2).toString(), "set-1");
+    EXPECT_EQ(answer.at(4).toString().isEmpty(), success) << answer.at(4).toString().toStdString();
+    return answer.at(3).toMap();
+  }
+};
+
+TEST_F(ReviewLineWrites, MessagesDistinguishARejectedPostFromAFailedPreflightWithoutEchoingTheServer) {
+  const QByteArray serverText = R"({"message":"https://private.invalid/api/secret?token=sample details"})";
+  draft(fourth);
+  auto action = row(fourth);
+  action["action"] = "line";
+  QSignalSpy spy(app_.get(), &AppController::reviewFinished);
+  const auto attempt = [&](const QString& context) {
+    app_->publishReview(card, key, action);
+    ASSERT_TRUE(heap::testing::waitUntil(
+        [&] {
+          return !spy.isEmpty();
+        },
+        12000));
+    const auto answer = spy.takeFirst();
+    const auto message = answer.at(2).toString();
+    EXPECT_FALSE(answer.at(3).toBool());
+    EXPECT_FALSE(message.contains("private.invalid"));
+    EXPECT_FALSE(message.contains("sample"));
+    EXPECT_FALSE(message.contains("HTTP"));
+    EXPECT_FALSE(message.contains("provider."));
+    EXPECT_EQ(message, app_->tr_(context).arg(app_->tr_("provider.failure.request")));
+    EXPECT_FALSE(row(fourth).value("uncertain").toBool());
+    EXPECT_FALSE(row(fourth).value("body").toString().isEmpty());
+  };
+  server.route(write, {422, serverText, {}});
+  attempt("provider.failure.rejected");
+  EXPECT_EQ(count(server, write), 1);
+  app_->setLanguage("ru");
+  server.route(subject + "/diffs", {422, serverText, {}});
+  attempt("provider.failure.notSent");
+  EXPECT_EQ(count(server, write), 1);
+  QSignalSpy pages(app_.get(), &AppController::reviewPageReady);
+  app_->fetchReviewPage(card, key, 1);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !pages.isEmpty();
+  }));
+  EXPECT_EQ(pages.takeFirst().at(3).toString(), app_->tr_("provider.failure.request"));
+}
+
+TEST_F(ReviewLineWrites, GeneralReviewConsentCoversOnlyTheDisplayedDraftAndRevision) {
+  const auto endpoint = "POST " + subject.mid(4) + "/notes";
+  server.route(endpoint, {201, R"({"id":33,"noteable_iid":17,"noteable_id":100,"noteable_type":"MergeRequest","body":"Ready"})", {}});
+  const QVariantMap action{{"action", "comment"}, {"head", head}, {"base", base}, {"start", base}, {"target", "main"}, {"body", "Ready"}};
+  QSignalSpy spy(app_.get(), &AppController::reviewFinished);
+  const auto response = [&](const QString& keyName, bool ok = false) {
+    ASSERT_TRUE(heap::testing::waitUntil([&] {
+      return !spy.isEmpty();
+    }));
+    const auto result = spy.takeFirst();
+    const auto message = result.at(2).toString();
+    EXPECT_EQ(result.at(3).toBool(), ok);
+    EXPECT_NE(message, keyName);
+    EXPECT_EQ(message, app_->tr_(keyName));
+    EXPECT_FALSE(message.contains(server.base()));
+  };
+  draft("", "Later text");
+  app_->publishReview(card, key, action);
+  response("review.draftChanged");
+  auto wrong = action;
+  wrong["thread"] = fourth;
+  draft(fourth, "Ready");
+  app_->publishReview(card, key, wrong);
+  response("review.changed");
+  app_->saveReviewDraft(card, key, "", base, "Ready");
+  app_->publishReview(card, key, action);
+  response("review.draftChanged");
+  EXPECT_EQ(count(server, endpoint), 0);
+
+  app_->setLanguage("ru");
+  draft("", "Ready");
+  app_->publishReview(card, key, action);
+  draft("", "Edited while reading metadata");
+  response("review.draftChanged");
+  EXPECT_EQ(count(server, endpoint), 0);
+  EXPECT_EQ(row("").value("body").toString(), "Edited while reading metadata");
+
+  draft("", "Ready");
+  app_->publishReview(card, key, action);
+  response("review.posted", true);
+  EXPECT_EQ(count(server, endpoint), 1);
+  EXPECT_TRUE(row("").isEmpty());
+  EXPECT_EQ(row(fourth).value("body").toString(), "Ready");
+}
+
+TEST_F(ReviewLineWrites, GeneralReviewUnknownReceiptKeepsTheDraftWithoutReposting) {
+  const auto endpoint = "POST " + subject.mid(4) + "/notes";
+  server.route(endpoint, {0, {}, {}});
+  draft("", "Ready");
+  const QVariantMap action{{"action", "comment"}, {"head", head}, {"base", base}, {"start", base}, {"target", "main"}, {"body", "Ready"}};
+  QSignalSpy spy(app_.get(), &AppController::reviewFinished);
+  app_->publishReview(card, key, action);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !spy.isEmpty();
+  }));
+  const auto result = spy.takeFirst();
+  EXPECT_FALSE(result.at(3).toBool());
+  EXPECT_EQ(result.at(2).toString(), app_->tr_("ci.unconfirmed"));
+  EXPECT_EQ(count(server, endpoint), 1);
+  EXPECT_EQ(row("").value("body").toString(), "Ready");
+}
+
+TEST_F(ReviewLineWrites, GitlabCanExplicitlyApproveWithoutPublishingTheCurrentGeneralDraft) {
+  writeConfig("gitlab", {{"host", server.base()}, {"connected", true}, {"profileId", app_->activeProfileId()}, {"writeReviews", true}});
+  key = app_->reviewTarget(card).value("key").toString();
+  ASSERT_TRUE(app_->reviewTarget(card).value("canReview").toBool());
+  ASSERT_FALSE(app_->reviewTarget(card).value("canComment").toBool());
+  const auto endpoint = "POST " + subject.mid(4) + "/approve";
+  server.route("GET /api/v4/user", {200, R"({"id":7,"username":"me"})", {}});
+  server.route(endpoint, {201, R"({"id":100,"iid":17,"approved_by":[{"user":{"id":7,"username":"me"}}]})", {}});
+  QVariantMap approval{{"action", "approve"},
+                       {"head", head},
+                       {"base", base},
+                       {"start", base},
+                       {"target", "main"},
+                       {"thread", ""},
+                       {"body", ""},
+                       {"keepDraft", true}};
+  QSignalSpy spy(app_.get(), &AppController::reviewFinished);
+  const auto result = [&](bool ok) {
+    ASSERT_TRUE(heap::testing::waitUntil([&] {
+      return !spy.isEmpty();
+    }));
+    EXPECT_EQ(spy.takeFirst().at(3).toBool(), ok);
+  };
+  app_->publishReview(card, key, approval);
+  result(false);
+  app_->saveReviewDraft(card, key, "", base, "Previous revision");
+  app_->publishReview(card, key, approval);
+  result(false);
+  draft("", "Private note");
+  for(const auto& item : {QVariantMap{{"keepDraft", false}},
+                          QVariantMap{{"keepDraft", "true"}},
+                          QVariantMap{{"thread", fourth}},
+                          QVariantMap{{"body", "Private note"}}}) {
+    auto other = approval;
+    other.insert(item);
+    app_->publishReview(card, key, other);
+    result(false);
+  }
+  app_->publishReview(card, key, approval);
+  draft("", "Edited after confirmation");
+  result(false);
+  EXPECT_EQ(count(server, endpoint), 0);
+  app_->publishReview(card, key, approval);
+  result(true);
+  EXPECT_EQ(count(server, endpoint), 1);
+  const auto sent = QJsonDocument::fromJson(server.lastBody(endpoint)).object();
+  EXPECT_EQ(sent.size(), 1);
+  EXPECT_EQ(sent.value("sha").toString(), head);
+  EXPECT_EQ(count(server, "POST " + subject.mid(4) + "/notes"), 0);
+  EXPECT_EQ(row("").value("body").toString(), "Edited after confirmation");
+}
+
+TEST_F(ReviewLineWrites, FailedReplyReceiptSavePreventsAnyWriteAndKeepsTheText) {
+  const auto discussion = subject + "/discussions/d1";
+  const auto post = "POST " + discussion.mid(4) + "/notes";
+  server.route(discussion, {200, R"({"id":"d1","notes":[{"id":15}]})", {}});
+  server.route(post, {201, R"({"id":16,"body":"answer"})", {}});
+  draft("d1", "answer");
+  app_->flushSave();
+  AppController::setStateWriterForTesting([](const QString&, const QByteArray&) {
+    return false;
+  });
+  QSignalSpy spy(app_.get(), &AppController::reviewFinished);
+  app_->publishReview(card,
+                      key,
+                      {{"action", "reply"},
+                       {"head", head},
+                       {"base", base},
+                       {"start", base},
+                       {"target", "main"},
+                       {"thread", "d1"},
+                       {"last", "15"},
+                       {"body", "answer"}});
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !spy.isEmpty();
+  }));
+  const auto result = spy.takeFirst();
+  EXPECT_FALSE(result.at(3).toBool());
+  EXPECT_EQ(result.at(2).toString(), app_->tr_("review.batchSave"));
+  EXPECT_EQ(count(server, post), 0);
+  const auto saved = app_->reviewDraft(card, key, "d1");
+  EXPECT_EQ(saved.value("body").toString(), "answer");
+  EXPECT_FALSE(saved.contains("pendingReply"));
+}
+
+TEST_F(ReviewLineWrites, OnlySelectedCommentsGoOutAndARejectedOneStopsTheSet) {
+  draft(range);
+  draft(fourth);
+  draft(other);
+  app_->saveReviewDraft(card, key, "unrelated", head, "Private reply");
+  server.routeSequence(write, {{201, QJsonDocument(discussion(3, 2)).toJson(), {}}, {422, "{}", {}}});
+  const auto result = perform(batch({range, fourth, other}), false);
+  EXPECT_EQ(result.value("sent").toStringList(), QStringList{range});
+  EXPECT_EQ(result.value("remaining").toStringList(), (QStringList{fourth, other}));
+  EXPECT_TRUE(result.value("unknown").toStringList().isEmpty());
+  EXPECT_TRUE(row(range).isEmpty());
+  EXPECT_FALSE(row(fourth).value("uncertain").toBool());
+  EXPECT_FALSE(row(other).isEmpty());
+  EXPECT_EQ(app_->reviewDraft(card, key, "unrelated").value("body").toString(), "Private reply");
+  EXPECT_EQ(count(server, write), 2);
+  EXPECT_EQ(count(server, subject + "/diffs"), 1);
+  for(const auto& request : server.requests()) {
+    EXPECT_FALSE(request.path.contains("draft_notes"));
+  }
+}
+
+TEST_F(ReviewLineWrites, AReceiptSurvivesRoundTripBlocksSingleAndKeepsFollowUpInput) {
+  draft(fourth);
+  const auto request = batch({fourth});
+  auto oldSingle = row(fourth);
+  oldSingle["action"] = "line";
+  server.route(write, {502, "{}", {}});
+  const auto result = perform(request, false);
+  EXPECT_EQ(result.value("unknown").toStringList(), QStringList{fourth});
+  ASSERT_TRUE(row(fourth).value("uncertain").toBool());
+  ASSERT_NE(task(card), nullptr);
+  const auto local = task(card)->local;
+  for(const bool compact : {true, false}) {
+    EXPECT_EQ(heap::local::fromJson(heap::local::toJson(local, compact)).reviewDrafts, local.reviewDrafts);
+  }
+  const auto receipt = row(fourth).value("receipt").toString();
+  EXPECT_FALSE(app_->resolveReviewLine(card, key, fourth, receipt, false));
+  QSignalSpy single(app_.get(), &AppController::reviewFinished);
+  app_->publishReview(card, key, oldSingle);
+  ASSERT_EQ(single.size(), 1);
+  EXPECT_FALSE(single.first().at(3).toBool());
+  perform(request, false);
+  EXPECT_EQ(count(server, write), 1);
+  draft(fourth, "Keep this next edit");
+  EXPECT_EQ(row(fourth).value("pendingBody").toString(), "Same comment");
+  server.route(subject + "/discussions", {200, QJsonDocument(QJsonArray{discussion(4)}).toJson(), {}});
+  const auto check = perform(batch({fourth}, true), true);
+  EXPECT_EQ(check.value("sent").toStringList(), QStringList{fourth});
+  EXPECT_EQ(check.value("changed").toStringList(), QStringList{fourth});
+  EXPECT_EQ(row(fourth).value("body").toString(), "Keep this next edit");
+  EXPECT_FALSE(row(fourth).value("uncertain").toBool());
+  EXPECT_EQ(count(server, write), 1);
+}
+
+TEST_F(ReviewLineWrites, AManualDecisionNeedsTheExactCheckedReceiptAndNeverRetries) {
+  draft(range);
+  auto action = row(range);
+  action["action"] = "line";
+  server.route(write, {201, QJsonDocument(discussion(3)).toJson(), {}});
+  QSignalSpy spy(app_.get(), &AppController::reviewFinished);
+  app_->publishReview(card, key, action);
+  ASSERT_TRUE(heap::testing::waitUntil(
+      [&] {
+        return !spy.isEmpty();
+      },
+      12000));
+  EXPECT_FALSE(spy.first().at(3).toBool());
+  const auto receipt = row(range).value("receipt").toString();
+  ASSERT_FALSE(receipt.isEmpty());
+  app_->saveReviewDraft(card, key, range, {}, {});
+  EXPECT_EQ(row(range).value("receipt").toString(), receipt);
+  EXPECT_FALSE(app_->resolveReviewLine(card, key, range, receipt, false));
+  perform(batch({range}, true), false);
+  EXPECT_TRUE(row(range).value("checked").toBool());
+  EXPECT_FALSE(app_->resolveReviewLine(card, key, range, "older attempt", false));
+  EXPECT_FALSE(app_->resolveReviewLine(card, "other-account", range, receipt, false));
+  ASSERT_TRUE(app_->resolveReviewLine(card, key, range, receipt, false));
+  EXPECT_FALSE(app_->resolveReviewLine(card, key, range, receipt, true));
+  EXPECT_FALSE(row(range).value("uncertain").toBool());
+  EXPECT_EQ(row(range).value("body").toString(), "Same comment");
+  EXPECT_EQ(count(server, write), 1);
+}
+
+TEST_F(ReviewLineWrites, AChangedDraftForeignRevisionOrCrossHunkSelectionCannotBeSent) {
+  draft(range);
+  draft(fourth);
+  draft(other);
+  const auto old = batch({range, fourth});
+  draft(range, "Another version");
+  const auto stale = perform(old, false);
+  EXPECT_EQ(stale.value("remaining").toStringList(), (QStringList{range, fourth}));
+  EXPECT_TRUE(stale.value("sent").toStringList().isEmpty());
+  EXPECT_TRUE(stale.value("unknown").toStringList().isEmpty());
+  EXPECT_EQ(row(range).value("body").toString(), "Another version");
+  EXPECT_FALSE(row(fourth).isEmpty());
+  EXPECT_FALSE(row(other).isEmpty());
+  auto wrong = batch({range});
+  wrong["head"] = base;
+  perform(wrong, false);
+  EXPECT_EQ(perform(batch({range, range}), false).value("remaining").toStringList(), QStringList{range});
+  const QString across = QStringLiteral("line:[\"b.cpp\",\"RIGHT\",11,2]");
+  draft(across);
+  perform(batch({across}), false);
+  EXPECT_EQ(count(server, write), 0);
+  EXPECT_EQ(row(range).value("body").toString(), "Another version");
+}
+
+TEST_F(ReviewLineWrites, ClosingAndReopeningAThreadNeverDiscardsTheUnsentReply) {
+  writeConfig("gitlab", {{"host", server.base()}, {"connected", true}, {"profileId", app_->activeProfileId()}, {"writeReviews", true}});
+  key = app_->reviewTarget(card).value("key").toString();
+  ASSERT_TRUE(app_->reviewTarget(card).value("canReview").toBool());
+  app_->saveReviewDraft(card, key, "D1", head, "Unsent reply");
+  const auto read = subject + "/discussions/D1";
+  const auto update = "PUT " + read.mid(4);
+  const FakeHttpServer::Response open{200, R"({"id":"D1","notes":[{"id":42,"resolvable":true,"resolved":false}]})", {}};
+  const FakeHttpServer::Response closed{200, R"({"id":"D1","notes":[{"id":42,"resolvable":true,"resolved":true}]})", {}};
+  const auto performAction = [&](const QString& action, const QString& message, bool ok) {
+    QSignalSpy spy(app_.get(), &AppController::reviewFinished);
+    auto request = position;
+    request.insert("thread", "D1");
+    request.insert("last", "42");
+    request.insert("action", action);
+    request.insert("head", head);
+    app_->publishReview(card, key, request);
+    ASSERT_TRUE(heap::testing::waitUntil([&] {
+      return !spy.isEmpty();
+    }));
+    const auto result = spy.takeFirst();
+    EXPECT_EQ(result.at(2).toString(), app_->tr_(message));
+    EXPECT_EQ(result.at(3).toBool(), ok);
+    EXPECT_EQ(app_->reviewDraft(card, key, "D1").value("body").toString(), "Unsent reply");
+  };
+  server.routeSequence(read, {open, closed, closed, closed, {503, "offline", {}}});
+  server.routeSequence(update, {{0, {}, {}}, open, {0, {}, {}}});
+  performAction("resolve", "review.resolved", true);
+  EXPECT_EQ(count(server, update), 1);
+  performAction("reopen", "review.reopened", true);
+  EXPECT_EQ(count(server, update), 2);
+  performAction("reopen", "review.threadUnknown", false);
+  EXPECT_EQ(count(server, update), 3);
+}
+
+TEST_F(ReviewLineWrites, AFailedDurableSavePreventsAnyWrite) {
+  draft(range);
+  app_->flushSave();
+  AppController::setStateWriterForTesting([](const QString&, const QByteArray&) {
+    return false;
+  });
+  perform(batch({range}), false);
+  EXPECT_EQ(count(server, write), 0);
+  EXPECT_FALSE(row(range).value("uncertain").toBool());
+  EXPECT_EQ(row(range).value("body").toString(), "Same comment");
 }
 
 TEST_F(TrackerWrites, GeneralReviewCommentChecksTheAddressAndLatestHeadBeforePublishing) {
@@ -2778,8 +3688,12 @@ TEST_F(TrackerWrites, AReplySurvivesALostReceiptAndAnotherProfileWithoutPostingT
   // Leave after the write starts, before the loopback response reaches the controller.
   bool leaving = false;
   QObject context;
-  QObject::connect(app_->tasks(), &QAbstractItemModel::dataChanged, &context, [&] {
-    if(!leaving && !receipt().isEmpty()) {
+  server.onRequest = [&](const FakeHttpServer::Request& request) {
+    if(!leaving && request.key() == post) {
+      QFile saved(app_->dataDir() + "/state.json");
+      EXPECT_TRUE(saved.open(QIODevice::ReadOnly));
+      EXPECT_FALSE(receipt().isEmpty());
+      EXPECT_TRUE(saved.readAll().contains(receipt().toUtf8()));
       leaving = true;
       QMetaObject::invokeMethod(
           &context,
@@ -2788,7 +3702,7 @@ TEST_F(TrackerWrites, AReplySurvivesALostReceiptAndAnotherProfileWithoutPostingT
           },
           Qt::QueuedConnection);
     }
-  });
+  };
   app_->publishReview(id, key(), reply);
   ASSERT_TRUE(heap::testing::waitUntil([&] {
     return app_->activeProfileId() != profile && count(server, post) == 1;

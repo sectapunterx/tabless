@@ -5,21 +5,37 @@ import QtQuick.Controls.Basic
 import TodoCpp
 import "KeyRules.js" as KeyRules
 
-// The multi-select bar along the bottom (X-Menus-Task, DG-026): "3 выбрано",
-// then each bulk action as a word with its key — Готово d, Запланировать s,
-// Приоритет 1–4, Переместить Shift H / L, В архив e, Удалить Del, Снять Esc.
-// The label and carry-on actions the bar used to hold stay in the command
-// line while a selection exists (Ctrl K: "Метка для выбранных…",
-// "Перенести выбранные…").
+// Keep the count, common actions and an exit in reach. Less frequent
+// actions move into More together with labels and changes to the plan.
 Rectangle {
     id: bar
     objectName: "selection-bar"
     property int foldedCount: 0
     signal revealSelected()
-    readonly property int room: parent && parent.width > 0 ? parent.width : Theme.px(1200)
-    readonly property bool compact: bar.room < Theme.px(bar.foldedCount ? 936 : 816)
-    readonly property bool tiny: bar.room < Theme.px(bar.foldedCount ? 604 : 494)
-    readonly property bool showHints: Style.keyHints && bar.room >= Theme.px(bar.foldedCount ? 1420 : 1280)
+    readonly property real room: Math.max(0, (parent && parent.width > 0 ? parent.width : Theme.px(1200)) - 2 * Theme.spSm)
+    // Measure the actual translations and bindings. An unusually long
+    // rebound shortcut must never push the clear button off the window.
+    function needed(level, keys, estimate) {
+        let w = count.implicitWidth + Theme.spMd * 2;
+        const actions = [more, clear];
+        if (bar.foldedCount) actions.push(reveal);
+        if (level >= 1) actions.push(done, schedule);
+        if (level >= 2) actions.push(priBtn, moveBtn);
+        if (level >= 3) {
+            if (bar.canChangeProfile) actions.push(profile);
+            actions.push(archive, remove);
+        }
+        for (const action of actions)
+            w += Theme.spSm + action.wordWidth + (keys ? action.keyWidth : 0);
+        if (estimate) w += Theme.spSm + estSum.implicitWidth;
+        return Math.ceil(w);
+    }
+    readonly property bool tiny: bar.room < bar.needed(1, false, false)
+    readonly property bool compact: bar.room < bar.needed(2, false, false)
+    readonly property bool full: bar.room >= bar.needed(3, false, false)
+    readonly property bool showEstimate: bar.full && !bar.foldedCount && bar.summary.minutes > 0
+        && bar.room >= bar.needed(3, false, true)
+    readonly property bool showHints: Style.keyHints && bar.full && bar.room >= bar.needed(3, true, bar.showEstimate)
     // Narrow bars put the same current shortcut in the tooltip.
     readonly property var bindings: bar.visible ? KeyRules.preferredBindings(AppController.shortcuts) : ({})
     function hint(action) {
@@ -33,27 +49,85 @@ Rectangle {
             return keys[0] + "–" + keys[3];
         return keys.join(" ").length < 13 ? keys.join(" ") : "";
     }
-    property int _archiveRevision: 0
-    readonly property int archivedCount: bar._archiveRevision >= 0 && AppController.selectedTaskIds.length > 0
-                                         ? AppController.selectedArchivedCount() : 0
+    property int _revision: 0
+    readonly property var summary: bar.visible && bar._revision >= 0
+        ? AppController.estimateSummary(AppController.selectedTaskIds) : ({})
+    readonly property int archivedCount: bar.summary.archived || 0
+    readonly property bool canChangeProfile: (AppController.profiles || []).length > 1 && bar.summary.tracked < bar.summary.count
+    readonly property bool allTracked: !!bar.summary.count && bar.summary.count === bar.summary.tracked
+    readonly property string doneTitle: I18n.t(IntegrationActivity.taskCompletionKey(bar.summary,
+                                                        !!bar.summary.count && bar.summary.done === bar.summary.count, true))
+    readonly property string scheduleTitle: I18n.t(bar.summary.reminder ? "taskmenu.reminderTime" : "selection.bar.schedule")
+    readonly property string deleteTitle: I18n.t(bar.allTracked ? "taskmenu.hide" : "selection.bar.delete")
     readonly property bool restoring: bar.archivedCount > 0
     readonly property string archiveTitle: bar.restoring
         ? I18n.t("selection.bar.unarchive") + (bar.archivedCount !== AppController.selectionCount ? " · " + bar.archivedCount : "")
         : I18n.t("selection.bar.archive")
-    function refreshArchiveCount() { ++bar._archiveRevision; }
+    function refreshSummary() { if (bar.visible) ++bar._revision; }
     Connections {
         target: AppController.tasks
         enabled: bar.visible
-        function onDataChanged() { Qt.callLater(bar.refreshArchiveCount); }
-        function onModelReset() { Qt.callLater(bar.refreshArchiveCount); }
+        function onDataChanged() { Qt.callLater(bar.refreshSummary); }
+        function onModelReset() { bar.dismissMenus(); Qt.callLater(bar.refreshSummary); }
+    }
+    Connections {
+        target: AppController
+        function onSelectedTaskIdsChanged() { bar.dismissMenus(); }
+        function onActiveProfileChanged() { bar.dismissMenus(); }
+        function onStatusesChanged() { Qt.callLater(bar.refreshSummary); }
     }
     // Done and Schedule run the window's own commands, as d and s do.
     signal commandRequested(string id)
     visible: AppController.selectionCount > 0
     // Carries the selection on (APP-248): "tomorrow", "window", "someday", "clear".
     function carry(mode) { AppController.carryTasks(AppController.selectedTaskIds, mode); }
-    function openCarry() { carryMenu.popup(bar, 0, -carryMenu.implicitHeight - Theme.spSm); }
-    function openLabel() { labelPopup.open(); }
+    function selectionKey() {
+        // Only on explicit opening and submit. Sorting the ids lets the
+        // same set recover its text after a new board order. Include the
+        // tracker address even if a replacement kept the old display id.
+        const ids = Array.from(AppController.selectedTaskIds).sort();
+        const rows = AppController.taskScheduleSequence(ids);
+        if (rows.length === 0 || rows.length !== ids.length) return "";
+        return Qt.md5(JSON.stringify([AppController.activeProfileId, rows.map(row => [row.id, row.address, row.kind])]));
+    }
+    function dismissMenus() {
+        bar._branch = "";
+        overflow.next = "";
+        for (const menu of [overflow, priorityMenu, moveMenu, carryMenu, labelPopup])
+            if (menu.visible) menu.close();
+    }
+    function popupAt(menu, button) {
+        if (!bar.visible) return;
+        menu.popup(button, button.width - menu.width, -menu.height - Theme.spSm);
+    }
+    property string _branch: ""
+    function openCarry(fromMore) {
+        bar._branch = fromMore ? "carry" : "";
+        bar.popupAt(carryMenu, more);
+        carryMenu.currentIndex = 0;
+    }
+    function openLabel() { if (bar.visible && !labelPopup.visible) labelPopup.open(); }
+    function openPriority(fromMore) {
+        bar._branch = fromMore ? "priority" : "";
+        bar.popupAt(priorityMenu, priBtn.visible ? priBtn : more);
+        priorityMenu.currentIndex = Math.max(0, ["P0","P1","P2","P3"].indexOf(bar.summary.priority));
+    }
+    function openMove(fromMore) {
+        bar._branch = fromMore ? "move" : "";
+        bar.popupAt(moveMenu, moveBtn.visible ? moveBtn : more);
+        moveMenu.currentIndex = Math.max(0, AppController.statuses.findIndex(s => s.id === bar.summary.status));
+    }
+    function returnToMore() {
+        const row = "sel-more-" + bar._branch;
+        bar._branch = "";
+        bar.popupAt(overflow, more);
+        for (let i = 0; i < overflow.count; ++i) {
+            if (overflow.itemAt(i).objectName === row) {
+                overflow.currentIndex = i;
+                break;
+            }
+        }
+    }
     opacity: visible ? 1 : 0
     Behavior on opacity {
         NumberAnimation {
@@ -65,17 +139,21 @@ Rectangle {
     border.color: Theme.border
     border.width: 1
     implicitHeight: Theme.px(42)
-    implicitWidth: row.implicitWidth + 2 * (bar.compact ? Theme.spMd : Theme.spXl)
+    implicitWidth: Math.min(bar.room, row.implicitWidth + 2 * Theme.spMd)
 
     RowLayout {
         id: row
         anchors.fill: parent
-        anchors.leftMargin: bar.compact ? Theme.spMd : Theme.spXl
+        anchors.leftMargin: Theme.spMd
         anchors.rightMargin: anchors.leftMargin
-        spacing: bar.showHints ? Theme.spXl : Theme.spMd
+        spacing: Theme.spSm
 
         Text {
+            id: count
             objectName: "selection-count"
+            Layout.minimumWidth: 0
+            Layout.fillWidth: true
+            elide: Text.ElideRight
             textFormat: Text.PlainText
             text: I18n.t("selection.bar.count").replace("%1", AppController.selectionCount)
             color: Theme.text
@@ -84,6 +162,7 @@ Rectangle {
             font.weight: Theme.fwTitle
         }
         BarAction {
+            id: reveal
             objectName: "sel-reveal"
             visible: bar.foldedCount > 0
             text: I18n.t("selection.hidden").arg(bar.foldedCount)
@@ -94,28 +173,33 @@ Rectangle {
         Text {
             id: estSum
             objectName: "selection-estimate"
-            readonly property var sum: AppController.selectionCount > 0
-                ? AppController.estimateSummary(AppController.selectedTaskIds) : ({ minutes: 0, without: 0 })
-            visible: bar.foldedCount === 0 && bar.room >= Theme.px(1120) && estSum.sum.minutes > 0
+            readonly property var sum: bar.summary
+            visible: bar.showEstimate
             textFormat: Text.PlainText
-            text: "~" + I18n.fmtMinutes(estSum.sum.minutes)
+            text: "~" + I18n.fmtMinutes(estSum.sum.minutes || 0)
                 + (estSum.sum.without > 0 ? " · " + I18n.count(estSum.sum.without, "estimate.without") : "")
             color: Theme.textMuted
             font.family: Theme.fontUi
             font.features: Theme.tabularNums
             font.pixelSize: Theme.fsSm
+            HoverHandler { id: estimateHover }
+            ToolTip.visible: estimateHover.hovered && estSum.sum.fromTracker > 0
+            ToolTip.text: I18n.t("selection.estimateTracker").arg(estSum.sum.fromTracker || 0)
+            Accessible.description: estSum.sum.fromTracker ? ToolTip.text : ""
         }
         BarAction {
+            id: done
             objectName: "sel-done"
             visible: !bar.tiny
-            text: I18n.t("selection.bar.done")
+            text: bar.doneTitle
             keys: bar.hint("task.done")
             onActivated: bar.commandRequested("task.done")
         }
         BarAction {
+            id: schedule
             objectName: "sel-schedule"
             visible: !bar.tiny
-            text: I18n.t("selection.bar.schedule")
+            text: bar.scheduleTitle
             keys: bar.hint("task.schedule")
             onActivated: bar.commandRequested("task.schedule")
         }
@@ -126,48 +210,52 @@ Rectangle {
             visible: !bar.compact
             text: I18n.t("selection.bar.priority")
             keys: bar.priorityKeys()
-            onActivated: priorityMenu.popup(priBtn, 0, -priorityMenu.implicitHeight - Theme.spSm)
+            onActivated: bar.openPriority()
         }
         BarAction {
             id: moveBtn
             objectName: "sel-move"
             visible: !bar.compact
-            text: I18n.t("selection.bar.move")
+            text: I18n.t("taskmenu.column")
             keys: [bar.hint("board.moveLeft"), bar.hint("board.moveRight")].filter(Boolean).join(" / ")
-            onActivated: moveMenu.popup(moveBtn, 0, -moveMenu.implicitHeight - Theme.spSm)
+            onActivated: bar.openMove()
         }
         // To another profile (A5-14); with one profile there is nowhere to go.
         BarAction {
+            id: profile
             objectName: "sel-profile"
-            visible: !bar.compact && (AppController.profiles || []).length > 1
+            visible: bar.full && bar.canChangeProfile
             text: I18n.t("selection.bar.profile")
             keys: bar.hint("task.moveProfile")
             onActivated: bar.commandRequested("task.moveProfile")
         }
         BarAction {
+            id: archive
             // The archive holds already-archived tasks — the bulk action
             // there restores them.
             objectName: "sel-archive"
-            visible: !bar.tiny
+            visible: bar.full
             text: bar.archiveTitle
             keys: bar.hint("board.archive")
             onActivated: AppController.setSelectedTasksArchived(!bar.restoring)
         }
         BarAction {
+            id: remove
             objectName: "sel-delete"
-            visible: !bar.tiny
-            text: I18n.t("selection.bar.delete")
+            visible: bar.full
+            text: bar.deleteTitle
+            danger: true
             keys: bar.hint("selection.deleteSel")
             onActivated: bar.commandRequested("selection.deleteSel")
         }
         BarAction {
             id: more
             objectName: "sel-more"
-            visible: bar.compact
             text: I18n.t("sidebar.more")
-            onActivated: overflow.popup(more, 0, -overflow.implicitHeight - Theme.spSm)
+            onActivated: bar.popupAt(overflow, more)
         }
         BarAction {
+            id: clear
             objectName: "sel-clear"
             text: I18n.t("selection.bar.clear")
             keys: bar.hint("selection.clearSel")
@@ -180,37 +268,48 @@ Rectangle {
         id: act
         property string text: ""
         property string keys: ""
+        property bool danger: false
+        readonly property real wordWidth: Math.ceil(caption.implicitWidth) + 2 * Theme.spSm
+        readonly property real keyWidth: keys.length > 0 ? Math.ceil(hintText.implicitWidth) + Theme.spSm : 0
         signal activated()
         Layout.alignment: Qt.AlignVCenter
-        implicitWidth: actRow.implicitWidth
-        implicitHeight: actRow.implicitHeight
+        implicitWidth: act.wordWidth + (bar.showHints ? act.keyWidth : 0)
+        implicitHeight: Theme.px(32)
+        Rectangle {
+            anchors.fill: parent
+            radius: Theme.radiusSm
+            color: Theme.panel3
+            visible: actArea.hovered || actArea.keyboardFocused
+        }
         Row {
-        id: actRow
-        spacing: Theme.spSm
-        Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: act.text
-            color: actArea.hovered ? Theme.text : Theme.textMuted
-            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
-            font.weight: Theme.fwTitle
-        }
-        Text {
-            anchors.verticalCenter: parent.verticalCenter
-            visible: bar.showHints && act.keys.length > 0
-            textFormat: Text.PlainText
-            text: act.keys
-            color: Theme.textDim
-            font.family: Theme.fontMono
-            font.pixelSize: Theme.fsXs
-        }
+            id: actRow
+            anchors.centerIn: parent
+            spacing: Theme.spSm
+            Text {
+                id: caption
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: act.text
+                color: actArea.hovered || actArea.keyboardFocused ? (act.danger ? Theme.danger : Theme.text) : Theme.textMuted
+                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+                font.weight: Theme.fwTitle
+            }
+            Text {
+                id: hintText
+                anchors.verticalCenter: parent.verticalCenter
+                visible: bar.showHints && act.keys.length > 0
+                textFormat: Text.PlainText
+                text: act.keys
+                color: Theme.textDim
+                font.family: Theme.fontMono
+                font.pixelSize: Theme.fsXs
+            }
         }
         ClickArea {
             id: actArea
             anchors.fill: parent
-            anchors.margins: -Theme.spXs
             label: act.text
             tip: act.text + "  " + act.keys
             showTip: !bar.showHints && act.keys.length > 0
@@ -222,61 +321,101 @@ Rectangle {
     AppMenu {
         id: overflow
         objectName: "selection-overflow"
+        property string next: ""
+        onAboutToShow: bar._branch = ""
+        onClosed: {
+            const action = next;
+            next = "";
+            if (action === "priority") bar.openPriority(true);
+            else if (action === "move") bar.openMove(true);
+            else if (action === "carry") bar.openCarry(true);
+            else if (action === "label") bar.openLabel();
+            else if (action) bar.commandRequested(action);
+        }
         AppMenuItem {
             visible: bar.tiny
             height: visible ? implicitHeight : 0
-            text: I18n.t("selection.bar.done")
+            text: bar.doneTitle
             shortcutId: "task.done"
-            onTriggered: bar.commandRequested("task.done")
+            onTriggered: overflow.next = "task.done"
         }
         AppMenuItem {
             visible: bar.tiny
             height: visible ? implicitHeight : 0
-            text: I18n.t("selection.bar.schedule")
+            text: bar.scheduleTitle
             shortcutId: "task.schedule"
-            onTriggered: bar.commandRequested("task.schedule")
+            onTriggered: overflow.next = "task.schedule"
         }
         AppMenuItem {
+            objectName: "sel-more-due"
+            text: I18n.t("selection.due")
+            shortcutId: "task.due"
+            onTriggered: overflow.next = "task.due"
+        }
+        AppMenuItem {
+            objectName: "sel-more-carry"
+            text: I18n.t("selection.plan")
+            listProvider: () => carryMenu
+            onTriggered: overflow.next = "carry"
+        }
+        AppMenuItem {
+            objectName: "sel-more-label"
+            text: I18n.t("selection.bar.label") + "…"
+            onTriggered: overflow.next = "label"
+        }
+        AppMenuItem {
+            objectName: "sel-more-priority"
+            visible: bar.compact
+            height: visible ? implicitHeight : 0
             text: I18n.t("selection.bar.priority")
             listProvider: () => priorityMenu
+            onTriggered: overflow.next = "priority"
         }
         AppMenuItem {
-            text: I18n.t("selection.bar.move")
+            objectName: "sel-more-move"
+            visible: bar.compact
+            height: visible ? implicitHeight : 0
+            text: I18n.t("taskmenu.move")
             listProvider: () => moveMenu
+            onTriggered: overflow.next = "move"
         }
         AppMenuItem {
-            visible: (AppController.profiles || []).length > 1
+            visible: !bar.full && bar.canChangeProfile
             height: visible ? implicitHeight : 0
             text: I18n.t("selection.bar.profile")
             shortcutId: "task.moveProfile"
-            onTriggered: bar.commandRequested("task.moveProfile")
+            onTriggered: overflow.next = "task.moveProfile"
         }
         AppMenuItem {
-            visible: bar.tiny
+            visible: !bar.full
             height: visible ? implicitHeight : 0
             text: bar.archiveTitle
             shortcutId: "board.archive"
             onTriggered: AppController.setSelectedTasksArchived(!bar.restoring)
         }
         AppMenuItem {
-            visible: bar.tiny
+            visible: !bar.full
             height: visible ? implicitHeight : 0
-            text: I18n.t("selection.bar.delete")
+            text: bar.deleteTitle
             shortcutId: "selection.deleteSel"
             danger: true
-            onTriggered: bar.commandRequested("selection.deleteSel")
+            onTriggered: overflow.next = "selection.deleteSel"
         }
     }
 
     AppMenu {
         id: priorityMenu
         objectName: "sel-priority-menu"
+        backOnLeft: bar._branch === "priority"
+        onBack: bar.returnToMore()
         Repeater {
             model: ["P0", "P1", "P2", "P3"]
             AppMenuItem {
                 required property string modelData
                 required property int index
-                text: modelData
+                objectName: "sel-priority-" + modelData
+                text: modelData === "P0" ? "P0 · " + I18n.t("taskmenu.urgent") : modelData
+                marked: modelData === bar.summary.priority
                 shortcutId: "task.priority" + index
                 number: index + 1
                 onTriggered: AppController.setSelectedTasksPriority(modelData)
@@ -287,6 +426,8 @@ Rectangle {
     AppMenu {
         id: carryMenu
         objectName: "sel-carry-menu"
+        backOnLeft: bar._branch === "carry"
+        onBack: bar.returnToMore()
         Repeater {
             // "Снять срок" by name: carrying moves the plan date only, and
             // overdue tasks stayed overdue with no way here to say so (A5-8).
@@ -294,51 +435,97 @@ Rectangle {
             AppMenuItem {
                 required property string modelData
                 objectName: "sel-carry-" + modelData
-                text: I18n.t("carry." + modelData)
+                text: modelData === "clear" ? I18n.t("eod.clear") : I18n.t("carry." + modelData)
                 onTriggered: bar.carry(modelData)
             }
         }
     }
 
-    // Type a label: Enter adds it to every selected card, Shift+Enter takes
-    // it off them.
+    // Unfinished labels stay in memory with the original profile and set
+    // of addresses. A search or a changed selection closes the field.
     Popup {
         PopupArrival { popup: labelPopup; dialog: false }
         id: labelPopup
         objectName: "sel-label-popup"
         parent: bar
+        x: Math.max(0, bar.width - width)
         y: -height - Theme.spSm
-        padding: Theme.spMd
+        padding: Theme.spLg
+        width: Theme.popupWidth(Theme.px(334), Overlay.overlay)
         focus: true
         margins: Theme.spSm
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         background: PopupSurface {}
-        onOpened: { labelField.text = ""; labelField.forceActiveFocus(); }
+        readonly property var drafts: new Map()
+        property string key: ""
+        property bool submitted: false
+        readonly property string name: labelField.text.trim().replace(/^#+/, "").trim()
+        onAboutToShow: {
+            key = bar.selectionKey();
+            submitted = false;
+            labelField.text = drafts.get(key) || "";
+        }
+        onOpened: {
+            labelField.forceActiveFocus();
+            labelField.cursorPosition = labelField.length;
+        }
+        onAboutToHide: {
+            if (!submitted && labelField.text) drafts.set(key, labelField.text);
+            else drafts.delete(key);
+            labelField.clear();
+        }
         function apply(present) {
-            const name = labelField.text.trim();
-            if (name.length === 0) return;
-            AppController.setSelectedTasksLabel(name, present);
+            if (!labelPopup.opened || !labelPopup.name || labelField.inputMethodComposing || labelPopup.submitted) return;
+            if (!labelPopup.key || labelPopup.key !== bar.selectionKey()) { labelPopup.close(); return; }
+            labelPopup.submitted = true;
+            AppController.setSelectedTasksLabel(labelPopup.name, present);
             labelPopup.close();
         }
         contentItem: ColumnLayout {
-            spacing: Theme.spSm
-            TextField {
+            spacing: Theme.spMd
+            Text {
+                id: labelTitle
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: I18n.count(AppController.selectionCount, "selection.labelFor")
+                wrapMode: Text.Wrap
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+                font.weight: Theme.fwTitle
+            }
+            DesktopField {
                 id: labelField
-                ContextMenu.menu: TextEditMenu { editor: labelField }
                 objectName: "sel-label-field"
-                Layout.preferredWidth: 220
+                Layout.fillWidth: true
                 placeholderText: I18n.t("selection.bar.labelPh")
+                Accessible.name: labelTitle.text
                 color: Theme.text
                 placeholderTextColor: Theme.textDim
                 background: FieldFrame {}
                 Keys.onReturnPressed: (e) => labelPopup.apply((e.modifiers & Qt.ShiftModifier) === 0)
                 Keys.onEnterPressed: (e) => labelPopup.apply((e.modifiers & Qt.ShiftModifier) === 0)
             }
-            Text {
-                textFormat: Text.PlainText
-                text: I18n.t("selection.bar.labelHint")
-                color: Theme.textDim
-                font.pixelSize: Theme.fsXs
+            Flow {
+                Layout.fillWidth: true
+                spacing: Theme.spSm
+                PillButton {
+                    objectName: "sel-label-add"
+                    small: true
+                    primary: true
+                    enabled: !!labelPopup.name
+                    text: I18n.t("selection.addLabel")
+                    keyHint: "↵"
+                    onClicked: labelPopup.apply(true)
+                }
+                PillButton {
+                    objectName: "sel-label-remove"
+                    small: true
+                    enabled: !!labelPopup.name
+                    text: I18n.t("selection.removeLabel")
+                    keyHint: "Shift ↵"
+                    onClicked: labelPopup.apply(false)
+                }
             }
         }
     }
@@ -346,11 +533,14 @@ Rectangle {
     AppMenu {
         id: moveMenu
         objectName: "sel-move-menu"
+        backOnLeft: bar._branch === "move"
+        onBack: bar.returnToMore()
         Repeater {
             model: AppController.statuses
             AppMenuItem {
                 required property var modelData
                 text: modelData.name
+                marked: modelData.id === bar.summary.status
                 onTriggered: AppController.moveSelectedTasksToStatus(modelData.id)
             }
         }

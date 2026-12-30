@@ -12,6 +12,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QJsonArray>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -404,6 +405,37 @@ TEST_F(StatusTest, DoneCountsTheUntickedItemsWithoutAsking) {
   const QVariantMap r = app_->toggleDone({QStringLiteral("D-1")});
   EXPECT_EQ(r.value("count").toInt(), 1);
   EXPECT_EQ(r.value("unchecked").toInt(), 2);
+}
+
+TEST_F(StatusTest, CompletionCountsTheSameThreeListsAsTheCardAndOnlyTheTasksItMoved) {
+  Task issue = makeTask(QStringLiteral("D-1"), QStringLiteral("todo"));
+  issue.desc = QStringLiteral("- [X] sent\n- [ ] follow up");
+  LocalCheckItem local;
+  local.id = QStringLiteral("my-step");
+  local.text = QStringLiteral("Send build");
+  issue.local.checklist.append(local);
+  local.id = QStringLiteral("checked");
+  local.done = true;
+  issue.local.checklist.append(local);
+  QJsonArray rows;
+  for(const auto& state : {"header", "done", "skipped", "progress", "todo"}) {
+    rows.append(QJsonObject{{"state", QString::fromLatin1(state)}, {"text", QString::fromLatin1(state)}});
+  }
+  issue.externalMeta.details.insert(QStringLiteral("smartChecklist"), rows);
+  app_->tasks()->upsert(issue);
+  const Task closed = makeTask(QStringLiteral("D-2"), app_->doneColumn());
+  app_->tasks()->upsert(closed);
+  EXPECT_EQ(app_->unfinishedSteps(issue.id), 4);
+  QSignalSpy messages(app_.get(), &AppController::undoableToast);
+  const auto result = app_->toggleDone({closed.id, issue.id, issue.id});
+  EXPECT_EQ(result.value("count").toInt(), 1);
+  EXPECT_EQ(result.value("unchecked").toInt(), 4);
+  ASSERT_FALSE(messages.isEmpty());
+  EXPECT_TRUE(messages.last().first().toString().contains(issue.id));
+  EXPECT_EQ(app_->unfinishedSteps(issue.id), 4);
+  app_->undo();
+  EXPECT_EQ(statusOf(*app_, closed.id), app_->doneColumn());
+  EXPECT_EQ(statusOf(*app_, issue.id), QStringLiteral("todo"));
 }
 
 // ── A column of the Done kind finishes a task as "Done" does ──

@@ -23,6 +23,7 @@ import "KeyRules.js" as KeyRules
 import "ArmGuard.js" as ArmGuard
 import "NotesWidth.js" as NotesWidth
 import "SettingsPlace.js" as Place
+import "PopupStack.js" as PopupStack
 
 Item {
     id: root
@@ -74,12 +75,27 @@ Item {
     // The quiet style (no fills) draws the page with more air and lighter
     // type, like Q-Settings; the bold one is H2-Settings.
     readonly property bool quiet: !Style.chipFill
-    readonly property int pageWidth: Theme.px(720)
-    readonly property int pageMargin: Theme.px(quiet ? 48 : 36)
-    readonly property int pageTop: Theme.px(quiet ? 40 : 26)
-    readonly property int pageBottom: Theme.sp3xl * 2
+    // Both dimensions are in logical pixels. Match the user's text scale
+    // before compacting the gaps, never the type or keyboard targets.
+    readonly property bool shortPage: height > 0 && height < Theme.px(625)
+    // At the minimum window width the sidebar has already taken some
+    // space. Keep the search, then give the list or page the full width.
+    readonly property bool singlePane: width > 0 && width < Theme.px(495)
+    property bool sectionsOpen: false
+    onSinglePaneChanged: {
+        if (!singlePane) sectionsOpen = false;
+        if (singlePane && (_isInside(root.Window.activeFocusItem, navScroll)
+                || _isInside(root.Window.activeFocusItem, navFooter))) sectionsOpen = true;
+        Qt.callLater(root._revealFocus);
+    }
+    // Let long forms and theme tiles use the extra columns on a desktop.
+    // Never force compact rows on a large display just because it is wide.
+    readonly property bool roomy: bodyScroll.width >= Theme.px(1040) && height >= Theme.px(760)
+    readonly property int pageWidth: Theme.px(roomy ? 960 : 720)
+    readonly property int pageTop: shortPage ? Theme.spXl : Theme.px(quiet ? 40 : 26)
+    readonly property int pageBottom: shortPage ? Theme.sp2xl : Theme.sp3xl * 2
     // Between the groups of a page.
-    readonly property int groupGap: Theme.px(22)
+    readonly property int groupGap: shortPage ? Theme.spXl : Theme.px(22)
 
     // Lowercase options in the quiet style ("тёмная", not "Тёмная"); a name
     // (English, GitHub, stable) keeps its case.
@@ -127,16 +143,21 @@ Item {
     // Built on the first keystroke (or reveal), not on open (dogfood
     // 2026-10-20: opening Settings was slow); kept up to date from then on.
     property bool _indexWanted: false
+    readonly property string _statusProviders: _indexWanted || searching ? Idx.statusProviders(root.settings.integrations) : ""
     readonly property var searchIndex: _indexWanted || searching
-        ? Idx.build(I18n, I18n.lang, root.visibleProviders, AppController.shortcuts) : []
+        ? Idx.build(I18n, I18n.lang, root.visibleProviders, AppController.shortcuts, root._statusProviders,
+                    AppController.trayAvailable()) : []
     readonly property var searchMatches: Idx.groupedSearch(searchIndex, searchText, sections)
     readonly property var searchCounts: Idx.counts(searchMatches)
     readonly property bool searching: Idx.norm(searchText).length > 0
     property string resultScope: ""
     property bool searchDetail: false
     readonly property bool showResults: searching && !searchDetail
-    readonly property var resultRows: resultScope.length && searchCounts[resultScope]
-        ? searchMatches.filter(hit => hit.section === resultScope) : searchMatches
+    readonly property var resultRows: {
+        const rows = resultScope.length && searchCounts[resultScope]
+            ? searchMatches.filter(hit => hit.section === resultScope) : searchMatches;
+        return rows.map(hit => root._trackerDestination(hit));
+    }
     readonly property bool searchEmpty: searching && !resultRows.length
     readonly property string navSelection: showResults ? resultScope : activeSection
 
@@ -166,7 +187,7 @@ Item {
         calendar: {
             weekStart: "mon", timeFormat: "24h",
             snapMinutes: 15, showWeekends: true,
-            autoFocusBlock: true, focusBlockDuration: 90,
+            autoFocusBlock: false, focusBlockDuration: 90,
             standupTime: "10:00", todayScope: "profile",
             deadlineHorizon: 7, deadlinesTab: "upcoming"
         },
@@ -206,8 +227,10 @@ Item {
         return (v === undefined || v === null || v === false) ? fallback : v;
     }
     // The line under Updates: what is happening now, else when it checks.
-    function updatesHint(status, autoCheck) {
+    function updatesHint(status, autoCheck, manualOnly = false, store = false) {
+        if (store) return I18n.t("settings.about.updates.store");
         if (status !== "") return status;
+        if (manualOnly) return I18n.t("settings.about.updates.manualOnly");
         // A channel build checks its own channel's builds, never stable's.
         if (Brand.channelBuild)
             return I18n.t(autoCheck ? "settings.about.updates.hint.channel" : "settings.about.updates.hint.channelManual").arg(Brand.channel);
@@ -257,23 +280,21 @@ Item {
     function hasWriteAccess(conf) {
         return Object.keys(conf || {}).some(k => k.startsWith("write") && conf[k] === true);
     }
-    function set(group, key, value) {
-        const g = Object.assign({}, settings[group]);
-        g[key] = value;
+    function setGroup(group, changes) {
         const next = Object.assign({}, settings);
-        next[group] = g;
+        next[group] = Object.assign({}, settings[group], changes);
         settings = next;
         _persistNow();
+    }
+    function set(group, key, value) {
+        const changes = {};
+        changes[key] = value;
+        setGroup(group, changes);
     }
     function setNested(group, subgroup, key, value) {
         const sg = Object.assign({}, (settings[group] && settings[group][subgroup]) || {});
         sg[key] = value;
-        const g = Object.assign({}, settings[group]);
-        g[subgroup] = sg;
-        const next = Object.assign({}, settings);
-        next[group] = g;
-        settings = next;
-        _persistNow();
+        set(group, subgroup, sg);
     }
     function resetAll() {
         // Preferences only, onto a new install's look; connections, repos,
@@ -312,7 +333,10 @@ Item {
     // scroll, focused row and search. Later: fresh, on the first section,
     // the caret in the search. In memory only.
     property var clock: null            // tests: a function giving epoch ms
-    function _now() { return root.clock ? root.clock() : Date.now(); }
+    function _now() {
+        const now = root.clock;
+        return typeof now === "function" ? now() : Date.now();
+    }
     property var _place: null
     property var _restoring: null
     // A deep link (a palette "Settings: …", a setting found, the guide)
@@ -326,8 +350,46 @@ Item {
         target: root.Window.window
         function onActiveFocusItemChanged() {
             const f = root.Window.activeFocusItem;
-            if (f && root.visible && root._isInside(f, root)) root._lastFocus = f;
+            if (!f || !root.visible || !root._isInside(f, root)) return;
+            root._lastFocus = f;
+            root._revealFocus();
+            // A newly opened section or fold may not have laid out yet.
+            Qt.callLater(root._revealFocus);
         }
+    }
+    // Reveal the label with a focused switch, field or help button. Keep
+    // the user's scroll position when the whole row is already on screen.
+    function _revealFocus() {
+        const f = root.Window.activeFocusItem;
+        if (!f || !root.visible || !f.visible || !f.enabled) return;
+        if (root._isInside(f, navScroll.contentItem)) {
+            root._keepVisible(navScroll, f);
+            return;
+        }
+        if (!root._isInside(f, bodyScroll.contentItem)) return;
+        let target = f;
+        for (let p = f; p && p !== bodyCol; p = p.parent) {
+            if (!root._isRow(p) && p.objectName !== "status-map-row") continue;
+            if (p.height <= bodyScroll.height - 2 * Theme.spMd) target = p;
+            break;
+        }
+        root._keepVisible(bodyScroll, target);
+    }
+    function _keepVisible(view: Flickable, target: Item) {
+        if (!target || !target.visible || view.height <= 0) return;
+        const top = target.mapToItem(view.contentItem, 0, 0).y;
+        const pad = Theme.spMd;
+        // A filter at the bottom edge is only useful if there is room for
+        // its matches or empty state. Ordinary fields keep the nearest edge.
+        const preview = Math.min(view.height * 0.4, root._previewHeight(target));
+        const bottom = top + Math.min(target.height + preview, Math.max(0, view.height - 2 * pad));
+        let y = view.contentY;
+        if (top < y + pad) y = top - pad;
+        else if (bottom > y + view.height - pad) y = bottom - view.height + pad;
+        else return;
+        if (view === bodyScroll) scrollAnim.stop();
+        view.cancelFlick();
+        view.contentY = Math.max(0, Math.min(Math.ceil(y), view.contentHeight - view.height));
     }
     // The row that had the keyboard, kept apart from _place: an Item property
     // turns null when its row is destroyed (the keys list filtered, a section
@@ -336,6 +398,7 @@ Item {
     // the destroyed row: a crash on Qt 6.9.1, the Linux and macOS builds.
     property Item _placeFocus: null
     function rememberPlace() {
+        _cancelReveal();
         root._restoring = null;
         root._placeFocus = root._lastFocus;
         root._place = {
@@ -370,29 +433,52 @@ Item {
     }
     function _applyScroll(p) {
         Qt.callLater(() => {
+            if (!root.visible || root.activeSection !== p.section || root._reveal) return;
             scrollAnim.stop();
             bodyScroll.contentY = Math.max(0, Math.min(p.scroll, bodyScroll.contentHeight - bodyScroll.height));
             navScroll.contentY = Math.max(0, Math.min(p.navScroll, navScroll.contentHeight - navScroll.height));
+            root._revealFocus();
         });
     }
-    // Esc that nothing inside took: an open search goes first, then Settings.
-    function escapeOut() {
+    // The shell sends Back here after popups. Use the same inner-to-outer
+    // sequence for Escape, including an editor nested in the current page.
+    function handleBack() {
+        if (!root.visible) return false;
+        if (root.sectionsOpen) {
+            root.sectionsOpen = false;
+            sectionButton.forceActiveFocus(Qt.TabFocusReason);
+            return true;
+        }
+        for (let p = root.Window.activeFocusItem; p && p !== root; p = p.parent) {
+            if (!root._isInside(p, root)) break;
+            if (root._cancelEdit(p)) return true;
+            const row = p as SettingsRow;
+            if (row && row.tipOpen) { row.tipOpen = false; return true; }
+        }
         if (root.searchDetail) {
             root.backToResults();
-            return;
+            return true;
         }
         if (root.searchText.length > 0) {
             root.searchText = "";
             settingsSearch.forceActiveFocus();
-            return;
+            return true;
         }
-        root.leaveRequested();
+        if (root._isInside(root.Window.activeFocusItem, bodyScroll.contentItem) || root._reveal) {
+            _cancelReveal();
+            root.focusNavActive();
+            return true;
+        }
+        return false;
+    }
+    function escapeOut() {
+        if (!root.handleBack()) root.leaveRequested();
     }
     Keys.onShortcutOverride: (event) => {
         if (event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier) event.accepted = true;
     }
     Keys.onEscapePressed: (event) => {
-        root.escapeOut();
+        if (!event.isAutoRepeat) root.escapeOut();
         event.accepted = true;
     }
     Connections {
@@ -406,9 +492,11 @@ Item {
     // ── Layout ────────────────────────────────────────────────────────
     Rectangle { anchors.fill: parent; color: Theme.bg }
 
-    RowLayout {
+    GridLayout {
         anchors.fill: parent
-        spacing: 0
+        columns: root.singlePane ? 1 : 2
+        columnSpacing: 0
+        rowSpacing: 0
 
         // The page's contents, on the left (sheet H2-Settings): the title,
         // the search, the sections. As wide as the longest section name.
@@ -430,8 +518,11 @@ Item {
             // a longer name (a bigger scale, another language).
             readonly property int colWidth: Math.min(Theme.px(260), Math.max(Theme.px(root.quiet ? 200 : 220) + Theme.spMd,
                                                                               Math.ceil(_widestTitle) + 2 * Theme.spMd + Theme.spLg))
-            Layout.preferredWidth: colWidth + 2 * Theme.spLg
-            Layout.fillHeight: true
+            Layout.preferredWidth: root.singlePane ? root.width : Math.min(colWidth + 2 * Theme.spLg,
+                                            Math.max(Theme.px(160), root.width * 0.32))
+            Layout.fillWidth: root.singlePane
+            Layout.fillHeight: !root.singlePane || root.sectionsOpen
+            Layout.preferredHeight: root.singlePane && !root.sectionsOpen ? Theme.px(32) + 2 * Theme.spMd : 0
 
             // The list's own column (mockup 5A): the nav surface, a hairline
             // at its right edge.
@@ -447,16 +538,45 @@ Item {
                 }
             }
 
+            Rectangle {
+                visible: root.singlePane
+                x: Theme.spLg
+                y: Theme.spMd
+                width: Theme.px(32)
+                height: width
+                radius: Theme.radiusMd
+                color: root.sectionsOpen ? Theme.panel3 : sectionButton.hovered ? Theme.panel2 : "transparent"
+                Icon {
+                    anchors.centerIn: parent
+                    name: root.sectionsOpen ? "arrow-left" : "list"
+                    size: Theme.iconSize
+                    color: Theme.text
+                }
+                ClickArea {
+                    id: sectionButton
+                    objectName: "settings-sections-toggle"
+                    label: I18n.t(root.sectionsOpen ? "common.close" : "settings.search.all")
+                    onActivated: {
+                        if (root.sectionsOpen) root.handleBack();
+                        else {
+                            root._cancelReveal();
+                            root.sectionsOpen = true;
+                            root._focusNav(root.searching && !root.resultScope ? -1 : root._navTabIndex);
+                        }
+                    }
+                }
+            }
             ColumnLayout {
                 anchors.fill: parent
                 anchors.leftMargin: Theme.spLg
                 anchors.rightMargin: Theme.spLg
-                anchors.topMargin: root.pageTop
-                anchors.bottomMargin: Theme.sp2xl
+                anchors.topMargin: root.singlePane ? Theme.spMd : root.pageTop
+                anchors.bottomMargin: root.shortPage || root.singlePane ? Theme.spMd : Theme.sp2xl
                 spacing: 0
 
                 Text {
                     objectName: "settings-title"
+                    visible: !root.singlePane
                     Layout.leftMargin: Theme.spMd
                     textFormat: Text.PlainText
                     text: I18n.t("settings.title")
@@ -473,7 +593,8 @@ Item {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: Theme.px(32)
-                    Layout.topMargin: Theme.spLg
+                    Layout.topMargin: root.singlePane ? 0 : Theme.spLg
+                    Layout.leftMargin: root.singlePane ? Theme.px(32) + Theme.spMd : 0
                     radius: Theme.radiusMd
                     color: Theme.panel2
                     border.color: settingsSearch.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong
@@ -497,7 +618,9 @@ Item {
                         rightPadding: Theme.spMd + (clearSearchBtn.visible ? clearSearchBtn.width + Theme.spSm : 0)
                                       + (slashCap.visible ? slashCap.width + Theme.spSm : 0)
                         verticalAlignment: TextInput.AlignVCenter
-                        placeholderText: I18n.t(root.quiet ? "settings.searchShort" : "settings.search")
+                        Accessible.name: I18n.t("settings.search")
+                        placeholderText: I18n.t(root.quiet || width - leftPadding - rightPadding < Theme.px(184)
+                                                ? "settings.searchShort" : "settings.search")
                         color: Theme.text
                         placeholderTextColor: Theme.textDim
                         background: Item {}
@@ -510,12 +633,16 @@ Item {
                             if (event.isAutoRepeat && (event.key === Qt.Key_Enter || event.key === Qt.Key_Return))
                                 event.accepted = true;
                         }
-                        Keys.onDownPressed: root._focusNav(root.searching ? -1 : 0)
+                        Keys.onDownPressed: {
+                            if (root.singlePane && root.showResults && root.resultRows.length && !root.sectionsOpen)
+                                resultsList.forceActiveFocus(Qt.TabFocusReason);
+                            else root._focusNav(root.searching ? -1 : 0);
+                        }
                         // Esc clears the search; on an empty box it goes on
                         // to whatever Esc does around it.
                         Keys.onEscapePressed: (event) => {
                             if (text.length > 0) {
-                                root.escapeOut();
+                                if (!event.isAutoRepeat) root.escapeOut();
                                 event.accepted = true;
                             } else {
                                 event.accepted = false;
@@ -568,9 +695,10 @@ Item {
 
                 Flickable {
                     id: navScroll
+                    visible: !root.singlePane || root.sectionsOpen
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.topMargin: Theme.spXl
+                    Layout.topMargin: root.shortPage ? Theme.spSm : Theme.spXl
                     clip: true
                     contentWidth: width
                     contentHeight: navCol.implicitHeight
@@ -582,7 +710,7 @@ Item {
                     ColumnLayout {
                         id: navCol
                         width: navScroll.width
-                        spacing: Theme.sp2xs
+                        spacing: root.shortPage ? 0 : Theme.sp2xs
                         Rectangle {
                             id: allResults
                             objectName: "settings-nav-all"
@@ -624,8 +752,8 @@ Item {
                                 Keys.onDownPressed: root._focusNav(0)
                                 Keys.onUpPressed: settingsSearch.forceActiveFocus()
                                 Keys.onRightPressed: root._selectSection("", true)
-                                onActiveFocusChanged: if (activeFocus) root._selectSection("", false)
-                                onActivated: root._selectSection("", activeFocus)
+                                onActiveFocusChanged: if (activeFocus && !root.singlePane) root._selectSection("", false)
+                                onActivated: root._selectSection("", activeFocus || root.singlePane)
                             }
                         }
                         Repeater {
@@ -652,7 +780,8 @@ Item {
                                     return "";
                                 }
                                 readonly property bool showGroup: !root.searching && navRow.groupHeading.length > 0
-                                Layout.topMargin: navRow.showGroup ? (navRow.index === 0 ? Theme.px(20) : Theme.px(26)) : 0
+                                Layout.topMargin: !navRow.showGroup ? 0
+                                    : Theme.px(navRow.index === 0 ? 20 : root.shortPage ? 21 : 26)
 
                                 Text {
                                     visible: navRow.showGroup
@@ -671,6 +800,9 @@ Item {
                                 }
                                 Accessible.role: Accessible.PageTab
                                 Accessible.name: modelData.title
+                                Accessible.checkable: true
+                                Accessible.checked: navRow.current
+                                Accessible.onPressAction: root._selectSection(modelData.id, true)
                                 Keys.onUpPressed: root._focusNav(index - 1, -1)
                                 Keys.onDownPressed: root._focusNav(index + 1, 1)
                                 // Into the page on screen: Enter, Space or →.
@@ -678,10 +810,10 @@ Item {
                                 Keys.onReturnPressed: root._selectSection(modelData.id, true)
                                 Keys.onEnterPressed: root._selectSection(modelData.id, true)
                                 Keys.onRightPressed: root._selectSection(modelData.id, true)
-                                onActiveFocusChanged: if (activeFocus) root._selectSection(modelData.id, false)
+                                onActiveFocusChanged: if (activeFocus && !root.singlePane) root._selectSection(modelData.id, false)
                                 FocusRing {}
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: Theme.px(32)
+                                Layout.preferredHeight: Theme.px(root.shortPage ? 28 : 32)
                                 radius: Theme.radiusMd
                                 // The section in view: a filled row (mockup 5A).
                                 color: navRow.current ? Theme.panel3 : navMA.containsMouse ? Theme.panel2 : "transparent"
@@ -691,6 +823,7 @@ Item {
                                     anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
                                     spacing: Theme.spMd
                                     Text {
+                                        id: navTitle
                                         objectName: "settings-nav-title-" + navRow.modelData.id
                                         Layout.fillWidth: true
                                         textFormat: Text.PlainText
@@ -717,11 +850,19 @@ Item {
                                     }
                                     // Trackers: how many are connected, quietly.
                                     Text {
+                                        id: connectionCount
                                         objectName: "settings-nav-connected-" + navRow.modelData.id
                                         visible: navRow.modelData.id === "integrations" && root.connectedTrackers > 0
                                                  && navRow.searchCount === 0
                                         textFormat: Text.PlainText
-                                        text: I18n.count(root.connectedTrackers, "settings.nav.connected")
+                                        TextMetrics {
+                                            id: fullCount
+                                            font: connectionCount.font
+                                            text: I18n.count(root.connectedTrackers, "settings.nav.connected")
+                                        }
+                                        text: navRow.width >= navTitle.implicitWidth + fullCount.advanceWidth + 4 * Theme.spMd
+                                            ? fullCount.text : String(root.connectedTrackers)
+                                        Accessible.name: fullCount.text
                                         color: Theme.textDim
                                         font.family: Theme.fontUi
                                         font.features: Theme.tabularNums
@@ -733,28 +874,35 @@ Item {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: root._selectSection(navRow.modelData.id, false)
+                                    onClicked: root._selectSection(navRow.modelData.id, root.singlePane)
                                 }
                             }
                         }
                     }
                 }
                 // Help · About, small, under the list (mockup 5A).
-                Row {
+                Grid {
                     id: navFooter
                     objectName: "settings-nav-footer"
+                    visible: navScroll.visible
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: 0
                     Layout.leftMargin: Theme.spMd
                     Layout.topMargin: Theme.spMd
                     spacing: Theme.spSm
-                    NavLink { sectionId: "help" }
-                    AboutDot { visible: root._sectionMatches(root._sectionMeta("help")) && root._sectionMatches(root._sectionMeta("about")) }
-                    NavLink { sectionId: "about" }
+                    columns: width >= helpLink.implicitWidth + aboutLink.implicitWidth + divider.implicitWidth
+                        + 2 * spacing ? 3 : 1
+                    NavLink { id: helpLink; sectionId: "help" }
+                    AboutDot { id: divider; visible: navFooter.columns === 3 && helpLink.visible && aboutLink.visible }
+                    NavLink { id: aboutLink; sectionId: "about" }
                 }
             }
         }
 
         // The page.
         Item {
+            visible: !root.sectionsOpen
             Layout.fillWidth: true
             Layout.fillHeight: true
 
@@ -773,9 +921,9 @@ Item {
                         text: I18n.t("settings.search.heading")
                         color: Theme.text
                         font.family: Theme.fontDisplay
-                        font.pixelSize: Theme.fsScreenTitle
+                        font.pixelSize: bodyCol.width < Theme.px(290) ? Theme.fsXl : Theme.fsScreenTitle
                         font.weight: Theme.fwHeading
-                        elide: Text.ElideRight
+                        wrapMode: Text.Wrap
                     }
                     Text {
                         id: countText
@@ -848,15 +996,18 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: Theme.sp2xs
                                     Text {
+                                        id: resultTitle
+                                        objectName: "settings-result-title-" + hit.modelData.id
                                         Layout.fillWidth: true
-                                        text: hit.modelData.title
+                                    text: hit.modelData.addressedTitle || hit.modelData.title
                                         textFormat: Text.PlainText
                                         color: Theme.text
                                         font.pixelSize: Theme.fsMd
                                         font.weight: Theme.fwTitle
-                                        elide: Text.ElideRight
+                                        wrapMode: Text.Wrap
                                     }
                                     Text {
+                                        id: resultHint
                                         Layout.fillWidth: true
                                         visible: text.length > 0
                                         text: hit.modelData.hint || ""
@@ -885,9 +1036,10 @@ Item {
                             }
                             ClickArea {
                                 id: hitAction
-                                label: hit.modelData.title
+                                label: resultTitle.text
                                 activeFocusOnTab: false
-                                showTip: false
+                                tip: resultHint.text
+                                showTip: resultHint.visible && resultHint.truncated
                                 onActivated: root._openResult(hit.index)
                             }
                         }
@@ -971,9 +1123,10 @@ Item {
                     id: bodyCol
                     // A reading column: lines stop at `pageWidth` however
                     // wide the window is.
-                    x: Theme.px(root.quiet ? 48 : 40)
+                    x: root.singlePane ? Theme.spLg
+                        : bodyScroll.width < Theme.px(600) ? Theme.sp2xl : Theme.px(root.quiet ? 48 : 40)
                     y: root.pageTop + (root.quiet ? Theme.spSm : 0)
-                    width: Math.max(0, Math.min(bodyScroll.width - x - Theme.sp3xl, root.pageWidth))
+                    width: Math.max(0, Math.min(bodyScroll.width - x - (root.singlePane ? Theme.spLg : Theme.sp3xl), root.pageWidth))
                     spacing: 0
 
                     // Results occupy a separate view above this page in the item tree.
@@ -1062,9 +1215,13 @@ Item {
     }
     // Back on the list, on the section in view (Esc in the page).
     function focusNavActive() {
+        if (root.singlePane && !root.sectionsOpen) {
+            sectionButton.forceActiveFocus(Qt.TabFocusReason);
+            return true;
+        }
         for (let i = 0; i < navRep.count; i++) {
             const it = navRep.itemAt(i);
-            if (it && it.modelData.id === activeSection && it.visible) {
+            if (it && it.visible && it.objectName === "settings-nav-" + root.activeSection) {
                 it.forceActiveFocus(Qt.TabFocusReason);
                 return true;
             }
@@ -1078,8 +1235,9 @@ Item {
         return true;
     }
     function _selectSection(id, enter) {
+        _cancelReveal();
+        if (enter) sectionsOpen = false;
         if (searching) {
-            _cancelReveal();
             resultScope = id;
             searchDetail = false;
             if (enter && resultRows.length) resultsList.forceActiveFocus(Qt.TabFocusReason);
@@ -1147,6 +1305,7 @@ Item {
         if (!section || !section.loaded) return "";
         const row = _findSettingItem(entry, true);
         if (!row || !_isRow(row)) return "";
+        if (entry.provider && !root._get("integrations", entry.provider, {}).connected) return "";
         if (row.options) {
             const opt = row.options.find(o => String(o.value) === String(row.value));
             return opt ? opt.label : "";
@@ -1165,21 +1324,25 @@ Item {
             return true;
         }
         _indexWanted = true;
-        const entry = _indexEntry(item);
+        const entry = _trackerDestination(_indexEntry(item));
         // Select the provider before constructing the section. Otherwise a
         // deep link to GitLab also opens the first configured account.
         if (item.section === "integrations") {
             if (entry.provider) pickedTracker = entry.provider;
             else if (entry.objectName && entry.objectName.startsWith("int-card-"))
                 pickedTracker = entry.objectName.slice("int-card-".length);
-            else if (entry.key === "settings.trk.wiki") pickedTracker = "jira";
+        }
+        if (entry.kind === "key") {
+            const filter = _findChildByName(_blockFor("shortcuts"), "settings-keys-search");
+            if (filter && filter.text.length) filter.clear();
         }
         if (!openSection(item.section)) return false;
         if (item.kind === "section") {
             enterPage();
             return true;
         }
-        const target = item.focusName ? { section: item.section, objectName: item.focusName } : entry;
+        const target = item.focusName ? { section: item.section, objectName: item.focusName,
+                                          provider: item.section === "integrations" ? pickedTracker : "" } : entry;
         _reveal = { entry: target, lastY: -1, steady: 0, ticks: 0 };
         revealSettle.restart();
         return true;
@@ -1226,15 +1389,37 @@ Item {
         for (let i = 0; i < searchIndex.length; i++) {
             const e = searchIndex[i];
             if (e.section !== item.section) continue;
+            if (item.provider && e.provider && e.provider !== item.provider) continue;
             if ((item.id && e.id === item.id) || (!item.id && item.key && e.key === item.key))
-                return e;
+                return item.provider && !e.provider ? Object.assign({}, e, {provider: item.provider}) : e;
         }
         return item;
+    }
+    // The label in the result and the row we reveal must refer to the
+    // same provider. A search for CI from Jira, for example, must not
+    // focus an unrelated control in Jira's sync group.
+    function _trackerDestination(entry) {
+        if (entry.section !== "integrations" || !entry.key) return entry;
+        const options = root.visibleProviders.filter(p => entry.provider ? p.id === entry.provider
+            : entry.key === "settings.trk.writeContent" ? AppController.trackerCanEditContent(p.id)
+            : Idx.supportsSetting(p, entry.key));
+        if (!options.length) return entry;
+        const connected = options.filter(p => root._get("integrations", p.id, {}).connected === true);
+        const available = connected.length ? connected : options;
+        const tracker = available.find(p => p.id === root.pickedTracker) || available[0];
+        return Object.assign({}, entry, {provider: tracker.id,
+            addressedTitle: Idx.settingTitle(I18n, entry.key, entry.title, tracker.name)});
     }
     // The page item that shows `entry`: a SettingsRow by its label, a
     // SettingsGroup by its title, a card by its objectName or title text.
     function _findSettingItem(entry, rowsOnly = false) {
-        const scope = _blockFor(entry.section) || bodyCol;
+        let scope = _blockFor(entry.section) || bodyCol;
+        if (entry.provider && entry.kind !== "card") {
+            scope = _findChildByName(scope, "int-card-" + entry.provider);
+            if (!scope) return null;
+            if (entry.key === "settings.integrations.writeStatus")
+                return _findChildByName(scope, "int-write-status-" + entry.provider);
+        }
         if (entry.objectName && entry.objectName.length > 0)
             return _findChildByName(scope, entry.objectName);
         const text = entry.title || (entry.key ? I18n.t(entry.key) : "");
@@ -1258,22 +1443,82 @@ Item {
         };
         return walk(scope) || textHit;
     }
+    // Loaded sections expose these optional capabilities on different
+    // controls, including text inputs, buttons and whole editor groups.
+    function _previewHeight(control) { return control.settingsPreviewHeight || 0; }
+    function _cancelEdit(control) {
+        return typeof control.cancelSettingsEdit === "function" && control.cancelSettingsEdit();
+    }
     function _isRow(it) { return it.hasLabel !== undefined && it.stackBelow !== undefined; }
     function _isGroup(it) { return it.framed !== undefined && it.danger !== undefined && it.rows !== undefined; }
     function _isFold(it) { return it.foldCount !== undefined && it.forced !== undefined; }
 
+    // Reveal the switch that makes a conditional setting available.
+    // Navigation must never change notification, proxy, or write policy.
+    readonly property var _prerequisite: ({
+        "settings.cal.lunchStart": "settings-lunch",
+        "settings.cal.lunchEnd": "settings-lunch",
+        "settings.notif.leadHours": "settings-notif-deadlines",
+        "settings.notif.taskBlockLead": "settings-task-block-reminders",
+        "settings.sound.volume": "settings-sound-enabled",
+        "settings.notif.soundOnPing": "settings-sound-enabled",
+        "settings.sound.meeting": "settings-sound-enabled",
+        "settings.safety.immersionPassMeetings": "settings-safety-immersion",
+        "settings.safety.endOfDayTime": "settings-safety-endOfDay",
+        "settings.safety.staleDays": "settings-safety-endOfDay",
+        "settings.safety.waitingDays": "settings-safety-waiting",
+        "settings.net.proxyType": "settings-net-proxy-mode",
+        "settings.net.proxyHost": "settings-net-proxy-mode",
+        "settings.net.proxyPort": "settings-net-proxy-mode",
+        "settings.net.proxyUser": "settings-net-proxy-mode",
+        "settings.net.proxyPassword": "settings-net-proxy-mode",
+        "settings.net.noProxy": "settings-net-proxy-mode",
+        "settings.net.clientCertPassword": "settings-net-client-cert",
+        "settings.sync.status": "settings-sync-remote",
+        "settings.sync.files": "settings-sync-remote",
+        "settings.sync.auto": "settings-sync-remote"
+    })
     function _revealTarget(entry) {
         let target = _findSettingItem(entry);
+        // A collapsed group can hide an otherwise available control.
+        // Open the group before deciding whether the control needs a switch.
+        for (let p = target; p; p = p.parent)
+            if (_isFold(p)) p.forced = true;
+        if (target && entry.key && (!target.visible || !target.enabled)) {
+            const block = _blockFor(entry.section);
+            let name = root._prerequisite[entry.key];
+            if (entry.key === "settings.system.startMinimized")
+                name = "settings-general-start-at-login";
+            if (entry.key === "settings.sound.meetingMinutes") {
+                const chime = _findChildByName(block, "settings-sound-meeting");
+                name = chime && chime.visible ? chime.objectName : "settings-sound-enabled";
+            }
+            const prerequisite = name ? _findChildByName(block, name) : null;
+            if (prerequisite && prerequisite.visible && prerequisite.enabled) target = prerequisite;
+        }
+        if (entry.section === "integrations" && entry.provider
+                && (entry.kind !== "card" || String(entry.objectName || "").startsWith("status-map-"))) {
+            const card = _findChildByName(_blockFor("integrations"), "int-card-" + entry.provider);
+            if (!card || !card.visible) return null;
+            if (!card.isConn) return card.searchField("") || card;
+            if (target && !target.visible && entry.key && entry.key.startsWith("settings.int.review.") && !card.reviewsOn)
+                return _findChildByName(card, "int-review-pull-" + entry.provider);
+            if (target && target.objectName.startsWith("status-map-")) {
+                if (!target.visible) return _findChildByName(card, "int-sync-" + entry.provider);
+                target.userOpen = true;
+                return _findChildByName(card, "status-map-toggle-" + entry.provider);
+            }
+            if (target && !target.visible && target.objectName.startsWith("int-connection-")) {
+                const add = _findChildByName(card, "int-account-add-" + entry.provider);
+                return add && add.visible ? add : card;
+            }
+        }
         // Restore a provider's form before measuring it. The field can be
         // inside manual settings even if OAuth is available in this build.
         if (target && entry.provider && typeof target.searchField === "function") {
             if (!target.visible) return null;
             target = target.searchField(entry.fieldKey || "") || target;
         }
-        // A row in the fold: the fold opens for it, and stays open once a
-        // search that opened it is cleared.
-        for (let p = target; p; p = p.parent)
-            if (_isFold(p)) p.forced = true;
         // A row shown only in some state: its nearest visible parent.
         while (target && !target.visible && target !== bodyCol) target = target.parent;
         return target && target !== bodyCol ? target : null;
@@ -1284,21 +1529,28 @@ Item {
         // A provider card's first button may start OAuth, change accounts
         // or forget a connection. A hidden row can likewise resolve to a
         // group containing unrelated actions. Focus the container instead.
-        const neutral = _isGroup(target) || (entry.provider && target.objectName === entry.objectName)
+        const neutral = _isGroup(target) || target.objectName.startsWith("int-card-")
             || ["settings.data.wipe", "settings.keys.resetAll", "att.cleanup.title"].indexOf(entry.key) >= 0;
         let f = neutral || target.activeFocusOnTab ? target : target.nextItemInFocusChain(true);
         if (f && f !== target && !_isInside(f, target)) f = null;
         if (f && f.visible && f.enabled) f.forceActiveFocus(Qt.TabFocusReason);
         else target.forceActiveFocus(Qt.TabFocusReason);
+        _arrivedRow = searching && _isRow(target) ? target : null;
         _applySearchMarks();
+        // Search already marks the row. A second pulse over the keyboard
+        // focus ring and this mark makes the active control hard to read.
+        if (target === _arrivedRow && target.searchMark > 0) return;
         if (typeof target.pulseArrival === "function") {
             target.pulseArrival();
         } else {
-            const p = target.mapToItem(bodyScroll.contentItem, 0, 0);
-            bodySpotlight.x = p.x;
-            bodySpotlight.y = p.y;
-            bodySpotlight.width = target.width;
-            bodySpotlight.height = target.height;
+            const spot = target.objectName.startsWith("int-card-")
+                ? _findChildByName(target, "int-card-header") || target : target;
+            const p = spot.mapToItem(bodyScroll.contentItem, 0, 0);
+            const pad = spot !== target ? Theme.spSm : 0;
+            bodySpotlight.x = p.x - pad;
+            bodySpotlight.y = p.y - pad;
+            bodySpotlight.width = spot.width + 2 * pad;
+            bodySpotlight.height = spot.height + 2 * pad;
             bodySpot.trigger();
         }
     }
@@ -1310,6 +1562,7 @@ Item {
 
     // Highlight the matching rows and dim the others while a search is on.
     property string _markedSection: ""
+    property Item _arrivedRow: null
     function _applySearchMarks() {
         const q = Idx.norm(root.searchText);
         const current = q ? activeSection : "";
@@ -1336,7 +1589,7 @@ Item {
                     let grp = inMatchedGroup;
                     if (_isGroup(k)) grp = any && titles[k.title] === true;
                     if (_isRow(k)) {
-                        const hit = any && (titles[k.label] === true
+                        const hit = any && (k === root._arrivedRow || titles[k.label] === true
                                             || Idx.textMatches(q, k.label, "") || Idx.textMatches(q, k.hint, ""));
                         k.searchMark = !any ? 0 : (hit ? 1 : (grp ? 0 : -1));
                     }
@@ -1348,10 +1601,13 @@ Item {
     }
     onSearchTextChanged: {
         _cancelReveal();
+        _arrivedRow = null;
+        sectionsOpen = false;
         searchDetail = false;
         resultScope = "";
         Qt.callLater(root._applySearchMarks);
     }
+    onNavSelectionChanged: Qt.callLater(root._revealNavActive)
     onSearchingChanged: if (searching) _indexWanted = true
     readonly property int _navTabIndex: {
         let first = -1;
@@ -1365,21 +1621,21 @@ Item {
         return first;
     }
     function _revealNavActive() {
+        if (root.showResults && !root.navSelection) {
+            navScroll.contentY = 0;
+            return;
+        }
         for (let i = 0; i < navRep.count; i++) {
             const it = navRep.itemAt(i);
             if (!it || it.objectName !== "settings-nav-" + root.navSelection) continue;
-            const y = it.mapToItem(navCol, 0, 0).y;
-            if (y < navScroll.contentY)
-                navScroll.contentY = Math.max(0, y - Theme.spMd);
-            else if (y + it.height > navScroll.contentY + navScroll.height)
-                navScroll.contentY = Math.max(0, Math.min(navScroll.contentHeight - navScroll.height,
-                                                          y + it.height - navScroll.height + Theme.spMd));
+            root._keepVisible(navScroll, it);
             return;
         }
     }
     // Index `from` in the list, then Help (count) and About (count + 1)
     // under it; -2 means Help from About.
     function _focusNav(from, dir) {
+        if (root.singlePane) root.sectionsOpen = true;
         const step = dir === -1 ? -1 : 1;
         const links = [_navLinkClick("settings-nav-help-click"), _navLinkClick("settings-nav-about-click")];
         if (from === -2) from = navRep.count;
@@ -1393,7 +1649,7 @@ Item {
         if (root.searching && (step < 0 || from === -1)) {
             navScroll.contentY = 0;
             allAction.forceActiveFocus(Qt.TabFocusReason);
-        }
+        } else if (step < 0) settingsSearch.forceActiveFocus(Qt.TabFocusReason);
     }
     function _navLinkClick(name) { return _findChildByName(navFooter, name); }
 
@@ -1416,7 +1672,8 @@ Item {
     // "/" or Ctrl+F from the list or a page: back to the search (a field
     // keeps its "/" as text).
     Keys.onPressed: (event) => {
-        const typing = !!root.Window.activeFocusItem && typeof root.Window.activeFocusItem.cursorPosition === "number";
+        const focusItem = root.Window.activeFocusItem;
+        const typing = !!(focusItem as TextInput) || !!(focusItem as TextEdit);
         if ((event.key === Qt.Key_F && (event.modifiers & Qt.ControlModifier))
                 || (!typing && event.text === "/" && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier)))) {
             root.focusSearch();
@@ -1424,12 +1681,15 @@ Item {
         }
     }
     function focusSearch() {
+        sectionsOpen = false;
         settingsSearch.forceActiveFocus();
         settingsSearch.selectAll();
     }
 
     // Deep link from the command palette ("Settings: Appearance").
     function openSection(id) {
+        _cancelReveal();
+        sectionsOpen = false;
         // The profile section is gone (DG-101); its old deep link opens the top.
         if (id === "profile") id = "appearance";
         for (let i = 0; i < sections.length; i++) {
@@ -1481,15 +1741,18 @@ Item {
         id: block
         property string sectionId: ""
         readonly property var meta: root._sectionMeta(block.sectionId) || ({ title: "", sub: "" })
+        readonly property string profileName: {
+            if (block.sectionId !== "tasks") return "";
+            const profile = AppController.profiles.find(p => p.id === AppController.activeProfileId);
+            return profile ? String(profile.name || "") : "";
+        }
+        readonly property bool compactTasks: block.sectionId === "tasks" && block.width < Theme.px(480)
         // A heading of its own where the sheet names the block differently
         // from the nav ("Слежение за Git"), or adds to it (the profile).
         readonly property string heading: {
             const key = "settings.section." + block.sectionId + ".heading";
             if (I18n.tLang("en", key) === key) return block.meta.title;
-            const ps = AppController.profiles || [];
-            let name = "";
-            for (let i = 0; i < ps.length; i++) if (ps[i].id === AppController.activeProfileId) name = ps[i].name || "";
-            return I18n.t(key).replace("%1", name);
+            return I18n.t(key).replace("%1", block.profileName);
         }
         readonly property bool current: root.activeSection === block.sectionId
         objectName: "settings-block-" + block.sectionId
@@ -1521,8 +1784,7 @@ Item {
             if (event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier) event.accepted = true;
         }
         Keys.onEscapePressed: (event) => {
-            if (root.searchDetail) root.backToResults();
-            else root.focusNavActive();
+            if (!event.isAutoRepeat) root.escapeOut();
             event.accepted = true;
         }
 
@@ -1530,13 +1792,13 @@ Item {
             objectName: "settings-page-heading-" + block.sectionId
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: block.heading
+            text: block.compactTasks ? block.meta.title : block.heading
             color: Theme.text
             // Mockups 5A / 21: the page's heading is the screen's title.
             font.family: Theme.fontDisplay
             font.pixelSize: Theme.fsScreenTitle
             font.weight: Theme.fwHeading
-            elide: Text.ElideRight
+            wrapMode: Text.Wrap
         }
         Text {
             Layout.fillWidth: true
@@ -1546,10 +1808,11 @@ Item {
             // "Feature-сборка · abc1234 · 20 окт. 2026" (it said "stable" always).
             objectName: "settings-section-sub-" + block.sectionId
             textFormat: Text.PlainText
-            text: String(block.meta.sub).replace("%1", block.sectionId === "about" ? Brand.buildLine() : AppController.appVersion)
+            text: block.compactTasks && block.profileName.length ? I18n.t("settings.trk.profile") + " · " + block.profileName
+                : String(block.meta.sub).replace("%1", block.sectionId === "about" ? Brand.buildLine() : AppController.appVersion)
             color: Theme.textDim
             font.pixelSize: Theme.fsMd
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
         }
         Item { Layout.preferredHeight: root.groupGap }
 
@@ -1587,6 +1850,7 @@ Item {
         // Основное's cards (mockup 5A): equal outlined pills across the
         // card; the picked one filled, in an accent outline.
         property bool pills: false
+        property bool equalWidth: false
         property string name: ""        // objectName prefix of the options
         property string accessibleName: ""
         signal picked(string value)
@@ -1601,8 +1865,29 @@ Item {
             for (let i = 0; i < n; i++) if (seg._valueAt(i) === seg.value) cur = i;
             seg.picked(seg._valueAt(Math.max(0, Math.min(n - 1, cur + dir))));
         }
-        implicitWidth: segInner.implicitWidth + (root.quiet || seg.pills ? 0 : 2 * Theme.sp2xs)
-        implicitHeight: Theme.px(seg.pills ? 34 : root.quiet ? 28 : 30)
+        // Measure the actual labels again on zoom and language changes.
+        // The layout's own implicit size depends on its column count.
+        readonly property int inset: root.quiet || seg.pills ? 0 : Theme.sp2xs
+        readonly property int gap: seg.pills ? Theme.spSm : root.quiet ? Theme.spXs : Theme.sp2xs
+        readonly property int optionPad: seg.pills ? Theme.spMd : Theme.px(root.quiet ? 10 : 12)
+        readonly property var labelWidths: {
+            const widths = [];
+            for (let i = 0; i < segChoices.count; ++i) {
+                const button = segChoices.itemAt(i);
+                if (button) widths.push(button.implicitWidth - 2 * optionPad);
+            }
+            return widths;
+        }
+        readonly property real natural: {
+            const widths = equalWidth && labelWidths.length
+                ? Math.max(...labelWidths) * labelWidths.length : labelWidths.reduce((total, w) => total + w, 0);
+            return widths + labelWidths.length * 2 * optionPad + Math.max(0, options.length - 1) * gap + 2 * inset;
+        }
+        readonly property bool vertical: options.length > 1 && width > 0 && width + 1 < natural
+        readonly property bool wrap: width > 0 && labelWidths.some(w => w + 2 * (Theme.spSm + inset) > width)
+        implicitWidth: natural
+        implicitHeight: (vertical ? options.length : 1) * Theme.px(wrap ? 46 : seg.pills ? 34 : root.quiet ? 28 : 30)
+            + (vertical ? (options.length - 1) * gap : 0)
         // A picker is one tab stop that ←/→ move through, like a radio
         // group; a row of buttons gives each its own.
         activeFocusOnTab: !seg.actions
@@ -1610,6 +1895,8 @@ Item {
         Accessible.name: seg.accessibleName
         Keys.onLeftPressed: if (!seg.actions) seg._step(-1)
         Keys.onRightPressed: if (!seg.actions) seg._step(1)
+        Keys.onUpPressed: event => { if (seg.vertical && !seg.actions) seg._step(-1); else event.accepted = false; }
+        Keys.onDownPressed: event => { if (seg.vertical && !seg.actions) seg._step(1); else event.accepted = false; }
         Rectangle {
             anchors.fill: parent
             visible: !root.quiet && !seg.pills
@@ -1617,12 +1904,16 @@ Item {
             color: Theme.panel
         }
         FocusRing { visible: seg.activeFocus }
-        RowLayout {
+        GridLayout {
             id: segInner
+            uniformCellWidths: seg.equalWidth
             anchors.fill: parent
-            anchors.margins: root.quiet || seg.pills ? 0 : Theme.sp2xs
-            spacing: seg.pills ? Theme.spSm : root.quiet ? Theme.spXs : Theme.sp2xs
+            anchors.margins: seg.inset
+            columns: seg.vertical ? 1 : Math.max(1, seg.options.length)
+            columnSpacing: seg.gap
+            rowSpacing: seg.gap
             Repeater {
+                id: segChoices
                 model: seg.options
                 delegate: Rectangle {
                     id: segOpt
@@ -1633,10 +1924,10 @@ Item {
                     readonly property bool sel: !seg.actions && segOpt.v === seg.value
                     objectName: seg.name.length > 0 ? seg.name + "-" + segOpt.v : ""
                     Layout.fillHeight: true
-                    // Pills share the card's width equally.
-                    Layout.fillWidth: seg.pills
-                    Layout.preferredWidth: seg.pills ? 1 : segTxt.implicitWidth + 2 * Theme.px(root.quiet ? 10 : 12)
-                    implicitWidth: segTxt.implicitWidth + 2 * Theme.px(root.quiet ? 10 : 12)
+                    // Allow a longer label such as "Как в системе" its
+                    // natural share before distributing spare space.
+                    Layout.fillWidth: seg.pills || seg.vertical
+                    implicitWidth: Math.ceil(segTxt.implicitWidth) + 2 * seg.optionPad
                     radius: Theme.radiusMd
                     color: seg.pills ? (segOpt.sel ? Theme.panel3 : segMA.hovered ? Theme.panel2 : "transparent")
                          : root.quiet ? "transparent"
@@ -1648,7 +1939,10 @@ Item {
                     Text {
                         id: segTxt
                         anchors.centerIn: parent
-                        width: Math.min(implicitWidth, segOpt.width - 2 * Theme.spSm)
+                        width: Math.min(Math.ceil(implicitWidth), Math.max(1, segOpt.width - 2 * Theme.spSm))
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        horizontalAlignment: Text.AlignHCenter
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
                         text: segOpt.l
@@ -1665,7 +1959,7 @@ Item {
                         // only "Открыть".
                         label: seg.actions && seg.options.length === 1 && seg.accessibleName.length > 0
                                ? seg.accessibleName + ": " + segOpt.l : segOpt.l
-                        showTip: false
+                        showTip: segTxt.truncated
                         activeFocusOnTab: seg.actions
                         role: seg.actions ? Accessible.Button : Accessible.RadioButton
                         checkable: !seg.actions
@@ -1682,6 +1976,9 @@ Item {
     // the options in an AppMenu with the current one checked; Up / Down move,
     // Enter picks, Esc closes and gives the keyboard back to the row. A
     // single option (the working hours) is run at once, without a menu.
+    component ValueItem: AppMenuItem {
+        required property int index
+    }
     component ValueMenu: Item {
         id: vm
         property var options: []        // [{value,label,keepCase?}] or [string]
@@ -1718,15 +2015,16 @@ Item {
             vmMenu.popup(vm, vm.width - vmMenu.width, vm.height + Theme.spXs);
         }
         objectName: vm.name.length > 0 ? vm.name + "-value" : ""
-        implicitWidth: vmRow.implicitWidth
-        implicitHeight: Theme.px(22)
+        readonly property real caretWidth: vmArrow.visible ? vmArrow.width + Theme.spXs : 0
+        implicitWidth: Math.ceil(vmText.implicitWidth) + caretWidth
+        implicitHeight: Math.max(Theme.px(22), vmRow.implicitHeight)
         activeFocusOnTab: true
         Accessible.role: Accessible.ComboBox
         Accessible.name: vm.accessibleName.length > 0 ? vm.accessibleName + ": " + vm.text : vm.text
         Accessible.onPressAction: vm.open()
-        Keys.onReturnPressed: vm.open()
-        Keys.onEnterPressed: vm.open()
-        Keys.onSpacePressed: vm.open()
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) vm.open(); }
+        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) vm.open(); }
+        Keys.onSpacePressed: event => { if (!event.isAutoRepeat) vm.open(); }
         FocusRing { radius: Theme.radiusSm + 3 }
         Row {
             id: vmRow
@@ -1734,8 +2032,11 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.spXs
             Text {
+                id: vmText
                 objectName: vm.name.length > 0 ? vm.name + "-text" : ""
                 anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(Math.ceil(implicitWidth), Math.max(1, vm.width - vm.caretWidth))
+                wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 text: vm.text
                 color: vmMA.containsMouse || vmMenu.visible ? Theme.text : Theme.textMuted
@@ -1745,6 +2046,7 @@ Item {
                 font.pixelSize: vm.mono ? Theme.fsSm : Theme.fsMd
             }
             Icon {
+                id: vmArrow
                 visible: vm.options.length > 1
                 anchors.verticalCenter: parent.verticalCenter
                 name: "chevron-down"
@@ -1776,9 +2078,8 @@ Item {
             // order; each row reads its option by index.
             Instantiator {
                 model: vm.options.length
-                delegate: AppMenuItem {
+                delegate: ValueItem {
                     id: vmItem
-                    required property int index
                     readonly property var choice: vm._valueAt(vmItem.index)
                     objectName: vm.name.length > 0 && vmItem.choice !== undefined ? vm.name + "-" + String(vmItem.choice) : ""
                     text: vm._labelAt(vmItem.index)
@@ -1790,8 +2091,8 @@ Item {
                 onObjectAdded: (index, object) => {
                     let at = 0;
                     for (let i = 0; i < vmMenu.count; i++) {
-                        const it = vmMenu.itemAt(i);
-                        if (it && typeof it.index === "number" && it.index < index) at = i + 1;
+                        const it = vmMenu.itemAt(i) as ValueItem;
+                        if (it && it.index < index) at = i + 1;
                     }
                     vmMenu.insertItem(at, object);
                 }
@@ -1831,8 +2132,13 @@ Item {
         Accessible.name: segRow.label
         Accessible.description: segRow.hint
         Accessible.checked: segRow.checked
-        Keys.onSpacePressed: (event) => { if (segRow.asSwitch) segRow.toggle(); else event.accepted = false; }
-        Keys.onReturnPressed: (event) => { if (segRow.asSwitch) segRow.toggle(); else event.accepted = false; }
+        function toggleKey(event) {
+            event.accepted = segRow.asSwitch;
+            if (segRow.asSwitch && !event.isAutoRepeat) segRow.toggle();
+        }
+        Keys.onSpacePressed: event => segRow.toggleKey(event)
+        Keys.onReturnPressed: event => segRow.toggleKey(event)
+        Keys.onEnterPressed: event => segRow.toggleKey(event)
         SwitchTrack {
             objectName: segRow.objectName.length > 0 ? segRow.objectName + "-switch" : ""
             visible: segRow.asSwitch
@@ -1855,6 +2161,7 @@ Item {
         property var actions: []        // [{value,label}]
         signal triggered(string value)
         SegControl {
+            Layout.maximumWidth: actRow.width
             options: actRow.actions
             actions: true
             name: actRow.objectName
@@ -1894,8 +2201,9 @@ Item {
         Accessible.name: switchRow.label
         Accessible.description: switchRow.hint
         Accessible.checked: switchRow.checked
-        Keys.onSpacePressed: switchRow.toggled(!switchRow.checked)
-        Keys.onReturnPressed: switchRow.toggled(!switchRow.checked)
+        Keys.onSpacePressed: e => { if (!e.isAutoRepeat) switchRow.toggled(!switchRow.checked); }
+        Keys.onReturnPressed: e => { if (!e.isAutoRepeat) switchRow.toggled(!switchRow.checked); }
+        Keys.onEnterPressed: e => { if (!e.isAutoRepeat) switchRow.toggled(!switchRow.checked); }
 
         // The app's one switch (SwitchTrack, mockup 5A): the accent track
         // and a dark knob when on, a hairline when off.
@@ -1917,7 +2225,7 @@ Item {
         signal released()
         Slider {
             id: sliderCtl
-            Layout.preferredWidth: 200
+            Layout.preferredWidth: Theme.px(200)
             Layout.fillWidth: sliderRow.stacked
             from: sliderRow.min; to: sliderRow.max; stepSize: sliderRow.step
             value: sliderRow.value
@@ -1947,7 +2255,7 @@ Item {
             }
         }
         Text {
-            Layout.preferredWidth: 56
+            Layout.preferredWidth: Math.max(Theme.px(56), Math.ceil(implicitWidth))
             horizontalAlignment: Text.AlignRight
             textFormat: Text.PlainText
             text: Math.round(sliderRow.value) + sliderRow.unit
@@ -1990,8 +2298,10 @@ Item {
         Layout.fillWidth: true
         spacing: 0
         function _section() {
-            for (let p = more.parent; p; p = p.parent)
-                if (p.sectionId !== undefined) return String(p.sectionId);
+            for (let p = more.parent; p; p = p.parent) {
+                const page = p as PageBlock;
+                if (page) return page.sectionId;
+            }
             return "";
         }
         function toggle() {
@@ -2092,7 +2402,7 @@ Item {
                     color: moreMA.hovered ? Theme.text : Theme.textMuted
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     font.pixelSize: Theme.fsMd
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                 }
                 Icon {
                     name: "chevron-down"
@@ -2110,6 +2420,8 @@ Item {
                 role: Accessible.CheckBox
                 checkable: true
                 checked: more.open
+                Keys.onRightPressed: if (!more.open) more.toggle()
+                Keys.onLeftPressed: if (more.open) more.toggle()
                 onActivated: more.toggle()
             }
         }
@@ -2148,7 +2460,8 @@ Item {
         Layout.fillWidth: true
         Layout.preferredWidth: Theme.px(300)
         Layout.alignment: Qt.AlignTop
-        implicitHeight: cardCol.implicitHeight + 2 * Theme.sp2xl
+        readonly property real verticalInset: root.shortPage ? Theme.spLg : Theme.sp2xl
+        implicitHeight: cardCol.implicitHeight + 2 * verticalInset
         // The same card as every group of the page.
         radius: Theme.radiusXl
         color: Theme.surfaceCard
@@ -2158,9 +2471,9 @@ Item {
             id: cardCol
             // Mockup 5A: 16px in from the card's edge.
             x: Theme.sp2xl
-            y: Theme.sp2xl
+            y: card.verticalInset
             width: card.width - 2 * Theme.sp2xl
-            spacing: Theme.spLg
+            spacing: root.shortPage ? Theme.spSm : Theme.spLg
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.spMd
@@ -2212,10 +2525,12 @@ Item {
         }
         EditPopup {
             id: hoursPopup
+            initialItem: startCombo
             RowLayout {
                 spacing: Theme.spMd
                 Text { text: I18n.t("settings.cal.workStart"); color: Theme.textMuted; font.pixelSize: Theme.fsSm }
                 RowCombo {
+                    id: startCombo
                     objectName: hoursRow._base + "-start"
                     label: I18n.t("settings.cal.workStart")
                     options: [6, 7, 8, 9, 10, 11, 12].map((h) => ({ value: h, label: AppController.eventHourLabel(h), keepCase: true }))
@@ -2238,12 +2553,15 @@ Item {
     // descriptor, including masking and accessible field names.
     component ProviderField: SettingsTextRow {
         required property var modelData
+        required property string providerId
         readonly property string fieldKey: modelData.key
-        label: modelData.label + (modelData.required ? " *" : "")
-        placeholder: modelData.placeholder
+        fieldWidth: Math.max(Theme.px(236), Math.min(Theme.px(450), Math.round(width * .55)))
+        minLabelWidth: Theme.px(148)
+        label: Idx.fieldText(I18n, providerId, modelData, false, "") + (modelData.required ? " *" : "")
+        placeholder: Idx.fieldText(I18n, providerId, modelData, true, "")
         mono: !!modelData.mono
-        secret: !!modelData.secret
-        alwaysMasked: !!modelData.secret
+        secret: !!modelData.secret || fieldKey === "mfaToken"
+        alwaysMasked: secret
     }
     // How long a done task stays on the board (Основное, Задачи).
     component ArchiveCombo: ValueMenu {
@@ -2265,26 +2583,66 @@ Item {
     component EditPopup: Popup {
         id: editPop
         default property alias content: editCol.data
+        property Item initialItem: null
+        property Item trigger: null
         parent: Overlay.overlay
         modal: false
         focus: true
         padding: Theme.inset
+        margins: Theme.spSm
+        width: Theme.popupWidth(implicitWidth, Overlay.overlay)
+        height: Theme.popupHeight(implicitHeight, Overlay.overlay)
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         background: PopupSurface {}
         Connections {
             target: root
             function onVisibleChanged() { if (!root.visible) editPop.close(); }
+            function onActiveSectionChanged() { if (editPop.visible) editPop.close(); }
         }
         function openUnder(item) {
-            const p = item.mapToItem(Overlay.overlay, 0, item.height + Theme.spXs);
-            editPop.x = Math.max(Theme.spMd, Math.min(p.x + item.width - editPop.implicitWidth,
-                                                      (Overlay.overlay ? Overlay.overlay.width : 0) - editPop.implicitWidth - Theme.spMd));
-            editPop.y = p.y;
+            trigger = item;
+            editViewport.contentY = 0;
+            place();
             editPop.open();
         }
-        contentItem: ColumnLayout {
-            id: editCol
-            spacing: Theme.spLg
+        function place() {
+            const overlay = Overlay.overlay;
+            if (!trigger || !overlay) return;
+            const p = trigger.mapToItem(overlay, 0, 0);
+            const below = p.y + trigger.height + Theme.spXs;
+            const above = p.y - height - Theme.spXs;
+            x = Math.max(margins, Math.min(p.x + trigger.width - width, overlay.width - width - margins));
+            y = Math.max(margins, Math.min(below + height <= overlay.height - margins ? below : above,
+                                           overlay.height - height - margins));
+        }
+        onOpened: {
+            place();
+            if (initialItem) initialItem.forceActiveFocus(Qt.TabFocusReason);
+            Qt.callLater(editViewport.reveal);
+        }
+        onHeightChanged: if (opened) place()
+        contentItem: Flickable {
+            id: editViewport
+            implicitWidth: editCol.implicitWidth
+            implicitHeight: editCol.implicitHeight
+            contentWidth: width
+            contentHeight: editCol.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ThinScrollBar { cue: true }
+            function reveal() {
+                const f = editViewport.Window.activeFocusItem;
+                if (editPop.opened && f && root._isInside(f, editCol)) root._keepVisible(editViewport, f);
+            }
+            Connections {
+                target: editViewport.Window.window
+                function onActiveFocusItemChanged() { editViewport.reveal(); }
+            }
+            ColumnLayout {
+                id: editCol
+                width: editViewport.width
+                spacing: Theme.spLg
+            }
         }
     }
 
@@ -2753,52 +3111,7 @@ Item {
                     }
                 }
             }
-            // The window and starting with the system (A7-11): their own
-            // group, named where the close question sends the user.
-            SettingsGroup {
-                objectName: "settings-window-group"
-                title: I18n.t("settings.appearance.group.window")
-                visible: AppController.trayAvailable() || !!startAtLoginRow._os.supported
-                // Only where there is a tray to close into.
-                SegRow {
-                    objectName: "settings-close-to-tray"
-                    visible: AppController.trayAvailable()
-                    label: I18n.t("settings.system.closeToTray")
-                    hint: I18n.t("settings.system.closeToTray.hint")
-                    readonly property var _pref: root.settings.system ? root.settings.system.closeToTray : undefined
-                    value: _pref === true ? "tray" : _pref === false ? "quit" : "ask"
-                    options: [ ({ value: "ask",  label: I18n.t("settings.system.closeToTray.ask") }),
-                               ({ value: "tray", label: I18n.t("settings.system.closeToTray.tray") }),
-                               ({ value: "quit", label: I18n.t("settings.system.closeToTray.quit") }) ]
-                    // "ask" drops the key: unset is what makes the next close ask.
-                    onSelected: (v) => root.set("system", "closeToTray", v === "ask" ? undefined : v === "tray")
-                }
-                // Start at login (APP-154). The OS entry is the truth.
-                SwitchRow {
-                    id: startAtLoginRow
-                    objectName: "settings-start-at-login"
-                    property var _os: AppController.autostartState()
-                    visible: !!_os.supported
-                    label: I18n.t("settings.system.startAtLogin")
-                    hint: I18n.t("settings.system.startAtLogin.hint")
-                    checked: !!_os.enabled
-                    onToggled: (checked) => {
-                        AppController.setAutostart(checked, !!startAtLoginRow._os.minimized);
-                        startAtLoginRow._os = AppController.autostartState();
-                    }
-                }
-                SwitchRow {
-                    objectName: "settings-start-minimized"
-                    visible: !!startAtLoginRow._os.supported && !!startAtLoginRow._os.enabled
-                    label: I18n.t("settings.system.startMinimized")
-                    hint: I18n.t("settings.system.startMinimized.hint")
-                    checked: !!startAtLoginRow._os.minimized
-                    onToggled: (checked) => {
-                        AppController.setAutostart(!!startAtLoginRow._os.enabled, checked);
-                        startAtLoginRow._os = AppController.autostartState();
-                    }
-                }
-            }
+            // Login and close behaviour live together in General.
             // The note's columns (dogfood 2026-10-19): the same numbers its
             // right edges set when dragged.
             SettingsGroup {
@@ -2811,7 +3124,7 @@ Item {
                     mono: true
                     fieldWidth: Theme.px(80)
                     placeholder: String(NotesWidth.TEXT_DEFAULT)
-                    validator: IntValidator { bottom: 0; top: 99999 }
+                    validator: RegularExpressionValidator { regularExpression: /^\d{0,5}$/ }
                     value: String(NotesWidth.clamp(root.settings.notes ? root.settings.notes.textWidth : undefined, NotesWidth.TEXT_DEFAULT))
                     // Out of range is held to it; empty goes back to the default.
                     onCommitted: (text) => root.set("notes", "textWidth", String(text).trim().length === 0 ? undefined
@@ -2834,7 +3147,7 @@ Item {
                     mono: true
                     fieldWidth: Theme.px(80)
                     placeholder: String(NotesWidth.CODE_DEFAULT)
-                    validator: IntValidator { bottom: 0; top: 99999 }
+                    validator: RegularExpressionValidator { regularExpression: /^\d{0,5}$/ }
                     value: String(NotesWidth.clamp(root.settings.notes ? root.settings.notes.codeWidth : undefined, NotesWidth.CODE_DEFAULT))
                     // Out of range is held to it; empty goes back to the default.
                     onCommitted: (text) => root.set("notes", "codeWidth", String(text).trim().length === 0 ? undefined
@@ -2894,11 +3207,71 @@ Item {
                     objectName: "settings-cursor-color"
                     label: I18n.t("settings.appearance.cursorColor")
                     hint: I18n.t("settings.appearance.cursorColor.hint")
-                    value: Theme.accentTone === "custom" ? Theme.cursorColorPick : ""
+                    // Ink and Graphite are adaptive. Only the theme pick
+                    // corresponds to the first swatch, even in a custom theme.
+                    value: Theme.accentTone === "theme" ? ""
+                           : Theme.accentTone === "custom" ? Theme.cursorColorPick : Theme.accentTone
                     onSelected: (color) => root.set("appearance", "cursorColor", color)
                 }
             }
         }
+    }
+
+    // Changing a stage or moving a column replaces the status delegates.
+    // Keep an unfinished name/limit with its profile and column until
+    // Enter or Escape, including when another page is opened in between.
+    component ColumnEdit: DesktopField {
+        id: edit
+        required property var page
+        required property Item returnTo
+        required property string kind
+        property string statusId: ""
+        property string initial: ""
+        readonly property string editKey: JSON.stringify([page.owner, statusId, kind])
+        readonly property var draft: page.columnEdits[editKey] || null
+        visible: draft !== null
+        text: draft ? draft.value : ""
+        onTextEdited: if (draft) draft.value = text
+        implicitHeight: Theme.px(28)
+        color: Theme.text
+        font.pixelSize: Theme.fsMd
+        background: FieldFrame {}
+        function begin() {
+            const resume = !!draft;
+            if (!resume) {
+                const next = Object.assign({}, page.columnEdits);
+                next[editKey] = {value: initial, before: initial};
+                page.columnEdits = next;
+            }
+            forceActiveFocus(Qt.TabFocusReason);
+            if (!resume) selectAll();
+        }
+        function finish() {
+            if (!draft || !visible) return false;
+            if (draft.before !== initial) {
+                draft.before = initial;
+                AppController.showToast(I18n.t("settings.cols.changed").arg(initial || "—"));
+                return false;
+            }
+            forget();
+            return true;
+        }
+        function forget() {
+            const next = Object.assign({}, page.columnEdits);
+            delete next[editKey];
+            page.columnEdits = next;
+        }
+        function cancelSettingsEdit() {
+            if (!draft || !activeFocus) return false;
+            forget();
+            returnTo.forceActiveFocus(Qt.TabFocusReason);
+            return true;
+        }
+        Keys.onPressed: event => {
+            if (event.isAutoRepeat && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter))
+                event.accepted = true;
+        }
+        Keys.onEscapePressed: event => { if (!event.isAutoRepeat) edit.cancelSettingsEdit(); }
     }
 
     // Задачи и процесс (sheet X·N-Set-Columns): the board's columns as a
@@ -2910,6 +3283,20 @@ Item {
             spacing: root.groupGap
             // A one-shot intent: rename existing ids when the prefix changes.
             property bool renameExistingOnCommit: false
+            readonly property string owner: {
+                const id = AppController.activeProfileId;
+                const profile = AppController.profiles.find(p => p.id === id);
+                return JSON.stringify([id, profile && profile.createdAt]);
+            }
+            onOwnerChanged: renameExistingOnCommit = false
+            property var columnEdits: ({})
+            function nameAvailable(name, id) {
+                if (!name) return false;
+                if (!AppController.statuses.some(s => s.id !== id && s.name.trim().toLowerCase() === name.toLowerCase()))
+                    return true;
+                AppController.showToast(I18n.t("settings.cols.nameTaken").arg(name));
+                return false;
+            }
             // Columns whose stage the upgrade picked, not the user.
             property var guessed: AppController.columnsWithGuessedCategory()
             Connections {
@@ -2917,9 +3304,23 @@ Item {
                 function onStatusesChanged() { sectionTasksRoot.guessed = AppController.columnsWithGuessedCategory(); }
             }
             readonly property var stages: ["backlog", "todo", "half", "prog", "review", "blocked", "done"]
-            readonly property int colStage: Theme.px(180)
-            readonly property int colWip: Theme.px(90)
-            readonly property int colCount: Theme.px(110)
+            readonly property bool smallColumns: width < Theme.px(635)
+            readonly property bool twoLineColumns: width < Theme.px(500)
+            readonly property bool stageOnOwnLine: width < Theme.px(360)
+            readonly property int colStage: Theme.px(smallColumns ? 144 : 180)
+            readonly property int colWip: Theme.px(smallColumns ? 58 : 90)
+            readonly property int colCount: Theme.px(smallColumns ? 84 : 110)
+            readonly property int colGap: smallColumns ? Theme.spSm : Theme.spLg
+            function restoreColumnFocus(id) {
+                if (!visible) return;
+                const row = root._findChildByName(sectionTasksRoot, "settings-column-" + id);
+                if (row && row.visible) row.forceActiveFocus(Qt.TabFocusReason);
+            }
+            function moveColumn(id, to) {
+                if (to < 0 || to >= colRep.count) return;
+                AppController.moveStatus(id, to);
+                Qt.callLater(sectionTasksRoot.restoreColumnFocus, id);
+            }
 
             // The columns as a table, in a card of their own.
             SettingsGroup {
@@ -2928,9 +3329,10 @@ Item {
                 // Header.
                 RowLayout {
                     objectName: "settings-columns-header"
+                    visible: !sectionTasksRoot.twoLineColumns
                     Layout.fillWidth: true
                     Layout.preferredHeight: Theme.px(34)
-                    spacing: Theme.spLg
+                    spacing: sectionTasksRoot.colGap
                     Item { Layout.preferredWidth: Theme.px(14) }
                     Text { Layout.fillWidth: true; text: I18n.t("settings.cols.column"); color: Theme.textDim; font.pixelSize: Theme.fsXs }
                     Text { Layout.preferredWidth: sectionTasksRoot.colStage; text: I18n.t("settings.cols.stage"); color: Theme.textDim; font.pixelSize: Theme.fsXs }
@@ -2938,7 +3340,7 @@ Item {
                     Text { Layout.preferredWidth: sectionTasksRoot.colCount; text: I18n.t("settings.cols.count"); color: Theme.textDim; font.pixelSize: Theme.fsXs }
                     Item { Layout.preferredWidth: Theme.px(24) }
                 }
-                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
+                Rectangle { visible: !sectionTasksRoot.twoLineColumns; Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
 
                 Repeater {
                     id: colRep
@@ -2950,21 +3352,30 @@ Item {
                         readonly property string sid: String(colRow.modelData.id)
                         readonly property string category: AppController.statusCategory(colRow.sid)
                         readonly property bool isGuessed: sectionTasksRoot.guessed.indexOf(colRow.sid) >= 0
-                        property bool renaming: false
-                        property bool editingWip: false
+                        function requestDelete() {
+                            if (colRep.count > 1 && root.settingsBus && root.settingsBus.requestDeleteColumn)
+                                root.settingsBus.requestDeleteColumn(sid, modelData.name);
+                        }
                         objectName: "settings-column-" + colRow.sid
                         Layout.fillWidth: true
-                        implicitHeight: Theme.px(45)
+                        implicitHeight: Theme.px(sectionTasksRoot.stageOnOwnLine ? 108 : sectionTasksRoot.twoLineColumns ? 76 : 45)
                         // Reorder from the keyboard as on the board (Ctrl Shift ↑↓).
                         activeFocusOnTab: true
                         Accessible.role: Accessible.ListItem
                         Accessible.name: colRow.modelData.name
                         Keys.onPressed: (event) => {
+                            if (!colRow.activeFocus) return;
+                            if (event.modifiers === Qt.NoModifier && (event.key === Qt.Key_F2
+                                || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                                if (!event.isAutoRepeat) renameField.begin();
+                                event.accepted = true;
+                                return;
+                            }
                             if ((event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier)
                                     && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
                                 const to = colRow.index + (event.key === Qt.Key_Up ? -1 : 1);
-                                if (to >= 0 && to < colRep.count) AppController.moveStatus(colRow.sid, to);
                                 event.accepted = true;
+                                sectionTasksRoot.moveColumn(colRow.sid, to);
                             }
                         }
                         FocusRing {}
@@ -2979,13 +3390,17 @@ Item {
                             anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                             height: 1; color: Theme.border
                         }
-                        RowLayout {
+                        GridLayout {
                             anchors.fill: parent
-                            spacing: Theme.spLg
+                            columns: sectionTasksRoot.twoLineColumns ? 4 : 6
+                            columnSpacing: sectionTasksRoot.colGap
+                            rowSpacing: 0
                             // Drag handle: two columns of dots (drawn, no glyph).
                             Item {
                                 id: handle
                                 objectName: "settings-column-handle"
+                                Layout.row: 0
+                                Layout.column: 0
                                 Layout.preferredWidth: Theme.px(14)
                                 Layout.fillHeight: true
                                 Grid {
@@ -3009,11 +3424,15 @@ Item {
                                 }
                             }
                             RowLayout {
+                                Layout.row: 0
+                                Layout.column: 1
+                                Layout.columnSpan: sectionTasksRoot.twoLineColumns ? 2 : 1
                                 Layout.fillWidth: true
                                 spacing: Theme.spMd
                                 StatusRing { category: colRow.category }
                                 Text {
-                                    visible: !colRow.renaming
+                                    id: columnName
+                                    visible: !renameField.draft
                                     Layout.fillWidth: true
                                     textFormat: Text.PlainText
                                     text: colRow.modelData.name
@@ -3021,26 +3440,41 @@ Item {
                                     font.pixelSize: Theme.fsMd
                                     font.weight: Theme.fwTitle
                                     elide: Text.ElideRight
-                                    MouseArea { anchors.fill: parent; onDoubleClicked: colRow.renaming = true }
+                                    ToolTip.visible: truncated && (nameMouse.containsMouse || colRow.activeFocus)
+                                    ToolTip.text: text
+                                    ToolTip.delay: 450
+                                    MouseArea { id: nameMouse; anchors.fill: parent; hoverEnabled: true; onDoubleClicked: renameField.begin() }
                                 }
-                                DesktopField {
+                                ColumnEdit {
                                     Accessible.name: I18n.t("kanban.rename")
                                     id: renameField
-                                    visible: colRow.renaming
+                                    objectName: "settings-column-rename-field"
+                                    page: sectionTasksRoot
+                                    kind: "name"
+                                    statusId: colRow.sid
+                                    initial: colRow.modelData.name
+                                    returnTo: colRow
                                     Layout.fillWidth: true
-                                    implicitHeight: Theme.px(28)
-                                    text: colRow.modelData.name
-                                    color: Theme.text
-                                    font.pixelSize: Theme.fsMd
-                                    background: FieldFrame {}
-                                    onVisibleChanged: if (visible) { forceActiveFocus(); selectAll(); }
-                                    onAccepted: { if (text.trim().length > 0) AppController.renameStatus(colRow.sid, text.trim()); colRow.renaming = false; }
-                                    Keys.onEscapePressed: colRow.renaming = false
-                                    onActiveFocusChanged: if (!activeFocus) colRow.renaming = false
+                                    maximumLength: 60
+                                    onAccepted: {
+                                        const name = text.trim();
+                                        const id = colRow.sid;
+                                        if (!sectionTasksRoot.nameAvailable(name, id)) {
+                                            selectAll();
+                                            return;
+                                        }
+                                        if (!finish()) return;
+                                        AppController.renameStatus(id, name);
+                                        Qt.callLater(sectionTasksRoot.restoreColumnFocus, id);
+                                    }
                                 }
                             }
                             RowCombo {
                                 objectName: "settings-column-stage"
+                                Layout.row: sectionTasksRoot.twoLineColumns ? 1 : 0
+                                Layout.column: sectionTasksRoot.twoLineColumns ? 0 : 2
+                                Layout.columnSpan: sectionTasksRoot.stageOnOwnLine ? 4 : sectionTasksRoot.twoLineColumns ? 2 : 1
+                                Layout.fillWidth: sectionTasksRoot.twoLineColumns
                                 label: I18n.t("settings.cols.stage") + " · " + colRow.modelData.name
                                 Layout.preferredWidth: sectionTasksRoot.colStage
                                 options: sectionTasksRoot.stages.map((s) => ({ value: s, label: I18n.t("status.stage." + s).toLowerCase(), keepCase: true }))
@@ -3048,49 +3482,67 @@ Item {
                                 onChosen: (v) => AppController.setStatusCategory(colRow.sid, v)
                             }
                             Item {
+                                Layout.row: sectionTasksRoot.stageOnOwnLine ? 2 : sectionTasksRoot.twoLineColumns ? 1 : 0
+                                Layout.column: sectionTasksRoot.stageOnOwnLine ? 0 : sectionTasksRoot.twoLineColumns ? 2 : 3
+                                Layout.columnSpan: sectionTasksRoot.stageOnOwnLine ? 2 : 1
                                 Layout.preferredWidth: sectionTasksRoot.colWip
                                 Layout.fillHeight: true
                                 Text {
-                                    visible: !colRow.editingWip
+                                    visible: !wipField.draft
                                     anchors.verticalCenter: parent.verticalCenter
                                     textFormat: Text.PlainText
-                                    text: Number(colRow.modelData.wip || 0) > 0 ? String(colRow.modelData.wip) : "—"
+                                    text: (sectionTasksRoot.twoLineColumns ? I18n.t("settings.cols.wip") + " " : "")
+                                          + (Number(colRow.modelData.wip || 0) > 0 ? String(colRow.modelData.wip) : "—")
                                     color: Theme.textMuted
                                     font.pixelSize: Theme.fsSm
                                     font.features: Theme.tabularNums
                                     ClickArea {
+                                        id: wipAction
                                         objectName: "settings-column-wip"
-                                        label: I18n.t("settings.cols.wip")
+                                        label: I18n.t("settings.cols.wipSet") + " · " + colRow.modelData.name
                                         showTip: false
-                                        onActivated: colRow.editingWip = true
+                                        onActivated: wipField.begin()
                                     }
                                 }
-                                DesktopField {
+                                ColumnEdit {
+                                    id: wipField
                                     Accessible.name: I18n.t("settings.cols.wip")
-                                    visible: colRow.editingWip
+                                    objectName: "settings-column-wip-field"
+                                    page: sectionTasksRoot
+                                    kind: "wip"
+                                    statusId: colRow.sid
+                                    initial: Number(colRow.modelData.wip || 0) > 0 ? String(colRow.modelData.wip) : ""
+                                    returnTo: wipAction
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: Theme.px(56); height: Theme.px(26)
-                                    text: Number(colRow.modelData.wip || 0) > 0 ? String(colRow.modelData.wip) : ""
-                                    validator: IntValidator { bottom: 0; top: 999 }
-                                    color: Theme.text
+                                    validator: RegularExpressionValidator { regularExpression: /^[0-9]{0,3}$/ }
                                     font.pixelSize: Theme.fsSm
-                                    background: FieldFrame {}
-                                    onVisibleChanged: if (visible) { forceActiveFocus(); selectAll(); }
-                                    onAccepted: { AppController.setStatusWipLimit(colRow.sid, parseInt(text || "0") || 0); colRow.editingWip = false; }
-                                    Keys.onEscapePressed: colRow.editingWip = false
-                                    onActiveFocusChanged: if (!activeFocus) colRow.editingWip = false
+                                    onAccepted: {
+                                        const id = colRow.sid;
+                                        const limit = Number(text || 0);
+                                        if (!finish()) return;
+                                        AppController.setStatusWipLimit(id, limit);
+                                        Qt.callLater(sectionTasksRoot.restoreColumnFocus, id);
+                                    }
                                 }
                             }
                             Text {
+                                Layout.row: sectionTasksRoot.stageOnOwnLine ? 2 : sectionTasksRoot.twoLineColumns ? 1 : 0
+                                Layout.column: sectionTasksRoot.stageOnOwnLine ? 2 : sectionTasksRoot.twoLineColumns ? 3 : 4
+                                Layout.columnSpan: sectionTasksRoot.stageOnOwnLine ? 2 : 1
                                 Layout.preferredWidth: sectionTasksRoot.colCount
                                 textFormat: Text.PlainText
-                                text: I18n.count(AppController.countByStatus(colRow.sid), "settings.cols.tasks")
+                                text: sectionTasksRoot.visible && AppController.statusCounts
+                                    ? I18n.count(AppController.countByStatus(colRow.sid), "settings.cols.tasks") : ""
                                 color: Theme.textMuted
                                 font.pixelSize: Theme.fsSm
                                 font.features: Theme.tabularNums
                             }
                             // ⋯ — three dots drawn, the column's menu.
                             Item {
+                                Layout.row: 0
+                                Layout.column: sectionTasksRoot.twoLineColumns ? 3 : 5
+                                Layout.alignment: Qt.AlignRight
                                 Layout.preferredWidth: Theme.px(24)
                                 Layout.fillHeight: true
                                 Row {
@@ -3103,17 +3555,22 @@ Item {
                                 }
                                 ClickArea {
                                     objectName: "settings-column-menu"
-                                    label: I18n.t("settings.cols.menu")
+                                    label: I18n.t("settings.cols.menu") + " · " + colRow.modelData.name
                                     onActivated: colMenu.popup()
                                 }
                                 AppMenu {
                                     id: colMenu
-                                    AppMenuItem { text: I18n.t("kanban.rename"); onTriggered: colRow.renaming = true }
-                                    AppMenuItem { text: I18n.t("settings.cols.wipSet"); onTriggered: colRow.editingWip = true }
-                                    AppMenuItem { text: I18n.t("settings.cols.up"); enabled: colRow.index > 0; onTriggered: AppController.moveStatus(colRow.sid, colRow.index - 1) }
-                                    AppMenuItem { text: I18n.t("settings.cols.down"); enabled: colRow.index < colRep.count - 1; onTriggered: AppController.moveStatus(colRow.sid, colRow.index + 1) }
+                                    AppMenuItem { text: I18n.t("kanban.rename"); keyText: "F2"; onTriggered: renameField.begin() }
+                                    AppMenuItem { text: I18n.t("settings.cols.wipSet"); onTriggered: wipField.begin() }
+                                    AppMenuItem { text: I18n.t("settings.cols.up"); enabled: colRow.index > 0; onTriggered: sectionTasksRoot.moveColumn(colRow.sid, colRow.index - 1) }
+                                    AppMenuItem { text: I18n.t("settings.cols.down"); enabled: colRow.index < colRep.count - 1; onTriggered: sectionTasksRoot.moveColumn(colRow.sid, colRow.index + 1) }
                                     AppMenuSeparator {}
-                                    AppMenuItem { text: I18n.t("settings.cols.delete"); danger: true; onTriggered: AppController.deleteStatus(colRow.sid) }
+                                    AppMenuItem {
+                                        text: I18n.t("settings.cols.delete")
+                                        enabled: colRep.count > 1 && !!root.settingsBus && !!root.settingsBus.requestDeleteColumn
+                                        danger: true
+                                        onTriggered: colRow.requestDelete()
+                                    }
                                 }
                             }
                         }
@@ -3127,29 +3584,36 @@ Item {
                     Text {
                         id: addColLink
                         objectName: "settings-column-add"
-                        visible: !addColField.visible
+                        visible: !addColField.draft
                         textFormat: Text.PlainText
                         text: "+ " + root.opt(I18n.t("settings.cols.add"))
                         color: addColMA.hovered ? Theme.text : Theme.textMuted
                         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                         font.pixelSize: Theme.fsMd
-                        ClickArea { id: addColMA; label: parent.text; showTip: false; onActivated: addColField.visible = true }
+                        ClickArea { id: addColMA; label: parent.text; showTip: false; onActivated: addColField.begin() }
                     }
-                    DesktopField {
+                    ColumnEdit {
                         Accessible.name: I18n.t("settings.cols.addPh")
                         id: addColField
-                        visible: false
+                        objectName: "settings-column-add-field"
+                        page: sectionTasksRoot
+                        kind: "add"
+                        returnTo: addColMA
                         Layout.preferredWidth: Theme.px(240)
-                        implicitHeight: Theme.px(28)
                         placeholderText: I18n.t("settings.cols.addPh")
                         maximumLength: 60   // IDIOT-TASKS-16
                         placeholderTextColor: Theme.textDim
-                        color: Theme.text
-                        font.pixelSize: Theme.fsMd
-                        background: FieldFrame {}
-                        onVisibleChanged: if (visible) forceActiveFocus()
-                        onAccepted: { if (text.trim().length > 0) AppController.addStatus(text.trim()); text = ""; visible = false; }
-                        Keys.onEscapePressed: { text = ""; visible = false; }
+                        onAccepted: {
+                            const name = text.trim();
+                            if (!sectionTasksRoot.nameAvailable(name, "")) {
+                                selectAll();
+                                return;
+                            }
+                            const before = AppController.statuses.length;
+                            AppController.addStatus(name);
+                            if (AppController.statuses.length > before) cancelSettingsEdit();
+                            else selectAll();
+                        }
                     }
                 }
                 // The upgrade picked a stage for a column the user made.
@@ -3158,7 +3622,7 @@ Item {
                     visible: sectionTasksRoot.guessed.length > 0
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.spXl
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     color: Theme.textMuted
                     font.pixelSize: Theme.fsSm
                     textFormat: Text.StyledText
@@ -3167,15 +3631,16 @@ Item {
                         const names = [];
                         const list = AppController.statuses;
                         for (let i = 0; i < list.length; i++)
-                            if (sectionTasksRoot.guessed.indexOf(String(list[i].id)) >= 0) names.push("«" + list[i].name + "»");
-                        return I18n.t("settings.cols.guessed").arg(names.join(", ")).replace("%2", "<a href=\"check\">" + I18n.t("settings.cols.guessedLink") + "</a>");
+                            if (sectionTasksRoot.guessed.indexOf(String(list[i].id)) >= 0) names.push("«" + AppController.escapeHtml(list[i].name) + "»");
+                        // Insert the link first. A literal %2 in a column
+                        // name belongs to the user, not the format string.
+                        const link = "<a href=\"check\">" + I18n.t("settings.cols.guessedLink") + "</a>";
+                        return I18n.t("settings.cols.guessed").replace("%2", link).arg(names.join(", "));
                     }
                     // "проверьте": the first such column's stage takes focus.
                     onLinkActivated: {
-                        for (let i = 0; i < colRep.count; i++) {
-                            const it = colRep.itemAt(i);
-                            if (it && it.isGuessed) { it.forceActiveFocus(Qt.TabFocusReason); return; }
-                        }
+                        const column = AppController.statuses.find(s => sectionTasksRoot.guessed.includes(String(s.id)));
+                        if (column) sectionTasksRoot.restoreColumnFocus(column.id);
                     }
                     HoverHandler { cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor }
                 }
@@ -3187,6 +3652,7 @@ Item {
                     Layout.bottomMargin: Theme.spMd
                     textFormat: Text.PlainText
                     text: I18n.t("settings.tasks.group.columns.desc")
+                              .arg(AppController.keyText("Ctrl+Shift+Up")).arg(AppController.keyText("Ctrl+Shift+Down"))
                     color: Theme.textDim
                     font.pixelSize: Theme.fsSm
                     wrapMode: Text.WordWrap
@@ -3275,6 +3741,15 @@ Item {
             id: calRoot
             spacing: root.groupGap
             readonly property var subs: AppController.calendarSubscriptions
+            // Either end can be edited first. A temporarily reversed range
+            // never removes the previous lunch break from the calendar.
+            readonly property bool validLunch: lunchStart.acceptableInput && lunchEnd.acceptableInput
+                && root._hhmm(lunchStart.currentText()) < root._hhmm(lunchEnd.currentText())
+            function commitLunch() {
+                if (!validLunch) return;
+                root.setGroup("calendar", {lunchStart: root._hhmm(lunchStart.currentText()),
+                                           lunchEnd: root._hhmm(lunchEnd.currentText())});
+            }
             SettingsGroup {
                 objectName: "settings-cal-week"
                 title: I18n.t("settings.cal.group.week")
@@ -3285,7 +3760,9 @@ Item {
                     readonly property var days: (root.settings.calendar && root.settings.calendar.workDays
                                                  && root.settings.calendar.workDays.length > 0)
                                                 ? root.settings.calendar.workDays : [1, 2, 3, 4, 5]
-                    Row {
+                    Flow {
+                        Layout.maximumWidth: workDaysRow.width
+                        Layout.preferredWidth: Theme.px(330)
                         spacing: Theme.spXs
                         Repeater {
                             model: 7
@@ -3348,26 +3825,30 @@ Item {
                     onToggled: (checked) => root.set("calendar", "lunchOn", checked)
                 }
                 SettingsTextRow {
+                    id: lunchStart
                     objectName: "settings-lunch-start"
                     visible: !!(root.settings.calendar && root.settings.calendar.lunchOn)
                     label: I18n.t("settings.cal.lunchStart")
                     mono: true; placeholder: "13:00"
                     fieldWidth: Theme.px(80)
                     clockTime: true
-                    status: invalid ? I18n.t("settings.cal.lunch.invalid") : ""
+                    validValue: calRoot.validLunch
+                    status: !acceptableInput ? I18n.t("settings.cal.standupTime.invalid") : ""
                     value: (root.settings.calendar && root.settings.calendar.lunchStart) || "13:00"
-                    onCommitted: (text) => root.set("calendar", "lunchStart", text)
+                    onCommitted: calRoot.commitLunch()
                 }
                 SettingsTextRow {
+                    id: lunchEnd
                     objectName: "settings-lunch-end"
                     visible: !!(root.settings.calendar && root.settings.calendar.lunchOn)
                     label: I18n.t("settings.cal.lunchEnd")
                     mono: true; placeholder: "14:00"
                     fieldWidth: Theme.px(80)
                     clockTime: true
-                    status: invalid ? I18n.t("settings.cal.lunch.invalid") : ""
+                    validValue: calRoot.validLunch
+                    status: invalid && lunchStart.acceptableInput ? I18n.t("settings.cal.lunch.invalid") : ""
                     value: (root.settings.calendar && root.settings.calendar.lunchEnd) || "14:00"
-                    onCommitted: (text) => root.set("calendar", "lunchEnd", text)
+                    onCommitted: calRoot.commitLunch()
                 }
                 SegRow {
                     objectName: "settings-week-start"
@@ -3421,12 +3902,7 @@ Item {
                     status: {
                         const s = calRoot.subs || [];
                         if (s.length === 0) return I18n.t("settings.cal.ics.none");
-                        const parts = [];
-                        for (let i = 0; i < s.length; i++) {
-                            const when = s[i].lastSync ? I18n.fmtTime(new Date(s[i].lastSync)) : "";
-                            parts.push(when.length > 0 ? I18n.t("settings.cal.ics.item").arg(s[i].name).arg(when) : String(s[i].name));
-                        }
-                        return parts.join(" · ");
+                        return s.map(source => sourceCard.summaryOf(source)).join(" · ");
                     }
                     actions: (calRoot.subs || []).length > 0
                         ? [ ({ value: "add", label: I18n.t("settings.cal.manage") }), ({ value: "refresh", label: I18n.t("settings.cal.ics.refresh") }) ]
@@ -3445,6 +3921,17 @@ Item {
                         anchors.centerIn: parent
                         modal: true
                         focus: true
+                        closePolicy: Popup.NoAutoClose
+                        function dismissTop() {
+                            sourceCard.confirmClose(() => icsPopup.close());
+                            return true;
+                        }
+                        Overlay.onPressed: if (PopupStack.isTopmost(icsPopup, Overlay.overlay)
+                            && PopupStack.pressedOutside(icsPopup, AppController.lastPressGlobalPos())) icsPopup.dismissTop()
+                        Connections {
+                            target: AppController
+                            function onActiveProfileChanged() { if (icsPopup.visible) icsPopup.close(); }
+                        }
                         padding: Theme.inset
                         width: Math.min(Theme.px(860), (parent ? parent.width : 860) - 2 * Theme.spMd)
                         height: Math.min(sourceCard.implicitHeight + 2 * padding, (parent ? parent.height : 600) - 2 * Theme.spMd)
@@ -3452,13 +3939,23 @@ Item {
                         contentItem: Flickable {
                             id: sourceScroll
                             clip: true
-                            contentWidth: Math.max(width, Theme.px(730))
+                            contentWidth: width
                             contentHeight: sourceCard.height
                             boundsBehavior: Flickable.StopAtBounds
-                            ScrollBar.vertical: ScrollBar {}
-                            ScrollBar.horizontal: ScrollBar {}
+                            ScrollBar.vertical: ThinScrollBar { cue: true }
+                            Keys.onEscapePressed: event => { if (!event.isAutoRepeat) icsPopup.dismissTop(); }
+                            function reveal() {
+                                const target = sourceScroll.Window.activeFocusItem;
+                                if (icsPopup.opened && target && root._isInside(target, sourceCard))
+                                    root._keepVisible(sourceScroll, target);
+                            }
+                            Connections {
+                                target: sourceScroll.Window.window
+                                function onActiveFocusItemChanged() { if (icsPopup.opened) Qt.callLater(sourceScroll.reveal); }
+                            }
                             CalendarSubscriptionsCard {
                                 id: sourceCard
+                                embedded: true
                                 width: sourceScroll.contentWidth
                                 height: implicitHeight
                             }
@@ -3466,6 +3963,7 @@ Item {
                         onOpened: {
                             sourceScroll.contentX = 0;
                             sourceScroll.contentY = 0;
+                            sourceCard.focusInput();
                         }
                         onClosed: sourceCard.clearCredentials()
                     }
@@ -3502,14 +4000,18 @@ Item {
                     onSelected: (value) => root.set("calendar", "snapMinutes", parseInt(value))
                 }
                 SwitchRow {
+                    objectName: "settings-cal-auto-focus"
                     label: I18n.t("settings.cal.autoFocus")
                     hint: I18n.t("settings.cal.autoFocus.hint")
                     checked: !!(root.settings.calendar && root.settings.calendar.autoFocusBlock)
                     onToggled: (checked) => root.set("calendar", "autoFocusBlock", checked)
                 }
                 SliderRow {
-                    visible: !!(root.settings.calendar && root.settings.calendar.autoFocusBlock)
+                    // This is the fallback for manual drag to Calendar as
+                    // well, even when automatic scheduling is turned off.
+                    objectName: "settings-cal-focus-duration"
                     label: I18n.t("settings.cal.focusDuration")
+                    hint: I18n.t("settings.cal.focusDuration.hint")
                     unit: " " + I18n.t("common.minutes"); min: 30; max: 240; step: 15
                     value: root._num(root.settings.calendar && root.settings.calendar.focusBlockDuration, 90)
                     onMoved: (value) => root.set("calendar", "focusBlockDuration", value)
@@ -3635,29 +4137,71 @@ Item {
                     }
                     EditPopup {
                         id: quietPopup
+                        objectName: "settings-quiet-popup"
+                        initialItem: quietFrom
+                        modal: true
+                        readonly property bool same: quietFrom.acceptableInput && quietTo.acceptableInput
+                            && root._hhmm(quietFrom.text) === root._hhmm(quietTo.text)
+                        readonly property bool valid: quietFrom.acceptableInput && quietTo.acceptableInput && !same
+                        readonly property bool dirty: quietFrom.text !== (notifRoot.n.quietFrom || "19:00")
+                            || quietTo.text !== (notifRoot.n.quietTo || "09:00")
+                        closePolicy: Popup.CloseOnEscape | (dirty ? 0 : Popup.CloseOnPressOutside)
+                        onAboutToShow: {
+                            quietFrom.text = notifRoot.n.quietFrom || "19:00";
+                            quietTo.text = notifRoot.n.quietTo || "09:00";
+                            quietFrom.selectAll();
+                        }
+                        function save() {
+                            if (!opened || !valid) return;
+                            root.setGroup("notifications", {quietFrom: root._hhmm(quietFrom.text),
+                                                            quietTo: root._hhmm(quietTo.text)});
+                            close();
+                        }
                         RowLayout {
                             spacing: Theme.spMd
                             Text { text: I18n.t("common.from"); color: Theme.textMuted; font.pixelSize: Theme.fsSm }
                             DesktopField {
+                                id: quietFrom
                                 Accessible.name: I18n.t("common.from")
                                 objectName: "settings-quiet-from"
                                 implicitWidth: Theme.px(72); implicitHeight: Theme.px(28)
-                                text: notifRoot.n.quietFrom || "19:00"
                                 validator: RegularExpressionValidator { regularExpression: root._hhmmRe }
                                 color: Theme.text; font.family: Theme.fontMono; font.pixelSize: Theme.fsSm
                                 background: FieldFrame {}
-                                onEditingFinished: if (acceptableInput) root.set("notifications", "quietFrom", root._hhmm(text))
+                                onAccepted: quietPopup.save()
                             }
                             Text { text: I18n.t("common.to"); color: Theme.textMuted; font.pixelSize: Theme.fsSm }
                             DesktopField {
+                                id: quietTo
                                 Accessible.name: I18n.t("common.to")
                                 objectName: "settings-quiet-to"
                                 implicitWidth: Theme.px(72); implicitHeight: Theme.px(28)
-                                text: notifRoot.n.quietTo || "09:00"
                                 validator: RegularExpressionValidator { regularExpression: root._hhmmRe }
                                 color: Theme.text; font.family: Theme.fontMono; font.pixelSize: Theme.fsSm
                                 background: FieldFrame {}
-                                onEditingFinished: if (acceptableInput) root.set("notifications", "quietTo", root._hhmm(text))
+                                onAccepted: quietPopup.save()
+                            }
+                        }
+                        Text {
+                            visible: !quietPopup.valid
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 0
+                            text: I18n.t(quietPopup.same ? "settings.notif.quietDifferent" : "settings.cal.standupTime.invalid")
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Theme.danger
+                            font.pixelSize: Theme.fsSm
+                        }
+                        RowLayout {
+                            Layout.alignment: Qt.AlignRight
+                            spacing: Theme.spMd
+                            ActionButton { text: I18n.t("common.cancel"); onActivated: quietPopup.close() }
+                            ActionButton {
+                                objectName: "settings-quiet-save"
+                                kind: "primary"
+                                text: I18n.t("common.save")
+                                enabled: quietPopup.valid
+                                onActivated: quietPopup.save()
                             }
                         }
                     }
@@ -3729,6 +4273,14 @@ Item {
                     onReleased: AppController.previewSound(Math.round(soundVolumeRow.value))
                 }
                 SwitchRow {
+                    objectName: "settings-sound-alerts"
+                    visible: notifRoot.sound.enabled === true
+                    label: I18n.t("settings.notif.soundOnPing")
+                    hint: I18n.t("settings.notif.soundOnPing.hint")
+                    checked: notifRoot.n.soundOnPing === true
+                    onToggled: (checked) => root.set("notifications", "soundOnPing", checked)
+                }
+                SwitchRow {
                     objectName: "settings-sound-meeting"
                     visible: notifRoot.sound.enabled === true
                     label: I18n.t("settings.sound.meeting")
@@ -3742,6 +4294,7 @@ Item {
                     visible: notifRoot.sound.enabled === true && notifRoot.sound.meetingChimes !== false
                     label: I18n.t("settings.sound.meetingMinutes")
                     hint: I18n.t("settings.sound.meetingMinutes.hint")
+                    validValue: currentText().split(",").every(m => Number(m) >= 1 && Number(m) <= 120)
                     status: chimeMinutesRow.invalid ? I18n.t("settings.sound.meetingMinutes.invalid") : ""
                     placeholder: "15, 10, 5"
                     fieldWidth: 120
@@ -3810,6 +4363,7 @@ Item {
                     objectName: "settings-safety-immersionPassMeetings"
                     visible: AppController.safety.immersion === true
                     label: I18n.t("settings.safety.immersionPassMeetings")
+                    hint: I18n.t("settings.safety.immersionPassMeetings.hint")
                     checked: AppController.safety.immersionPassMeetings !== false
                     onToggled: (checked) => AppController.setSafetySetting("immersionPassMeetings", checked)
                 }
@@ -3826,6 +4380,7 @@ Item {
                     objectName: "settings-safety-endOfDayTime"
                     visible: AppController.safety.endOfDay === true
                     label: I18n.t("settings.safety.endOfDayTime")
+                    status: invalid ? I18n.t("settings.cal.standupTime.invalid") : ""
                     mono: true; placeholder: "18:00"
                     fieldWidth: Theme.px(80)
                     clockTime: true
@@ -3890,7 +4445,11 @@ Item {
                 SwitchRow {
                     objectName: "settings-dev-errorMemory"
                     label: I18n.t("settings.dev.errorMemory")
-                    hint: I18n.t("settings.dev.errorMemory.hint")
+                    hint: {
+                        const key = I18n.shortcut("palette.open") || I18n.shortcut("palette.open.alt");
+                        return key ? I18n.t("settings.dev.errorMemory.hint").arg(key)
+                                   : I18n.t("settings.dev.errorMemory.noKey");
+                    }
                     checked: AppController.devTools.errorMemory !== false
                     onToggled: (checked) => AppController.setDevToolSetting("errorMemory", checked)
                 }
@@ -3988,15 +4547,42 @@ Item {
             // A key every app uses for one thing: taken after a question (A7-9).
             property string soft: ""
             readonly property bool capturing: capturingId.length > 0
+            function cancelSettingsEdit() {
+                if (keysRoot.capturing) {
+                    keysRoot.cancel();
+                    return true;
+                }
+                if (!keysRoot.query.length) return false;
+                keysSearch.clear();
+                keysSearch.forceActiveFocus(Qt.TabFocusReason);
+                return true;
+            }
             onCapturingChanged: {
                 if (root.settingsBus && root.settingsBus.setKeyCapture) root.settingsBus.setKeyCapture(keysRoot.capturing);
             }
-            Component.onDestruction: if (keysRoot.capturing && root.settingsBus && root.settingsBus.setKeyCapture) root.settingsBus.setKeyCapture(false)
+            // Windows and the desktop portal can deliver a registered chord
+            // as an OS activation without a KeyPress reaching the recorder.
+            readonly property bool recordGlobalKeys: keysRoot.capturing && keysRoot.visible && keysRoot.Window.active
+                && keysRoot.Window.activeFocusItem?.objectName === "hotkey-chip-" + keysRoot.capturingId
+                && root._isInside(keysRoot.Window.activeFocusItem, keysRoot.recordingRow)
+            onRecordGlobalKeysChanged: AppController.setRecordingGlobalShortcuts(keysRoot.recordGlobalKeys)
+            Component.onDestruction: {
+                if (keysRoot.recordGlobalKeys) AppController.setRecordingGlobalShortcuts(false);
+                if (keysRoot.capturing && root.settingsBus && root.settingsBus.setKeyCapture) root.settingsBus.setKeyCapture(false);
+            }
             onVisibleChanged: if (!visible && keysRoot.capturing) keysRoot.cancel()
             onQueryChanged: if (keysRoot.capturing) keysRoot.cancel()
             Connections {
                 target: AppController
                 function onShortcutsChanged() { if (keysRoot.capturing) keysRoot.cancel(); }
+                function onGlobalShortcutRecorded(sequence) {
+                    if (!keysRoot.recordGlobalKeys) return;
+                    if (sequence) keysRoot.propose(sequence, false);
+                    else {
+                        keysRoot.start(keysRoot.capturingId);
+                        keysRoot.reserved = I18n.t("settings.keys.portalShortcut");
+                    }
+                }
             }
 
             // The search index and the editor use the same bindings. A row
@@ -4004,13 +4590,13 @@ Item {
             readonly property var catalog: KeyRules.shortcutRows(AppController.shortcuts)
             readonly property var rows: {
                 const q = Idx.norm(keysRoot.query);
-                const chords = KeyRules.queryChords(keysRoot.query);
+                const filter = KeyRules.keyFilter(keysRoot.query);
                 let group = "";
                 const result = [];
                 for (const row of keysRoot.catalog) {
                     if (q.length > 0 && !Idx.textMatches(q, row.label, row.labelEn)
                             && !Idx.textMatches(q, row.description, "")
-                            && !(chords ? KeyRules.containsChords(chords, row.keys)
+                            && !(filter ? KeyRules.filterMatches(filter, row.keys)
                                         : row.keys.some(s => String(AppController.keyText(s)).toLowerCase().indexOf(q) >= 0)))
                         continue;
                     result.push(Object.assign({first: row.group !== group}, row));
@@ -4149,17 +4735,30 @@ Item {
                         Accessible.name: I18n.t("settings.keys.search")
                         id: keysSearch
                         objectName: "settings-keys-search"
+                        readonly property int settingsPreviewHeight: Theme.px(155)
                         ContextMenu.menu: TextEditMenu { editor: keysSearch }
                         anchors.fill: parent
                         leftPadding: Theme.spLg
                         verticalAlignment: TextInput.AlignVCenter
-                        placeholderText: I18n.t("settings.keys.search")
+                        placeholderText: I18n.t(width < Theme.px(235) ? "settings.searchShort" : "settings.keys.search")
                         placeholderTextColor: Theme.textDim
                         color: Theme.text
                         font.pixelSize: Theme.fsSm
                         background: Item {}
                         onTextChanged: keysRoot.query = text
                     }
+                }
+                Text {
+                    objectName: "settings-keys-empty"
+                    visible: keysRoot.query.length > 0 && !keysRoot.rows.length
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.spMd
+                    Layout.bottomMargin: Theme.spMd
+                    text: I18n.t("settings.search.empty")
+                    textFormat: Text.PlainText
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fsMd
+                    wrapMode: Text.Wrap
                 }
                 Repeater {
                     model: keysRoot.rows
@@ -4217,8 +4816,10 @@ Item {
                                         Layout.alignment: Qt.AlignRight
                                         Rectangle {
                                             id: keyCap
-                                            Layout.preferredWidth: Math.max(Theme.px(72), Math.min(Theme.px(164), capText.implicitWidth + 2 * Theme.spLg))
-                                            Layout.preferredHeight: Theme.px(28)
+                                        Layout.preferredWidth: Math.max(Theme.px(72),
+                                            Math.min(Theme.px(192), keyRow.width - (binding.changed ? Theme.px(30) : 0),
+                                                capText.implicitWidth + 2 * Theme.spLg))
+                                        Layout.preferredHeight: Math.max(Theme.px(28), capText.implicitHeight + 2 * Theme.spXs)
                                             radius: Theme.radiusMd
                                             readonly property bool unbound: !binding.rec && binding.currentKey.length === 0
                                             color: binding.rec ? Theme.accentSoft : capMouse.containsMouse ? Theme.panel3 : "transparent"
@@ -4235,7 +4836,7 @@ Item {
                                                 anchors.centerIn: parent
                                                 width: Math.max(0, keyCap.width - 2 * Theme.spSm)
                                                 horizontalAlignment: Text.AlignHCenter
-                                                elide: Text.ElideMiddle
+                                            wrapMode: Text.WrapAnywhere
                                                 textFormat: Text.PlainText
                                                 text: binding.rec ? (keysRoot.candidate.length ? AppController.keyText(keysRoot.candidate) : I18n.t("settings.keys.press"))
                                                     : binding.currentKey.length ? AppController.keyText(binding.currentKey) : "—"
@@ -4409,7 +5010,7 @@ Item {
                 // `tabless --capture` instead (APP-171).
                 NoteRow {
                     objectName: "settings-capture-command-hint"
-                    visible: Qt.platform.os === "linux" && AppController.globalHotkeyBackend() === "none"
+                    visible: Qt.platform.os === "linux" && AppController.globalHotkeyBackendName === "none"
                     text: I18n.t("settings.shortcuts.captureCommand").arg("tabless --capture")
                 }
                 SwitchRow {
@@ -4420,27 +5021,14 @@ Item {
                     onToggled: (checked) => root.set("shortcuts", "mouseHints", checked)
                 }
                 // Never reset the entire keymap on one press or a double click.
-                ActRow {
-                    id: keysResetAll
+                SettingsDangerRow {
                     objectName: "settings-keys-reset-all"
-                    property bool armed: false
-                    property real armedAt: 0
                     label: I18n.t("settings.keys.resetAll")
-                    actions: [ ({ value: "reset", label: keysResetAll.armed ? I18n.t("hotkeys.allClear.confirm")
-                                                                            : I18n.t("settings.keys.resetAllButton") }) ]
-                    onTriggered: {
-                        if (!keysResetAll.armed) {
-                            keysResetAll.armed = true;
-                            keysResetAll.armedAt = Date.now();
-                            keysResetDisarm.restart();
-                            return;
-                        }
-                        if (ArmGuard.tooSoon(keysResetAll.armedAt)) return;  // a double-click (IDIOT-SHELL-5)
-                        keysResetAll.armed = false;
-                        keysResetDisarm.stop();
-                        AppController.resetAllShortcuts();
-                    }
-                    Timer { id: keysResetDisarm; interval: 4000; onTriggered: keysResetAll.armed = false }
+                    buttonName: "settings-keys-reset-all-reset-click"
+                    buttonKind: "secondary"
+                    buttonText: I18n.t("settings.keys.resetAllButton")
+                    confirmText: I18n.t("hotkeys.allClear.confirm")
+                    onTriggered: AppController.resetAllShortcuts()
                 }
             }
         }
@@ -4462,12 +5050,25 @@ Item {
                 if (current.length && Idx.otherProvider(current)) showOthers = true;
                 if (root.searching) Qt.callLater(root._applySearchMarks);
             }
+            function selectProvider(id) {
+                if (current === id) return;
+                root._cancelReveal();
+                root.pickedTracker = id;
+                // A provider switch starts at its account, even after the
+                // previous form was scrolled all the way to review roles.
+                if (!trackerLayout.stacked) {
+                    scrollAnim.stop();
+                    bodyScroll.cancelFlick();
+                    bodyScroll.contentY = 0;
+                }
+            }
             function step(fromId, delta) {
-                const shown = showOthers ? catalog : primary;
+                const shown = showOthers ? primary.concat(others) : primary;
+                if (!shown.length) return;
                 const currentIndex = shown.findIndex(p => p.id === fromId);
                 const next = shown[(currentIndex + shown.length + delta) % shown.length];
                 if (!next) return;
-                root.pickedTracker = next.id;
+                selectProvider(next.id);
                 const button = root._findChildByName(intSection, "int-list-" + next.id + "-click");
                 if (button) button.forceActiveFocus(Qt.TabFocusReason);
             }
@@ -4555,125 +5156,159 @@ Item {
                 font.pixelSize: Theme.fsSm
             }
 
-            RowLayout {
+            GridLayout {
+                id: trackerLayout
+                readonly property bool stacked: intSection.width < Theme.px(605)
                 Layout.fillWidth: true
-                spacing: Theme.px(36)
+                columns: stacked ? 1 : 2
+                columnSpacing: Theme.px(28)
+                rowSpacing: Theme.sp2xl
 
                 // The list.
-                ColumnLayout {
-                    objectName: "int-list"
+                Item {
                     // One width whatever the rows say, so the detail column
                     // starts at the same x for every tracker (R3-128).
-                    Layout.preferredWidth: Theme.px(170)
-                    Layout.minimumWidth: Theme.px(170)
-                    Layout.maximumWidth: Theme.px(170)
+                    Layout.fillWidth: trackerLayout.stacked
+                    Layout.preferredWidth: trackerLayout.stacked ? 0 : Theme.px(170)
+                    Layout.minimumWidth: trackerLayout.stacked ? 0 : Theme.px(170)
+                    Layout.maximumWidth: trackerLayout.stacked ? Number.POSITIVE_INFINITY : Theme.px(170)
                     Layout.alignment: Qt.AlignTop
-                    spacing: 0
-                    Repeater {
-                        model: intSection.primary
-                        delegate: TrackerChoice {}
-                    }
-                    Item {
-                        objectName: "int-more"
-                        visible: intSection.others.length > 0
-                        Layout.fillWidth: true
-                        Layout.topMargin: Theme.spSm
-                        implicitHeight: Math.max(Theme.px(36), moreLabel.implicitHeight + 2 * Theme.spSm)
-                        Text {
-                            id: moreLabel
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: parent.left
-                            anchors.leftMargin: Theme.spMd
-                            anchors.right: parent.right
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WordWrap
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fsSm
-                            text: (intSection.showOthers ? "▾ " : "▸ ") + I18n.t("settings.trk.others")
+                    implicitHeight: trackerList.implicitHeight
+                    GridLayout {
+                        id: trackerList
+                        objectName: "int-list"
+                        width: parent.width
+                        // Keep the selected service beside long forms. A list
+                        // taller than the viewport scrolls with the page.
+                        y: {
+                            if (trackerLayout.stacked || height + Theme.spXl * 2 > bodyScroll.height
+                                || trackerLayout.height <= height || !intSection.visible) return 0;
+                            const top = trackerLayout.mapToItem(bodyScroll.contentItem, 0, 0).y;
+                            return Math.max(0, Math.min(trackerLayout.height - height,
+                                bodyScroll.contentY + Theme.spXl - top));
                         }
-                        ClickArea {
-                            objectName: "int-more-click"
-                            label: I18n.t("settings.trk.others")
-                            checkable: true
-                            checked: intSection.showOthers
-                            onActivated: intSection.showOthers = !intSection.showOthers
-                            Keys.onRightPressed: intSection.showOthers = true
-                            Keys.onLeftPressed: intSection.showOthers = false
+                        columns: trackerLayout.stacked ? Math.max(1, Math.floor(intSection.width / Theme.px(170))) : 1
+                        columnSpacing: Theme.spMd
+                        rowSpacing: 0
+                        uniformCellWidths: true
+                        Repeater {
+                            model: intSection.primary
+                            delegate: TrackerChoice {}
                         }
-                    }
-                    Repeater {
-                        model: intSection.others
-                        delegate: TrackerChoice { visible: intSection.showOthers }
-                    }
-                    component TrackerChoice: Item {
-                        id: trk
-                        required property var modelData
-                        readonly property string tid: String(trk.modelData.id)
-                        readonly property var conf: (root.settings.integrations && root.settings.integrations[trk.tid]) || ({})
-                        readonly property bool isConn: trk.conf.connected === true
-                        readonly property var h: intSection.health[trk.tid] || ({})
-                        readonly property bool failing: trk.isConn && (trk.h.failing === true || trk.h.offline === true)
-                        readonly property bool sel: intSection.current === trk.tid
-                        objectName: "int-list-" + trk.tid
-                        Layout.fillWidth: true
-                        implicitHeight: Theme.px(34)
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: Theme.spMd
-                            spacing: Theme.spMd
-                            // The state as a dot: filled when connected
-                            // (red when the sign-in fails), a ring when not.
-                            Rectangle {
-                                Layout.preferredWidth: Theme.px(6); Layout.preferredHeight: Theme.px(6)
-                                radius: width / 2
-                                color: !trk.isConn ? "transparent"
-                                     : trk.failing ? (root.quiet ? "transparent" : Theme.danger)
-                                     : (root.quiet ? Theme.textMuted : Theme.success)
-                                border.width: 1
-                                border.color: !trk.isConn ? Theme.textDim
-                                            : trk.failing ? (root.quiet ? Theme.text : Theme.danger)
-                                            : (root.quiet ? Theme.textMuted : Theme.success)
+                        Item {
+                            objectName: "int-more"
+                            visible: intSection.others.length > 0
+                            Layout.fillWidth: true
+                            Layout.columnSpan: trackerList.columns
+                            Layout.topMargin: Theme.spSm
+                            implicitHeight: Math.max(Theme.px(36), moreLabel.implicitHeight + 2 * Theme.spSm)
+                            Icon {
+                                id: moreChevron
+                                anchors.left: parent.left
+                                anchors.leftMargin: Theme.spMd
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: intSection.showOthers ? "chevron-down" : "chevron-right"
+                                size: Theme.iconSize - 2
+                                color: Theme.textMuted
                             }
                             Text {
-                                Layout.fillWidth: true
+                                id: moreLabel
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: moreChevron.right
+                                anchors.leftMargin: Theme.spSm
+                                anchors.right: parent.right
                                 textFormat: Text.PlainText
-                                text: trk.modelData.name
-                                color: trk.sel ? Theme.text : Theme.textMuted
-                                font.pixelSize: Theme.fsMd
-                                font.weight: trk.sel && !root.quiet ? Theme.fwTitle : Theme.fwBody
-                                elide: Text.ElideRight
-                                CursorBar {
-                                    shown: trk.sel
-                                    anchors.left: parent.left
-                                    anchors.top: parent.bottom
-                                    anchors.topMargin: Theme.sp2xs
+                                wrapMode: Text.WordWrap
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fsSm
+                                text: I18n.t("settings.trk.others")
+                            }
+                            ClickArea {
+                                objectName: "int-more-click"
+                                label: I18n.t("settings.trk.others")
+                                checkable: true
+                                checked: intSection.showOthers
+                                onActivated: intSection.showOthers = !intSection.showOthers
+                                Keys.onRightPressed: intSection.showOthers = true
+                                Keys.onLeftPressed: intSection.showOthers = false
+                            }
+                        }
+                        Repeater {
+                            model: intSection.others
+                            delegate: TrackerChoice { visible: intSection.showOthers }
+                        }
+                        component TrackerChoice: Item {
+                            id: trk
+                            required property var modelData
+                            readonly property string tid: String(trk.modelData.id)
+                            readonly property var conf: (root.settings.integrations && root.settings.integrations[trk.tid]) || ({})
+                            readonly property bool isConn: trk.conf.connected === true
+                            readonly property var h: intSection.health[trk.tid] || ({})
+                            readonly property bool failing: trk.isConn && (trk.h.failing === true || trk.h.offline === true)
+                            readonly property bool sel: intSection.current === trk.tid
+                            objectName: "int-list-" + trk.tid
+                            Layout.fillWidth: true
+                            implicitHeight: Theme.px(34)
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: Theme.spMd
+                                spacing: Theme.spMd
+                                // The state as a dot: filled when connected
+                                // (red when the sign-in fails), a ring when not.
+                                Rectangle {
+                                    Layout.preferredWidth: Theme.px(6); Layout.preferredHeight: Theme.px(6)
+                                    radius: width / 2
+                                    color: !trk.isConn ? "transparent"
+                                         : trk.failing ? (root.quiet ? "transparent" : Theme.danger)
+                                         : (root.quiet ? Theme.textMuted : Theme.success)
+                                    border.width: 1
+                                    border.color: !trk.isConn ? Theme.textDim
+                                                : trk.failing ? (root.quiet ? Theme.text : Theme.danger)
+                                                : (root.quiet ? Theme.textMuted : Theme.success)
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: trk.modelData.name
+                                    color: trk.sel ? Theme.text : Theme.textMuted
+                                    font.pixelSize: Theme.fsMd
+                                    font.weight: trk.sel && !root.quiet ? Theme.fwTitle : Theme.fwBody
+                                    elide: Text.ElideRight
+                                    CursorBar {
+                                        shown: trk.sel
+                                        anchors.left: parent.left
+                                        anchors.top: parent.bottom
+                                        anchors.topMargin: Theme.sp2xs
+                                    }
+                                }
+                                Text {
+                                    visible: trk.isConn
+                                    textFormat: Text.PlainText
+                                    text: AppController.disabledTrackers.indexOf(trk.tid) >= 0 ? I18n.t("settings.trk.state.off")
+                                        : trk.failing ? I18n.t(trk.h.offline ? "settings.trk.state.offline" : "settings.trk.state.failing")
+                                        : (root.hasWriteAccess(trk.conf) ? I18n.t("settings.trk.state.write") : I18n.t("settings.trk.state.read"))
+                                    color: trk.failing && !root.quiet ? Theme.danger : Theme.textDim
+                                    font.pixelSize: Theme.fsXs
                                 }
                             }
-                            Text {
-                                visible: trk.isConn
-                                textFormat: Text.PlainText
-                                text: AppController.disabledTrackers.indexOf(trk.tid) >= 0 ? I18n.t("settings.trk.state.off")
-                                    : trk.failing ? I18n.t(trk.h.offline ? "settings.trk.state.offline" : "settings.trk.state.failing")
-                                    : (root.hasWriteAccess(trk.conf) ? I18n.t("settings.trk.state.write") : I18n.t("settings.trk.state.read"))
-                                color: trk.failing && !root.quiet ? Theme.danger : Theme.textDim
-                                font.pixelSize: Theme.fsXs
+                            ClickArea {
+                                objectName: "int-list-" + trk.tid + "-click"
+                                label: trk.modelData.name
+                                showTip: false
+                                role: Accessible.PageTab
+                                checkable: true
+                                checked: trk.sel
+                                activeFocusOnTab: trk.sel || activeFocus
+                                        || (intSection.showOthers && !Idx.otherProvider(intSection.current)
+                                            && intSection.others.length > 0 && trk.tid === intSection.others[0].id)
+                                        || (!intSection.showOthers && Idx.otherProvider(intSection.current)
+                                            && trk.tid === intSection.primary[0].id)
+                                onActivated: intSection.selectProvider(trk.tid)
+                                Keys.onDownPressed: intSection.step(trk.tid, 1)
+                                Keys.onUpPressed: intSection.step(trk.tid, -1)
+                                Keys.onRightPressed: intSection.step(trk.tid, 1)
+                                Keys.onLeftPressed: intSection.step(trk.tid, -1)
                             }
-                        }
-                        ClickArea {
-                            objectName: "int-list-" + trk.tid + "-click"
-                            label: trk.modelData.name
-                            showTip: false
-                            role: Accessible.PageTab
-                            checkable: true
-                            checked: trk.sel
-                            activeFocusOnTab: trk.sel || activeFocus
-                                    || (intSection.showOthers && !Idx.otherProvider(intSection.current)
-                                        && intSection.others.length > 0 && trk.tid === intSection.others[0].id)
-                                    || (!intSection.showOthers && Idx.otherProvider(intSection.current)
-                                        && trk.tid === intSection.primary[0].id)
-                            onActivated: root.pickedTracker = trk.tid
-                            Keys.onDownPressed: intSection.step(trk.tid, 1)
-                            Keys.onUpPressed: intSection.step(trk.tid, -1)
                         }
                     }
                 }
@@ -4712,6 +5347,8 @@ Item {
                             // writes, the sign-in and the cards stay.
                             readonly property bool trackerOff: AppController.disabledTrackers.indexOf(intCard.intKey) >= 0
                             readonly property bool isConn: !intCard.archiveOnly && intCard.conf.connected === true
+                            readonly property bool offersWrites: Idx.supportsSetting(intCard.modelData, "settings.trk.group.access")
+                                || AppController.trackerCanEditContent(intCard.intKey)
                             readonly property var liveState: AppController.integrationStates[intCard.intKey] || ({})
                             readonly property bool offline: !!intCard.liveState.offline
                             readonly property int outOfScope: intCard.liveState.outOfScope || 0
@@ -4724,7 +5361,7 @@ Item {
                             // may be moved here.
                             readonly property string reviewEnabledKey: intCard.modelData.reviewEnabledKey || ""
                             readonly property string reviewRolesKey: intCard.modelData.reviewRolesKey || ""
-                            readonly property bool hasReviews: intCard.modelData.reviewRolesKey !== undefined
+                            readonly property bool hasReviews: Idx.supportsSetting(intCard.modelData, "settings.trk.group.reviews")
                             readonly property bool reviewsOn: intCard.reviewEnabledKey === ""
                                 || intCard.conf[intCard.reviewEnabledKey] === true
                                 || intCard.conf[intCard.reviewEnabledKey] === "true"
@@ -4752,6 +5389,8 @@ Item {
                             readonly property bool canOneClick: intCard.modelData.oauthReady === true
                                 || (intCard.isOAuth && intCard.conf.clientId !== undefined && String(intCard.conf.clientId).length > 0)
                             property bool advanced: false
+                            readonly property bool hasLogin: (intCard.modelData.loginFields || []).length > 0 && !intCard.isConn
+                            property bool useToken: intCard.hasLogin && AppController.hasIntegrationSecret(intCard.intKey, "token")
                             readonly property bool archiveOnly: modelData.archiveOnly === true
                             readonly property var serverField: (modelData.fields || []).find(f => f.key === "baseUrl" || f.key === "host")
                             function searchField(key) {
@@ -4759,6 +5398,13 @@ Item {
                                 if (!key && serverField && !isConn) key = serverField.key;
                                 if (!key) return null;
                                 if (isConn && filterField && key === filterField.key) return filterRow;
+                                if (hasLogin) {
+                                    for (let i = 0; i < loginRep.count; ++i) {
+                                        const input = loginRep.itemAt(i) as ProviderField;
+                                        if (input && input.fieldKey === key) { useToken = false; return input; }
+                                    }
+                                    if (key === "token") useToken = true;
+                                }
                                 if (isConn || canOneClick) advanced = true;
                                 for (let i = 0; i < fieldsRep.count; ++i) {
                                     const row = fieldsRep.itemAt(i) as ProviderField;
@@ -4771,17 +5417,12 @@ Item {
                                 for (let i = 0; i < list.length; i++) if (list[i].id === id) return list[i].name
                                 return id
                             }
-                            // The filter field of this tracker (JQL, repo, project…):
-                            // the first non-secret field, which the sheet shows
-                            // as "Какие тикеты брать".
-                            readonly property var filterField: {
-                                const fs = intCard.modelData.fields || [];
-                                for (let i = 0; i < fs.length; i++) if (fs[i].key === "jql" || fs[i].key === "filter" || fs[i].key === "query") return fs[i];
-                                return null;
-                            }
+                            readonly property var filterField: Idx.filterField(intCard.modelData)
                             readonly property var missingFields: intSection.pendingFields[intCard.intKey] || []
                             onMissingFieldsChanged: if (intCard.missingFields.length > 0) intCard.advanced = true
                             readonly property string account: String(intCard.conf.account || intCard.conf.email || intCard.conf.login || intCard.conf.username || "")
+                            readonly property string loginOwner: JSON.stringify([AppController.activeProfileId, intCard.intKey,
+                                intCard.conf.profileId || "", intCard.conf.connectionId || "primary"])
                             readonly property var accounts: intSection.connectionsRev >= 0
                                 ? AppController.trackerConnections(intCard.intKey) : []
                             readonly property bool choosing: root._secretsRev >= 0 && AppController.trackerConnectionBusy(intCard.intKey)
@@ -4815,10 +5456,24 @@ Item {
                             }
 
                             // ── Header: name, who it is signed in as, Выйти.
-                            RowLayout {
+                            GridLayout {
+                                id: accountHeader
+                                objectName: "int-card-header"
                                 Layout.fillWidth: true
-                                spacing: Theme.spLg
+                                readonly property bool ownLine: headerActions.visible
+                                    && intCard.width < providerName.implicitWidth + headerActions.implicitWidth + columnSpacing
+                                readonly property bool compact: intCard.width < providerName.implicitWidth
+                                    + Math.min(accountState.implicitWidth, Theme.px(200)) + columnSpacing
+                                    + (headerActions.visible ? headerActions.implicitWidth + columnSpacing : 0)
+                                columns: compact ? 2 : 3
+                                columnSpacing: Theme.spLg
+                                rowSpacing: Theme.spSm
                                 Text {
+                                    id: providerName
+                                    Layout.fillWidth: accountHeader.compact
+                                    Layout.column: 0
+                                    Layout.row: 0
+                                    Layout.columnSpan: accountHeader.ownLine ? 2 : 1
                                     textFormat: Text.PlainText
                                     text: intCard.modelData.name
                                     color: Theme.text
@@ -4827,9 +5482,13 @@ Item {
                                     font.weight: root.quiet ? Theme.fwTitle : Theme.fwHeading
                                 }
                                 Text {
+                                    id: accountState
                                     objectName: "int-card-state"
+                                    Layout.column: accountHeader.compact ? 0 : 1
+                                    Layout.columnSpan: accountHeader.compact ? 2 : 1
+                                    Layout.row: accountHeader.compact ? 1 : 0
                                     Layout.fillWidth: true
-                                    elide: Text.ElideRight
+                                    wrapMode: Text.Wrap
                                     textFormat: Text.PlainText
                                     text: !intCard.isConn ? I18n.t("settings.trk.notConnected")
                                         : intCard.trackerOff ? I18n.t("settings.trk.state.off")
@@ -4839,19 +5498,29 @@ Item {
                                     color: intCard.offline ? Theme.warning : Theme.textDim
                                     font.pixelSize: Theme.fsSm
                                 }
-                                LinkText {
-                                    objectName: "int-enable-" + intCard.intKey
-                                    visible: intCard.isConn
-                                    text: I18n.t(intCard.trackerOff ? "settings.trk.enable" : "settings.trk.disable")
-                                    onActivated: AppController.setTrackerEnabled(intCard.intKey, intCard.trackerOff)
-                                }
-                                LinkText {
-                                    objectName: "int-disconnect-" + intCard.intKey
-                                    visible: intCard.conf.connected === true
+                                RowLayout {
+                                    id: headerActions
+                                    readonly property bool canDisconnect: intCard.conf.connected === true
                                         || (root._secretsRev >= 0 && AppController.hasIntegrationSecret(intCard.intKey, "token"))
                                         || !!(intCard.conf.heldSecrets || []).length
-                                    text: I18n.t(intCard.isConn ? "settings.trk.signOut" : "trackerGrant.forget")
-                                    onActivated: accessDialog.open()
+                                    visible: intCard.isConn || canDisconnect
+                                    Layout.column: accountHeader.ownLine ? 0 : accountHeader.columns - 1
+                                    Layout.columnSpan: accountHeader.ownLine ? 2 : 1
+                                    Layout.row: accountHeader.ownLine ? 2 : 0
+                                    Layout.alignment: accountHeader.ownLine ? Qt.AlignLeft : Qt.AlignRight
+                                    spacing: Theme.spLg
+                                    LinkText {
+                                        objectName: "int-enable-" + intCard.intKey
+                                        visible: intCard.isConn
+                                        text: I18n.t(intCard.trackerOff ? "settings.trk.enable" : "settings.trk.disable")
+                                        onActivated: AppController.setTrackerEnabled(intCard.intKey, intCard.trackerOff)
+                                    }
+                                    LinkText {
+                                        objectName: "int-disconnect-" + intCard.intKey
+                                        visible: headerActions.canDisconnect
+                                        text: I18n.t(intCard.isConn ? "settings.trk.signOut" : "trackerGrant.forget")
+                                        onActivated: accessDialog.open()
+                                    }
                                 }
                             }
                             // A single login needs no selector. A second one gets
@@ -4995,12 +5664,27 @@ Item {
                             SmallDialog {
                                 id: accessDialog
                                 objectName: "int-access-" + intCard.intKey
-                                eyebrow: String(intCard.conf.host || intCard.conf.baseUrl || intCard.conf.siteUrl || intCard.account || "")
+                                preferredWidth: Theme.px(490)
+                                // The active connection label omits URL credentials, query and fragment.
+                                readonly property var account: intCard.accounts[0] || ({})
+                                eyebrow: [accessDialog.account.label || intCard.account, accessDialog.account.profileName].filter(Boolean).join(" · ")
+                                // Disconnection and key removal operate on the current provider.
+                                // Expire the choice if it now points to another connection.
+                                readonly property string identity: JSON.stringify([intCard.loginOwner, intCard.isConn, intCard.account,
+                                    intCard.conf.authMode, intCard.conf.host, intCard.conf.baseUrl, intCard.conf.siteUrl,
+                                    intCard.conf.repo, intCard.conf.project, intCard.conf.projectId, accessDialog.account.label])
+                                property string reviewed: ""
+                                onAboutToShow: reviewed = identity
+                                onIdentityChanged: if (visible && reviewed && identity !== reviewed) close()
                                 title: I18n.t(intCard.isConn ? "trackerGrant.disconnect" : "trackerGrant.forgetTitle").arg(intCard.modelData.name)
                                 fact: I18n.t(!intCard.isConn ? "trackerGrant.forgetOnly" : intCard.conf.authMode ? "trackerGrant.endSession" : "trackerGrant.keepPat")
                                 onAccepted: accessDialog.close()
-                                onOpened: keepAccess.forceActiveFocus(Qt.TabFocusReason)
+                                onOpened: {
+                                    if (reviewed !== identity) close();
+                                    else keepAccess.forceActiveFocus(Qt.TabFocusReason);
+                                }
                                 function finish(forget) {
+                                    if (!opened || reviewed !== identity) return;
                                     accessDialog.close();
                                     IntegrationActivity.clear(intCard.intKey);
                                     if (forget) AppController.forgetIntegration(intCard.intKey);
@@ -5009,7 +5693,7 @@ Item {
                                 buttons: [
                                     PillButton { id: keepAccess; primary: true; text: I18n.t("common.cancel"); onClicked: accessDialog.close() },
                                     PillButton { visible: intCard.isConn; text: I18n.t("settings.trk.signOut"); onClicked: accessDialog.finish(false) },
-                                    PillButton { text: I18n.t("trackerGrant.forget"); onClicked: accessDialog.finish(true) }
+                                    PillButton { danger: true; text: I18n.t("trackerGrant.forget"); onClicked: accessDialog.finish(true) }
                                 ]
                             }
                             Text {
@@ -5029,7 +5713,7 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.topMargin: Theme.spXs
                                 visible: intCard.isConn
-                                wrapMode: Text.WordWrap
+                                wrapMode: Text.Wrap
                                 color: Theme.textDim
                                 font.pixelSize: Theme.fsSm
                                 textFormat: Text.PlainText
@@ -5037,9 +5721,22 @@ Item {
                                     const parts = [];
                                     parts.push(intCard.h.lastOk ? I18n.t("settings.trk.synced").arg(intCard.h.lastOk) : I18n.t("settings.trk.neverSynced"));
                                     if (intCard.h.items > 0) parts.push(I18n.count(intCard.h.items, "settings.trk.tickets"));
-                                    if (intCard.h.failing) parts.push(I18n.t("settings.trk.failed").arg(intCard.h.errorAge || "").arg(intCard.h.error || ""));
+                                    if (intCard.h.failing && !intCard.lastError) parts.push(I18n.t("settings.trk.failed").arg(intCard.h.errorAge || "").arg(intCard.h.error || ""));
                                     return parts.join(" · ");
                                 }
+                            }
+                            Text {
+                                objectName: "int-last-error-" + intCard.intKey
+                                visible: intCard.lastError.length > 0
+                                Layout.fillWidth: true
+                                Layout.topMargin: Theme.spMd
+                                wrapMode: Text.Wrap
+                                color: Theme.danger
+                                font.pixelSize: Theme.fsSm
+                                textFormat: Text.PlainText
+                                text: intCard.lastError.length > 0 && intCard.act.errorAt
+                                      ? I18n.t("settings.integrations.lastError").arg(I18n.fmtDateTime(intCard.act.errorAt, "dayMonthYear")).arg(intCard.lastError)
+                                      : intCard.lastError
                             }
                             Text {
                                 objectName: "int-desc-" + intCard.intKey
@@ -5086,6 +5783,8 @@ Item {
                                             font.pixelSize: Theme.fsXl; font.weight: Theme.fwTitle
                                         }
                                         Text {
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
                                             textFormat: Text.PlainText
                                             text: intSection.dcUri
                                             color: Theme.textMuted; font.family: Theme.fontMono; font.pixelSize: Theme.fsXs
@@ -5107,24 +5806,40 @@ Item {
                                         wrapMode: Text.WordWrap
                                         color: Theme.text; font.pixelSize: Theme.fsSm
                                         textFormat: Text.PlainText
-                                        text: I18n.t("settings.integrations.needsFields").replace("%1", intCard.missingFields.join(", "))
+                                        text: I18n.t("settings.integrations.needsFields").arg(intCard.missingFields.map(label => {
+                                            const field = intCard.modelData.fields.find(f => f.label === label || f.key === label);
+                                            return field ? Idx.fieldText(I18n, intCard.intKey, field, false, "") : label;
+                                        }).join(", "))
                                     }
                                 }
-                                RowLayout {
-                                    spacing: Theme.spMd
+                                GridLayout {
+                                    visible: intCard.canOneClick
+                                    columns: oauthAction.implicitWidth + Math.max(showManual.advanceWidth, hideManual.advanceWidth)
+                                        + columnSpacing <= intCard.width ? 2 : 1
+                                    rowSpacing: Theme.spMd
+                                    columnSpacing: Theme.spMd
                                     ActionButton {
+                                        id: oauthAction
                                         objectName: "int-oauth-" + intCard.intKey
-                                        visible: intCard.canOneClick
                                         text: I18n.t("settings.integrations.browserSignIn")
                                         busy: !!intCard.busy.oauth
                                         busyText: I18n.t("settings.integrations.waitingBrowser")
                                         onActivated: intCard.run("oauth")
                                     }
                                     LinkText {
+                                        id: manualFields
                                         objectName: "int-card-advanced"
-                                        visible: intCard.canOneClick
-                                        text: I18n.t(intCard.advanced ? "settings.trk.hideManual"
-                                                      : intCard.serverField ? "settings.trk.serverOrToken" : "settings.trk.manual")
+                                        TextMetrics {
+                                            id: showManual
+                                            font: manualFields.font
+                                            text: I18n.t(intCard.serverField ? "settings.trk.serverOrToken" : "settings.trk.manual")
+                                        }
+                                        TextMetrics {
+                                            id: hideManual
+                                            font: manualFields.font
+                                            text: I18n.t("settings.trk.hideManual")
+                                        }
+                                        text: intCard.advanced ? hideManual.text : showManual.text
                                         onActivated: intCard.advanced = !intCard.advanced
                                     }
                                 }
@@ -5148,6 +5863,21 @@ Item {
 
                             // Credential / scope fields: secrets go to the OS
                             // keychain, never into state.json.
+                            SegControl {
+                                objectName: "int-login-method-" + intCard.intKey
+                                name: "int-login-method-" + intCard.intKey
+                                visible: intCard.hasLogin
+                                enabled: !intCard.busy.signin
+                                Layout.fillWidth: true
+                                pills: true
+                                accessibleName: I18n.t("settings.field.loginMethod")
+                                value: intCard.useToken ? "token" : "password"
+                                options: [
+                                    ({ value: "password", label: I18n.t("settings.field.password") }),
+                                    ({ value: "token", label: I18n.t("settings.field.token") })
+                                ]
+                                onPicked: value => intCard.useToken = value === "token"
+                            }
                             ColumnLayout {
                                 visible: !intCard.archiveOnly && (intCard.advanced || (!intCard.canOneClick && !intCard.isConn))
                                 Layout.fillWidth: true
@@ -5166,21 +5896,25 @@ Item {
                                     id: fieldsRep
                                     model: intCard.modelData.fields
                                     delegate: ProviderField {
-                                        visible: intCard.filterField === null || fieldKey !== intCard.filterField.key || !intCard.isConn
+                                        providerId: intCard.intKey
+                                        visible: (!intCard.hasLogin || intCard.useToken || fieldKey !== "token")
+                                                 && (intCard.filterField === null || fieldKey !== intCard.filterField.key || !intCard.isConn)
                                         objectName: "int-field-" + intCard.intKey + "-" + fieldKey
                                         value: secret && root._secretsRev >= 0
                                                ? AppController.integrationSecret(intCard.intKey, fieldKey)
                                                : ((intCard.conf && intCard.conf[fieldKey]) || "")
-                                        onCommitted: (txt) => secret
-                                            ? AppController.setIntegrationSecret(intCard.intKey, fieldKey, txt)
-                                            : root.setNested("integrations", intCard.intKey, fieldKey, txt)
+                                        onCommitted: txt => {
+                                            if (fieldKey === "clientId" && txt.length) intCard.advanced = true;
+                                            if (secret) AppController.setIntegrationSecret(intCard.intKey, fieldKey, txt);
+                                            else root.setNested("integrations", intCard.intKey, fieldKey, txt);
+                                        }
                                     }
                                 }
                             }
                             // Password sign-in (Mattermost): never stored.
                             ColumnLayout {
                                 id: loginBlock
-                                visible: (intCard.modelData.loginFields || []).length > 0 && !intCard.isConn
+                                visible: intCard.hasLogin && !intCard.useToken
                                 Layout.fillWidth: true
                                 spacing: 0
                                 function credentials() {
@@ -5191,22 +5925,31 @@ Item {
                                     }
                                     return out
                                 }
+                                function clearFields(keepName) {
+                                    for (let i = 0; i < loginRep.count; ++i) {
+                                        const row = loginRep.itemAt(i) as ProviderField;
+                                        if (row && (!keepName || row.fieldKey !== "loginId")) row.clear();
+                                    }
+                                }
+                                Connections {
+                                    target: intCard
+                                    function onLoginOwnerChanged() { loginBlock.clearFields(false); }
+                                    function onHasLoginChanged() { if (!intCard.hasLogin) loginBlock.clearFields(false); }
+                                }
                                 Connections {
                                     target: AppController
                                     function onIntegrationLoginFinished(provider, ok) {
                                         if (provider !== intCard.intKey) return;
                                         // A password or one-time code is never reused. Keep
                                         // the username after a failed attempt for an easy retry.
-                                        for (let i = 0; i < loginRep.count; ++i) {
-                                            const row = loginRep.itemAt(i) as ProviderField;
-                                            if (row && (ok || row.fieldKey !== "loginId")) row.clear();
-                                        }
+                                        loginBlock.clearFields(!ok);
                                     }
                                 }
                                 Repeater {
                                     id: loginRep
                                     model: intCard.modelData.loginFields
                                     delegate: ProviderField {
+                                        providerId: intCard.intKey
                                         objectName: "int-login-" + intCard.intKey + "-" + fieldKey
                                         enabled: !intCard.busy.signin
                                     }
@@ -5224,16 +5967,21 @@ Item {
                                     }
                                 }
                             }
-                            RowLayout {
+                            GridLayout {
                                 visible: !intCard.isConn && !intCard.archiveOnly && (!intCard.canOneClick || intCard.advanced)
+                                         && (!intCard.hasLogin || intCard.useToken)
                                 Layout.topMargin: Theme.spLg
-                                spacing: Theme.spMd
+                                columns: connectAction.implicitWidth + testAction.implicitWidth + columnSpacing <= intCard.width ? 2 : 1
+                                columnSpacing: Theme.spMd
+                                rowSpacing: Theme.spMd
                                 ActionButton {
+                                    id: connectAction
                                     objectName: "int-connect-" + intCard.intKey
                                     text: I18n.t("common.connect")
                                     onActivated: { intCard.commitFields(); AppController.connectIntegrationManually(intCard.intKey) }
                                 }
                                 ActionButton {
+                                    id: testAction
                                     objectName: "int-test-" + intCard.intKey
                                     text: I18n.t("settings.integrations.testConnection")
                                     busy: !!intCard.busy.test
@@ -5249,10 +5997,12 @@ Item {
                                 Layout.topMargin: Theme.sp2xl
                                 title: I18n.t("settings.trk.group.sync")
                                 SettingsRow {
+                                    id: profileSetting
                                     objectName: "int-profile-" + intCard.intKey
                                     label: I18n.t("settings.trk.profile")
                                     hint: I18n.t("settings.trk.profile.hint")
                                     ValueMenu {
+                                        Layout.maximumWidth: profileSetting.width
                                         name: "int-profile-choice-" + intCard.intKey
                                         accessibleName: I18n.t("settings.trk.profile")
                                         options: (AppController.profiles || []).map(p => ({ value: p.id, label: p.name, keepCase: true }))
@@ -5273,40 +6023,49 @@ Item {
                                     objectName: "int-filter-" + intCard.intKey
                                     visible: intCard.filterField !== null
                                     label: I18n.t("settings.trk.filter")
-                                    hint: intCard.filterField ? I18n.t("settings.trk.filter.hint").arg(intCard.filterField.label) : ""
+                                    hint: intCard.filterField ? I18n.t("settings.trk.filter.hint").arg(
+                                        Idx.fieldText(I18n, intCard.intKey, intCard.filterField, false, "")) : ""
                                     mono: true
-                                    fieldWidth: Theme.px(300)
-                                    placeholder: intCard.filterField ? String(intCard.filterField.placeholder || "") : ""
+                                    fieldWidth: Math.max(Theme.px(300), Math.min(Theme.px(450), Math.round(width * .55)))
+                                    placeholder: intCard.filterField ? Idx.fieldText(I18n, intCard.intKey, intCard.filterField, true, "") : ""
                                     value: intCard.filterField ? String(intCard.conf[intCard.filterField.key] || "") : ""
                                     onCommitted: (txt) => { if (intCard.filterField) root.setNested("integrations", intCard.intKey, intCard.filterField.key, txt); }
                                 }
                                 // How often: one cadence for every tracker, and on
                                 // every launch.
                                 SettingsRow {
+                                    id: cadenceRow
                                     label: I18n.t("settings.trk.often")
                                     hint: I18n.t("settings.trk.often.hint")
-                                    ValueMenu {
-                                        name: "int-often-" + intCard.intKey
-                                        accessibleName: I18n.t("settings.trk.often")
-                                        readonly property int cur: root._num(root.settings.integrations && root.settings.integrations.autoSyncMinutes, 0)
-                                        options: {
-                                            const base = [0, 5, 15, 60, 1440];
-                                            if (base.indexOf(cur) < 0) base.push(cur);
-                                            base.sort((a, b) => a - b);
-                                            return base.map((m) => ({ value: m, label: m === 0 ? I18n.t("settings.trk.manualSync")
-                                                                       : m % 1440 === 0 ? I18n.t("settings.trk.everyDays").arg(m / 1440)
-                                                                       : m % 60 === 0 ? I18n.t("settings.trk.everyHours").arg(m / 60)
-                                                                       : I18n.t("settings.trk.everyMin").arg(m) }));
+                                    GridLayout {
+                                        columns: cadenceChoice.implicitWidth + syncAction.implicitWidth + columnSpacing <= cadenceRow.width ? 2 : 1
+                                        columnSpacing: Theme.spMd
+                                        rowSpacing: Theme.spMd
+                                        ValueMenu {
+                                            id: cadenceChoice
+                                            name: "int-often-" + intCard.intKey
+                                            accessibleName: I18n.t("settings.trk.often")
+                                            readonly property int cur: root._num(root.settings.integrations && root.settings.integrations.autoSyncMinutes, 0)
+                                            options: {
+                                                const base = [0, 5, 15, 60, 1440];
+                                                if (base.indexOf(cur) < 0) base.push(cur);
+                                                base.sort((a, b) => a - b);
+                                                return base.map((m) => ({ value: m, label: m === 0 ? I18n.t("settings.trk.manualSync")
+                                                    : m % 1440 === 0 ? I18n.t("settings.trk.everyDays").arg(m / 1440)
+                                                    : m % 60 === 0 ? I18n.t("settings.trk.everyHours").arg(m / 60)
+                                                    : I18n.t("settings.trk.everyMin").arg(m) }));
+                                            }
+                                            value: cur
+                                            onPicked: (v) => root.set("integrations", "autoSyncMinutes", Number(v))
                                         }
-                                        value: cur
-                                        onPicked: (v) => root.set("integrations", "autoSyncMinutes", Number(v))
-                                    }
-                                    ActionButton {
-                                        objectName: "int-sync-" + intCard.intKey
-                                        text: I18n.t("settings.integrations.syncNow")
-                                        busy: !!intCard.busy.sync
-                                        busyText: I18n.t("settings.integrations.syncing")
-                                        onActivated: intCard.run("sync")
+                                        ActionButton {
+                                            id: syncAction
+                                            objectName: "int-sync-" + intCard.intKey
+                                            text: I18n.t("settings.integrations.syncNow")
+                                            busy: !!intCard.busy.sync
+                                            busyText: I18n.t("settings.integrations.syncing")
+                                            onActivated: intCard.run("sync")
+                                        }
                                     }
                                 }
                                 // Live updates: like the cadence, one switch for
@@ -5334,7 +6093,7 @@ Item {
                                 // The CI of open MRs / PRs, read with each pull.
                                 SegRow {
                                     objectName: "int-ci-" + intCard.intKey
-                                    visible: intCard.modelData.hasCi === true
+                                    visible: Idx.supportsSetting(intCard.modelData, "settings.trk.ci")
                                     label: I18n.t("settings.trk.ci")
                                     hint: I18n.t("settings.trk.ci.hint")
                                     value: intCard.conf.ciFacts === false ? "off" : "on"
@@ -5351,11 +6110,17 @@ Item {
                                     options: [ ({ value: "off", label: I18n.t("settings.trk.liveOff") }), ({ value: "on", label: I18n.t("settings.trk.liveOn") }) ]
                                     onSelected: (v) => root.set("integrations", "trackerImages", v === "on")
                                 }
-                                // Writing to the tracker is the user's call, per
-                                // tracker, and off until they make it (APP-243).
+                            }
+                            // Writing to the tracker is the user's call, per
+                            // tracker, and off until they make it (APP-243).
+                            SettingsGroup {
+                                objectName: "int-write-group-" + intCard.intKey
+                                visible: intCard.isConn && intCard.offersWrites
+                                Layout.topMargin: root.groupGap
+                                title: I18n.t("settings.trk.group.access")
                                 SegRow {
                                     objectName: "int-write-status-" + intCard.intKey
-                                    visible: intCard.modelData.writesStatus === true
+                                    visible: Idx.supportsSetting(intCard.modelData, "settings.integrations.writeStatus")
                                     label: I18n.t("settings.integrations.writeStatus").arg(intCard.modelData.name)
                                     hint: I18n.t("settings.trk.write.hint")
                                     value: intCard.conf.writeStatus === true ? "on" : "off"
@@ -5364,7 +6129,7 @@ Item {
                                 }
                                 SegRow {
                                     objectName: "int-write-create-" + intCard.intKey
-                                    visible: ["jira", "gitlab", "github"].includes(intCard.intKey)
+                                    visible: Idx.supportsSetting(intCard.modelData, "settings.trk.writeCreate")
                                     label: I18n.t("settings.trk.writeCreate")
                                     hint: I18n.t("settings.trk.writeCreate.hint")
                                     value: intCard.conf.writeCreate === true ? "on" : "off"
@@ -5373,7 +6138,7 @@ Item {
                                 }
                                 SegRow {
                                     objectName: "int-write-comments-" + intCard.intKey
-                                    visible: ["jira", "gitlab", "github"].includes(intCard.intKey)
+                                    visible: Idx.supportsSetting(intCard.modelData, "settings.trk.writeComments")
                                     label: I18n.t("settings.trk.writeComments")
                                     hint: I18n.t("settings.trk.writeComments.hint")
                                     value: intCard.conf.writeComments === true ? "on" : "off"
@@ -5382,7 +6147,7 @@ Item {
                                 }
                                 SegRow {
                                     objectName: "int-write-ci-" + intCard.intKey
-                                    visible: ["gitlab", "github"].includes(intCard.intKey)
+                                    visible: Idx.supportsSetting(intCard.modelData, "settings.trk.writeCi")
                                     label: I18n.t("settings.trk.writeCi")
                                     hint: I18n.t("settings.trk.writeCi.hint")
                                     value: intCard.conf.writeCi === true ? "on" : "off"
@@ -5391,7 +6156,7 @@ Item {
                                 }
                                 SegRow {
                                     objectName: "int-write-reviews-" + intCard.intKey
-                                    visible: ["gitlab", "github"].includes(intCard.intKey)
+                                    visible: Idx.supportsSetting(intCard.modelData, "settings.trk.writeReviews")
                                     label: I18n.t("settings.trk.writeReviews")
                                     hint: I18n.t("settings.trk.writeReviews.hint")
                                     value: intCard.conf.writeReviews === true ? "on" : "off"
@@ -5400,7 +6165,7 @@ Item {
                                 }
                                 SegRow {
                                     objectName: "int-write-read-state-" + intCard.intKey
-                                    visible: intCard.intKey === "github"
+                                    visible: Idx.supportsSetting(intCard.modelData, "settings.trk.writeReadState")
                                     label: I18n.t("settings.trk.writeReadState")
                                     hint: I18n.t("settings.trk.writeReadState.hint")
                                     value: intCard.conf.writeReadState === true ? "on" : "off"
@@ -5409,7 +6174,7 @@ Item {
                                 }
                                 SegRow {
                                     objectName: "int-write-worklog-" + intCard.intKey
-                                    visible: intCard.intKey === "jira"
+                                    visible: Idx.supportsSetting(intCard.modelData, "settings.trk.writeWorklog")
                                     label: I18n.t("settings.trk.writeWorklog")
                                     hint: I18n.t("settings.trk.writeWorklog.hint")
                                     value: intCard.conf.writeWorklog === true ? "on" : "off"
@@ -5418,7 +6183,7 @@ Item {
                                 }
                                 SegRow {
                                     objectName: "int-write-request-review-" + intCard.intKey
-                                    visible: ["github", "gitlab"].includes(intCard.intKey)
+                                    visible: Idx.supportsSetting(intCard.modelData, "settings.trk.writeRequestReview")
                                     label: I18n.t("settings.trk.writeRequestReview")
                                     hint: I18n.t("settings.trk.writeRequestReview.hint")
                                     value: intCard.conf.writeRequestReview === true ? "on" : "off"
@@ -5437,6 +6202,12 @@ Item {
                                     options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
                                     onSelected: (v) => AppController.setTrackerContentWriteEnabled(intCard.intKey, v === "on")
                                 }
+                            }
+                            SettingsGroup {
+                                objectName: "int-card-options-" + intCard.intKey
+                                visible: intCard.isConn && Idx.supportsSetting(intCard.modelData, "settings.trk.group.cards")
+                                Layout.topMargin: root.groupGap
+                                title: I18n.t("settings.trk.group.cards")
                                 // Jira Server / Data Center wiki markup: shown
                                 // as markdown or as it is (APP-313).
                                 SegRow {
@@ -5480,10 +6251,15 @@ Item {
                                     onToggled: (checked) => root.setNested("integrations", intCard.intKey, intCard.reviewEnabledKey, checked)
                                 }
                                 SettingsRow {
+                                    id: roleRow
                                     objectName: "int-review-roles-" + intCard.intKey
                                     visible: intCard.hasReviews && intCard.reviewRolesKey !== "" && intCard.reviewsOn
-                                    label: I18n.t("settings.int.review.roles")
-                                    Row {
+                                    label: I18n.t(intCard.intKey === "github" ? "settings.int.review.prRoles" : "settings.int.review.roles")
+                                    status: intCard.reviewRoles.length ? "" : I18n.t("settings.int.review.noRoles")
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: Theme.px(318)
+                                        Layout.maximumWidth: roleRow.width
                                         spacing: Theme.spXs
                                         Repeater {
                                             model: ["author", "assignee", "reviewer"]
@@ -5492,23 +6268,37 @@ Item {
                                                 required property string modelData
                                                 readonly property bool on: intCard.reviewRoles.indexOf(roleChip.modelData) >= 0
                                                 objectName: "int-review-role-" + intCard.intKey + "-" + roleChip.modelData
-                                                implicitWidth: roleTxt.implicitWidth + 2 * Theme.spLg
+                                                implicitWidth: roleTxt.implicitWidth + roleMark.width + Theme.spXs + 2 * Theme.spMd
                                                 implicitHeight: Theme.px(28)
                                                 radius: Theme.radiusMd
-                                                color: roleChip.on && !root.quiet ? Theme.borderStrong : "transparent"
-                                                border.color: roleChip.on && root.quiet ? Theme.fieldBorder : "transparent"
+                                                color: roleChip.on && !root.quiet ? Theme.panel3 : roleAction.hovered ? Theme.panel2 : "transparent"
+                                                border.color: roleChip.on ? Theme.accentStrong : Theme.borderStrong
                                                 border.width: 1
+                                                Icon {
+                                                    id: roleMark
+                                                    anchors.left: parent.left
+                                                    anchors.leftMargin: Theme.spMd
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    name: "check"
+                                                    size: Theme.iconSize - 2
+                                                    color: Theme.text
+                                                    visible: roleChip.on
+                                                }
                                                 Text {
                                                     id: roleTxt
-                                                    anchors.centerIn: parent
+                                                    anchors.horizontalCenter: parent.horizontalCenter
+                                                    anchors.horizontalCenterOffset: roleChip.on ? (roleMark.width + Theme.spXs) / 2 : 0
+                                                    anchors.verticalCenter: parent.verticalCenter
                                                     textFormat: Text.PlainText
                                                     text: root.opt(I18n.t("settings.int.review.role." + roleChip.modelData))
-                                                    color: roleChip.on ? Theme.text : Theme.textDim
+                                                    color: roleChip.on || roleAction.hovered ? Theme.text : Theme.textMuted
                                                     font.pixelSize: Theme.fsSm
                                                 }
                                                 ClickArea {
+                                                    id: roleAction
                                                     objectName: roleChip.objectName + "-click"
                                                     label: roleTxt.text
+                                                    role: Accessible.CheckBox
                                                     checkable: true
                                                     checked: roleChip.on
                                                     showTip: false
@@ -5538,19 +6328,6 @@ Item {
                                     onToggled: (checked) => AppController.setReviewFold(intCard.intKey, checked)
                                 }
                             }
-                            Text {
-                                objectName: "int-last-error-" + intCard.intKey
-                                visible: intCard.lastError.length > 0
-                                Layout.fillWidth: true
-                                Layout.topMargin: Theme.spMd
-                                wrapMode: Text.WordWrap
-                                color: Theme.danger
-                                font.pixelSize: Theme.fsSm
-                                textFormat: Text.PlainText
-                                text: intCard.lastError.length > 0 && intCard.act.errorAt
-                                      ? I18n.t("settings.integrations.lastError").replace("%1", AppController.eventHourLabel(intCard.act.errorAt.getHours() + intCard.act.errorAt.getMinutes() / 60)).replace("%2", intCard.lastError)
-                                      : intCard.lastError
-                            }
                             LinkText {
                                 visible: intCard.isConn
                                 Layout.topMargin: Theme.spMd
@@ -5570,9 +6347,26 @@ Item {
                                 // Folds by its heading (APP-291). It starts open
                                 // when a status maps to nothing yet — once, so
                                 // picking a column does not fold it under the
-                                // cursor; a search opens it too.
+                                // cursor. Only a direct search for the map opens it.
                                 property bool userOpen: false
-                                readonly property bool open: userOpen || root.searching
+                                readonly property bool open: userOpen
+                                function choose(status: string, column: string) {
+                                    // Changing the destination sorts and rebuilds the
+                                    // rows. Return to this status, not its old index.
+                                    AppController.setStatusMapping(intCard.intKey, status, column);
+                                    Qt.callLater(statusMapBlock.restoreChoice, status);
+                                }
+                                function restoreChoice(status: string) {
+                                    if (!statusMapBlock.visible || !statusMapBlock.open) return;
+                                    for (let i = 0; i < statusMapRep.count; ++i) {
+                                        const combo = root._findChildByName(statusMapRep.itemAt(i), "status-map-combo");
+                                        if (combo && combo.label === status) {
+                                            combo.forceActiveFocus(Qt.TabFocusReason);
+                                            return;
+                                        }
+                                    }
+                                    mapCA.forceActiveFocus(Qt.TabFocusReason);
+                                }
                                 function needsAttention() {
                                     const rows = statusMapRep.model || [];
                                     for (let i = 0; i < rows.length; i++)
@@ -5608,7 +6402,7 @@ Item {
                                             color: Theme.text
                                             font.pixelSize: Theme.fsMd
                                             font.weight: root.quiet ? Theme.fwTitle : Theme.fwHeading
-                                            elide: Text.ElideRight
+                                            wrapMode: Text.Wrap
                                         }
                                         Text {
                                             textFormat: Text.PlainText
@@ -5625,7 +6419,10 @@ Item {
                                         role: Accessible.CheckBox
                                         checkable: true
                                         checked: statusMapBlock.open
-                                        onActivated: statusMapBlock.userOpen = !statusMapBlock.userOpen
+                                            onActivated: {
+                                                root._cancelReveal();
+                                                statusMapBlock.userOpen = !statusMapBlock.userOpen;
+                                            }
                                     }
                                 }
                                 Repeater {
@@ -5659,21 +6456,24 @@ Item {
                                     }
                                     delegate: Item {
                                         id: mapRow
+                                        objectName: "status-map-row"
                                         required property var modelData
                                         Layout.fillWidth: true
                                         visible: statusMapBlock.open
                                         readonly property string groupHead: String(mapRow.modelData.groupHead || "")
                                         readonly property real headH: mapRow.groupHead.length > 0 ? groupText.implicitHeight + Theme.spLg : 0
-                                        implicitHeight: Theme.px(39) + mapRow.headH
+                                        implicitHeight: Math.max(Theme.px(39), mapChoice.implicitHeight + 2 * Theme.spSm) + mapRow.headH
                                         Text {
                                             id: groupText
                                             objectName: "status-map-group"
                                             visible: mapRow.groupHead.length > 0
                                             anchors.left: parent.left
+                                            anchors.right: parent.right
                                             anchors.bottom: mapLine.top
                                             anchors.bottomMargin: Theme.spXs
                                             text: mapRow.groupHead
                                             textFormat: Text.PlainText
+                                            wrapMode: Text.Wrap
                                             color: Theme.textMuted
                                             font.pixelSize: Theme.fsSm
                                             font.weight: Theme.fwTitle
@@ -5685,16 +6485,33 @@ Item {
                                             height: 1; color: Theme.border
                                         }
                                         RowLayout {
+                                            id: mapChoice
                                             anchors.fill: parent
                                             anchors.topMargin: mapRow.headH
-                                            spacing: Theme.spLg
-                                            Text {
-                                                Layout.preferredWidth: Theme.px(150)
-                                                elide: Text.ElideRight
-                                                textFormat: Text.PlainText
-                                                text: mapRow.modelData.status
-                                                color: Theme.text
-                                                font.pixelSize: Theme.fsMd
+                                            spacing: mapRow.width < Theme.px(430) ? Theme.spSm : Theme.spLg
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
+                                                spacing: Theme.sp2xs
+                                                Text {
+                                                    objectName: "status-map-label"
+                                                    Layout.fillWidth: true
+                                                    textFormat: Text.PlainText
+                                                    text: mapRow.modelData.status
+                                                    wrapMode: Text.Wrap
+                                                    color: Theme.text
+                                                    font.pixelSize: Theme.fsMd
+                                                }
+                                                Text {
+                                                    objectName: "status-map-hint"
+                                                    Layout.fillWidth: true
+                                                    visible: !mapRow.modelData.overridden && mapRow.modelData.known === false
+                                                    wrapMode: Text.Wrap
+                                                    textFormat: Text.PlainText
+                                                    text: I18n.t("settings.trk.unknownStatus")
+                                                    color: Theme.textMuted
+                                                    font.pixelSize: Theme.fsSm
+                                                }
                                             }
                                             Text { text: "→"; color: Theme.textDim; font.pixelSize: Theme.fsMd }
                                             RowCombo {
@@ -5705,27 +6522,18 @@ Item {
                                                 compact: true
                                                 ring: AppController.statusCategory(String(mapRow.modelData.column))
                                                 Layout.preferredWidth: implicitWidth
-                                                Layout.maximumWidth: Theme.px(200)
+                                                Layout.maximumWidth: Math.max(Theme.px(100), mapRow.width * 0.46)
                                                 // The guess while the user has
                                                 // not decided; their pick after.
-                                                options: AppController.statuses.map((s) => ({ value: String(s.id), label: String(s.name), keepCase: true }))
-                                                value: mapRow.modelData.column
-                                                onChosen: (v) => {
-                                                    AppController.setStatusMapping(intCard.intKey, mapRow.modelData.status, v)
-                                                    intSection.configRev++
+                                                options: {
+                                                    const rows = AppController.statuses.map(s => ({value:String(s.id), label:String(s.name), keepCase:true}));
+                                                    if (mapRow.modelData.overridden)
+                                                        rows.push({value:"", label:I18n.t("settings.trk.statusReset"), keepCase:true});
+                                                    return rows;
                                                 }
+                                                value: mapRow.modelData.column
+                                                onChosen: v => statusMapBlock.choose(mapRow.modelData.status, v)
                                             }
-                                            Text {
-                                                Layout.fillWidth: true
-                                                visible: !mapRow.modelData.overridden && mapRow.modelData.known === false
-                                                // In full, wrapping if it must (R3-127).
-                                                wrapMode: Text.WordWrap
-                                                textFormat: Text.PlainText
-                                                text: I18n.t("settings.trk.unknownStatus")
-                                                color: Theme.textDim
-                                                font.pixelSize: Theme.fsSm
-                                            }
-                                            Item { Layout.fillWidth: true; visible: !(!mapRow.modelData.overridden && mapRow.modelData.known === false) }
                                         }
                                     }
                                 }
@@ -5750,11 +6558,21 @@ Item {
                     objectName: "settings-git-repos"
                     label: I18n.t("settings.git.repos")
                     readonly property var repos: (root.settings.git && root.settings.git.watchedRepos) || []
-                    status: reposRow.repos.length > 0 ? reposRow.repos.join(" · ") : I18n.t("settings.git.repos.none")
+                    status: {
+                        if (!repos.length) return I18n.t("settings.git.repos.none");
+                        const limit = root.roomy ? 3 : 1;
+                        const shown = repos.slice(0, limit);
+                        if (repos.length > limit) shown.push(I18n.t("settings.git.repos.more").arg(repos.length - limit));
+                        return shown.join(" · ");
+                    }
                     actions: [ ({ value: "add", label: "+ " + I18n.t("settings.git.addFolder") }),
                                ({ value: "scan", label: I18n.t("first.findRepos") }) ].concat(
                         reposRow.repos.length > 0 ? [ ({ value: "edit", label: I18n.t("settings.git.editFolders") }) ] : [])
-                    onTriggered: (v) => v === "scan" ? repoPicker.find() : reposPopup.openUnder(reposRow)
+                    onTriggered: v => {
+                        if (v === "scan") { repoPicker.find(); return; }
+                        reposPopup.initialItem = v === "add" ? newRepoField : null;
+                        reposPopup.openUnder(reposRow);
+                    }
                     GitRepoPicker { id: repoPicker }
                     Native.FolderDialog {
                         id: localGitFolder
@@ -5763,10 +6581,12 @@ Item {
                     }
                     EditPopup {
                         id: reposPopup
-                        width: Theme.px(440)
+                        objectName: "settings-repositories-popup"
+                        width: Theme.popupWidth(Theme.px(root.roomy ? 640 : 510), Overlay.overlay)
                         Repeater {
                             model: reposRow.repos
                             delegate: RowLayout {
+                                id: repoEntry
                                 required property string modelData
                                 required property int index
                                 Layout.fillWidth: true
@@ -5774,8 +6594,8 @@ Item {
                                 Text {
                                     Layout.fillWidth: true
                                     textFormat: Text.PlainText
-                                    text: modelData
-                                    elide: Text.ElideMiddle
+                                    text: repoEntry.modelData
+                                    wrapMode: Text.Wrap
                                     color: Theme.text
                                     font.family: Theme.fontMono
                                     font.pixelSize: Theme.fsSm
@@ -5793,9 +6613,9 @@ Item {
                                         target: AppController
                                         function onRemoteReposChanged() { remoteTag._rev++; }
                                     }
-                                    readonly property var status: remoteTag._rev >= 0 && AppController.isRemoteRepo(modelData)
-                                        ? AppController.remoteRepoStatus(modelData) : ({})
-                                    readonly property var test: remoteForm.rowTests[modelData] || null
+                                    readonly property var status: remoteTag._rev >= 0 && AppController.isRemoteRepo(repoEntry.modelData)
+                                        ? AppController.remoteRepoStatus(repoEntry.modelData) : ({})
+                                    readonly property var test: remoteForm.rowTests[repoEntry.modelData] || null
                                     readonly property bool polledOk: String(remoteTag.status.error || "").length === 0
                                                                      && String(remoteTag.status.branch || "").length > 0
                                     readonly property bool testing: remoteTag.test !== null && remoteTag.test.status === "testing"
@@ -5807,7 +6627,7 @@ Item {
                                     readonly property string branch: String(remoteTag.status.branch || "").length
                                         ? String(remoteTag.status.branch)
                                         : remoteTag.test !== null ? String(remoteTag.test.branch || "") : ""
-                                    visible: AppController.isRemoteRepo(modelData)
+                                    visible: AppController.isRemoteRepo(repoEntry.modelData)
                                     textFormat: Text.PlainText
                                     text: remoteTag.testing && !remoteTag.polledOk
                                         ? I18n.t("settings.git.remote.tag") + " · " + I18n.t("settings.git.remote.testing")
@@ -5818,7 +6638,7 @@ Item {
                                           ? I18n.t("settings.git.remote.tag") + " · " + remoteTag.branch
                                           : I18n.t("settings.git.remote.tag")
                                     Layout.maximumWidth: Theme.px(200)
-                                    wrapMode: Text.WordWrap
+                                    wrapMode: Text.Wrap
                                     color: remoteTag.error.length ? Theme.danger : Theme.textDim
                                     font.family: Theme.fontMono
                                     font.pixelSize: Theme.fsXs
@@ -5828,7 +6648,8 @@ Item {
                                     text: I18n.t("settings.git.removeRepo")
                                     onActivated: {
                                         const arr = reposRow.repos.slice();
-                                        arr.splice(index, 1);
+                                        if (arr[repoEntry.index] !== repoEntry.modelData) return;
+                                        arr.splice(repoEntry.index, 1);
                                         root.set("git", "watchedRepos", arr);
                                     }
                                 }
@@ -5851,11 +6672,11 @@ Item {
                                 font.pixelSize: Theme.fsSm
                                 background: FieldFrame {}
                                 selectByMouse: true
-                                onAccepted: addRepo.activated()
+                                onAccepted: addRepo.press()
                             }
                             ActionButton {
                                 objectName: "settings-git-browse"
-                                text: "…"
+                                text: I18n.t("settings.net.browse")
                                 onActivated: localGitFolder.open()
                             }
                             ActionButton {
@@ -5913,12 +6734,14 @@ Item {
                             // { status: "testing" | "ok" | failure key, detail, branch }.
                             property var rowTests: ({})
                             // How a test is run (a QML test hands in its own).
-                            property var runTest: function (entry) { AppController.testRemoteRepo(entry); }
+                            property var runTest: null
                             function testAdded(entry) {
                                 const t = Object.assign({}, remoteForm.rowTests);
                                 t[entry] = { status: "testing", detail: "", branch: "" };
                                 remoteForm.rowTests = t;
-                                remoteForm.runTest(entry);
+                                const test = remoteForm.runTest;
+                                if (typeof test === "function") test(entry);
+                                else AppController.testRemoteRepo(entry);
                             }
                             onEntryChanged: { remoteForm.status = ""; remoteForm.detail = ""; }
                             Connections {
@@ -5975,7 +6798,7 @@ Item {
                                     font.pixelSize: Theme.fsSm
                                     background: FieldFrame {}
                                     selectByMouse: true
-                                    onAccepted: remoteTest.activated()
+                                    onAccepted: remoteTest.press()
                                 }
                             }
                             // The hosts ~/.ssh/config names: a click fills the field.
@@ -6168,6 +6991,10 @@ Item {
             spacing: root.groupGap
             // Read on demand: listBackups() is a plain invokable.
             property var backups: []
+            property bool backupsOpen: false
+            // Same default as AppController::backupDueNow, also for older
+            // profiles that predate the autoBackup field.
+            readonly property bool automatic: (root.settings.data || {}).autoBackup !== false
             function refreshBackups() { dataRoot.backups = AppController.listBackups(); }
             // When a copy was taken, the way the rest of the app says a
             // time ("today 14:45", a day otherwise), never the raw ISO
@@ -6175,9 +7002,9 @@ Item {
             function whenTaken(mtime) {
                 const at = new Date(mtime);
                 if (isNaN(at.getTime())) return String(mtime);
-                return at.toDateString() === new Date().toDateString()
+                return at.toDateString() === AppController.today.toDateString()
                     ? I18n.t("settings.data.today").arg(I18n.fmtTime(at))
-                    : AppController.humanDate(at) + " " + I18n.fmtTime(at);
+                    : I18n.fmtDateTime(at, "dayMonthYear");
             }
             Component.onCompleted: dataRoot.refreshBackups()
             Connections {
@@ -6190,30 +7017,48 @@ Item {
                 ActRow {
                     objectName: "settings-backups"
                     label: I18n.t("settings.data.backups")
-                    status: {
-                        const d = root.settings.data || {};
-                        if (d.autoBackup === false) return I18n.t("settings.data.backups.off");
-                        const every = I18n.t(d.backupInterval === "hourly" ? "settings.data.every.hourly"
-                                             : d.backupInterval === "weekly" ? "settings.data.every.weekly" : "settings.data.every.daily");
-                        let last = "";
-                        if (dataRoot.backups.length > 0)
-                            last = I18n.t("settings.data.backups.last").arg(dataRoot.whenTaken(dataRoot.backups[0].mtime));
-                        return [I18n.t("settings.data.backups.line").arg(every).arg(AppController.backupRetention()), last].filter((s) => s.length > 0).join(" · ");
-                    }
-                    actions: [ ({ value: "folder", label: I18n.t("settings.data.openFolder") }), ({ value: "restore", label: I18n.t("settings.data.restoreDots") }) ]
+                    status: dataRoot.backupsOpen && dataRoot.backups.length > 0 ? "" : dataRoot.backups.length > 0
+                            ? I18n.t("settings.data.backups.last").arg(dataRoot.whenTaken(dataRoot.backups[0].mtime))
+                            : I18n.t("settings.data.restore.empty")
+                    actions: [ ({ value: "folder", label: I18n.t("settings.data.openFolder") }),
+                               ({ value: "restore", label: I18n.t("settings.data.restoreDots") }) ]
+                             .concat(dataRoot.backups.length ? [({ value: "list",
+                                 label: dataRoot.backupsOpen ? I18n.t("settings.data.hideCopies")
+                                    : I18n.t("settings.data.showCopies").arg(dataRoot.backups.length) })] : [])
                     onTriggered: (v) => {
                         if (v === "folder") AppController.openBackupFolder();
+                        else if (v === "list") dataRoot.backupsOpen = !dataRoot.backupsOpen;
                         else settingsBridge.timeMachineRequested();
                     }
                 }
+                Repeater {
+                    model: dataRoot.backupsOpen ? dataRoot.backups : []
+                    delegate: SettingsDangerRow {
+                        required property var modelData
+                        objectName: "settings-backup-row"
+                        countsAsSetting: false
+                        label: dataRoot.whenTaken(modelData.mtime)
+                        status: modelData.fileName + "  ·  " + I18n.t("common.kb").arg(modelData.sizeKb)
+                        buttonName: "settings-restore-backup"
+                        buttonKind: "secondary"
+                        buttonText: I18n.t("settings.data.restore.button")
+                        confirmText: I18n.t("settings.data.restore.confirm")
+                        onTriggered: {
+                            AppController.restoreFromBackup(modelData.fileName);
+                            dataRoot.refreshBackups();
+                        }
+                    }
+                }
                 SwitchRow {
+                    objectName: "settings-data-auto-backup"
                     label: I18n.t("settings.data.autoBackup")
-                    hint: I18n.t("settings.data.autoBackup.hint")
-                    checked: !!(root.settings.data && root.settings.data.autoBackup)
+                    hint: I18n.t("settings.data.autoBackup.hint").arg(AppController.backupRetention())
+                    checked: dataRoot.automatic
                     onToggled: (checked) => root.set("data", "autoBackup", checked)
                 }
                 SegRow {
-                    visible: !!(root.settings.data && root.settings.data.autoBackup)
+                    objectName: "settings-data-backup-interval"
+                    visible: dataRoot.automatic
                     label: I18n.t("settings.data.interval")
                     value: (root.settings.data && root.settings.data.backupInterval) || "daily"
                     options: [
@@ -6283,13 +7128,8 @@ Item {
                 }
                 ActRow {
                     objectName: "settings-sync-now"
-                    label: I18n.t("settings.sync.now")
-                    status: gitSyncGroup.syncState.syncing ? I18n.t("settings.sync.syncing")
-                          : String(gitSyncGroup.syncState.lastError || "").length > 0 ? I18n.t("settings.sync.failed").arg(gitSyncGroup.syncState.lastError)
-                          : (gitSyncGroup.syncState.conflictCount || 0) > 0 ? I18n.t("settings.sync.conflicts").arg(gitSyncGroup.syncState.conflictCount)
-                          : gitSyncGroup.syncState.filesSkipped > 0 ? I18n.t("settings.sync.incomplete").arg(gitSyncGroup.syncState.filesSkipped)
-                          : String(gitSyncGroup.syncState.lastSyncedAt || "").length > 0 ? I18n.t("settings.sync.last").arg(dataRoot.whenTaken(gitSyncGroup.syncState.lastSyncedAt))
-                          : I18n.t("settings.sync.never")
+                    label: I18n.t("settings.sync.status")
+                    status: I18n.gitSyncInfo(gitSyncGroup.syncState, false).text
                     enabled: gitSyncRemote.currentText().trim().length > 0 && (!gitSyncGroup.syncState.syncing || !!gitSyncGroup.syncState.canCancel)
                     actions: gitSyncGroup.syncState.syncing ? [
                         ({ value: "stop", label: I18n.t("settings.sync.cancel") })
@@ -6373,12 +7213,19 @@ Item {
                                 Layout.fillWidth: true
                                 color: Theme.text
                                 font.pixelSize: Theme.fsSm
+                                readonly property bool shortPath: !!conflictRow.modelData.caption && text.startsWith("/")
                                 text: conflictRow.modelData.path
                                 textFormat: Text.PlainText
-                                wrapMode: Text.WrapAnywhere
+                                wrapMode: shortPath ? Text.NoWrap : Text.WrapAnywhere
+                                elide: shortPath ? Text.ElideMiddle : Text.ElideNone
+                                ToolTip.visible: truncated && pathHover.hovered
+                                ToolTip.delay: 450
+                                ToolTip.text: text
+                                HoverHandler { id: pathHover }
                             }
                             RowLayout {
                                 Layout.fillWidth: true
+                                spacing: conflictChoice.gap
                                 Repeater {
                                     model: ["local", "remote"]
                                     delegate: ScrollView {
@@ -6409,7 +7256,9 @@ Item {
                                 }
                             }
                             SegControl {
+                                id: conflictChoice
                                 pills: true
+                                equalWidth: true
                                 Layout.fillWidth: true
                                 name: conflictRow.objectName
                                 accessibleName: conflictRow.modelData.path
@@ -6435,43 +7284,14 @@ Item {
                     objectName: "settings-sync-auto"
                     enabled: !!gitSyncGroup.syncState.remote && !gitSyncGroup.syncState.syncing
                     label: I18n.t("settings.sync.auto")
-                    hint: I18n.t(gitSyncGroup.syncState.autoPaused ? "settings.sync.autoPaused" : "settings.sync.auto.hint")
+                    status: gitSyncGroup.syncState.autoPaused ? I18n.t("settings.sync.autoPaused") : ""
+                    hint: gitSyncGroup.syncState.autoPaused ? "" : I18n.t("settings.sync.auto.hint")
+                    Accessible.description: status || hint
                     checked: !!gitSyncGroup.syncState.autoSync
                     onToggled: (checked) => { if (gitSyncGroup.prepareDestination()) AppController.setGitAutoSync(checked); }
                 }
             }
             MoreBlock {
-                // A backup copy back over the live state: the first click
-                // arms, the second within 3.5 s restores.
-                Repeater {
-                    model: dataRoot.backups
-                    delegate: SettingsRow {
-                        required property var modelData
-                        objectName: "settings-backup-row"
-                        countsAsSetting: false
-                        label: dataRoot.whenTaken(modelData.mtime)
-                        status: modelData.fileName + "  ·  " + I18n.t("common.kb").arg(modelData.sizeKb)  // КБ in Russian (SHELL-4)
-                        ActionButton {
-                            id: restoreBtn
-                            objectName: "settings-restore-backup"
-                            property real armedAt: 0
-                            text: restoreBtn.armed ? I18n.t("settings.data.restore.confirm") : I18n.t("settings.data.restore.button")
-                            Timer { id: restoreDisarm; interval: 3500; onTriggered: restoreBtn.armed = false }
-                            onActivated: {
-                                if (!restoreBtn.armed) {
-                                    restoreBtn.armed = true;
-                                    restoreBtn.armedAt = Date.now();
-                                    restoreDisarm.restart();
-                                } else if (!ArmGuard.tooSoon(restoreBtn.armedAt)) {  // not a double-click (IDIOT-SHELL-5)
-                                    restoreBtn.armed = false;
-                                    restoreDisarm.stop();
-                                    AppController.restoreFromBackup(modelData.fileName);
-                                    dataRoot.refreshBackups();
-                                }
-                            }
-                        }
-                    }
-                }
                 // Attached files nothing links any more.
                 SettingsRow {
                     id: attCleanup
@@ -6482,6 +7302,11 @@ Item {
                     property bool ready: false
                     property bool armed: false
                     property real armedAt: 0
+                    function cancelSettingsEdit() {
+                        if (!attCleanup.armed) return false;
+                        attCleanup.disarm();
+                        return true;
+                    }
                     function disarm() {
                         attCleanupDisarm.stop();
                         attCleanup.armed = false;
@@ -6513,6 +7338,7 @@ Item {
                     }
                     ActionButton {
                         objectName: "att-cleanup-button"
+                        onActiveFocusChanged: if (!activeFocus) attCleanup.disarm()
                         visible: !attCleanup.unused.busy && (attCleanup.canClean || !!attCleanup.unused.error
                                  || attCleanup.unused.removed !== undefined)
                         kind: attCleanup.armed ? "danger" : "secondary"
@@ -6525,6 +7351,7 @@ Item {
                                 return;
                             }
                             if (!attCleanup.armed) {
+                                forceActiveFocus(Qt.OtherFocusReason);
                                 attCleanup.armed = true;
                                 attCleanup.armedAt = Date.now();
                                 attCleanupDisarm.restart();
@@ -6556,64 +7383,75 @@ Item {
                         kind: "danger"
                         text: I18n.t("settings.data.wipeButton")
                         onActivated: wipeDialog.open()
-                        Popup {
-                            PopupArrival { popup: wipeDialog }
+                        SmallDialog {
                             id: wipeDialog
                             objectName: "settings-wipe-dialog"
-                            modal: true
-                            focus: true
-                            parent: Overlay.overlay
-                            anchors.centerIn: parent
-                            width: Math.min(460, (parent ? parent.width : 460) - 2 * Theme.sp2xl)
-                            padding: Theme.inset
-                            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-                            Overlay.modal: ModalScrim {}
-                            readonly property var profileNames: {
-                                const out = [];
-                                const ps = AppController.profiles || [];
-                                for (let i = 0; i < ps.length; i++) out.push(ps[i].name || ps[i].id);
-                                return out;
+                            width: Theme.popupWidth(Theme.px(540), Overlay.overlay)
+                            eyebrow: problem || (ready || !ticket ? "" : I18n.t("settings.data.wipe.checking"))
+                            title: I18n.t("settings.data.wipe.dialogTitle")
+                            fact: I18n.t("settings.data.wipe.dialogBody").arg(wipeDialog.confirmed.map(p => p[1]).join(", "))
+                            factColor: Theme.textMuted
+                            property var confirmed: []
+                            property string ticket: ""
+                            property string problem: ""
+                            property bool ready: false
+                            function profiles() {
+                                return (AppController.profiles || []).map(p => [p.id, p.name || p.id,
+                                    p.createdAt, p.tasks, p.notes, p.people, p.docs]);
                             }
-                            onOpened: wipeCancel.forceActiveFocus()
-                            background: ModalSurface {}
-                            contentItem: ColumnLayout {
-                                spacing: Theme.spXl
-                                Text {
-                                    textFormat: Text.PlainText
-                                    text: I18n.t("settings.data.wipe.dialogTitle")
-                                    color: Theme.text
-                                    font.pixelSize: Theme.fsLg
-                                    font.weight: Theme.fwHeading
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.Wrap
-                                }
-                                Text {
-                                    objectName: "settings-wipe-dialog-body"
-                                    textFormat: Text.PlainText
-                                    text: I18n.t("settings.data.wipe.dialogBody").arg(wipeDialog.profileNames.join(", "))
-                                    color: Theme.textMuted
-                                    font.pixelSize: Theme.fsMd
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.Wrap
-                                }
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spMd
-                                    Item { Layout.fillWidth: true }
-                                    PillButton {
-                                        id: wipeCancel
-                                        objectName: "settings-wipe-cancel"
-                                        text: I18n.t("common.cancel")
-                                        onClicked: wipeDialog.close()
-                                    }
-                                    PillButton {
-                                        objectName: "settings-wipe-commit"
-                                        text: I18n.t("settings.data.wipeButton")
-                                        danger: true
-                                        onClicked: { wipeDialog.close(); AppController.resetToFirstRun(); }
-                                    }
+                            onAboutToShow: {
+                                confirmed = profiles();
+                                ready = false;
+                                problem = "";
+                                ticket = AppController.reviewLocalReset();
+                            }
+                            onAboutToHide: {
+                                AppController.cancelLocalReset(ticket);
+                                ticket = "";
+                                ready = false;
+                            }
+                            onOpened: wipeCancel.forceActiveFocus(Qt.TabFocusReason)
+                            Connections {
+                                target: AppController
+                                function onLocalResetReviewed(ticket, error) {
+                                    if (ticket !== wipeDialog.ticket) return;
+                                    wipeDialog.problem = error;
+                                    wipeDialog.ready = !error;
                                 }
                             }
+                            Text {
+                                Layout.fillWidth: true
+                                text: AppController.dataDir
+                                color: Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsSm
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                            }
+                            buttons: [
+                                PillButton {
+                                    id: wipeCancel
+                                    objectName: "settings-wipe-cancel"
+                                    text: I18n.t("common.cancel")
+                                    onClicked: wipeDialog.close()
+                                },
+                                PillButton {
+                                    objectName: "settings-wipe-commit"
+                                    text: I18n.t("settings.data.wipe.commit")
+                                    enabled: wipeDialog.ready
+                                    danger: true
+                                    onClicked: {
+                                        if (!wipeDialog.opened || !wipeDialog.ready) return;
+                                        wipeDialog.ready = false;
+                                        if (JSON.stringify(wipeDialog.confirmed) !== JSON.stringify(wipeDialog.profiles())) {
+                                            wipeDialog.problem = I18n.t("profile.err.changed");
+                                            return;
+                                        }
+                                        if (AppController.resetToFirstRun(wipeDialog.ticket)) wipeDialog.close();
+                                        else if (!wipeDialog.problem) wipeDialog.problem = I18n.t("settings.data.wipe.blocked");
+                                    }
+                                }
+                            ]
                         }
                     }
                 }
@@ -6655,12 +7493,19 @@ Item {
                     onSelected: (value) => root.set("calendar", "timeFormat", value)
                 }
                 // The capture box reads dates in both languages whatever the
-                // interface speaks: said, not offered.
-                SegRow {
+                // interface speaks. A static value has no menu or Tab stop.
+                SettingsRow {
                     objectName: "settings-date-parsing"
                     label: I18n.t("settings.language.parsing")
-                    value: "both"
-                    options: [ ({ value: "both", label: "ru + en", keepCase: true }) ]
+                    hint: I18n.t("settings.language.parsing.hint")
+                    Text {
+                        objectName: "settings-date-parsing-text"
+                        text: I18n.t("settings.language.parsing.both")
+                        textFormat: Text.PlainText
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fsMd
+                        wrapMode: Text.Wrap
+                    }
                 }
             }
         }
@@ -6672,6 +7517,7 @@ Item {
         id: sectionNetwork
         ColumnLayout {
             id: netPage
+            objectName: "settings-network-root"
             spacing: root.groupGap
             readonly property var net: root.settings.network || ({})
             readonly property string mode: netPage.net.proxyMode || "system"
@@ -6692,6 +7538,91 @@ Item {
                 // The year matters for an expiry: the date as yyyy-MM-dd.
                 const until = st.clientExpires ? String(st.clientExpires).slice(0, 10) : "";
                 return I18n.t("settings.net.clientOk").arg(st.clientSubject).arg(until);
+            }
+            function certificateDetails(cert) {
+                return [I18n.t("settings.net.trust.refused").arg((cert.errors || []).join(", ")),
+                        I18n.t("settings.net.trust.issuer").arg(cert.issuer || cert.subject || "—"),
+                        "SHA-256 " + cert.fingerprint].join("\n");
+            }
+            function localCertificatePath(url) {
+                const file = String(url);
+                if (!file.startsWith("file://")) return "";
+                let path;
+                try { path = decodeURIComponent(file.slice(7)); } catch (e) { return ""; }
+                if (!path) return "";
+                if (/^\/[A-Za-z]:\//.test(path)) return path.slice(1);
+                return path[0] === "/" ? path : "//" + path;
+            }
+            Native.FileDialog {
+                id: certificateFile
+                property bool client: false
+                title: I18n.t(client ? "settings.net.clientCert" : "settings.net.caFile")
+                fileMode: Native.FileDialog.OpenFile
+                nameFilters: [client ? "PKCS #12 (*.p12 *.pfx)" : "PEM (*.pem *.crt *.cer)", I18n.t("settings.net.allFiles")]
+                onAccepted: {
+                    const path = netPage.localCertificatePath(selectedFile);
+                    if (path) root.set("network", client ? "clientCertFile" : "caFile", path);
+                    else AppController.showToast(I18n.t("net.error.unreadable"));
+                }
+            }
+            // Confirm the exact certificate seen, never just the host. A
+            // certificate may rotate while this sheet is being read.
+            SmallDialog {
+                id: netDecision
+                objectName: "settings-net-confirm"
+                property var cert: null
+                property string passwordKey: ""
+                property string passwordLabel: ""
+                // Keep the whole fingerprint on one line when it fits. The
+                // selectable text stays byte-for-byte identical for copying.
+                readonly property TextMetrics digestWidth: TextMetrics {
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsMd
+                    text: netDecision.cert ? "SHA-256 " + netDecision.cert.fingerprint : ""
+                }
+                preferredWidth: Math.max(Theme.px(428), Math.ceil(digestWidth.advanceWidth)
+                    + 2 * Theme.inset + Theme.spSm)
+                title: cert ? I18n.t("settings.net.trust.title").arg(cert.host) : I18n.t("settings.net.forgetTitle")
+                fact: cert ? netPage.certificateDetails(cert) + "\n\n" + I18n.t("settings.net.trust.check") : passwordLabel
+                factColor: Theme.textMuted
+                function review(cert) {
+                    netDecision.cert = Object.assign({}, cert);
+                    netDecision.passwordKey = "";
+                    open();
+                }
+                function forget(key, label) {
+                    cert = null;
+                    passwordKey = key;
+                    passwordLabel = label;
+                    open();
+                }
+                readonly property bool current: cert
+                    ? !!cert.sha256 && netPage.untrusted.some(entry => entry.host === cert.host && entry.sha256 === cert.sha256)
+                    : passwordKey === "proxyPassword" ? !!netPage.status.hasProxyPassword
+                    : passwordKey === "clientCertPassword" && !!netPage.status.hasClientCertPassword
+                onCurrentChanged: if (opened && !current) close()
+                onOpened: netCancel.forceActiveFocus(Qt.TabFocusReason)
+                buttons: [
+                    PillButton {
+                        id: netCancel
+                        objectName: "settings-net-cancel"
+                        text: I18n.t("common.cancel")
+                        onClicked: netDecision.close()
+                    },
+                    PillButton {
+                        objectName: "settings-net-confirm-button"
+                        text: I18n.t(netDecision.cert ? "settings.net.trust.trust" : "settings.net.forget")
+                        enabled: netDecision.current
+                        danger: true
+                        onClicked: {
+                            if (!netDecision.opened || !netDecision.current) return;
+                            netDecision.close();
+                            const cert = netDecision.cert;
+                            if (cert) AppController.trustCertificate(cert.host, cert.sha256);
+                            else AppController.setNetworkPassword(netDecision.passwordKey, "");
+                        }
+                    }
+                ]
             }
             SettingsGroup {
                 objectName: "settings-net-proxy-group"
@@ -6729,12 +7660,13 @@ Item {
                     objectName: "settings-net-proxy-port"
                     visible: netPage.mode === "manual"
                     label: I18n.t("settings.net.proxyPort")
+                    status: invalid ? I18n.t("settings.net.portRange") : ""
                     mono: true
                     fieldWidth: Theme.px(90)
                     placeholder: "3128"
-                    validator: IntValidator { bottom: 1; top: 65535 }
+                    validator: IntValidator { bottom: 1; top: 65535; locale: "C" }
                     value: netPage.net.proxyPort ? String(netPage.net.proxyPort) : ""
-                    onCommitted: (text) => root.set("network", "proxyPort", String(text).trim().length > 0 ? parseInt(text) : undefined)
+                    onCommitted: (text) => root.set("network", "proxyPort", Number.fromLocaleString(Qt.locale("C"), text))
                 }
                 SettingsTextRow {
                     objectName: "settings-net-proxy-user"
@@ -6745,14 +7677,26 @@ Item {
                     onCommitted: (text) => root.set("network", "proxyUser", String(text).trim() || undefined)
                 }
                 SettingsTextRow {
+                    id: proxyPasswordRow
                     objectName: "settings-net-proxy-password"
                     visible: netPage.mode !== "none"
                     label: I18n.t("settings.net.proxyPassword")
-                    hint: I18n.t("settings.net.proxyPassword.hint")
+                    hint: I18n.t(AppController.secretsInKeychain() ? "settings.net.proxyPassword.hint" : "settings.integrations.sessionOnly")
                     alwaysMasked: true
-                    placeholder: netPage.status.hasProxyPassword ? I18n.t("settings.net.saved") : ""
+                    fieldWidth: Math.max(Theme.px(128), Math.min(Theme.px(270), width - Theme.px(153)))
+                    placeholder: netPage.status.hasProxyPassword
+                        ? I18n.t(AppController.secretsInKeychain() ? "settings.net.saved" : "settings.net.sessionOnly") : ""
                     value: ""
-                    onCommitted: (text) => AppController.setNetworkPassword("proxyPassword", text)
+                    onCommitted: text => {
+                        AppController.setNetworkPassword("proxyPassword", text);
+                        proxyPasswordRow.clear();
+                    }
+                    ActionButton {
+                        objectName: "settings-net-forget-proxy"
+                        visible: !!netPage.status.hasProxyPassword && !proxyPasswordRow.currentText().length
+                        text: I18n.t("settings.net.forget")
+                        onActivated: netDecision.forget("proxyPassword", I18n.t("settings.net.proxyPasswordName"))
+                    }
                 }
                 SettingsTextRow {
                     objectName: "settings-net-no-proxy"
@@ -6774,29 +7718,56 @@ Item {
                     hint: I18n.t("settings.net.caFile.hint")
                     status: netPage.status.caError ? netPage.err(netPage.status.caError)
                           : netPage.status.caCount > 0 ? I18n.t("settings.net.caCount").arg(netPage.status.caCount) : ""
+                    hintColor: netPage.status.caError ? Theme.danger : Theme.textDim
                     mono: true
+                    fieldWidth: Math.max(Theme.px(136), Math.min(Theme.px(320), width - Theme.px(128)))
                     placeholder: "C:/certs/company-root.pem"
                     value: netPage.net.caFile || ""
                     onCommitted: (text) => root.set("network", "caFile", String(text).trim() || undefined)
+                    ActionButton {
+                        objectName: "settings-net-choose-ca"
+                        text: I18n.t("settings.net.browse")
+                        onActivated: { certificateFile.client = false; certificateFile.open(); }
+                    }
                 }
                 SettingsTextRow {
                     objectName: "settings-net-client-cert"
                     label: I18n.t("settings.net.clientCert")
                     hint: I18n.t("settings.net.clientCert.hint")
                     status: netPage.clientLine()
+                    hintColor: netPage.status.clientError ? Theme.danger : Theme.textDim
                     mono: true
+                    fieldWidth: Math.max(Theme.px(136), Math.min(Theme.px(320), width - Theme.px(128)))
                     placeholder: "C:/certs/me.p12"
                     value: netPage.net.clientCertFile || ""
                     onCommitted: (text) => root.set("network", "clientCertFile", String(text).trim() || undefined)
+                    ActionButton {
+                        objectName: "settings-net-choose-client"
+                        text: I18n.t("settings.net.browse")
+                        onActivated: { certificateFile.client = true; certificateFile.open(); }
+                    }
                 }
                 SettingsTextRow {
+                    id: clientPasswordRow
                     objectName: "settings-net-client-cert-password"
-                    visible: (netPage.net.clientCertFile || "").length > 0
+                    visible: (netPage.net.clientCertFile || "").length > 0 || !!netPage.status.hasClientCertPassword
                     label: I18n.t("settings.net.clientCertPassword")
+                    hint: I18n.t(AppController.secretsInKeychain() ? "settings.net.proxyPassword.hint" : "settings.integrations.sessionOnly")
                     alwaysMasked: true
-                    placeholder: netPage.status.hasClientCertPassword ? I18n.t("settings.net.saved") : ""
+                    fieldWidth: Math.max(Theme.px(128), Math.min(Theme.px(270), width - Theme.px(153)))
+                    placeholder: netPage.status.hasClientCertPassword
+                        ? I18n.t(AppController.secretsInKeychain() ? "settings.net.saved" : "settings.net.sessionOnly") : ""
                     value: ""
-                    onCommitted: (text) => AppController.setNetworkPassword("clientCertPassword", text)
+                    onCommitted: text => {
+                        AppController.setNetworkPassword("clientCertPassword", text);
+                        clientPasswordRow.clear();
+                    }
+                    ActionButton {
+                        objectName: "settings-net-forget-client"
+                        visible: !!netPage.status.hasClientCertPassword && !clientPasswordRow.currentText().length
+                        text: I18n.t("settings.net.forget")
+                        onActivated: netDecision.forget("clientCertPassword", I18n.t("settings.net.clientCertPassword"))
+                    }
                 }
             }
             SettingsGroup {
@@ -6814,13 +7785,12 @@ Item {
                         required property var modelData
                         objectName: "settings-net-untrusted-" + modelData.host
                         label: modelData.host
-                        hint: [I18n.t("settings.net.trust.refused").arg(modelData.errors.join("; ")),
-                               I18n.t("settings.net.trust.issuer").arg(modelData.issuer || modelData.subject),
-                               "SHA-256 " + modelData.fingerprint].join("\n")
+                        stackBelow: Theme.px(560)
+                        status: netPage.certificateDetails(modelData)
                         hintColor: Theme.danger
-                        actions: [ ({ value: "trust", label: I18n.t("settings.net.trust.trust") }),
+                        actions: [ ({ value: "trust", label: I18n.t("settings.net.trust.review") }),
                                    ({ value: "dismiss", label: I18n.t("settings.net.trust.dismiss") }) ]
-                        onTriggered: (v) => v === "trust" ? AppController.trustCertificate(modelData.host, modelData.sha256)
+                        onTriggered: (v) => v === "trust" ? netDecision.review(modelData)
                                                           : AppController.dismissCertificate(modelData.host, modelData.sha256)
                     }
                 }
@@ -6830,7 +7800,8 @@ Item {
                         required property var modelData
                         objectName: "settings-net-trusted-" + modelData.host
                         label: modelData.host
-                        hint: "SHA-256 " + modelData.fingerprint
+                        stackBelow: Theme.px(560)
+                        status: "SHA-256 " + modelData.fingerprint
                         actions: [ ({ value: "forget", label: I18n.t("settings.net.trust.forget") }) ]
                         onTriggered: AppController.forgetTrustedCertificate(modelData.host, modelData.sha256)
                     }
@@ -6846,13 +7817,23 @@ Item {
             spacing: root.groupGap
             HintsListPopup {
                 id: hintsList
-                onActionRequested: (id) => root.actionRequested(id)
+                onActionRequested: (id) => {
+                    if (id !== "settings:safety") {
+                        root.actionRequested(id);
+                        return;
+                    }
+                    const row = { yearRetro: "settings-dev-retro", devUtils: "settings-dev-utils",
+                                  errorMemory: "settings-dev-errorMemory", debugLog: "settings-dev-debugLog",
+                                  standupDraft: "settings-safety-standupDraft" }[hintsList.openId];
+                    root.revealItem({ section: "safety", objectName: row || "settings-devtools-group" });
+                }
             }
             SettingsGroup {
                 ActRow {
                     objectName: "settings-help-keys"
                     label: I18n.t("settings.help.keys")
-                    actions: [ ({ value: "open", label: I18n.t("settings.help.openKey") }) ]
+                    actions: [ ({ value: "open", label: I18n.shortcut("hotkeys.open")
+                                 ? I18n.t("settings.help.openKey").arg(I18n.shortcut("hotkeys.open")) : I18n.t("settings.help.open") }) ]
                     onTriggered: settingsBridge.cheatSheetRequested()
                 }
                 ActRow {
@@ -6870,6 +7851,7 @@ Item {
                     label: I18n.t("settings.help.hintsMode")
                     status: I18n.t("settings.help.hintsMode." + AppController.hintsMode + "Hint")
                     SegControl {
+                        Layout.maximumWidth: hintsModeRow.width
                         objectName: "settings-help-hints-mode-seg"
                         name: "settings-help-hints-mode"
                         accessibleName: hintsModeRow.label
@@ -6918,6 +7900,53 @@ Item {
             spacing: root.groupGap
             readonly property bool canCheck: AppController.updatePhase === "" || AppController.updatePhase === "error"
             readonly property string licensesUrl: "https://github.com/sectapunterx/tabless/blob/master/THIRD_PARTY_NOTICES.md"
+            SmallDialog {
+                id: previewAction
+                objectName: "settings-preview-confirm"
+                property string operation: ""
+                property string version: ""
+                function request(kind) {
+                    if (visible || featureRow.busy) return;
+                    operation = kind;
+                    version = kind === "remove" ? featureRow.fb.installedVersion : featureRow.fb.remoteVersion;
+                    if (version && current) open();
+                }
+                readonly property bool removing: operation === "remove"
+                readonly property bool replacing: operation === "update"
+                readonly property bool current: !featureRow.busy && (removing
+                        ? featureRow.fb.installed && featureRow.fb.installedVersion === version
+                        : featureRow.mayInstall && featureRow.fb.remoteVersion === version
+                          && featureRow.fb.installed === replacing)
+                title: I18n.t(removing ? "settings.about.feature.confirmRemove"
+                              : replacing ? "settings.about.feature.confirmReplace" : "settings.about.feature.confirm")
+                eyebrow: version
+                fact: I18n.t(removing ? "settings.about.feature.removeBody"
+                             : replacing ? "settings.about.feature.replaceBody" : "settings.about.feature.confirmBody")
+                factColor: Theme.textMuted
+                onOpened: cancelPreview.forceActiveFocus(Qt.TabFocusReason)
+                onAccepted: previewAction.close()
+                buttons: [
+                    PillButton {
+                        id: cancelPreview
+                        objectName: "settings-preview-cancel"
+                        text: I18n.t("common.cancel")
+                        onClicked: previewAction.close()
+                    },
+                    PillButton {
+                        objectName: "settings-preview-commit"
+                        enabled: previewAction.opened && previewAction.current
+                        text: I18n.t(previewAction.removing ? "settings.about.feature.removeAction"
+                                     : previewAction.replacing ? "settings.about.feature.updateAction" : "settings.about.feature.installAction")
+                        danger: previewAction.removing
+                        onClicked: {
+                            if (!enabled) return;
+                            previewAction.close();
+                            if (previewAction.removing) featureRow.fb.remove();
+                            else featureRow.fb.install();
+                        }
+                    }
+                ]
+            }
             // Who made this and where it lives (copy deck §7): the wordmark,
             // the tagline (English in every language), one paragraph of
             // facts, and the four places to go from here.
@@ -6998,10 +8027,8 @@ Item {
                     // on launch.
                     // A Flatpak is updated by its software centre (Flathub's rule):
                     // no check, no download, only where updates come from.
-                    status: AppController.updatesFromStore ? I18n.t("settings.about.updates.store")
-                        : AppController.manualUpdatesOnly && !AppController.updateStatus.length
-                          ? I18n.t("settings.about.updates.manualOnly")
-                          : root.updatesHint(AppController.updateStatus, !AppController.manualUpdatesOnly && root._get("updates", "autoCheck", true) !== false)
+                    status: root.updatesHint(AppController.updateStatus, root._get("updates", "autoCheck", true) !== false,
+                                             AppController.manualUpdatesOnly, AppController.updatesFromStore)
                     LinkText {
                         objectName: "settings-check-updates"
                         visible: !AppController.updatesFromStore && aboutRoot.canCheck
@@ -7056,7 +8083,9 @@ Item {
                     id: featureRow
                     objectName: "settings-feature-build"
                     readonly property var fb: AppController.featureBuild
-                    readonly property bool busy: fb.phase === "downloading" || fb.phase === "installing"
+                    readonly property bool busy: fb.phase === "downloading" || fb.phase === "installing" || fb.phase === "checking"
+                    readonly property bool mayInstall: fb.supported && !busy && fb.phase !== "error" && !!fb.remoteVersion
+                                                        && (!fb.installed || fb.updateAvailable)
                     visible: fb.supported
                     label: I18n.t("settings.about.feature")
                     status: fb.phase === "error" ? I18n.t("settings.about.feature.err." + fb.error)
@@ -7070,48 +8099,54 @@ Item {
                     // for the state only (dogfood 2026-10-21).
                     hint: I18n.t("settings.about.feature.hint")
                     // Opening About is local. Check preview builds only on request.
-                    LinkText {
-                        objectName: "settings-feature-check"
-                        visible: !featureRow.busy && featureRow.fb.phase !== "checking"
-                        text: I18n.t("settings.about.feature.check")
-                        onActivated: featureRow.fb.check()
-                    }
-                    ActionButton {
-                        objectName: "settings-feature-get"
-                        visible: !featureRow.busy && (!featureRow.fb.installed || featureRow.fb.updateAvailable)
-                        text: featureRow.fb.installed ? I18n.t("settings.about.feature.update") : I18n.t("settings.about.feature.get")
-                        onActivated: featureRow.fb.install()
-                    }
-                    ActionButton {
-                        objectName: "settings-feature-open"
-                        visible: !featureRow.busy && featureRow.fb.installed
-                        text: I18n.t("settings.about.feature.open")
-                        onActivated: featureRow.fb.open()
-                    }
-                    ActionButton {
-                        objectName: "settings-feature-remove"
-                        visible: !featureRow.busy && featureRow.fb.installed
-                        text: I18n.t("settings.about.feature.remove")
-                        onActivated: featureRow.fb.remove()
-                    }
-                    ActionButton {
-                        objectName: "settings-feature-cancel"
-                        visible: featureRow.fb.phase === "downloading"
-                        text: I18n.t("settings.about.cancelUpdate")
-                        onActivated: featureRow.fb.cancel()
-                    }
-                    Rectangle {
-                        objectName: "settings-feature-progress"
-                        visible: featureRow.fb.phase === "downloading"
-                        Layout.preferredWidth: Theme.px(160)
-                        Layout.preferredHeight: Theme.spSm
-                        radius: height / 2
-                        color: Theme.panel3
+                    GridLayout {
+                        columns: featureRow.width < Theme.px(290) ? 1 : featureRow.width < Theme.px(480) ? 2 : 4
+                        rowSpacing: Theme.spMd
+                        columnSpacing: Theme.spMd
+                        Layout.maximumWidth: featureRow.width
+                        LinkText {
+                            objectName: "settings-feature-check"
+                            visible: !featureRow.busy
+                            text: I18n.t("settings.about.feature.check")
+                            onActivated: featureRow.fb.check()
+                        }
+                        ActionButton {
+                            objectName: "settings-feature-get"
+                            visible: featureRow.mayInstall
+                            text: featureRow.fb.installed ? I18n.t("settings.about.feature.update") : I18n.t("settings.about.feature.get")
+                            onActivated: previewAction.request(featureRow.fb.installed ? "update" : "install")
+                        }
+                        ActionButton {
+                            objectName: "settings-feature-open"
+                            visible: !featureRow.busy && featureRow.fb.installed
+                            text: I18n.t("settings.about.feature.open")
+                            onActivated: featureRow.fb.open()
+                        }
+                        ActionButton {
+                            objectName: "settings-feature-remove"
+                            visible: !featureRow.busy && featureRow.fb.installed
+                            text: I18n.t("settings.about.feature.remove")
+                            onActivated: previewAction.request("remove")
+                        }
+                        ActionButton {
+                            objectName: "settings-feature-cancel"
+                            visible: featureRow.fb.phase === "downloading"
+                            text: I18n.t("settings.about.cancelUpdate")
+                            onActivated: featureRow.fb.cancel()
+                        }
                         Rectangle {
-                            width: parent.width * Math.max(0, Math.min(1, featureRow.fb.progress))
-                            height: parent.height
-                            radius: parent.radius
-                            color: root.quiet ? Theme.textDim : Theme.accent
+                            objectName: "settings-feature-progress"
+                            visible: featureRow.fb.phase === "downloading"
+                            Layout.preferredWidth: Theme.px(160)
+                            Layout.preferredHeight: Theme.spSm
+                            radius: height / 2
+                            color: Theme.panel3
+                            Rectangle {
+                                width: parent.width * Math.max(0, Math.min(1, featureRow.fb.progress))
+                                height: parent.height
+                                radius: parent.radius
+                                color: root.quiet ? Theme.textDim : Theme.accent
+                            }
                         }
                     }
                 }
@@ -7198,7 +8233,7 @@ Item {
                 Keys.onDownPressed: root._focusNav(navLink.sectionId === "help" ? navRep.count + 1 : navRep.count + 2, 1)
                 Keys.onRightPressed: root._focusNav(navLink.sectionId === "help" ? navRep.count + 1 : navRep.count + 2, 1)
                 // Enter opens the page and goes into it, as on the list.
-                onActivated: root._selectSection(navLink.sectionId, linkClick.activeFocus)
+                onActivated: root._selectSection(navLink.sectionId, linkClick.activeFocus || root.singlePane)
             }
         }
         Text {
@@ -7247,14 +8282,16 @@ Item {
         PopupArrival { popup: helpReader }
         id: helpReader
         objectName: "settings-help-reader"
+        readonly property bool roomy: !!parent && parent.width > Theme.px(1280) && parent.height > Theme.px(780)
+        readonly property bool tight: !!parent && (parent.width < Theme.px(950) || parent.height < Theme.px(650))
         parent: Overlay.overlay
         modal: true
         focus: true
         anchors.centerIn: parent
-        width: Math.min(Theme.px(860), (parent ? parent.width : 860) - 2 * Theme.sp3xl)
-        height: Math.min(Theme.px(720), (parent ? parent.height : 720) - 2 * Theme.sp3xl)
+        width: Theme.popupWidth(Theme.px(roomy ? 1000 : 860), parent)
+        height: Theme.popupHeight(Theme.px(roomy ? 830 : 720), parent)
         // The surface's own margin around the guide.
-        padding: Theme.sp3xl
+        padding: tight ? Theme.spLg : Theme.sp3xl
         // Esc is the guide's own: it clears the search first, then closes.
         closePolicy: Popup.CloseOnPressOutside
         Overlay.modal: ModalScrim {}
@@ -7263,10 +8300,12 @@ Item {
             // The guide is built the first time it is read, not with the page.
             helpDoc.active = true;
             helpReader.open();
-            if (helpDoc.item) helpDoc.item.reset(anchor || "");
+            const guide = helpDoc.item as HelpContent;
+            if (guide) guide.reset(anchor || "");
         }
         function scrollToAnchor(name) {
-            if (helpDoc.item) helpDoc.item.scrollToAnchor(name);
+            const guide = helpDoc.item as HelpContent;
+            if (guide) guide.scrollToAnchor(name);
         }
         // A modal layer holds the keyboard (dogfood 2026-10-21): opened with
         // the mouse, focus stayed on the page behind, and a typed "t" went
@@ -7288,8 +8327,15 @@ Item {
                 // an arbitrary command. Respect features disabled while the guide is open.
                 onShowRequested: (target) => {
                     if (!helpReader.visible || !target || !guideContent.sections.some((s) => s.show === target)) return;
+                    if (target === "settings:safety") {
+                        helpReader.close();
+                        const name = guideContent.currentAnchor === "help-retro" ? "settings-dev-retro"
+                            : guideContent.currentAnchor === "help-devtools" ? "settings-dev-utils" : "settings-devtools-group";
+                        root.revealItem({section: "safety", objectName: name});
+                        return;
+                    }
                     if (["settings:integrations", "settings:git", "settings:notifications", "settings:shortcuts",
-                         "settings:appearance", "settings:data", "settings:safety"].indexOf(target) >= 0) {
+                         "settings:appearance", "settings:data"].indexOf(target) >= 0) {
                         if (root.openSection(target.slice(9))) helpReader.close();
                     } else if (["today", "board", "week", "notes", "docs"].indexOf(target) >= 0) {
                         helpReader.close();

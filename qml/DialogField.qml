@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
 import TodoCpp
 
 // One field of a small dialog (X-Dlg-Small): a small muted label over an
@@ -22,16 +21,18 @@ ColumnLayout {
     spacing: Theme.spXs
 
     Text {
+        Layout.fillWidth: true
+        visible: root.label.length > 0
+        wrapMode: Text.Wrap
         textFormat: Text.PlainText
         text: root.label
         color: Theme.textMuted
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsXs
     }
-    TextField {
+    DesktopField {
         id: input
         objectName: root.fieldName
-        ContextMenu.menu: TextEditMenu { editor: input }
         Layout.fillWidth: true
         implicitHeight: Theme.chipH + Theme.spSm
         leftPadding: Theme.spMd

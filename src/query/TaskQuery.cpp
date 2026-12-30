@@ -1,5 +1,6 @@
 #include "board/ColumnCategory.h"
 #include "chrono/ChronoParser.h"
+#include "local/DisplayDates.h"
 #include "local/Effective.h"
 #include "query/ExpressionSyntax.h"
 #include "query/TaskQuery.h"
@@ -146,6 +147,19 @@ bool looksLikeFieldToken(const QString& token, QString* field, QString* value) {
   }
   *field = m.captured(1).toLower();
   static const QHash<QString, QString> aliases{{QStringLiteral("статус"), QStringLiteral("status")},
+                                               {QStringLiteral("колонка"), QStringLiteral("status")},
+                                               {QStringLiteral("column"), QStringLiteral("status")},
+                                               {QStringLiteral("план"), QStringLiteral("scheduled")},
+                                               {QStringLiteral("оценка"), QStringLiteral("estimate")},
+                                               {QStringLiteral("задачи"), QStringLiteral("is")},
+                                               {QStringLiteral("tasks"), QStringLiteral("is")},
+                                               {QStringLiteral("есть"), QStringLiteral("has")},
+                                               {QStringLiteral("ветка"), QStringLiteral("branch")},
+                                               {QStringLiteral("спринт"), QStringLiteral("sprint")},
+                                               {QStringLiteral("профиль"), QStringLiteral("profile")},
+                                               {QStringLiteral("лимит"), QStringLiteral("limit")},
+                                               {QStringLiteral("сортировка"), QStringLiteral("sort")},
+                                               {QStringLiteral("упоминает"), QStringLiteral("mention")},
                                                {QStringLiteral("приоритет"), QStringLiteral("priority")},
                                                {QStringLiteral("трекер"), QStringLiteral("remote")},
                                                {QStringLiteral("метка"), QStringLiteral("tag")},
@@ -277,19 +291,6 @@ bool compareInt(int lhs, Op op, int rhs) {
   return false;
 }
 
-QString haystackOf(const Task& t) {
-  QStringList parts{t.title, t.id, t.desc, t.assignee, t.externalMeta.project};
-  for(const Label& l : t.labels) {
-    parts << l.id;
-  }
-  for(const LocalTag& l : t.local.tags) {
-    parts << l.id;
-  }
-  parts << t.local.notes;
-  parts.append(heap::local::draftTexts(t.local));
-  return foldSearch(parts.join(QChar(' ')));
-}
-
 }  // namespace
 
 QString foldSearch(const QString& text) {
@@ -373,7 +374,6 @@ TaskQuery TaskQuery::compile(
     const QString& text, const QDate& today, const QVariantList& statuses, const QStringList& newIds, bool strictStatus) {
   TaskQuery q;
   q.m_today = today;
-  q.m_newIds = QSet<QString>(newIds.cbegin(), newIds.cend());
   // Done is a kind of column, not the id "done": is:open listed the cards of
   // a user's "Shipped" column (IDIOT-TASKS-10).
   q.m_doneIds = heap::board::doneColumnIds(statuses);
@@ -537,6 +537,15 @@ TaskQuery TaskQuery::compile(
     cl.op = takeOp(spec);
     for(const QString& raw : spec.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
       QString v = raw.trimmed().toLower();
+      if(cl.field == QLatin1String("remote") && v.contains(QLatin1Char('%'))) {
+        // QueryWords.statusWord escapes just the filter delimiters. Split
+        // before decoding, and decode the percent sign last (one pass).
+        v.replace(QStringLiteral("%2c"), QStringLiteral(","));
+        v.replace(QStringLiteral("%22"), QStringLiteral("\""));
+        v.replace(QStringLiteral("%3c"), QStringLiteral("<"));
+        v.replace(QStringLiteral("%3e"), QStringLiteral(">"));
+        v.replace(QStringLiteral("%25"), QStringLiteral("%"));
+      }
       if(cl.field == QLatin1String("mention") && v.startsWith(QLatin1Char('@'))) {
         v = v.mid(1);
       }
@@ -606,6 +615,11 @@ TaskQuery TaskQuery::compile(
                                         QStringLiteral("local")};
       for(const QString& v : cl.values) {
         ok = ok && kIs.contains(v);
+        // A first import may contain thousands of issues. Only views
+        // filtering by `is:new` need an index of this batch.
+        if(v == QLatin1String("new") && q.m_newIds.isEmpty()) {
+          q.m_newIds = QSet<QString>(newIds.cbegin(), newIds.cend());
+        }
         q.m_usesBlocked = q.m_usesBlocked || v == QLatin1String("blocked");
         q.m_asksArchived = q.m_asksArchived || (v == QLatin1String("archived") && !cl.negate);
       }
@@ -825,12 +839,14 @@ bool TaskQuery::clauseMatches(const Clause& c, const Task& t, const QString& hay
       } else if(v == QLatin1String("archived")) {
         hit = t.archived;
       } else if(v == QLatin1String("overdue")) {
-        hit = !done && heap::local::effectiveDueAt(t).isValid() && heap::local::effectiveDueAt(t).date() < m_today;
+        hit = heap::local::overdueOn(t, m_today, done);
       } else if(v == QLatin1String("recurring")) {
         hit = !t.recurrence.isEmpty();
       } else if(v == QLatin1String("undated")) {
-        // No plan and no deadline, and not parked for "someday" (APP-260).
-        hit = !done && !t.archived && !t.someday && !t.scheduledAt.isValid() && !heap::local::effectiveDueAt(t).isValid();
+        // The link from Today's undated count excludes standalone reminders,
+        // which already have a row of their own even after clearing the time.
+        hit = !done && !t.archived && !t.someday && !t.local.reminder && !t.scheduledAt.isValid() &&
+              !heap::local::effectiveDueAt(t).isValid();
       } else if(v == QLatin1String("new")) {
         hit = m_newIds.contains(t.id);
       } else if(v == QLatin1String("someday")) {
@@ -852,7 +868,11 @@ bool TaskQuery::clauseMatches(const Clause& c, const Task& t, const QString& hay
     return false;
   }
   if(c.field == QLatin1String("deadline") || c.field == QLatin1String("scheduled")) {
-    const QDateTime at = c.field == QLatin1String("scheduled") ? t.scheduledAt : heap::local::effectiveDueAt(t);
+    const bool plan = c.field == QLatin1String("scheduled");
+    if(!plan && c.special == QLatin1String("overdue")) {
+      return heap::local::overdueOn(t, m_today, m_doneIds.contains(t.status));
+    }
+    const QDateTime at = plan ? heap::local::displayScheduledAt(t) : heap::local::displayDueAt(t);
     const QDate due = at.isValid() ? at.date() : QDate();
     if(c.special == QLatin1String("none")) {
       return !due.isValid();
@@ -882,7 +902,7 @@ bool TaskQuery::matches(const Task& t, const QString& haystack) const {
       return haystack;
     }
     if(built.isEmpty()) {
-      built = haystackOf(t);
+      built = TaskModel::searchTextOf(t);
     }
     return built;
   };

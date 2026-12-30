@@ -210,6 +210,48 @@ TestCase {
         }
     }
 
+    function test_board_empty_state_reads_the_actual_column_filters() {
+        const owner = AppController.activeProfileId;
+        const blank = AppController.createProfile("Empty filter");
+        const pid = AppController.createProfile("Filtered done");
+        try {
+            const task = AppController.newTaskDraft("done");
+            task.title = "Closed release";
+            task.priority = "P0";
+            verify(AppController.saveTask(task));
+            const b = make('import TodoCpp; KanbanBoard { anchors.fill: parent }');
+            b.searchText = "is:open";
+            b.prioritiesFilter = {P0:true};
+            const empty = findChild(b, "board-empty-state");
+            const done = () => {
+                for (let i = 0; i < AppController.statuses.length; ++i) {
+                    const col = b.columnAt(i);
+                    if (col && col.isDone && col.visibleCount > 0) return col;
+                }
+                return null;
+            };
+            tryVerify(() => !!done());
+            compare(b.nothingFound, false);
+            verify(!empty.visible);
+            b.searchText = "is:open Closed";
+            tryVerify(() => b.nothingFound && empty.visible);
+            b.searchText = "is:done";
+            tryVerify(() => !b.nothingFound && !!done());
+            b.prioritiesFilter = {P1:true};
+            tryVerify(() => b.nothingFound);
+            b.prioritiesFilter = {};
+            tryVerify(() => !b.nothingFound);
+            AppController.activeProfileId = blank;
+            tryVerify(() => b.nothingFound);
+            AppController.activeProfileId = pid;
+            tryVerify(() => !b.nothingFound && !!done());
+        } finally {
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(pid);
+            AppController.deleteProfile(blank);
+        }
+    }
+
     // FUNC-1: a search that hides every card says so once, for the board,
     // like the other views — not "Nothing here yet" in every column, nor an
     // invitation to drag a card into a column the search emptied.
@@ -241,14 +283,11 @@ TestCase {
             })(b);
             verify(cols.length > 0);
             for (const c of cols) verify(!c.parent.visible, "a column still says it is empty");
-            // A search that matches some cards: the board state goes, and the
-            // columns it emptied say nothing matches, with no drag invitation.
+            // The column counts already say zero. No repeated empty messages
+            // under every other column while one matching card is visible.
             b.searchText = "func1 probe";
             tryVerify(() => !s.visible, 2000);
-            for (const c of cols) if (c.parent.visible) {
-                compare(c.title, I18n.t("view.empty.noMatch.title"));
-                compare(c.line, "");
-            }
+            for (const c of cols) verify(!c.parent.visible, "repeated empty result in a filtered column");
         } finally {
             AppController.deleteTask("EMPTY-FUNC1");
             AppController.clearPendingUndo();

@@ -64,7 +64,7 @@ ColumnLayout {
             color: group.danger ? Theme.danger : Theme.textDim
             font.pixelSize: Theme.fsSm
             font.weight: Theme.fwTitle
-            elide: Text.ElideRight
+            wrapMode: Text.Wrap
         }
         Text {
             visible: group.description.length > 0
@@ -73,7 +73,7 @@ ColumnLayout {
             text: group.description
             color: Theme.textDim
             font.pixelSize: Theme.fsSm
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
         }
     }
 

@@ -428,12 +428,41 @@ TEST(CalendarPlace, AnUpgradeGetsCtrl4AndCtrl5AndHearsOnceWhatTheyWere) {
     app.noteKeyPressed(QStringLiteral("Ctrl+4"));
     ASSERT_EQ(toasts.count(), 1) << scheme.toStdString();
     EXPECT_TRUE(toasts.at(0).at(0).toString().contains(QStringLiteral("Calendar"))) << toasts.at(0).at(0).toString().toStdString();
-    EXPECT_TRUE(toasts.at(0).at(0).toString().contains(QStringLiteral("Ctrl 6"))) << toasts.at(0).at(0).toString().toStdString();
+    EXPECT_TRUE(toasts.at(0).at(0).toString().contains(app.keyText(QStringLiteral("Ctrl+6"))))
+        << toasts.at(0).at(0).toString().toStdString();
     app.noteKeyPressed(QStringLiteral("Ctrl+4"));
     EXPECT_EQ(toasts.count(), 1) << "said once";
     app.noteKeyPressed(QStringLiteral("Ctrl+5"));
     ASSERT_EQ(toasts.count(), 2);
     EXPECT_TRUE(toasts.at(1).at(0).toString().contains(QStringLiteral("Docs"))) << toasts.at(1).at(0).toString().toStdString();
+  }
+}
+
+TEST(CalendarPlace, MovedKeyNoticesFollowActualOwnersAlternativesAndUnbindings) {
+  for(const QString& scheme : {QStringLiteral("vim"), QStringLiteral("classic")}) {
+    writeV5State({}, scheme);
+    AppController app;
+    app.setLanguage(scheme == QLatin1String("vim") ? QStringLiteral("ru") : QStringLiteral("en"));
+    ASSERT_TRUE(app.setShortcut("savedView.1", "Ctrl+F8"));
+    ASSERT_TRUE(app.setShortcut("savedView.2", ""));
+    ASSERT_TRUE(app.setShortcut("theme.toggle", "Ctrl+4"));
+    QSignalSpy toasts(&app, &AppController::toast);
+    app.noteKeyPressed(QStringLiteral("Ctrl+4"));
+    ASSERT_EQ(toasts.count(), 1);
+    const auto first = toasts.takeFirst().first().toString();
+    EXPECT_TRUE(first.contains(app.shortcutLabel("theme.toggle")));
+    EXPECT_TRUE(first.contains(app.keyText("Ctrl+F8")));
+    EXPECT_FALSE(first.contains(app.keyText("Ctrl+6")));
+    app.noteKeyPressed(QStringLiteral("Ctrl+5"));
+    ASSERT_EQ(toasts.count(), 1);
+    const auto second = toasts.takeFirst().first().toString();
+    EXPECT_TRUE(second.contains(app.shortcutLabel("view.docs")));
+    EXPECT_TRUE(second.contains(app.shortcutLabel("savedView.2")));
+    EXPECT_FALSE(second.contains(app.keyText("Ctrl+7")));
+    const auto alternative = app.shortcutText("savedView.2.alt");
+    EXPECT_TRUE(second.contains(alternative.isEmpty() ? QStringLiteral("unassigned") : alternative));
+    app.noteKeyPressed(QStringLiteral("Ctrl+5"));
+    EXPECT_TRUE(toasts.isEmpty());
   }
 }
 

@@ -30,10 +30,13 @@ const QStringList& dateOrder() {
 
 // Earlier date first, undated last; then the higher priority; then the order
 // the tasks came in (stable).
-void sortMembers(QVector<int>& members, const QVector<Item>& items) {
-  std::stable_sort(members.begin(), members.end(), [&items](int a, int b) {
-    const QDate da = groupDate(items.at(a));
-    const QDate db = groupDate(items.at(b));
+void sortMembers(QVector<int>& members, const QVector<Item>& items, bool overdue = false) {
+  const auto date = [&items, overdue](int i) {
+    return overdue ? items.at(i).due : groupDate(items.at(i));
+  };
+  std::stable_sort(members.begin(), members.end(), [&items, &date](int a, int b) {
+    const QDate da = date(a);
+    const QDate db = date(b);
     if(da.isValid() != db.isValid()) {
       return da.isValid();
     }
@@ -51,12 +54,16 @@ QDate groupDate(const Item& t) {
 }
 
 QString dateGroupOf(const Item& t, const QDate& today) {
+  // Scheduling another work session cannot clear a missed deadline.
+  if(!t.done && t.due.isValid() && t.due < today) {
+    return QStringLiteral("overdue");
+  }
   const QDate d = groupDate(t);
   if(!d.isValid()) {
     return QStringLiteral("none");
   }
   if(d < today) {
-    return t.done ? QStringLiteral("past") : QStringLiteral("overdue");
+    return QStringLiteral("past");
   }
   if(d == today) {
     return QStringLiteral("today");
@@ -164,7 +171,7 @@ QVector<Group> group(const QVector<Item>& items, const QString& by, const QDate&
       g.to = nextMonday.addDays(6);
     }
     g.members = *it;
-    sortMembers(g.members, items);
+    sortMembers(g.members, items, key == QStringLiteral("overdue"));
     out.append(g);
   }
   return out;

@@ -130,12 +130,49 @@ TEST(MdExtensionsTest, RecognisesFootnoteDefinitions) {
   EXPECT_FALSE(inlinePlainText(ast, *definition).contains(QStringLiteral("[^why]:")));
 }
 
+TEST(MdExtensionsTest, AdjacentFootnotesRetainLinksAndTheirOriginalUtf8Offsets) {
+  const QString body = QStringLiteral(
+      "Проверить[^док:1] и [^2].\r\n\r\n"
+      "[^док:1]: [Контракт](https://docs.example.invalid/api)\r\n"
+      "[^2]:\r\n    [Другой](attachments/demo.log#L5)\r\n");
+  EXPECT_TRUE(heap::md::test::checkPartition(body).isEmpty());
+  const MdAst ast = parse(body);
+  const QByteArray source = body.toUtf8();
+  int count = 0;
+  for(const auto& block : ast.blocks) {
+    if(block.type != BlockType::FootnoteDef) {
+      continue;
+    }
+    const QString target = count == 0 ? QStringLiteral("https://docs.example.invalid/api") : QStringLiteral("attachments/demo.log#L5");
+    const QString html = inlineHtml(ast, block, testOptions());
+    EXPECT_TRUE(html.contains(QStringLiteral("href=\"") + target + QStringLiteral("\""))) << html.toStdString();
+    ASSERT_FALSE(block.inlines.isEmpty());
+    const auto& link = ast.inlines.at(block.inlines.first());
+    EXPECT_EQ(link.type, InlineType::Link);
+    EXPECT_EQ(link.hrefByteOffset, source.indexOf(target.toUtf8()));
+    ++count;
+  }
+  EXPECT_EQ(count, 2);
+}
+
 TEST(MdExtensionsTest, NumbersFootnotesByFirstReference) {
   // Numbering follows the reader, not the order the definitions were written.
   const MdAst ast = parse(QStringLiteral("First[^b] then[^a] again[^b].\n\n[^a]: A\n\n[^b]: B\n"));
   const QHash<QString, int> numbers = footnoteNumbers(ast);
   EXPECT_EQ(numbers.value(QStringLiteral("b")), 1);
   EXPECT_EQ(numbers.value(QStringLiteral("a")), 2);
+}
+
+TEST(MdExtensionsTest, FootnoteExamplesStayInsideFencesAndFrontmatter) {
+  const QString body = QStringLiteral(
+      "---\n[^metadata]: value\n---\n\n"
+      "````md\n```\n[^example]: [Guide](https://example.invalid)\n````\n\n"
+      "~~~\n[^trace]: trace\n~~~\n\n[^shown]: Actual source\n");
+  EXPECT_TRUE(heap::md::test::checkPartition(body).isEmpty());
+  const MdAst ast = parse(body);
+  const MdBlock* definition = firstOfType(ast, BlockType::FootnoteDef);
+  ASSERT_NE(definition, nullptr);
+  EXPECT_EQ(definition->footnoteId, QStringLiteral("shown"));
 }
 
 TEST(MdExtensionsTest, PromotesADisplayMathParagraph) {

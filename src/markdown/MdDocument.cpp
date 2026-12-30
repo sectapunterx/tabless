@@ -239,6 +239,12 @@ bool MdDocument::toggleTask(QQuickTextDocument* target, int row) {
   return true;
 }
 
+void MdDocument::clearEditorHistory(QQuickTextDocument* target) {
+  if(target != nullptr && target->textDocument() != nullptr) {
+    target->textDocument()->clearUndoRedoStacks();
+  }
+}
+
 bool MdDocument::replaceRange(QQuickTextDocument* target, int start, int end, const QString& text) {
   if(target == nullptr || target->textDocument() == nullptr) {
     return false;

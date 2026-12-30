@@ -133,14 +133,64 @@ TestCase {
         const result = AppController.noteBody(AppController.activeNoteId);
         const link = result.match(/attachments\/[^)]+#L\d+C\d+/);
         verify(link !== null, result);
-        verify(chips.openLink(link[0]));
+        verify(chips.openLink(link[0], () => result));
         tryCompare(viewer, "opened", true);
         tryCompare(viewer, "reading", false);
         // The caret reaches the source before the deferred line selection.
         tryVerify(() => body.selectedText.startsWith("ERROR src/a.cc:12"));
         compare(body.selectionStart, at);
+        compare(viewer.displayName, "run.log");
+        viewer.close();
+        tryCompare(viewer, "visible", false);
+        verify(chips.openLink(link[0], () => "[wrong.txt](" + link[0] + ")"));
+        tryCompare(viewer, "opened", true);
+        compare(viewer.displayName, id, "a changed label must not hide the original extension");
         viewer.close();
         AppController.undo();
+    }
+
+    function test_find_again_in_a_log_after_closing_search() {
+        const id = AppController.importAttachments([tc.logFile], false)[0].id;
+        const viewer = createTemporaryQmlObject('import TodoCpp; FileViewerDialog {}', host);
+        viewer.show(id, "run.log");
+        tryCompare(viewer, "opened", true);
+        tryCompare(viewer, "reading", false);
+        const area = findChild(viewer.contentItem, "file-viewer-text");
+        const bar = findChild(viewer.contentItem, "file-find-bar");
+        const field = findChild(bar, "note-find-field");
+        const find = findChild(viewer.header, "file-viewer-find");
+        const height = viewer.height;
+        verify(height < viewer.parent.height * 0.8, "two lines should not fill the screen");
+        area.select(0, 4);
+        mouseClick(find);
+        tryCompare(field, "activeFocus", true);
+        tryCompare(bar, "totalMatches", 2);
+        compare(bar.ordinal, 0);
+        compare(viewer.height, height);
+        keyClick(Qt.Key_Escape);
+        tryCompare(area, "activeFocus", true);
+        compare(area.selectedText, "2026");
+        keySequence(StandardKey.FindNext);
+        tryCompare(bar, "ordinal", 1);
+        tryCompare(field, "activeFocus", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(area, "activeFocus", true);
+        compare(area.selectionStart, area.text.lastIndexOf("2026"));
+        keySequence(StandardKey.FindPrevious);
+        tryCompare(bar, "ordinal", 0);
+        keyClick(Qt.Key_Escape);
+        tryCompare(area, "activeFocus", true);
+        compare(area.selectionStart, 0);
+        const at = area.text.indexOf("ERROR");
+        area.select(at, at + 5);
+        keySequence(StandardKey.FindNext);
+        tryCompare(field, "text", "ERROR");
+        tryCompare(bar, "totalMatches", 1);
+        keyClick(Qt.Key_Escape);
+        tryCompare(area, "activeFocus", true);
+        compare(area.selectionStart, at);
+        keyClick(Qt.Key_Escape);
+        tryCompare(viewer, "visible", false);
     }
 
     function test_a_log_opens_as_a_log() {

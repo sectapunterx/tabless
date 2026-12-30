@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Shapes
 import QtQuick.Layouts
@@ -18,6 +20,7 @@ Rectangle {
     readonly property string returnKey: "task:" + card.taskId
     readonly property bool _isStuck: !!(card.task && card.task.blockedStuck === true)
     readonly property bool _isArchived: !!(card.task && card.task.archived === true)
+    readonly property string _reminderText: card.task?.reminder ? TaskDates.reminderText(card.task.remindAt, AppController.today) : ""
     // Selection state — re-evaluates via AppController.selectedTaskIdsChanged
     // (selectionCount is read in the binding so QML tracks the dependency).
     // The keyboard cursor is on this card. Distinct from selection: the cursor
@@ -54,7 +57,8 @@ Rectangle {
     // back while one is, or Down moved the board cursor under the menu.
     // `visible`, not `opened`: opened only turns true once the fade-in ends,
     // and a key pressed during it would still reach the board.
-    readonly property bool menuOpen: menuHost.menuOpen || (ciPopLoader.item !== null && ciPopLoader.item.visible)
+    readonly property CiPopover ciPopup: ciPopLoader.item as CiPopover
+    readonly property bool menuOpen: menuHost.menuOpen || (!!card.ciPopup && card.ciPopup.visible)
     readonly property bool _done: !!(card.task && AppController.statusCategory(card.task.status) === "done")
     signal clicked()
     signal parentRequested(bool open)
@@ -80,6 +84,11 @@ Rectangle {
     }
     // Whether a point of the card (its own coordinates) is on the CI chip.
     function _onCiChip(x, y) {
+        if (mrDots.visible && mrDots.ci) {
+            const m = mrDots.mapFromItem(card, x, y);
+            const pad = Theme.spXs;
+            if (m.x >= -pad && m.y >= -pad && m.x <= mrDots.width + pad && m.y <= mrDots.height + pad) return true;
+        }
         if (!ciChip.visible) return false;
         const p = ciChip.mapFromItem(card, x, y);
         return p.x >= 0 && p.y >= 0 && p.x <= ciChip.width && p.y <= ciChip.height;
@@ -87,7 +96,8 @@ Rectangle {
     function openCi() {
         if (card._ciDot.length === 0 || card.taskId.length === 0) return false;
         ciPopLoader.active = true;
-        ciPopLoader.item.openAt(card, card.taskId);
+        if (!card.ciPopup) return false;
+        card.ciPopup.openAt(card, card.taskId);
         return true;
     }
 
@@ -270,7 +280,9 @@ Rectangle {
     }
 
     implicitWidth: parent ? parent.width : 260
-    implicitHeight: contentCol.implicitHeight + 2 * Theme.spLg
+    readonly property bool slim: card.width < Theme.px(184)
+    readonly property int cardPadding: card.slim ? Theme.spSm : Theme.spLg
+    implicitHeight: contentCol.implicitHeight + 2 * cardPadding
 
     // A card is a button to assistive tech and to the Tab key.
     activeFocusOnTab: true
@@ -286,6 +298,8 @@ Rectangle {
     readonly property string hoverDetails: {
         if (!card.task) return "";
         const parts = [];
+        if (titleT.truncated) parts.push(titleT.text);
+        if (card._reminderText) parts.push(I18n.t("eventLog.src.reminder") + " · " + card._reminderText);
         if (card._isTicket) {
             const tracker = (card._badge.name || card._ticket.provider || "")
                 + (card._ticket.project ? " · " + card._ticket.project : "");
@@ -303,11 +317,10 @@ Rectangle {
         const labels = card.task.labels || [];
         if (labels.length > 2) parts.push(labels.slice(2).map(l => l.id).join(", "));
         if (localMarks.tip.length > 0) parts.push(localMarks.tip);
-        return parts.join("
-");
+        return parts.join("\n");
     }
     Accessible.description: card.hoverDetails
-    QQC.ToolTip.visible: card.activeFocus && card.hoverDetails.length > 0
+    QQC.ToolTip.visible: card.activeFocus && !card.menuOpen && card.hoverDetails.length > 0
     QQC.ToolTip.delay: 600
     QQC.ToolTip.text: card.hoverDetails
 
@@ -411,19 +424,20 @@ Rectangle {
 
     // What sits on a card (APP-179): the title, up to two lines, and one line
     // under it: the key, the date, and the priority when it is P0 or P1.
-    // That is all a board shows at rest. Under the cursor — the keyboard's or
-    // the pointer's — the card opens the first line of its description, how
+    // At keyboard focus or on explicit expansion, show the description, how
     // far along its checklist is, and the quieter facts. An alert that needs
     // the user (out of step with the tracker, stuck, archived) gets its own
     // row above the title, and only while there is one. No people and no
     // branch: heap shows the tasks that are mine, so the assignee is always
     // me, and the branch is the editor's business.
-    // The pointer opens a card once it rests there: opening on the way past
-    // grew every card it crossed, and the column below jumped under the
-    // pointer aimed at the next one (EYE-2).
-    readonly property bool detailsOpen: (card.cursored || card.activeFocus || card._hoverRested)
-        && !card._dragging
-    property bool _hoverRested: false
+    // A hover must never change this delegate's height. Otherwise the next
+    // card slides up under the pointer just before the click. Keep the
+    // keyboard preview and let a deliberate chevron click pin details.
+    property int _expansion: 0
+    readonly property bool detailsOpen: !card._dragging &&
+        (card._expansion ? card._expansion > 0 : card.cursored || card.activeFocus)
+    onTaskIdChanged: card._expansion = 0
+    onCursoredChanged: if (!card.cursored && card._expansion < 0) card._expansion = 0
     // The description's first line with words in it: as prose (_excerpt)
     // and with its bold, italic, code and links drawn (_excerptHtml, APP-313).
     // A Jira Server card reads its wiki markup as markdown when that is on.
@@ -470,7 +484,7 @@ Rectangle {
     // ciOf: the failed job's name, n/m, an old push's word. Only under the
     // cursor or with the popover open.
     readonly property var _ciMore: card._ciDot.length > 0 && card.taskId.length > 0
-        && (card.detailsOpen || (ciPopLoader.item !== null && ciPopLoader.item.visible)) && AppController.mrRevision >= 0
+        && (card.detailsOpen || (!!card.ciPopup && card.ciPopup.visible)) && AppController.mrRevision >= 0
         ? AppController.ciOf(card.taskId) : ({})
     readonly property string _ciChipText: {
         const d = card._ciDot, c = card._ciMore;
@@ -504,7 +518,8 @@ Rectangle {
     readonly property bool _hasFacts: schedMore.label.length > 0 || prT.prState.length > 0 || card._ci.length > 0
         || (!card._timing && card._tracked > 0)
         || !!(card.task && card.task.recurrence && String(card.task.recurrence).length > 0)
-        || (card._isTicket && (card._ticket.commentCount || 0) > 0) || labelRep.count > 0
+        || (card._isTicket && (card._ticket.commentCount || 0) > 0)
+        || (Workspace.cardField("labels") && card.task && card.task.labels && card.task.labels.length > 0)
         || card._attachmentCount > 0 || card._waiting !== undefined || card._isTicket
     readonly property bool _hasDetails: card._excerpt.length > 0 || (card._cl.total || 0) > 0 || card._hasFacts
         || localMarks.hasContent
@@ -526,7 +541,7 @@ Rectangle {
         id: contentCol
         z: 3 // Interactive rows take their own left clicks above the card drag surface.
         anchors.fill: parent
-        anchors.margins: Theme.spLg
+        anchors.margins: card.cardPadding
         spacing: Theme.spSm
 
         // Alerts: shown only when the card is out of step with something.
@@ -567,7 +582,7 @@ Rectangle {
         RowLayout {
             objectName: "tc-header"
             Layout.fillWidth: true
-            spacing: Theme.spSm
+            spacing: card.slim ? Theme.spXs : Theme.spSm
             visible: Workspace.cardField("key") || (Workspace.cardField("priority") && Theme.priorityShown(priT.pri))
             TicketSource {
                 objectName: "tc-source"
@@ -593,26 +608,35 @@ Rectangle {
                 color: Theme.textMuted
                 font.family: Theme.fontMono
                 font.pixelSize: Theme.fsXs
-                Layout.maximumWidth: Math.max(0, contentCol.width - Theme.px(82))
-                elide: Text.ElideMiddle
+                // Reserve only what the visible source and priority use.
+                Layout.minimumWidth: 0
+                Layout.maximumWidth: implicitWidth
+                elide: Text.ElideLeft
                 wrapMode: Text.NoWrap
                 // A click copies the key (dogfood 2026-10-16: there was no
                 // way to copy it at all).
                 ClickArea {
                     objectName: "tc-key-copy"
                     label: I18n.t("taskcard.copyId")
-                    tip: I18n.t("taskcard.copyId.tip")
+                    tip: (keyT.truncated ? keyT.text + " · " : "") + I18n.t("taskcard.copyId.tip")
                     cursorShape: Qt.PointingHandCursor
                     activeFocusOnTab: false
                     onActivated: AppController.copyTaskKey(parent.text)
                 }
             }
-            Item { Layout.fillWidth: true }
+            Item {
+                Layout.fillWidth: true
+                // Keep the readable end of a long project key to the left
+                // of the pointer actions. Never wrap the header on hover.
+                Layout.minimumWidth: quickActionsPill.visible && quickActionsPill.shown
+                    ? Math.max(0, quickActionsPill.implicitWidth - (priT.visible ? priT.implicitWidth : 0)) : 0
+            }
             // P0 and P1 in bold, P0 only in quiet (R3-030); P2 and P3 are
             // blank on every card, as H2-Board / Q-Board draw them.
             Text {
                 id: priT
                 objectName: "tc-priority"
+                opacity: quickActionsPill.visible && quickActionsPill.shown ? 0 : 1
                 readonly property string pri: card.task ? String(card.task.priority || "") : ""
                 readonly property bool loud: pri === "P0" || pri === "P1"
                 visible: Workspace.cardField("priority") && Theme.priorityShown(pri)
@@ -674,6 +698,10 @@ Rectangle {
             wrapMode: Text.Wrap
             maximumLineCount: 3
             elide: Text.ElideRight
+            HoverHandler { id: titleHover; enabled: titleT.truncated }
+            QQC.ToolTip.visible: titleHover.hovered && titleT.truncated && !card._dragging && !card.menuOpen && !card.activeFocus
+            QQC.ToolTip.delay: 500
+            QQC.ToolTip.text: titleT.text
         }
         // A merge / pull request's two dots, CI and "can it be merged"
         // (dogfood 2026-10-20 item 9): all a request shows at rest.
@@ -736,7 +764,15 @@ Rectangle {
             Layout.fillWidth: true
             visible: card._showStep
             textFormat: Text.PlainText
-            text: (card._cl.nextId ? "☐  " : "→  ") + String(card._cl.next || "")
+            text: (card._cl.nextId ? "" : "→  ") + String(card._cl.next || "")
+            leftPadding: stepMark.visible ? stepMark.width + Theme.spSm : 0
+            ChecklistMark {
+                id: stepMark
+                visible: !!card._cl.nextId && step.visible
+                size: Theme.fsSm
+                anchors.left: parent.left
+                y: (step.font.pixelSize - height) / 2 + Theme.sp2xs
+            }
             wrapMode: Text.Wrap
             maximumLineCount: 2
             elide: Text.ElideRight
@@ -752,6 +788,44 @@ Rectangle {
             }
         }
 
+        // Keep the bell separate from an explicitly set plan or deadline.
+        // Ordinary cards do not allocate another action or text metrics.
+        Loader {
+            active: !!card._reminderText
+            visible: active
+            Layout.maximumWidth: contentCol.width
+            Layout.minimumWidth: 0
+            sourceComponent: Item {
+                implicitWidth: bell.width + Theme.spXs + alarmTime.implicitWidth
+                implicitHeight: Math.max(bell.height, alarmTime.implicitHeight)
+                Icon { id: bell; anchors.verticalCenter: parent.verticalCenter; name: "bell"; size: Theme.fsSm; color: alarmTime.color }
+                Text {
+                    id: alarmTime
+                    objectName: "tc-reminder-time"
+                    anchors.left: bell.right
+                    anchors.leftMargin: Theme.spXs
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: card._reminderText
+                    color: changeTime.hovered ? Theme.text : Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.features: Theme.tabularNums
+                    font.pixelSize: Theme.fsSm
+                    elide: Text.ElideLeft
+                }
+                ClickArea {
+                    id: changeTime
+                    objectName: "tc-reminder-edit"
+                    readonly property var host: card.Window.window
+                    enabled: !card._done && !card._isArchived && typeof changeTime.host?.openScheduleFor === "function"
+                        && (!card.task?.profileId || card.task.profileId === AppController.activeProfileId)
+                    shortcutId: "task.schedule"
+                    label: TaskDates.reminderAction(card.task?.remindAt, AppController.today, card.task?.title)
+                    onActivated: changeTime.host.openScheduleFor([card.taskId], "scheduled", card)
+                }
+            }
+        }
         RowLayout {
             objectName: "tc-meta"
             Layout.fillWidth: true
@@ -1108,11 +1182,14 @@ Rectangle {
                         objectName: "tc-waiting"
                         visible: card._waiting !== undefined && card.detailsOpen
                         ClickArea {
-                            label: card._waiting ? I18n.t("waiting.since").arg(card._waiting.name).arg(card._waiting.days) : ""
+                            label: !card._waiting ? "" : card._waiting.days > 0
+                                   ? I18n.t("waiting.since").arg(card._waiting.name).arg(card._waiting.days)
+                                   : I18n.t("waiting.label") + " · " + card._waiting.name
                             tip: label
                             onActivated: if (card._waiting) AppController.openPersonCard(card._waiting.personId)
                         }
-                        text: card._waiting ? I18n.t("waiting.chip.card").arg(card._waiting.days) : ""
+                        text: !card._waiting ? "" : card._waiting.days > 0
+                              ? I18n.t("waiting.chip.card").arg(card._waiting.days) : I18n.t("waiting.label")
                         textFormat: Text.PlainText
                         color: Theme.warning
                         font.family: Theme.fontUi
@@ -1160,14 +1237,13 @@ Rectangle {
                         font.family: Theme.fontMono
                         font.features: Theme.tabularNums
                         font.pixelSize: Theme.fsXs
-                        // On a Jira card the request was folded in from
-                        // another tracker (APP-293): the line says so on
-                        // hover, and where to keep them apart (0.9.4).
+                        // The host name need not identify a self-hosted forge.
+                        // Use the request's own reference in the hint.
                         readonly property bool folded: card._ticket.provider === "jira"
                         HoverHandler { id: prHover; enabled: prT.folded }
                         ToolTip.visible: prT.folded && prHover.hovered
                         ToolTip.delay: 500
-                        ToolTip.text: I18n.t("foldhint.tip").arg(String(card.task ? card.task.prUrl || "" : "").indexOf("github") >= 0 ? "GitHub" : "GitLab")
+                        ToolTip.text: I18n.t("foldhint.tip").arg(prT.ref)
                     }
                     // CI as a chip (dogfood 2026-10-22): "✕ CI · test-linux",
                     // "CI ✓", "CI идёт 4/7 · старый пуш". Grey words; the only
@@ -1327,7 +1403,7 @@ Rectangle {
                             anchors.margins: -4
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: if (card.task) AppController.startTaskTimer(card.task.id)
+                            onClicked: if (card.task) TaskTimer.request(card.Window.window, card.task.id, false)
                         }
                     }
                     // Recurrence (HEAP-77).
@@ -1438,15 +1514,6 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         acceptedButtons: Qt.NoButton
-        onContainsMouseChanged: {
-            if (containsMouse) hoverRest.restart();
-            else { hoverRest.stop(); card._hoverRested = false; }
-        }
-    }
-    Timer {
-        id: hoverRest
-        interval: 450
-        onTriggered: card._hoverRested = hoverArea.containsMouse
     }
 
     // Files dragged in from a file manager attach to this task — one undo
@@ -1561,9 +1628,12 @@ Rectangle {
         id: quickActionsPill
         objectName: "tc-quick-actions"
         z: 10
-        visible: !card._dragging && !card._isArchived && card.taskId.length > 0 && !card._statusLocked
-        opacity: card.hovered ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+        readonly property bool editable: !card._isArchived && !card._statusLocked
+        readonly property bool shown: (card.hovered || qaDetailsCA.keyboardFocused || qaTimerCA.keyboardFocused
+                                      || qaDoneCA.keyboardFocused) && !card.menuOpen
+        visible: !card._dragging && card.taskId.length > 0 && (quickActionsPill.editable || card._hasDetails)
+        opacity: quickActionsPill.shown ? 1 : 0
+        enabled: quickActionsPill.shown
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.topMargin: Theme.spSm
@@ -1580,7 +1650,28 @@ Rectangle {
             anchors.centerIn: parent
             spacing: Theme.sp2xs
             Rectangle {
+                objectName: "tc-quick-details"
+                visible: card._hasDetails
+                Layout.preferredWidth: Theme.px(20)
+                Layout.preferredHeight: Theme.px(20)
+                radius: Theme.px(10)
+                color: qaDetailsCA.hovered ? Theme.panel3 : "transparent"
+                Icon {
+                    anchors.centerIn: parent
+                    name: card.detailsOpen ? "chevron-up" : "chevron-down"
+                    size: Theme.px(14)
+                    color: qaDetailsCA.hovered ? Theme.text : Theme.textMuted
+                }
+                ClickArea {
+                    id: qaDetailsCA
+                    enabled: card.hovered && quickActionsPill.visible && !card.menuOpen
+                    label: I18n.t(card.detailsOpen ? "task.quickCollapse" : "task.quickExpand")
+                    onActivated: card._expansion = card.detailsOpen ? -1 : 1
+                }
+            }
+            Rectangle {
                 objectName: "tc-quick-timer"
+                visible: quickActionsPill.editable
                 Layout.preferredWidth: Theme.px(20); Layout.preferredHeight: Theme.px(20)
                 radius: Theme.px(10)
                 color: card._timing ? Theme.accentSoft : (qaTimerCA.hovered ? Theme.panel3 : "transparent")
@@ -1596,27 +1687,27 @@ Rectangle {
                     enabled: card.hovered && quickActionsPill.visible
                     label: card._timing ? I18n.t("today.pauseFocus") : I18n.t("task.quickTimer")
                     onActivated: {
-                        if (card._timing) AppController.stopTaskTimer(card.taskId);
-                        else AppController.startTaskTimer(card.taskId);
+                        TaskTimer.request(card.Window.window, card.taskId, true);
                     }
                 }
             }
             Rectangle {
                 objectName: "tc-quick-done"
+                visible: quickActionsPill.editable
                 Layout.preferredWidth: Theme.px(20); Layout.preferredHeight: Theme.px(20)
                 radius: Theme.px(10)
                 color: qaDoneCA.hovered ? Theme.withAlpha(Theme.success, 0.2) : "transparent"
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 Icon {
                     anchors.centerIn: parent
-                    name: "check"
+                    name: card._done ? "undo" : "check"
                     size: Theme.px(12)
                     color: qaDoneCA.hovered ? Theme.success : Theme.textMuted
                 }
                 ClickArea {
                     id: qaDoneCA
                     enabled: card.hovered && quickActionsPill.visible
-                    label: I18n.t("task.quickDone")
+                    label: I18n.t(IntegrationActivity.taskCompletionKey(card.task, card._done, false))
                     onActivated: AppController.toggleDone([card.taskId])
                 }
             }
@@ -1698,7 +1789,10 @@ Rectangle {
     readonly property var _statusMenu: menuHost.statusList
     readonly property var _priorityMenu: menuHost.priorityList
     function contextMenu() { return menuHost.contextMenu(); }
-    function releaseMenu() { menuHost.releaseMenu(); }
+    function releaseMenu() {
+        menuHost.releaseMenu();
+        if (card.ciPopup) card.ciPopup.close();
+    }
     function openSubMenu(which) { menuHost.openSubMenu(which); }
     function backToMenu(which) { menuHost.backToMenu(which); }
     function statusMenu() { return menuHost.statusMenu(); }

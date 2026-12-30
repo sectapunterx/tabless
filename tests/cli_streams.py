@@ -41,6 +41,22 @@ def exercise(exe, data):
         raise AssertionError("waiting for private capture files")
 
     run("add", "synthetic seed")
+    # Neither the Windows query shim nor the normal command path may see or
+    # change old data while an interrupted reset needs attention.
+    before = state()
+    with tempfile.TemporaryDirectory(prefix=".tabless-reset-", dir=data) as pending:
+        retained = Path(pending) / "state.json"
+        retained.write_bytes(b"synthetic retained copy")
+        for verb in ("list", "now", "today"):
+            refused = run(verb, expected=3)
+            assert not refused.stdout and b".tabless-reset-" in refused.stderr
+        denied = run("note", "--stdin", expected=3, payload=b"must not be staged")
+        assert b".tabless-reset-" in denied.stderr
+        assert not list(data.glob(".stdin-*"))
+        for option in ("--version", "--help"):
+            visible = subprocess.run([cli, option], timeout=15, **options)
+            assert visible.returncode == 0 and visible.stdout
+        assert state() == before and retained.read_bytes() == b"synthetic retained copy"
     root = json.loads(state())
     owner = root["activeProfileId"]
     root["settings"]["app"] = {"notifications": {"desktopNotif": False}}

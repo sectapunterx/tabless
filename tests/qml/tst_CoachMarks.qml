@@ -108,6 +108,69 @@ TestCase {
         cm.close();
     }
 
+    function test_left_above_below_and_keyboard_scrolling_at_the_edge() {
+        const cm = make("CoachMark", { markId: "sprint", side: "left", title: "Short" });
+        const a = cm.anchor;
+        a.x = 8;
+        a.y = 120;
+        showAndRead(cm, "sprint");
+        tryVerify(() => cm.x >= a.width);
+        cm.close();
+        tryVerify(() => !cm.visible);
+        a.y = 12;
+        cm.side = "above";
+        cm.open();
+        tryVerify(() => cm.opened && cm.y >= a.height);
+        cm.close();
+        tryVerify(() => !cm.visible);
+        a.y = host.height - a.height - 12;
+        cm.side = "below";
+        cm.open();
+        tryVerify(() => cm.opened && cm.y + cm.height <= 0);
+        cm.body = "Long_unbroken_tracker_state_".repeat(220);
+        cm.secondaryText = I18n.t("coach.conflict.compare");
+        cm.primaryText = I18n.t("coach.openSettings");
+        const area = find(cm.contentItem, "coachmark-scroll");
+        tryVerify(() => area.height > 0 && area.contentHeight > area.height);
+        const other = find(cm.contentItem, "coachmark-secondary");
+        const primary = find(cm.contentItem, "coachmark-primary");
+        tryVerify(() => primary.mapToItem(host, primary.width, primary.height).y < host.height);
+        for (const button of [other, primary]) {
+            const origin = button.mapToItem(cm.contentItem, 0, 0);
+            verify(origin.x >= 0 && origin.x + button.width <= cm.availableWidth + 1);
+        }
+        cm.contentItem.forceActiveFocus();
+        keyClick(Qt.Key_PageDown);
+        tryVerify(() => area.contentY > 0);
+        keyClick(Qt.Key_Home);
+        tryCompare(area, "contentY", 0);
+        mouseClick(find(cm.contentItem, "coachmark-close"));
+        tryVerify(() => !cm.visible);
+    }
+
+    function test_large_branch_and_request_keep_their_full_keys_in_the_body() {
+        const branch = "release/" + "desktop-".repeat(30) + "PAY-211";
+        const cm = make("BranchLinkCoachmark", { hint: { key: "PAY-211", branch } });
+        showAndRead(cm, "branchLink");
+        tryVerify(() => !find(cm.contentItem, "coachmark-branch").visible);
+        verify(text(cm, "coachmark-body").includes(branch));
+        cm.close();
+        tryVerify(() => !cm.visible);
+        const issueKey = "MERCHANTPAYMENTS-20264112";
+        const review = make("ReviewFoldCoachmark", {
+            hint: { provider: "github", providerName: "GitHub", issueKey, mr: "#91246113" }
+        });
+        review.open();
+        tryCompare(review, "opened", true);
+        tryVerify(() => !find(review.contentItem, "coachmark-fold-pair").visible);
+        verify(text(review, "coachmark-body").includes(issueKey));
+        verify(text(review, "coachmark-body").includes("PR #91246113"));
+        press(review, "coachmark-secondary");
+        verify(text(review, "coachmark-body").includes(I18n.t("settings.int.review.fold")));
+        verify(!text(review, "coachmark-body").includes("%2"));
+        review.close();
+    }
+
     // ── The host ──
 
     Component {
@@ -189,6 +252,8 @@ TestCase {
         showAndRead(cm, "trackerText");
         compare(cm.anchor, head);
         compare(text(cm, "coachmark-title"), I18n.t("coach.trackerText.title").arg("Jira"));
+        cm.hint = { taskId: "dev/15", tracker: "GitLab" };
+        verify(!text(cm, "coachmark-body").includes("Jira"));
         press(cm, "coachmark-primary");
         compare(cm.step, 2);
         compare(cm.anchor, notes);
@@ -217,7 +282,11 @@ TestCase {
         let compared = 0;
         cm.compare.connect(function () { compared++; });
         showAndRead(cm, "conflict");
-        verify(text(cm, "coachmark-body").indexOf(I18n.t("taskcard.mark.conflict").arg("Jira")) >= 0, text(cm, "coachmark-body"));
+        compare(text(cm, "coachmark-body"), I18n.t("coach.conflict.body").arg("Jira"));
+        verify(text(cm, "coachmark-body").includes("Jira"));
+        cm.hint = { taskId: "dev/15", field: "description", tracker: "GitLab" };
+        compare(text(cm, "coachmark-body"), I18n.t("coach.conflict.body").arg("GitLab"));
+        verify(!text(cm, "coachmark-body").includes("Jira"));
         compare(text(cm, "coachmark-secondary"), I18n.t("coach.later"));
         press(cm, "coachmark-primary");
         compare(compared, 1);
@@ -233,6 +302,7 @@ TestCase {
         verify(body.indexOf(AppController.shortcutText("cal.today")) >= 0, body);
         verify(body.indexOf(I18n.lang === "ru" ? "Настройки → Клавиши" : "Settings → Keys") >= 0, body);
         verify(find(cm.contentItem, "coachmark-key-back").keys.length > 0);
+        tryVerify(() => find(cm.contentItem, "coachmark-key-back").visible);
         cm.close();
     }
 
@@ -248,16 +318,27 @@ TestCase {
         tryVerify(function () { return !cm.visible; }, 1000);
     }
 
-    function test_sprint_offers_its_query_only_for_the_active_one() {
+    function test_sprint_opens_only_the_named_sources_cards() {
         const cm = make("SprintCoachmark", { hint: { name: "S 14", state: "active", end: new Date(2026, 9, 22), tasks: 7 } });
+        const opened = [];
+        cm.showSprint.connect((key, name, anchor) => opened.push([key, name, anchor]));
         showAndRead(cm, "sprint");
         verify(text(cm, "coachmark-title").indexOf("S 14") >= 0);
         verify(text(cm, "coachmark-body").indexOf("7") >= 0);
-        verify(find(cm.contentItem, "coachmark-secondary").visible);
-        verify(text(cm, "coachmark-secondary").indexOf("sprint:current") >= 0);
-        cm.hint = { name: "S 15", state: "future", end: new Date(2026, 9, 29), tasks: 2 };
         verify(!find(cm.contentItem, "coachmark-secondary").visible);
-        cm.close();
+        cm.secondaryClicked();
+        compare(opened.length, 0);
+        cm.hint = { key: "team-a/14", name: "S 14", state: "active", end: new Date(2026, 9, 29), tasks: 0 };
+        verify(!find(cm.contentItem, "coachmark-secondary").visible);
+        cm.hint = { key: "team-b/14", name: "S 14", state: "future", end: new Date(2026, 9, 29), tasks: 2 };
+        verify(find(cm.contentItem, "coachmark-secondary").visible);
+        compare(text(cm, "coachmark-secondary"), I18n.t("coach.sprint.show"));
+        press(cm, "coachmark-secondary");
+        compare(opened.length, 1);
+        compare(opened[0][0], "team-b/14");
+        compare(opened[0][1], "S 14");
+        compare(opened[0][2], cm.anchor);
+        tryVerify(function () { return !cm.visible; }, 1000);
     }
 
     // ── 6A: keys, skip all, the key chip ──
@@ -340,7 +421,7 @@ TestCase {
             }
             Rectangle { objectName: "view-header-title"; x: 40; y: 10; width: 200; height: 30 }
             TextInput { id: fld; x: 400; y: 10; width: 200; height: 24 }
-            FeatureHintHost { win: fw }
+            FeatureHintHost { objectName: "feature-host"; win: fw }
         }
     }
 
@@ -389,6 +470,36 @@ TestCase {
         compare(w.commands.length, 1, "once");
         compare(w.shown.length, 0, "CI opens directly on the card");
         compare(snapshot(), before, "a setting changed");
+    }
+
+    function test_feature_anchors_skip_clipped_or_transparent_controls_and_prefer_the_real_action() {
+        const w = createTemporaryObject(featureWindow, tc);
+        const host = findChild(w, "feature-host");
+        const pane = createTemporaryQmlObject('import QtQuick; Item { clip:true; x:540; y:145; width:150; height:88 }', w.contentItem);
+        const target = createTemporaryQmlObject('import QtQuick; Item { objectName:"deep-target"; x:20; y:70; width:40; height:32 }', pane);
+        const priority = ["deep-target", "view-header-title"];
+        compare(host.findAnchor(priority).objectName, "view-header-title");
+        target.y = 25;
+        compare(host.findAnchor(priority), target);
+        pane.opacity = 0;
+        compare(host.findAnchor(priority).objectName, "view-header-title");
+        pane.opacity = 1;
+        pane.y = w.height - 30;
+        compare(host.findAnchor(priority).objectName, "view-header-title");
+    }
+
+    function test_reused_ci_anchor_does_not_open_another_task() {
+        const w = createTemporaryObject(featureWindow, tc);
+        w.requestActivate();
+        tryVerify(() => w.active, 1000);
+        verify(AppController.offerCoachMark("ciPanel"));
+        tryVerify(() => !!featureCard(w), 4000);
+        const action = find(featureCard(w), "coachmark-primary");
+        w.card.task = {id:"OTHER-1",title:"Different task"};
+        action.clicked();
+        tryVerify(() => !featureCard(w), 1000);
+        wait(30);
+        compare(w.commands.length, 0);
     }
 
     // Every feature hint's "Try it" opens a dialog without turning a tool on.
@@ -531,7 +642,9 @@ TestCase {
             verify(I18n.t("coach." + ids[i] + ".title").indexOf("coach.") !== 0, ids[i]);
             verify(I18n.t("coach." + ids[i] + ".body").length > 0, ids[i]);
         }
-        compare(I18n.dict.ru["coach.threadIgnore.body"], "Вернётся сам, если в нём напишут. СКМ — то же самое быстрее.");
+        const how = I18n.dict.ru["coach.threadIgnore.body"];
+        verify(how.includes("новый ответ") && how.includes("колёсиком мыши"), how);
+        verify(!how.includes("СКМ"));
         const cm = make("CoachMark", { markId: "ciRed", title: I18n.t("coach.ciRed.title"), body: I18n.t("coach.ciRed.body"),
                                        keys: AppController.shortcutText("board.ciPopover"),
                                        keysCaption: I18n.t("coach.ciRed.caption") });

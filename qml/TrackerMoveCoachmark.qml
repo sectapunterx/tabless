@@ -28,7 +28,7 @@ CoachMark {
     onSecondaryClicked: root.step = root.step === 1 ? 2 : 1
     onPrimaryClicked: {
         if (root.step === 2)
-            root.openSettings("integrations", "int-write-status-" + String(root.hint.provider || ""));
+            root.openSettings("integrations", "int-write-status-" + String(root.hint.provider || ""), root.hint.provider);
         else
             root.finish();
     }

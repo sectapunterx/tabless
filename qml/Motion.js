@@ -16,11 +16,15 @@ function viewDirection(from, to, sections) {
     return a < 0 || b < 0 ? 0 : Math.sign(b - a);
 }
 
+function matchesOrigin(item, key) {
+    return !!item && (!key || item.returnKey === key);
+}
+
 // Only inspect the active view on return. A tagged row is a leaf: don't
 // visit every button, label and icon inside every visible card.
 function findOrigin(item, key) {
     if (!item || !item.visible || !key) return null;
-    if (item.returnKey !== undefined) return item.returnKey === key ? item : null;
+    if (item.returnKey !== undefined) return matchesOrigin(item, key) ? item : null;
     for (const child of item.children) {
         const hit = findOrigin(child, key);
         if (hit) return hit;

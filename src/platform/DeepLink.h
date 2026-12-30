@@ -1,8 +1,11 @@
 #pragma once
 
+#include <QObject>
 #include <QString>
+#include <QStringList>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 
 // External deep links (PLAN 11a):
@@ -35,6 +38,25 @@ inline constexpr int kMaxDeepLinkIdLen = 160;
 // URI. Returns nullopt for any other scheme, unknown host/route, control
 // characters, path traversal or oversized input.
 std::optional<DeepLink> parseDeepLink(const QString& rawUri);
+
+// macOS delivers URLs as FileOpen events, including while the first QML
+// window is still being built. Other desktops usually pass one on argv.
+class DesktopLinks final : public QObject {
+ public:
+  using Handler = std::function<void(const QString&)>;
+  explicit DesktopLinks(QObject* eventTarget = nullptr);
+  void setLaunchUri(const QString& uri);
+  QString firstPending() const;
+  void start(Handler handler, bool firstForwarded = false);
+
+ protected:
+  bool eventFilter(QObject* watched, QEvent* event) override;
+
+ private:
+  QString m_launch;
+  QStringList m_pending;
+  Handler m_handler;
+};
 
 // Builds canonical `tabless://` URIs for sharing / copying.
 QString taskDeepLink(const QString& taskId, const QString& profile = {}, const QString& section = {}, int line = -1);

@@ -20,9 +20,11 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: 0
     margins: Theme.spSm
-    width: Theme.popupWidth(428, Overlay.overlay)
+    property real preferredWidth: Theme.px(428)
+    width: Theme.popupWidth(preferredWidth, Overlay.overlay)
     height: Theme.popupHeight(implicitHeight, Overlay.overlay)
     onAboutToShow: message.contentY = 0
+    onOpened: Qt.callLater(message.revealFocus)
     anchors.centerIn: Overlay.overlay
     Overlay.modal: ModalScrim {}
 
@@ -35,7 +37,7 @@ Popup {
     // and title) is a step brighter (N-Dlg-Conflict).
     property color factColor: Theme.textDim
     default property alias fields: fieldCol.data
-    property alias buttons: btnRow.data
+    property alias buttons: btnRow.buttons
     signal accepted()
 
     background: ModalSurface {}
@@ -43,92 +45,70 @@ Popup {
     contentItem: ColumnLayout {
         spacing: 0
         // A pasted description or a long server URL must never displace
-        // Cancel or Confirm. Keep fields and actions outside the scroller.
-        Keys.onPressed: event => {
-            if (message.contentHeight <= message.height || event.modifiers !== Qt.NoModifier) return;
-            if (event.key !== Qt.Key_PageUp && event.key !== Qt.Key_PageDown) return;
-            const y = message.contentY + (event.key === Qt.Key_PageDown ? 1 : -1) * message.height * 0.9;
-            message.contentY = Math.max(0, Math.min(message.contentHeight - message.height, y));
-            event.accepted = true;
-        }
-        Flickable {
+        // Cancel or Confirm. Scroll the form and leave actions in place.
+        Keys.onPressed: event => message.scrollPage(event)
+        DialogScrollBody {
             id: message
             objectName: "small-dialog-scroll"
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: 0
-            Layout.preferredHeight: messageContent.implicitHeight
-            contentWidth: width
-            contentHeight: messageContent.implicitHeight
-            boundsBehavior: Flickable.StopAtBounds
-            clip: true
-            ScrollBar.vertical: ThinScrollBar {}
+            Layout.preferredHeight: Math.ceil(message.implicitHeight)
+            columnSpacing: 0
+            scrollInset: 0
+            Text {
+                objectName: "small-dialog-eyebrow"
+                visible: root.eyebrow.length > 0
+                Layout.topMargin: Theme.inset
+                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: root.eyebrow
+                color: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+                wrapMode: Text.Wrap
+            }
+            Text {
+                objectName: "small-dialog-title"
+                Layout.topMargin: root.eyebrow.length > 0 ? Theme.spMd : Theme.inset
+                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: root.title
+                color: Theme.text
+                font.family: Theme.fontDisplay
+                font.pixelSize: Theme.fsLg
+                font.weight: Theme.fwHeading
+                wrapMode: Text.Wrap
+            }
+            SelectableText {
+                objectName: "small-dialog-fact"
+                visible: root.fact.length > 0
+                Layout.topMargin: Theme.spXs
+                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                Layout.fillWidth: true
+                textFormat: TextEdit.PlainText
+                text: root.fact
+                color: root.factColor
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+                wrapMode: TextEdit.Wrap
+            }
             ColumnLayout {
-                id: messageContent
-                width: message.width
-                spacing: 0
-                Text {
-                    objectName: "small-dialog-eyebrow"
-                    visible: root.eyebrow.length > 0
-                    Layout.topMargin: Theme.inset
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: root.eyebrow
-                    color: Theme.textDim
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsXs
-                    wrapMode: Text.Wrap
-                }
-                Text {
-                    objectName: "small-dialog-title"
-                    Layout.topMargin: root.eyebrow.length > 0 ? Theme.spMd : Theme.inset
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: root.title
-                    color: Theme.text
-                    font.family: Theme.fontDisplay
-                    font.pixelSize: Theme.fsLg
-                    font.weight: Theme.fwHeading
-                    wrapMode: Text.Wrap
-                }
-                SelectableText {
-                    objectName: "small-dialog-fact"
-                    visible: root.fact.length > 0
-                    Layout.topMargin: Theme.spXs
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                    Layout.fillWidth: true
-                    textFormat: TextEdit.PlainText
-                    text: root.fact
-                    color: root.factColor
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsMd
-                    wrapMode: TextEdit.Wrap
-                }
+                id: fieldCol
+                visible: fieldCol.children.length > 0
+                Layout.topMargin: Theme.spXl
+                Layout.leftMargin: Theme.inset
+                Layout.rightMargin: Theme.inset
+                Layout.fillWidth: true
+                spacing: Theme.spLg
             }
         }
-        ColumnLayout {
-            id: fieldCol
-            // No fields: the buttons follow the fact straight away.
-            visible: fieldCol.children.length > 0
-            Layout.topMargin: Theme.spXl
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+        DialogFooter {
+            id: btnRow
             Layout.fillWidth: true
-            spacing: Theme.spLg
-        }
-        RowLayout {
-            // X-Dlg-Small: the buttons 16px under the last field or the fact.
-            Layout.topMargin: Theme.sp2xl
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-            Layout.bottomMargin: Theme.inset
-            Layout.fillWidth: true
-            spacing: Theme.spMd
-            Item { Layout.fillWidth: true }
-            RowLayout {
-                id: btnRow
-                spacing: Theme.spMd
-            }
+            topGap: Theme.sp2xl
         }
     }
 }

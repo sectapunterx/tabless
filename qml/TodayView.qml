@@ -7,6 +7,7 @@ import QtQuick.Shapes
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
 import "Reschedule.js" as Resched
+import "PlainText.js" as PlainText
 import "TaskDates.js" as TaskDates
 
 // Today (heap 2, APP-260): the start screen. The date and one line of facts;
@@ -30,6 +31,7 @@ FocusScope {
     objectName: "today-view"
 
     signal eventClicked(string id, var occurrence)
+    signal eventEditRequested(var event, string initialField)
     signal createRequested(real startHour, real endHour, var day)
     signal taskClicked(string id)
     // "N tasks without a date": Tasks · List with that condition.
@@ -48,6 +50,8 @@ FocusScope {
     // The first-run screen (APP-271): a task made from its line, and where
     // tasks from elsewhere come in.
     signal firstTaskCreated(string id)
+    signal taskBoardRequested(string taskId)
+    signal firstKeysRequested()
     signal firstCaptureRequested(string raw, var rejected)
     signal connectRequested()
     signal importRequested()
@@ -109,6 +113,7 @@ FocusScope {
     // A small window (X-Oth-Small, DG-008): the side goes under the day, its
     // blocks side by side in three columns, the rows one line each.
     readonly property bool stacked: Theme.compactAt(Window.width)
+    readonly property bool shortWindow: root.height > 0 && root.height < Theme.px(625)
     // Very narrow beside-IDE window (~420–560px): fold stacked side sections
     // into 1 clean vertical column instead of 3 clipped columns.
     readonly property bool veryNarrow: root.stacked && root.width < Theme.px(560)
@@ -127,13 +132,19 @@ FocusScope {
         else root._dirtyWhileInactive = true;
     }
     onActiveViewChanged: {
+        if (!root.activeView && firstPlanPopup.visible) firstPlanPopup.close();
         if (root.activeView && root._dirtyWhileInactive) {
             root._dirtyWhileInactive = false;
             root._rev++;
         }
     }
-    onDayChanged: root._bumpRev()
-    onAllProfilesChanged: root._bumpRev()
+    // The initial snapshot already reads day and allProfiles. Their first
+    // binding evaluation must not synchronously invalidate firstRun while
+    // it is reading that same snapshot.
+    property bool _ready: false
+    Component.onCompleted: root._ready = true
+    onDayChanged: if (root._ready) root._bumpRev()
+    onAllProfilesChanged: if (root._ready) root._bumpRev()
     // A single pull may touch hundreds of cards. Rebuild once after the
     // batch, and update inactive pages only when they are shown again.
     function requestRefresh() {
@@ -168,6 +179,7 @@ FocusScope {
         function onProfilesChanged() { if (root.allProfiles) root.requestRefresh(); }
         function onActiveProfileChanged() {
             reminderPicker.close();
+            if (firstPlanPopup.visible) firstPlanPopup.close();
             root.clearCursor();
             root._bumpRev();
         }
@@ -188,14 +200,15 @@ FocusScope {
     property var _cachedDayData: AppController.todayData(root.day, root.allProfiles)
     on_RevChanged: root._cachedDayData = AppController.todayData(root.day, root.allProfiles)
     readonly property var dayData: root._cachedDayData
-    // Until the first task (APP-271): the input line, three keys, and the
-    // way in for tasks that live elsewhere — instead of a tour. Closed
+    // Until the first task (APP-271): the input line and a menu for tasks
+    // that live elsewhere. Closed
     // before a task was made, it is here again on the next start.
     // With "Today shows: all profiles" another profile's day is still a day:
     // the first-run page hid it while this profile was empty (A1-17).
     readonly property bool firstRun: !AppController.welcomeSeen && AppController.activeProfileId !== "tabless-example"
+                                     && root.dayEmpty && !root.inProgress.length
+                                     && !(root.dayData.deadlines || []).length && !(root.dayData.overdue || []).length
                                      && root._rev >= 0 && AppController.tasks.rowCount() === 0
-                                     && !(root.allProfiles && (!root.dayEmpty || root.inProgress.length > 0))
     readonly property real nowHour: {
         const n = root._rev >= 0 ? new Date() : new Date();
         return n.getHours() + n.getMinutes() / 60;
@@ -253,6 +266,13 @@ FocusScope {
         if (off === 1) return I18n.t("quick.day.tomorrow");
         if (off < 0) return I18n.t("today.dueWasOn").arg(I18n.fmtDate(dd, "dayMonth"));
         return I18n.fmtDate(dd, "weekdayDay");
+    }
+    function _duePassed(t) {
+        if (!t || !t.due) return false;
+        const day = new Date(t.due);
+        const offset = root._daysFromToday(day);
+        return offset < 0 || (offset === 0 && !!t.dueHasTime
+            && day.getHours() * 60 + day.getMinutes() < Math.round(root.nowHour * 60));
     }
     function _hm(h) {
         const hh = Math.floor(h + 1e-6), mm = Math.round((h - hh) * 60);
@@ -394,7 +414,7 @@ FocusScope {
         if (root.isToday && !root.meetingOn && root.nowHour >= d.fromHour && root.nowHour <= Math.max(d.toHour, d.workEnd))
             out.push({ kind: "now", start: root.nowHour });
         if (d.workday) out.push({ kind: "end", start: d.workEnd });
-        const order = { allday: 0, free: 1, meeting: 2, task: 2, now: 3, end: 4 };
+        const order = { allday: 0, meeting: 1, task: 1, now: 2, free: 3, end: 4 };
         out.sort((a, b) => a.start - b.start || order[a.kind] - order[b.kind]);
         return out;
     }
@@ -413,7 +433,25 @@ FocusScope {
     }
     readonly property var lead: root._leadIdx >= 0 ? root.inProgress[root._leadIdx] : null
     readonly property var otherInProgress: root.inProgress.filter((t, i) => i !== root._leadIdx)
-    readonly property var _ipLines: root.cards ? root.otherInProgress : root.inProgress
+    // Keep an active timer / checked-out task and any work that isn't
+    // already visible. A closed or customised timeline is a different case.
+    readonly property var _onTimeline: {
+        const ids = new Set();
+        if (Workspace.todayShowTimeline)
+            for (const row of root.rows)
+                if (row.kind === "task" && !row.block.reminder && !row.block.dayOnly && !row.block.unfinished)
+                    ids.add(root._rowKey(row));
+        return ids;
+    }
+    function _showProgressTask(t) {
+        return !!t && (root._isOther(t) || t.isTiming || t.repo || !root._onTimeline.has(root._rowKey({kind: "task", block:t})));
+    }
+    readonly property bool showLead: root.cards && !!root.lead && root._showProgressTask(root.lead)
+    readonly property var _ipLines: (root.showLead ? root.otherInProgress : root.inProgress).filter(t => root._showProgressTask(t))
+
+    function toggleTimer(t) {
+        if (t && !root._isOther(t)) TaskTimer.request(root.Window.window, t.id, true);
+    }
     readonly property int _ipCap: 5
     property bool _ipAll: false
     readonly property int _dlCap: 8
@@ -531,13 +569,26 @@ FocusScope {
     property bool cursorVisible: false
     property string cursorKey: ""
     property int _cursorIdx: 0
-    readonly property bool cardMenuOpen: menuHost.menuOpen
+    readonly property bool cardMenuOpen: menuHost.menuOpen || todayCi.visible || eventMenu.visible || eventMenu.lengthsMenu.visible
+    CiPopover { id: todayCi }
+    SeriesScopeDialog { id: scopeAsk }
+    readonly property alias meetingMenu: eventMenu
+    CalendarEventMenu {
+        id: eventMenu
+        viewName: "today"
+        viewActive: root.activeView
+        scopePrompt: scopeAsk
+        onOpenRequested: (event, field) => root.eventEditRequested(event, field)
+    }
     function _rowKey(r) {
         if (!r || !r.block) return "";
         // One key per row (IDIOT-CAL-7): the two parts of a meeting across
         // midnight share an id, and j looped back to the first of them.
         const b = r.block;
-        return (b.reminder ? "reminder:" : r.kind === "task" ? "task:" : "event:") + (b.profileId ? b.profileId + ":" : "") + b.id + (b.fromPrevDay ? ":prev" : "") + (b.toNextDay ? ":next" : "");
+        return (b.reminder ? "reminder:" : r.kind === "task" ? "task:" : "event:")
+            + (b.profileId ? b.profileId + ":" : "") + b.id
+            + (r.kind !== "task" && b.occurrence ? "@" + b.occurrence : "")
+            + (b.fromPrevDay ? ":prev" : "") + (b.toNextDay ? ":next" : "");
     }
     function _items() {
         const out = [];
@@ -548,7 +599,11 @@ FocusScope {
         }
         // Past the day's last row, the "N without a date" link (A1-2): it
         // was 29 Tab presses away.
-        if ((root.dayData.undated || 0) > 0 && !root.firstRun)
+        if (emptyUndated.firstLocal) {
+            const task = emptyUndated.single;
+            out.push({ kind: "task", id: task.id, key: "task:" + task.id, row: -1,
+                block: { id: task.id, title: task.title, dayOnly: true } });
+        } else if ((root.dayData.undated || 0) > 0 && !root.firstRun && Workspace.todayWidgetVisible("undated"))
             out.push({ kind: "undated", id: "", key: "undated", row: -1, block: null });
         return out;
     }
@@ -625,7 +680,27 @@ FocusScope {
         if (it && it.kind === "task" && !root._isOther(it.block)) AppController.toggleTaskSelection(it.id);
         else if (!it) root.moveCursor(0, 0);
     }
+    function openCursorCi() {
+        const id = root._actionCardId();
+        if (!id || !AppController.ciOf(id).state) return;
+        const item = root._cursorItem();
+        const anchor = item && item.row >= 0 ? dayList.itemAtIndex(item.row) : null;
+        todayCi.openAt(anchor || dayList, id);
+    }
+    function archiveCursor() {
+        if (AppController.selectionCount > 0) {
+            AppController.setSelectedTasksArchived(true);
+            return;
+        }
+        const id = root._actionCardId();
+        if (id) AppController.setArchived(id, true);
+    }
+    function openCursorEventMenu(): bool {
+        const it = root._cursorItem();
+        return !!it && it.kind === "event" && eventMenu.showFor(it.id, it.block.occurrence, dayList.itemAtIndex(it.row) || dayList);
+    }
     function openCursorMenu() {
+        if (root.openCursorEventMenu()) return;
         const id = root._actionCardId();
         if (!id) return;
         menuHost.taskId = id;
@@ -670,6 +745,34 @@ FocusScope {
             if (restore && root.activeView && root.visible) root.forceActiveFocus();
         }
     }
+    DatePickerPopup {
+        id: firstPlanPopup
+        objectName: "today-first-plan-picker"
+        property string owner: ""
+        property var reviewed: null
+        withTimes: true
+        anchors.centerIn: QQC.Overlay.overlay
+        onPickedAt: (value, timed) => {
+            if (!opened || !root.activeView || owner !== AppController.activeProfileId || !reviewed) return;
+            const task = emptyUndated.currentTask();
+            if (!task || task.id !== reviewed.id || task.title !== reviewed.title || task.status !== reviewed.status
+                    || !AppController.rescheduleTask(reviewed.id, "scheduled", value, timed)) {
+                AppController.showToast(I18n.t("first.changed"));
+                return;
+            }
+            AppController.selectedDate = value;
+            root.requestRefresh();
+        }
+        onClosed: {
+            const restore = firstPlanPopup.owner === AppController.activeProfileId;
+            firstPlanPopup.reviewed = null;
+            firstPlanPopup.owner = "";
+            if (!restore || !root.activeView || !root.visible) return;
+            if (firstPlan.visible && emptyUndated.currentTask()) firstPlan.forceActiveFocus(Qt.TabFocusReason);
+            else root.forceActiveFocus();
+        }
+    }
+
     // Shift H / L: the task a day earlier / later (the cursor follows);
     // Shift J / K: a grid step; Ctrl Shift J / K: its block longer / shorter.
     function moveSelectionOrCard(dx) {
@@ -726,11 +829,11 @@ FocusScope {
         // The sheets' main padding (R4-001): bold 28/36 (H2-Today, H2-First),
         // quiet 40/48 (H2-Today-Calm, Q-First), a small window 26/32
         // (N/X-Oth-Small).
-        readonly property int _side: root.stacked ? Theme.sp3xl + Theme.spMd
+        readonly property int _side: root.veryNarrow ? Theme.spMd : root.stacked ? Theme.sp2xl
             : root.plain ? 2 * Theme.sp3xl : Theme.sp3xl + Theme.spXl
         anchors.leftMargin: _side
         anchors.rightMargin: _side
-        anchors.topMargin: root.stacked ? Theme.sp2xl + Theme.spLg
+        anchors.topMargin: root.shortWindow ? Theme.spLg : root.stacked ? Theme.sp2xl + Theme.spLg
             : root.plain ? Theme.sp3xl + Theme.sp2xl : Theme.sp2xl + Theme.spXl
         spacing: 0
 
@@ -764,7 +867,7 @@ FocusScope {
             Layout.fillWidth: true
             // Leave spare height to the day or the first task's scroll area.
             Layout.fillHeight: false
-            Layout.bottomMargin: root.plain && !root.stacked ? Theme.sp3xl + Theme.spXl : Theme.sp2xl
+            Layout.bottomMargin: root.shortWindow ? Theme.spMd : root.plain && !root.stacked ? Theme.sp3xl + Theme.spXl : Theme.sp2xl
             spacing: Theme.spXs
             readonly property bool twoRows: todayMainCol.width < Theme.px(490)
             readonly property bool noteInMenu: root.stacked || todayMainCol.width < Theme.px(640)
@@ -772,7 +875,7 @@ FocusScope {
             // The eyebrow: "Сегодня" in bold; quiet draws none (R2-003,
             // H2-Today-Calm): the date alone heads the day.
             RowLayout {
-                visible: !Style.plainRows && (!root.stacked || !root.isToday || root.dayData.workday === false)
+                visible: !Style.plainRows && ((!root.stacked && !root.shortWindow) || !root.isToday || root.dayData.workday === false)
                 // One space's width before the dot, as after it: spMd
                 // plus the "· " read as a double gap (EYES-9).
                 spacing: Theme.spXs
@@ -933,11 +1036,11 @@ FocusScope {
                 spacing: Theme.spMd
                 Text {
                     objectName: "today-facts"
-                    visible: !root.firstRun || root.plain
+                    readonly property string factsText: root._facts()
+                    visible: !root.firstRun && (!emptyUndated.firstLocal || !!coverage.notice || !!factsText)
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
-                    text: root.firstRun ? I18n.t("first.emptySub")
-                        : root._facts().length > 0 ? root._facts() : I18n.t(coverage.notice ? "calendar.empty.incomplete" : "today.nothing")
+                    text: factsText || I18n.t(coverage.notice ? "calendar.empty.incomplete" : "today.nothing")
                     color: root.plain || !Style.factsLine ? Theme.textDim : Theme.textMuted
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsMd
@@ -1014,35 +1117,99 @@ FocusScope {
             }
         }
 
-        // Priority 2 (OFF by default): Deep Work Budget bar.
-        RowLayout {
+        // Offer the exact local reservation, including the two-hour cap.
+        // The menu keeps an immutable proposal, so a sync cannot retarget
+        // a click to a different free interval or profile.
+        Flow {
             id: deepWorkBar
             objectName: "today-deep-work-bar"
             Layout.fillWidth: true
             Layout.bottomMargin: Theme.spMd
             readonly property var summary: root.activeView && root.isToday && root._rev >= 0 && AppController.devTools.deepWorkBudget === true
                                            ? AppController.deepWorkSummary(AppController.selectedDate) : ({ count: 0 })
+            readonly property var offers: (summary.slots || []).filter(it => it.reserveEnd > it.start)
+            readonly property var preferred: offers.find(it => it.start === summary.bestStart) || null
             visible: !root.firstRun && root.isToday && AppController.devTools.deepWorkBudget === true
-            spacing: Theme.spMd
+            spacing: Theme.spSm
+            function interval(slot) {
+                return slot ? root._hm(slot.start) + "–" + root._hm(slot.reserveEnd) : "";
+            }
+            function reserve(slot, owner, day) {
+                if (!slot || owner !== AppController.activeProfileId || !root.activeView || !root.isToday ||
+                        !root._sameDay(day, AppController.today)) {
+                    AppController.showToast(I18n.t("today.deepWork.changed"));
+                    return;
+                }
+                const times = interval(slot);
+                // Recheck the gap in the controller before creating the event.
+                if (AppController.protectFocusBlock(day, slot.start, slot.reserveEnd, ""))
+                    AppController.showToast(I18n.t("today.deepWork.protected").arg(times));
+                root.requestRefresh();
+            }
             Text {
+                visible: !deepWorkBar.preferred || deepWorkBar.width >= implicitWidth + focusActions.implicitWidth + Theme.spMd
+                width: Math.min(implicitWidth, deepWorkBar.width)
+                height: Math.max(implicitHeight, focusActions.implicitHeight)
+                verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
-                text: deepWorkBar.summary.count > 0
-                      ? I18n.t("today.deepWork.summary").arg(deepWorkBar.summary.count).arg(deepWorkBar.summary.bestLabel || "")
+                text: deepWorkBar.preferred
+                      ? I18n.t("today.deepWork.summary").arg(deepWorkBar.offers.length)
                       : I18n.t("today.deepWork.none")
                 color: Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
+                wrapMode: Text.Wrap
             }
-            PillButton {
-                objectName: "today-deep-work-protect"
-                small: true
-                visible: deepWorkBar.summary.count > 0
-                text: I18n.t("today.deepWork.protect")
-                onClicked: AppController.protectFocusBlock(AppController.selectedDate,
-                                                           deepWorkBar.summary.bestStart,
-                                                           deepWorkBar.summary.bestEnd, "")
+            Row {
+                id: focusActions
+                visible: !!deepWorkBar.preferred
+                spacing: Theme.spXs
+                PillButton {
+                    id: primaryFocus
+                    objectName: "today-deep-work-protect"
+                    small: true
+                    text: I18n.t("today.deepWork.protect").arg(deepWorkBar.interval(deepWorkBar.preferred))
+                    actionHint: I18n.t("today.deepWork.hint").arg(deepWorkBar.interval(deepWorkBar.preferred))
+                    property var pressedSlot: null
+                    onPressed: pressedSlot = {slot:deepWorkBar.preferred, owner:AppController.activeProfileId, day:root.day}
+                    onCanceled: pressedSlot = null
+                    onClicked: {
+                        const proposal = pressedSlot || {slot:deepWorkBar.preferred, owner:AppController.activeProfileId, day:root.day};
+                        pressedSlot = null;
+                        deepWorkBar.reserve(proposal.slot, proposal.owner, proposal.day);
+                    }
+                }
+                IconButton {
+                    id: chooseFocus
+                    objectName: "today-deep-work-others"
+                    visible: deepWorkBar.offers.length > 1
+                    glyph: "▾"
+                    label: I18n.t("today.deepWork.choose")
+                    onActivated: {
+                        focusTimes.owner = AppController.activeProfileId;
+                        focusTimes.day = root.day;
+                        focusTimes.snapshot = deepWorkBar.offers.filter(it => it.start !== deepWorkBar.summary.bestStart);
+                        focusTimes.popup(primaryFocus, 0, primaryFocus.height);
+                    }
+                }
             }
-            Item { Layout.fillWidth: true }
+            AppMenu {
+                id: focusTimes
+                objectName: "today-deep-work-menu"
+                property string owner: ""
+                property date day
+                property var snapshot: []
+                Instantiator {
+                    model: focusTimes.snapshot
+                    delegate: AppMenuItem {
+                        required property var modelData
+                        text: I18n.t("today.deepWork.protect").arg(deepWorkBar.interval(modelData))
+                        onTriggered: deepWorkBar.reserve(modelData, focusTimes.owner, focusTimes.day)
+                    }
+                    onObjectAdded: (index, item) => focusTimes.insertItem(index, item)
+                    onObjectRemoved: (index, item) => focusTimes.removeItem(item)
+                }
+            }
         }
 
         Flickable {
@@ -1083,12 +1250,13 @@ FocusScope {
                         if (!root.visible || profile !== AppController.activeProfileId) return;
                         const index = root._items().findIndex(it => it.kind === "task" && it.id === id && !root._isOther(it.block));
                         root.focusView();
-                        if (index >= 0) root._placeIdx(index);
-                        else if (emptyUndCA.visible && emptyUndated.single && emptyUndated.single.id === id)
-                            emptyUndCA.forceActiveFocus();
+                        if (emptyUndCA.visible && emptyUndated.single && emptyUndated.single.id === id)
+                            emptyUndCA.forceActiveFocus(Qt.TabFocusReason);
+                        else if (index >= 0) root._placeIdx(index);
                     });
                 }
                 onReviewRequested: (raw, rejected) => root.firstCaptureRequested(raw, rejected)
+                onKeysRequested: root.firstKeysRequested()
                 onConnectRequested: root.connectRequested()
                 onImportRequested: root.importRequested()
                 onExampleRequested: root.exampleRequested()
@@ -1174,13 +1342,17 @@ FocusScope {
                 Layout.column: root._reversed ? 2 : 0
                 Layout.fillWidth: true
                 Layout.fillHeight: !root.stacked
-                Layout.maximumWidth: root.plain && !root._oneCol ? Theme.px(680) : -1
-                Layout.preferredWidth: root.plain && !root._oneCol ? Theme.px(680) : -1
-                Layout.preferredHeight: root.stacked ? dayList.contentHeight + Theme.spSm : -1
+                readonly property real readingWidth: Math.min(Theme.px(940),
+                    Math.max(Theme.px(680), (root.width - 2 * todayMainCol._side) * 0.62))
+                Layout.maximumWidth: root.plain && !root._oneCol ? readingWidth : -1
+                Layout.preferredWidth: root.plain && !root._oneCol ? readingWidth : -1
+                // In a single column the link and first-task actions precede
+                // the list. Its contentHeight alone cuts them out of the
+                // layout and places People over the inline task editor.
                 spacing: 0
 
                 SectionHeader {
-                    visible: !root.plain
+                    visible: !root.plain && !root.shortWindow
                     title: I18n.t("today.day")
                     titleColor: Theme.textDim
                 }
@@ -1193,24 +1365,42 @@ FocusScope {
                     id: emptyUndated
                     objectName: "today-empty"
                     readonly property var single: root.dayData.onlyUndated || null
+                    // The first task can be undated. Keep it actionable after
+                    // the creation toast ends, without also listing it at right.
+                    readonly property bool firstLocal: visible && !!single && root.isToday
+                        && !root.inProgress.length && AppController.tasks.rowCount() === 1 && !!currentTask()
+                    function currentTask() {
+                        if (!single || !single.id || single.profileId !== AppController.activeProfileId) return null;
+                        const task = AppController.taskById(single.id);
+                        return task.id === single.id && task.title === single.title && !task.externalProvider
+                            && !task.someday && !task.archived && !task.reminder && !Resched.valid(task.scheduledAt)
+                            && !Resched.valid(task.dueAt) && AppController.statusCategory(task.status) !== "done" ? task : null;
+                    }
                     visible: root.dayEmpty && (root.dayData.undated || 0) > 0
                              && (!single || single.profileId === AppController.activeProfileId)
-                    Layout.fillWidth: true
+                    Layout.fillWidth: !firstLocal
+                    Layout.alignment: Qt.AlignLeft
                     Layout.minimumWidth: 0
                     Layout.topMargin: root.plain ? 0 : Theme.spMd
                     Layout.bottomMargin: root.plain ? Theme.spSm : 0
                     textFormat: Text.PlainText
                     text: single ? I18n.t("today.onlyUndated").arg(single.title)
                                  : I18n.t("today.emptyUndated").arg(root.dayData.undated || 0)
+                    maximumLineCount: firstLocal ? 2 : 1
+                    wrapMode: firstLocal ? Text.Wrap : Text.NoWrap
                     elide: Text.ElideRight
                     color: single ? Theme.text : Theme.textDim
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsMd
-                    font.underline: emptyUndCA.hovered || emptyUndCA.keyboardFocused
+                    font.underline: firstLocal || emptyUndCA.hovered || emptyUndCA.keyboardFocused
+                    FocusRing {
+                        visible: emptyUndated.firstLocal && root.cursorVisible && root.cursorTaskId === emptyUndated.single.id
+                    }
                     ClickArea {
                         id: emptyUndCA
                         objectName: "today-empty-open"
                         label: emptyUndated.text
+                        showTip: emptyUndated.truncated
                         role: Accessible.Link
                         onActivated: {
                             const task = emptyUndated.single;
@@ -1220,6 +1410,45 @@ FocusScope {
                                        && AppController.taskById(task.id).id === task.id) {
                                 root.taskClicked(task.id);
                             }
+                        }
+                    }
+                }
+
+                Flow {
+                    visible: emptyUndated.firstLocal
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.spSm
+                    Layout.bottomMargin: Theme.spMd
+                    spacing: Theme.spSm
+                    PillButton {
+                        id: firstPlan
+                        objectName: "today-first-plan"
+                        text: I18n.t("first.schedule")
+                        onClicked: {
+                            const task = emptyUndated.currentTask();
+                            if (!task || !visible) return;
+                            firstPlanPopup.owner = AppController.activeProfileId;
+                            firstPlanPopup.reviewed = task;
+                            firstPlanPopup.openAt(root.day, root, false);
+                        }
+                    }
+                    PillButton {
+                        objectName: "today-first-done"
+                        text: I18n.t("taskmenu.done")
+                        actionHint: I18n.t("taskdoc.complete")
+                        onClicked: {
+                            const task = emptyUndated.currentTask();
+                            if (!task || !visible) return;
+                            AppController.toggleDone([task.id]);
+                            root.forceActiveFocus();
+                        }
+                    }
+                    PillButton {
+                        objectName: "today-first-board"
+                        text: I18n.t("first.board")
+                        onClicked: {
+                            const task = emptyUndated.currentTask();
+                            if (task && visible) root.taskBoardRequested(task.id);
                         }
                     }
                 }
@@ -1312,6 +1541,20 @@ FocusScope {
                                     DesktopField {
                                         id: inlineAddInput
                                         objectName: "today-inline-add"
+                                        readonly property string owner: AppController.activeProfileId
+                                        readonly property string draftKey: "today/" + Qt.formatDate(root.day, "yyyy-MM-dd")
+                                        property bool loading: true
+                                        function restore() {
+                                            loading = true;
+                                            text = owner ? (AppController.captureDraftFor(owner, draftKey).text || "") : "";
+                                            loading = false;
+                                        }
+                                        Component.onCompleted: restore()
+                                        onOwnerChanged: if (!loading) restore()
+                                        onDraftKeyChanged: if (!loading) restore()
+                                        onTextChanged: if (!loading && owner)
+                                            AppController.saveCaptureDraft(owner, text.trim().length ? {text:text} : {}, draftKey)
+                                        Accessible.name: placeholderText
                                         Layout.fillWidth: true
                                         background: Item {}
                                         color: Theme.text
@@ -1322,18 +1565,25 @@ FocusScope {
                                         selectByMouse: true
                                         Keys.onEscapePressed: (e) => {
                                             e.accepted = true;
+                                            inlineAddInput.focus = false;
                                             root.forceActiveFocus();
+                                        }
+                                        Keys.onPressed: (e) => {
+                                            if (e.isAutoRepeat && (e.key === Qt.Key_Return || e.key === Qt.Key_Enter)) e.accepted = true;
                                         }
                                         onAccepted: {
                                             const raw = inlineAddInput.text.trim();
                                             if (raw.length === 0) return;
                                             const draft = AppController.quickTaskDraft(raw, root.day);
-                                            if (String(draft.title || "").trim().length === 0) return;
+                                            if (String(draft.title || "").trim().length === 0) {
+                                                AppController.showToast(I18n.t("quick.hint.empty"));
+                                                return;
+                                            }
                                             if (!draft.scheduledAt || isNaN(new Date(draft.scheduledAt).getTime())) {
                                                 draft.scheduledAt = new Date(root.day.getFullYear(), root.day.getMonth(), root.day.getDate());
                                                 draft.scheduledHasTime = false;
                                             }
-                                            if (AppController.saveTask(draft)) {
+                                            if (AppController.saveCapturedTask(draft, {})) {
                                                 inlineAddInput.text = "";
                                                 root._rev++;
                                                 root.firstTaskCreated(draft.id);
@@ -1366,8 +1616,8 @@ FocusScope {
                 Layout.column: !root._oneCol && !root._reversed && Workspace.todayShowTimeline ? 1 : 0
                 Layout.alignment: Qt.AlignTop
                 Layout.preferredWidth: root._oneCol || !Workspace.todayShowTimeline ? -1
-                                     : root.plain ? Math.min(Theme.px(320), root.width * 0.3)
-                                     : Math.min(Theme.px(470), root.width * 0.38)
+                                     : root.plain ? Math.min(Theme.px(555), root.width * 0.34)
+                                     : Math.min(Theme.px(560), root.width * 0.38)
                 Layout.fillWidth: root._oneCol || !Workspace.todayShowTimeline
                 Layout.fillHeight: !root.stacked
                 Layout.preferredHeight: root.stacked ? side.implicitHeight : -1
@@ -1382,10 +1632,11 @@ FocusScope {
                     height: side.implicitHeight
                 GridLayout {
                     id: side
-                    // Stacked, the columns keep their own width (R3-014); in a very
-                    // narrow beside-IDE window (< 560px) fold cleanly into 1 column.
-                    width: root.stacked && !root.veryNarrow ? Math.min(implicitWidth, parent.width) : parent.width
-                    columns: root.stacked && !root.veryNarrow ? 3 : 1
+                    // Use all the width below the day. Keep one readable column
+                    // for every section that actually fits at this UI scale.
+                    width: parent.width
+                    columns: root.stacked ? Math.max(1, Math.min(3, Math.floor((width + columnSpacing)
+                        / (Theme.px(256) + columnSpacing)))) : 1
                     rowSpacing: root.plain ? Theme.sp2xl : Theme.sp2xl + Theme.spSm
                     columnSpacing: Theme.sp3xl
 
@@ -1394,10 +1645,9 @@ FocusScope {
                         id: inProgressCol
                         objectName: "today-inprogress"
                         Layout.alignment: Qt.AlignTop
-                        // Stacked: packed at natural width, like flex-wrap (R3-014).
-                        Layout.preferredWidth: root.stacked && !root.veryNarrow ? Theme.px(220) : -1
-                        Layout.fillWidth: !root.stacked || root.veryNarrow
-                        visible: Workspace.todayWidgetVisible("inProgress") && root.inProgress.length > 0
+                        Layout.preferredWidth: root.stacked && !root.veryNarrow ? Theme.px(280) : -1
+                        Layout.fillWidth: true
+                        visible: Workspace.todayWidgetVisible("inProgress") && (root.showLead || root._ipLines.length > 0)
                         spacing: root.cards ? Theme.spMd : Theme.spSm
                         SideHead { text: I18n.t(root.cards ? "today.inProgress" : "today.q.inProgress") }
 
@@ -1405,7 +1655,7 @@ FocusScope {
                         Rectangle {
                             id: leadCard
                             objectName: "today-lead"
-                            visible: root.cards && !!root.lead
+                            visible: root.showLead
                             Layout.fillWidth: true
                             readonly property var t: root.lead || ({})
                             readonly property var pr: leadCard.t.repo && leadCard.t.repo.pr ? leadCard.t.repo.pr : null
@@ -1417,6 +1667,7 @@ FocusScope {
                             border.color: Theme.withAlpha(Theme.accent, 0.34)
                             ColumnLayout {
                                 id: leadCol
+                                z: 1
                                 anchors.fill: parent
                                 anchors.leftMargin: Theme.spXl
                                 anchors.rightMargin: Theme.spXl
@@ -1439,10 +1690,12 @@ FocusScope {
                                     }
                                 }
                                 RowLayout {
+                                    Layout.fillWidth: true
                                     Layout.leftMargin: Theme.statusRingSize + Theme.spMd
                                     spacing: Theme.spLg
                                     Text {
-                                        Layout.maximumWidth: leadCard.width * 0.53
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         textFormat: Text.PlainText
                                         text: leadCard.t.key || leadCard.t.id || ""
                                         elide: Text.ElideLeft
@@ -1454,6 +1707,8 @@ FocusScope {
                                     Text {
                                         objectName: "today-lead-profile"
                                         visible: root._isOther(leadCard.t)
+                                        Layout.maximumWidth: leadCard.width * 0.4
+                                        elide: Text.ElideRight
                                         textFormat: Text.PlainText
                                         text: leadCard.t.profileName || ""
                                         color: Theme.textMuted
@@ -1463,6 +1718,8 @@ FocusScope {
                                     MrDots {
                                         id: leadDots
                                         objectName: "today-lead-mr"
+                                        inspectable: true
+                                        onInspectRequested: todayCi.openAt(leadDots, leadCard.t.id)
                                         task: !root._isOther(leadCard.t) && leadCard.t.id ? AppController.taskById(leadCard.t.id) : null
                                     }
                                     Text {
@@ -1473,32 +1730,36 @@ FocusScope {
                                         font.family: Theme.fontMono
                                         font.pixelSize: Theme.fsXs
                                     }
-                                    Item { Layout.fillWidth: true }
                                     TimerMark { visible: !!leadCard.t.isTiming; task: leadCard.t }
+                                    Item {
+                                        visible: leadActions.visible
+                                        implicitWidth: leadActions.implicitWidth
+                                        implicitHeight: leadActions.implicitHeight
+                                    }
                                 }
                             }
                             ClickArea { id: leadCA; label: leadCard.t.title || ""; onActivated: root._openTask(leadCard.t) }
                             // Inline quick focus & done actions floating cleanly above ClickArea
                             Row {
+                                id: leadActions
                                 z: 2
                                 anchors.right: parent.right; anchors.bottom: parent.bottom
-                                anchors.rightMargin: Theme.spLg; anchors.bottomMargin: Theme.spLg
+                                anchors.rightMargin: Theme.spXl; anchors.bottomMargin: Theme.spLg
                                 visible: !root._isOther(leadCard.t) && (leadCard.t.id || "").length > 0 && !leadCard.t.isTiming
                                 spacing: Theme.spXs
                                 PillButton {
                                     objectName: "today-lead-focus"
                                     small: true
                                     primary: true
-                                    text: I18n.t("today.startFocus")
-                                    onClicked: {
-                                        if (leadCard.t.id) AppController.startTaskTimer(leadCard.t.id);
-                                        root._rev++;
-                                    }
+                                    text: I18n.t("today.startTimer")
+                                    onClicked: root.toggleTimer(leadCard.t)
                                 }
                                 PillButton {
                                     objectName: "today-lead-done"
                                     small: true
-                                    text: "✓"
+                                    text: ""
+                                    actionHint: leadCard.t.id && !root._isOther(leadCard.t) ? IntegrationActivity.completionFor([leadCard.t.id], false) : ""
+                                    contentItem: Icon { name: "check"; size: Theme.fsSm; color: Theme.text }
                                     onClicked: if (leadCard.t.id) AppController.toggleDone([leadCard.t.id])
                                 }
                             }
@@ -1531,7 +1792,10 @@ FocusScope {
                                     ClickArea { label: parent.text; onActivated: root._openTask(ipRow.modelData) }
                                 }
                                 MrDots {
+                                    id: progressDots
                                     objectName: "today-inprogress-mr"
+                                    inspectable: true
+                                    onInspectRequested: todayCi.openAt(progressDots, ipRow.modelData.id)
                                     task: !root._isOther(ipRow.modelData) && ipRow.modelData.id ? AppController.taskById(ipRow.modelData.id) : null
                                 }
                                 // Whose it is, when it is another profile's (A1-17).
@@ -1568,9 +1832,8 @@ FocusScope {
                         id: deadlinesCol
                         objectName: "today-deadlines"
                         Layout.alignment: Qt.AlignTop
-                        // Stacked: packed at natural width, like flex-wrap (R3-014).
-                        Layout.preferredWidth: root.stacked && !root.veryNarrow ? Theme.px(220) : -1
-                        Layout.fillWidth: !root.stacked || root.veryNarrow
+                        Layout.preferredWidth: root.stacked && !root.veryNarrow ? Theme.px(280) : -1
+                        Layout.fillWidth: true
                         // Shown while either tab has something, so an empty
                         // tab is never a dead end: the other one is a Tab away.
                         visible: Workspace.todayWidgetVisible("deadlines") && ((root.dayData.deadlines || []).length > 0 || (root.dayData.overdue || []).length > 0)
@@ -1757,11 +2020,10 @@ FocusScope {
                                         if (t.profileName) p.push(t.profileName);
                                         return root.stacked ? "" : p.join(" · ");
                                     }
-                                    // Under a day's heading only the hour is new;
-                                    // "Срок сегодня" in bold keeps its word.
-                                    when: dlRow.isDay ? "" : root.dlTab === "upcoming" ? (dlRow.t.dueHasTime ? I18n.fmtTime(new Date(dlRow.t.due)) : "")
-                                                                                        : (!root.cards ? "" : root._dueWord(dlRow.t.due))
-                                    whenSignal: !dlRow.isDay && root._daysFromToday(new Date(dlRow.t.due)) <= 0
+                                    // A timed deadline always says when. A future hour today is not overdue.
+                                    when: dlRow.isDay ? "" : dlRow.t.dueHasTime ? I18n.fmtTime(new Date(dlRow.t.due))
+                                        : root.dlTab === "upcoming" || root.isToday ? "" : root._dueWord(dlRow.t.due)
+                                    whenSignal: !dlRow.isDay && root._duePassed(dlRow.t)
                                 }
                             }
                         }
@@ -1790,12 +2052,19 @@ FocusScope {
                         id: peopleBox
                         objectName: "today-people"
                         Layout.alignment: Qt.AlignTop
-                        // Stacked: packed at natural width, like flex-wrap (R3-014).
-                        Layout.preferredWidth: root.stacked && !root.veryNarrow ? Theme.px(220) : -1
-                        Layout.fillWidth: !root.stacked || root.veryNarrow
+                        Layout.preferredWidth: root.stacked && !root.veryNarrow ? Theme.px(280) : -1
+                        Layout.fillWidth: true
                         visible: Workspace.todayWidgetVisible("people") && Style.todayExtras !== "hidden"
                         spacing: root.cards ? 0 : Theme.spSm
                         property bool open: Style.todayExtras === "open" && !root.stacked
+                        readonly property var duplicateNames: {
+                            const seen = new Set(), duplicate = new Set();
+                            for (const p of root.people) {
+                                if (seen.has(p.name)) duplicate.add(p.name);
+                                seen.add(p.name);
+                            }
+                            return duplicate;
+                        }
                         readonly property bool folding: !root.cards && root.people.length > 0
                         readonly property bool shown: peopleBox.open || !peopleBox.folding
                         // Bold: a heading. Quiet: "▸ Кому написать · 2".
@@ -1812,7 +2081,6 @@ FocusScope {
                                 id: foldRow
                                 spacing: Theme.spSm
                                 Icon {
-                                    visible: !root.stacked
                                     anchors.verticalCenter: parent.verticalCenter
                                     name: peopleBox.open ? "chevron-down" : "chevron-right"
                                     size: Theme.fsSm
@@ -1834,19 +2102,13 @@ FocusScope {
                                 onActivated: peopleBox.open = !peopleBox.open
                             }
                         }
-                        Text {
-                            visible: root.stacked && !peopleBox.open && root.people.length > 0
-                            textFormat: Text.PlainText
-                            text: I18n.t("today.collapsed")
-                            color: Theme.textDim
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsMd
-                        }
                         Repeater {
                             model: peopleBox.shown ? root.people : []
                             delegate: RowLayout {
                                 id: pr
                                 required property var modelData
+                                readonly property string displayName: modelData.name + (peopleBox.duplicateNames.has(modelData.name) ? " · @" + modelData.id : "")
+                                readonly property string wroteText: I18n.t(modelData.replyOwed ? "people.answered" : "today.wrote")
                                 Layout.fillWidth: true
                                 Layout.topMargin: root.cards ? Theme.spSm : 0
                                 Layout.bottomMargin: root.cards ? Theme.spSm : 0
@@ -1874,8 +2136,8 @@ FocusScope {
                                 Text {
                                     Layout.fillWidth: true
                                     text: root.cards
-                                          ? "<b>" + pr.modelData.name + "</b>" + (pr.modelData.question ? " <font color=\"" + Theme.textDim + "\">— " + pr.modelData.question + "</font>" : "")
-                                          : pr.modelData.name + (pr.modelData.question ? " — " + pr.modelData.question : "")
+                                        ? "<b>" + PlainText._esc(pr.displayName) + "</b>" + (pr.modelData.question ? " <font color=\"" + Theme.textMuted + "\">— " + PlainText._esc(pr.modelData.question) + "</font>" : "")
+                                        : pr.displayName + (pr.modelData.question ? " — " + pr.modelData.question : "")
                                     textFormat: root.cards ? Text.StyledText : Text.PlainText
                                     elide: Text.ElideRight
                                     color: root.cards ? Theme.text : Theme.textMuted
@@ -1883,7 +2145,8 @@ FocusScope {
                                     font.pixelSize: Theme.fsMd
                                     ClickArea {
                                         objectName: "today-person-open"
-                                        label: pr.modelData.name
+                                        label: [pr.displayName, pr.modelData.question].filter(Boolean).join(" — ")
+                                        tip: label
                                         onActivated: root.peopleRequested(pr.modelData.id)
                                     }
                                 }
@@ -1892,20 +2155,20 @@ FocusScope {
                                 PillButton {
                                     objectName: "today-wrote"
                                     visible: root.cards
-                                    text: I18n.t("today.wrote")
+                                    text: pr.wroteText
                                     onClicked: AppController.setPersonState(pr.modelData.id, "pinged")
                                 }
                                 Text {
                                     objectName: "today-wrote-link"
                                     visible: !root.cards
                                     textFormat: Text.PlainText
-                                    text: I18n.t("today.q.wrote")
+                                    text: pr.modelData.replyOwed ? pr.wroteText : I18n.t("today.q.wrote")
                                     color: wroteCA.hovered ? Theme.text : Theme.textDim
                                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsSm
                                     font.underline: true
-                                    ClickArea { id: wroteCA; label: I18n.t("today.wrote"); onActivated: AppController.setPersonState(pr.modelData.id, "pinged") }
+                                    ClickArea { id: wroteCA; label: pr.wroteText; onActivated: AppController.setPersonState(pr.modelData.id, "pinged") }
                                 }
                             }
                         }
@@ -1929,7 +2192,8 @@ FocusScope {
                         id: undatedFooter
                         objectName: "today-undated"
                         // Quiet shows it too while the cursor is on it (A1-2).
-                        visible: Workspace.todayWidgetVisible("undated") && (root.cards || root.cursorKey === "undated" && root.cursorVisible) && (root.dayData.undated || 0) > 0
+                        visible: !emptyUndated.firstLocal && Workspace.todayWidgetVisible("undated")
+                            && (root.cards || root.cursorKey === "undated" && root.cursorVisible) && (root.dayData.undated || 0) > 0
                         FocusRing {
                             objectName: "today-undated-cursor"
                             visible: root.cursorVisible && root.cursorKey === "undated"
@@ -2305,6 +2569,8 @@ FocusScope {
     component TaskLine: Item {
         id: tl
         property var task: ({})
+        readonly property string completionLabel: tl.task.id && !root._isOther(tl.task)
+            ? IntegrationActivity.completionFor([tl.task.id], false) : ""
         property string sub: ""
         property string when: ""
         property bool whenSignal: false
@@ -2330,7 +2596,7 @@ FocusScope {
                 Layout.alignment: Qt.AlignTop
                 Layout.topMargin: Theme.spXs / 2
                 StatusRing { size: root.cards ? Theme.statusRingSize : Theme.statusRingSize - 2; category: tl.task.category || "todo" }
-                ClickArea { enabled: !root._isOther(tl.task); label: I18n.t("taskmenu.done"); shortcutId: "task.done"; onActivated: AppController.toggleDone([tl.task.id]) }
+                ClickArea { enabled: !root._isOther(tl.task); label: tl.completionLabel; shortcutId: "task.done"; onActivated: AppController.toggleDone([tl.task.id]) }
             }
             ColumnLayout {
                 Layout.fillWidth: true
@@ -2378,9 +2644,7 @@ FocusScope {
                         enabled: parent.parent.visible
                         label: tl.task.isTiming ? I18n.t("today.pauseFocus") : I18n.t("task.quickTimer")
                         onActivated: {
-                            if (tl.task.isTiming) AppController.stopTaskTimer(tl.task.id);
-                            else AppController.startTaskTimer(tl.task.id);
-                            root._rev++;
+                            root.toggleTimer(tl.task);
                         }
                     }
                 }
@@ -2392,7 +2656,7 @@ FocusScope {
                     ClickArea {
                         id: tlDoneCA
                         enabled: parent.parent.visible
-                        label: I18n.t("task.quickDone")
+                        label: tl.completionLabel
                         onActivated: AppController.toggleDone([tl.task.id])
                     }
                 }
@@ -2441,6 +2705,29 @@ FocusScope {
         required property int index
         width: ListView.view.width
         readonly property var b: dr.modelData.block || ({})
+        readonly property string completionLabel: !dr.meeting && dr.b.id && !root._isOther(dr.b)
+            ? IntegrationActivity.completionFor([dr.b.id], false) : ""
+        readonly property bool ownAlarm: !!dr.b.reminder && !root._isOther(dr.b) && dr.b.ownerId === AppController.activeProfileId
+        readonly property string markLabel: dr.ownAlarm ? TaskDates.reminderAction(dr.b.remindAt, AppController.today, dr.b.title) : dr.completionLabel
+        function activateMark() {
+            if (dr.meeting || root._isOther(dr.b)) return;
+            if (!dr.b.reminder) { AppController.toggleDone([dr.b.id]); return; }
+            if (!dr.ownAlarm) return;
+            const host = root.Window.window;
+            if (typeof host?.openScheduleFor === "function") host.openScheduleFor([dr.b.id], "scheduled", dr);
+            else root._chooseReminderTime(dr.b, root.day);
+        }
+        Component {
+            id: finishAlarm
+            PillButton {
+                objectName: "today-reminder-complete"
+                small: true
+                actionHint: dr.completionLabel
+                shortcutId: "task.done"
+                contentItem: Icon { name: "check"; size: Theme.fsMd; color: Theme.text }
+                onClicked: if (dr.ownAlarm) AppController.toggleDone([dr.b.id])
+            }
+        }
         readonly property bool item: dr.modelData.kind === "meeting" || dr.modelData.kind === "task" || dr.modelData.kind === "allday"
         readonly property bool meeting: dr.modelData.kind !== "task"
         readonly property string returnKey: dr.item ? root._rowKey(dr.modelData) : ""
@@ -2457,7 +2744,7 @@ FocusScope {
         implicitHeight: {
             const k = dr.modelData.kind;
             if (dr.item) {
-                if (root.stacked) return Theme.px(30);
+                if (root.stacked) return Math.max(Theme.px(30), plainBody.implicitHeight + 2 * Theme.sp2xs);
                 return root.plain ? plainBody.implicitHeight + 2 * Theme.spMd
                                   : Math.max(Theme.px(48), body.implicitHeight + 2 * Theme.spMd) + (dr.ongoing ? Theme.spSm : 0);
             }
@@ -2471,14 +2758,15 @@ FocusScope {
 
         Text {
             id: timeT
+            objectName: "today-time"
             visible: dr.item || !root.plain
             width: dr.timeW
             horizontalAlignment: Text.AlignRight
-            anchors.top: dr.item && !root.stacked ? parent.top : undefined
-            anchors.topMargin: dr.item ? (root.stacked ? 0 : root.plain ? Theme.spMd + Theme.spXs / 2 : Theme.spMd + Theme.spXs) : 0
-            anchors.verticalCenter: dr.item && !root.stacked ? undefined : parent.verticalCenter
+            y: dr.item && !root.stacked ? Theme.spMd + (root.plain ? Theme.spXs / 2 : Theme.spXs)
+                                        : Math.round((parent.height - height) / 2)
             textFormat: Text.PlainText
-            text: dr.modelData.kind === "allday" ? I18n.t("today.allDay")
+            text: dr.modelData.kind === "free" && root.isToday && dr.modelData.start === root.nowHour && !root.meetingOn ? ""
+                : dr.modelData.kind === "allday" ? I18n.t("today.allDay")
                 : dr.ongoing ? root._hm(root.nowHour)
                 : dr.b.someday ? root._somedayWord(dr.b)
                 : dr.b.unfinished ? I18n.fmtDate(new Date(dr.b.scheduledAt), "dayMonth")
@@ -2498,6 +2786,7 @@ FocusScope {
             objectName: "today-ongoing-since"
             visible: dr.ongoing && !root.stacked
             anchors.top: timeT.bottom
+            anchors.topMargin: Theme.sp2xs
             anchors.right: timeT.right
             textFormat: Text.PlainText
             text: I18n.t("today.ongoingSince").arg(root._hm(dr.b.fromPrevDay ? dr.b.realStart : dr.b.start))
@@ -2556,7 +2845,7 @@ FocusScope {
                     implicitWidth: Theme.statusRingSize; implicitHeight: Theme.statusRingSize
                     StatusRing { visible: !dr.b.reminder; category: dr.b.category || "todo" }
                     ReminderBell { visible: !!dr.b.reminder; block: dr.b }
-                    ClickArea { enabled: !root._isOther(dr.b); label: I18n.t("taskmenu.done"); onActivated: AppController.toggleDone([dr.b.id]) }
+                    ClickArea { enabled: !root._isOther(dr.b); label: dr.markLabel; shortcutId: dr.ownAlarm ? "task.schedule" : "task.done"; onActivated: dr.activateMark() }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -2605,10 +2894,11 @@ FocusScope {
                     spacing: Theme.spXs
                     readonly property string joinUrl: dr.meeting ? AppController.meetingJoinUrl(dr.b.id) : ""
                     readonly property bool soon: dr.meeting && root.isToday && (dr.ongoing || (dr.b.start >= root.nowHour && (dr.b.start - root.nowHour) * 60 <= 15))
-                    readonly property bool shown: dr.item && !root.stacked && (drHover.hovered || (soon && joinUrl.length > 0))
+                    readonly property bool shown: dr.item && (dr.ownAlarm || !root.stacked && (drHover.hovered || (soon && joinUrl.length > 0)))
                     visible: opacity > 0.01
                     opacity: shown ? 1 : 0
                     Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                    Loader { active: dr.ownAlarm && !root.plain; visible: active; sourceComponent: finishAlarm }
                     PillButton {
                         // Reveal secondary actions to the left of the stable
                         // right edge. Never replace Join under the pointer.
@@ -2629,28 +2919,36 @@ FocusScope {
                         onClicked: AppController.openExternalLink(drActions.joinUrl)
                     }
                     PillButton {
+                        id: rowTimer
                         objectName: "today-row-timer"
                         visible: !dr.meeting && !dr.b.reminder && !root._isOther(dr.b) && drHover.hovered
-                        text: visible && AppController.taskById(dr.b.id).isTiming ? "⏸" : "▶"
-                        onClicked: {
-                            const t = AppController.taskById(dr.b.id);
-                            if (t && t.isTiming) AppController.stopTaskTimer(dr.b.id);
-                            else AppController.startTaskTimer(dr.b.id);
-                            root._rev++;
-                        }
+                        readonly property bool timing: visible && root._rev >= 0 && !!AppController.taskById(dr.b.id).isTiming
+                        actionHint: I18n.t(timing ? "today.stopTimer" : "today.startTimer")
+                        contentItem: Icon { name: rowTimer.timing ? "pause" : "timer"; size: Theme.fsMd; color: Theme.text }
+                        onClicked: root.toggleTimer(dr.b)
                     }
                     PillButton {
                         objectName: "today-row-tomorrow"
                         visible: !dr.meeting && !dr.b.reminder && !root._isOther(dr.b) && drHover.hovered
-                        text: dr.b.unfinished ? I18n.t("today.toToday") : I18n.t("today.tomorrow")
+                        readonly property var plan: {
+                            if (!visible || dr.b.unfinished || root._rev < 0) return null;
+                            const t = AppController.taskById(dr.b.id);
+                            if (!t || !t.id) return null;
+                            const move = Resched.shiftByDays(t.scheduledAt, t.scheduledHasTime, 1, root.day, AppController.today);
+                            return {id:t.id, title:t.title || t.id, owner:AppController.activeProfileId,
+                                    at:move.when, timed:move.timed, label:I18n.fmtDate(move.when, "dayMonth")};
+                        }
+                        text: dr.b.unfinished ? I18n.t("today.toToday")
+                              : !plan || root._daysFromToday(plan.at) === 1 ? I18n.t("today.tomorrow")
+                              : I18n.t("today.shiftToDay").arg(plan.label)
+                        actionHint: I18n.t("today.shiftPlan").arg(I18n.fmtDate(plan ? plan.at : AppController.today, "short"))
                         onClicked: {
                             if (dr.b.unfinished) { root.planToday(dr.b); return; }
-                            const t = AppController.taskById(dr.b.id);
-                            if (!t || !t.id) return;
-                            const r = Resched.shiftByDays(t.scheduledAt, t.scheduledHasTime, 1, root.day, AppController.today);
-                            if (AppController.rescheduleTask(dr.b.id, "scheduled", r.when, r.timed)) {
+                            const p = plan;
+                            if (!p || p.owner !== AppController.activeProfileId || p.id !== dr.b.id) return;
+                            if (AppController.rescheduleTask(p.id, "scheduled", p.at, p.timed)) {
                                 root._rev++;
-                                AppController.showToast(I18n.t("today.tomorrowDone").arg(t.title || t.id));
+                                AppController.showToast(I18n.t("today.shiftedPlan").arg(p.label).arg(p.title));
                             }
                         }
                     }
@@ -2666,9 +2964,7 @@ FocusScope {
             anchors.left: timeT.right
             anchors.leftMargin: Theme.spLg
             anchors.right: parent.right
-            anchors.top: root.stacked ? undefined : parent.top
-            anchors.topMargin: Theme.spMd
-            anchors.verticalCenter: root.stacked ? parent.verticalCenter : undefined
+            y: root.stacked ? Math.round((parent.height - height) / 2) : Theme.spMd
             spacing: Theme.spLg
             Item {
                 visible: !root.stacked
@@ -2678,7 +2974,7 @@ FocusScope {
                 MeetingIcon { visible: dr.meeting; anchors.centerIn: parent; ink: dr.ongoing ? Theme.signalNow : Theme.textMuted }
                 StatusRing { visible: !dr.meeting && !dr.b.reminder; anchors.centerIn: parent; size: Theme.statusRingSize - 1; category: dr.b.category || "todo" }
                 ReminderBell { visible: !!dr.b.reminder; block: dr.b }
-                ClickArea { enabled: !dr.meeting && !root._isOther(dr.b); label: I18n.t("taskmenu.done"); onActivated: AppController.toggleDone([dr.b.id]) }
+                ClickArea { enabled: !dr.meeting && !root._isOther(dr.b); label: dr.markLabel; shortcutId: dr.ownAlarm ? "task.schedule" : "task.done"; onActivated: dr.activateMark() }
             }
             ColumnLayout {
                 visible: !root.stacked
@@ -2724,6 +3020,7 @@ FocusScope {
                 id: plainOngoingRow
                 Layout.alignment: Qt.AlignTop
                 spacing: Theme.spSm
+                Loader { active: dr.ownAlarm && root.plain; visible: active; sourceComponent: finishAlarm }
                 readonly property string joinUrl: dr.meeting ? AppController.meetingJoinUrl(dr.b.id) : ""
                 readonly property bool soon: dr.meeting && root.isToday && (dr.ongoing || (dr.b.start >= root.nowHour && (dr.b.start - root.nowHour) * 60 <= 15))
                 Text {
@@ -2770,13 +3067,20 @@ FocusScope {
             visible: dr.item && root.cursorVisible && root.cursorKey.length > 0 && root.cursorKey === root._rowKey(dr.modelData)
         }
         ClickArea {
+            id: rowAction
             visible: dr.item
             anchors.fill: undefined
             x: root.plain ? (root.stacked ? 0 : timeT.width + Theme.spLg + Theme.statusRingSize + Theme.spLg)
                           : blockBox.x + (dr.meeting ? 0 : Theme.spLg + Theme.statusRingSize + Theme.spMd)
-            width: Math.max(0, parent.width - x - (drActions.visible ? drActions.width + Theme.spXl : 0))
+            width: Math.max(0, parent.width - x - (root.plain ? plainOngoingRow.width + Theme.spSm
+                                                   : drActions.visible ? drActions.width + Theme.spXl : 0))
             height: parent.height
             label: dr.b.title || ""
+            acceptedButtons: dr.meeting ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
+            onContextRequested: eventMenu.showFor(dr.b.id, dr.b.occurrence)
+            Keys.onPressed: e => {
+                if (dr.meeting) eventMenu.handleKey(e, dr.b.id, dr.b.occurrence, rowAction);
+            }
             onActivated: dr.meeting ? root.eventClicked(dr.b.id, dr.b.occurrence || null) : root._openTask(dr.b)
         }
 
@@ -2809,7 +3113,7 @@ FocusScope {
             textFormat: Text.PlainText
             text: dr.modelData.kind === "free"
                   ? I18n.t(coverage.notice ? "calendar.possibleGap" : "today.free").arg(root._len(dr.modelData.start, dr.modelData.end || dr.modelData.start))
-                  : I18n.t("today.endOfDay").arg(root._hm(dr.modelData.start))
+                  : I18n.t("today.dayEnd")
             color: dr.modelData.kind === "free" && freeSlotCA.hovered ? Theme.accentStrong : Theme.textDim
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             font.family: Theme.fontUi

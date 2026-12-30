@@ -11,43 +11,64 @@ import TodoCpp
 // (the state it replaces is snapshotted first, so a restore is undoable),
 // or keep what is open now. Closing the card keeps what is open; every
 // snapshot stays in the time machine (Ctrl K).
-Popup {
-    PopupArrival { popup: root }
+SmallDialog {
     id: root
     objectName: "damaged-file"
-    modal: true
-    focus: true
-    padding: 0
-    anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
-    width: Math.min(456, (parent ? parent.width : 456) - 2 * Theme.sp2xl)
+    width: Theme.popupWidth(Theme.px(500), Overlay.overlay)
     closePolicy: Popup.CloseOnEscape
-    Overlay.modal: ModalScrim {}
-    background: ModalSurface {}
+    title: I18n.t("storage.damaged.title")
+    fact: (AppController.storageDamagedAt >= 0
+           ? I18n.t("storage.damaged.at").arg(root.groupDigits(AppController.storageDamagedAt)) + " "
+           : "")
+          + (root.recovered ? I18n.t("storage.damaged.factBackup").arg(root.args[0] || "").arg(root.args[1] || "")
+                            : I18n.t("storage.damaged.fact").arg(root.args[0] || ""))
 
     readonly property string state_: AppController.storageState
     readonly property bool recovered: state_ === "recovered"
-    // Bound to the controller; a preview can set it by hand.
     property var args: AppController.storageArgs
     property var snapshots: []
+    property int listTicket: 0
+    property int restoreTicket: 0
     property int picked: 0
-
-    // Snapshots this session took (of what opened after the damage) are not
-    // offered: they hold nothing the person lost.
+    property bool failed: false
     readonly property double _startedAt: Date.now()
+
+    function usable(s) {
+        // Exclude anything saved after starting up with the damaged state.
+        // Old snapshots may have -1 for fields they didn't count.
+        const time = new Date(s.at).getTime();
+        return !!s.name && (isNaN(time) || time < root._startedAt - 60000)
+            && ["tasks", "notes", "docs", "people", "events"].some(key => Number(s[key]) > 0);
+    }
     function showIfNeeded() {
         if (root.state_ !== "damaged" && root.state_ !== "recovered") return;
-        root.snapshots = AppController.listSnapshots()
-            .filter(s => {
-                // Snapshot names carry the minute only, hence the margin; an
-                // empty one holds nothing to restore either.
-                const t = new Date(s.at).getTime();
-                const before = isNaN(t) || t < root._startedAt - 60000;
-                return before && (Number(s.tasks) || 0) + (Number(s.notes) || 0) + (Number(s.docs) || 0) > 0;
-            })
-            .slice(0, 2);
+        if (root.visible) return;
+        root.snapshots = [];
         root.picked = 0;
+        root.listTicket = AppController.requestSnapshotList();
+        root.failed = false;
         root.open();
+    }
+    Connections {
+        target: AppController
+        function onSnapshotListReady(ticket, rows) {
+            if (ticket !== root.listTicket) return;
+            root.snapshots = rows.filter(s => root.usable(s)).slice(0, 2);
+            // Return during startup must not overwrite the data just opened.
+            root.picked = root.options.length - 1;
+            root.listTicket = 0;
+            if (root.opened) choices.forceActiveFocus(Qt.TabFocusReason);
+        }
+        function onSnapshotRestoreFinished(ticket, ok) {
+            if (ticket !== root.restoreTicket) return;
+            root.restoreTicket = 0;
+            if (ok) root.close();
+            else {
+                root.failed = true;
+                choices.forceActiveFocus(Qt.TabFocusReason);
+            }
+        }
     }
     function when(iso) {
         const d = new Date(iso);
@@ -58,20 +79,26 @@ Popup {
         const time = I18n.fmtTime(d);
         if (diff === 0) return I18n.t("storage.when.today").arg(time);
         if (diff === 1) return I18n.t("storage.when.yesterday").arg(time);
-        return I18n.fmtDateTime(d, "dayMonth");
+        return I18n.fmtDateTime(d, "dayMonthYear");
     }
-    // "18 230" / "18,230": a byte position read as a number.
     function groupDigits(n) {
         return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, I18n.lang === "ru" ? String.fromCharCode(160) : ",");
     }
-    // The snapshots first, then what is open now.
+    function summary(s) {
+        const counts = [];
+        if (s.tasks > 0) counts.push(I18n.count(s.tasks, "storage.damaged.tasks"));
+        if (s.notes > 0) counts.push(I18n.count(s.notes, "profileImport.notesN"));
+        for (const key of ["docs", "people", "events"])
+            if (s[key] > 0) counts.push(I18n.t("profileImport." + key).arg(s[key]));
+        return counts.join(" · ");
+    }
     readonly property var options: {
         const out = [];
         for (let i = 0; i < root.snapshots.length; i++) {
             const s = root.snapshots[i];
             out.push({ kind: "snapshot", name: s.name,
-                       label: I18n.t(i === 0 ? "storage.damaged.latest" : "storage.damaged.snapshot").arg(root.when(s.at)),
-                       note: I18n.count(Number(s.tasks) || 0, "storage.damaged.tasks") });
+                       label: I18n.t(i === 0 ? "storage.damaged.latest" : "storage.damaged.snapshot").arg(root.when(s.at) || s.name),
+                       note: root.summary(s) });
         }
         out.push(root.recovered
                  ? { kind: "keep", name: "", label: I18n.t("storage.damaged.keepBackup").arg(root.args[0] || ""),
@@ -80,145 +107,143 @@ Popup {
                      note: I18n.t("storage.damaged.emptyNote") });
         return out;
     }
-
     function restore() {
+        if (!root.opened || root.listTicket || root.restoreTicket) return;
         const o = root.options[root.picked];
+        if (!o) return;
+        if (o.kind === "snapshot") {
+            root.restoreTicket = AppController.requestSnapshotRestore(o.name, 0);
+            root.failed = !root.restoreTicket;
+            return;
+        }
         root.close();
-        if (o && o.kind === "snapshot") AppController.restoreSnapshot(o.name);
-        AppController.dismissStorageNotice();
+    }
+    function folderUrl(folder) {
+        const path = String(folder).replace(/\\/g, "/");
+        const prefix = path.startsWith("//") ? "file:" : path.startsWith("/") ? "file://" : "file:///";
+        return prefix + encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F");
+    }
+    onAboutToHide: {
+        root.listTicket = 0;
+        const ticket = root.restoreTicket;
+        root.restoreTicket = 0;
+        if (ticket) AppController.cancelSnapshotRestore(ticket);
     }
     onClosed: if (AppController.storageState === "damaged" || AppController.storageState === "recovered")
                   AppController.dismissStorageNotice()
-    onOpened: body.forceActiveFocus()
+    onOpened: choices.forceActiveFocus(Qt.TabFocusReason)
+    onPickedChanged: root.failed = false
 
-    contentItem: FocusScope {
-        id: body
-        implicitHeight: col.implicitHeight
+    ColumnLayout {
+        id: choices
+        enabled: !root.listTicket && !root.restoreTicket
+        Layout.fillWidth: true
+        spacing: Theme.spXs
+        activeFocusOnTab: true
         Keys.onUpPressed: root.picked = Math.max(0, root.picked - 1)
         Keys.onDownPressed: root.picked = Math.min(root.options.length - 1, root.picked + 1)
-        Keys.onReturnPressed: root.restore()
-        Keys.onEnterPressed: root.restore()
-
-        ColumnLayout {
-            id: col
-            anchors.left: parent.left
-            anchors.right: parent.right
-            spacing: 0
-            Text {
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) root.restore(); }
+        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) root.restore(); }
+        Text {
+            visible: root.listTicket > 0 || root.restoreTicket > 0
+            Layout.fillWidth: true
+            text: I18n.t(root.restoreTicket ? "tm.restoring" : "tm.readingList")
+            color: Theme.text
+            font.pixelSize: Theme.fsSm
+            wrapMode: Text.Wrap
+        }
+        Repeater {
+            model: root.listTicket ? [] : root.options
+            delegate: Rectangle {
+                id: opt
+                required property var modelData
+                required property int index
+                objectName: "damaged-file-option-" + opt.index
+                readonly property bool on: root.picked === opt.index
                 Layout.fillWidth: true
-                Layout.topMargin: Theme.inset
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                textFormat: Text.PlainText
-                text: I18n.t("storage.damaged.eyebrow")
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-            }
-            Text {
-                objectName: "damaged-file-title"
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.spMd
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                textFormat: Text.PlainText
-                text: I18n.t("storage.damaged.title")
-                color: Theme.text
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsLg
-                font.weight: Theme.fwHeading
-            }
-            Text {
-                objectName: "damaged-file-fact"
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.spXs
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                // Where the file stops reading, then what was kept
-                // (N/X-Err-Storage, R4-104); 13 px dim at 1.5 (R4-105).
-                text: (AppController.storageDamagedAt >= 0
-                       ? I18n.t("storage.damaged.at").arg(root.groupDigits(AppController.storageDamagedAt)) + " "
-                       : "")
-                      + (root.recovered ? I18n.t("storage.damaged.factBackup").arg(root.args[0] || "").arg(root.args[1] || "")
-                                        : I18n.t("storage.damaged.fact").arg(root.args[0] || ""))
-                textFormat: Text.PlainText
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsMd
-                lineHeightMode: Text.FixedHeight
-                lineHeight: Math.round(font.pixelSize * 1.5)
-                wrapMode: Text.Wrap
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.spLg
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                spacing: Theme.sp2xs
-                Repeater {
-                    model: root.options
-                    delegate: Rectangle {
-                        id: opt
-                        required property var modelData
-                        required property int index
-                        objectName: "damaged-file-option-" + opt.index
-                        readonly property bool on: root.picked === opt.index
+                implicitHeight: optionBody.implicitHeight + 2 * Theme.spSm
+                radius: Theme.radiusMd
+                color: opt.on ? Theme.panel3 : (action.hovered ? Theme.panel2 : "transparent")
+                FocusRing { visible: opt.on && choices.activeFocus && AppController.keyboardNavigation }
+                RowLayout {
+                    id: optionBody
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Theme.spMd
+                    anchors.rightMargin: Theme.spMd
+                    spacing: Theme.spMd
+                    Icon { name: "check"; opacity: opt.on ? 1 : 0; color: Theme.text }
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        implicitHeight: Theme.chipH + Theme.spSm
-                        radius: Theme.radiusMd
-                        color: opt.on && Style.fills ? Theme.withAlpha(Theme.text, 0.04) : "transparent"
-                        border.width: opt.on ? 1 : 0
-                        border.color: Theme.borderStrong
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: Theme.spMd
-                            anchors.rightMargin: Theme.spMd
-                            spacing: Theme.spMd
-                            Text {
-                                Layout.fillWidth: true
-                                text: opt.modelData.label
-                                textFormat: Text.PlainText
-                                color: Theme.text
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsMd
-                                font.weight: opt.on ? Theme.fwTitle : Theme.fwBody
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                text: opt.modelData.note
-                                textFormat: Text.PlainText
-                                color: Theme.textDim
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsSm
-                            }
+                        spacing: Theme.sp2xs
+                        Text {
+                            Layout.fillWidth: true
+                            color: Theme.text
+                            text: opt.modelData.label
+                            textFormat: Text.PlainText
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsMd
+                            font.weight: opt.on ? Theme.fwTitle : Theme.fwBody
+                            wrapMode: Text.Wrap
                         }
-                        ClickArea {
-                            label: opt.modelData.label
-                            showTip: false
-                            onActivated: root.picked = opt.index
+                        Text {
+                            Layout.fillWidth: true
+                            color: Theme.textMuted
+                            text: opt.modelData.note
+                            textFormat: Text.PlainText
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                            wrapMode: Text.Wrap
                         }
                     }
                 }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.spLg
-                Layout.bottomMargin: Theme.inset
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                spacing: Theme.spMd
-                Item { Layout.fillWidth: true }
-                PillButton {
-                    objectName: "damaged-file-show"
-                    text: I18n.t("storage.damaged.show")
-                    onClicked: Qt.openUrlExternally("file:///" + AppController.dataDir)
-                }
-                PillButton {
-                    objectName: "damaged-file-restore"
-                    // "Restore" only when a snapshot is picked; keeping what is
-                    // open restores nothing and says so (DATA-18).
-                    text: (root.options[root.picked] || {}).kind === "snapshot"
-                          ? I18n.t("storage.damaged.restore") : I18n.t("storage.damaged.continue")
-                    primary: true
-                    solid: Style.fills
-                    onClicked: root.restore()
+                ClickArea {
+                    id: action
+                    role: Accessible.RadioButton
+                    checkable: true
+                    checked: opt.on
+                    activeFocusOnTab: false
+                    label: opt.modelData.label + " · " + opt.modelData.note
+                    showTip: false
+                    onActivated: { root.picked = opt.index; choices.forceActiveFocus(Qt.OtherFocusReason); }
                 }
             }
         }
+        Text {
+            objectName: "damaged-file-error"
+            Layout.fillWidth: true
+            visible: root.failed
+            textFormat: Text.PlainText
+            text: I18n.t("storage.damaged.failed")
+            color: Theme.danger
+            font.pixelSize: Theme.fsSm
+            wrapMode: Text.Wrap
+        }
     }
+    buttons: [
+        PillButton {
+            objectName: "damaged-file-show"
+            small: root.width < Theme.px(420)
+            text: I18n.t(root.restoreTicket ? "common.cancel" : "storage.damaged.show")
+            onClicked: {
+                if (root.restoreTicket) {
+                    const ticket = root.restoreTicket;
+                    root.restoreTicket = 0;
+                    AppController.cancelSnapshotRestore(ticket);
+                    choices.forceActiveFocus(Qt.TabFocusReason);
+                } else Qt.openUrlExternally(root.folderUrl(AppController.dataDir));
+            }
+        },
+        PillButton {
+            objectName: "damaged-file-restore"
+            enabled: !root.listTicket && !root.restoreTicket
+            small: root.width < Theme.px(420)
+            text: (root.options[root.picked] || {}).kind === "snapshot"
+                  ? I18n.t("storage.damaged.restore") : I18n.t("storage.damaged.continue")
+            primary: true
+            solid: Style.fills
+            onClicked: root.restore()
+        }
+    ]
 }

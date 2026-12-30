@@ -5,12 +5,12 @@
 var notes = {
     "0.14": {
         sections: [
-            { title: { en: "Pick up an unfinished ticket", ru: "Вернуться к незавершённому тикету" },
-              body: { en: "Type has:draft in Tasks to find unfinished replies and edits. Moving a card on your board stays local. Sending changes to a tracker needs your permission and confirmation.",
-                      ru: "Введите has:draft в «Задачах», чтобы найти начатые ответы и правки. Перемещение карточки меняет личную доску. Для отправки изменений в трекер нужны ваше разрешение и подтверждение." } },
+            { title: { en: "Add a task where it belongs", ru: "Добавить задачу прямо в колонке" },
+              body: { en: "Use the plus in a column and press Enter to save. Keep typing to add another task. The filter menu lets you pick more than one tracker status, including names like On Hold.",
+                      ru: "Нажмите плюс в колонке и сохраните задачу по Enter. Сразу можно ввести следующую. В меню фильтров выбирайте несколько статусов трекера, в том числе с пробелами, например On Hold." } },
             { title: { en: "Triage reviews and CI", ru: "Разобрать ревью и результаты CI" },
-              body: { en: "Open Inbox and select a row to see the discussion or failed job. Search with Ctrl+F or ⌘F. Right-click a row to see its actions.",
-                      ru: "В разделе «К разбору» откройте обсуждение или упавшую задачу CI. Для поиска нажмите Ctrl+F или ⌘F. Дополнительные действия доступны по правому клику." } },
+              body: { en: "Open a review from Inbox. Follow a comment to the matching lines of code, then press Esc to go back. Search Tasks for has:draft to find unfinished replies.",
+                      ru: "Откройте ревью из «К разбору». Из комментария можно перейти к нужной строке кода, а по Esc вернуться. Для поиска начатых ответов введите has:draft в «Задачах»." } },
             { title: { en: "Find the exact line", ru: "Найти нужную строку" },
               body: { en: "Open a matching note or document from global search to jump to the line. In Notes you can now link a Markdown file on disk and review conflicting edits before updating it.",
                       ru: "Откройте заметку или документ из общего поиска, чтобы перейти к совпадению. Заметку можно связать с Markdown-файлом на диске и сравнить изменения при конфликте." } },

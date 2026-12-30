@@ -274,6 +274,14 @@ struct ProviderDescriptor {
   // latter from the issue's own project rather than the configured one.
   QString commentsPathTemplate;
   CommentMap comments;
+  // Capabilities indicate which actions exist, independently of whether
+  // a particular connection grants permission for any of them.
+  bool writesComments = false;
+  bool createsTickets = false;
+
+  bool readsComments() const {
+    return writesComments || !commentsPathTemplate.isEmpty();
+  }
 
   // Write-back (empty pushPathTemplate = pull-only for v1).
   QString pushMethod = QStringLiteral("PATCH");

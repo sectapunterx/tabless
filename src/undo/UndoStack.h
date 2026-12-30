@@ -773,9 +773,6 @@ struct Entry {
   ::Profile profile;
   QJsonObject quickNotes;
   int profileRow = -1;
-  // Events the deletion detached from the profile (profileId cleared), so the
-  // undo can hand them back (PLAT-14).
-  QStringList profileEventIds;
   // A move to another profile (A5-14) is not a diff of the active models
   // either: the tasks leave one workspace for another. The entry sits on
   // both profiles' stacks under one serial, so u in either takes it back

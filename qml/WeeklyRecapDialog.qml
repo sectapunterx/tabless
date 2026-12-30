@@ -33,9 +33,7 @@ Popup {
     // of columns on one line (dogfood 2026-10-30).
     margins: Theme.spSm
     width: Theme.popupWidth(Math.max(Theme.px(560), footer.implicitWidth + 2 * Theme.inset), Overlay.overlay)
-    // The body's height before it scrolls: the window less the title and
-    // the buttons.
-    readonly property real bodyMax: Math.max(Theme.px(200), (root.parent ? root.parent.height : Theme.px(700)) - Theme.px(220))
+    height: Theme.popupHeight(implicitHeight, Overlay.overlay)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     property var recap: ({ weekStart: "", weekEnd: "", groups: [] })
@@ -47,7 +45,7 @@ Popup {
     }
 
     signal taskActivated(string id)
-    signal reportRequested(string title, string markdown, string profileId)
+    signal reportRequested(string title, string markdown, string profileId, string scope)
     property bool includeShared: false
     Connections {
         target: AppController
@@ -166,8 +164,6 @@ Popup {
     // ones were counted).
     readonly property var createdRows: root.facts.created || []
     readonly property var movedRows: root.facts.moved || []
-    readonly property bool _empty: root.closedRows.length === 0 && root.createdRows.length === 0 && root.movedRows.length === 0
-        && root.meetings.length === 0 && root.chainRows.length === 0 && root.inWorkRows.length === 0
     // The week on screen holds today: there is no week after it to read.
     readonly property bool _isCurrentWeek: {
         const b = root.facts.weekEnd;
@@ -196,7 +192,14 @@ Popup {
     readonly property int chainCap: 4
     readonly property int meetingCap: 5
 
+    function reveal(item) {
+        const y = item.mapToItem(bodyFlick.contentItem, 0, 0).y;
+        if (y < bodyFlick.contentY) bodyFlick.contentY = Math.max(0, y);
+        else if (y + item.height > bodyFlick.contentY + bodyFlick.height)
+            bodyFlick.contentY = Math.max(0, y + item.height - bodyFlick.height);
+    }
     function _load(day) {
+        bodyFlick.contentY = 0;
         root.weekDay = day;
         root.facts = AppController.weekFacts(day, root.includeShared);
         root._all = {};
@@ -315,7 +318,6 @@ Popup {
     readonly property var dayRows: {
         const out = [];
         const per = root.facts.perDay || [];
-        const a = root.facts.weekStart;
         for (let i = 0; i < 7; i++) {
             const n = Number(per[i] || 0);
             if (i >= 5 && n === 0) continue;
@@ -323,6 +325,7 @@ Popup {
         }
         return out;
     }
+    readonly property int dayPeak: root.dayRows.reduce((n, d) => Math.max(n, d.n), 1)
     readonly property var sections: [
         { key: "closed", title: I18n.t("recap.closed"), rows: root.closedRows },
         { key: "created", title: I18n.t("recap.created"), rows: root.createdRows },
@@ -369,7 +372,8 @@ Popup {
     }
     function copyMarkdown() {
         if (root.facts.profileId !== AppController.activeProfileId) return;
-        root.reportRequested(I18n.t("recap.title").arg(root.rangeText()), root.markdown(), root.facts.profileId);
+        const scope = Qt.formatDate(root.facts.weekStart, "yyyy-MM-dd") + (root.includeShared ? "/shared" : "/personal");
+        root.reportRequested(I18n.t("recap.title").arg(root.rangeText()), root.markdown(), root.facts.profileId, scope);
     }
 
     background: ModalSurface {}
@@ -378,7 +382,6 @@ Popup {
     component SecHead: RowLayout {
         id: sh
         property string text: ""
-        property string count: ""
         Layout.topMargin: Theme.spLg
         Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
         Layout.fillWidth: true
@@ -387,14 +390,6 @@ Popup {
             textFormat: Text.PlainText
             text: sh.text
             color: Theme.textMuted
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
-        }
-        Text {
-            visible: sh.count.length > 0
-            textFormat: Text.PlainText
-            text: sh.count
-            color: Theme.textDim
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsXs
         }
@@ -464,6 +459,7 @@ Popup {
             id: tlMA
             label: tl.keyText + " " + tl.title
             showTip: false
+            onActiveFocusChanged: if (activeFocus) root.reveal(tl)
             onActivated: {
                 root.close();
                 root.taskActivated(tl.taskId);
@@ -486,8 +482,10 @@ Popup {
         font.underline: mlMA.hovered
         ClickArea {
             id: mlMA
+            objectName: "recap-expand-" + ml.section
             label: ml.text
             showTip: false
+            onActiveFocusChanged: if (activeFocus) root.reveal(ml)
             onActivated: root.showAll(ml.section)
         }
     }
@@ -498,17 +496,27 @@ Popup {
     contentItem: ColumnLayout {
         spacing: 0
 
-        Text {
-            objectName: "recap-title"
+        RowLayout {
             Layout.topMargin: Theme.inset
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: I18n.t("recap.title").arg(root.rangeText())
-            color: Theme.text
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsLg
-            font.weight: Theme.fwHeading
+            Text {
+                objectName: "recap-title"
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: I18n.t("recap.title").arg(root.rangeText())
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsLg
+                font.weight: Theme.fwHeading
+                wrapMode: Text.Wrap
+            }
+            PillButton {
+                objectName: "weekly-recap-close"
+                text: I18n.t("common.close")
+                small: true
+                onClicked: root.close()
+            }
         }
         Text {
             objectName: "recap-facts"
@@ -545,26 +553,13 @@ Popup {
                 }
             }
         }
-        // The keys that step the weeks, on screen (A1-12).
-        Text {
-            objectName: "recap-keys"
-            Layout.topMargin: Theme.spXs
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: I18n.t("recap.stepKeys")
-            color: Theme.textDim
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
-            wrapMode: Text.WordWrap
-        }
-
         // The body scrolls when the week holds more than the window does.
         Flickable {
             id: bodyFlick
             objectName: "recap-body"
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(bodyCol.implicitHeight, root.bodyMax)
+            Layout.fillHeight: true
+            Layout.preferredHeight: bodyCol.implicitHeight
             contentWidth: width
             contentHeight: bodyCol.implicitHeight
             clip: true
@@ -575,42 +570,43 @@ Popup {
                 width: bodyFlick.width
                 spacing: 0
 
-            // One bar per day, as long as what closed on it.
-            ColumnLayout {
+            // A shared scale across days, including days with no closures.
+            RowLayout {
                 objectName: "recap-days"
                 visible: root.closedRows.length > 0
                 Layout.topMargin: Theme.spLg
                 Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                spacing: Theme.spSm
+                Layout.fillWidth: true
+                spacing: Theme.spMd
                 Repeater {
                     model: root.dayRows
-                    delegate: RowLayout {
+                    delegate: ColumnLayout {
                         id: dayRow
                         required property var modelData
-                        spacing: Theme.spMd
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        spacing: Theme.spXs
                         Text {
-                            Layout.preferredWidth: Theme.px(24)
+                            Layout.fillWidth: true
                             textFormat: Text.PlainText
-                            text: I18n.dayName(dayRow.modelData.dow)
-                            color: Theme.textMuted
+                            text: I18n.dayName(dayRow.modelData.dow) + " · " + dayRow.modelData.n
+                            Accessible.name: I18n.dayName(dayRow.modelData.dow) + " · "
+                                + I18n.count(dayRow.modelData.n, "recap.closedN")
+                            color: dayRow.modelData.n > 0 ? Theme.text : Theme.textMuted
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsSm
+                            font.features: Theme.tabularNums
                         }
-                        Rectangle {
-                            objectName: "recap-bar"
-                            implicitWidth: dayRow.modelData.n > 0 ? Theme.px(34) * Math.min(dayRow.modelData.n, 8) : 3
+                        Item {
+                            Layout.fillWidth: true
                             implicitHeight: Theme.spSm
-                            radius: height / 2
-                            // Blue in bold (the style's info colour), grey in
-                            // quiet, as N/X-Dlg-Recap draw them (b-09).
-                            color: Style.fills ? Theme.info : Theme.borderStrong
-                        }
-                        Text {
-                            textFormat: Text.PlainText
-                            text: I18n.t("recap.dayClosed").arg(dayRow.modelData.n)
-                            color: Theme.textMuted
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsSm
+                            Rectangle {
+                                objectName: "recap-bar"
+                                height: parent.height
+                                width: parent.width * dayRow.modelData.n / root.dayPeak
+                                radius: height / 2
+                                color: Style.fills ? Theme.info : Theme.borderStrong
+                            }
                         }
                     }
                 }
@@ -641,7 +637,6 @@ Popup {
                 objectName: "recap-section-chains"
                 visible: root.chainRows.length > 0
                 text: I18n.t("recap.chains")
-                count: String(root.chainRows.length)
             }
             Repeater {
                 model: root._all.chains ? root.chainRows : root.chainRows.slice(0, root.chainCap)
@@ -660,7 +655,6 @@ Popup {
                 objectName: "recap-section-meetings"
                 visible: root.meetings.length > 0
                 text: I18n.t("recap.meetingsTitle")
-                count: root.meetingsSummary()
             }
             Repeater {
                 model: root.meetingRows
@@ -729,7 +723,7 @@ Popup {
                         font.pixelSize: Theme.fsXs
                     }
                     Repeater {
-                        model: secCol.modelData.rows.slice(0, 3)
+                        model: root._all[secCol.modelData.key] ? secCol.modelData.rows : secCol.modelData.rows.slice(0, 3)
                         delegate: Text {
                             id: taskRow
                             required property var modelData
@@ -748,7 +742,8 @@ Popup {
                                 id: taskMA
                                 objectName: secCol.modelData.key === "closed" ? "recap-task-area-" + taskRow.modelData.id : ""
                                 label: taskRow.text
-                                showTip: false
+                                showTip: taskRow.truncated
+                                onActiveFocusChanged: if (activeFocus) root.reveal(taskRow)
                                 onActivated: {
                                     root.close();
                                     root.taskActivated(taskRow.modelData.id);
@@ -756,27 +751,24 @@ Popup {
                             }
                         }
                     }
-                    Text {
-                        objectName: secCol.modelData.key === "closed" ? "recap-more" : "recap-more-" + secCol.modelData.key
-                        visible: secCol.modelData.rows.length > 3
-                        Layout.topMargin: Theme.spXs
-                        Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                        textFormat: Text.PlainText
-                        text: I18n.t("recap.more").arg(secCol.modelData.rows.length - 3)
-                        color: Theme.textMuted
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
+                    MoreLink {
+                        objectName: section === "closed" ? "recap-more" : "recap-more-" + section
+                        section: secCol.modelData.key
+                        hidden: secCol.modelData.rows.length - 3
+                        text: I18n.t("recap.more").arg(hidden)
                     }
                 }
             }
             }
         }
 
-        RowLayout {
+        GridLayout {
             id: footer
+            columns: root.parent && root.parent.width < Theme.px(720) ? 2 : 4
             Layout.margins: Theme.inset
-            Layout.fillWidth: true
-            spacing: Theme.spMd
+            Layout.alignment: Qt.AlignLeft
+            rowSpacing: Theme.spSm
+            columnSpacing: Theme.spMd
             PillButton {
                 id: copyBtn
                 objectName: "weekly-recap-copy"
@@ -786,11 +778,13 @@ Popup {
             PillButton {
                 objectName: "weekly-recap-prev"
                 text: I18n.t("recap.prevWeek")
+                actionHint: text + "  ["
                 onClicked: root.stepWeek(-1)
             }
             PillButton {
                 objectName: "weekly-recap-next"
                 text: I18n.t("recap.nextWeek")
+                actionHint: text + "  ]"
                 // A pager beside "← Week before": it closed the summary for
                 // the calendar, mostly on this very week (dogfood 2026-10-16).
                 enabled: !root._isCurrentWeek
@@ -805,7 +799,6 @@ Popup {
                     root.retroRequested();
                 }
             }
-            Item { Layout.fillWidth: true }
         }
     }
     onOpened: copyBtn.forceActiveFocus(Qt.TabFocusReason)

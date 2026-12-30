@@ -2,6 +2,8 @@
 
 #include "Models.h"
 
+#include "cli/VerbScan.h"
+
 #include <QByteArray>
 #include <QDate>
 #include <QDateTime>
@@ -12,7 +14,6 @@
 #include <QVariantList>
 #include <QVector>
 
-#include <cstdint>
 #include <optional>
 
 // The command line (APP-173): `heap add|now|list|today|done|open|help`.
@@ -34,31 +35,6 @@ inline constexpr int kExitUsage = 1;     // the command line is wrong
 inline constexpr int kExitNotFound = 2;  // no such task, profile or column
 inline constexpr int kExitData = 3;      // state.json unreadable, a save failed, the window did not answer
 
-enum class Verb : std::uint8_t {
-  Help,
-  Version,
-  Add,
-  Now,
-  Status,
-  List,
-  Today,
-  Standup,
-  Done,
-  Open,
-  Sched,
-  Due,
-  Est,
-  Someday,
-  Waits,
-  Next,
-  Timer,
-  Focus,
-  Note,
-  Log,
-  Seen,
-  Sync
-};
-
 struct Request {
   Verb verb = Verb::Help;
   QString text;     // add: the capture text
@@ -79,12 +55,14 @@ struct Request {
   QString stdinAttachment;       // content id computed while reading stdin
   int incidentPage = 1;          // seen --page N counts from one
   bool newNote = false;          // note --new starts a separate quick-note chain
+  QString stdinOwnerCreated = {};  // UTC creation instant of the profile at the start of the pipe
 };
 
 struct Response {
   int exitCode = kExitOk;
   QString out;  // for stdout, newline-terminated when not empty
   QString err;  // for stderr
+  QString stdinOwnerCreated = {};  // private note-target reply, absent in older windows
 };
 
 struct ParsedArgs {
@@ -121,6 +99,7 @@ struct ProfileData {
   QVector<Task> tasks;
   QVariantList statuses;  // [{id, name, doing, …}] in board order
   QVector<StatusChange> statusLog = {};
+  QString createdUtc = {};
 };
 
 struct Snapshot {
@@ -186,13 +165,8 @@ TaskRef resolveTaskArg(const Snapshot& s,
 
 // A column's display name, or the id when the column is unknown.
 QString statusName(const QVariantList& statuses, const QString& statusId);
-// In Progress, or a column the user marked as "doing".
-bool isDoingStatus(const QVariantList& statuses, const QString& statusId);
 // The column `wanted` names (id, then name, case-insensitively), or "".
 QString findStatus(const QVariantList& statuses, const QString& wanted);
-// The column a finished task goes to: "done" when the board has it, else the
-// last column.
-QString doneStatus(const QVariantList& statuses);
 
 // Unarchived tasks of `p` (only column `statusId` when given), in board order:
 // by column, then by the manual rank within it.
@@ -222,8 +196,8 @@ int parseEstimate(const QString& text);
 // The name the app shows a task by: a tracker card's key, else its id (A3-10).
 QString shownKey(const Task& t);
 QJsonObject taskJson(const ProfileData& p, const Task& t, const QDateTime& now);
-// Aligned "ID  [Column]  P1  title  (due …)" lines, one per task.
-QString taskLines(const ProfileData& p, const QVector<int>& rows);
+// The first overdueCount rows get their own heading in the Today view.
+QString taskLines(const ProfileData& p, const QVector<int>& rows, const QString& language, qsizetype overdueCount = 0);
 // Expands {id} {title} {status} {priority} {profile} {source} {elapsed} in
 // `format`; "{id} {title}" when `format` is empty.
 QString formatNow(const QString& format, const ProfileData& p, const Task& t, const QString& source, const QDateTime& now);

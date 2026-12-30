@@ -1,14 +1,8 @@
 import QtQuick
 import TodoCpp
 
-// "You've seen this before" (APP-159): one quiet line under a field —
-//
-//   Looks like this came up before: “Login 500 after deploy” · 12 Sep
-//
-// — when what is in the field looks like an error or a stack trace and the
-// user's own notes, docs or tasks already mention it. Clicking it opens that
-// place. Looked up a moment after typing stops; nothing networked, nothing
-// done beyond showing the line. Off unless Settings → Safety net turns it on.
+// A local match under the field, shown only when the user opted in.
+// Keep the address and line separate from a potentially very long title.
 Item {
     id: root
     // The text to look at, and the task being edited (which would otherwise
@@ -23,8 +17,10 @@ Item {
     signal activated(var hit)
 
     visible: root.shown
-    implicitWidth: line.implicitWidth
-    implicitHeight: root.shown ? line.implicitHeight : 0
+    readonly property bool interacting: hintArea.pressed || hintArea.activeFocus
+    function focusHit() { if (root.shown) hintArea.forceActiveFocus(Qt.TabFocusReason); }
+    implicitWidth: Math.max(line.implicitWidth, address.implicitWidth + Theme.spSm + position.implicitWidth)
+    implicitHeight: root.shown ? details.implicitHeight : 0
 
     onTextChanged: root.queueLookup()
     onExcludeTaskIdChanged: root.queueLookup()
@@ -66,29 +62,58 @@ Item {
         return I18n.fmtDate(d, "dayMonth");
     }
 
-    Text {
-        id: line
-        objectName: "seen-before-hint"
+    Column {
+        id: details
         width: root.width
-        text: {
-            if (!root.shown) return "";
-            const when = root._date(root.hit.date);
-            const base = I18n.t("seen.hint").arg(root.hit.title);
-            return [base, root.hit.profileName, root.hit.location, root.hit.line >= 0 ? "L" + (root.hit.line + 1) : "", when]
-                .filter(Boolean).join(" · ");
+        spacing: Theme.spXs
+        Text {
+            id: line
+            objectName: "seen-before-hint"
+            width: parent.width
+            text: root.shown ? I18n.t("seen.hint").arg(root.hit.title) : ""
+            textFormat: Text.PlainText
+            color: hintArea.hovered ? Theme.accentStrong : Theme.text
+            font.pixelSize: Theme.fsSm
+            font.family: Theme.fontUi
+            font.underline: hintArea.hovered
+            elide: Text.ElideRight
         }
-        textFormat: Text.PlainText
-        color: hintArea.hovered ? Theme.accentStrong : Theme.textMuted
-        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-        font.pixelSize: Theme.fsXs
-        font.underline: hintArea.hovered
-        elide: Text.ElideRight
-        ClickArea {
-            id: hintArea
-            objectName: "seen-before-open"
-            label: root.shown ? [I18n.t("seen.open"), line.text, root.hit.basis, root.hit.excerpt].filter(Boolean).join("\n")
-                              : I18n.t("seen.open")
-            onActivated: root.activated(root.hit)
+        Item {
+            width: parent.width
+            height: Math.max(address.implicitHeight, position.implicitHeight)
+            Text {
+                id: address
+                objectName: "seen-before-address"
+                anchors.left: parent.left
+                anchors.right: position.left
+                anchors.rightMargin: position.text ? Theme.spSm : 0
+                text: root.shown ? [root.hit.profileName, root.hit.location].filter(Boolean).join(" · ") : ""
+                textFormat: Text.PlainText
+                color: Theme.textMuted
+                font.pixelSize: Theme.fsXs
+                font.family: Theme.fontUi
+                elide: Text.ElideMiddle
+            }
+            Text {
+                id: position
+                objectName: "seen-before-position"
+                anchors.right: parent.right
+                width: Math.min(implicitWidth, parent.width * 0.45)
+                text: root.shown ? [root.hit.line >= 0 ? "L" + (root.hit.line + 1) : "", root._date(root.hit.date)]
+                                    .filter(Boolean).join(" · ") : ""
+                textFormat: Text.PlainText
+                color: Theme.textMuted
+                font.pixelSize: Theme.fsXs
+                font.family: Theme.fontUi
+                elide: Text.ElideRight
+            }
         }
+    }
+    ClickArea {
+        id: hintArea
+        objectName: "seen-before-open"
+        label: root.shown ? [I18n.t("seen.open"), line.text, address.text, position.text, root.hit.basis, root.hit.excerpt]
+                            .filter(Boolean).join("\n") : I18n.t("seen.open")
+        onActivated: if (root.shown) root.activated(root.hit)
     }
 }

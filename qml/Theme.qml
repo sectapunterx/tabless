@@ -336,23 +336,43 @@ QtObject {
     readonly property color typeBug:     danger
     readonly property color typeStory:   Presets.mix(String(success), String(textMuted), 0.25)
 
-    // What every CodeHighlighter and MdDocument is handed, so a view cannot
-    // drift from the theme by wiring its own mix of tokens.
-    readonly property var codePalette: ({
-        keyword: synKeyword, string: synString, comment: synComment,
-        number: synNumber, type: synType, builtin: synBuiltin,
-        // A log's levels (APP-315).
-        error: danger, warn: warning
+    // Theme changes resolve many dependent tokens in a single turn. Publish
+    // them together so open logs and Markdown documents are highlighted once
+    // with the final colours. At startup the first palette is ready immediately.
+    readonly property var _pendingPalettes: ({
+        code: {
+            keyword: synKeyword, string: synString, comment: synComment, number: synNumber,
+            type: synType, builtin: synBuiltin, error: danger, warn: warning
+        },
+        markdown: {
+            text: text, strong: textStrong, dim: textDim, link: mdLink, code: mdCode,
+            codeBackground: Style.fills ? String(mdCodeBg) : "", codeFont: fontMono, codeSize: String(fsMd),
+            highlightBackground: mdHighlight, mention: mdMention, ticket: mdTicket, tag: mdTag, math: mdMath,
+            taskDecoration: Style.fills ? "" : "underline", linkDecoration: Style.fills ? "" : "none"
+        },
+        editor: {
+            text: text, strong: textStrong, dim: textMuted, accent: accent, link: link,
+            code: code, codeBg: codeBg, mention: mention, ticket: ticket, wiki: mdTicket,
+            tag: tag, math: accent, highlightBg: highlightBg
+        },
+        // Tracker text keeps its distinct links and less saturated syntax.
+        quiet: {
+            accent: text, mention: text, wiki: text, keyword: synQuietKeyword, type: synQuietPlain,
+            builtin: synQuietPlain, comment: synQuietComment, string: synQuietString, number: synQuietPlain
+        }
     })
-    readonly property var mdPalette: ({
-        "text": text, "strong": textStrong, "dim": textDim, "link": mdLink, "code": mdCode,
-        // Quiet draws a [[task]] as underlined text, not a filled pill, and
-        // an external link plain (Q-Knowledge, R3-085); the pill is the only
-        // use of codeBackground while inline code has its own face.
-        "codeBackground": Style.fills ? String(mdCodeBg) : "", "codeFont": fontMono, "codeSize": String(fsMd), "highlightBackground": mdHighlight,
-        "mention": mdMention, "ticket": mdTicket, "tag": mdTag, "math": mdMath,
-        "taskDecoration": Style.fills ? "" : "underline", "linkDecoration": Style.fills ? "" : "none"
-    })
+    property var _documentPalettes: null
+    function _applyPalettes() { _documentPalettes = _pendingPalettes; }
+    on_PendingPalettesChanged: Qt.callLater(_applyPalettes)
+    readonly property var codePalette: (_documentPalettes || _pendingPalettes).code
+    readonly property var mdPalette: (_documentPalettes || _pendingPalettes).markdown
+    function editorPalette(quiet: bool, rich: bool): var {
+        const colors = _documentPalettes || _pendingPalettes;
+        return Object.assign({}, colors.code, colors.editor, quiet ? colors.quiet : {}, {
+            inlineCode: rich ? colors.editor.text : colors.editor.accent,
+            quiet: quiet
+        });
+    }
 
     // What every colour picker offers for columns, labels, people and
     // profiles (ThemePresets.SWATCHES).
@@ -467,6 +487,9 @@ QtObject {
     // column turns to tabs. The 1440 window heap opens at keeps the panel.
     readonly property int smallWindowWidth: 1440
     function smallAt(w) { return w > 0 && w / scale < smallWindowWidth; }
+    // Work area, excluding the rail. A wide but short pane (split-screen,
+    // a taskbar or enlarged text) benefits from single-row tools as well.
+    function roomyAt(w, h) { return w >= px(1360) && h >= px(880); }
     // An open task by window width («C · тише», dogfood 2026-10-23): a
     // sheet over the dimmed board at every width — under 1500 logical px
     // (Pick-Narrow) nearly the whole content area, the sidebar folded to its
@@ -521,9 +544,8 @@ QtObject {
     readonly property color segmentText:         Style.fills ? textMuted : textDim
     readonly property color segmentSelectedText: text
     readonly property int   segmentSelectedWeight: Style.fills ? fwHeading : fwBody
-    // The Tasks page's margins (H2-Board / Q-Board): 22 / 28 px bold, the
-    // quiet page sits further in, 40 / 48 px. Header, board and list share them.
-    readonly property int   pagePadX:   Style.fills ? px(28) : px(48)
+    // Header, board, list and calendar share the same horizontal edge.
+    readonly property int   pagePadX:   Style.fills ? px(20) : px(36)
     readonly property int   pagePadTop: Style.fills ? px(22) : px(40)
     readonly property color switchOn:      Presets.mix(String(borderStrong), String(textDim), 0.15)
     readonly property color switchOffLine: Presets.mix(String(border), String(borderStrong), 0.6)
@@ -681,6 +703,7 @@ QtObject {
     onDurScrollChanged: ScrollFeel.duration = durScroll
     onScrollLineChanged: ScrollFeel.lineHeight = scrollLine
     Component.onCompleted: {
+        _applyPalettes();
         ScrollFeel.duration = durScroll;
         ScrollFeel.lineHeight = scrollLine;
     }

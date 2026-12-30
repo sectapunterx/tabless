@@ -3,6 +3,17 @@
 // Small pure rules of the 0.8.0 keymap (keymap.md, APP-272/279), shared by
 // Main, the menus and the lists. No state: the caller passes what it has.
 
+// Read the capabilities of the actual focus owner, including a proxy for
+// a calendar grid or a read-only document which claims its navigation.
+function isTyping(item) {
+    return !!item && typeof item.cursorPosition === "number" && item.readOnly !== true;
+}
+function isViewSurface(item) { return item.viewSurface === true; }
+function claims(item, key) {
+    const keys = item.claimedKeys;
+    return !!keys && keys.indexOf(key) >= 0;
+}
+
 // A bare key ("D", "Shift+G", "?") or a two-key sequence ("G, B"): KeyRouter's.
 // A chord with Ctrl, Alt or Meta is a Qt Shortcut's.
 function isRouterSequence(seq) {
@@ -14,6 +25,55 @@ function isRouterSequence(seq) {
 // the suffix.
 function baseId(id) {
     return String(id).replace(/\.alt\d*$/, "");
+}
+
+// Qt's fixed aliases, the active keymap, and the prefix preview must agree
+// about both the operation and the surface which can perform it.
+const cursorActions = {
+    "board.cursorDown": ["moveCursor", 0, 1],
+    "board.cursorUp": ["moveCursor", 0, -1],
+    "board.cursorLeft": ["moveCursor", -1, 0],
+    "board.cursorRight": ["moveCursor", 1, 0],
+    "board.open": ["openCursor"],
+    "board.toggleSelect": ["toggleCursorSelection"],
+    "board.moveDown": ["moveCursorCard", 0, 1],
+    "board.moveUp": ["moveCursorCard", 0, -1],
+    "board.moveLeft": ["moveSelectionOrCard", -1],
+    "board.moveRight": ["moveSelectionOrCard", 1],
+    "board.selectDown": ["extendSelection", 1],
+    "board.selectUp": ["extendSelection", -1],
+    "board.selectColumnLeft": ["selectColumnAndStep", -1],
+    "board.selectColumnRight": ["selectColumnAndStep", 1],
+    "board.cardMenu": ["openCursorMenu"],
+    "board.ciPopover": ["openCursorCi"],
+    "board.archive": ["archiveCursor"],
+    "board.collapseColumn": ["toggleCursorColumn"],
+    "cursor.first": ["moveCursor", 0, -100000],
+    "cursor.last": ["moveCursor", 0, 100000],
+    "cursor.pageDown": ["moveCursor", 0, 8],
+    "cursor.pageUp": ["moveCursor", 0, -8]
+};
+
+function isCursorAction(base) { return !!cursorActions[base]; }
+
+function cursorCommand(base, view, kind, range) {
+    if (!view || typeof view.moveCursor !== "function" || view.cardMenuOpen === true) return null;
+    const notes = kind === "notes" || kind === "docs";
+    if (base === "board.cursorLeft" || base === "board.cursorRight") {
+        if (notes) return null;
+        if (kind === "list") {
+            const dx = base === "board.cursorLeft" ? -1 : 1;
+            return typeof view.canStepTicket === "function" && view.canStepTicket(dx) ? ["stepTicket", dx] : null;
+        }
+    }
+    if (kind === "list" && base === "board.collapseColumn" && !view.canToggleCursorColumn()) return null;
+    if (notes && !view._listShown && base !== "board.open") return null;
+    if (range && typeof view.extendSelection === "function") {
+        if (base === "board.cursorDown") base = "board.selectDown";
+        else if (base === "board.cursorUp") base = "board.selectUp";
+    }
+    const cmd = cursorActions[base];
+    return cmd && typeof view[cmd[0]] === "function" ? cmd : null;
 }
 
 // A compact bar has space for one working shortcut per command. Use the
@@ -88,6 +148,21 @@ function typeAheadBuffer(buffer, letter, now, lastAt, resetMs) {
     return (now - lastAt <= (resetMs || 1000) ? String(buffer || "") : "") + letter;
 }
 
+// Keep a real multi-letter prefix (e.g. "ООО") ahead of the convention
+// of cycling names by pressing the same initial repeatedly. A committed
+// string from an input method is one search, not a series of shortcuts.
+function typeAheadStep(labels, text, cursor, buffer, lastAt, now) {
+    let typed = typeAheadBuffer(buffer, text, now, lastAt);
+    const next = (cursor + 1) % Math.max(1, labels.length);
+    let index = typeAheadMatch(labels, typed, typed === text ? next : Math.max(0, cursor));
+    if (index < 0 && typed.length > 1 && text.length === 1
+            && typed.toLowerCase() === text.toLowerCase().repeat(typed.length)) {
+        typed = text;
+        index = typeAheadMatch(labels, typed, next);
+    }
+    return {typed, index};
+}
+
 // ── A key typed into a search (dogfood 2026-10-19) ───────────────────
 // "ctrl+k", "Ctrl K", "g b", "gb", "F2", "del", "п и", "⌘K": the chords a
 // person means, so the settings search and the Keys filter find the action
@@ -134,11 +209,12 @@ function portableChords(seq) {
     }
     return out;
 }
-// What was typed as chords, or null when it does not read as keys at all
-// ("branch", "ctrl" alone).
-function queryChords(text) {
+// A list filter can be a set of modifiers while the user is still typing.
+// In an exact chord query '+' on its own remains the actual plus key.
+function keyFilter(text, strict = false) {
     let s = String(text || "").trim().toLowerCase();
     if (s.length === 0) return null;
+    if (!strict) s = s.replace(/\s*\+\s*/g, "+");
     // Qt's portable Ctrl is Command on macOS, and Meta is the physical
     // Control key. Match the exact glyphs from KeyNames::displayKeys.
     s = s.replace(/⌘/g, " ctrl ").replace(/⇧/g, " shift ").replace(/⌥/g, " alt ").replace(/⌃/g, " meta ");
@@ -172,8 +248,23 @@ function queryChords(text) {
         chords.push(_chordKey(mods, name));
         mods = [];
     }
-    if (mods.length > 0 || chords.length === 0) return null;
-    return chords;
+    if (mods.length > 0) return !strict && chords.length === 0 ? {modifiers: mods} : null;
+    return chords.length ? {chords} : null;
+}
+// Exact queries never turn incomplete modifiers into an action.
+function queryChords(text) {
+    const filter = keyFilter(text, true);
+    return filter ? filter.chords : null;
+}
+function filterMatches(filter, sequences) {
+    if (!filter) return false;
+    if (filter.chords) return containsChords(filter.chords, sequences);
+    return (sequences || []).some(seq => {
+        const first = portableChords(seq)[0];
+        if (!first) return false;
+        const mods = first.split("+").slice(0, -1);
+        return filter.modifiers.every(mod => mods.indexOf(mod) >= 0);
+    });
 }
 // Whether `text` is one of `sequences` (catalogue spelling), typed as keys.
 function keyQueryMatches(text, sequences) {

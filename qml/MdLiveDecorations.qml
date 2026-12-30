@@ -27,6 +27,7 @@ Item {
     property bool under: false
     // Off for read-only text: a box is drawn, a click does not tick it.
     property bool tasksClickable: true
+    property MarkdownEditorController controller: null
     // MdLivePreview.metrics: the room the highlighter left for what is drawn.
     property var metrics: ({})
     // A link's line: dim grey in a note, the link's own tone in a tracker's
@@ -301,12 +302,16 @@ Item {
             // After the click is over: the edit rebuilds these items,
             // and a handler destroyed inside its own tap kept the
             // pointer, so later clicks never reached the editor.
-            MouseArea {
-                enabled: root.tasksClickable
-                anchors.fill: parent
-                anchors.margins: -Theme.spXs
-                cursorShape: Qt.PointingHandCursor
-                onClicked: Qt.callLater(root.toggleTask, taskDeco.modelData.box, parent.checked)
+            ClickArea {
+                enabled: root.tasksClickable && !!root.controller
+                minTarget: Theme.px(24)
+                role: Accessible.CheckBox
+                checkable: true
+                checked: taskDeco.checked
+                label: root.editor.getText(taskDeco.modelData.box + 3,
+                    Math.min(root.editor.length, taskDeco.modelData.box + 90)).split("\n", 1)[0].trim() || I18n.t("notes.a11y.task")
+                showTip: false
+                onActivated: Qt.callLater(root.toggleTask, taskDeco.modelData.box, taskDeco.checked, root.highlighter.documentRevision)
             }
         }
     }
@@ -1132,11 +1137,14 @@ Item {
     }
 
     // "[ ]" <-> "[x]" at the box, the keyboard back in the note.
-    function toggleTask(box: int, checked: bool) {
+    function toggleTask(box: int, checked: bool, revision: int) {
+        if (!root.visible || !root.tasksClickable || !root.controller || !root.highlighter
+                || root.highlighter.documentRevision !== revision || root.editor.readOnly) return;
+        const marker = root.editor.getText(box, box + 3).toLowerCase();
+        if (marker !== (checked ? "[x]" : "[ ]")) return;
         const p = box + 1;
         const c = root.editor.cursorPosition;
-        root.editor.remove(p, p + 1);
-        root.editor.insert(p, checked ? " " : "x");
+        root.controller.replaceRange(p, p + 1, checked ? " " : "x");
         root.editor.cursorPosition = c;
         root.editor.forceActiveFocus();
     }

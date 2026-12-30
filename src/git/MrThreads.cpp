@@ -1,4 +1,5 @@
 #include "git/MrThreads.h"
+#include "integrations/ReviewThreadState.h"
 #include "net/FeatureGate.h"
 
 #include <QJsonArray>
@@ -10,6 +11,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 
 namespace heap::git {
@@ -99,7 +101,11 @@ void readSystemNote(const QJsonObject& n, MrThreadFacts& f) {
 ThreadNote githubNote(const QJsonObject& c) {
   ThreadNote n;
   n.id = QString::number(c.value(QStringLiteral("databaseId")).toVariant().toLongLong());
-  n.author = c.value(QStringLiteral("author")).toObject().value(QStringLiteral("login")).toString();
+  const auto author = c.value(QStringLiteral("author")).toObject();
+  n.author = author.value(QStringLiteral("login")).toString();
+  n.displayName = author.value(QStringLiteral("name")).toString();
+  n.email = author.value(QStringLiteral("email")).toString();
+  n.avatar = author.value(QStringLiteral("avatarUrl")).toString();
   n.at = stamp(c.value(QStringLiteral("createdAt")));
   n.body = c.value(QStringLiteral("body")).toString();
   n.url = c.value(QStringLiteral("url")).toString();
@@ -111,6 +117,7 @@ ThreadNote githubNote(const QJsonObject& c) {
 MrThreadFacts parseGitlabDiscussions(const QByteArray& pages, const QString& mrUrl, bool* ok) {
   MrThreadFacts f;
   const QList<QJsonArray> arrays = splitPages(pages);
+  QSet<QString> seen;
   const bool good = !arrays.isEmpty() || pages.trimmed().isEmpty();
   QString base = mrUrl;
   const qsizetype hash = base.indexOf(QLatin1Char('#'));
@@ -122,34 +129,64 @@ MrThreadFacts parseGitlabDiscussions(const QByteArray& pages, const QString& mrU
       const QJsonObject d = dv.toObject();
       MrThread t;
       t.id = d.value(QStringLiteral("id")).toString();
-      bool anyResolvable = false;
-      bool allResolved = true;
+      if(t.id.isEmpty() || seen.contains(t.id)) {
+        f.partial = true;
+        continue;
+      }
+      seen.insert(t.id);
+      heap::review::threads::GitlabState state;
       for(const auto& nv : d.value(QStringLiteral("notes")).toArray()) {
         const QJsonObject n = nv.toObject();
         if(n.value(QStringLiteral("system")).toBool()) {
           readSystemNote(n, f);
           continue;
         }
-        if(n.value(QStringLiteral("resolvable")).toBool()) {
-          anyResolvable = true;
-          allResolved = allResolved && n.value(QStringLiteral("resolved")).toBool();
-        }
+        state.observe(n);
         if(t.path.isEmpty()) {
           const QJsonObject pos = n.value(QStringLiteral("position")).toObject();
           if(!pos.isEmpty()) {
+            t.diffHead = pos.value(QStringLiteral("head_sha")).toString();
             t.path = pos.value(QStringLiteral("new_path")).toString();
             if(t.path.isEmpty()) {
               t.path = pos.value(QStringLiteral("old_path")).toString();
             }
-            t.line = pos.value(QStringLiteral("new_line")).toInt();
-            if(t.line <= 0) {
-              t.line = pos.value(QStringLiteral("old_line")).toInt();
+            const auto range = pos.value(QStringLiteral("line_range")).toObject();
+            const auto first = range.value(QStringLiteral("start")).toObject();
+            const auto last = range.value(QStringLiteral("end")).toObject();
+            const int oldNumber = pos.value(QStringLiteral("old_line")).toInt();
+            const int newNumber = pos.value(QStringLiteral("new_line")).toInt();
+            // A context line may carry both numbers. Respect a typed LEFT
+            // endpoint when it also agrees with the position itself.
+            const bool left =
+                newNumber <= 0 || (oldNumber > 0 && last.value("type") == "old" && last.value("old_line").toInt() == oldNumber);
+            t.line = left ? oldNumber : newNumber;
+            t.side = left ? QStringLiteral("LEFT") : QStringLiteral("RIGHT");
+            if(left) {
+              const auto oldPath = pos.value(QStringLiteral("old_path")).toString();
+              if(!oldPath.isEmpty()) {
+                t.path = oldPath;
+              }
+            }
+            const auto coordinate = [left](const QJsonObject& endpoint) {
+              const auto type = endpoint.value("type").toString();
+              if(!type.isEmpty() && type != (left ? QLatin1String("old") : QLatin1String("new"))) {
+                return 0;
+              }
+              return endpoint.value(left ? "old_line" : "new_line").toInt();
+            };
+            const int start = coordinate(first);
+            if(start > 0 && start < t.line && coordinate(last) == t.line) {
+              t.startLine = start;
             }
           }
         }
         ThreadNote note;
         note.id = QString::number(n.value(QStringLiteral("id")).toVariant().toLongLong());
-        note.author = n.value(QStringLiteral("author")).toObject().value(QStringLiteral("username")).toString();
+        const auto author = n.value(QStringLiteral("author")).toObject();
+        note.author = author.value(QStringLiteral("username")).toString();
+        note.displayName = author.value(QStringLiteral("name")).toString();
+        note.email = author.value(QStringLiteral("public_email")).toString();
+        note.avatar = author.value(QStringLiteral("avatar_url")).toString();
         note.at = stamp(n.value(QStringLiteral("created_at")));
         note.body = n.value(QStringLiteral("body")).toString();
         note.url = base.isEmpty() ? QString() : base + QStringLiteral("#note_") + note.id;
@@ -158,10 +195,13 @@ MrThreadFacts parseGitlabDiscussions(const QByteArray& pages, const QString& mrU
       if(t.notes.isEmpty()) {
         continue;  // system notes only
       }
-      t.resolvable = anyResolvable;
-      t.resolved = anyResolvable && allResolved;
-      t.canResolve = anyResolvable && !allResolved;
-      t.canReply = !t.resolved && !d.value(QStringLiteral("individual_note")).toBool(!anyResolvable);
+      const auto individual = d.value(QStringLiteral("individual_note")).toBool(!state.any);
+      t.resolvable = state.any;
+      t.resolved = state.canReopen();
+      t.canResolve = !individual && state.canResolve();
+      t.canReopen = !individual && state.canReopen();
+      t.canReply = !individual && (!state.any || state.canResolve());
+      t.lastStamp = heap::review::threads::stamp(t.notes.last().body);
       t.noteCount = static_cast<int>(t.notes.size());
       t.starter = t.notes.first().author;
       f.threads.append(t);
@@ -174,30 +214,39 @@ MrThreadFacts parseGitlabDiscussions(const QByteArray& pages, const QString& mrU
   return f;
 }
 
-QByteArray githubThreadsQuery(const QString& owner, const QString& repo, int number) {
+QByteArray githubThreadsQuery(const QString& owner, const QString& repo, int number, const QString& after) {
   // Read only: review threads (resolved or not, the file and line, who
   // started it, the last 20 words), the general conversation's last 50, and
   // the timeline's review requests, reviews and commits.
-  static const QString kQuery = QStringLiteral(
-      "query($owner:String!,$name:String!,$number:Int!){viewer{login}"
-      "repository(owner:$owner,name:$name){pullRequest(number:$number){"
-      "reviewThreads(first:100){nodes{id isResolved viewerCanResolve viewerCanReply path line "
-      "head:comments(first:1){nodes{author{login}}} "
-      "comments(last:20){totalCount pageInfo{startCursor hasPreviousPage} nodes{databaseId:fullDatabaseId author{login} body createdAt "
-      "url}}}}"
-      "comments(last:50){totalCount pageInfo{startCursor hasPreviousPage} nodes{databaseId:fullDatabaseId author{login} body createdAt "
-      "url}}"
-      "timelineItems(last:50,itemTypes:[REVIEW_REQUESTED_EVENT,PULL_REQUEST_REVIEW,PULL_REQUEST_COMMIT]){nodes{__typename "
-      "... on ReviewRequestedEvent{createdAt requestedReviewer{... on User{login}}} "
-      "... on PullRequestReview{author{login} submittedAt state} "
-      "... on PullRequestCommit{commit{committedDate}}}}}}}");
+  QString query = QStringLiteral(
+      "query($owner:String!,$name:String!,$number:Int!,$after:String){viewer{id login} rateLimit{cost remaining} "
+      "repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$number){id number headRefOid updatedAt "
+      "reviewThreads(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} "
+      "nodes{id isResolved viewerCanResolve viewerCanUnresolve viewerCanReply path line diffSide isOutdated "
+      "originalLine startLine startDiffSide originalStartLine "
+      "head:comments(first:1){nodes{author{login} diffHunk originalCommit{oid}}} "
+      "comments(last:20){totalCount pageInfo{startCursor hasPreviousPage} nodes{databaseId:fullDatabaseId "
+      "author{login avatarUrl(size:64) ... on User{name email}} body createdAt "
+      "url}}}}");
   QJsonObject vars{{QStringLiteral("owner"), owner}, {QStringLiteral("name"), repo}, {QStringLiteral("number"), number}};
-  return QJsonDocument(QJsonObject{{QStringLiteral("query"), kQuery}, {QStringLiteral("variables"), vars}}).toJson(QJsonDocument::Compact);
+  if(!after.isEmpty()) {
+    vars.insert(QStringLiteral("after"), after);
+  } else {
+    query += QStringLiteral(
+        "comments(last:50){totalCount pageInfo{startCursor hasPreviousPage} nodes{databaseId:fullDatabaseId "
+        "author{login avatarUrl(size:64) ... on User{name email}} body createdAt "
+        "url}}"
+        "timelineItems(last:50,itemTypes:[REVIEW_REQUESTED_EVENT,PULL_REQUEST_REVIEW,PULL_REQUEST_COMMIT]){nodes{__typename "
+        "... on ReviewRequestedEvent{createdAt requestedReviewer{... on User{login}}} "
+        "... on PullRequestReview{author{login} submittedAt state} "
+        "... on PullRequestCommit{commit{committedDate}}}}");
+  }
+  query += QStringLiteral("}}}");
+  return QJsonDocument(QJsonObject{{QStringLiteral("query"), query}, {QStringLiteral("variables"), vars}}).toJson(QJsonDocument::Compact);
 }
 
-MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok) {
+static MrThreadFacts parseGithubObject(const QJsonObject& root, bool* ok) {
   MrThreadFacts f;
-  const QJsonObject root = QJsonDocument::fromJson(raw).object();
   const QJsonObject data = root.value(QStringLiteral("data")).toObject();
   const QJsonObject pr = data.value(QStringLiteral("repository")).toObject().value(QStringLiteral("pullRequest")).toObject();
   const bool good = !pr.isEmpty() && root.value(QStringLiteral("errors")).toArray().isEmpty();
@@ -208,23 +257,56 @@ MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok) {
     return f;
   }
   f.viewer = data.value(QStringLiteral("viewer")).toObject().value(QStringLiteral("login")).toString();
+  f.head = pr.value(QStringLiteral("headRefOid")).toString();
+  const auto connection = pr.value(QStringLiteral("reviewThreads")).toObject();
+  f.partial = connection.value("pageInfo").toObject().value("hasNextPage").toBool() ||
+              connection.value("totalCount").toInt() > connection.value("nodes").toArray().size();
   const auto before = [](const QJsonObject& comments) {
     const auto page = comments.value(QStringLiteral("pageInfo")).toObject();
     return page.value(QStringLiteral("hasPreviousPage")).toBool() ? page.value(QStringLiteral("startCursor")).toString() : QString();
   };
-  for(const auto& tv : pr.value(QStringLiteral("reviewThreads")).toObject().value(QStringLiteral("nodes")).toArray()) {
+  QSet<QString> seen;
+  for(const auto& tv : connection.value(QStringLiteral("nodes")).toArray()) {
     const QJsonObject o = tv.toObject();
     MrThread t;
     t.id = o.value(QStringLiteral("id")).toString();
+    if(t.id.isEmpty() || t.id == QLatin1String("conversation") || seen.contains(t.id)) {
+      f.partial = true;
+      continue;
+    }
+    seen.insert(t.id);
     t.resolvable = true;
-    t.resolved = o.value(QStringLiteral("isResolved")).toBool();
-    t.canResolve = !t.resolved && o.value(QStringLiteral("viewerCanResolve")).toBool();
-    t.canReply = !t.resolved && o.value(QStringLiteral("viewerCanReply")).toBool();
+    const auto resolved = o.value(QStringLiteral("isResolved"));
+    t.resolved = resolved.toBool();
+    t.canResolve = resolved.isBool() && !t.resolved && o.value(QStringLiteral("viewerCanResolve")).toBool();
+    t.canReopen = t.resolved && o.value(QStringLiteral("viewerCanUnresolve")).toBool();
+    t.canReply = resolved.isBool() && !t.resolved && o.value(QStringLiteral("viewerCanReply")).toBool();
     t.path = o.value(QStringLiteral("path")).toString();
     t.line = o.value(QStringLiteral("line")).toInt();
+    t.outdated = o.value(QStringLiteral("isOutdated")).toBool();
+    t.side = o.value(QStringLiteral("diffSide")).toString();
+    t.originalLine = o.value(QStringLiteral("originalLine")).toInt();
+    if(t.side == o.value(QStringLiteral("startDiffSide")).toString() && (t.side == "LEFT" || t.side == "RIGHT")) {
+      const auto begin = o.value(QStringLiteral("startLine")).toInt();
+      const auto original = o.value(QStringLiteral("originalStartLine")).toInt();
+      if(begin > 0 && begin < t.line) {
+        t.startLine = begin;
+      }
+      if(original > 0 && original < t.originalLine) {
+        t.originalStartLine = original;
+      }
+    }
+    if((t.outdated || t.line <= 0) && t.originalLine > 0) {
+      // The old number alone is not proof of a position in the current diff.
+      t.outdated = true;
+      t.line = t.originalLine;
+      t.startLine = t.originalStartLine;
+    }
     const QJsonArray head = o.value(QStringLiteral("head")).toObject().value(QStringLiteral("nodes")).toArray();
     if(!head.isEmpty()) {
       t.starter = head.first().toObject().value(QStringLiteral("author")).toObject().value(QStringLiteral("login")).toString();
+      t.hunk = head.first().toObject().value(QStringLiteral("diffHunk")).toString();
+      t.diffHead = head.first().toObject().value(QStringLiteral("originalCommit")).toObject().value(QStringLiteral("oid")).toString();
     }
     const QJsonObject comments = o.value(QStringLiteral("comments")).toObject();
     t.before = before(comments);
@@ -233,6 +315,7 @@ MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok) {
     }
     t.noteCount = qMax(static_cast<int>(t.notes.size()), comments.value(QStringLiteral("totalCount")).toInt());
     if(!t.notes.isEmpty()) {
+      t.lastStamp = heap::review::threads::stamp(t.notes.last().body);
       f.threads.append(t);
     }
   }
@@ -268,6 +351,10 @@ MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok) {
   }
   f.ok = true;
   return f;
+}
+
+MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok) {
+  return parseGithubObject(QJsonDocument::fromJson(raw).object(), ok);
 }
 
 bool mentions(const QString& body, const QString& login) {
@@ -577,6 +664,183 @@ void MrThreadWatch::sync(const QList<WatchedMr>& mrs) {
   }
 }
 
+// Pages are read only for a changed PR or an explicit refresh. An interrupted
+// walk keeps the confirmed prefix, never joins threads across users or pushes,
+// and never treats a partial result as a reason to poll again on its own.
+struct MrThreadWatch::GithubWalk {
+  WatchedMr request;
+  quint64 generation = 0;
+  MrThreadFacts facts;
+  QString after;
+  QSet<QString> cursors;
+  QSet<QString> ids;
+  QJsonArray identity;
+  qsizetype bytes = 0;
+  static constexpr qsizetype maxBytes = 16 * 1024 * 1024;
+  static constexpr int maxPages = 10;
+
+  // Opening the same PR twice in one minute can exhaust the local page
+  // budget. Keep the extra rows from this exact snapshot in that case only.
+  void retainTail(const Entry& previous) {
+    if(!previous.facts.ok || identity.isEmpty() || previous.snapshot != identity || previous.facts.threads.size() <= facts.threads.size()) {
+      return;
+    }
+    const auto& old = previous.facts.threads;
+    const bool general = !facts.threads.isEmpty() && facts.threads.last().id == QLatin1String("conversation");
+    const auto count = facts.threads.size() - (general ? 1 : 0);
+    for(qsizetype i = 0; i < count; ++i) {
+      const auto& prior = old.at(i);
+      const auto& current = facts.threads.at(i);
+      if(prior.id != current.id || prior.lastStamp != current.lastStamp || prior.noteCount != current.noteCount ||
+         prior.resolved != current.resolved || prior.canResolve != current.canResolve || prior.canReply != current.canReply ||
+         prior.canReopen != current.canReopen || prior.notes.isEmpty() || current.notes.isEmpty() ||
+         prior.notes.last().id != current.notes.last().id) {
+        return;
+      }
+    }
+    const auto generalThread = general ? facts.threads.takeLast() : MrThread{};
+    for(qsizetype i = count; i < old.size(); ++i) {
+      if(old.at(i).id != QLatin1String("conversation")) {
+        facts.threads.append(old.at(i));
+      }
+    }
+    if(general) {
+      facts.threads.append(generalThread);
+    }
+  }
+
+  bool append(const QByteArray& response) {
+    if(response.size() > maxBytes - bytes) {
+      return false;
+    }
+    bytes += response.size();
+    const auto root = QJsonDocument::fromJson(response).object();
+    const auto data = root.value("data").toObject();
+    const auto project = data.value("repository").toObject();
+    const auto pr = project.value("pullRequest").toObject();
+    const auto connection = pr.value("reviewThreads").toObject();
+    const auto rows = connection.value("nodes").toArray();
+    const auto page = connection.value("pageInfo").toObject();
+    const auto total = connection.value("totalCount").toInt(-1);
+    const auto viewer = data.value("viewer").toObject();
+    const auto repo = project.value("nameWithOwner").toString();
+    const auto number = pr.value("number").toInt();
+    if((!repo.isEmpty() && repo.compare(request.project, Qt::CaseInsensitive) != 0) || (number && number != request.number) ||
+       !connection.value("nodes").isArray() || rows.size() > 100) {
+      return false;
+    }
+    auto incoming = parseGithubObject(root, nullptr);
+    if(!incoming.ok || !same(incoming.viewer, request.me)) {
+      return false;
+    }
+    const bool first = after.isEmpty();
+    if(first) {
+      facts = incoming;
+      if(!facts.partial) {
+        return false;
+      }
+    }
+
+    // The full address and a stable snapshot are required before continuing.
+    // A server that omits cursor metadata can still show the first page.
+    if(number != request.number || repo.isEmpty() || incoming.head.isEmpty() || incoming.viewer.isEmpty() ||
+       viewer.value("id").toString().isEmpty() || pr.value("id").toString().isEmpty() || pr.value("updatedAt").toString().isEmpty() ||
+       total < 0 || !page.value("hasNextPage").isBool() || rows.isEmpty()) {
+      return false;
+    }
+    const QJsonArray snapshot{viewer.value("id"), incoming.viewer, pr.value("id"), incoming.head, pr.value("updatedAt"), total};
+    if(first) {
+      identity = snapshot;
+    }
+    if(snapshot != identity) {
+      return false;
+    }
+    QSet<QString> extra;
+    for(const auto& item : rows) {
+      const auto id = item.toObject().value("id").toString();
+      if(id.isEmpty() || id == QLatin1String("conversation") || ids.contains(id) || extra.contains(id)) {
+        return false;
+      }
+      extra.insert(id);
+    }
+    const auto count = ids.size() + extra.size();
+    const bool more = page.value("hasNextPage").toBool();
+    if(count > total || (more && count >= total)) {
+      return false;
+    }
+    if(!first) {
+      // The general conversation and timeline belong only to page one.
+      if(incoming.threads.size() != rows.size() || pr.contains("comments") || pr.contains("timelineItems")) {
+        return false;
+      }
+      const bool general = !facts.threads.isEmpty() && facts.threads.last().id == QLatin1String("conversation");
+      const auto generalThread = general ? facts.threads.takeLast() : MrThread{};
+      facts.threads.append(incoming.threads);
+      if(general) {
+        facts.threads.append(generalThread);
+      }
+    }
+    ids.unite(extra);
+    facts.partial = more || count < total;
+    if(!more || cursors.size() + 1 >= maxPages || bytes >= maxBytes) {
+      return false;
+    }
+    after = page.value("endCursor").toString();
+    const auto limit = data.value("rateLimit").toObject();
+    const auto remaining = limit.value("remaining").toInt(-1);
+    const auto cost = limit.value("cost").toInt(-1);
+    if(after.isEmpty() || after.size() > 2048 || cursors.contains(after) || remaining < 100 || cost < 0 || cost > remaining / 2) {
+      return false;
+    }
+    cursors.insert(after);
+    return true;
+  }
+};
+
+void MrThreadWatch::githubPage(const std::shared_ptr<GithubWalk>& walk) {
+  const auto& mr = walk->request;
+  const QString owner = mr.project.section(QLatin1Char('/'), 0, 0);
+  const QString repo = mr.project.section(QLatin1Char('/'), 1, 1);
+  const QPointer<MrThreadWatch> self(this);
+  m_api->graphql(mr.auth.withFeature(heap::net::features::mrThreads()),
+                 githubThreadsQuery(owner, repo, mr.number, walk->after),
+                 [self, walk](const ForgeApi::Reply& reply) {
+                   if(!self) {
+                     return;
+                   }
+                   const auto& request = walk->request;
+                   auto it = self->m_entries.find(request.url);
+                   if(it == self->m_entries.end() || it->generation != walk->generation) {
+                     return;
+                   }
+                   if(it->wantStamp != request.stamp) {
+                     it->reading = false;
+                     return;
+                   }
+                   if(reply.ok() && walk->append(reply.body)) {
+                     // Share a rolling budget across all PRs in this watch, on top of
+                     // ForgeApi's existing host throttling and per-request backoff.
+                     using namespace std::chrono;
+                     const auto now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+                     auto& times = self->m_extraReadTimes;
+                     while(!times.isEmpty() && now - times.first() >= 60'000) {
+                       times.removeFirst();
+                     }
+                     if(times.size() < GithubWalk::maxPages - 1) {
+                       times.append(now);
+                       self->githubPage(walk);
+                       return;
+                     }
+                     walk->retainTail(*it);
+                   }
+                   if(walk->facts.ok) {
+                     it->snapshot = walk->identity;
+                   }
+                   self->finish(
+                       request.url, request.stamp, walk->generation, walk->facts, discussionReadStatus(reply, walk->facts.ok), reply.held);
+                 });
+}
+
 void MrThreadWatch::read(const WatchedMr& mr) {
   if(m_api == nullptr) {
     return;
@@ -601,24 +865,17 @@ void MrThreadWatch::read(const WatchedMr& mr) {
             return;
           }
           bool ok = false;
-          const MrThreadFacts f = last.ok() ? parseGitlabDiscussions(pages, url, &ok) : MrThreadFacts{};
+          auto f = !pages.isEmpty() ? parseGitlabDiscussions(pages, url, &ok) : MrThreadFacts{};
+          f.partial = ok && (f.partial || !last.ok() || !last.nextPage.isEmpty() || !nextLinkUrl(last.link).isEmpty());
           self->finish(url, stamp, generation, f, discussionReadStatus(last, ok), last.held);
         },
         10);
     return;
   }
-  const QString owner = mr.project.section(QLatin1Char('/'), 0, 0);
-  const QString repo = mr.project.section(QLatin1Char('/'), 1, 1);
-  m_api->graphql(mr.auth.withFeature(heap::net::features::mrThreads()),
-                 githubThreadsQuery(owner, repo, mr.number),
-                 [self, url, stamp, generation](const ForgeApi::Reply& r) {
-                   if(!self) {
-                     return;
-                   }
-                   bool ok = false;
-                   const MrThreadFacts f = r.ok() ? parseGithubThreads(r.body, &ok) : MrThreadFacts{};
-                   self->finish(url, stamp, generation, f, discussionReadStatus(r, ok), r.held);
-                 });
+  auto walk = std::make_shared<GithubWalk>();
+  walk->request = mr;
+  walk->generation = generation;
+  githubPage(walk);
 }
 
 void MrThreadWatch::finish(

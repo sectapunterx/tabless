@@ -596,6 +596,7 @@ void AppController::requestNotesExport(const QUrl& url, const QString& subfolder
   connect(worker, &QThread::finished, worker, &QObject::deleteLater);
   connect(worker, &QThread::finished, this, [this, job]() {
     m_vaultExportActive = false;
+    job->summary["profileId"] = job->profile;
     emit notesExportReady(job->summary);
   });
   worker->start(QThread::LowPriority);

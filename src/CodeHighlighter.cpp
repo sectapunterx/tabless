@@ -4,8 +4,93 @@
 
 #include <QColor>
 #include <QHash>
+#include <QPointer>
 #include <QQuickTextDocument>
+#include <QScopeGuard>
+#include <QTextBlock>
 #include <QTextDocument>
+#include <QTextLayout>
+#include <QTimer>
+
+#include <utility>
+
+namespace {
+
+// A minified no-wrap line can have thousands of coloured runs. Qt Quick's
+// text renderer processes all of them even when the viewport clips the line.
+// Cache the complete scan on just these blocks, never a shortened subject.
+struct DenseLine final : QTextBlockUserData {
+  QString source;
+  QString language;
+  QVector<CodeHighlighter::Span> tokens;
+};
+
+std::pair<int, int> visibleColumns(const QTextDocument& doc, const QTextBlock& block, const QString& text, const QRectF& rect) {
+  // QTextLayout handles tabs, surrogate pairs and fallback glyph widths.
+  // At initial highlight the document may not have laid out the block yet.
+  auto* layout = block.layout();
+  QTextLine line;
+  if(layout && layout->lineCount() == 1) {
+    line = layout->lineAt(0);
+  }
+  QTextLayout scratch;
+  if(!line.isValid() || line.textLength() < text.size()) {
+    auto options = doc.defaultTextOption();
+    options.setWrapMode(QTextOption::NoWrap);
+    scratch.setTextOption(options);
+    scratch.setFont(doc.defaultFont());
+    scratch.setText(text);
+    scratch.beginLayout();
+    line = scratch.createLine();
+    if(line.isValid()) {
+      line.setNumColumns(static_cast<int>(text.size()));
+    }
+    scratch.endLayout();
+  }
+  if(!line.isValid()) {
+    return {0, static_cast<int>(text.size())};
+  }
+  constexpr int margin = 384;
+  const int a = line.xToCursor(rect.left() - margin);
+  const int b = line.xToCursor(rect.right() + margin);
+  return {qMin(a, b), qMax(a, b)};
+}
+
+// QQuickTextEdit can ask for a new layout after each formatted block.
+// In a long log a palette/language switch must need just one layout pass.
+void refreshHighlighting(QSyntaxHighlighter& highlighter, bool denseOnly = false) {
+  const QPointer<QTextDocument> doc = highlighter.document();
+  if(!doc) {
+    return;
+  }
+  const auto apply = [&] {
+    if(!denseOnly) {
+      highlighter.rehighlight();
+      return;
+    }
+    for(auto block = doc->begin(); block.isValid(); block = block.next()) {
+      if(dynamic_cast<DenseLine*>(block.userData())) {
+        highlighter.rehighlightBlock(block);
+        if(!doc) {
+          return;
+        }
+      }
+    }
+  };
+  if(!doc->isLayoutEnabled() || doc->blockCount() < 128) {
+    apply();
+    return;
+  }
+  doc->setLayoutEnabled(false);
+  const auto restore = qScopeGuard([doc] {
+    if(doc) {
+      doc->setLayoutEnabled(true);
+    }
+  });
+  apply();
+}
+
+}  // namespace
 
 CodeHighlighter::CodeHighlighter(QObject *parent)
     : QSyntaxHighlighter(parent)
@@ -18,7 +103,7 @@ void CodeHighlighter::setTarget(QQuickTextDocument *t) {
     m_target = t;
     setDocument(t ? t->textDocument() : nullptr);
     emit targetChanged();
-    if (document()) rehighlight();
+    refreshHighlighting(*this);
 }
 
 void CodeHighlighter::setLanguage(const QString &lang) {
@@ -26,7 +111,24 @@ void CodeHighlighter::setLanguage(const QString &lang) {
     m_language = lang;
     emit languageChanged();
     rebuildFormats();
-    if (document()) rehighlight();
+    refreshHighlighting(*this);
+}
+
+void CodeHighlighter::setUnwrappedViewport(const QRectF& rect) {
+  if(m_unwrappedViewport == rect) {
+    return;
+  }
+  m_unwrappedViewport = rect;
+  emit unwrappedViewportChanged();
+  if(!m_denseRows || m_paintQueued) {
+    return;
+  }
+  m_paintQueued = true;
+  QTimer::singleShot(0, this, [this] {
+    m_paintQueued = false;
+    m_denseRows = false;
+    refreshHighlighting(*this, true);
+  });
 }
 
 void CodeHighlighter::setPalette(const QVariantMap &p) {
@@ -34,7 +136,7 @@ void CodeHighlighter::setPalette(const QVariantMap &p) {
     m_palette = p;
     emit paletteChanged();
     rebuildFormats();
-    if (document()) rehighlight();
+    refreshHighlighting(*this);
 }
 
 QTextCharFormat CodeHighlighter::fmt(const char *key, bool bold, bool italic) const {
@@ -109,7 +211,6 @@ QString CodeHighlighter::canonicalLanguage(const QString& lang) {
 CodeHighlighter::RuleSet CodeHighlighter::buildRules(const QString& lang) {
   RuleSet out;
 
-  constexpr Kind fComment = Kind::Comment;
   constexpr Kind fString = Kind::String;
   constexpr Kind fKeyword = Kind::Keyword;
   constexpr Kind fNumber = Kind::Number;
@@ -120,23 +221,17 @@ CodeHighlighter::RuleSet CodeHighlighter::buildRules(const QString& lang) {
   numRule.pattern = QRegularExpression(QStringLiteral("\\b(?:0x[0-9A-Fa-f]+|\\d+(?:\\.\\d+)?)\\b"));
   numRule.kind = fNumber;
 
+  QStringList strings;
+  QStringList comments;
+  // Scope dot-all to just the alternative that requested it.
+  const auto branch = [](const QString& pattern, bool multiline) {
+    return multiline ? QStringLiteral("(?s:") + pattern + QChar(')') : pattern;
+  };
   const auto comment = [&](const QString& pattern, bool multiline = false) {
-    Rule r;
-    r.pattern = QRegularExpression(pattern);
-    if(multiline) {
-      r.pattern.setPatternOptions(QRegularExpression::DotMatchesEverythingOption);
-    }
-    r.kind = fComment;
-    out.comments.push_back(r);
+    comments.append(branch(pattern, multiline));
   };
   const auto string = [&](const QString& pattern, bool multiline = false) {
-    Rule r;
-    r.pattern = QRegularExpression(pattern);
-    if(multiline) {
-      r.pattern.setPatternOptions(QRegularExpression::DotMatchesEverythingOption);
-    }
-    r.kind = fString;
-    out.strings.push_back(r);
+    strings.append(branch(pattern, multiline));
   };
   const auto other = [&](const QString& pattern, Kind f, int group = 0, bool caseInsensitive = false) {
     Rule r;
@@ -504,7 +599,20 @@ CodeHighlighter::RuleSet CodeHighlighter::buildRules(const QString& lang) {
     other(QStringLiteral("^-[^\\n]*"), fBuiltin);
     other(QStringLiteral("^@@[^\\n]*"), fKeyword);
   }
-  // unknown language → leave all rule lists empty so the text renders plain
+  // An alternation picks the leftmost match, then the first rule on a
+  // tie. Keep the existing precedence, including triple before plain
+  // quotes. A single iterator can now skip an entire comment or literal
+  // without repeatedly searching the remaining line for absent delimiters.
+  QStringList alternatives;
+  if(!strings.isEmpty()) {
+    alternatives.append(QStringLiteral("(?<literal>") + strings.join(QChar('|')) + QChar(')'));
+  }
+  if(!comments.isEmpty()) {
+    alternatives.append(comments.join(QChar('|')));
+  }
+  if(!alternatives.isEmpty()) {
+    out.literalOrComment.setPattern(alternatives.join(QChar('|')));
+  }
   return out;
 }
 
@@ -522,7 +630,7 @@ const CodeHighlighter::RuleSet& CodeHighlighter::rulesFor(const QString& languag
 
 bool CodeHighlighter::knowsLanguage(const QString& language) {
   const RuleSet& set = rulesFor(language);
-  return !set.comments.isEmpty() || !set.strings.isEmpty() || !set.others.isEmpty();
+  return !set.literalOrComment.pattern().isEmpty() || !set.others.isEmpty();
 }
 
 QVector<CodeHighlighter::Span> CodeHighlighter::spans(const QString& text, const QString& language) {
@@ -542,31 +650,13 @@ QVector<CodeHighlighter::Span> CodeHighlighter::spans(const QString& text, const
       }
     }
   }
-  qsizetype pos = 0;
-  while(pos < text.size()) {
-    qsizetype bestStart = -1;
-    qsizetype bestLen = 0;
-    const Rule* best = nullptr;
-    const auto consider = [&](const QVector<Rule>& rules) {
-      for(const Rule& r : rules) {
-        const auto m = r.pattern.match(text, pos);
-        if(!m.hasMatch() || m.capturedLength() == 0) {
-          continue;
-        }
-        if(bestStart < 0 || m.capturedStart() < bestStart) {
-          bestStart = m.capturedStart();
-          bestLen = m.capturedLength();
-          best = &r;
-        }
-      }
-    };
-    consider(set.strings);
-    consider(set.comments);
-    if(best == nullptr) {
-      break;
+  if(!set.literalOrComment.pattern().isEmpty()) {
+    auto it = set.literalOrComment.globalMatch(text);
+    while(it.hasNext()) {
+      const auto match = it.next();
+      const auto kind = match.capturedStart(QStringLiteral("literal")) >= 0 ? Kind::String : Kind::Comment;
+      result.push_back({static_cast<int>(match.capturedStart()), static_cast<int>(match.capturedLength()), kind});
     }
-    result.push_back({static_cast<int>(bestStart), static_cast<int>(bestLen), best->kind});
-    pos = bestStart + bestLen;
   }
   return result;
 }
@@ -610,7 +700,29 @@ void CodeHighlighter::highlightBlock(const QString& text) {
     }
     return;
   }
-  for(const Span& span : spans(text, m_language)) {
+  auto* cache = dynamic_cast<DenseLine*>(currentBlockUserData());
+  const auto tokens = cache && cache->language == m_language && cache->source == text ? cache->tokens : spans(text, m_language);
+  int first = 0;
+  int last = static_cast<int>(text.size());
+  if(!m_unwrappedViewport.isEmpty() && tokens.size() > 256 && (cache || !currentBlockUserData())) {
+    if(!cache) {
+      cache = new DenseLine;
+      setCurrentBlockUserData(cache);
+    }
+    cache->source = text;
+    cache->language = m_language;
+    cache->tokens = tokens;
+    m_denseRows = true;
+    const auto columns = visibleColumns(*document(), currentBlock(), text, m_unwrappedViewport);
+    first = columns.first;
+    last = columns.second;
+  } else if(cache) {
+    setCurrentBlockUserData(nullptr);
+  }
+  for(const Span& span : tokens) {
+    if(span.start >= last || span.start + span.length <= first) {
+      continue;
+    }
     setFormat(span.start, span.length, m_formats[static_cast<int>(span.kind)]);
   }
 }

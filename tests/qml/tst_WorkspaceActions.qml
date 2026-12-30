@@ -17,6 +17,15 @@ TestCase {
     property string untimed
     property var launched: []
     Item { id: host; anchors.fill: parent }
+    Component { id: studioBar; StudioTopBar { height: implicitHeight } }
+    Component {
+        id: dashboard
+        CustomDashboardView {
+            width: Theme.px(660)
+            height: 480
+            onOpenTaskRequested: id => tc.launched.push("task:" + id)
+        }
+    }
     Component {
         id: renderer
         StudioWidgetBody {
@@ -26,6 +35,8 @@ TestCase {
             onNewTaskInStatusRequested: id => tc.launched.push("new:"+id)
             onRunCommandRequested: cmd => tc.launched.push(cmd)
             onOpenTaskRequested: id => tc.launched.push("task:"+id)
+            onOpenNoteRequested: (id, line) => tc.launched.push("note:"+id+":"+line)
+            onInternalLinkActivated: (kind, target) => tc.launched.push(kind+":"+target)
             onSwitchProfileRequested: id => tc.launched.push("profile:"+id)
         }
     }
@@ -87,6 +98,7 @@ TestCase {
         compare(stats.branch,128);
         compare(stats.urgent,128);
         compare(stats.doneToday,0);
+        compare(stats.overdue,0);
         compare(stats.mins,0);
         const card = widget("progressRing",{metric:"p0p1Open"});
         compare(body(card).currentVal,128);
@@ -103,6 +115,77 @@ TestCase {
         compare(free.total,1);
         compare(free.rows[0].id,untimed);
     }
+    function taskControl(item, id) {
+        if (!item || !item.visible) return null;
+        if (item.ticket === id && typeof item.activated === "function") return item;
+        for (const child of item.children) {
+            const hit = taskControl(child, id);
+            if (hit) return hit;
+        }
+        return null;
+    }
+
+    function test_02b_open_the_same_card_from_lists_board_pin_and_plan() {
+        const cases = [
+            ["statusColumn", {statusId:"testing"}, last],
+            ["miniBoard", {statuses:["testing"]}, last],
+            ["queryList", {query:"is:open",sortBy:"priority"}, important],
+            ["inProgress", {}, last],
+            ["deadlines", {}, important],
+            ["dayPlan", {showFreeSlots:false,showMeetings:false}, untimed],
+            ["pinnedTask", {taskId:last}, last]
+        ];
+        for (const c of cases) {
+            const card = widget(c[0], c[1]);
+            tryVerify(() => !!taskControl(card, c[2]), 3000, c[0]);
+            const control = taskControl(card, c[2]);
+            waitForRendering(control);
+            control.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(launched.pop(), "task:" + c[2], c[0]);
+            mouseClick(control);
+            compare(launched.pop(), "task:" + c[2], c[0]);
+            card.visible = false;
+        }
+        compare(launched.length, 0);
+    }
+
+    function test_due_row_names_a_passed_hour_without_counting_a_missed_day() {
+        const w = widget("pinnedTask", {taskId: important});
+        const line = findChild(w, "studio-due-" + important);
+        tryVerify(() => line && line.visible);
+        compare(line.days, 0);
+        verify(!line.late);
+        const due = line.task.dueAt;
+        const passed = Math.floor(due.getTime() / 60000) < Math.floor(Date.now() / 60000);
+        compare(line.passedToday, passed);
+        verify(line.text.includes(I18n.fmtTime(due)));
+        if (passed) compare(line.text, I18n.t("ws.deadline.passed").arg(I18n.fmtTime(due)));
+    }
+
+    function test_narrow_column_keeps_pager_and_day_plan_keeps_subject() {
+        const board = widget("miniBoard", {statuses:["todo"], maxPerCol: 5});
+        board.width = Theme.px(106);
+        const col = findChild(board, "studio-column-todo");
+        const next = findChild(board, "studio-page-next");
+        tryVerify(() => next && next.visible && next.width > 0 && col.width <= board.width);
+        tryVerify(() => next.mapToItem(board, next.width, 0).x <= board.width);
+        const first = col.colTasks[0].id;
+        mouseClick(next);
+        tryCompare(col, "offset", 5);
+        verify(col.colTasks[0].id !== first);
+        board.visible = false;
+        const plan = widget("dayPlan", {showFreeSlots:false, showMeetings:false});
+        plan.width = Theme.px(106);
+        const firstRow = () => findChild(plan, "studio-plan-" + untimed);
+        tryVerify(() => !!firstRow());
+        const time = findChild(firstRow(), "studio-plan-time");
+        const title = findChild(firstRow(), "studio-plan-title");
+        tryVerify(() => title.width > plan.width / 2 && title.y >= time.y + time.height);
+        verify(title.y + title.height <= firstRow().height + 1);
+        compare(title.text, "Work 126");
+    }
+
     function test_03_single_column_and_addresses_survive_loading() {
         const w = widget("miniBoard",{statuses:["testing"]});
         verify(!!findChild(w,"studio-column-testing"));
@@ -115,6 +198,78 @@ TestCase {
         compare(note.row,-1);
         compare(note.chosenNoteId,"not-a-note");
     }
+    function test_03aa_new_widget_uses_real_columns_and_missing_column_keeps_the_line() {
+        Workspace.enterEdit();
+        try {
+            const page = Workspace.addCustomPage("Tasks", "columns", "");
+            Workspace.addWidget(page, "statusColumn", {});
+            Workspace.addWidget(page, "miniBoard", {});
+            Workspace.addWidget(page, "quickAdd", {});
+            const widgets = Workspace.customPageById(page).widgets;
+            compare(widgets[0].config.statusId, "testing");
+            verify(widgets[1].config.statuses.includes("testing"));
+            verify(!widgets[1].config.statuses.includes("prog"));
+            compare(widgets[2].config.defaultStatus, AppController.defaultTaskStatus());
+        } finally {
+            Workspace.cancelDraft();
+        }
+        const card = widget("quickAdd", {defaultStatus:"no-such-column"});
+        const input = findChild(card, "studio-quick-add");
+        const count = AppController.tasks.rowCount();
+        input.forceActiveFocus();
+        input.text = "Review the trace";
+        keyClick(Qt.Key_Return);
+        compare(input.text, "Review the trace");
+        compare(AppController.tasks.rowCount(), count);
+        input.clear();
+    }
+    function test_03ab_banner_copy_and_normal_focus_exit_do_not_open_studio() {
+        const text = "<b>release</b>\n\n  keep   spaces";
+        const banner = widget("banner", {body:text});
+        const field = findChild(banner,"studio-banner-text");
+        verify(field && field.readOnly);
+        compare(field.text, text);
+        field.forceActiveFocus();
+        field.selectAll();
+        compare(field.selectedText, text);
+        tc.forceActiveFocus();
+        verify(!Workspace.editMode && !Workspace.dirty);
+    }
+    function test_03ac_large_pinned_note_is_a_visible_only_read_only_preview() {
+        const noteId = "n32";
+        const original = AppController.noteBody(noteId);
+        const text = "# Note 32\n\n- [ ] Release\n\n[[Note 31]]\n\n"
+                   + "Check the request identifier and response.\n\n".repeat(900)
+                   + "## Final step\n\nDone";
+        try {
+            AppController.setNoteBody(noteId, text);
+            const note = widget("note", Workspace.pinConfig("note", noteId));
+            const loader = findChild(note, "studio-note-preview-loader");
+            verify(loader);
+            tryCompare(loader, "status", Loader.Ready);
+            const preview = findChild(note, "studio-note-preview");
+            verify(preview && !preview.editorDocument);
+            verify(!findChild(note, "studio-note-title").visible);
+            tryVerify(() => preview.count >= 900);
+            compare(preview.document.text, text);
+            verify(!preview.document.allowRemoteImages);
+            preview._handleLink("heap://note/Note%2031", 4);
+            compare(launched.pop(), "note:Note 31");
+            preview._handleLink("heap://note/%23Final%20step", 4);
+            tryVerify(() => preview.contentY > 0);
+            preview.sourceRequested(4);
+            compare(launched.pop(), "note:" + noteId + ":4");
+            mouseClick(findChild(note, "studio-pin-note"));
+            compare(launched.pop(), "note:" + noteId + ":-1");
+            note.inViewport = false;
+            tryCompare(loader, "status", Loader.Null);
+            compare(body(note).source, "");
+            compare(AppController.noteBody(noteId), text);
+        } finally {
+            AppController.setNoteBody(noteId, original);
+        }
+    }
+
     function test_03a_profile_bound_pins_never_substitute_a_local_note_or_task() {
         const notePin = Workspace.pinConfig("note", "n1");
         const taskPin = Workspace.pinConfig("pinnedTask", last);
@@ -122,12 +277,15 @@ TestCase {
         const note = widget("note", notePin);
         const task = widget("pinnedTask", taskPin);
         verify(body(note).row >= 0);
+        const preview = findChild(note, "studio-note-preview-loader");
+        tryCompare(preview, "status", Loader.Ready);
         compare(body(task).pt.id, last);
         const other = AppController.duplicateProfile(tc.profileId, "Studio pin copy");
         try {
             compare(AppController.activeProfileId, other);
             verify(AppController.notes.indexOfId("n1") >= 0, "the copy keeps the local note key");
             compare(body(note).row, -1);
+            tryCompare(preview, "status", Loader.Null);
             compare(body(task).pt, null);
             verify(body(note).elsewhere && body(task).elsewhere);
             findChild(note, "studio-pin-note").clicked();
@@ -137,10 +295,14 @@ TestCase {
             compare(body(legacy).row, -1, "an older pin with duplicate keys needs a choice");
             const local = widget("note", Workspace.pinConfig("note","n1"));
             verify(body(local).row >= 0);
+            const copy = findChild(local, "studio-note-preview-loader");
+            tryCompare(copy, "status", Loader.Ready);
             const stale = widget("note", Object.assign({}, Workspace.pinConfig("note","n1"), {pinCreated:"past"}));
             compare(body(stale).row, -1);
             AppController.activeProfileId = tc.profileId;
             verify(body(note).row >= 0);
+            tryCompare(copy, "status", Loader.Null);
+            tryCompare(preview, "status", Loader.Ready);
             compare(body(task).pt.id, last);
         } finally {
             AppController.activeProfileId = tc.profileId;
@@ -173,6 +335,39 @@ TestCase {
         }
     }
 
+    function test_03c_automatic_links_change_language_but_explicit_names_survive() {
+        const lang = AppController.language;
+        const old = ["Today", "Board", "Notes"].map(label => ({label: label, target: "view:" + label.toLowerCase()}));
+        function normalized(items) {
+            return WP.normalizeWidget({type:"quickLinks", config:{items:items}}, 1, 24).config;
+        }
+        try {
+            AppController.language = "ru";
+            const legacy = normalized(old);
+            const links = widget("quickLinks", legacy);
+            const today = findChild(links,"studio-link-view:today");
+            verify(today);
+            compare(today.text, I18n.t("sidebar.today"));
+            compare(today.Accessible.name, today.text);
+            compare(old[0].label, "Today");
+            compare(Workspace.linkLabel(normalized([old[0]]).items[0]), "Today");
+            compare(Workspace.linkLabel(normalized(old.slice().reverse()).items[0]), "Notes");
+            const renamed = old.slice();
+            renamed[0] = Object.assign({}, old[0], {customLabel:true});
+            const saved = normalized(JSON.parse(JSON.stringify(renamed)));
+            compare(Workspace.linkLabel(saved.items[0]), "Today");
+            compare(Workspace.linkLabel({label:"Сегодня",target:"view:today"}), "Сегодня");
+            AppController.language = "en";
+            tryCompare(today, "text", I18n.t("sidebar.today"));
+            compare(Workspace.linkLabel({label:"Сегодня",target:"view:today"}), "Сегодня");
+            AppController.language = "ru";
+            tryCompare(today, "text", I18n.t("sidebar.today"));
+            compare(Workspace.linkLabel(saved.items[0]), "Today");
+        } finally {
+            AppController.language = lang;
+        }
+    }
+
     function test_04_invalid_commands_never_create_tasks() {
         for(const config of [{action:"openUrl",target:""},{action:"openView",target:"missing"},
                             {action:"unknown"},{action:"openUrl",target:"file:///a"}]) {
@@ -189,6 +384,9 @@ TestCase {
             b.clicked();
             compare(tc.launched.pop(),"view."+view);
         }
+        verify(!Workspace.linkDestinations.some(entry => entry.target === "view:timeline"));
+        links.follow("view:timeline");
+        compare(tc.launched.pop(), "view.list");
         verify(!Workspace.importJsonString("{}"));
         verify(!Workspace.importJsonString("[]"));
         verify(!Workspace.importJsonString('{"version":99,"shell":{},"sidebar":{},"customPages":[]}'));
@@ -223,6 +421,193 @@ TestCase {
         }
         verify(!body(w).active && start.visible);
     }
+    function test_05_picker_restores_an_existing_choice_after_filtering_and_reopen() {
+        const picker = createTemporaryQmlObject("import TodoCpp; WorkItemPicker {}", host);
+        const page = AppController.widgetTaskPage(picker.request, 0, 100);
+        const target = page.rows[96].id;
+        picker.selectedId = target;
+        let picked = "";
+        picker.picked.connect(id => picked = id);
+        picker.showAt(host);
+        tryCompare(picker, "opened", true);
+        const list = findChild(picker.contentItem, "work-item-choices");
+        const input = findChild(picker.contentItem, "work-item-filter");
+        compare(list.count, 50);
+        compare(list.currentItem.modelData.id, target);
+        picker.expand();
+        picker.expand();
+        compare(list.count, page.total);
+        compare(new Set(picker.result.rows.map(r => r.id)).size, page.total);
+        input.text = "no such row in the project";
+        picker.selectAt(0); // A click before the search debounce fired.
+        compare(picked, "");
+        tryCompare(list, "count", 0);
+        keyClick(Qt.Key_Escape);
+        tryCompare(input, "text", "");
+        tryCompare(list, "count", 50);
+        compare(list.currentItem.modelData.id, target);
+        keyClick(Qt.Key_Escape);
+        tryCompare(picker, "visible", false);
+        picker.showAt(host);
+        tryCompare(picker, "opened", true);
+        keyClick(Qt.Key_Return);
+        tryCompare(picker, "visible", false);
+        compare(picked, target);
+    }
+
+    function test_edit_keeps_the_right_edge_and_arrows_on_the_selected_widget() {
+        Workspace.enterEdit();
+        const page = Workspace.addCustomPage("Narrow", "columns", "");
+        const clock = Workspace.addWidget(page, "clock", {});
+        Workspace.updateWidget(page, clock, {x: 0.92, w: 0.08, y: 0, h: 95});
+        Workspace.addWidget(page, "miniBoard", {statuses: ["testing"]}, 0, 180);
+        Workspace.addWidget(page, "dayPlan", {}, 0, 680);
+        Workspace.addWidget(page, "quickAdd", {}, 0, 1300);
+        verify(Workspace.saveDraft());
+        const dash = createTemporaryObject(dashboard, host, {pageId: page});
+        const scroll = findChild(dash, "ws-grid-scroll").viewport;
+        const card = () => findChild(dash, "ws-widget-clock");
+        const selector = () => findChild(dash, "ws-card-select-clock");
+        const item = () => Workspace.customPageById(page).widgets[0];
+        try {
+            tryVerify(() => !!card() && scroll.contentHeight > scroll.height + 600);
+            verify(Math.abs(card().x + card().width - dash.gridW) <= 1);
+            for (const width of [Theme.px(660), Theme.px(420)]) {
+                dash.width = width;
+                tryVerify(() => dash.singleCol === (width < Theme.px(640)));
+                tryVerify(() => scroll.contentHeight > scroll.height + 460);
+                waitForRendering(dash);
+                scroll.contentY = 460;
+                tryVerify(() => Workspace.screenOffsets[dash.scrollKey] === 460);
+                Workspace.enterEdit();
+                tryVerify(() => !!selector() && selector().visible);
+                selector().forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                tryCompare(Workspace, "selectedWidgetId", clock);
+                tryCompare(scroll, "contentY", 0);
+                verify(Math.abs(card().x + card().width - dash.gridW) <= 1);
+                keyClick(Qt.Key_Down, Qt.ShiftModifier);
+                keyClick(Qt.Key_Down, Qt.ShiftModifier);
+                compare(item().h, 143);
+                compare(item().w, 0.08);
+                compare(item().x, 0.92);
+                compare(scroll.contentY, 0);
+                keyClick(Qt.Key_Left);
+                verify(item().x < 0.92);
+                compare(item().w, 0.08);
+                verify(selector().activeFocus);
+                Workspace.cancelDraft();
+                tryCompare(scroll, "contentY", 460);
+                compare(item().h, 95);
+                compare(item().x, 0.92);
+            }
+        } finally {
+            Workspace.cancelDraft();
+            Workspace.enterEdit();
+            Workspace.deleteCustomPage(page);
+            verify(Workspace.saveDraft());
+        }
+    }
+
+    function test_task_focus_scrolls_inside_its_widget() {
+        Workspace.enterEdit();
+        const page = Workspace.addCustomPage("My queue", "columns", "");
+        const id = Workspace.addWidget(page, "statusColumn", {statusId: "todo", maxItems: 12, sortBy: "manual"});
+        Workspace.updateWidget(page, id, {x: 0, w: 0.6, y: 0, h: 220});
+        verify(Workspace.saveDraft());
+        const dash = createTemporaryObject(dashboard, host, {pageId: page});
+        try {
+            const tasks = AppController.widgetTaskPage({type: "statusColumn", statusId: "todo", sortBy: "manual"}, 0, 12).rows;
+            const end = tasks[tasks.length - 1].id;
+            tryVerify(() => !!taskControl(dash, end));
+            const panel = findChild(dash, "studio-widget-body");
+            const target = taskControl(dash, end);
+            tryVerify(() => target.mapToItem(panel, 0, 0).y > panel.height);
+            target.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => target.mapToItem(panel, 0, 0).y >= 0
+                       && target.mapToItem(panel, 0, target.height).y <= panel.height + 1);
+            keyClick(Qt.Key_Return);
+            compare(launched, ["task:" + end]);
+        } finally {
+            Workspace.enterEdit();
+            Workspace.deleteCustomPage(page);
+            verify(Workspace.saveDraft());
+        }
+    }
+
+    function test_studio_keeps_save_in_view_and_finds_widgets_in_both_languages() {
+        Workspace.enterEdit();
+        try {
+            const page = Workspace.addCustomPage("Monitoring API and failed payments", "columns", "");
+            const bar = createTemporaryObject(studioBar, host, {activeCustomPageId: page});
+            const save = findChild(bar, "ws-banner-save");
+            for (const width of [Theme.px(580), Theme.px(396), Theme.px(540)]) {
+                bar.width = width;
+                tryVerify(() => save.visible && save.width > 0 && save.mapToItem(bar, save.width, 0).x <= bar.width);
+            }
+            mouseClick(findChild(bar, "ws-btn-elements"));
+            const popup = findChild(bar, "ws-elements-popover");
+            tryVerify(() => popup.opened);
+            const field = findChild(popup, "ws-elements-search");
+            for (const lang of ["ru", "en"]) {
+                const title = I18n.tLang(lang, "ws.widget.dayPlan");
+                field.text = title.split(" ").reverse().join("   ");
+                verify(popup.filteredCatalog.some(item => item.type === "dayPlan"), field.text);
+            }
+            keyClick(Qt.Key_Escape);
+            tryCompare(popup, "visible", false);
+            verify(Workspace.editMode && Workspace.dirty);
+        } finally {
+            Workspace.cancelDraft();
+        }
+    }
+
+    function test_tiny_widgets_keep_drafts_and_navigate_without_changing_the_layout() {
+        Workspace.enterEdit();
+        const page = Workspace.addCustomPage("Two narrow blocks", "columns", "");
+        const quick = Workspace.addWidget(page, "quickAdd", {});
+        const board = Workspace.addWidget(page, "miniBoard", {statuses: ["testing"]});
+        Workspace.updateWidget(page, quick, {x: 0, w: 0.08, y: 0, h: 108});
+        Workspace.updateWidget(page, board, {x: 0.1, w: 0.08, y: 0, h: 250});
+        verify(Workspace.saveDraft());
+        const before = Workspace.exportJsonString();
+        const dash = createTemporaryObject(dashboard, host, {pageId: page});
+        const popup = findChild(dash, "ws-widget-popup");
+        const button = findChild(dash, "ws-widget-expand-quickAdd");
+        try {
+            tryVerify(() => button.visible && button.enabled);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(popup, "opened", true);
+            const field = findChild(popup.contentItem, "studio-quick-add");
+            tryVerify(() => field.activeFocus && field.width > button.width);
+            field.text = "Check retry after deploy";
+            field.cursorPosition = 3;
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !popup.visible && button.activeFocus);
+            mouseClick(button);
+            tryCompare(popup, "opened", true);
+            compare(field.text, "Check retry after deploy");
+            compare(field.cursorPosition, 3);
+            field.clear();
+            mouseClick(host, 2, 2);
+            tryCompare(popup, "visible", false);
+            mouseClick(findChild(dash, "ws-widget-expand-miniBoard"));
+            tryCompare(popup, "opened", true);
+            tryVerify(() => !!taskControl(popup.contentItem, last));
+            mouseClick(taskControl(popup.contentItem, last));
+            tryCompare(popup, "visible", false);
+            compare(launched, ["task:" + last]);
+            verify(!Workspace.editMode && !Workspace.dirty);
+            compare(Workspace.exportJsonString(), before);
+        } finally {
+            popup.close();
+            Workspace.enterEdit();
+            Workspace.deleteCustomPage(page);
+            verify(Workspace.saveDraft());
+        }
+    }
+
     function test_06_dashboard_updates_while_open() {
         Workspace.enterEdit();
         const draft = AppController.newTaskDraft("todo");
@@ -351,6 +736,30 @@ TestCase {
             AppController.deleteProfile(other);
         }
     }
+    function test_06b_priority_can_stay_part_of_literal_title() {
+        const w = widget("quickAdd", {defaultPriority:"P2", defaultStatus:"testing"});
+        const edit = findChild(w,"studio-quick-add");
+        edit.forceActiveFocus();
+        const title = "Reproduce  crash p0";
+        edit.text = title;
+        const toggle = findChild(w,"studio-literal");
+        tryVerify(() => !!toggle && toggle.visible && toggle.width > 0);
+        waitForRendering(toggle);
+        mouseClick(toggle);
+        verify(body(w).literal);
+        verify(edit.activeFocus);
+        compare(edit.text, title);
+        verify(Workspace.widgetDraft(body(w).address).literal);
+        keyClick(Qt.Key_Return);
+        tryCompare(edit,"text","");
+        const task = AppController.widgetTaskPage({contains:"Reproduce"},0,2).rows[0];
+        compare(task.title, title);
+        compare(task.priority, "P2");
+        compare(task.status, "testing");
+        verify(!body(w).literal);
+        AppController.deleteTask(task.id);
+    }
+
     function test_06_priority_in_typed_capture_beats_the_widget_default() {
         const w = widget("quickAdd",{defaultPriority:"P2",defaultStatus:"testing"});
         const edit = findChild(w,"studio-quick-add");

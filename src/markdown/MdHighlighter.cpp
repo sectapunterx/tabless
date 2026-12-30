@@ -13,6 +13,7 @@
 #include <QHash>
 #include <QMutex>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -239,6 +240,22 @@ const QRegularExpression& imageLineRx() {
   return rx;
 }
 
+// Keep the hidden markup, the visible label and the click target in sync.
+// 1 is the label, 2 the closing markup, 3 an angle-bracketed destination,
+// 4 a plain destination. (?4) consumes balanced parentheses in paths.
+const QRegularExpression& inlineLinkRx() {
+  static const QRegularExpression rx(
+      QStringLiteral(R"rx((?<!!)\[((?:\\[^\n]|[^\]\\\n])++)(\]\(\h*(?:<([^>\n]*)>|((?:[^\\\s()<>]++|\\[^\n]|\((?4)\))*+)))rx"
+                     R"rx((?:\h+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?\h*\)))rx"));
+  return rx;
+}
+
+const QRegularExpression& bareLinkRx() {
+  static const QRegularExpression rx(
+      QStringLiteral(R"rx(\b(?:https?|tabless)://(?:[^\s()<>\[\]]++|\[[^\s\[\]]++\]|(\((?:[^\s()<>]++|(?1))*+\)))++)rx"));
+  return rx;
+}
+
 // The sheet's proportions against its 15px body text (H2/Q-Knowledge,
 // N/X-Oth-Knowledge): a list's gutter 20, `code` 13, a caption 12.
 constexpr qreal kListGutter = 20.0 / 15.0;
@@ -254,6 +271,7 @@ MdHighlighter::MdHighlighter(QObject* parent) : QSyntaxHighlighter(parent) {
 
 MdHighlighter::~MdHighlighter() {
   disconnect(m_contentsWatch);
+  disconnect(m_historyWatch);
   disconnect(m_layoutSizeWatch);
 }
 
@@ -296,14 +314,27 @@ void MdHighlighter::ensureDocumentConnected() const {
   QTextDocument* doc = document();
   if(doc != m_watchedDoc) {
     disconnect(m_contentsWatch);
+    disconnect(m_historyWatch);
     disconnect(m_layoutSizeWatch);
+    auto* self = const_cast<MdHighlighter*>(this);
+    self->m_layoutUndo.clear();
+    self->m_layoutRedo.clear();
     m_watchedDoc = doc;
     m_lastDocSize = QSizeF();
     if(doc != nullptr) {
-      auto* self = const_cast<MdHighlighter*>(this);
-      m_contentsWatch = connect(doc, &QTextDocument::contentsChange, self, [self](int from, int charsRemoved, int charsAdded) {
+      // Reusing a control for identical text may clear its native history
+      // without changing a single character.
+      m_historyWatch = connect(doc, &QTextDocument::undoAvailable, self, [self](bool available) {
+        if(!available) {
+          self->m_layoutUndo.clear();
+        }
+      });
+      m_contentsWatch = connect(doc, &QTextDocument::contentsChange, self, [self, doc](int from, int charsRemoved, int charsAdded) {
         if(self->m_applyingLook || self->m_inRevealMoved) {
           return;
+        }
+        if(!doc->isRedoAvailable()) {
+          self->m_layoutRedo.clear();
         }
         if(from == 0 && charsRemoved > 0 && charsAdded > 0) {
           self->m_lookAllDirty = true;
@@ -311,6 +342,28 @@ void MdHighlighter::ensureDocumentConnected() const {
         self->bumpDocumentRevision();
       });
     }
+  }
+}
+
+void MdHighlighter::passLayoutHistory(bool redo) {
+  QTextDocument* doc = document();
+  if(doc == nullptr || m_applyingLook) {
+    return;
+  }
+  auto& steps = redo ? m_layoutRedo : m_layoutUndo;
+  auto& passed = redo ? m_layoutUndo : m_layoutRedo;
+  const QScopedValueRollback guard(m_applyingLook, true);
+  while(!steps.isEmpty()) {
+    const auto step = steps.last();
+    if(doc->availableUndoSteps() != (redo ? step.from : step.to)) {
+      break;
+    }
+    if(redo) {
+      doc->redo();
+    } else {
+      doc->undo();
+    }
+    passed.append(steps.takeLast());
   }
 }
 
@@ -774,14 +827,13 @@ QList<QPair<int, int>> MdHighlighter::hiddenMarkup(const QString& line) {
   }
   // [text](url): the brackets and the address go, the text stays as a link.
   if((mask & (kChLBracket | kChLParen)) == (kChLBracket | kChLParen)) {
-    static const QRegularExpression linkRx(QStringLiteral("(?<!!)(\\[)([^\\]\\n]+)(\\]\\([^)\\n]*\\))"));
-    for(auto it = linkRx.globalMatch(line); it.hasNext();) {
+    for(auto it = inlineLinkRx().globalMatch(line); it.hasNext();) {
       const auto m = it.next();
       if(inCode(m.capturedStart())) {
         continue;
       }
-      add(m.capturedStart(1), 1);
-      add(m.capturedStart(3), m.capturedLength(3));
+      add(m.capturedStart(), 1);
+      add(m.capturedStart(2), m.capturedLength(2));
     }
   }
   // "> [!note] Title": the kind is drawn as the callout's colour, the title stays.
@@ -1048,8 +1100,6 @@ QVariantList MdHighlighter::decorations(const QString& text, const QVariantMap& 
     // tint an underline.
     {
       static const QRegularExpression codeSpanRx(QStringLiteral("`[^`\\n]+`"));
-      static const QRegularExpression linkTextRx(QStringLiteral("(?<!!)\\[([^\\]\\n]+)\\]\\([^)\\n]*\\)"));
-      static const QRegularExpression bareUrlRx(QStringLiteral("\\b(?:https?|tabless)://[^\\s)\\]>]+"));
       QList<QPair<qsizetype, qsizetype>> taken;
       const auto inTaken = [&taken](qsizetype pos) {
         return std::any_of(taken.cbegin(), taken.cend(), [pos](const auto& r) {
@@ -1068,7 +1118,7 @@ QVariantList MdHighlighter::decorations(const QString& text, const QVariantMap& 
         taken.append({m.capturedStart(), m.capturedEnd()});
         span(QStringLiteral("inlineCode"), m.capturedStart(), m.capturedEnd());
       }
-      for(auto it = linkTextRx.globalMatch(line); it.hasNext();) {
+      for(auto it = inlineLinkRx().globalMatch(line); it.hasNext();) {
         const auto m = it.next();
         if(inTaken(m.capturedStart())) {
           continue;
@@ -1076,7 +1126,7 @@ QVariantList MdHighlighter::decorations(const QString& text, const QVariantMap& 
         taken.append({m.capturedStart(), m.capturedEnd()});
         span(QStringLiteral("link"), m.capturedStart(1), m.capturedEnd(1));
       }
-      for(auto it = bareUrlRx.globalMatch(line); it.hasNext();) {
+      for(auto it = bareLinkRx().globalMatch(line); it.hasNext();) {
         const auto m = it.next();
         if(!inTaken(m.capturedStart())) {
           span(QStringLiteral("link"), m.capturedStart(), m.capturedEnd());
@@ -1176,8 +1226,6 @@ void appendBlockRangeDecorations(QVariantList* out,
 
   static const QRegularExpression indentedRx(QStringLiteral("^(?: {4}|\\t)"));
   static const QRegularExpression codeSpanRx(QStringLiteral("`[^`\\n]+`"));
-  static const QRegularExpression linkTextRx(QStringLiteral("(?<!!)\\[([^\\]\\n]+)\\]\\([^)\\n]*\\)"));
-  static const QRegularExpression bareUrlRx(QStringLiteral("\\b(?:https?|tabless)://[^\\s)\\]>]+"));
   const QRegularExpression& separatorRx = tableSeparatorRx();
 
   QTextBlock b = first;
@@ -1420,7 +1468,7 @@ void appendBlockRangeDecorations(QVariantList* out,
         }
       }
       if(line.contains(QLatin1Char('['))) {
-        for(auto it = linkTextRx.globalMatch(line); it.hasNext();) {
+        for(auto it = inlineLinkRx().globalMatch(line); it.hasNext();) {
           const auto m = it.next();
           if(inTaken(m.capturedStart())) {
             continue;
@@ -1429,8 +1477,8 @@ void appendBlockRangeDecorations(QVariantList* out,
           span(QStringLiteral("link"), m.capturedStart(1), m.capturedEnd(1));
         }
       }
-      if(line.contains(QLatin1String("http"))) {
-        for(auto it = bareUrlRx.globalMatch(line); it.hasNext();) {
+      if(line.contains(QLatin1String("://"))) {
+        for(auto it = bareLinkRx().globalMatch(line); it.hasNext();) {
           const auto m = it.next();
           if(!inTaken(m.capturedStart())) {
             span(QStringLiteral("link"), m.capturedStart(), m.capturedEnd());
@@ -1840,7 +1888,7 @@ QString MdHighlighter::linkAt(const QString& text, int pos, const QVariantMap& t
   if(pos < 0 || pos > text.size()) {
     return {};
   }
-  const qsizetype lineStart = text.lastIndexOf(QLatin1Char('\n'), pos - 1) + 1;
+  const qsizetype lineStart = pos > 0 ? text.lastIndexOf(QLatin1Char('\n'), pos - 1) + 1 : 0;
   qsizetype lineEnd = text.indexOf(QLatin1Char('\n'), pos);
   if(lineEnd < 0) {
     lineEnd = text.size();
@@ -1851,8 +1899,8 @@ QString MdHighlighter::linkAt(const QString& text, int pos, const QVariantMap& t
   if(within(code, at)) {
     return {};
   }
-  const auto hit = [at](const QRegularExpressionMatch& m) {
-    return at >= m.capturedStart() && at <= m.capturedEnd();
+  const auto hit = [at, &line](const QRegularExpressionMatch& m) {
+    return at >= m.capturedStart() && (at < m.capturedEnd() || (at == m.capturedEnd() && (at == line.size() || line.at(at).isSpace())));
   };
   const auto encoded = [](const QString& s) {
     return QString::fromUtf8(QUrl::toPercentEncoding(s));
@@ -1865,18 +1913,21 @@ QString MdHighlighter::linkAt(const QString& text, int pos, const QVariantMap& t
       return (ticketTitles.contains(target) ? QStringLiteral("heap://task/") : QStringLiteral("heap://note/")) + encoded(target);
     }
   }
-  static const QRegularExpression linkRx(QStringLiteral("(?<!!)\\[[^\\]\\n]*\\]\\(([^)\\s]*)(?:\\s+\"[^\"]*\")?\\)"));
-  for(auto it = linkRx.globalMatch(line); it.hasNext();) {
+  for(auto it = inlineLinkRx().globalMatch(line); it.hasNext();) {
     const auto m = it.next();
     if(hit(m)) {
-      return m.captured(1);
+      QString url = m.capturedStart(3) >= 0 ? m.captured(3) : m.captured(4);
+      if(url.contains(QLatin1Char('\\'))) {
+        static const QRegularExpression escaped(QStringLiteral(R"(\\([!-/:-@\[-\x60{-~]))"));
+        url.replace(escaped, QStringLiteral("\\1"));
+      }
+      return url;
     }
   }
-  static const QRegularExpression urlRx(QStringLiteral("<?(\\b(?:https?|tabless)://[^\\s)\\]>]+)>?"));
-  for(auto it = urlRx.globalMatch(line); it.hasNext();) {
+  for(auto it = bareLinkRx().globalMatch(line); it.hasNext();) {
     const auto m = it.next();
     if(hit(m)) {
-      return m.captured(1);
+      return m.captured();
     }
   }
   static const QRegularExpression footnoteRx(QStringLiteral("\\[\\^([^\\]\\s]+)\\]"));
@@ -2515,6 +2566,11 @@ void MdHighlighter::applyBlockLook() {
   if(doc == nullptr || m_applyingLook) {
     return;
   }
+  // Changing a block format is itself an edit and would drop Qt's redo
+  // branch. Keep the pending dirty range until typing or replay resumes.
+  if(doc->isRedoAvailable()) {
+    return;
+  }
 
   struct Look {
     bool fixed = false;
@@ -2704,7 +2760,7 @@ void MdHighlighter::applyBlockLook() {
   };
 
   m_applyingLook = true;
-  const bool fresh = !doc->isUndoAvailable();
+  const int undoDepth = doc->availableUndoSteps();
   bool changed = false;
   QTextCursor cursor(doc);
   int runStartPos = -1;
@@ -2732,11 +2788,9 @@ void MdHighlighter::applyBlockLook() {
       return;
     }
     if(!changed) {
-      if(fresh) {
-        cursor.beginEditBlock();
-      } else {
-        cursor.joinPreviousEditBlock();
-      }
+      // joinPreviousEditBlock cannot join an ordinary typed character,
+      // which Qt stores as a single command outside an edit block.
+      cursor.beginEditBlock();
       changed = true;
     }
     if(runStartPos >= 0 && sameLook(want, runLook) && curFmt == runSourceFormat) {
@@ -2826,8 +2880,11 @@ void MdHighlighter::applyBlockLook() {
 
   if(changed) {
     cursor.endEditBlock();
-    if(fresh) {
+    if(undoDepth == 0) {
       doc->clearUndoRedoStacks();
+      m_layoutUndo.clear();
+    } else if(doc->availableUndoSteps() > undoDepth) {
+      m_layoutUndo.append(LayoutStep{undoDepth, doc->availableUndoSteps()});
     }
   }
   m_applyingLook = false;

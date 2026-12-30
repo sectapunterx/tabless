@@ -99,6 +99,11 @@
     <keyword>developer</keyword>
   </keywords>
   <releases>
+    <release version="0.14.2" date="2026-12-30">
+      <description>
+        <p>Add tasks in a column, filter by tracker status and read code review discussions alongside changes. The board adapts to laptop and desktop windows.</p>
+      </description>
+    </release>
     <release version="0.14.1" date="2026-12-29">
       <description>
         <p>Resume drafts, follow reviews and CI, and find text inside linked notes. Plan around recurring meetings and choose from six new themes, including Orchid.</p>

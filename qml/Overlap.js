@@ -165,9 +165,11 @@ function chipStart(fold, chipH, titleH) {
 // `visualEnd` is the hour the block reaches once grown, so the overlap
 // layout tiles a stretched block beside the next one instead of under it.
 var TWO_LINE_HOURS = 0.5;
-function block(start, end, hourH, oneLineH, twoLineH) {
+function block(start, end, hourH, oneLineH, twoLineH, inlineTime) {
     const dur = Math.max(0, end - start);
-    const twoLine = dur >= TWO_LINE_HOURS - 1e-9;
+    // Day view already places the range beside the title. Show a
+    // second line only if the slot can hold it.
+    const twoLine = dur >= TWO_LINE_HOURS - 1e-9 && (!inlineTime || dur * hourH - 2 >= twoLineH);
     const height = Math.max(twoLine ? twoLineH : oneLineH, dur * hourH - 2);
     return { height: height, twoLine: twoLine, visualEnd: Math.max(end, start + (height + 2) / hourH) };
 }

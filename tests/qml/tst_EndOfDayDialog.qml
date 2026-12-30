@@ -84,6 +84,32 @@ TestCase {
         d.close();
     }
 
+    function test_stale_review_does_not_clear_a_new_plan_or_stop_a_new_timer() {
+        const when = new Date();
+        when.setHours(8, 15, 0, 0);
+        const id = addTask("todo", { scheduledAt: when, scheduledHasTime: true });
+        AppController.startTaskTimer(id);
+        const d = make();
+        d.showNow();
+        tryCompare(d, "opened", true);
+        verify(rowIds(d.carryRows).includes(id));
+        const later = new Date(when);
+        later.setDate(later.getDate() + 1);
+        verify(AppController.rescheduleTask(id, "scheduled", later, true));
+        d.carry(id, "clear");
+        compare(AppController.taskById(id).scheduledAt.getTime(), later.getTime());
+        compare(d.notice, I18n.t("eod.changed"));
+        verify(!d.carried[id]);
+        d.stopTimer({ id: id, profileId: AppController.activeProfileId, since: new Date(2001, 0, 1) });
+        compare(d.notice, I18n.t("today.timerChanged"));
+        compare(AppController.runningTimer().id, id);
+        const timer = d.timerRows.find(row => row.id === id);
+        verify(!!timer);
+        d.stopTimer(timer);
+        verify(!AppController.runningTimer().id);
+        d.close();
+    }
+
     function test_an_empty_day_says_so() {
         const d = make();
         d.summary = { date: new Date(), closed: [], carryOver: [], timers: [] };

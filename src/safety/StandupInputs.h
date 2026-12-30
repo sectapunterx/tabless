@@ -1,6 +1,7 @@
 #pragma once
 
 #include "board/ColumnCategory.h"
+#include "local/DisplayDates.h"
 #include "local/Sessions.h"
 #include "recap/ReportCalendar.h"
 #include "safety/Standup.h"
@@ -51,7 +52,7 @@ inline StandupFacts standupInputs(const QVector<Task>& tasks,
                     .blocked = category == QLatin1String("blocked"),
                     .done = done,
                     .archived = false,
-                    .scheduledAt = t.scheduledAt.toLocalTime(),
+                    .scheduledAt = heap::local::displayScheduledAt(t),
                     .timerStartedAt = t.timerStartedAt.toLocalTime(),
                     .worked = worked,
                     .closed = done ? closed : QDate(),

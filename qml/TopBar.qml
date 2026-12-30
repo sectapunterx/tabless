@@ -19,6 +19,8 @@ Rectangle {
     // The current section and view, handed in by Main.
     property string section: "tasks"
     property string view: "board"
+    property real viewportHeight: Window.window ? Window.window.height : 0
+    readonly property bool roomy: Theme.roomyAt(root.width, root.viewportHeight)
     // The Calendar is a place of its own (dogfood 2026-10-22): its title is
     // the localised range on screen, e.g. "19–23 октября".
     readonly property bool calendar: section === "calendar"
@@ -60,9 +62,11 @@ Rectangle {
     // at work out of sight.
     readonly property bool _beyondDefault: root.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim().length > 0
     readonly property bool queryShown: searchShown && (lens !== "calendar" || root._beyondDefault || root._queryOpened)
-    // The board is one profile's: the sheet names it as a chip (DG-020).
+    // A collapsed sidebar no longer names the active profile. Keep the
+    // switcher within reach there, without repeating a visible name.
     property string profileName: ""
-    readonly property bool profileChipShown: lens === "board" && profileName.length > 0
+    property bool profileInSidebar: false
+    readonly property bool profileChipShown: lens === "board" && profileName.length > 0 && !profileInSidebar
     signal profileChipClicked()
     // Quiet (Q-Board / Q-List, DG-021): the conditions are a row of plain
     // outline chips and "изменить фильтр"; the field opens on that link or
@@ -95,15 +99,41 @@ Rectangle {
     readonly property var selectedPresets: root.presets.filter(p =>
         root.branches.every(b => b.some(t => t.toLowerCase() === p.clause))).map(p => p.id)
 
-    function changePreset(id) {
+    // Only the two single-valued fields offer OR within one group.
+    // Always derive the checkmarks from the active query, including on a
+    // saved view. Do not copy filter state into the menu.
+    readonly property var columnSelection: QueryWords.statusSelection(root.searchText, "status")
+    readonly property var trackerSelection: QueryWords.statusSelection(root.searchText, "remote")
+    readonly property var checkedGroups: [
+        root.columnSelection && root.columnSelection.values.length ? "status" : "",
+        root.trackerSelection && root.trackerSelection.values.length ? "remote" : ""
+    ].filter(Boolean)
+    readonly property int filterCount: root.selectedPresets.length + root.checkedGroups.length
+
+    function editStatus(field, value) {
+        const updated = QueryWords.toggleStatus(root.searchText, field, value);
+        if (updated === root.searchText) return;
+        root.searchText = updated;
+        root.presetSelected(updated);
+    }
+    function openStatus(field) {
+        if (choice.visible) choice.close();
+        choice.group = field;
+        choice.open();
+    }
+
+    function changePreset(id, clearGroups = false) {
         const match = root.presets.find(p => p.id === id);
         const add = match && !root.selectedPresets.includes(id);
         const remove = root.presets.filter(p => id ? id === p.id : root.selectedPresets.includes(p.id)).map(p => p.clause);
-        const query = root.branches.map(b => {
+        let query = root.branches.map(b => {
             const kept = b.filter(t => !remove.includes(t.toLowerCase()));
             if (add) kept.push(match.clause);
             return kept.join(" ");
         }).filter(Boolean).join(" OR ");
+        if (clearGroups) {
+            for (const field of root.checkedGroups) query = QueryWords.toggleStatus(query, field, "");
+        }
         root.searchText = query;
         root.presetSelected(query);
     }
@@ -145,11 +175,9 @@ Rectangle {
         const t = searchField.text, c = root.caret;
         let before = t.slice(0, c.start);
         const after = t.slice(c.end).replace(/^\s+/, "");
-        if (item.insert === "OR " && root._committed) {
-            before = root._committed + " " + before;
-            root._committed = "";
-        }
-        const inserted = before + String(item.insert);
+        if (item.insert === "OR " && root._committed)
+            before = root._takeExpressionPrefix() + before;
+        const inserted = String(before + String(item.insert));
         root._sync = true;
         searchField.text = inserted + (after && !/\s$/.test(inserted) ? " " : "") + after;
         searchField.cursorPosition = inserted.length;
@@ -162,6 +190,11 @@ Rectangle {
         const tokens = root._tokens(root._committed);
         const raw = tokens.splice(index, 1)[0];
         if (!raw) return;
+        const group = /^(status|remote):[^,]+,/i.exec(raw);
+        if (group && root.checkedGroups.includes(group[1].toLowerCase())) {
+            root.openStatus(group[1].toLowerCase());
+            return;
+        }
         root.focusEnd();
         root._sync = true;
         root._committed = tokens.join(" ");
@@ -204,23 +237,34 @@ Rectangle {
         searchField.text = rest.join(" ");
         root._sync = false;
     }
+    // A visible Open chip scopes the entire expression. Moving it to
+    // the left of an ungrouped OR silently included closed cards on the
+    // right. Explicit expressions entered as text retain their precedence.
+    function _takeExpressionPrefix() {
+        const clauses = root._tokens(root._committed);
+        const keepOpen = /^is:open$/i.test(clauses[0] || "");
+        root._committed = keepOpen ? clauses.shift() : "";
+        return clauses.length ? clauses.join(" ") + " " : "";
+    }
     function _compose() {
         root._sync = true;
         const typed = QueryWords.completeStatuses(searchField.text, root.catalog);
-        root.searchText = [root._committed, typed].filter(x => x.length > 0).join(" ");
+        const group = /^is:open$/i.test(root._committed) && QueryWords.branches(typed).length > 1;
+        root.searchText = [root._committed, group ? "(" + typed.trim() + ")" : typed].filter(x => x.length > 0).join(" ");
         root._sync = false;
     }
     // A finished "key:value " moves out of the field into a chip.
     function _onTyped() {
         if (root._sync) return;
         if (root._committed && QueryWords.hasLogic(searchField.text)) {
-            const prefix = root._committed + " ";
-            const caret = searchField.cursorPosition;
-            root._sync = true;
-            root._committed = "";
-            searchField.text = prefix + searchField.text;
-            searchField.cursorPosition = caret + prefix.length;
-            root._sync = false;
+            const prefix = root._takeExpressionPrefix();
+            if (prefix) {
+                const caret = searchField.cursorPosition;
+                root._sync = true;
+                searchField.text = prefix + searchField.text;
+                searchField.cursorPosition = caret + prefix.length;
+                root._sync = false;
+            }
         }
         const tokens = root._tokens(QueryWords.completeStatuses(searchField.text, root.catalog));
         const clause = tokens.length ? root._canon(tokens[tokens.length - 1]) : "";
@@ -240,6 +284,7 @@ Rectangle {
     // "priority:p1" without its trailing space stayed raw beside its own chip
     // after a saved view took it (PERSONA-17).
     function commitTyped() {
+        if (QueryWords.hasLogic(searchField.text)) return;
         if (searchField.text.length > 0 && root._tokens(root.searchText).some(t => root._isClause(root._canon(t)))) {
             root._split(root.searchText);
             root._compose();
@@ -395,20 +440,27 @@ Rectangle {
 
     implicitHeight: headCol.implicitHeight + headCol.anchors.topMargin + headCol.anchors.bottomMargin
 
-    ColumnLayout {
+    GridLayout {
         id: headCol
+        // The toolbar is sized from the available pane. Don’t move the
+        // search field when the user types or opens a saved filter.
+        readonly property bool joined: root.section === "tasks" && Style.fills && root.queryShown
+                && !root.roomy && !immersionPill.visible && width >= Theme.px(root.profileChipShown ? 990 : 820)
+        columns: joined ? 2 : 1
+        columnSpacing: Theme.sp2xl
+        rowSpacing: root.roomy ? Theme.spXl : Theme.spMd
         anchors.fill: parent
         anchors.leftMargin: root._taskish ? Theme.pagePadX : Theme.sp2xl
         anchors.rightMargin: root._taskish ? Theme.pagePadX : Theme.sp2xl
-        anchors.topMargin: root._taskish ? Theme.pagePadTop : Theme.spLg
-        anchors.bottomMargin: root._taskish ? Theme.px(14) : Theme.spLg
-        spacing: Style.fills ? Theme.px(14) : Theme.spMd
+        anchors.topMargin: root._taskish ? (root.roomy ? Theme.pagePadTop : Theme.sp2xl) : Theme.spLg
+        anchors.bottomMargin: root.roomy || root.calendar ? Theme.spLg : Theme.spSm
     // The git "working on" line (a-11, N/X-Oth-Knowledge): over the view,
     // full width, a hairline under it. Any watched checkout can be selected,
     // even without a task or on a detached HEAD; dismiss holds until the
     // next branchChanged.
     GitWorkingLine {
         id: gitBanner
+        Layout.columnSpan: headCol.columns
         Layout.fillWidth: true
         visible: AppController.focusedRepo.length > 0
               && !AppController.focusedBannerDismissed
@@ -436,9 +488,10 @@ Rectangle {
         id: headRow
         // Keep navigation and the lens controls usable side by side
         // with another app. Base the breakpoint on the actual pane.
-        readonly property bool compact: headCol.width < Theme.px(root.calendar ? 820 : 720)
+        readonly property bool compact: headCol.width < Theme.px(root.calendar ? 820 : 590)
         readonly property bool tight: headCol.width < Theme.px(440)
         Layout.fillWidth: true
+        Layout.minimumWidth: headCol.joined ? implicitWidth : 0
         columns: 7
         columnSpacing: compact ? Theme.spSm : (Style.fills ? Theme.spXl : Theme.px(28))
         rowSpacing: Theme.spSm
@@ -509,7 +562,7 @@ Rectangle {
                 spacing: Theme.spXs
                 Text {
                     textFormat: Text.PlainText
-                    visible: !headRow.tight
+                    visible: !headRow.tight && !headCol.joined
                     text: root.option ? root.option.label + ":" : ""
                     color: Theme.textMuted
                     font.family: Theme.fontUi
@@ -523,11 +576,18 @@ Rectangle {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
                 }
+                Icon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: headCol.joined
+                    name: "chevron-down"
+                    size: Theme.fsSm
+                    color: Theme.textMuted
+                }
             }
             ClickArea {
                 id: optionArea
                 label: root.option ? root.option.label + " " + root.option.value : ""
-                showTip: headRow.tight
+                showTip: headRow.tight || headCol.joined
                 onActivated: optionMenu.popup(optionBtn, 0, optionBtn.height + Theme.spXs)
             }
             AppMenu {
@@ -693,7 +753,8 @@ Rectangle {
             Layout.column: headRow.compact ? 1 : 6
             Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
             visible: root.queryShown && Style.counters && root.resultCount >= 0 && !headRow.tight
-                     && (!headRow.compact || (!immersionPill.visible && (optionBtn.visible || root.calendar)))
+                && (!headCol.joined || headCol.width >= Theme.px(1020))
+                && (!headRow.compact || (!immersionPill.visible && (optionBtn.visible || root.calendar)))
             textFormat: Text.PlainText
             text: root.completedCount > 0 && root.completedCount <= root.resultCount
                 ? I18n.t("query.n.openDone").arg(root.resultCount - root.completedCount).arg(root.completedCount)
@@ -711,10 +772,13 @@ Rectangle {
             id: queryRow
             objectName: "view-header-query"
             readonly property bool tight: width < Theme.px(370)
+            readonly property bool fullSave: width >= Theme.px(830) && root.roomy && !headCol.joined
             visible: root.queryShown && root._boxed
-            Layout.fillWidth: true
-            implicitHeight: Math.max(Theme.chipH + 2 * Theme.spSm, queryFlow.implicitHeight + 2 * Theme.spSm)
-            radius: Theme.radiusLg
+            Layout.fillWidth: !headCol.joined
+            Layout.preferredWidth: headCol.joined ? Math.min(Theme.px(700), Math.floor(headCol.width * 0.58)) : -1
+            implicitHeight: Math.max(Theme.chipH + 2 * Theme.spXs, queryFlow.implicitHeight + 2 * Theme.spSm)
+            Layout.minimumWidth: 0
+            radius: Theme.radiusMd
             color: Style.chipFill ? Theme.panel : "transparent"
             border.color: searchField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
             border.width: 1
@@ -756,8 +820,9 @@ Rectangle {
                             width: Math.min(implicitWidth, chipsRow.width)
                             small: true
                             removable: true
-                            key: qc.modelData.key
-                            value: qc.modelData.value
+                            readonly property bool openFilter: qc.modelData.raw.toLowerCase() === "is:open"
+                            key: openFilter ? "" : qc.modelData.key
+                            value: openFilter ? I18n.t("query.openTasks") : qc.modelData.value
                             valueColor: qc.modelData.bad ? Theme.warning : Theme.text
                             onClicked: root.editCondition(qc.index)
                             onRemoved: root.removeCondition(qc.index)
@@ -770,7 +835,8 @@ Rectangle {
                         width: Math.min(implicitWidth, chipsRow.width)
                         visible: root.profileChipShown
                         small: true
-                        key: I18n.t("query.key.profile")
+                        key: ""
+                        hint: I18n.t("query.key.profile") + " · " + root.profileName
                         value: root.profileName
                         onClicked: root.profileChipClicked()
                     }
@@ -854,8 +920,13 @@ Rectangle {
                             event.accepted = false;
                             return;
                         }
+                        if (event.key === Qt.Key_Down && seenPopup.visible && !hints.visible && !root.offerOpen) {
+                            seenHint.focusHit();
+                            event.accepted = true;
+                            return;
+                        }
                         if (event.key === Qt.Key_Escape) {
-                            if (hints.visible) root.proposing = false;
+                            if (hints.visible || seenPopup.visible) root.proposing = false;
                             else if (searchField.text.length > 0) {
                                 searchField.clear();
                                 root.proposing = false;
@@ -881,7 +952,8 @@ Rectangle {
                                 event.accepted = true;
                                 return;
                             }
-                            if (event.key === Qt.Key_Tab && !event.modifiers) {
+                            if (event.key === Qt.Key_Tab && !event.modifiers
+                                    && (root.chosen >= 0 || root.caret.word.length > 0)) {
                                 root.useOffer(Math.max(0, root.chosen));
                                 event.accepted = true;
                                 return;
@@ -941,12 +1013,26 @@ Rectangle {
                 width: Theme.popupWidth(Math.max(searchBox.width, 320), QQC.Overlay.overlay)
                 padding: Theme.spSm
                 focus: false
-                closePolicy: QQC.Popup.NoAutoClose
-                visible: seenHint.shown && searchField.text.length > 0
+                closePolicy: QQC.Popup.CloseOnPressOutsideParent
+                readonly property bool wanted: seenHint.shown && searchField.text.length > 0 && root.visible && root.queryShown
+                    && !root.offerOpen && !hints.visible
+                    && (seenHint.interacting || (searchField.activeFocus && root.proposing))
+                // Focus leaves the field before it arrives on the hit. Wait
+                // until both notifications have run before hiding its popup.
+                onWantedChanged: Qt.callLater(seenPopup.sync)
+                function sync() {
+                    if (seenPopup.wanted && !seenPopup.visible) seenPopup.open();
+                    else if (!seenPopup.wanted && seenPopup.visible) seenPopup.close();
+                }
                 background: PopupSurface {}
                 contentItem: SeenBeforeHint {
                     id: seenHint
                     text: searchField.text
+                    Keys.onEscapePressed: {
+                        searchField.forceActiveFocus(Qt.BacktabFocusReason);
+                        root.proposing = false;
+                    }
+                    Keys.onUpPressed: searchField.forceActiveFocus(Qt.BacktabFocusReason)
                     onActivated: (hit) => {
                         searchField.clear();
                         root.seenBeforeActivated(hit);
@@ -961,8 +1047,8 @@ Rectangle {
                     objectName: "view-header-presets"
                     visible: root.lens !== "calendar" && Workspace.tasksShowPresets
                     small: true
-                    selected: root.selectedPresets.length > 0 || choice.visible
-                    readonly property string fullLabel: I18n.t("query.filters") + (root.selectedPresets.length ? " · " + root.selectedPresets.length : "")
+                    selected: root.filterCount > 0 || choice.visible
+                    readonly property string fullLabel: I18n.t("query.filters") + (root.filterCount ? " · " + root.filterCount : "")
                     text: queryRow.tight ? "" : fullLabel
                     actionHint: queryRow.tight ? fullLabel : ""
                     Layout.preferredWidth: queryRow.tight ? Theme.chipHSmall : implicitWidth
@@ -977,32 +1063,87 @@ Rectangle {
                     ChoicePopup {
                         id: choice
                         objectName: "query-preset"
-                        choices: root.presets
-                        selectedIds: root.selectedPresets
+                        property string group: ""
+                        property var baseChoices: []
+                        property var columns: []
+                        property var remote: []
+                        readonly property bool server: choice.group === "remote"
+                        readonly property var selection: choice.server ? root.trackerSelection : root.columnSelection
+                        choices: !choice.group ? choice.baseChoices : choice.server ? choice.remote : choice.columns
+                        selectedIds: !choice.group ? root.selectedPresets.concat(root.checkedGroups)
+                            : choice.selection ? choice.selection.values.map(v => v.toLowerCase()) : []
+                        pageTitle: choice.group ? I18n.t("query.oneOf").arg(I18n.t(choice.server
+                                                      ? "query.trackerTitle" : "query.columnTitle")) : ""
+                        resultText: root.resultCount >= 0 ? I18n.count(root.resultCount, "query.n.tasks") : ""
                         resetLabel: I18n.t("query.resetFilters")
                         x: filters.width - width
-                        onPicked: (id) => root.changePreset(id)
-                        onResetRequested: root.changePreset("")
+                        onAboutToShow: {
+                            // Refresh once per opening, never on a keystroke.
+                            root.catalog = AppController.taskFilterValues();
+                            const nested = [];
+                            choice.columns = AppController.statuses.map(c => ({
+                                id: String(c.id).toLowerCase(), value: String(c.id), label: c.name || c.id
+                            }));
+                            const seen = new Set();
+                            choice.remote = (root.catalog.remote || []).filter(name => {
+                                const id = name.toLowerCase();
+                                if (seen.has(id)) return false;
+                                seen.add(id);
+                                return true;
+                            }).map(name => ({ id: name.toLowerCase(), label: name, value: name }));
+                            if (root.columnSelection)
+                                nested.push({id: "status", label: I18n.t("query.columnTitle"), nested: true});
+                            if (root.trackerSelection && choice.remote.length)
+                                nested.push({id: "remote", label: I18n.t("query.trackerTitle"), nested: true});
+                            if (!root.columnSelection || !root.trackerSelection)
+                                nested.push({id: "edit", label: I18n.t("query.editExpression"), nested: true});
+                            choice.baseChoices = root.presets.concat(nested);
+                        }
+                        onClosed: choice.group = ""
+                        onBackRequested: choice.group = ""
+                        onPicked: id => {
+                            if (choice.group) {
+                                const row = choice.choices.find(c => c.id === id);
+                                if (row) root.editStatus(choice.group, row.value);
+                            } else if (id === "status" || id === "remote") {
+                                choice.group = id;
+                            } else if (id === "edit") {
+                                choice.close();
+                                root.focusEnd();
+                            } else root.changePreset(id);
+                        }
+                        onResetRequested: {
+                            if (choice.group) root.editStatus(choice.group, "");
+                            else root.changePreset("", true);
+                        }
                     }
                 }
-                Text {
-                    objectName: "query-save-view"
-                    visible: queryRow.width >= Theme.px(610)
-                    textFormat: Text.PlainText
-                    text: I18n.t("query.saveView")
-                    color: saveCA.hovered ? Theme.text : Theme.textMuted
-                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                    Layout.alignment: Qt.AlignVCenter
-                    ClickArea { id: saveCA; label: parent.text; onActivated: root.saveViewRequested() }
-                }
                 Item {
-                    visible: queryRow.width < Theme.px(610)
-                    implicitWidth: Theme.chipHSmall
+                    objectName: "query-save-view"
+                    implicitWidth: queryRow.fullSave ? saveLabel.implicitWidth : Theme.chipHSmall
                     implicitHeight: Theme.chipHSmall
-                    Icon { anchors.centerIn: parent; name: "bookmark"; color: saveCompact.hovered ? Theme.text : Theme.textMuted }
-                    ClickArea { id: saveCompact; label: I18n.t("query.saveView"); onActivated: root.saveViewRequested() }
+                    Icon {
+                        anchors.centerIn: parent
+                        visible: !queryRow.fullSave
+                        name: "bookmark"
+                        color: saveCA.hovered ? Theme.text : Theme.textMuted
+                    }
+                    Text {
+                        id: saveLabel
+                        anchors.centerIn: parent
+                        visible: queryRow.fullSave
+                        textFormat: Text.PlainText
+                        text: I18n.t("query.saveView")
+                        color: saveCA.hovered ? Theme.text : Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                    }
+                    ClickArea {
+                        id: saveCA
+                        label: saveLabel.text
+                        shortcutId: "savedview.save"
+                        onActivated: root.saveViewRequested()
+                    }
                 }
             }
         }

@@ -22,6 +22,15 @@ QQC.Dialog {
     property int skippedPage: 0
     property bool keepOriginal: false
     property string receiver: ""
+    property bool sameDocument: true
+    function checkReceiver() {
+        if (!root.intoCurrent || (root.canInsert && root.receiver === AppController.activeNoteId && root.sameDocument)) return true;
+        root.intoCurrent = false;
+        root.canInsert = false;
+        root.submitted = false;
+        AppController.showToast(I18n.t("att.import.changed"));
+        return false;
+    }
     readonly property bool loading: root.request.length > 0
     // The note is open and editable: "into the current note" is offered.
     property bool canInsert: false
@@ -66,6 +75,7 @@ QQC.Dialog {
         root.request = String(result.request || "");
         if (root.loading) return;
         if (root.submitted) {
+            if (!root.checkReceiver()) return;
             if (!result.markdown) {
                 root.submitted = false;
                 if (result.error) AppController.showToast(result.error);
@@ -135,6 +145,7 @@ QQC.Dialog {
     }
     function run(asText, fileOnly) {
         if (root.submitted || root.loading || root.source === null || (!asText && !fileOnly && !root.isTable)) return;
+        if (!root.checkReceiver()) return;
         const o = root.options();
         o.keepOriginal = root.keepOriginal && !asText;
         o.asText = asText === true;
@@ -158,7 +169,7 @@ QQC.Dialog {
     QQC.Overlay.modal: ModalScrim {}
     parent: QQC.Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(Theme.px(740), (parent ? parent.width : Theme.px(740)) - 2 * Theme.sp2xl)
+    width: Theme.popupWidth(Theme.px(740), parent)
     height: Math.min(implicitHeight, Math.max(1, (parent ? parent.height : Theme.px(700)) - 2 * Theme.spLg))
     padding: Theme.inset
     title: I18n.t("tableImport.title")
@@ -171,10 +182,11 @@ QQC.Dialog {
         property string text: ""
         property bool checked: false
         signal toggled()
-        implicitWidth: checkRow.implicitWidth
+        implicitWidth: Math.min(Math.max(1, scrolling.availableWidth), checkRow.implicitWidth)
         implicitHeight: checkRow.implicitHeight
         RowLayout {
             id: checkRow
+            width: check.width
             spacing: Theme.spSm
             Rectangle {
                 implicitWidth: Theme.px(14); implicitHeight: Theme.px(14)
@@ -191,6 +203,9 @@ QQC.Dialog {
                 }
             }
             Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 text: check.text
                 color: Theme.textMuted
@@ -212,7 +227,7 @@ QQC.Dialog {
         property string text: ""
         property bool on: false
         signal picked()
-        implicitWidth: chipText.implicitWidth + 2 * Theme.spMd
+        implicitWidth: Math.min(Math.max(1, scrolling.availableWidth), chipText.implicitWidth + 2 * Theme.spMd)
         implicitHeight: chipText.implicitHeight + 2 * Theme.spXs
         radius: Theme.radiusMd
         color: chip.on ? Theme.panel3 : "transparent"
@@ -221,6 +236,8 @@ QQC.Dialog {
         Text {
             id: chipText
             anchors.centerIn: parent
+            width: Math.max(1, chip.width - 2 * Theme.spMd)
+            elide: Text.ElideMiddle
             textFormat: Text.PlainText
             text: chip.text
             color: chip.on ? Theme.text : Theme.textMuted
@@ -313,7 +330,9 @@ QQC.Dialog {
                             required property string modelData
                             objectName: "table-import-sep-" + modelData
                             text: modelData === "auto"
-                                  ? I18n.t("tableImport.sep.auto").arg(I18n.t("tableImport.sepShort." + (root.preview.separator || "tab")))
+                                  ? (root.separator === "auto" && root.isTable
+                              ? I18n.t("tableImport.sep.auto").arg(I18n.t("tableImport.sepShort." + root.preview.separator))
+                              : I18n.t("tableImport.sepShort.auto"))
                                   : I18n.t("tableImport.sep." + modelData)
                             on: root.separator === modelData
                             onPicked: root.separator = modelData
@@ -321,6 +340,7 @@ QQC.Dialog {
                     }
                     DesktopField {
                         objectName: "table-import-custom"
+                    Accessible.name: I18n.t("tableImport.sepShort.custom")
                         visible: root.separator === "custom"
                         width: Theme.px(48)
                         maximumLength: 1
@@ -533,6 +553,7 @@ QQC.Dialog {
             }
             PillButton {
                 objectName: "table-import-original-only"
+                small: root.width < Theme.px(500)
                 visible: !!root.preview.canAttach
                 enabled: !root.loading
                 text: I18n.t("tableImport.fileOnly")
@@ -563,6 +584,7 @@ QQC.Dialog {
     footer: DialogFooter {
         PillButton {
             objectName: "table-import-as-text"
+            small: root.width < Theme.px(500)
             visible: root.isText
             enabled: !root.loading && !root.submitted
             text: I18n.t("tableImport.asText")
@@ -571,12 +593,14 @@ QQC.Dialog {
         PillButton {
             id: cancelTable
             objectName: "table-import-cancel"
+            small: root.width < Theme.px(500)
             text: I18n.t("common.cancel")
             onClicked: root.close()
         }
         PillButton {
             id: importTable
             objectName: "table-import-go"
+            small: root.width < Theme.px(500)
             text: I18n.t("tableImport.import")
             primary: true
             solid: Style.fills

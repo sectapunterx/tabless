@@ -8,14 +8,21 @@ import TodoCpp
 ScrollBar {
     id: sb
     policy: ScrollBar.AsNeeded
-    minimumSize: 0.06
+    hoverEnabled: true
+    minimumSize: {
+        const length = horizontal ? availableWidth : availableHeight;
+        return length > 0 ? Math.min(0.8, Math.max(0.06, Theme.px(20) / length)) : 0.06;
+    }
     padding: Theme.sp2xs
     // A list whose last rows are off-screen says so at rest (SCALE-1/2):
     // with the thumb hidden until hover, a clipped nav row read as the
     // end of the list. Off by default — most scroll areas show their
     // overflow in their content.
     property bool cue: false
+    // Fractional font metrics can leave less than a pixel of travel after a
+    // layout rounds the viewport. A full-height thumb there implies hidden data.
     readonly property bool overflowing: sb.size > 0 && sb.size < 1
+                                        && (1 - sb.size) * (sb.horizontal ? sb.width : sb.height) > 0.5
     // ScrollFeel animates contentY directly, which does not always set
     // ScrollBar.active; wake briefly whenever position moves.
     property bool _wake: false
@@ -32,14 +39,14 @@ ScrollBar {
     }
 
     contentItem: Rectangle {
-        implicitWidth: 6
-        implicitHeight: 6
-        radius: 3
+        implicitWidth: Theme.px(6)
+        implicitHeight: Theme.px(6)
+        radius: Math.min(width, height) / 2
         color: sb.pressed ? Theme.withAlpha(Theme.text, 0.50)
              : sb.hovered ? Theme.withAlpha(Theme.text, 0.35)
              :              Theme.withAlpha(Theme.text, 0.18)
-        opacity: sb.policy === ScrollBar.AlwaysOn || sb.active || sb.hovered || sb.pressed || sb._wake ? 1
-               : sb.cue && sb.overflowing ? 1 : 0
+        opacity: sb.policy === ScrollBar.AlwaysOn
+                 || (sb.overflowing && (sb.active || sb.hovered || sb.pressed || sb._wake || sb.cue)) ? 1 : 0
         Behavior on opacity {
             NumberAnimation {
                 duration: sb.active || sb.hovered || sb.pressed || sb._wake ? Theme.durPop : Theme.durPopOut

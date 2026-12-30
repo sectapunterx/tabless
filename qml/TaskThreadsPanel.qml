@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import TodoCpp
+import "PlainText.js" as MdPlain
 
 // "Треды без ответа · 2" in a merge / pull request's document (dogfood
 // 2026-10-21 item 2), read only: each open thread that waits on me ("ждёт
@@ -49,10 +50,11 @@ ColumnLayout {
     readonly property var shown: root.onMeThreads.concat(root._rest)
     // The title line; off where a block header above names the list.
     property bool showTitle: true
+    property bool showEntry: true
     function groupOf(t) { return !t ? "" : t.ignored ? "ignored" : t.wait === "me" ? "me" : "them"; }
     readonly property string forge: root.all.length > 0 && String(root.all[0].url || "").indexOf("/-/merge_requests/") >= 0
                                     ? "GitLab" : "GitHub"
-    readonly property var target: root.taskId && AppController.mrRevision >= 0
+    readonly property var target: root.taskId && AppController.mrRevision >= 0 && AppController.mrThreadsRevision >= 0
         ? AppController.reviewTarget(root.taskId) : ({})
     readonly property bool liveReview: root.target.connected === true && root.target.open === true
     readonly property bool canInspect: root.liveReview || root.target.draftCount > 0
@@ -60,14 +62,14 @@ ColumnLayout {
     property var viewer: null
     Component { id: viewerComponent; ReviewDialog {} }
     onTargetChanged: if (root.viewer && root.viewer.visible && root.viewer.taskId !== root.taskId) root.viewer.close()
-    function inspect(id, showCi) {
+    function inspect(id, showCi, showThreads) {
         if (!root.viewer) root.viewer = viewerComponent.createObject(root);
-        root.viewer.start(root.taskId, id, !!showCi);
+        root.viewer.start(root.taskId, id, !!showCi, !!showThreads);
     }
 
     PillButton {
         objectName: "task-review-open"
-        visible: root.canInspect
+        visible: root.canInspect && root.showEntry
         text: I18n.t(root.liveReview ? "review.open" : "review.drafts")
         small: true
         onClicked: root.inspect("")
@@ -189,7 +191,7 @@ ColumnLayout {
 
     Repeater {
         id: rep
-        model: root.onMeThreads
+        model: root.visible ? root.onMeThreads : []
         delegate: ThreadRow {}
     }
 
@@ -288,7 +290,7 @@ ColumnLayout {
 
     Repeater {
         id: restRep
-        model: root._rest
+        model: root.visible ? root._rest : []
         delegate: ThreadRow { offset: root.onMeCount }
     }
 
@@ -308,7 +310,9 @@ ColumnLayout {
             readonly property bool active: itemCA.hovered || itemCA.keyboardFocused
             readonly property string place: String(item.modelData.place || "").length > 0 ? item.modelData.place
                                                                                          : I18n.t("threads.general")
-            readonly property string who: item.modelData.mine ? I18n.t("threads.you").toLowerCase() : String(item.modelData.who || "")
+            readonly property string who: item.modelData.mine ? I18n.t("threads.you") : String(item.modelData.who || "")
+            readonly property string excerpt: MdPlain.plain(String(item.modelData.excerpt || ""), 260)
+                                              || String(item.modelData.excerpt || "").slice(0, 260)
             Connections {
                 target: root
                 function onFocusItemRequested(index) { if (index === item.gi) itemCA.forceActiveFocus(); }
@@ -335,8 +339,9 @@ ColumnLayout {
             ClickArea {
                 id: itemCA
                 objectName: "task-thread-open"
-                label: item.place + " — " + (item.ignored ? I18n.t("threads.ignoredTag")
-                                             : item.onMe ? I18n.t("threads.onMe") : I18n.t("threads.onThem"))
+                label: [item.who, item.place, item.ignored ? I18n.t("threads.ignoredTag")
+                        : item.onMe ? I18n.t("threads.onMe") : I18n.t("threads.onThem"), item.excerpt]
+                       .filter(Boolean).join(" · ")
                 tip: I18n.t("threads.keys").arg(root.canInspect ? Brand.name : root.forge)
                 acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                 onActivated: root.openThread(item.modelData)
@@ -398,8 +403,7 @@ ColumnLayout {
                 Text {
                     objectName: "task-thread-ignored-line"
                     Layout.fillWidth: true
-                    text: I18n.t("threads.ignoredTag") + " · "
-                          + (item.who.length > 0 ? item.who + ": " : "") + "«" + String(item.modelData.excerpt || "") + "»"
+                    text: [I18n.t("threads.ignoredTag"), item.who, item.excerpt].filter(Boolean).join(" · ")
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: Theme.textDim
@@ -450,7 +454,7 @@ ColumnLayout {
                     Text {
                         objectName: "task-thread-excerpt"
                         Layout.fillWidth: true
-                        text: "«" + String(item.modelData.excerpt || "") + "»"
+                        text: item.excerpt
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         maximumLineCount: 3

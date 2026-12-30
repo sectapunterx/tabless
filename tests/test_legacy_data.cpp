@@ -4,6 +4,7 @@
 
 #include "platform/Brand.h"
 #include "platform/LegacyData.h"
+#include "storage/LocalReset.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -13,6 +14,8 @@
 #include <QTemporaryDir>
 
 #include <gtest/gtest.h>
+
+#include <filesystem>
 
 namespace {
 
@@ -189,6 +192,103 @@ TEST_F(LegacyData, AChannelBuildCopiesTheUsersFolderOnceAndLeavesItAlone) {
   EXPECT_EQ(copyStableData(channelDir).kind, MoveKind::NothingToDo);
   EXPECT_EQ(readFile(channelDir + "/state.json"), QByteArray(R"({"schemaVersion":15})"));
   EXPECT_EQ(readFile(newDir_ + "/state.json"), QByteArray(R"({"schemaVersion":14})"));
+}
+
+TEST_F(LegacyData, CopiesSharedNotesAndSettingsWithoutClaimingAnExistingStagingName) {
+  const QByteArray state =
+      R"({"profiles":[{"id":"work","notes":"review"},{"id":"home","notes":"plan"}],"settings":{"app":{"fontSize":18}}})";
+  makeOldFolder(oldDir_, state);
+  const auto neighbor = newDir_ + ".moving/other-user/manual.txt";
+  writeFile(neighbor, "mine");
+  writeFile(oldDir_ + "/inbox.json", "mentions");
+  writeFile(oldDir_ + "/vault-live.ini", "[links]");
+  writeFile(oldDir_ + "/logs/tabless.log", "previous");
+  writeFile(newDir_ + "/logs/tabless.log", "current");
+  const auto result = moveLegacyData(newDir_);
+  ASSERT_EQ(result.kind, MoveKind::Moved) << result.error.toStdString();
+  EXPECT_EQ(readFile(neighbor), "mine");
+  EXPECT_EQ(readFile(newDir_ + "/state.json"), state);
+  EXPECT_EQ(readFile(oldDir_ + "/state.json"), state);
+  EXPECT_EQ(readFile(newDir_ + "/inbox.json"), "mentions");
+  EXPECT_EQ(readFile(newDir_ + "/vault-live.ini"), "[links]");
+  EXPECT_EQ(readFile(newDir_ + "/logs/tabless.log"), "current");
+  EXPECT_EQ(readFile(newDir_ + "/logs/lowkey.log"), "old log");
+}
+
+TEST_F(LegacyData, AConflictingAttachmentAbortsInsteadOfRebindingAnOldNote) {
+  makeOldFolder(oldDir_);
+  const auto name = QStringLiteral("/attachments/0123456789abcdef0123456789abcdef.png");
+  writeFile(newDir_ + name, "an unrelated attachment");
+  const auto result = moveLegacyData(newDir_);
+  EXPECT_EQ(result.kind, MoveKind::Failed);
+  EXPECT_FALSE(result.error.isEmpty());
+  EXPECT_EQ(readFile(newDir_ + name), "an unrelated attachment");
+  EXPECT_EQ(readFile(oldDir_ + name), "png");
+  EXPECT_FALSE(QFileInfo::exists(newDir_ + "/state.json"));
+  EXPECT_FALSE(QFileInfo::exists(newDir_ + "/backups/state-20261001-120000.json"));
+  EXPECT_FALSE(QFileInfo::exists(oldDir_ + "/" + QLatin1String(heap::brand::kMovedMarker)));
+}
+
+TEST_F(LegacyData, AResetInstallationNeverAutomaticallyImportsAnOlderProfileOrCredentials) {
+  using heap::platform::legacy::copyStableData;
+  makeOldFolder(oldDir_);
+  const auto identity = QStringLiteral("/") + QLatin1String(heap::storage::kCredentialScopeFile);
+  const auto channel = root_.filePath(QStringLiteral("Tabless/Tabless-test"));
+  writeFile(newDir_ + identity, "a2d6a9c5-b32b-4bfc-a6e9-01f50740146f");
+  EXPECT_EQ(moveLegacyData(newDir_).kind, MoveKind::NothingToDo);
+  EXPECT_FALSE(QFileInfo::exists(newDir_ + "/state.json"));
+  EXPECT_FALSE(QFileInfo::exists(newDir_ + "/secrets.json"));
+  makeOldFolder(newDir_);
+  writeFile(channel + identity, "055f8731-379c-4872-a989-908e754e0ebe");
+  EXPECT_EQ(copyStableData(channel).kind, MoveKind::NothingToDo);
+  EXPECT_FALSE(QFileInfo::exists(channel + "/state.json"));
+  EXPECT_FALSE(QFileInfo::exists(channel + "/secrets.json"));
+}
+
+TEST_F(LegacyData, ChannelNeverCopiesAnInterruptedResetOrRetainedPreResetFiles) {
+  using heap::platform::legacy::copyStableData;
+  makeOldFolder(newDir_);
+  const auto channel = root_.filePath(QStringLiteral("Tabless/Tabless-test"));
+  const auto pending = QStringLiteral("/.tabless-reset-sample");
+  const auto residue = QStringLiteral("/.tabless-residue-sample");
+  writeFile(newDir_ + pending + "/state.json", "retained");
+  const auto problem = copyStableData(channel);
+  EXPECT_EQ(problem.kind, MoveKind::Failed);
+  EXPECT_FALSE(problem.error.isEmpty());
+  EXPECT_FALSE(QFileInfo::exists(channel + "/state.json"));
+  ASSERT_TRUE(QDir().rename(newDir_ + pending, newDir_ + residue));
+  const auto identity = QStringLiteral("/") + QLatin1String(heap::storage::kCredentialScopeFile);
+  writeFile(newDir_ + identity, "055f8731-379c-4872-a989-908e754e0ebe");
+  ASSERT_EQ(copyStableData(channel).kind, MoveKind::Moved);
+  EXPECT_EQ(readFile(channel + identity), readFile(newDir_ + identity));
+  EXPECT_FALSE(QFileInfo::exists(channel + residue));
+  EXPECT_EQ(readFile(newDir_ + residue + "/state.json"), "retained");
+}
+
+TEST_F(LegacyData, LinkedFoldersDoNotRedirectMigrationReadsOrWrites) {
+  makeOldFolder(oldDir_);
+  const auto outside = root_.filePath(QStringLiteral("outside"));
+  writeFile(outside + "/personal.md", "leave me here");
+  const auto link = oldDir_ + "/other";
+  std::error_code error;
+  std::filesystem::create_directory_symlink(QFileInfo(outside).filesystemFilePath(), QFileInfo(link).filesystemFilePath(), error);
+  if(error) {
+    GTEST_SKIP() << "creating a test symlink requires a local OS privilege";
+  }
+  const auto problem = moveLegacyData(newDir_);
+  EXPECT_EQ(problem.kind, MoveKind::Failed);
+  EXPECT_FALSE(problem.error.isEmpty());
+  EXPECT_FALSE(QFileInfo::exists(newDir_ + "/state.json"));
+  EXPECT_EQ(readFile(outside + "/personal.md"), "leave me here");
+  ASSERT_TRUE(std::filesystem::remove(QFileInfo(link).filesystemFilePath(), error));
+  ASSERT_TRUE(QDir().mkpath(newDir_));
+  const auto redirected = newDir_ + "/attachments";
+  std::filesystem::create_directory_symlink(QFileInfo(outside).filesystemFilePath(), QFileInfo(redirected).filesystemFilePath(), error);
+  ASSERT_FALSE(error);
+  EXPECT_EQ(moveLegacyData(newDir_).kind, MoveKind::Failed);
+  EXPECT_FALSE(QFileInfo::exists(newDir_ + "/state.json"));
+  EXPECT_FALSE(QFileInfo::exists(outside + "/0123456789abcdef0123456789abcdef.png"));
+  EXPECT_EQ(readFile(outside + "/personal.md"), "leave me here");
 }
 
 int main(int argc, char** argv) {

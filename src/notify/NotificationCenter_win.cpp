@@ -170,13 +170,18 @@ class WinToastBackend : public NotificationCenter {
   }
 
   void post(const Notification& n) override {
-    if(!showToast(n)) {
+    if(!showToast(n) && m_fallback) {
       qWarning("notify: toast failed, showing a tray balloon instead");
       m_fallback->post(n);
     }
   }
 
   void dismiss(const QString& id) override {
+    // A native toast can fail and fall back to a balloon. Cancelling the
+    // reminder must also retire that balloon's click target.
+    if(m_fallback) {
+      m_fallback->dismiss(id);
+    }
     const ComPtr<wun::IToastNotification> toast = m_shown.take(id);
     if(toast) {
       m_notifier->Hide(toast.Get());

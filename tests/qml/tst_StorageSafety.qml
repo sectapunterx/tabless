@@ -38,6 +38,99 @@ TestCase {
         verify(!popup.failed);
     }
 
+    function test_reload_requires_a_current_copy_and_focus_defaults_to_cancel() {
+        const banner = createTemporaryQmlObject('import TodoCpp; StorageBanner { width: Theme.px(330) }', host);
+        banner.state_ = "unreadable";
+        banner.recovery = { busy: false, edited: true, key: "", path: "" };
+        const copy = findChild(banner, "storage-banner-copy");
+        const retry = findChild(banner, "storage-banner-retry");
+        tryVerify(() => copy.visible && copy.enabled && !retry.visible);
+        banner.recovery = { busy: true, edited: true, key: "", path: "" };
+        verify(!copy.enabled && !retry.visible);
+        banner.recovery = { busy: false, edited: true, key: "review", path: "C:/backup/" + "work".repeat(90) + ".json" };
+        tryVerify(() => !copy.visible && retry.visible && retry.enabled && retry.width > 0);
+        const confirm = findChild(banner, "storage-reload-confirmation");
+        verify(confirm !== null);
+        retry.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Space);
+        tryVerify(() => confirm.opened);
+        const cancel = findChild(confirm.contentItem, "storage-reload-cancel");
+        const accept = findChild(confirm.contentItem, "storage-reload-accept");
+        tryVerify(() => cancel.activeFocus && accept.enabled);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !confirm.visible && retry.activeFocus);
+        mouseClick(retry);
+        tryVerify(() => confirm.opened);
+        banner.recovery = { busy: false, edited: true, key: "", path: "" };
+        tryVerify(() => !confirm.visible && copy.visible && !accept.enabled && !retry.visible);
+        banner.state_ = "tooNew";
+        verify(copy.visible && !retry.visible);
+        compare(AppController.storageState, "ok");
+    }
+
+    function test_short_exit_dialog_keeps_all_four_choices_visible() {
+        const previous = AppController.language;
+        const win = createTemporaryQmlObject('import QtQuick; Window { width: 375; height: 345; visible: true }', host);
+        try {
+            AppController.language = "ru";
+            const settings = JSON.parse(AppController.appSettingsJson || "{}");
+            settings.appearance = Object.assign({}, settings.appearance || {}, { uiScale: 1.5 });
+            AppController.appSettingsJson = JSON.stringify(settings);
+            const popup = createTemporaryQmlObject('import TodoCpp; ExitGuard {}', win.contentItem);
+            popup.open();
+            popup.waiting = true;
+            popup.finish(false, true);
+            tryVerify(() => popup.opened);
+            const fits = name => {
+                const button = findChild(popup.contentItem, name);
+                const start = button.mapToItem(win.contentItem, 0, 0);
+                return button.visible && button.width > 0 && start.x >= 0 && start.y >= 0
+                    && start.x + button.width <= win.width + 1 && start.y + button.height <= win.height + 1;
+            };
+            for (const name of ["exit-try-again", "exit-stay", "exit-export", "exit-discard"])
+                tryVerify(() => fits(name), 1000, name);
+            const discard = findChild(popup.contentItem, "exit-discard");
+            mouseClick(discard);
+            verify(popup.armedAt > 0);
+            tryVerify(() => fits("exit-discard"));
+            mouseClick(findChild(popup.contentItem, "exit-stay"));
+            tryVerify(() => !popup.visible && !popup.armedAt);
+        } finally {
+            AppController.language = previous;
+            win.close();
+        }
+    }
+
+    function test_exit_from_read_only_offers_copy_instead_of_impossible_retry() {
+        const popup = createTemporaryQmlObject('import TodoCpp; ExitGuard {}', host);
+        popup.recovery = { busy: false, edited: true, key: "", path: "" };
+        const done = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "proceed" }', host);
+        done.target = popup;
+        popup.open();
+        popup.waiting = true;
+        popup.finish(false, true);
+        tryVerify(() => popup.opened);
+        tryVerify(() => findChild(popup, "exit-stay").activeFocus);
+        verify(!findChild(popup, "exit-try-again").visible);
+        verify(findChild(popup, "exit-export").visible);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !popup.visible);
+        compare(done.count, 0);
+    }
+
+    function test_narrow_write_failure_places_save_below_the_message() {
+        const banner = createTemporaryQmlObject('import TodoCpp; StorageBanner { width: Theme.px(300) }', host);
+        banner.state_ = "writeFailed";
+        banner.reason = "PathWithoutSeparators".repeat(8);
+        const title = findChild(banner, "storage-banner-title");
+        const detail = findChild(banner, "storage-banner-text");
+        const copy = findChild(banner, "storage-banner-copy");
+        tryVerify(() => copy.visible && copy.width > 0 && title.height > 0 && detail.height > 0);
+        tryVerify(() => title.paintedWidth <= title.width + 2 && detail.mapToItem(copy, 0, detail.height).y <= -1);
+        verify(copy.mapToItem(banner, copy.width, copy.height).x <= banner.width);
+        verify(copy.mapToItem(banner, copy.width, copy.height).y <= banner.height);
+    }
+
     // A healthy profile shows no banner and takes no space.
     function test_banner_hidden_while_storage_is_ok() {
         compare(AppController.storageState, "ok");

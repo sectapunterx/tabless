@@ -6,11 +6,14 @@
 // = today, tomorrow once today's has gone); empty clears it.
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls.Basic as QQC
+import "PopupStack.js" as PopupStack
 import TodoCpp
 
 SmallDialog {
     id: root
     objectName: "person-editor"
+    parent: QQC.Overlay.overlay
 
     property var draft: ({})
     property bool isNew: false
@@ -24,34 +27,155 @@ SmallDialog {
                                  ? ({ ok: true, unchanged: true })
                                  : AppController.parsePingWhen(whenField.text)
 
-    title: I18n.t("editor.person.title")
-    fact: I18n.t("editor.person.fact")
+    title: I18n.t(root.isNew ? "editor.person.new" : "editor.person.edit")
+    fact: [root.draft.role || "", !root.isNew && root.draft.id ? "@" + root.draft.id : "",
+           root._restored ? I18n.t("person.restored") : ""].filter(Boolean).join(" · ")
+    closePolicy: QQC.Popup.NoAutoClose
+    QQC.Overlay.onPressed: {
+        if (!root.opened || discard.visible || (!root.activeFocus && !PopupStack.isTopmost(root, QQC.Overlay.overlay))
+            || !PopupStack.pressedOutside(root, AppController.lastPressGlobalPos())) return;
+        // A confirmation opened during this press also receives the
+        // outside press. Let the overlay finish dispatching it first.
+        const key = root._key, owner = root._owner;
+        Qt.callLater(() => {
+            if (root.opened && !discard.visible && owner === root._owner && key === root._key) root.dismissTop();
+        });
+    }
+    Shortcut {
+        sequence: "Escape"
+        autoRepeat: false
+        enabled: root.opened && !discard.visible
+        onActivated: root.dismissTop()
+    }
+
+    DiscardPrompt {
+        id: discard
+        fact: I18n.t("person.discard")
+        onClosed: if (root.opened && root._returnFocus) root._returnFocus.forceActiveFocus()
+    }
 
     property string _owner: ""
+    property string _key: ""
+    property string _stored: ""
+    property bool _restored: false
+    property Item _returnFocus: null
+    property var _before: ({})
+    readonly property bool dirty: nameField.text !== (root._before.name || "")
+        || questionField.text !== (root._before.question || "") || whenField.text !== root._initialWhen
+    function _snapshot(p) {
+        return {name: p.name || "", question: p.question || "",
+                when: p.state === "todo" || !p.state ? (p.when || "") : "",
+                remind: p.remindAt && p.remindAt.getTime ? p.remindAt.getTime() : 0,
+                timed: !!p.remindHasTime, state: p.state || "todo", owed: !!p.replyOwed};
+    }
+    function _checkpoint(clear = false) {
+        if (!root._key || root._owner !== AppController.activeProfileId) return;
+        const focus = nameField.input.activeFocus ? nameField : whenField.input.activeFocus ? whenField : questionField;
+        const text = !clear && root.dirty ? JSON.stringify({before: root._before, name: nameField.text,
+            question: questionField.text, when: whenField.text, field: focus.fieldName, cursor: focus.input.cursorPosition}) : "";
+        if (text === root._stored) return;
+        if ((AppController.captureDraftFor(root._owner, root._key).text || "") !== root._stored) return;
+        if (AppController.saveCaptureDraft(root._owner, text ? {text} : {}, root._key, root._stored))
+            root._stored = text;
+    }
+    function dismissTop(next) {
+        if (discard.visible) { discard.close(); return true; }
+        if (!root.dirty) {
+            root._checkpoint(true);
+            root.close();
+            if (next) next();
+            return true;
+        }
+        root._returnFocus = whenField.input.activeFocus ? whenField.input
+            : nameField.input.activeFocus ? nameField.input : questionField.input;
+        const owner = root._owner;
+        discard.ask(() => {
+            if (!root.visible || root._owner !== owner || AppController.activeProfileId !== owner) return;
+            root._checkpoint(true);
+            root.close();
+            if (next) next();
+        });
+        return true;
+    }
+    Connections {
+        target: AppController
+        function onAboutToChangeActiveNote() { if (root.visible) root._checkpoint(); }
+        function onFlushEditorsRequested() { if (root.visible) root._checkpoint(); }
+        function onActiveProfileChanged() {
+            if (!root.visible || root._owner === AppController.activeProfileId) return;
+            discard.close();
+            root.close();
+        }
+    }
+    Connections {
+        target: Qt.application
+        function onAboutToQuit() { if (root.visible) root._checkpoint(); }
+    }
     function showFor(initialDraft) {
+        if (initialDraft && initialDraft._profileId && initialDraft._profileId !== AppController.activeProfileId) {
+            AppController.showToast(I18n.t("person.inactive"));
+            return;
+        }
+        if (root.visible && root.dirty) {
+            if (!discard.visible) root.dismissTop(() => root._show(initialDraft));
+            return;
+        }
+        root._show(initialDraft);
+    }
+    function _show(initialDraft) {
         root._owner = AppController.activeProfileId;
         draft = initialDraft || {};
         isNew = !!draft._isNew || !(draft.id && String(draft.id).length > 0);
-        nameField.text = draft.name || "";
-        questionField.text = draft.question || "";
-        _initialWhen = draft.state === "todo" || !draft.state ? (draft.when || "") : "";
-        whenField.text = _initialWhen;
+        const address = root.isNew
+            ? ["new", draft._contactKey || "", draft._captureHandle || "", draft.name || ""] : ["edit", draft.id];
+        if (root.isNew && (draft._editorOrigin || draft.login || draft.email))
+            address.push(draft._editorOrigin || "", draft.login || "", draft.email || "");
+        if (root.isNew && draft._trackerAuthorScope) address.push(draft._trackerAuthorScope);
+        root._key = "people/edit/" + JSON.stringify(address);
+        root._stored = AppController.captureDraftFor(root._owner, root._key).text || "";
+        let saved = null;
+        if (root._stored) {
+            try { saved = JSON.parse(root._stored); } catch (_) {}
+        }
+        root._restored = !!saved;
+        const active = root.isNew ? null : AppController.personById(draft.id);
+        root._before = saved && saved.before ? saved.before : root._snapshot(active && active.id ? active : draft);
+        nameField.text = saved ? saved.name : root._before.name;
+        questionField.text = saved ? saved.question : root._before.question;
+        _initialWhen = root._before.when;
+        whenField.text = saved ? saved.when : _initialWhen;
         _error = "";
         open();
-        if ((draft.name || "").length > 0) questionField.focusField();
+        if (saved) {
+            const input = saved.field === nameField.fieldName ? nameField.input
+                : saved.field === whenField.fieldName ? whenField.input : questionField.input;
+            input.forceActiveFocus();
+            input.cursorPosition = Math.min(input.length, Math.max(0, saved.cursor ?? input.length));
+        } else if ((draft.name || "").length > 0) questionField.focusField();
         else nameField.focusField();
     }
 
     function _save() {
+        if (!root.opened || discard.visible || root._owner !== AppController.activeProfileId) return;
         const name = nameField.text.trim();
         if (name.length === 0) {
             root._error = I18n.t("editor.person.err.name");
             nameField.input.forceActiveFocus();
             return;
         }
-        let remindAt = root._initialWhen.length > 0 ? (root.draft.remindAt || null) : null;
-        let remindHasTime = remindAt !== null && !!root.draft.remindHasTime;
+        const current = root.isNew ? root.draft : AppController.personById(root.draft.id);
+        const now = root._snapshot(current), old = root._before;
+        const editedName = nameField.text !== old.name, editedQuestion = questionField.text !== old.question;
         const w = root._when;
+        if (!root.isNew && (!current.id || current._profileId !== root._owner
+                || (editedName && now.name !== old.name && now.name !== name)
+                || (editedQuestion && now.question !== old.question && now.question !== questionField.text.trim())
+                || (!w.unchanged && (now.remind !== old.remind || now.timed !== old.timed || now.state !== old.state)))) {
+            root._error = I18n.t("person.staleQuestion");
+            return;
+        }
+        let remindAt = current.remindAt || null;
+        let remindHasTime = remindAt !== null && !!current.remindHasTime;
         if (!w.unchanged) {
             if (!w.ok) {
                 root._error = I18n.t(w.error === "past" ? "editor.person.err.past" : "editor.person.err.when");
@@ -63,7 +187,9 @@ SmallDialog {
         }
         // A time to write is an ask to write: a wait or a reply given one
         // goes back on the list.
-        let state = root.draft.state || "todo";
+        // A person chosen from the directory may be intentionally reactivated.
+        // A later status change from another window takes precedence.
+        let state = now.state === old.state ? (root.draft.state || now.state) : now.state;
         if (remindAt !== null && !w.unchanged) state = "todo";
         const d = {
             _isNew: root.isNew,
@@ -74,21 +200,23 @@ SmallDialog {
             // A new person's handle comes from the name and is free by
             // construction; an existing one keeps theirs.
             id: root.isNew && !root.draft._contactKey ? AppController.suggestPersonId(name, "") : root.draft.id,
-            name: name,
-            role: root.draft.role || "",
-            question: questionField.text.trim(),
+            name: editedName ? name : now.name.trim(),
+            role: current.role || "",
+            question: editedQuestion ? questionField.text.trim() : now.question,
             state: state,
-            color: root.draft.color || Theme.swatches[0],
+            color: current.color || Theme.swatches[0],
             remindAt: remindAt,
             remindHasTime: remindHasTime,
             // From a tracker comment's author: kept with the person.
-            login: root.draft.login || "",
-            email: root.draft.email || ""
+            _trackerAuthorScope: current._trackerAuthorScope || "",
+            login: current.login || "",
+            email: current.email || ""
         };
         if (!AppController.savePerson(d)) {
             root._error = I18n.t("editor.err.refused");
             return;
         }
+        root._checkpoint(true);
         root.close();
     }
     onAccepted: root._save()
@@ -103,8 +231,9 @@ SmallDialog {
     DialogField {
         id: questionField
         fieldName: "pe-question"
-        label: I18n.t("editor.label.question")
+        label: I18n.t(root.draft.replyOwed ? "person.ownReply" : "editor.label.question")
         onAccepted: whenField.focusField()
+        onTextChanged: root._error = ""
     }
     DialogField {
         id: whenField
@@ -148,7 +277,7 @@ SmallDialog {
         PillButton {
             objectName: "pe-cancel"
             text: I18n.t("common.cancel")
-            onClicked: root.close()
+            onClicked: root.dismissTop()
         },
         PillButton {
             objectName: "pe-save"

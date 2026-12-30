@@ -242,7 +242,8 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
                                    const QString& docsLabel,
                                    bool paletteSnapshot,
                                    int skip,
-                                   int* total) const {
+                                   int* total,
+                                   const PaletteScope* scope) const {
   if(total) {
     *total = 0;
   }
@@ -252,7 +253,12 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
     return out;
   }
 
+  const bool within = scope && !scope->id.isEmpty();
+  const bool grouped = scope && !within;
   for(const Profile& p : profiles) {
+    if(within && p.id != scope->profileId) {
+      continue;
+    }
     syncProfile(p, notesLabel, docsLabel);
     const auto scanMap = [&](const QHash<QString, CachedDoc>& map, const QVector<QString>& order) -> bool {
       for(const QString& id : order) {
@@ -261,10 +267,19 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
           continue;
         }
         const CachedDoc& doc = it.value();
+        if(within && (doc.kind != scope->kind || id != scope->id)) {
+          continue;
+        }
+        int sections = 0;
+        const auto before = out.size();
         for(const Section& s : doc.sections) {
           const bool snippet = doc.kind == QLatin1String("snippet");
           const auto hit = matchTerms(s, terms, paletteSnapshot, snippet);
           if(hit.start < 0) {
+            continue;
+          }
+          ++sections;
+          if(grouped && sections > 1) {
             continue;
           }
           if(total) {
@@ -272,9 +287,15 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
           }
           if(skip > 0) {
             --skip;
+            if(grouped) {
+              break;
+            }
             continue;
           }
           if(limit > 0 && out.size() >= limit) {
+            if(grouped) {
+              break;
+            }
             continue;  // count all hits without copying more snippets
           }
           QVariantMap m;
@@ -309,6 +330,14 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
           if(!total && limit > 0 && out.size() >= limit) {
             return true;
           }
+        }
+        if(grouped && sections > 1 && out.size() > before) {
+          auto first = out.back().toMap();
+          first.insert(QStringLiteral("sectionCount"), sections);
+          if(!doc.title.isEmpty()) {
+            first.insert(QStringLiteral("label"), doc.title);
+          }
+          out.back() = std::move(first);
         }
       }
       return false;

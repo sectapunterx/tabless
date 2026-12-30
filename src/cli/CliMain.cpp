@@ -11,6 +11,7 @@
 #include "platform/Paths.h"
 #include "platform/SingleInstance.h"
 #include "storage/Attachments.h"
+#include "storage/LocalReset.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -72,7 +73,8 @@ Response noteTarget(const QString& profile) {
   if(index < 0) {
     return {kExitNotFound, {}, QStringLiteral("tabless: unknown or ambiguous capture profile\n")};
   }
-  return {kExitOk, snapshot->profiles.at(index).id, {}};
+  const auto& owner = snapshot->profiles.at(index);
+  return {kExitOk, owner.id, {}, owner.createdUtc};
 }
 
 // Spool before contacting the window or taking the state lock. A long-running
@@ -222,6 +224,12 @@ int run(int argc, char** argv) {
   }
   Request request = parsed.request;
   heap::paths::setDataDir(parsed.dataDirSet ? parsed.dataDir : qEnvironmentVariable("HEAP_DATA_DIR"));
+  if(const auto problem = heap::storage::interruptedResetMessage(heap::paths::dataDir()); !problem.isEmpty()) {
+    if(request.verb == Verb::Help || request.verb == Verb::Version) {
+      return runQuery(request).value_or(kExitData);
+    }
+    return report({kExitData, QString(), problem});
+  }
   // The first tabless command after an upgrade may come before the window
   // ever opened: it moves lowkey's or heap's data over the same way.
   if(!heap::paths::dataDirOverridden()) {
@@ -267,6 +275,7 @@ int run(int argc, char** argv) {
       return report({kExitData, {}, QStringLiteral("tabless: cannot identify the capture profile\n")});
     }
     request.stdinOwner = request.profile = target.out;
+    request.stdinOwnerCreated = target.stdinOwnerCreated;
     const QDir data(heap::paths::dataDir());
     if(!data.mkpath(QStringLiteral("."))) {
       return report({kExitData, {}, QStringLiteral("tabless: cannot create data directory\n")});

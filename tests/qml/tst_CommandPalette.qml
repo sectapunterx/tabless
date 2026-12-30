@@ -208,7 +208,7 @@ TestCase {
 
     function test_every_kind_has_a_badge_and_a_name() {
         const cp = make('import TodoCpp; CommandPalette { }');
-        const kinds = ["task", "doc", "snippet", "contact", "profile", "person", "note", "dailyNote",
+        const kinds = ["task", "doc", "snippet", "contact", "profile", "person", "note",
                        "event", "template", "command", "setting"];
         for (const k of kinds) {
             verify(cp._kindGlyph(k) !== "?" && cp._kindGlyph(k) !== "·", k + " has no badge");
@@ -284,8 +284,10 @@ TestCase {
             const second = findChild(cp.contentItem, "cmd-preview-step-1");
             verify(first && second);
             tryVerify(() => first.visible && second.visible);
-            compare(first.text, "☑ Compare logs");
-            compare(second.text, "☐ Retry <payment> in staging");
+            compare(first.text, "Compare logs");
+            compare(second.text, "Retry <payment> in staging");
+            verify(findChild(first, "cmd-preview-mark-0").done && first.font.strikeout);
+            verify(!findChild(second, "cmd-preview-mark-1").done && !second.font.strikeout);
             compare(second.textFormat, Text.PlainText);
         } finally {
             cp.close();

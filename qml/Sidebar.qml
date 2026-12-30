@@ -35,6 +35,7 @@ Rectangle {
     // A narrow sidebar (SidebarWidth sheet, 160 px): no key hints on the
     // rows, "Написать" for "Кому написать". Flyouts keep their full width.
     readonly property bool narrow: root.wide && root.width < Theme.px(SidebarWidth.NARROW)
+    readonly property bool shortFrame: root.height < Theme.px(735)
     // implicitWidth, not width: a Layout writes width itself.
     implicitWidth: root.dragging ? root._dragPreview : expanded ? expandedWidth : collapsedWidth
     Behavior on implicitWidth {
@@ -54,7 +55,8 @@ Rectangle {
 
     signal toggleRequested()
     signal newTaskRequested()
-    signal paletteRequested()
+    signal paletteRequested(bool commands)
+    signal quickNoteRequested()
 
     // ── Profile (forwarded from the switcher) ──
     signal syncStatusRequested()
@@ -129,6 +131,10 @@ Rectangle {
         root._beaconSeq++;
     }
     readonly property Item moreAnchor: moreRow
+    function showActivity(kind) {
+        const row = kind === "waits" ? waitsButton : pingsButton;
+        activity.toggle(row.visible ? row : waitsRail.visible ? waitsRail : moreRow, kind, true);
+    }
 
     // A section is active only while no saved view or custom page is: one row lit at a time.
     readonly property string _section: root.activeCustomPageId.length > 0 ? ""
@@ -229,6 +235,54 @@ Rectangle {
         anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
         width: 1; color: Theme.border
     }
+    component CreateAction: Rectangle {
+        id: action
+        required property string caption
+        required property string accessible
+        required property string triggerName
+        required property string glyph
+        required property string keyAction
+        signal triggered()
+        Layout.fillWidth: true
+        Layout.preferredHeight: root.rowH
+        Layout.preferredWidth: 1
+        radius: Theme.radiusMd
+        color: createCA.hovered || createCA.keyboardFocused ? Theme.panel2 : "transparent"
+        Icon {
+            id: createMark
+            name: action.glyph
+            size: Theme.px(16)
+            color: root.wide || createCA.hovered ? Theme.accentStrong : Theme.textMuted
+            visible: !root.wide || createLabel.implicitWidth + size + Theme.spLg + Theme.spSm < action.width
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: root.wide ? parent.left : undefined
+            anchors.leftMargin: Theme.spMd
+            anchors.horizontalCenter: root.wide ? undefined : parent.horizontalCenter
+        }
+        Text {
+            id: createLabel
+            visible: root.wide
+            anchors.left: createMark.visible ? createMark.right : parent.left
+            anchors.leftMargin: createMark.visible ? Theme.spSm : Theme.sp2xs
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            horizontalAlignment: createMark.visible ? Text.AlignLeft : Text.AlignHCenter
+            textFormat: Text.PlainText
+            text: action.caption
+            elide: Text.ElideRight
+            color: createCA.hovered ? Theme.text : Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+        }
+        ClickArea {
+            id: createCA
+            objectName: action.triggerName
+            label: action.accessible
+            shortcutId: action.keyAction
+            onActivated: action.triggered()
+        }
+    }
+
     HoverHandler { id: sidebarHover }
 
     // The footer stays put at high UI scales and with many custom screens.
@@ -239,7 +293,7 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: sidebarFooter.top
-        anchors.topMargin: Theme.sp2xl + (Qt.platform.os === "osx" ? Theme.spXl : 0)
+        anchors.topMargin: (root.shortFrame ? Theme.spLg : Theme.sp2xl) + (Qt.platform.os === "osx" ? Theme.spXl : 0)
         anchors.bottomMargin: Theme.spSm
         anchors.leftMargin: Theme.spLg
         anchors.rightMargin: Theme.spLg
@@ -327,25 +381,21 @@ Rectangle {
             }
         }
 
-        // "New task…" — a field to look at, a button underneath.
+        // The global palette is available even when a workspace hides creation.
+        // On the rail keep the same order, with an icon for each destination.
         Rectangle {
-            id: newTask
-            visible: Workspace.sidebarBlock("newTask")
+            id: findEverywhere
             Layout.fillWidth: true
             Layout.preferredHeight: root.rowH
-            Layout.bottomMargin: Theme.px(14)
+            Layout.bottomMargin: root.wide ? Theme.sp2xs : 0
             radius: Theme.radiusMd
-            // Quiet: a hairline field on the sidebar, no fill (H2-Today-Calm,
-            // X-Oth-Light, R4-013); bold keeps the panel fill.
-            color: newTaskCA.hovered ? Theme.panel2 : Style.fills ? Theme.panel : "transparent"
-            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-            border.color: newTaskCA.hovered ? Theme.borderStrong : Theme.border
-            Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-            border.width: 1
+            color: findCA.hovered ? Theme.panel2 : root.wide && Style.fills ? Theme.panel : "transparent"
+            border.color: findCA.hovered ? Theme.borderStrong : Theme.border
+            border.width: root.wide ? 1 : 0
             Icon {
-                id: addIcon
-                name: "plus"
-                color: Theme.accentStrong
+                id: searchMark
+                name: "search"
+                color: findCA.hovered ? Theme.text : Theme.textMuted
                 size: Theme.px(16)
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.left: root.wide ? parent.left : undefined
@@ -353,35 +403,58 @@ Rectangle {
                 anchors.horizontalCenter: root.wide ? undefined : parent.horizontalCenter
             }
             Text {
-                id: newTaskLabel
+                id: findLabel
                 visible: root.wide
-                anchors.left: addIcon.right; anchors.leftMargin: Theme.spMd
-                anchors.right: newTaskKey.visible ? newTaskKey.left : parent.right
+                anchors.left: searchMark.right; anchors.leftMargin: Theme.spMd
+                anchors.right: findKey.visible ? findKey.left : parent.right
                 anchors.rightMargin: Theme.spSm
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
-                text: I18n.t("sidebar.newTask")
+                text: I18n.t(root.narrow ? "sidebar.find" : "sidebar.findEverywhere")
                 elide: Text.ElideRight
-                color: Theme.textMuted
+                color: findCA.hovered ? Theme.text : Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsMd
             }
             KeyHint {
-                id: newTaskKey
+                id: findKey
                 visible: root.wide && !root.narrow && keys.length > 0 && root._hints
-                         && (newTaskCA.hovered || newTaskCA.keyboardFocused)
-                         && newTaskLabel.x + newTaskLabel.implicitWidth + Theme.spSm < x
+                         && findLabel.x + findLabel.implicitWidth + Theme.spSm < x
                 anchors.right: parent.right; anchors.rightMargin: Theme.spMd
                 anchors.verticalCenter: parent.verticalCenter
-                keys: AppController.shortcuts.length >= 0 ? root.prettyKeys(AppController.shortcutFor("task.new")) : ""
+                keys: AppController.shortcuts.length >= 0 ? root.prettyKeys(AppController.shortcutFor("palette.open")) : ""
             }
             ClickArea {
-                id: newTaskCA
-                objectName: "sidebar-new-task"
-                label: I18n.t("sidebar.newTask")
-                shortcutId: "task.new"
-                showTip: !root.wide || (root._hints && !newTaskKey.visible)
-                onActivated: root.newTaskRequested()
+                id: findCA
+                objectName: "sidebar-find"
+                label: I18n.t("sidebar.findEverywhere")
+                shortcutId: "palette.open"
+                showTip: !root.wide || !findKey.visible
+                onActivated: root.paletteRequested(false)
+            }
+        }
+        GridLayout {
+            columns: root.wide && navigation.width >= Theme.px(154) ? 2 : 1
+            columnSpacing: Theme.sp2xs
+            rowSpacing: Theme.sp2xs
+            Layout.fillWidth: true
+            Layout.bottomMargin: root.wide ? Theme.spMd : Theme.spXs
+            visible: Workspace.sidebarBlock("newTask")
+            CreateAction {
+                caption: I18n.t("sidebar.addTask")
+                accessible: I18n.t("sidebar.newTask")
+                triggerName: "sidebar-new-task"
+                glyph: "plus"
+                keyAction: "task.new"
+                onTriggered: root.newTaskRequested()
+            }
+            CreateAction {
+                caption: I18n.t("quickNote.open")
+                accessible: I18n.t("sidebar.writeNote")
+                triggerName: "sidebar-quick-note"
+                glyph: "compose"
+                keyAction: "quick-capture-notes"
+                onTriggered: root.quickNoteRequested()
             }
         }
 
@@ -538,7 +611,7 @@ Rectangle {
             ScreenButton {
                 objectName: "sidebar-edit-screens"
                 visible: root.wide || !Workspace.editMode
-                glyph: "pen"
+                glyph: "layout"
                 label: I18n.t("ws.editScreens")
                 selected: Workspace.editMode
                 onClicked: {
@@ -569,7 +642,7 @@ Rectangle {
                 readonly property var _meta: ({
                     "today":    { obj: "sidebar-section-today",     sec: "today",     vw: "",      defLabel: I18n.t("sidebar.today"),    defIcon: "today",    key: "section.today" },
                     "tasks":    { obj: "sidebar-section-tasks",     sec: "tasks",     vw: "",      defLabel: I18n.t("sidebar.tasks"),    defIcon: "list",     key: "section.tasks" },
-                    "notes":    { obj: "sidebar-section-knowledge", sec: "knowledge", vw: "notes", defLabel: I18n.t("siderail.notes"),    defIcon: "pen",      key: "section.knowledge" },
+                    "notes":    { obj: "sidebar-section-knowledge", sec: "knowledge", vw: "notes", defLabel: I18n.t("siderail.notes"),    defIcon: "notebook", key: "section.knowledge" },
                     "calendar": { obj: "sidebar-section-calendar",  sec: "calendar",  vw: "",      defLabel: I18n.t("sidebar.calendar"), defIcon: "calendar", key: "section.calendar" },
                     "docs":     { obj: "sidebar-section-docs",      sec: "knowledge", vw: "docs",  defLabel: I18n.t("siderail.docs"),     defIcon: "doc",      key: "view.docs" }
                 })[stdNav.sid] || ({ obj: "", sec: stdNav.sid, vw: "", defLabel: stdNav.sid, defIcon: "today", key: "" })
@@ -824,8 +897,8 @@ Rectangle {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spMd
             Layout.rightMargin: Theme.spMd
-            Layout.topMargin: Theme.spXl
-            Layout.bottomMargin: Theme.spXl
+            Layout.topMargin: root.shortFrame ? Theme.spMd : Theme.spXl
+            Layout.bottomMargin: root.shortFrame ? Theme.spMd : Theme.spXl
             implicitHeight: 1
             color: Theme.border
         }
@@ -930,19 +1003,17 @@ Rectangle {
                 label: I18n.t("sidebar.settings")
                 iconName: "settings"
                 shortcutId: "view.settings"
+                statusDetail: gitSyncDot.visible ? I18n.t("settings.sync.group") + " · " + gitSyncDot.info.text : ""
                 Rectangle {
                     id: gitSyncDot
-                    objectName: "sidebar-sync-dot"
+                    objectName: "sidebar-git-sync-dot"
                     property int _syncRev: 0
                     Connections {
                         target: AppController
                         function onGitSyncChanged() { gitSyncDot._syncRev++; }
                     }
                     readonly property var _st: gitSyncDot._syncRev >= 0 ? AppController.gitSyncStatus() : ({})
-                    readonly property string _err: String(gitSyncDot._st.lastError || "")
-                    readonly property bool _busy: !!gitSyncDot._st.syncing
-                    readonly property string _pending: gitSyncDot._st.autoPaused ? I18n.t("settings.sync.autoPaused")
-                                                     : gitSyncDot._st.needsReview ? I18n.t("settings.sync.pending") : ""
+                    readonly property var info: I18n.gitSyncInfo(gitSyncDot._st, true)
                     visible: String(gitSyncDot._st.remote || "").length > 0
                     // Keep the trailing edge free for the Settings shortcut.
                     anchors.left: parent.left
@@ -952,14 +1023,8 @@ Rectangle {
                     width: Theme.px(8); height: width; radius: width / 2
                     border.width: 1
                     border.color: Theme.surfaceNav
-                    color: gitSyncDot._busy ? Theme.accent
-                         : gitSyncDot._err.length > 0 ? Theme.danger : gitSyncDot._pending.length ? Theme.warning : Theme.success
-                    HoverHandler { id: syncDotHover }
-                    ToolTip.visible: syncDotHover.hovered
-                    ToolTip.delay: 400
-                    ToolTip.text: gitSyncDot._busy ? I18n.t("sidebar.sync.syncing")
-                                : gitSyncDot._err.length > 0 ? I18n.t("sidebar.sync.err").arg(gitSyncDot._err)
-                                : gitSyncDot._pending || I18n.t("sidebar.sync.ok")
+                    color: info.state === "busy" ? Theme.accent : info.state === "error" ? Theme.danger
+                         : info.state === "warning" ? Theme.warning : info.state === "ok" ? Theme.success : Theme.textMuted
                 }
             }
 
@@ -1046,7 +1111,7 @@ Rectangle {
                         iconName: "search"
                         text: I18n.t("cmd.group.commands")
                         shortcutId: "palette.open"
-                        onTriggered: Qt.callLater(() => root.paletteRequested())
+                        onTriggered: Qt.callLater(() => root.paletteRequested(true))
                     }
                     FooterAction {
                         objectName: "sidebar-tools"
@@ -1084,14 +1149,8 @@ Rectangle {
                 }
             }
         }
-        // A newer release (X/N-Ntf-OS, R2-053): one quiet line at the bottom
-        // instead of a toast — "0.8.1 готова · перезапустить · что нового".
-        // Bounded to the sidebar's gutters (R4-019): a long line wraps
-        // instead of widening the column and pushing every row out.
-        // A newer release as one framed plaque (dogfood 2026-10-23 #11,
-        // Dock.dc.html): a dot, "0.9.6 готова" — a click opens what's new —
-        // and the action on the right. Bounded to the sidebar's gutters: a
-        // long version elides instead of widening the column (R4-019).
+        // One destination when the build can only open the release page.
+        // On narrow rails the restart action wraps without obscuring the version.
         Rectangle {
             id: updateLine
             objectName: "sidebar-update"
@@ -1099,6 +1158,7 @@ Rectangle {
             readonly property bool can: AppController.updateCanInstall
             readonly property bool busy: phase === "checking" || phase === "downloading" || phase === "verifying"
             readonly property string released: I18n.fmtDateTime(AppController.latestPublishedAt, "dayMonth")
+            readonly property string available: I18n.t("update.line.available").arg(root.updateVersion)
             visible: root.wide && root.updateVersion.length > 0 && phase !== "installing"
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spXs
@@ -1109,31 +1169,38 @@ Rectangle {
             color: "transparent"
             border.color: Theme.border
             border.width: 1
-            RowLayout {
+            GridLayout {
                 id: updateRow
                 anchors.fill: parent
                 anchors.leftMargin: Theme.spMd
                 anchors.rightMargin: Theme.spMd
-                spacing: Theme.spSm
-                Rectangle {
-                    visible: updateLine.phase === "ready"
-                    Layout.preferredWidth: Theme.spSm
-                    Layout.preferredHeight: Theme.spSm
-                    radius: width / 2
-                    color: Theme.success
-                }
+                readonly property bool stacked: root.narrow || updateLine.phase === "ready"
+                columns: stacked ? 1 : 2
+                columnSpacing: Theme.spSm
+                rowSpacing: Theme.spXs
                 Text {
                     id: updateText
                     objectName: "sidebar-update-text"
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
-                    text: updateLine.phase === "ready" ? I18n.t("update.line.ready").arg(root.updateVersion)
-                        : updateLine.phase === "downloading" ? I18n.t("update.line.downloading").arg(root.updateVersion)
+                    text: updateLine.phase === "downloading" ? I18n.t("update.line.downloading").arg(root.updateVersion)
                                                                   .arg(Math.round(AppController.updateProgress * 100))
-                        : I18n.t("update.line.available").arg(root.updateVersion)
-                    // "0.9.6 готова · 23 окт, 14:20": when it came out (#13).
-                        + (updateLine.released.length > 0 && updateLine.phase !== "downloading" ? " · " + updateLine.released : "")
+                        : updateLine.phase === "ready" ? I18n.t("update.line.ready").arg(root.updateVersion)
+                        : updateRow.stacked || (updateRow.width >= fullLabel.advanceWidth + fullAction.advanceWidth + Theme.spSm)
+                          ? updateLine.available : root.updateVersion
+                    TextMetrics {
+                        id: fullLabel
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                        text: updateLine.available
+                    }
+                    TextMetrics {
+                        id: fullAction
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                        text: updateLine.busy ? "" : updateAct.text
+                    }
                     color: notesCA.hovered ? Theme.textMuted : Theme.text
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsXs
@@ -1141,7 +1208,9 @@ Rectangle {
                         id: notesCA
                         objectName: "sidebar-update-notes"
                         anchors.margins: -Theme.sp2xs
-                        label: I18n.t("update.line.whatsNew")
+                        enabled: updateLine.can && !updateLine.busy
+                        label: I18n.t("update.line.whatsNew") + " · " + root.updateVersion
+                        tip: label + (updateLine.released ? " · " + updateLine.released : "")
                         onActivated: root.updateNotesRequested()
                     }
                 }
@@ -1150,7 +1219,10 @@ Rectangle {
                     objectName: "sidebar-update-action"
                     visible: !updateLine.busy
                     textFormat: Text.PlainText
-                    text: updateLine.phase === "ready" ? I18n.t("update.line.restart")
+                    Layout.fillWidth: updateRow.stacked
+                    Layout.maximumWidth: updateRow.width
+                    wrapMode: Text.Wrap
+                    text: updateLine.phase === "ready" ? I18n.t("settings.about.restartToUpdate")
                         : updateLine.can ? I18n.t("update.line.install") : I18n.t("update.line.download")
                     color: updActCA.hovered ? Theme.textMuted : Theme.text
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1160,8 +1232,8 @@ Rectangle {
                     ClickArea {
                         id: updActCA
                         anchors.margins: -Theme.sp2xs
-                        label: updateAct.text
-                        showTip: false
+                        label: updateLine.can ? updateAct.text : I18n.t("settings.about.download")
+                        showTip: !updateLine.can
                         onActivated: {
                             if (updateLine.phase === "ready") AppController.updateInstallRequested();
                             else if (updateLine.can) AppController.downloadUpdate();
@@ -1251,9 +1323,9 @@ Rectangle {
             : mode === "waits" ? I18n.t("waits.title") : mode === "pings" ? I18n.t("today.people") : I18n.t("sidebar.activity")
         readonly property real room: Math.max(Theme.px(100), (root.shellWindow ? root.shellWindow.height : root.height) - 2 * margins)
         property bool keyboard: false
-        function toggle(button, kind) {
+        function toggle(button, kind, byKey) {
             if (visible && mode === kind) { close(); return; }
-            keyboard = button.keyboardFocused;
+            keyboard = byKey === true || button.keyboardFocused;
             parent = button;
             mode = kind;
             activityScroll.contentY = 0;
@@ -1348,7 +1420,7 @@ Rectangle {
                     SidebarWaits {
                         id: sidebarWaits
                         Layout.fillWidth: true
-                        visible: activity.visible && root._showWaits && (activity.both || activity.mode === "waits")
+                        visible: activity.visible && (activity.mode === "waits" || (activity.both && root._showWaits))
                         inPopover: true
                         cardX: Workspace.sidebarRight ? -Theme.px(300) - Theme.sp2xl : width + Theme.sp2xl
                         onTaskRequested: (id) => { activity.close(); root.timerTaskRequested(id); }
@@ -1366,11 +1438,12 @@ Rectangle {
                     SidebarPings {
                         id: sidebarPings
                         Layout.fillWidth: true
-                        visible: activity.visible && root._showPings && (activity.both || activity.mode === "pings")
+                        visible: activity.visible && (activity.mode === "pings" || (activity.both && root._showPings))
                         inPopover: true
                         onPersonRequested: (id) => { activity.close(); root.personRequested(id); }
                         onPersonEditRequested: (id) => { activity.close(); root.personEditRequested(id); }
                         onPersonAddRequested: { activity.close(); root.personAddRequested(); }
+                        onTaskRequested: (id) => { activity.close(); root.timerTaskRequested(id); }
                     }
                 }
             }
@@ -1714,6 +1787,7 @@ Rectangle {
         // The sheets' line icon (Icon.qml, DG-003).
         property string iconName: ""
         property string shortcutId: ""
+        property string statusDetail: ""
         property bool strikeOut: false
         property bool editSelected: false
         property string editTargetId: ""
@@ -1851,7 +1925,9 @@ Rectangle {
             checkable: true
             checked: nav.auxiliary ? nav.expanded : nav.active
             shortcutId: nav.shortcutId
-            showTip: !root.wide || navLabel.truncated || (root._hints && nav._keys.length > 0 && !navKey.visible)
+            Accessible.description: nav.statusDetail
+            tip: nav.statusDetail ? nav.label + "\n" + nav.statusDetail : ""
+            showTip: !!nav.statusDetail || !root.wide || navLabel.truncated || (root._hints && nav._keys.length > 0 && !navKey.visible)
             onActivated: {
                 if (nav.auxiliary) { nav.triggered(); return; }
                 root.sectionActivated();
@@ -2004,6 +2080,9 @@ Rectangle {
         MouseArea {
             id: vrMA
             anchors.fill: parent
+            // A saved view can be reordered even when the sidebar or the
+            // views list has its own vertical scroll range.
+            preventStealing: true
             hoverEnabled: true
             cursorShape: dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
             acceptedButtons: Qt.LeftButton | Qt.RightButton

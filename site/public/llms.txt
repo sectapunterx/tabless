@@ -6,7 +6,7 @@
 
 - [Latest stable release](https://github.com/sectapunterx/tabless/releases/latest) has the current tag, files, release notes and signing status. The default branch may describe a newer build.
 - [Download and verify](https://tabless.dev/download/) or [скачать на русском](https://tabless.dev/ru/download/). Use the checksums belonging to the selected release.
-- [0.14.1 changes and upgrade guidance](https://github.com/sectapunterx/tabless/blob/master/docs/releases/v0.14.1.md) include draft replies, meeting links, log search, the terminal and Orchid.
+- [0.14.2 release guide](https://github.com/sectapunterx/tabless/blob/master/docs/releases/v0.14.2.md) covers column entry, tracker status filters, returning to a draft, and reading review discussions beside the code.
 - [First day](https://github.com/sectapunterx/tabless/blob/master/docs/TUTORIAL.md) starts with one local task. Scheduling a task and setting its deadline are separate.
 - [Compare the seven themes](https://tabless.dev/#styles) on a sample personal board. The browser demo resets on reload.
 

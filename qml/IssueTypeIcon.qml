@@ -12,6 +12,8 @@ Icon {
     readonly property string kind: IssueType.kind(root.typeName)
 
     objectName: "issue-type-" + root.kind
+    Accessible.role: Accessible.Graphic
+    Accessible.name: root.typeName
     visible: root.kind.length > 0
     name: IssueType.glyph(root.kind)
     color: root.kind === "epic" ? Theme.typeEpic

@@ -3,7 +3,7 @@
 //   X11      → xcb_grab_key on the root window, through the xcb connection Qt
 //              already has open, and a native event filter for the key press.
 //   Wayland  → the org.freedesktop.portal.GlobalShortcuts desktop portal over
-//              D-Bus: heap asks for the binding, the desktop shows the user a
+//              D-Bus: Tabless asks for the binding, the desktop shows the user a
 //              dialog to confirm (or change) it and reports each press.
 //
 // Wayland without the portal (or another session type) gets the no-op
@@ -17,14 +17,15 @@
 #include <QCoreApplication>
 #include <QDBusArgument>
 #include <QDBusConnection>
-#include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusMetaType>
 #include <QDBusObjectPath>
+#include <QDBusPendingCallWatcher>
 #include <QGuiApplication>
 #include <QHash>
 #include <QList>
 #include <QMetaType>
+#include <QTimer>
 #include <QUuid>
 #include <QVariantMap>
 
@@ -113,6 +114,10 @@ class X11Hotkey : public GlobalHotkey, public QAbstractNativeEventFilter {
     xcb_flush(connection_);
     grabs_.insert(id, Grab{keycode, grab.mods});
     return true;
+  }
+
+  bool isRegistered(int id) const override {
+    return grabs_.contains(id);
   }
 
   void unregister(int id) override {
@@ -205,20 +210,6 @@ constexpr QLatin1String kPortalPath("/org/freedesktop/portal/desktop");
 constexpr QLatin1String kShortcutsInterface("org.freedesktop.portal.GlobalShortcuts");
 constexpr QLatin1String kRequestInterface("org.freedesktop.portal.Request");
 
-// Whether the session bus has a desktop portal that does global shortcuts.
-bool portalAvailable() {
-  const QDBusConnection bus = QDBusConnection::sessionBus();
-  if(!bus.isConnected() || bus.interface() == nullptr || !bus.interface()->isServiceRegistered(kPortalService).value()) {
-    return false;
-  }
-  QDBusMessage get =
-      QDBusMessage::createMethodCall(kPortalService, kPortalPath, QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
-  get << QString(kShortcutsInterface) << QStringLiteral("version");
-  constexpr int kTimeoutMs = 1500;
-  const QDBusMessage reply = bus.call(get, QDBus::Block, kTimeoutMs);
-  return reply.type() == QDBusMessage::ReplyMessage;
-}
-
 }  // namespace
 
 // One entry of BindShortcuts' a(sa{sv}).
@@ -263,49 +254,78 @@ class PortalHotkey : public GlobalHotkey {
                                           QStringLiteral("Activated"),
                                           this,
                                           SLOT(onActivated(QDBusObjectPath, QString, qulonglong, QVariantMap)));
+    // Let the window and in-app shortcuts come up while the compositor replies.
+    QDBusMessage get = QDBusMessage::createMethodCall(
+        kPortalService, kPortalPath, QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
+    get << QString(kShortcutsInterface) << QStringLiteral("version");
+    auto* probe = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(get, 1500), this);
+    connect(probe, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher* reply) {
+      available_ = !reply->isError();
+      probing_ = false;
+      reply->deleteLater();
+      if(available_) {
+        scheduleBind();
+      } else {
+        emit backendChanged();
+      }
+    });
   }
 
   QString backend() const override {
-    return QStringLiteral("portal");
+    return probing_ || (available_ && !declined_) ? QStringLiteral("portal") : QStringLiteral("none");
   }
 
   bool registerHotkey(int id, const QString& seq) override {
     int key = 0;
     int mods = 0;
     const QString trigger = decodeSequence(seq, key, mods) ? x11::portalTrigger(key, mods) : QString();
-    if(trigger.isEmpty()) {
+    if(trigger.isEmpty() || (!probing_ && !available_)) {
       unregister(id);
       return false;
     }
-    wanted_.insert(id, trigger);
-    ensureSessionThenBind();
+    if(wanted_.value(id) != trigger) {
+      wanted_.insert(id, trigger);
+      scheduleBind();
+    }
     return true;
   }
 
   void unregister(int id) override {
-    // The portal has no "unbind one": the next BindShortcuts carries the
-    // rest, and a press of a dropped id is ignored in onActivated.
-    wanted_.remove(id);
+    if(wanted_.remove(id)) {
+      scheduleBind();
+    }
   }
 
   void unregisterAll() override {
     wanted_.clear();
+    scheduleBind();
   }
 
  private slots:
 
   void onSessionResponse(uint response, const QVariantMap& results) {
     creating_ = false;
+    disconnectResponse(sessionRequest_, SLOT(onSessionResponse(uint, QVariantMap)));
     if(response != 0) {
+      setDeclined(true);
       return;  // the user or the desktop said no; the in-app shortcut remains
     }
     const QVariant handle = results.value(QStringLiteral("session_handle"));
     session_ = handle.canConvert<QDBusObjectPath>() && handle.metaType() == QMetaType::fromType<QDBusObjectPath>()
                    ? handle.value<QDBusObjectPath>().path()
                    : handle.toString();
-    if(!session_.isEmpty()) {
+    if(wanted_.isEmpty()) {
+      closeSession();
+    } else if(!session_.isEmpty()) {
       bind();
+    } else {
+      setDeclined(true);
     }
+  }
+
+  void onBindResponse(uint response, const QVariantMap& /*results*/) {
+    disconnectResponse(bindRequest_, SLOT(onBindResponse(uint, QVariantMap)));
+    setDeclined(response != 0);
   }
 
   void onActivated(const QDBusObjectPath& session, const QString& shortcut_id, qulonglong /*timestamp*/, const QVariantMap& /*options*/) {
@@ -319,7 +339,7 @@ class PortalHotkey : public GlobalHotkey {
     }
     bool ok = false;
     const int id = shortcut_id.mid(prefix.size()).toInt(&ok);
-    if(ok && wanted_.contains(id)) {
+    if(ok && wanted_.contains(id) && wanted_.value(id) == submitted_.value(id)) {
       emit activated(id);
     }
   }
@@ -338,53 +358,118 @@ class PortalHotkey : public GlobalHotkey {
     return QStringLiteral("heap_") + QUuid::createUuid().toString(QUuid::Id128);
   }
 
-  void ensureSessionThenBind() {
-    if(!session_.isEmpty()) {
-      bind();
+  void setDeclined(bool declined) {
+    if(declined_ != declined) {
+      declined_ = declined;
+      emit backendChanged();
+    }
+  }
+
+  void disconnectResponse(QString& path, const char* slot) {
+    if(!path.isEmpty()) {
+      QDBusConnection::sessionBus().disconnect(kPortalService, path, kRequestInterface, QStringLiteral("Response"), this, slot);
+      path.clear();
+    }
+  }
+
+  // A settings change presents every action again. Coalesce them so that the
+  // desktop receives one complete list, without re-prompting for unrelated keys.
+  void scheduleBind() {
+    if(!available_ || queued_ || creating_) {
       return;
     }
-    if(creating_) {
-      return;  // bound when the session arrives
+    queued_ = true;
+    QTimer::singleShot(0, this, [this] {
+      queued_ = false;
+      if(wanted_ != submitted_) {
+        closeSession();
+        if(!wanted_.isEmpty()) {
+          createSession();
+        }
+      }
+    });
+  }
+
+  void closeSession() {
+    disconnectResponse(bindRequest_, SLOT(onBindResponse(uint, QVariantMap)));
+    // A portal binding belongs to the entire session. Release the old grab
+    // even when the last action has just been disabled.
+    if(!session_.isEmpty()) {
+      const auto close = QDBusMessage::createMethodCall(
+          kPortalService, session_, QStringLiteral("org.freedesktop.portal.Session"), QStringLiteral("Close"));
+      QDBusConnection::sessionBus().asyncCall(close);
+      session_.clear();
     }
+    submitted_.clear();
+  }
+
+  void createSession() {
     creating_ = true;
     const QString token = newToken();
-    QDBusConnection::sessionBus().connect(kPortalService,
-                                          requestPath(token),
-                                          kRequestInterface,
-                                          QStringLiteral("Response"),
-                                          this,
-                                          SLOT(onSessionResponse(uint, QVariantMap)));
+    sessionRequest_ = requestPath(token);
+    QDBusConnection::sessionBus().connect(
+        kPortalService, sessionRequest_, kRequestInterface, QStringLiteral("Response"), this, SLOT(onSessionResponse(uint, QVariantMap)));
     QDBusMessage call = QDBusMessage::createMethodCall(kPortalService, kPortalPath, kShortcutsInterface, QStringLiteral("CreateSession"));
     const QVariantMap options{{QStringLiteral("handle_token"), token}, {QStringLiteral("session_handle_token"), newToken()}};
     call << options;
-    QDBusConnection::sessionBus().asyncCall(call);
+    auto* pending = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call), this);
+    connect(pending, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher* reply) {
+      if(reply->isError()) {
+        creating_ = false;
+        disconnectResponse(sessionRequest_, SLOT(onSessionResponse(uint, QVariantMap)));
+        setDeclined(true);
+      }
+      reply->deleteLater();
+    });
   }
 
   void bind() {
+    submitted_ = wanted_;
     QList<PortalShortcut> shortcuts;
     for(auto it = wanted_.constBegin(); it != wanted_.constEnd(); ++it) {
       shortcuts.append(PortalShortcut{.id = QStringLiteral("tabless-%1").arg(it.key()),
-                                      .properties = QVariantMap{{QStringLiteral("description"), QStringLiteral("Tabless: quick capture")},
+                                      .properties = QVariantMap{{QStringLiteral("description"), description(it.key())},
                                                                 {QStringLiteral("preferred_trigger"), it.value()}}});
     }
     QDBusMessage call = QDBusMessage::createMethodCall(kPortalService, kPortalPath, kShortcutsInterface, QStringLiteral("BindShortcuts"));
+    const QString token = newToken();
+    bindRequest_ = requestPath(token);
+    QDBusConnection::sessionBus().connect(
+        kPortalService, bindRequest_, kRequestInterface, QStringLiteral("Response"), this, SLOT(onBindResponse(uint, QVariantMap)));
     call << QVariant::fromValue(QDBusObjectPath(session_)) << QVariant::fromValue(shortcuts) << QString()
-         << QVariantMap{{QStringLiteral("handle_token"), newToken()}};
-    QDBusConnection::sessionBus().asyncCall(call);
+         << QVariantMap{{QStringLiteral("handle_token"), token}};
+    auto* pending = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call), this);
+    connect(pending, &QDBusPendingCallWatcher::finished, this, [this, path = bindRequest_](QDBusPendingCallWatcher* reply) {
+      if(reply->isError() && bindRequest_ == path) {
+        disconnectResponse(bindRequest_, SLOT(onBindResponse(uint, QVariantMap)));
+        setDeclined(true);
+      }
+      reply->deleteLater();
+    });
   }
 
   QHash<int, QString> wanted_;  // id -> preferred trigger
+  QHash<int, QString> submitted_;
   QString session_;
+  QString sessionRequest_;
+  QString bindRequest_;
+  bool declined_ = false;
+  bool probing_ = true;
+  bool available_ = false;
+  bool queued_ = false;
   bool creating_ = false;
 };
 
 std::unique_ptr<GlobalHotkey> createLinuxHotkey(QObject* parent) {
+  if(!qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
+    return nullptr;
+  }
 #ifdef HEAP_X11_HOTKEY
   if(xcb_connection_t* connection = x11Connection()) {
     return std::make_unique<X11Hotkey>(connection, parent);
   }
 #endif
-  if(QGuiApplication::platformName().startsWith(QLatin1String("wayland")) && portalAvailable()) {
+  if(QGuiApplication::platformName().startsWith(QLatin1String("wayland")) && QDBusConnection::sessionBus().isConnected()) {
     return std::make_unique<PortalHotkey>(parent);
   }
   return nullptr;

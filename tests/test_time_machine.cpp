@@ -9,7 +9,9 @@
 #include "AppController.h"
 #include "StateSerializer.h"
 
+#include "platform/Paths.h"
 #include "storage/Snapshots.h"
+#include "sync/GitSyncEngine.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -19,9 +21,11 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QtEndian>
 #include <QTest>
 
 #include <gtest/gtest.h>
@@ -48,7 +52,7 @@ QDateTime fixedNow() {
 }
 
 QString appDataDir() {
-  return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+  return heap::paths::dataDir();
 }
 
 QString historyDir() {
@@ -112,6 +116,35 @@ TEST(TimeMachineNames, RoundTripAndRejectJunk) {
   EXPECT_FALSE(hh::parseName(QStringLiteral("state-20261005-143000.json")));  // a backups/ copy
   EXPECT_FALSE(hh::parseName(QStringLiteral("state-20261399-1430.json.z")));
   EXPECT_FALSE(hh::parseName(QStringLiteral("../state-20261005-1430.json.z")));
+}
+
+TEST(TimeMachineFormat, PreGitSyncSnapshotsAreRecognizedRotatedAndNeverCountAsTheHourlyCopy) {
+  const QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const auto dir = tmp.filePath("history");
+  const auto bytes = stateDoc({profileJson("work", {taskJson("BEFORE-1")})}, "work");
+  const auto meta = hh::summarize(QJsonDocument::fromJson(bytes).object());
+  const auto at = fixedNow().addDays(-60);
+  const auto name = hh::write(dir, bytes, meta, at, "before-git-sync");
+  const auto sameMinute = hh::write(dir, bytes, meta, at, "before-git-sync");
+  EXPECT_NE(name, sameMinute);
+  const auto copies = hh::list(dir);
+  ASSERT_EQ(copies.size(), 2);
+  for(const auto& file : copies) {
+    EXPECT_EQ(file.tag, "before-git-sync");
+    EXPECT_EQ(file.at, at);
+    EXPECT_EQ(hh::read(dir + "/" + file.name), bytes);
+  }
+  EXPECT_TRUE(hh::isDue(copies, at));
+  EXPECT_FALSE(hh::parseName("state-20261005-1430-before-sync.json.z"));
+  EXPECT_FALSE(hh::parseName("state-20261005-1430-before-git-sync-extra.json.z"));
+  EXPECT_FALSE(hh::parseName("../state-20261005-1430-before-git-sync.json.z"));
+  const auto recent = hh::write(dir, bytes, meta, fixedNow());
+  ASSERT_FALSE(recent.isEmpty());
+  EXPECT_EQ(hh::prune(dir, fixedNow(), {}), 2);
+  const auto after = hh::list(dir);
+  ASSERT_EQ(after.size(), 1);
+  EXPECT_EQ(after.first().name, recent);
 }
 
 TEST(TimeMachinePolicy, DefaultsAndClamps) {
@@ -236,6 +269,47 @@ TEST(TimeMachineFormat, EncodeDecodeRoundTrip) {
   EXPECT_FALSE(hh::decode(QByteArray("HEAPSNAP 1\n{}\nnot zlib"), &back));
 }
 
+TEST(TimeMachineFormat, DeclaredSizesCannotForceAnAllocationOrHideAnOversizedStream) {
+  const QByteArray data(160000, 'x');
+  QByteArray encoded = hh::encode(data, {});
+  const auto start = encoded.indexOf('\n', encoded.indexOf('\n') + 1) + 1;
+  ASSERT_GT(start, 0);
+  QByteArray back;
+  bool over = true;
+  ASSERT_TRUE(hh::decode(encoded, &back, nullptr, &over));
+  EXPECT_FALSE(over);
+  EXPECT_EQ(back, data);
+  qToBigEndian<quint32>(1, encoded.data() + start);
+  EXPECT_FALSE(hh::decode(encoded, &back, nullptr, &over));
+  EXPECT_FALSE(over);
+  qToBigEndian<quint32>(static_cast<quint32>(hh::kMaxSnapshotBytes + 1), encoded.data() + start);
+  EXPECT_FALSE(hh::decode(encoded, &back, nullptr, &over));
+  EXPECT_TRUE(over);
+  const QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const auto path = tmp.filePath("too-large.json.z");
+  writeRaw(path, encoded);
+  EXPECT_TRUE(hh::read(path, nullptr, &over).isEmpty());
+  EXPECT_TRUE(over);
+  EXPECT_EQ(QFileInfo(path).size(), encoded.size());
+}
+
+TEST(TimeMachineFormat, NumericSuffixKeepsTheLatestPreRestoreCopyWhenManyShareAMinute) {
+  const QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  QString latest;
+  for(int n = 1; n <= 10; ++n) {
+    latest = hh::write(tmp.path(), QByteArray::number(n), {}, fixedNow(), "pre");
+    ASSERT_FALSE(latest.isEmpty());
+  }
+  EXPECT_TRUE(latest.endsWith("-pre-10.json.z"));
+  EXPECT_EQ(hh::list(tmp.path()).first().name, latest);
+  hh::Policy p;
+  p.maxBytes = 1;
+  EXPECT_EQ(hh::prune(tmp.path(), fixedNow().addDays(90), p), 9);
+  EXPECT_EQ(hh::read(tmp.filePath(latest)), "10");
+}
+
 TEST(TimeMachineFormat, UnreadableBackupNamesTheProductAndLeavesTheOriginalAlone) {
   const QTemporaryDir dir;
   ASSERT_TRUE(dir.isValid());
@@ -290,11 +364,95 @@ TEST(TimeMachineFormat, TenThousandTasksEncodeCost) {
 
 class TimeMachine : public ::testing::Test {
  protected:
-  void SetUp() override {
-    QDir(appDataDir()).removeRecursively();
-    QDir().mkpath(appDataDir());
+  static int review(AppController& app, const QString& name) {
+    QSignalSpy ready(&app, &AppController::snapshotPreviewReady);
+    const int ticket = app.requestSnapshotPreview(name, {});
+    if(!ticket || !ready.wait(10000) || ready.first().at(0).toInt() != ticket || !ready.first().at(2).toMap().value("ok").toBool()) {
+      return 0;
+    }
+    return ticket;
   }
+
+  void SetUp() override {
+    ASSERT_TRUE(sandbox.isValid());
+    heap::paths::setDataDir(sandbox.path());
+  }
+
+  QTemporaryDir sandbox;
 };
+
+TEST_F(TimeMachine, LocalGitMergeHasARecoveryPointThatCanBePreviewedAndRestored) {
+  const auto git = QStandardPaths::findExecutable("git");
+  if(git.isEmpty()) {
+    GTEST_SKIP() << "git not found on PATH";
+  }
+  const QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const auto remote = tmp.filePath("local.git");
+  ASSERT_EQ(QProcess::execute(git, {"init", "--bare", "--template=", remote}), 0);
+  Profile peer;
+  peer.id = "peer";
+  peer.name = "Other device";
+  peer.createdAt = fixedNow();
+  Task task;
+  task.id = "PEER-1";
+  task.title = "Other device task";
+  task.status = "todo";
+  peer.tasks.append(task);
+  heap::sync::SyncStateBundle incoming;
+  incoming.profiles.append(peer);
+  const auto seed = heap::sync::runGitSync(git, remote, tmp.filePath("peer/work"), tmp.filePath("peer/base"), incoming);
+  ASSERT_TRUE(seed.ok) << seed.error.toStdString();
+
+  writeRaw(appDataDir() + "/state.json", stateDoc({profileJson("work", {taskJson("HERE-1")})}, "work"));
+  AppController app;
+  app.setGitSyncRemote(remote);
+  app.approveGitSync(app.gitSyncStatus().value("scope").toString(), true);
+  QSignalSpy changed(&app, &AppController::gitSyncChanged);
+  ASSERT_TRUE(app.runPersonalGitSync().value("queued").toBool());
+  while(app.gitSyncStatus().value("syncing").toBool()) {
+    ASSERT_TRUE(changed.wait(20000));
+  }
+  const auto status = app.gitSyncStatus();
+  ASSERT_TRUE(status.value("lastError").toString().isEmpty()) << status.value("lastError").toString().toStdString();
+  ASSERT_EQ(app.profiles().size(), 2);
+  QSignalSpy listed(&app, &AppController::snapshotListReady);
+  const int listing = app.requestSnapshotList();
+  EXPECT_EQ(app.requestSnapshotList(), listing);
+  EXPECT_TRUE(listed.isEmpty());
+  ASSERT_TRUE(listed.wait(10000));
+  ASSERT_EQ(listed.first().at(0).toInt(), listing);
+  const auto rows = listed.first().at(1).toList();
+  QString recovery;
+  for(const auto& item : rows) {
+    const auto row = item.toMap();
+    if(row.value("tag").toString() == "before-git-sync") {
+      recovery = row.value("name").toString();
+      EXPECT_EQ(row.value("profiles").toInt(), 1);
+      EXPECT_EQ(row.value("tasks").toInt(), 1);
+    }
+  }
+  ASSERT_FALSE(recovery.isEmpty());
+  ASSERT_TRUE(QFileInfo::exists(historyDir() + "/" + recovery));
+  QSignalSpy ready(&app, &AppController::snapshotPreviewReady);
+  const auto ticket = app.requestSnapshotPreview(recovery, {});
+  EXPECT_TRUE(ready.isEmpty());
+  ASSERT_TRUE(ready.wait(10000));
+  const auto result = ready.takeFirst();
+  ASSERT_EQ(result.at(0).toInt(), ticket);
+  ASSERT_TRUE(result.at(2).toMap().value("ok").toBool());
+  QSignalSpy finished(&app, &AppController::snapshotRestoreFinished);
+  const int restore = app.requestSnapshotRestore(recovery, ticket);
+  ASSERT_GT(restore, 0);
+  EXPECT_TRUE(finished.isEmpty());
+  ASSERT_TRUE(finished.wait(10000));
+  ASSERT_EQ(finished.first().at(0).toInt(), restore);
+  ASSERT_TRUE(finished.first().at(1).toBool());
+  EXPECT_EQ(app.profiles().size(), 1);
+  EXPECT_EQ(app.activeProfileId(), "work");
+  EXPECT_GE(app.tasks()->indexOfId("HERE-1"), 0);
+  EXPECT_TRUE(app.gitSyncStatus().value("needsReview").toBool());
+}
 
 TEST_F(TimeMachine, RestoringATaskOrWholeStateNeverRestartsAHistoricalTimer) {
   const auto at = QDateTime(QDate(2025, 6, 12), QTime(13, 30));
@@ -414,6 +572,138 @@ TEST_F(TimeMachine, PreviewReturnsImmediatelyAndOnlyDeliversTheNewestFilter) {
   EXPECT_EQ(invalid.at(0).toInt(), t);
   EXPECT_FALSE(invalid.at(2).toMap().value("ok").toBool());
   EXPECT_FALSE(invalid.at(2).toMap().value("error").toString().isEmpty());
+}
+
+TEST_F(TimeMachine, OnlyStartupRecoveryCanRestoreWithoutReviewAndKeepsTheDamagedOriginal) {
+  const auto old = stateDoc({profileJson("work", {taskJson("DATA-1")})}, "work");
+  const auto name =
+      hh::write(historyDir(), old, hh::summarize(QJsonDocument::fromJson(old).object()), QDateTime::currentDateTime().addDays(-1));
+  ASSERT_FALSE(name.isEmpty());
+  writeRaw(appDataDir() + "/state.json", "{broken");
+  AppController app;
+  ASSERT_EQ(app.storageState(), "damaged");
+  QSignalSpy finished(&app, &AppController::snapshotRestoreFinished);
+  const int ticket = app.requestSnapshotRestore(name, 0);
+  ASSERT_GT(ticket, 0);
+  EXPECT_TRUE(finished.isEmpty());
+  ASSERT_TRUE(finished.wait(10000));
+  EXPECT_EQ(finished.first().at(0).toInt(), ticket);
+  ASSERT_TRUE(finished.first().at(1).toBool());
+  EXPECT_EQ(app.storageState(), "ok");
+  EXPECT_GE(app.tasks()->indexOfId("DATA-1"), 0);
+  EXPECT_EQ(app.requestSnapshotRestore(name, 0), 0);
+  EXPECT_FALSE(QDir(appDataDir()).entryList({"state.corrupt-*.json"}, QDir::Files).isEmpty());
+}
+
+TEST_F(TimeMachine, RestoreRequiresTheReviewedVersionAndRejectsLateEditsOrProfileChanges) {
+  writeRaw(appDataDir() + "/state.json", stateDoc({profileJson("work", {taskJson("A")}), profileJson("home", {taskJson("B")})}, "work"));
+  AppController app;
+  const auto name = app.takeSnapshotNow("profile");
+  ASSERT_FALSE(name.isEmpty());
+  app.setTaskPriority("A", "P1");
+  QSignalSpy finished(&app, &AppController::snapshotRestoreFinished);
+  const auto preview = review(app, name);
+  ASSERT_GT(preview, 0);
+  EXPECT_EQ(app.requestSnapshotRestore(name, 0), 0);
+  EXPECT_EQ(app.requestSnapshotRestore(name, preview + 1), 0);
+  EXPECT_EQ(app.requestSnapshotRestore("../" + name, preview), 0);
+  const auto first = app.requestSnapshotRestore(name, preview);
+  ASSERT_GT(first, 0);
+  EXPECT_EQ(app.requestSnapshotRestore(name, preview), 0);
+  EXPECT_FALSE(app.restoreSnapshotItem(name, "task", "work", "A"));
+  // The worker is done, but the queued UI commit must still notice an edit.
+  app.flushSave();
+  EXPECT_TRUE(finished.isEmpty());
+  app.setTaskPriority("A", "P0");
+  ASSERT_TRUE(finished.wait(5000));
+  EXPECT_FALSE(finished.takeFirst().at(1).toBool());
+  EXPECT_EQ(app.taskById("A").value("priority").toString(), "P0");
+
+  const auto next = review(app, name);
+  ASSERT_GT(next, 0);
+  ASSERT_GT(app.requestSnapshotRestore(name, next), 0);
+  app.setActiveProfileId("home");
+  app.flushSave();  // superseding generation, whether or not the first job ran
+  ASSERT_TRUE(finished.wait(5000));
+  EXPECT_FALSE(finished.takeFirst().at(1).toBool());
+  EXPECT_EQ(app.activeProfileId(), "home");
+  EXPECT_GE(app.tasks()->indexOfId("B"), 0);
+  EXPECT_EQ(app.requestSnapshotRestore(name, next), 0);
+  app.setActiveProfileId("work");
+  EXPECT_EQ(app.taskById("A").value("priority").toString(), "P0");
+}
+
+TEST_F(TimeMachine, CancelExitAndADeletedSafetyCopyNeverInstallAnAlreadyPreparedSnapshot) {
+  writeRaw(appDataDir() + "/state.json", stateDoc({profileJson("work", {taskJson("A")})}, "work"));
+  AppController app;
+  const auto name = app.takeSnapshotNow("profile");
+  app.setTaskPriority("A", "P0");
+  const auto preview = review(app, name);
+  ASSERT_GT(preview, 0);
+  QSignalSpy finished(&app, &AppController::snapshotRestoreFinished);
+  const auto first = app.requestSnapshotRestore(name, preview);
+  ASSERT_GT(first, 0);
+  app.flushSave();
+  app.cancelSnapshotRestore(first + 1);
+  EXPECT_TRUE(finished.isEmpty());
+  app.cancelSnapshotRestore(first);
+  ASSERT_EQ(finished.size(), 1);
+  EXPECT_FALSE(finished.takeFirst().at(1).toBool());
+  ASSERT_GT(app.requestSnapshotRestore(name, preview), 0);
+  app.flushSave();
+  const auto files = hh::list(historyDir());
+  int removed = 0;
+  for(const auto& file : files) {
+    if(file.tag == "pre" && QFile::remove(historyDir() + "/" + file.name)) {
+      ++removed;
+    }
+  }
+  ASSERT_GT(removed, 0);
+  ASSERT_TRUE(finished.wait(5000));
+  EXPECT_FALSE(finished.takeFirst().at(1).toBool());
+  EXPECT_EQ(app.taskById("A").value("priority").toString(), "P0");
+
+  ASSERT_GT(app.requestSnapshotRestore(name, preview), 0);
+  QSignalSpy exits(&app, &AppController::exitPrepared);
+  app.prepareExit(false);
+  if(exits.isEmpty()) {
+    ASSERT_TRUE(exits.wait(5000));
+  }
+  QCoreApplication::processEvents();
+  ASSERT_EQ(finished.size(), 1);
+  EXPECT_FALSE(finished.takeFirst().at(1).toBool());
+  EXPECT_EQ(app.taskById("A").value("priority").toString(), "P0");
+}
+
+TEST_F(TimeMachine, SaveFailureAndAReplacedSnapshotAbortBeforeInstallation) {
+  writeRaw(appDataDir() + "/state.json", stateDoc({profileJson("work", {taskJson("A")})}, "work"));
+  AppController app;
+  const auto name = app.takeSnapshotNow("profile");
+  app.setTaskPriority("A", "P0");
+  const auto preview = review(app, name);
+  ASSERT_GT(preview, 0);
+  QSignalSpy finished(&app, &AppController::snapshotRestoreFinished);
+  ASSERT_GT(app.requestSnapshotRestore(name, preview), 0);
+  app.flushSave();
+  writeRaw(historyDir() + "/" + name, "changed");
+  ASSERT_TRUE(finished.wait(5000));
+  EXPECT_FALSE(finished.takeFirst().at(1).toBool());
+  EXPECT_EQ(app.taskById("A").value("priority").toString(), "P0");
+  const auto other = app.takeSnapshotNow("profile");
+  app.setTaskPriority("A", "P1");
+  const auto second = review(app, other);
+  ASSERT_GT(second, 0);
+  AppController::setStateWriterForTesting([](const QString&, const QByteArray&) {
+    return false;
+  });
+  const auto ticket = app.requestSnapshotRestore(other, second);
+  app.flushSave();
+  AppController::setStateWriterForTesting({});
+  ASSERT_GT(ticket, 0);
+  ASSERT_TRUE(finished.wait(5000));
+  EXPECT_FALSE(finished.takeFirst().at(1).toBool());
+  EXPECT_EQ(app.taskById("A").value("priority").toString(), "P1");
+  EXPECT_EQ(app.storageState(), "writeFailed");
 }
 
 TEST_F(TimeMachine, ANewerEditAfterPreviewBlocksOnlyTheAffectedRestores) {

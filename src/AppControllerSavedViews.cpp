@@ -18,6 +18,7 @@ void AppController::wireSavedViews() {
   connect(&m_savedViewCountsTimer, &QTimer::timeout, this, &AppController::savedViewCountsChanged);
   connect(this, &AppController::statusCountsChanged, this, &AppController::dropSavedViewCounts);
   connect(this, &AppController::todayChanged, this, &AppController::dropSavedViewCounts);
+  connect(this, &AppController::syncNewTaskIdsChanged, this, &AppController::dropSavedViewCounts);
   // A column renamed or deleted changes what a view's query means, and which
   // of its clauses the problem badge names.
   connect(this, &AppController::statusesChanged, this, [this]() {
@@ -79,7 +80,7 @@ QVariantMap AppController::savedViewCounts() const {
     return m_savedViewCounts;
   }
   m_savedViewCounts.clear();
-  const QHash<QString, int> counts = heap::savedviews::countMatches(m_savedViews, m_tasks, m_today, m_statuses);
+  const QHash<QString, int> counts = heap::savedviews::countMatches(m_savedViews, m_tasks, m_today, m_statuses, syncNewTaskIds());
   for(auto it = counts.constBegin(); it != counts.constEnd(); ++it) {
     m_savedViewCounts.insert(it.key(), it.value());
   }

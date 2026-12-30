@@ -38,7 +38,18 @@ Item {
         id: sprintItems
         onPicked: id => root.taskClicked(id)
     }
+    function openSprint(key, name, anchor, profile) {
+        const found = key && root.sprints.filter(s => s.key === key && s.name === name);
+        if (!found || found.length !== 1 || profile !== AppController.activeProfileId) {
+            AppController.showToast(I18n.t("calendar.sprintChanged"));
+            return;
+        }
+        sprintItems.title = found[0].name;
+        sprintItems.sprintKey = key;
+        sprintItems.showAt(anchor && anchor.visible ? anchor : sprintRow);
+    }
     signal eventClicked(string id, var occurrence)
+    signal eventEditRequested(var event, string initialField)
     // A slot (or a stretch) on the grid: the shell opens the event editor.
     signal createRequested(real startHour, real endHour, date day)
     signal newMeetingRequested()
@@ -58,8 +69,13 @@ Item {
         if (root.zoom === "month") monthLoader.active = true;
         else gridLoader.active = true;
     }
-    onZoomChanged: root._activateZoom()
+    onZoomChanged: { tray.armedId = ""; tray.cancelDrag(); root._activateZoom(); }
     Component.onCompleted: root._activateZoom()
+    onActiveViewChanged: if (!activeView) tray.armedId = ""
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { tray.armedId = ""; }
+    }
 
     // The sprints ending inside the grid's range: the week (or day) from its
     // first day, the month from its first cell. Rebuilt when the tasks change.
@@ -83,7 +99,8 @@ Item {
         const awake = !w || w.coachMarksAwake === undefined || w.coachMarksAwake;
         if (awake && root.visible && root.sprints.length > 0 && !AppController.coachMarkSeen("sprint")) {
             const sp = root.sprints[0];
-            AppController.offerCoachMark("sprint", { name: String(sp.name || ""), state: String(sp.state || ""),
+            AppController.offerCoachMark("sprint", { key: sp.key, profileId: AppController.activeProfileId,
+                                                     name: String(sp.name || ""), state: String(sp.state || ""),
                                                      end: sp.end, tasks: Number(sp.tasks || 0) });
         }
     }
@@ -95,7 +112,7 @@ Item {
         return v && v.minGridW !== undefined ? v.minGridW : 0;
     }
     readonly property int trayW: Math.max(0, Math.min(Theme.px(260), root.width - root.gridMinW))
-    readonly property bool trayBelow: root.width <= Theme.px(720) || root.trayW < Theme.px(90)
+    readonly property bool trayBelow: root.width <= Theme.px(720) || root.trayW < Theme.px(tray.deadlineItems.length ? 174 : 90)
     readonly property bool trayCompact: root.trayBelow || root.trayW < Theme.px(180)
     readonly property bool trayOpen: (AppController.appSettings.calendar || {}).showUndated === true
     function setTrayOpen(show) {
@@ -105,15 +122,16 @@ Item {
         if (!show) tray.armedId = "";
     }
 
-    readonly property string emptyAction: tray.count === 0
+    readonly property string emptyAction: tray.undatedItems.length === 0
         ? I18n.keyHint("cal.newEvent", "calendar.empty.new", "calendar.empty.newNoKey")
-        : root.trayOpen ? "" : I18n.t("calendar.empty.undated").arg(tray.count)
+        : root.trayOpen ? "" : I18n.t("calendar.empty.undated").arg(tray.undatedItems.length)
     function useEmptyAction(showLayers: bool): void {
         if (showLayers) {
             layerMenu.open();
-        } else if (tray.count === 0) {
+        } else if (tray.undatedItems.length === 0) {
             root.newMeetingRequested();
         } else {
+            tray._wantsFocus = false;
             root.setTrayOpen(true);
             Qt.callLater(() => {
                 if (tray.visible && tray.count > 0) tray.focusRow(0);
@@ -135,6 +153,7 @@ Item {
         rowSpacing: 0
         columnSpacing: 0
         Flow {
+            id: toolsRow
             Layout.columnSpan: calendarLayout.columns
             Layout.fillWidth: true
             Layout.leftMargin: Theme.pagePadX
@@ -177,18 +196,32 @@ Item {
                 onClicked: root.resetFilterRequested()
             }
             PillButton {
+                id: sourceWarning
                 objectName: "calendar-source-warning"
                 visible: !!root.sourceNotice
                 small: true
                 enabled: !!root.sourceNotice && root.sourceNotice.canRefresh && !root.sourceNotice.source.busy
-                text: root.sourceNotice ? root.sourceNotice.text + (root.sourceNotice.canRefresh ? " ↻" : "") : ""
+                width: Math.min(implicitWidth, toolsRow.width)
+                opacity: 1
+                actionHint: text
+                text: root.sourceNotice ? root.sourceNotice.text + (root.sourceNotice.source.busy ? " · " + I18n.t("calsub.status.busy")
+                      : root.sourceNotice.canRefresh ? " ↻" : "") : ""
+                contentItem: Text {
+                    text: sourceWarning.text
+                    textFormat: Text.PlainText
+                    color: Theme.warning
+                    font.pixelSize: Theme.fsSm
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                }
                 onClicked: if (root.sourceNotice) AppController.refreshCalendarSubscription(root.sourceNotice.source.id)
             }
             PillButton {
                 objectName: "calendar-tray-toggle"
-                visible: tray.count > 0
+                visible: tray.totalCount > 0
                 small: true
-                text: I18n.t("tray.title") + " · " + tray.count
+                text: I18n.t(tray.deadlineItems.length ? "tray.plan" : "tray.title") + " · " + tray.totalCount
                 selected: root.trayOpen
                 onClicked: root.setTrayOpen(!root.trayOpen)
             }
@@ -226,6 +259,7 @@ Item {
                     sourceComponent: SprintCoachmark {
                         side: "below"
                         hint: AppController.coachMark
+                        onShowSprint: (key, name, anchor) => root.openSprint(key, name, anchor, hint.profileId)
                     }
                 }
                 Repeater {
@@ -234,11 +268,7 @@ Item {
                         required property var modelData
                         sprint: modelData
                         width: Math.min(implicitWidth, sprintRow.width)
-                        onOpenRequested: anchor => {
-                            sprintItems.title = modelData.name;
-                            sprintItems.sprintKey = modelData.key;
-                            sprintItems.showAt(anchor);
-                        }
+                        onOpenRequested: anchor => root.openSprint(modelData.key, modelData.name, anchor, AppController.activeProfileId)
                     }
                 }
             }
@@ -261,15 +291,20 @@ Item {
                 }
             }
         }
-        UndatedTray {
+        UnscheduledRail {
             id: tray
+            includeUndated: true
+            readonly property WeekView grid: root.zoom !== "month" ? gridLoader.item as WeekView : null
+            days: tray.grid ? tray.grid.days : []
+            reservations: tray.grid ? tray.grid.spans : []
             hostVisible: root.activeView
             Layout.fillHeight: !root.trayBelow
             Layout.fillWidth: root.trayBelow
             Layout.preferredWidth: root.trayBelow ? root.width : root.trayW
-            Layout.preferredHeight: root.trayBelow ? Math.min(Theme.px(200), root.height * 0.4) : -1
+            Layout.preferredHeight: !root.trayBelow ? -1 : tray.across ? Theme.px(84)
+                : Math.min(Theme.px(200), Math.max(Theme.px(tray.findable ? 138 : 103), (root.height - toolsRow.height) * 0.30))
             compact: root.trayCompact
-            visible: root.trayOpen && tray.count > 0
+            visible: root.trayOpen && tray.totalCount > 0
             searchText: root.searchText
             prioritiesFilter: root.prioritiesFilter
             onTaskOpened: (id) => root.taskClicked(id)
@@ -297,9 +332,11 @@ Item {
             emptyAction: root.emptyAction
             onEmptyActionRequested: showLayers => root.useEmptyAction(showLayers)
             armedTaskId: tray.armedId
+            armedFocus: tray.focusMode
             onArmedUsed: tray.armedId = ""
             onTaskClicked: (id) => root.taskClicked(id)
             onEventClicked: (id, occurrence) => root.eventClicked(id, occurrence)
+            onEventEditRequested: (event, field) => root.eventEditRequested(event, field)
             onCreateRequested: (hour, day) => root.createRequested(hour, Math.min(24, hour + 1), day)
             onCreateRangeRequested: (startHour, endHour, day) => root.createRequested(startHour, endHour, day)
             onTaskCaptureRequested: (text) => root.taskCaptureRequested(text)
@@ -324,6 +361,7 @@ Item {
             onArmedUsed: tray.armedId = ""
             onTaskClicked: (id) => root.taskClicked(id)
             onEventClicked: (id, occurrence) => root.eventClicked(id, occurrence)
+            onEventEditRequested: (event, field) => root.eventEditRequested(event, field)
             onDayRequested: (day) => root.dayRequested(day)
             onResetFilterRequested: root.resetFilterRequested()
         }

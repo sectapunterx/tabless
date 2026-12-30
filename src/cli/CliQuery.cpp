@@ -2,6 +2,7 @@
 #include "cli/CliQuery.h"
 #include "platform/Paths.h"
 #include "platform/SingleInstance.h"
+#include "storage/LocalReset.h"
 #include "storage/StateIO.h"
 
 #include <QDateTime>
@@ -103,6 +104,9 @@ std::optional<int> runQuery(Request request) {
   if(request.verb != Verb::Now && request.verb != Verb::Status && request.verb != Verb::List && request.verb != Verb::Today &&
      request.verb != Verb::Standup) {
     return std::nullopt;
+  }
+  if(const auto problem = heap::storage::interruptedResetMessage(heap::paths::dataDir()); !problem.isEmpty()) {
+    return report({kExitData, QString(), problem});
   }
   if(request.verb == Verb::Now || request.verb == Verb::Status) {
     // Read where the command runs: the window's own working directory is

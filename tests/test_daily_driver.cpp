@@ -13,6 +13,7 @@
 #include "cli/CliCore.h"
 #include "cli/CliExecutor.h"
 #include "git/RepoDiscovery.h"
+#include "keys/KeyRouter.h"
 #include "local/Sessions.h"
 #include "markdown/MarkdownEditorController.h"
 #include "notes/MeetingNotes.h"
@@ -28,9 +29,11 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileOpenEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QProcess>
 #include <QQmlComponent>
 #include <QQuickItem>
@@ -39,10 +42,50 @@
 #include <QTemporaryDir>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QUrl>
+#include <QWindow>
 
 #include <gtest/gtest.h>
 
 #include <memory>
+
+TEST(DesktopKeyboard, HoldingEscapeDismissesOneLayerOnlyInTheRoutedWindow) {
+  // No native window is created or shown. Deliver both Qt events directly
+  // so this covers the auto-repeat bit that QML keyClick cannot express.
+  struct Receiver final : QWindow {
+    int presses = 0;
+
+    bool event(QEvent* e) override {
+      if(e->type() == QEvent::KeyPress) {
+        ++presses;
+        return true;
+      }
+      return QWindow::event(e);
+    }
+  };
+
+  const auto escape = [](QWindow* target, bool repeat) {
+    QKeyEvent press(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier, QString(), repeat);
+    QCoreApplication::sendEvent(target, &press);
+  };
+  Receiver other;
+  KeyRouter keys;
+  {
+    Receiver tool;
+    keys.setWindow(&tool);
+    escape(&tool, false);
+    escape(&tool, true);
+    escape(&tool, true);
+    EXPECT_EQ(tool.presses, 1);
+    escape(&other, true);
+    EXPECT_EQ(other.presses, 1);
+    escape(&tool, false);
+    EXPECT_EQ(tool.presses, 2);
+  }
+  // A router whose tool was destroyed must not become application-wide.
+  escape(&other, true);
+  EXPECT_EQ(other.presses, 2);
+}
 
 TEST(WindowPlacement, KeepsNegativeCoordinatesAndDeliberateSpansButNotMissingDisplays) {
   const QRect primary(0, 25, 1440, 835);
@@ -117,6 +160,69 @@ TEST(DeepLink, RejectsHostileAndUnknownUris) {
   EXPECT_FALSE(heap::platform::parseDeepLink(QStringLiteral("tabless://unknown/123")).has_value());
   const QString huge(heap::platform::kMaxDeepLinkTargetLen + 200, QLatin1Char('a'));
   EXPECT_FALSE(heap::platform::parseDeepLink(QStringLiteral("tabless://capture?text=") + huge).has_value());
+}
+
+TEST(DeepLink, DesktopKeepsEarlyUrlsAndHandlesRepeatedLaunchesExactlyOnce) {
+  QObject desktop;
+  heap::platform::DesktopLinks links(&desktop);
+  const auto send = [&desktop](const QString& raw) {
+    QFileOpenEvent file{QUrl(raw)};
+    QCoreApplication::sendEvent(&desktop, &file);
+  };
+  const auto capture = heap::platform::captureDeepLink(QStringLiteral("Open %2F"));
+  const auto task = heap::platform::taskDeepLink(QStringLiteral("PAY-23"), QStringLiteral("work"));
+  send(capture);
+  links.setLaunchUri(capture);  // argv and FileOpen refer to the same launch
+  send(QStringLiteral("file:///tmp/ignored"));
+  send(QStringLiteral("tabless://capture?profile=other"));
+  send(QStringLiteral("tabless://notify?id=123"));
+  send(task);
+  EXPECT_EQ(links.firstPending(), capture);
+  QStringList received;
+  links.start([&received](const QString& uri) {
+    received.append(uri);
+  });
+  EXPECT_EQ(received, (QStringList{capture, task}));
+  send(capture);  // deliberate later click in the same running instance
+  EXPECT_EQ(received, (QStringList{capture, task, capture}));
+}
+
+TEST(DeepLink, SecondaryLaunchOnlyForwardsUrlsNotAlreadyAcknowledged) {
+  QObject desktop;
+  heap::platform::DesktopLinks links(&desktop);
+  const auto task = heap::platform::taskDeepLink(QStringLiteral("PAY-42"));
+  links.setLaunchUri(task);
+  QFileOpenEvent first{QUrl(task)};
+  QCoreApplication::sendEvent(&desktop, &first);
+  QFileOpenEvent another{QUrl(QStringLiteral("tabless://today"))};
+  QCoreApplication::sendEvent(&desktop, &another);
+  QStringList forwarded;
+  links.start(
+      [&forwarded](const QString& uri) {
+        forwarded.append(uri);
+      },
+      true);
+  EXPECT_EQ(forwarded, (QStringList{QStringLiteral("tabless://today")}));
+}
+
+TEST(DeepLink, CaptureKeepsCodeWhitespaceLiteralEscapesAndUnicode) {
+  const QString text =
+      QStringLiteral("  C++\tQUrl\nhttps://example.invalid/a%2Fb?url=%23&next=#42\n") + QString(800, QChar(0x0416)) + QStringLiteral("  ");
+  const auto parsed = heap::platform::parseDeepLink(heap::platform::captureDeepLink(text));
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_EQ(parsed->target, text);
+  const QString limit(heap::platform::kMaxDeepLinkTargetLen, QChar(0x4E00));
+  EXPECT_TRUE(heap::platform::parseDeepLink(heap::platform::captureDeepLink(limit)));
+  EXPECT_FALSE(heap::platform::parseDeepLink(heap::platform::captureDeepLink(limit + QLatin1Char('a'))));
+  for(const char* raw : {"tabless://capture?text=a&text=b",
+                         "tabless://capture?profile=other&text=a",
+                         "tabless://capture/other?text=a",
+                         "tabless://capture?text=one#two",
+                         "tabless://today?profile=other",
+                         "tabless://companion/work",
+                         "tabless://note/."}) {
+    EXPECT_FALSE(heap::platform::parseDeepLink(QString::fromLatin1(raw))) << raw;
+  }
 }
 
 TEST(DeepLink, BuildersRoundTrip) {

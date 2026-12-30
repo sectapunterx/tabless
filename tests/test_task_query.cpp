@@ -4,10 +4,12 @@
 
 #include "Models.h"
 
+#include "local/DisplayDates.h"
 #include "query/TaskQuery.h"
 
 #include <QDate>
 #include <QDateTime>
+#include <QTimeZone>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -58,6 +60,18 @@ TEST(TaskQuery, AnUnknownFieldIsJustASearchWord) {
   const TaskQuery query = q(QStringLiteral("note:foo https://x/y"));
   EXPECT_FALSE(query.isQuery());
   EXPECT_EQ(query.freeText(), QStringLiteral("note:foo https://x/y"));
+}
+
+TEST(TaskQuery, NestedAndNegatedWordsUseTheSameFieldsWithoutAProfileCache) {
+  Task t = mk(QStringLiteral("A"));
+  t.branch = QStringLiteral("feature/retry-budget");
+  t.externalMeta.milestone = QStringLiteral("WinterRelease");
+  for(const auto& text : {QStringLiteral("absent OR budget"), QStringLiteral("absent OR winterrelease"), QStringLiteral("-budget")}) {
+    const auto query = q(text);
+    EXPECT_EQ(query.matches(t), query.matches(t, TaskModel::searchTextOf(t)));
+  }
+  EXPECT_TRUE(q(QStringLiteral("absent OR budget")).matches(t));
+  EXPECT_FALSE(q(QStringLiteral("-budget")).matches(t));
 }
 
 TEST(TaskQuery, ClausesAndFreeTextCompose) {
@@ -241,11 +255,34 @@ TEST(TaskQuery, StatusIsNamedAsTheBoardShowsIt) {
   EXPECT_FALSE(qc(QStringLiteral("status:in-progress")).matches(review));
 }
 
+TEST(TaskQuery, SeveralTrackerStatusesIntersectWithTheLocalFilter) {
+  Task issue = mk(QStringLiteral("J-11"), QStringLiteral("review"));
+  issue.externalProvider = QStringLiteral("jira");
+  const auto filtered = qc(QStringLiteral("is:open remote:\"On Hold,In Review,Waiting%2C Team %22A%22,100%25\""));
+  for(const auto* name : {"On Hold", "In Review", "Waiting, Team \"A\"", "100%"}) {
+    issue.externalMeta.status = QString::fromLatin1(name);
+    EXPECT_TRUE(filtered.matches(issue)) << name;
+  }
+  issue.externalMeta.status = QStringLiteral("Waiting");
+  EXPECT_FALSE(filtered.matches(issue));
+  issue.externalMeta.status = QStringLiteral("In Review");
+  issue.status = QStringLiteral("done");
+  EXPECT_FALSE(filtered.matches(issue));
+  issue.externalMeta.status = QStringLiteral("%2C");
+  EXPECT_TRUE(qc(QStringLiteral("remote:%252C")).matches(issue));
+}
+
 TEST(TaskQuery, LocalAndTrackerStatusAreSeparateAndWorkInsideAlternatives) {
   Task issue = mk(QStringLiteral("J-11"), QStringLiteral("review"));
   issue.externalProvider = QStringLiteral("jira");
   issue.externalMeta.status = QStringLiteral("On Hold");
   EXPECT_TRUE(qc(QStringLiteral("статус:\"Code Review\" AND remote:\"On Hold\"")).matches(issue));
+  EXPECT_TRUE(qc(QStringLiteral("колонка:\"Code Review\" задачи:open план:none")).matches(issue));
+  EXPECT_TRUE(qc(QStringLiteral("column:\"Code Review\" tasks:open")).matches(issue));
+  EXPECT_FALSE(qc(QStringLiteral("колонка:\"In Progress\" задачи:open")).matches(issue));
+  const auto trackerOnly = QStringLiteral("колонка:\"On Hold\" задачи:open");
+  EXPECT_FALSE(qc(trackerOnly).unknownClauses().isEmpty());
+  EXPECT_FALSE(TaskQuery::compile(trackerOnly, kToday, kColumns, {}, true).matches(issue));
   EXPECT_FALSE(qc(QStringLiteral("remote:\"In Progress\"")).matches(issue));
   EXPECT_TRUE(qc(QStringLiteral("status:done или remote:\"On Hold\"")).matches(issue));
   EXPECT_TRUE(qc(QStringLiteral("status = \"On Hold\" OR status=Closed")).matches(issue));
@@ -283,6 +320,65 @@ TEST(TaskQuery, DueTodayOverdueAndWeek) {
   EXPECT_TRUE(qc(QStringLiteral("due:week")).matches(today));
   EXPECT_FALSE(qc(QStringLiteral("due:week")).matches(next)) << "Monday is next week";
   EXPECT_TRUE(qc(QStringLiteral("deadline:overdue")).matches(late)) << "due: and deadline: are one field";
+}
+
+TEST(TaskQuery, DeadlineDaysFollowTheLocalClockButPlainDatesStayPut) {
+  const auto today = qc("due:today");
+  const auto overdue = qc("due:overdue");
+  const auto alsoOverdue = qc("is:overdue");
+  for(const int offset : {-12, 14}) {
+    const QTimeZone zone(offset * 3600);
+    auto t = mk("DAY-1");
+    t.scheduledAt = kToday.addDays(1).startOfDay();
+    t.dueHasTime = true;
+    for(const QTime clock : {QTime(0, 0), QTime(23, 55)}) {
+      t.dueAt = QDateTime(kToday, clock).toTimeZone(zone);
+      EXPECT_TRUE(today.matches(t));
+      EXPECT_FALSE(overdue.matches(t));
+      EXPECT_FALSE(alsoOverdue.matches(t));
+    }
+    t.dueAt = QDateTime(kToday.addDays(-1), QTime(23, 55)).toTimeZone(zone);
+    EXPECT_TRUE(overdue.matches(t));
+    EXPECT_TRUE(alsoOverdue.matches(t));
+    t.archived = true;
+    EXPECT_FALSE(overdue.matches(t));
+    EXPECT_FALSE(alsoOverdue.matches(t));
+    t.archived = false;
+    t.local.myDueAt = QDateTime(kToday, QTime(0, 0), zone);
+    t.local.myDueHasTime = false;
+    EXPECT_TRUE(today.matches(t));
+    EXPECT_FALSE(overdue.matches(t));
+    EXPECT_TRUE(qc("scheduled:tomorrow").matches(t));
+    t.scheduledAt = QDateTime(kToday, QTime(0, 5)).toTimeZone(zone);
+    t.scheduledHasTime = true;
+    EXPECT_TRUE(qc("scheduled:today").matches(t));
+    EXPECT_FALSE(qc("scheduled:overdue").matches(t));
+    t.scheduledAt = QDateTime(kToday, QTime(0, 0), zone);
+    t.scheduledHasTime = false;
+    EXPECT_TRUE(qc("scheduled:today").matches(t));
+  }
+}
+
+TEST(TaskQuery, ClockChangesKeepBothInstantsEvenWhenTheHourRepeats) {
+  const QTimeZone berlin("Europe/Berlin");
+  ASSERT_TRUE(berlin.isValid());
+  for(const QDate day : {QDate(2026, 3, 29), QDate(2026, 10, 25)}) {
+    const auto first = QDateTime(day, QTime(0, 30), QTimeZone::UTC).toTimeZone(berlin);
+    const auto second = first.addSecs(3600);
+    ASSERT_NE(first.offsetFromUtc(), second.offsetFromUtc());
+    ASSERT_EQ(first.time() == second.time(), day.month() == 10);
+    for(const auto& instant : {first, second}) {
+      auto t = mk("DST-1");
+      t.dueAt = instant;
+      t.dueHasTime = true;
+      const auto local = heap::local::displayDueAt(t);
+      EXPECT_EQ(local.toMSecsSinceEpoch(), instant.toMSecsSinceEpoch());
+      EXPECT_EQ(local.date(), instant.toLocalTime().date());
+      EXPECT_TRUE(TaskQuery::compile("due:today", local.date()).matches(t));
+      EXPECT_FALSE(TaskQuery::compile("is:overdue", local.date()).matches(t));
+      EXPECT_TRUE(TaskQuery::compile("is:overdue", local.date().addDays(1)).matches(t));
+    }
+  }
 }
 
 TEST(TaskQuery, IsOpenDoneArchived) {
@@ -485,6 +581,17 @@ TEST(TaskQueryPlanning, SomedayUnscheduledAndBranch) {
   EXPECT_FALSE(q(QStringLiteral("branch:login")).matches(parked));
   EXPECT_TRUE(q(QStringLiteral("branch:none")).matches(parked));
   EXPECT_TRUE(q(QStringLiteral("is:someday OR branch:login")).matches(open));
+}
+
+TEST(TaskQueryPlanning, UndatedMatchesTodaysCountWithoutChangingThePlan) {
+  Task item = mk(QStringLiteral("R"));
+  item.local.remindAt = QDateTime(kToday, QTime(13, 30));
+  EXPECT_TRUE(q(QStringLiteral("is:undated")).matches(item));
+  item.local.reminder = true;
+  EXPECT_FALSE(q(QStringLiteral("is:undated")).matches(item));
+  EXPECT_TRUE(q(QStringLiteral("is:unscheduled")).matches(item));
+  item.local.remindAt = {};
+  EXPECT_FALSE(q(QStringLiteral("is:undated")).matches(item));
 }
 
 TEST(TaskQueryPlanning, BlockedNeedsAnOpenBlocker) {

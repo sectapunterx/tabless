@@ -12,6 +12,7 @@
 #include "git/MrThreads.h"
 #include "git/PrFacts.h"
 #include "integrations/IntegrationProvider.h"
+#include "integrations/ProviderMessage.h"
 #include "integrations/RestIssueProvider.h"
 #include "integrations/TrackerConnections.h"
 #include "net/FeatureGate.h"
@@ -28,6 +29,19 @@
 #include <algorithm>
 
 namespace {
+
+QString ciFailure(const AppController& app, const QString& error) {
+  if(error == QLatin1String("no pipeline") || error == QLatin1String("no job")) {
+    return app.tr_("ci.noRun");
+  }
+  if(error == QLatin1String("gh failed")) {
+    return app.tr_("ci.cliFailed");
+  }
+  if(error == QLatin1String("Unsafe or excessive log redirect")) {
+    return app.tr_("ci.logRedirect");
+  }
+  return heap::integrations::providerMessage(app, error, heap::integrations::RequestStage::Read, QLatin1String("ci."));
+}
 
 // "@Ira" and "ira" are one person.
 QString handleKey(const QString& handle) {
@@ -1010,7 +1024,7 @@ QVariantMap AppController::ciPolling(const QString& taskId) const {
   }
   const auto error = polling.value(QStringLiteral("error")).toString();
   if(!error.isEmpty()) {
-    polling.insert(QStringLiteral("error"), providerReason(error));
+    polling.insert(QStringLiteral("error"), ciFailure(*this, error));
   } else if(automatic && probe.failures > 0) {
     polling.insert(QStringLiteral("error"), tr_("ci.pollFailed"));
   }
@@ -1054,17 +1068,32 @@ QVariantMap AppController::reviewTarget(const QString& taskId) const {
       !git.value(QStringLiteral("prHeadSha")).toString().isEmpty() && git.value(QStringLiteral("prHeadSha")).toString() != head;
   const QJsonArray address{activeProfileId(), QString::number(m_ciEpoch), src.scope, src.provider, src.url, src.project, src.externalId};
   const auto key = QString::fromUtf8(QJsonDocument(address).toJson(QJsonDocument::Compact));
+  // Stable across grant changes only. It cannot authorize a write, which
+  // always requires the current key (including the connection epoch).
+  auto returnAddress = address;
+  returnAddress[1] = heap::integrations::connections::accountScope(src.provider, cfg, src.scope);
   const bool watch = ci && src.provider == QLatin1String("gitlab") && trackerLiveHere(src.provider) &&
                      !gate.isPaused(heap::net::features::live(src.provider));
   const auto openState = src.details.value(QStringLiteral("state")).toString();
   const bool open = openState == QLatin1String("opened") || openState == QLatin1String("open");
   const bool needsRead = !m_ciRetryNeedsRead.isEmpty() && connected && m_ciRetryNeedsRead.contains(ciRetryAddress(src));
+  // The number on the review entry is the whole conversation feed (including
+  // resolved threads), not just the subset currently waiting for my answer.
+  const bool threadsEnabled = mrThreadsOn() && !gate.isPaused(heap::net::features::mrThreads());
+  const auto discussion = threadsEnabled && m_threadWatch ? m_threadWatch->factsFor(src.url) : heap::git::MrThreadFacts{};
+  const int row = m_tasks.indexOfId(taskId);
   return {
+      {QStringLiteral("multipleLinks"), row >= 0 && m_tasks.items().at(row).local.reviewLinks.size() > 1},
+      {QStringLiteral("threadsEnabled"), threadsEnabled},
+      {QStringLiteral("threadCount"), discussion.ok ? static_cast<int>(discussion.threads.size()) : -1},
+      {QStringLiteral("discussionPartial"), discussion.ok && discussion.partial},
       {QStringLiteral("key"), key},
+      {QStringLiteral("returnAddress"), QString::fromUtf8(QJsonDocument(returnAddress).toJson(QJsonDocument::Compact))},
       {QStringLiteral("profile"), activeProfileId()},
       {QStringLiteral("profileName"), profileById(activeProfileId()).value(QStringLiteral("name"))},
       {QStringLiteral("draftCount"), reviewDraftsAt(taskId, src)},
       {QStringLiteral("account"), trackerConnectionLabel(src.provider)},
+      {QStringLiteral("site"), QUrl(src.url).adjusted(QUrl::RemoveUserInfo).authority()},
       {QStringLiteral("roles"), src.details.value(QStringLiteral("roles")).toVariant().toStringList()},
       {QStringLiteral("project"), src.project},
       {QStringLiteral("provider"), src.provider},
@@ -1083,6 +1112,7 @@ QVariantMap AppController::reviewTarget(const QString& taskId) const {
       {QStringLiteral("reviewBusy"), m_reviewActions.contains(key)},
       {QStringLiteral("retryNeedsRead"), needsRead},
       {QStringLiteral("canRetry"), ci && !needsRead && open && !moved && !head.isEmpty() && cfg.value(QStringLiteral("writeCi")).toBool()},
+      {QStringLiteral("writeAvailable"), reviewWrite && open && !moved},
       {QStringLiteral("canComment"), reviewWrite && open && !moved && cfg.value(QStringLiteral("writeComments")).toBool()},
       {QStringLiteral("canReview"), reviewWrite && open && !moved && cfg.value(QStringLiteral("writeReviews")).toBool()}};
 }
@@ -1170,7 +1200,7 @@ void AppController::ciCommand(
       applyReviewCiUpdate(providerId, review);
     }
     if(!error.isEmpty()) {
-      emit ciCommandFinished(taskId, targetKey, unknown ? tr_("ci.verifyRetry") : providerReason(error), false);
+      emit ciCommandFinished(taskId, targetKey, unknown ? tr_("ci.verifyRetry") : ciFailure(*this, error), false);
       return;
     }
     if(!retry && !runKey.isEmpty()) {
@@ -1216,7 +1246,7 @@ void AppController::fetchCiJobs(const QString& taskId) {
   const QVariantMap ci = ciOf(taskId);
   const QString key = ci.value(QStringLiteral("key")).toString();
   if(key.isEmpty()) {
-    emit ciJobsLoaded(taskId, {}, QStringLiteral("no pipeline"));
+    emit ciJobsLoaded(taskId, {}, tr_("ci.noRun"));
     return;
   }
   const auto read = m_ciJobsRead.constFind(key);
@@ -1224,7 +1254,7 @@ void AppController::fetchCiJobs(const QString& taskId) {
     const qint64 age = read->at.secsTo(QDateTime::currentDateTime());
     const bool fresh = !read->error.isEmpty() ? age < kCiFailedReadSecs : (read->over || age < kCiRunningSecs);
     if(fresh) {
-      emit ciJobsLoaded(taskId, read->jobs, read->error.isEmpty() ? QString() : providerReason(read->error));
+      emit ciJobsLoaded(taskId, read->jobs, ciFailure(*this, read->error));
       return;
     }
   }
@@ -1238,7 +1268,7 @@ void AppController::fetchCiJobs(const QString& taskId) {
   }
   const QString providerId = ci.value(QStringLiteral("provider")).toString();
   if(providerId != QLatin1String(kGhChecks) && heap::net::FeatureGate::instance().isPaused(heap::net::features::ci(providerId))) {
-    emit ciJobsLoaded(taskId, {}, providerReason(QStringLiteral("paused")));
+    emit ciJobsLoaded(taskId, {}, ciFailure(*this, QStringLiteral("paused")));
     return;
   }
   m_ciJobsAsked.insert(key, {taskId});
@@ -1256,7 +1286,7 @@ void AppController::fetchCiJobs(const QString& taskId) {
     const QStringList waiting = m_ciJobsAsked.take(key);
     for(const QString& id : waiting) {
       if(ciOf(id).value(QStringLiteral("key")).toString() == key) {
-        emit ciJobsLoaded(id, jobs, error.isEmpty() ? QString() : providerReason(error));
+        emit ciJobsLoaded(id, jobs, ciFailure(*this, error));
       }
     }
     // The chips say how far the run got and what failed.
@@ -1329,14 +1359,14 @@ void AppController::fetchCiLog(const QString& taskId, const QString& jobId) {
     return job.value(QStringLiteral("id")).toString() == jobId && job.value(QStringLiteral("hasLog")).toBool();
   });
   if(providerId.isEmpty() || jobId.isEmpty() || found == jobs.cend() || !canReadCi(taskId, runKey)) {
-    emit ciLogLoaded(taskId, jobId, QString(), QStringLiteral("no pipeline"));
+    emit ciLogLoaded(taskId, jobId, QString(), tr_("ci.noRun"));
     return;
   }
   const QString key = runKey + QChar('|') + jobId;
   const auto read = m_ciLogsRead.constFind(key);
   // A failed job's log is final; a failed read waits a few minutes.
   if(read != m_ciLogsRead.constEnd() && (read->error.isEmpty() || read->at.secsTo(QDateTime::currentDateTime()) < kCiFailedReadSecs)) {
-    emit ciLogLoaded(taskId, jobId, read->text, read->error.isEmpty() ? QString() : providerReason(read->error));
+    emit ciLogLoaded(taskId, jobId, read->text, ciFailure(*this, read->error));
     return;
   }
   if(m_ciLogsAsked.contains(key)) {
@@ -1347,7 +1377,7 @@ void AppController::fetchCiLog(const QString& taskId, const QString& jobId) {
     return;
   }
   if(heap::net::FeatureGate::instance().isPaused(heap::net::features::ci(providerId))) {
-    emit ciLogLoaded(taskId, jobId, QString(), providerReason(QStringLiteral("paused")));
+    emit ciLogLoaded(taskId, jobId, QString(), ciFailure(*this, QStringLiteral("paused")));
     return;
   }
   m_ciLogsAsked.insert(key, {taskId});
@@ -1363,7 +1393,7 @@ void AppController::fetchCiLog(const QString& taskId, const QString& jobId) {
     const QStringList waiting = m_ciLogsAsked.take(key);
     for(const QString& id : waiting) {
       if(ciOf(id).value(QStringLiteral("key")).toString() == runKey) {
-        emit ciLogLoaded(id, jobId, text, error.isEmpty() ? QString() : providerReason(error));
+        emit ciLogLoaded(id, jobId, text, ciFailure(*this, error));
       }
     }
   };

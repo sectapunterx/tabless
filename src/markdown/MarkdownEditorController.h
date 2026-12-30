@@ -75,6 +75,8 @@ class MarkdownEditorController : public QObject {
   // Caret and selection in one call, for an editor that wants to be sure the
   // controller sees exactly what it shows before an operation.
   Q_INVOKABLE void setSelection(int start, int end);
+  Q_INVOKABLE int lineAtPosition(int pos) const;
+  Q_INVOKABLE QString linkAtPosition(int pos) const;
 
   // The keyboard, shared by every markdown editor (notes and doc pages), so
   // the two cannot drift apart again.

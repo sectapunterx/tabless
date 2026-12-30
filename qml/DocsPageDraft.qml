@@ -11,6 +11,8 @@ ColumnLayout {
     id: root
     objectName: "docs-page-draft"
     property var pages: []
+    readonly property alias contentEditor: bodyField
+    signal pasteRequested()
     property string pageId: ""
     readonly property bool editing: pageId.length > 0
     property string _originalBody: ""
@@ -26,13 +28,18 @@ ColumnLayout {
         || String(parentField.currentValue || "") !== root._initialParent)
     signal committed(string id)
     signal cancelled()
-    spacing: Theme.spLg
+    // Keep room for the body when the calendar or profile panel leaves
+    // only a few hundred logical pixels of vertical space.
+    readonly property bool compact: root.height < Theme.px(525) || root.width < Theme.px(430)
+    readonly property bool canChooseParent: parentField.count > 1 || parentField.currentIndex < 0
+    spacing: root.compact ? Theme.spSm : Theme.spLg
 
     function snapshot() {
         return { id: root.pageId, original: root._originalTitle, title: nameField.text,
                  body: bodyField.text, parent: String(parentField.currentValue || ""),
                  initialParent: root._initialParent, source: root._originalBody,
-                 editor: root._editorBody, heading: root._heading };
+                 editor: root._editorBody, heading: root._heading, copy: root._saveCopy,
+                 cursor: bodyField.cursorPosition, bodyFocused: root._bodyFocused };
     }
     function restore(state) {
         root.start(state.id, state.original, state.parent, false);
@@ -42,6 +49,10 @@ ColumnLayout {
         root._heading = state.heading;
         nameField.text = state.title;
         bodyField.text = state.body;
+        bodyField.cursorPosition = Math.min(bodyField.length, state.cursor || 0);
+        root._bodyFocused = !!state.bodyFocused;
+        root._saveCopy = !!state.copy;
+        if (root._saveCopy) root._error = I18n.t("docs.pageChanged");
     }
     // Keep the choice stable when the tree is refreshed in the background.
     // Pages are in preorder, so skip the current page and its entire branch.
@@ -61,6 +72,7 @@ ColumnLayout {
     }
     function start(id, title, parentId, focusField) {
         root._committed = false;
+        root._bodyFocused = false;
         root._saveCopy = false;
         root._error = "";
         root.pageId = id;
@@ -81,8 +93,13 @@ ColumnLayout {
         }
     }
     function focusTitle() { nameField.forceActiveFocus(); }
+    property bool _bodyFocused: false
+    function resume() {
+        if (root._bodyFocused) bodyField.forceActiveFocus();
+        else root.focusTitle();
+    }
     function commit() {
-        if (root._committed) return;
+        if (root._committed || !root.visible || nameField.inputMethodComposing || bodyField.inputMethodComposing) return;
         const title = nameField.text.trim();
         if (!title) { nameField.forceActiveFocus(); return; }
         const parentId = parentField.currentValue || "";
@@ -127,6 +144,7 @@ ColumnLayout {
     Keys.onEscapePressed: root.cancelled()
 
     Text {
+        visible: !root.compact
         Layout.fillWidth: true
         text: I18n.t(root.editing ? "docs.editPage" : "docs.newPage")
         textFormat: Text.PlainText
@@ -149,9 +167,17 @@ ColumnLayout {
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsXl
         font.weight: Theme.fwHeading
-        onAccepted: root.commit()
+        onActiveFocusChanged: if (activeFocus) root._bodyFocused = false
+        Keys.onPressed: e => {
+            if (nameField.inputMethodComposing || (e.key !== Qt.Key_Return && e.key !== Qt.Key_Enter)) return;
+            e.accepted = true;
+            if (e.isAutoRepeat) return;
+            if (e.modifiers & Qt.ControlModifier) root.commit();
+            else bodyField.forceActiveFocus(Qt.TabFocusReason);
+        }
     }
     Text {
+        visible: root.canChooseParent && !root.compact
         text: I18n.t("docs.pageLocation")
         color: Theme.textMuted
         font.family: Theme.fontUi
@@ -160,6 +186,7 @@ ColumnLayout {
     AppComboBox {
         id: parentField
         objectName: "docs-page-parent"
+        visible: root.canChooseParent
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         Accessible.name: I18n.t("docs.pageLocation")
@@ -181,13 +208,19 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.preferredHeight: Theme.px(240)
+        Layout.minimumHeight: Theme.px(58)
         clip: true
         background: FieldFrame {}
         QQC.TextArea {
             id: bodyField
             selectByMouse: true
             objectName: "docs-page-content"
-            QQC.ContextMenu.menu: TextEditMenu { editor: bodyField }
+            onActiveFocusChanged: if (activeFocus) root._bodyFocused = true
+            QQC.ContextMenu.menu: TextEditMenu {
+                editor: bodyField
+                interceptPaste: true
+                onPasteRequested: root.pasteRequested()
+            }
             placeholderText: I18n.t("docs.pageText")
             Accessible.name: placeholderText
             textFormat: TextEdit.PlainText
@@ -198,10 +231,15 @@ ColumnLayout {
             placeholderTextColor: Theme.textDim
             padding: Theme.spLg
             Keys.onPressed: (e) => {
-                if (DesktopKeys.atEdge(bodyField, e)) return;
+                if (bodyField.inputMethodComposing || DesktopKeys.atEdge(bodyField, e)) return;
+                if (e.matches(StandardKey.Paste)) {
+                    e.accepted = true;
+                    root.pasteRequested();
+                    return;
+                }
                 if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && (e.modifiers & Qt.ControlModifier)) {
                     e.accepted = true;
-                    root.commit();
+                    if (!e.isAutoRepeat) root.commit();
                 }
             }
         }
@@ -213,6 +251,7 @@ ColumnLayout {
         PillButton {
             objectName: "docs-page-save"
             text: I18n.t(root._saveCopy ? "docs.saveCopy" : root.editing ? "common.save" : "docs.createPage")
+            keyHint: root.width > Theme.px(410) ? AppController.keyText("Ctrl+Enter") : ""
             enabled: parentField.currentIndex >= 0 && nameField.text.trim().length > 0
             primary: true
             onClicked: root.commit()

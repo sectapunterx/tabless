@@ -8,8 +8,12 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QtEndian>
 
 #include <algorithm>
+#include <utility>
+
+#include <zlib.h>
 
 namespace heap::history {
 
@@ -20,9 +24,23 @@ constexpr int kMagicLen = sizeof(kMagic) - 1;
 // zlib level 1: a 10k-task state compresses ~8x either way, and level 1 is
 // several times faster than the default 6 (measured in test_snapshots).
 constexpr int kCompressionLevel = 1;
+// Includes the summary line and zlib's worst-case framing overhead.
+constexpr qint64 kMaxFileBytes = kMaxSnapshotBytes + 1024 * 1024;
+
+bool newer(const SnapshotFile& a, const SnapshotFile& b) {
+  if(a.at != b.at) {
+    return a.at > b.at;
+  }
+  if(a.tag != b.tag) {
+    return a.tag > b.tag;
+  }
+  // With the same minute and tag only the numerical suffix can differ.
+  // Lexical order alone puts the original before "-2", and "-9" before "-10".
+  return a.name.size() == b.name.size() ? a.name > b.name : a.name.size() > b.name.size();
+}
 
 const QRegularExpression& nameRx() {
-  static const QRegularExpression rx(QStringLiteral("^state-(\\d{8})-(\\d{4})(?:-([a-z]+))?(?:-(\\d+))?\\.json\\.z$"));
+  static const QRegularExpression rx(QStringLiteral("^state-(\\d{8})-(\\d{4})(?:-([a-z]+|before-git-sync))?(?:-(\\d+))?\\.json\\.z$"));
   return rx;
 }
 
@@ -85,9 +103,7 @@ QVector<SnapshotFile> list(const QString& dir) {
     f.bytes = fi.size();
     out.append(f);
   }
-  std::sort(out.begin(), out.end(), [](const SnapshotFile& a, const SnapshotFile& b) {
-    return a.at != b.at ? a.at > b.at : a.name > b.name;
-  });
+  std::sort(out.begin(), out.end(), newer);
   return out;
 }
 
@@ -110,9 +126,7 @@ bool isDue(const QVector<SnapshotFile>& existing, const QDateTime& now, qint64 m
 
 QStringList pickToDelete(const QVector<SnapshotFile>& files, const QDateTime& now, const Policy& policy) {
   QVector<SnapshotFile> sorted = files;
-  std::sort(sorted.begin(), sorted.end(), [](const SnapshotFile& a, const SnapshotFile& b) {
-    return a.at != b.at ? a.at > b.at : a.name > b.name;
-  });
+  std::sort(sorted.begin(), sorted.end(), newer);
   const qint64 hourlySecs = static_cast<qint64>(policy.hourlyHours) * 3600;
   const QDate oldestDay = now.date().addDays(-policy.dailyDays);
 
@@ -142,11 +156,11 @@ QStringList pickToDelete(const QVector<SnapshotFile>& files, const QDateTime& no
       // Newest first, so the first one seen in an hour is that hour's last.
       const QString hour = f.at.toString(QStringLiteral("yyyyMMddHH"));
       keep = !f.tag.isEmpty() || !hoursSeen.contains(hour);
-      if(f.tag.isEmpty()) {
-        hoursSeen.insert(hour);
-      }
     } else if(f.at.date() > oldestDay) {
       keep = !daysSeen.contains(f.at.date());
+    }
+    if(keep && f.tag.isEmpty()) {
+      hoursSeen.insert(f.at.toString(QStringLiteral("yyyyMMddHH")));
     }
     daysSeen.insert(f.at.date());
     if(keep) {
@@ -199,31 +213,73 @@ QJsonObject summarize(const QJsonObject& stateRoot) {
 }
 
 QByteArray encode(const QByteArray& stateJson, const QJsonObject& summary) {
+  if(stateJson.isEmpty() || stateJson.size() > kMaxSnapshotBytes) {
+    return {};
+  }
   QByteArray out(kMagic, kMagicLen);
   out += QJsonDocument(summary).toJson(QJsonDocument::Compact);
   out += '\n';
-  out += qCompress(stateJson, kCompressionLevel);
+  const auto compressed = qCompress(stateJson, kCompressionLevel);
+  if(compressed.isEmpty()) {
+    return {};
+  }
+  out += compressed;
   return out;
 }
 
-bool decode(const QByteArray& fileBytes, QByteArray* stateJson, QJsonObject* summary) {
+bool decode(const QByteArray& fileBytes, QByteArray* stateJson, QJsonObject* summary, bool* tooLarge) {
+  if(tooLarge) {
+    *tooLarge = false;
+  }
   if(!fileBytes.startsWith(QByteArray(kMagic, kMagicLen))) {
     return false;
   }
   const qsizetype eol = fileBytes.indexOf('\n', kMagicLen);
-  if(eol < 0) {
+  if(eol < 0 || eol - kMagicLen > 4096 || fileBytes.size() - eol <= 5) {
+    return false;
+  }
+  const auto* packed = fileBytes.constData() + eol + 1;
+  const auto declared = qFromBigEndian<quint32>(packed);
+  if(fileBytes.size() > kMaxFileBytes || declared > kMaxSnapshotBytes) {
+    if(tooLarge) {
+      *tooLarge = true;
+    }
     return false;
   }
   if(summary) {
     *summary = QJsonDocument::fromJson(fileBytes.mid(kMagicLen, eol - kMagicLen)).object();
   }
-  if(stateJson) {
-    *stateJson = qUncompress(fileBytes.mid(eol + 1));
-    if(stateJson->isEmpty()) {
-      return false;
-    }
+  if(!stateJson) {
+    return true;
   }
-  return true;
+  // qCompress writes the expected length in big endian, followed by zlib.
+  // qUncompress treats that length as an allocation hint and can grow past
+  // it. Inflate in chunks so neither a forged small nor a huge hint wins.
+  z_stream stream{};
+  stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(packed + 4));
+  stream.avail_in = static_cast<uInt>(fileBytes.size() - eol - 5);
+  if(!declared || inflateInit(&stream) != Z_OK) {
+    return false;
+  }
+  QByteArray out;
+  QByteArray block(64 * 1024, Qt::Uninitialized);
+  int result = Z_OK;
+  while(result == Z_OK) {
+    stream.next_out = reinterpret_cast<Bytef*>(block.data());
+    stream.avail_out = static_cast<uInt>(block.size());
+    result = inflate(&stream, Z_NO_FLUSH);
+    if(stream.total_out > declared) {
+      result = Z_DATA_ERROR;
+      break;
+    }
+    out.append(block.constData(), block.size() - stream.avail_out);
+  }
+  const bool valid = result == Z_STREAM_END && !stream.avail_in && out.size() == declared;
+  inflateEnd(&stream);
+  if(valid) {
+    *stateJson = std::move(out);
+  }
+  return valid;
 }
 
 QJsonObject readSummary(const QString& path) {
@@ -237,7 +293,17 @@ QJsonObject readSummary(const QString& path) {
   return QJsonDocument::fromJson(f.readLine(4096).trimmed()).object();
 }
 
-QByteArray read(const QString& path, QString* error) {
+QByteArray read(const QString& path, QString* error, bool* tooLarge) {
+  if(tooLarge) {
+    *tooLarge = false;
+  }
+  const QFileInfo info(path);
+  if(!info.isFile() || info.isSymLink()) {
+    if(error) {
+      *error = QStringLiteral("Not a regular Tabless snapshot");
+    }
+    return {};
+  }
   QFile f(path);
   if(!f.open(QIODevice::ReadOnly)) {
     if(error) {
@@ -246,9 +312,15 @@ QByteArray read(const QString& path, QString* error) {
     return {};
   }
   QByteArray state;
-  if(!decode(f.readAll(), &state)) {
+  const auto size = f.size();
+  bool over = size > kMaxFileBytes;
+  if(over || size < 0 || !decode(f.read(size), &state, nullptr, &over)) {
+    if(tooLarge) {
+      *tooLarge = over;
+    }
     if(error) {
-      *error = QStringLiteral("The file is damaged or is not a Tabless snapshot");
+      *error = over ? QStringLiteral("The Tabless snapshot exceeds the size limit")
+                    : QStringLiteral("The file is damaged or is not a Tabless snapshot");
     }
     return {};
   }
@@ -276,7 +348,7 @@ QString write(
     return {};
   }
   const QByteArray bytes = encode(stateJson, summary);
-  if(f.write(bytes) != bytes.size()) {
+  if(bytes.isEmpty() || f.write(bytes) != bytes.size()) {
     if(error) {
       *error = f.errorString();
     }

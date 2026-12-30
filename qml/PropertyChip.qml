@@ -93,9 +93,15 @@ Item {
         id: area
         label: (root.key.length ? root.key + " " : "") + root.value
         showTip: valueText.truncated || root.hint.length > 0 || (root.key.length > 0 && !root._showKey)
-        tip: root.hint.length > 0 ? root.hint : root._showKey ? root.value : label
+        tip: root.hint.length > 0
+            ? ((valueText.truncated || (root.key.length > 0 && !root._showKey)) && !root.hint.includes(root.value)
+                ? label + "\n" + root.hint : root.hint)
+            : root._showKey ? root.value : label
         onActivated: root.clicked()
-        Keys.onDeletePressed: if (root.removable) root.removed()
+        Keys.onDeletePressed: (event) => {
+            if (root.removable && !event.isAutoRepeat) root.removed();
+            event.accepted = true;
+        }
     }
 
     Row {
@@ -157,7 +163,7 @@ Item {
             }
             ClickArea {
                 id: removeArea
-                label: I18n.t("chip.remove")
+                label: I18n.t("chip.remove") + " · " + area.label
                 onActivated: root.removed()
             }
         }
@@ -165,7 +171,7 @@ Item {
     Rectangle {
         objectName: "chip-remove-badge"
         visible: root.removable && root.removeOnHover
-                 && (area.hovered || badgeArea.hovered || area.activeFocus)
+                 && (area.hovered || badgeArea.hovered || area.activeFocus || badgeArea.activeFocus)
         width: Theme.iconSize
         height: Theme.iconSize
         radius: width / 2
@@ -184,7 +190,7 @@ Item {
         }
         ClickArea {
             id: badgeArea
-            label: I18n.t("chip.remove")
+            label: I18n.t("chip.remove") + " · " + area.label
             onActivated: root.removed()
         }
     }

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import TodoCpp
+import "TaskFormDraft.js" as Form
 
 // The task's menu, the same in every view (APP-268): the board's cards, the
 // list, the calendar, Today. Built on first use and parented to the item it
@@ -19,11 +20,44 @@ Item {
     property bool boardKeys: false
 
     signal openRequested()
+    // A view can recycle the delegate as the menu is handing focus back.
+    // Keep the address of the task the user actually saw, not a row number.
+    property var _target: null
+    property int _revision: 0
+    onTaskIdChanged: {
+        host._target = null;
+        host.dismissMenus();
+    }
+    function dismissMenus() {
+        if (host.menu) host.menu._openNext = "";
+        for (const m of [host.menu, host.priorityList, host.statusList])
+            if (m && m.visible) m.close();
+    }
+    function capture() {
+        ++host._revision;
+        host._target = Form.context(AppController, host.taskId, "menu");
+    }
+    function current() {
+        return host._target && host._target.task === host.taskId && Form.current(AppController, host._target);
+    }
+    function afterMenu(action) {
+        const target = host._target;
+        const win = host.Window.window;
+        if (!target || !win) return;
+        Qt.callLater(() => {
+            if (!win || !Form.current(AppController, target)) return;
+            const id = target.task;
+            if (action === "done") AppController.toggleDone([id]);
+            else if (action === "profile") AppController.requestMoveToProfile([id]);
+            else if (action === "delete") win.deleteSelectedAsk(id);
+            else win.openScheduleFor([id], action);
+        });
+    }
     // "Перенести в профиль…": the window's picker, for this task (A5-14),
     // the same one Shift M and Ctrl K open. The menu closes first.
     function moveToProfile() {
-        const id = host._t ? host._t.id : host.taskId;
-        if (id) Qt.callLater(() => AppController.requestMoveToProfile([id]));
+        if (!host._target) host.capture();
+        host.afterMenu("profile");
     }
     // "Решить конфликт…": the here-vs-tracker dialog, from the keyboard too;
     // the mark's "решить" link was the only way in (A3-9). Made on first use.
@@ -51,7 +85,11 @@ Item {
     }
     signal statusPicked(string statusId)
 
-    readonly property var _t: host.task ? host.task : (host.taskId ? AppController.taskById(host.taskId) : null)
+    readonly property var _t: {
+        if (host.task) return host.task;
+        host._revision;
+        return host.taskId ? AppController.taskById(host.taskId) : null;
+    }
     readonly property bool _isArchived: !!(host._t && host._t.archived === true)
     readonly property var _ticket: (host._t && host._t.ticket) ? host._t.ticket : ({})
     readonly property bool _isTicket: !!(host._ticket.provider)
@@ -84,8 +122,6 @@ Item {
     }
     // At the pointer.
     function popup() { host.contextMenu().popup(); }
-    // "Done" / back, one action with its toast (APP-268).
-    function markDone() { AppController.toggleDone([host.taskId]); }
 
     // The context menu is built on the first right-click, not with the card:
     // thirteen menu items per card were most of what a card cost, and the
@@ -94,6 +130,7 @@ Item {
     // a recycled list delegate calls that when it is pooled.
     property var menu: null
     function contextMenu() {
+        host.capture();
         if (!host.menu) {
             host.menu = taskMenuComponent.createObject(host.anchorItem || host);
             host.menu.subMenuRequested.connect(host.openSubMenu);
@@ -102,12 +139,16 @@ Item {
         // The keys its rows show (APP-166), as they stand when it opens.
         host.menu.editKey = "board.open";
         host.menu.archiveKey = !host._isArchived ? "board.archive" : "";
-        host.menu.canSendPush = host._isTicket && !!host._ticket.unsynced && !host._ticket.gone;
-        host.menu.canDropPush = host._isTicket && !!host._ticket.unsynced;
+        host.menu.pushRoute = IntegrationActivity.statusAction(AppController, host.taskId, host._ticket, host._writeOn);
+        host.menu.canDropPush = host._isTicket && !!host._ticket.unsynced && host._ticket.syncState !== "pushing";
+        host.menu.pushAddress = host.menu.canDropPush ? AppController.trackerStatusKey(host.taskId) : "";
         return host.menu;
     }
     function runPushAction(send) {
-        if (send) AppController.retryTrackerPush(host.taskId);
+        if (!host.current() || !host.menu || !host.menu.pushAddress || host._ticket.syncState === "pushing"
+            || host.menu.pushAddress !== AppController.trackerStatusKey(host.taskId)) return;
+        if (send) IntegrationActivity.runStatusAction(AppController, host.taskId, AppController.taskById(host.taskId).ticket,
+                                                      host._writeOn, host.menu.pushRoute);
         else AppController.discardTrackerPush(host.taskId);
     }
     // The status and priority lists are built the same way, on first use.
@@ -118,8 +159,10 @@ Item {
             host.statusList = statusMenuComponent.createObject(host.anchorItem || host);
             host.statusList.back.connect(() => host.backToMenu("status"));
             host.statusList.picked.connect(sid => {
+                if (!host.current() || host._lock || AppController.taskById(host.taskId).status === sid) return;
+                const id = host.taskId;
                 host.statusPicked(sid);
-                AppController.moveTaskTo(host.taskId, sid, "");
+                AppController.moveTaskTo(id, sid, "");
             });
         }
         return host.statusList;
@@ -134,6 +177,8 @@ Item {
     // The status or priority list at the card, on the task's current value,
     // so an Enter straight away changes nothing.
     function openSubMenu(which) {
+        if (!host._target) host.capture();
+        if (!host.current()) return;
         const sub = which === "status" ? host.statusMenu() : host.priorityMenu();
         sub.popup(host.anchorItem, Theme.spLg, Math.min(host.anchorItem ? host.anchorItem.height : 0, 28));
         let cur = -1;
@@ -162,6 +207,8 @@ Item {
         }
     }
     function releaseMenu() {
+        host.dismissMenus();
+        host._target = null;
         for (const k of ["menu", "statusList", "priorityList"]) {
             if (!host[k]) continue;
             host[k].destroy();
@@ -178,9 +225,26 @@ Item {
         property string archiveKey: ""
         // A move that never reached the tracker (APP-243): send or drop it.
         // Set by contextMenu(), like the keys above.
-        property bool canSendPush: false
+        property string pushRoute: ""
+        property string pushAddress: ""
         property bool canDropPush: false
         signal pushActionRequested(bool send)
+        // Only a menu that has been built and is open needs these signals.
+        readonly property Connections profileWatch: Connections {
+            target: AppController
+            enabled: host.menuOpen
+            function onActiveProfileChanged() { host.dismissMenus(); }
+        }
+        readonly property Connections taskWatch: Connections {
+            target: AppController.tasks
+            enabled: host.menuOpen
+            function onModelReset() { host.dismissMenus(); }
+            function onRowsRemoved() { if (!host.current()) host.dismissMenus(); }
+            function onDataChanged() {
+                if (!host.current()) host.dismissMenus();
+                else ++host._revision;
+            }
+        }
         // The context line (X-Menus-Task): the key and the title; a
         // tracker's task names its tracker too, "GitHub #482 · …" (b-15).
         AppMenuHeader {
@@ -207,12 +271,16 @@ Item {
         // tracker card with writes off is done here only, and says so.
         AppMenuItem {
             objectName: "tc-menu-done"
-            text: host._isDone ? I18n.t("taskmenu.reopen") : I18n.t("taskmenu.done")
+            readonly property int unfinished: host._revision >= 0 && !host._isDone && host.taskId
+                ? AppController.unfinishedSteps(host.taskId) : 0
+            text: I18n.t(IntegrationActivity.taskCompletionKey(host._t, host._isDone, false))
             shortcutId: "task.done"
             enabled: !host._lock
-            note: host._moveNote
+            note: !host._isDone && !host._lock && unfinished > 0
+                ? I18n.count(unfinished, "taskdoc.stepsLeft") : host._isTicket && !host._isDone && !host._writeOn && !host._lock
+                    ? "" : host._moveNote
             noteTip: IntegrationActivity.columnHint(host._ticket)
-            onTriggered: Qt.callLater(host.markDone)
+            onTriggered: host.afterMenu("done")
         }
         AppMenuSeparator {}
         // A tracker's task: "Мой приоритет ›, Мой срок…, Запланировать…"
@@ -232,18 +300,16 @@ Item {
             visible: !host._isTicket
             height: visible ? implicitHeight : 0
             shortcutId: "task.schedule"
-            text: I18n.t("taskmenu.schedule")
+            text: I18n.t(host._t?.reminder ? "taskmenu.reminderTime" : "taskmenu.schedule")
             enabled: !host._isDone
             note: host._isDone ? I18n.t("taskmenu.why.done") : ""
-            // The next free slot of the selected day, at the block's real
-            // length (the estimate, else the focus-block setting).
-            onTriggered: if (host._t) AppController.scheduleTaskAtNextFreeSlot(host._t.id, AppController.selectedDate)
+            onTriggered: host.afterMenu("scheduled")
         }
         AppMenuItem {
             objectName: "tc-menu-due"
             shortcutId: "task.due"
             text: host._isTicket ? I18n.t("taskmenu.myDue") : I18n.t("taskmenu.due")
-            onTriggered: host.openRequested()
+            onTriggered: host.afterMenu("due")
         }
         AppMenuItem {
             objectName: host._isTicket ? "tc-menu-schedule" : "tc-menu-schedule-ticket"
@@ -253,7 +319,7 @@ Item {
             text: I18n.t("taskmenu.schedule")
             enabled: !host._isDone
             note: host._isDone ? I18n.t("taskmenu.why.done") : ""
-            onTriggered: if (host._t) AppController.scheduleTaskAtNextFreeSlot(host._t.id, AppController.selectedDate)
+            onTriggered: host.afterMenu("scheduled")
         }
         // Status and priority without opening the editor (UX-26). Each opens
         // its own list at the item, so the keyboard can walk it too.
@@ -294,8 +360,7 @@ Item {
             text: host._t && host._t.isTiming ? I18n.t("taskcard.stopTimer") : I18n.t("taskcard.startTimer")
             onTriggered: {
                 if (!host._t) return;
-                if (host._t.isTiming) AppController.stopTaskTimer(host._t.id);
-                else AppController.startTaskTimer(host._t.id);
+                TaskTimer.request(host.Window.window, host._t.id, true);
             }
         }
         AppMenuSeparator { objectName: "tc-menu-ticketSep"; visible: host._isTicket }
@@ -326,9 +391,9 @@ Item {
         // the issue) or drop it and keep the column here only (APP-243).
         AppMenuItem {
             objectName: "tc-menu-send-push"
-            visible: taskMenu.canSendPush
+            visible: !!taskMenu.pushRoute
             height: visible ? implicitHeight : 0
-            text: I18n.t("taskcard.sendPush")
+            text: IntegrationActivity.statusActionLabel(taskMenu.pushRoute)
             onTriggered: taskMenu.pushActionRequested(true)
         }
         AppMenuItem {
@@ -345,7 +410,7 @@ Item {
             height: visible ? implicitHeight : 0
             shortcutId: "task.copyId"
             text: I18n.t("taskcard.copyId")
-            onTriggered: if (host._t && host._t.id) AppController.copyTaskKey(host._t.id)
+            onTriggered: if (host._t && host._t.id) AppController.copyTaskKey(AppController.displayKey(host._t.id))
         }
         AppMenuItem {
             objectName: "tc-menu-git-context"
@@ -407,17 +472,8 @@ Item {
             danger: true
             text: host._isTicket ? I18n.t("taskmenu.hide") : I18n.t("common.delete")
             shortcutId: host._isTicket ? "" : "selection.deleteSel"
-            onTriggered: AppController.deleteTask(host.taskId)
-        }
-        // Says why a tracker's task has no delete: Tabless never deletes in
-        // the tracker (X-Menus-Task, R3-046).
-        AppMenuItem {
-            objectName: "tc-menu-delete-off"
-            visible: host._isTicket
-            height: visible ? implicitHeight : 0
-            enabled: false
-            text: I18n.t("common.delete")
-            note: I18n.t("taskmenu.why.trackerDelete")
+            noteTip: host._isTicket ? I18n.t("taskmenu.why.trackerDelete") : ""
+            onTriggered: host.afterMenu("delete")
         }
     }
     }
@@ -516,7 +572,8 @@ Item {
                 // 1–4, the same keys as on the cursor (keymap.md).
                 shortcutId: "task.priority" + index
                 number: index + 1
-                onTriggered: AppController.setTaskPriority(host.taskId, modelData)
+                onTriggered: if (host.current() && AppController.taskById(host.taskId).priority !== modelData)
+                    AppController.setTaskPriority(host.taskId, modelData)
             }
             onObjectAdded: (index, object) => priorityMenu.insertItem(index + 1, object)
             onObjectRemoved: (index, object) => priorityMenu.removeItem(object)

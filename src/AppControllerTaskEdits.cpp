@@ -101,9 +101,10 @@ void AppController::setSelectedTasksPriority(const QString& priority) {
   if(!validPriority(priority) || m_selectedTaskIdsList.isEmpty()) {
     return;
   }
-  UndoScope scope(this, tr_("undo.bulkEdit").arg(m_selectedTaskIdsList.size()));
+  const auto selected = m_selectedTaskIdsList;
+  UndoScope scope(this, tr_("undo.bulkEdit").arg(selected.size()));
   int n = 0;
-  for(const QString& id : m_selectedTaskIdsList) {
+  for(const QString& id : selected) {
     n += setPriorityOf(id, priority) ? 1 : 0;
   }
   if(n > 0) {
@@ -119,9 +120,27 @@ void AppController::setSelectedTasksLabel(const QString& label, bool present) {
   if(name.isEmpty() || m_selectedTaskIdsList.isEmpty()) {
     return;
   }
-  UndoScope scope(this, tr_("undo.bulkEdit").arg(m_selectedTaskIdsList.size()));
+  // Matching a saved filter can change as a label is edited. Work on the
+  // original addresses even if a changed task leaves the selection.
+  const auto selected = m_selectedTaskIdsList;
+  UndoScope scope(this, tr_("undo.bulkEdit").arg(selected.size()));
+  QString color;
+  if(present) {
+    // Resolve a reused label's colour once for the entire selection.
+    for(const Task& other : m_tasks.items()) {
+      for(const Label& existing : other.labels) {
+        if(existing.id.compare(name, Qt::CaseInsensitive) == 0 && !existing.color.isEmpty()) {
+          color = existing.color;
+          break;
+        }
+      }
+      if(!color.isEmpty()) {
+        break;
+      }
+    }
+  }
   int n = 0;
-  for(const QString& id : m_selectedTaskIdsList) {
+  for(const QString& id : selected) {
     const int row = m_tasks.indexOfId(id);
     if(row < 0) {
       continue;
@@ -135,19 +154,6 @@ void AppController::setSelectedTasksLabel(const QString& label, bool present) {
       }
     }
     if(present && at < 0) {
-      // Reuse the colour the label already has elsewhere on the board.
-      QString color;
-      for(const Task& other : m_tasks.items()) {
-        for(const Label& l : other.labels) {
-          if(l.id.compare(name, Qt::CaseInsensitive) == 0 && !l.color.isEmpty()) {
-            color = l.color;
-            break;
-          }
-        }
-        if(!color.isEmpty()) {
-          break;
-        }
-      }
       t.labels.append(Label{name, color});
     } else if(!present && at >= 0) {
       t.labels.removeAt(at);

@@ -12,6 +12,7 @@
 #include "git/BranchTaskMatcher.h"
 #include "git/BranchTaskResolve.h"
 #include "git/GitWatcher.h"
+#include "platform/Paths.h"
 #include "storage/StateIO.h"
 
 #include <QApplication>
@@ -26,6 +27,8 @@
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
 
 #include <gtest/gtest.h>
 
@@ -42,7 +45,7 @@
 namespace {
 
 QString appDataDir() {
-  return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+  return heap::paths::dataDir();
 }
 
 QString statePath() {
@@ -116,11 +119,21 @@ QStringList corruptFiles() {
   return QDir(appDataDir()).entryList({QStringLiteral("state.corrupt-*.json")}, QDir::Files);
 }
 
+bool waitForStorage(const AppController& app) {
+  return QTest::qWaitFor(
+      [&] {
+        return !app.storageRecovery().value("busy").toBool();
+      },
+      5000);
+}
+
 class StorageSafety : public ::testing::Test {
  protected:
+  QTemporaryDir sandbox;
+
   void SetUp() override {
-    QDir(appDataDir()).removeRecursively();
-    QDir().mkpath(appDataDir());
+    ASSERT_TRUE(sandbox.isValid());
+    heap::paths::setDataDir(sandbox.path());
   }
 
   void TearDown() override {
@@ -168,28 +181,161 @@ TEST_F(StorageSafety, AnUnreadableFileIsNeverQuarantinedOrSavedOver) {
 }
 
 TEST_F(StorageSafety, RetryLoadsTheFileOnceTheLockLifts) {
-  writeRaw(statePath(), stateDoc({profileJson("work", {taskJson("REAL-1", "todo")})}, "work"));
-  bool locked = true;
-  heap::storage::setReaderForTesting([&locked](const QString& path) {
-    heap::storage::ReadResult r;
-    if(locked) {
-      r.kind = heap::storage::ReadResult::Unreadable;
-      r.error = QStringLiteral("locked");
-      return r;
-    }
-    QFile f(path);
-    EXPECT_TRUE(f.open(QIODevice::ReadOnly));
-    r.kind = heap::storage::ReadResult::Ok;
-    r.bytes = f.readAll();
+  const auto current = stateDoc({profileJson("work", {taskJson("REAL-1", "todo")})}, "work");
+  writeRaw(statePath(), current);
+  writeRaw(backupDir() + "/state-20260101-000000.json", stateDoc({profileJson("work", {taskJson("OLD-1", "todo")})}, "work"));
+  using Read = heap::storage::ReadResult;
+  Read::Kind kind = Read::Unreadable;
+  QByteArray bytes;
+  int reads = 0;
+  heap::storage::setReaderForTesting([&](const QString&) {
+    ++reads;
+    Read r;
+    r.kind = kind;
+    r.bytes = bytes;
+    r.error = QStringLiteral("locked");
     return r;
   });
   AppController app;
   ASSERT_EQ(app.storageState(), QStringLiteral("unreadable"));
-  EXPECT_FALSE(hasTask(app, "REAL-1"));
-  locked = false;
+  EXPECT_TRUE(hasTask(app, "OLD-1"));
+  auto* timer = app.findChild<QTimer*>("storage-reopen-timer");
+  ASSERT_NE(timer, nullptr);
+  kind = Read::Missing;
+  ASSERT_TRUE(QMetaObject::invokeMethod(timer, "timeout"));
+  ASSERT_TRUE(waitForStorage(app));
+  EXPECT_EQ(app.storageState(), "unreadable");
+  EXPECT_TRUE(hasTask(app, "OLD-1"));
+  kind = Read::Ok;
+  bytes = QByteArray("{");
   app.retryStorage();
+  ASSERT_TRUE(waitForStorage(app));
+  EXPECT_EQ(app.storageState(), "unreadable");
+  EXPECT_TRUE(hasTask(app, "OLD-1"));
+  EXPECT_TRUE(corruptFiles().isEmpty());
+  EXPECT_EQ(readRaw(statePath()), current);
+  bytes = current;
+  reads = 0;
+  app.retryStorage();
+  ASSERT_TRUE(waitForStorage(app));
+  EXPECT_EQ(reads, 1) << "use the prepared document, not another uncontrolled read";
   EXPECT_EQ(app.storageState(), QStringLiteral("ok"));
   EXPECT_TRUE(hasTask(app, "REAL-1"));
+}
+
+TEST_F(StorageSafety, AReadOnlyEditRequiresTheCurrentVerifiedCopyAndExplicitApprovalToReload) {
+  const auto current = stateDoc({profileJson("work", {taskJson("REAL-1", "todo")})}, "work");
+  writeRaw(statePath(), current);
+  const auto before =
+      stateDoc({profileJson("work", {taskJson("OLD-1", "todo")}), profileJson("private", {taskJson("OTHER-1", "todo")})}, "work");
+  auto previous = QJsonDocument::fromJson(before).object();
+  previous["futureToken"] = "mock-redaction-root";
+  previous["settings"] =
+      QJsonObject{{"welcomeSeen", true},
+                  {"futureToken", "mock-redaction-settings"},
+                  {"app",
+                   QJsonObject{{"network", QJsonObject{{"proxyPassword", "mock-redaction-proxy"}}},
+                               {"integrations", QJsonObject{{"testOnly", QJsonObject{{"token", "mock-redaction-provider"}}}}}}}};
+  writeRaw(backupDir() + "/state-20260101-000000.json", QJsonDocument(previous).toJson());
+  heap::storage::setReaderForTesting([](const QString&) {
+    heap::storage::ReadResult r;
+    r.kind = heap::storage::ReadResult::Unreadable;
+    r.error = "locked";
+    return r;
+  });
+  AppController app;
+  ASSERT_EQ(app.storageState(), "unreadable");
+  ASSERT_TRUE(hasTask(app, "OLD-1"));
+  heap::storage::setReaderForTesting({});
+  const auto proof = [&] {
+    return app.storageRecovery().value("key").toString();
+  };
+  auto draft = app.newTaskDraft("todo");
+  draft["title"] = "keep this edit";
+  ASSERT_TRUE(app.saveTask(draft));
+  ASSERT_TRUE(app.saveCaptureDraft("private", {{"text", "offline draft"}, {"token", "mock-redaction-option"}}));
+  const auto localId = draft.value("id").toString();
+  const auto unchanged = [&] {
+    EXPECT_TRUE(hasTask(app, localId));
+    EXPECT_EQ(app.storageState(), "unreadable");
+    EXPECT_EQ(readRaw(statePath()), current);
+    EXPECT_TRUE(proof().isEmpty());
+  };
+  auto* timer = app.findChild<QTimer*>("storage-reopen-timer");
+  ASSERT_NE(timer, nullptr);
+  ASSERT_TRUE(QMetaObject::invokeMethod(timer, "timeout"));
+  app.retryStorage();
+  ASSERT_TRUE(waitForStorage(app));
+  unchanged();
+  QTemporaryDir outside;
+  ASSERT_TRUE(outside.isValid());
+  const auto first = outside.filePath("first.json");
+  const auto save = [&](const QString& path) {
+    return app.saveStateCopyTo(QUrl::fromLocalFile(path)) && waitForStorage(app);
+  };
+  // No replacement of either the user's state file or a prior backup.
+  ASSERT_TRUE(save(statePath()));
+  const auto internal = appDataDir() + "/another.json";
+  ASSERT_TRUE(save(internal));
+  EXPECT_FALSE(QFileInfo::exists(internal));
+  unchanged();
+  QSignalSpy exits(&app, &AppController::exitPrepared);
+  ASSERT_TRUE(app.saveStateCopyTo(QUrl::fromLocalFile(first)));
+  EXPECT_FALSE(app.saveStateCopyTo(QUrl::fromLocalFile(first)));
+  app.prepareExit(false);
+  EXPECT_TRUE(exits.isEmpty());
+  ASSERT_TRUE(waitForStorage(app));
+  ASSERT_EQ(exits.size(), 1);
+  EXPECT_FALSE(exits.first().at(0).toBool());
+  EXPECT_TRUE(exits.first().at(1).toBool());
+  const auto firstProof = proof();
+  ASSERT_FALSE(firstProof.isEmpty());
+  const auto original = readRaw(first);
+  ASSERT_TRUE(original.contains("keep this edit"));
+  EXPECT_TRUE(original.contains("offline draft"));
+  EXPECT_TRUE(original.contains("OTHER-1"));
+  EXPECT_EQ(readJson(first)["profiles"].toArray().size(), 2);
+  EXPECT_FALSE(original.contains("mock-redaction"));
+  app.retryStorage();  // copying alone never approves a reload
+  EXPECT_TRUE(hasTask(app, localId));
+  ASSERT_TRUE(app.saveCaptureDraft("private", {{"text", "later change"}}));
+  app.retryStorage(firstProof);
+  ASSERT_TRUE(waitForStorage(app));
+  ASSERT_TRUE(save(first));
+  EXPECT_EQ(readRaw(first), original);
+  unchanged();
+
+  const auto second = outside.filePath("new.json");
+  ASSERT_TRUE(save(second));
+  const auto secondProof = proof();
+  ASSERT_FALSE(secondProof.isEmpty());
+  auto tampered = readRaw(second);
+  tampered.replace("later change", "other change");
+  writeRaw(second, tampered);
+  app.retryStorage(secondProof);
+  ASSERT_TRUE(waitForStorage(app));
+  unchanged();
+
+  ASSERT_TRUE(save(outside.filePath("third.json")));
+  ASSERT_FALSE(proof().isEmpty());
+  app.retryStorage(proof());
+  ASSERT_TRUE(app.storageRecovery().value("busy").toBool());
+  ASSERT_TRUE(app.saveCaptureDraft("private", {{"text", "typed while reading"}}));
+  ASSERT_TRUE(waitForStorage(app));
+  unchanged();
+
+  const auto latest = outside.filePath("latest.json");
+  ASSERT_TRUE(save(latest));
+  ASSERT_FALSE(proof().isEmpty());
+  app.retryStorage(proof());
+  ASSERT_TRUE(waitForStorage(app));
+  EXPECT_EQ(app.storageState(), "ok");
+  EXPECT_TRUE(hasTask(app, "REAL-1"));
+  EXPECT_FALSE(hasTask(app, localId));
+  EXPECT_TRUE(proof().isEmpty());
+  EXPECT_FALSE(app.appSettingsJson().contains("mock-redaction"));
+  EXPECT_TRUE(readRaw(latest).contains("typed while reading"));
+  EXPECT_EQ(readRaw(first), original);
 }
 
 TEST_F(StorageSafety, AShortLockIsWaitedOut) {
@@ -273,9 +419,24 @@ TEST_F(StorageSafety, AFailedSaveRaisesTheBannerAndRetryClearsIt) {
   EXPECT_EQ(app.storageState(), QStringLiteral("writeFailed"));
   EXPECT_FALSE(app.storageMessage().isEmpty());
 
+  QTemporaryDir outside;
+  ASSERT_TRUE(outside.isValid());
+  const auto copy = [&](const QString& name) {
+    return app.saveStateCopyTo(QUrl::fromLocalFile(outside.filePath(name))) && waitForStorage(app);
+  };
+  ASSERT_TRUE(copy("first.json"));
+  EXPECT_FALSE(app.storageRecovery().value("key").toString().isEmpty());
+  EXPECT_FALSE(app.storageRecovery().value("edited").toBool()) << "the primary save can still be retried";
+  ASSERT_TRUE(app.saveCaptureDraft(app.activeProfileId(), {{"text", "more work"}}));
+  EXPECT_TRUE(app.storageRecovery().value("key").toString().isEmpty());
+  ASSERT_TRUE(copy("latest.json"));
+  EXPECT_FALSE(app.storageRecovery().value("key").toString().isEmpty());
+  EXPECT_TRUE(readRaw(outside.filePath("latest.json")).contains("more work"));
   fail = false;
   app.retryStorage();
+  app.flushSave();
   EXPECT_EQ(app.storageState(), QStringLiteral("ok"));
+  EXPECT_TRUE(app.storageRecovery().value("key").toString().isEmpty());
   EXPECT_TRUE(QFile::exists(statePath()));
 }
 
@@ -342,6 +503,7 @@ TEST_F(StorageSafety, AStaleStateFileCannotAuthorizeInstallImportOrRestoreAfterD
   EXPECT_EQ(readRaw(statePath()), durable);
   AppController::setStateWriterForTesting({});
   app.retryStorage();
+  app.flushSave();
   EXPECT_EQ(app.storageState(), "ok");
   EXPECT_TRUE(app.snapshotBeforeChange("update"));
 }
@@ -497,6 +659,75 @@ TEST_F(StorageSafety, ExistingIdsKeepTheirSequence) {
 }
 
 // ── PLAT-14: undoing a profile deletion ──
+
+TEST_F(StorageSafety, ProfileDeletionDetachesBothPartsOfATaskLinkAndUndoRestoresTheOriginalFocusSlot) {
+  writeRaw(statePath(), stateDoc({profileJson("keep", {taskJson("TASK-17", "todo")}), profileJson("gone", {})}, "keep"));
+  AppController app;
+  app.setActiveProfileId(QStringLiteral("gone"));
+  Task own;
+  own.id = QStringLiteral("TASK-17");
+  own.title = QStringLiteral("Original owner");
+  own.status = QStringLiteral("todo");
+  app.tasks()->upsert(own);
+  app.scheduleTask(own.id, 10.0, QDate(2032, 1, 7));
+  ASSERT_EQ(app.events()->rowCount(), 1);
+  const CalEvent before = app.events()->items().constFirst();
+  ASSERT_EQ(before.taskId, own.id);
+  ASSERT_EQ(before.profileId, QStringLiteral("gone"));
+
+  app.deleteProfile(before.profileId);
+  ASSERT_EQ(app.activeProfileId(), QStringLiteral("keep"));
+  ASSERT_TRUE(app.taskById(own.id).contains("id"));
+  ASSERT_EQ(app.events()->rowCount(), 1);
+  const CalEvent detached = app.events()->items().constFirst();
+  EXPECT_TRUE(detached.profileId.isEmpty());
+  EXPECT_TRUE(detached.taskId.isEmpty());
+  EXPECT_FALSE(app.eventTaskTarget(detached.taskId, detached.profileId, true).contains("id"));
+
+  app.undo();
+  ASSERT_EQ(app.activeProfileId(), before.profileId);
+  ASSERT_EQ(app.events()->rowCount(), 1);
+  EXPECT_EQ(app.events()->items().constFirst(), before);
+  EXPECT_EQ(app.eventTaskTarget(own.id, before.profileId, true).value("title").toString(), own.title);
+  app.deleteTask(own.id);
+  EXPECT_EQ(app.events()->indexOfId(before.id), -1);
+  app.setActiveProfileId(QStringLiteral("keep"));
+  EXPECT_TRUE(app.taskById(own.id).contains("id"));
+}
+
+TEST_F(StorageSafety, ProfileUndoLeavesNewerCalendarChangesAndRemovalsAlone) {
+  writeRaw(statePath(), stateDoc({profileJson("keep", {}), profileJson("gone", {taskJson("TASK-18", "todo")})}, "keep"));
+  AppController app;
+  CalEvent meeting;
+  meeting.profileId = QStringLiteral("gone");
+  meeting.taskId = QStringLiteral("TASK-18");
+  meeting.title = QStringLiteral("Release review");
+  meeting.type = QStringLiteral("sync");
+  meeting.date = QDate(2032, 1, 7);
+  meeting.start = 11;
+  meeting.end = 12;
+  for(const auto& id : {"edited", "reassigned", "removed", "untouched"}) {
+    meeting.id = QString::fromLatin1(id);
+    app.events()->upsert(meeting);
+  }
+  app.deleteProfile(meeting.profileId);
+  ASSERT_EQ(app.events()->rowCount(), 4);
+  // A background refresh does not push an entry onto the local undo stack.
+  CalEvent edited = app.events()->items().at(0);
+  edited.notes = QStringLiteral("Updated while the original profile was absent");
+  app.events()->upsert(edited);
+  CalEvent reassigned = app.events()->items().at(1);
+  reassigned.profileId = QStringLiteral("keep");
+  app.events()->upsert(reassigned);
+  app.events()->removeById(QStringLiteral("removed"));
+
+  app.undo();
+  ASSERT_EQ(app.events()->rowCount(), 3);
+  EXPECT_EQ(app.events()->items().at(0), edited);
+  EXPECT_EQ(app.events()->items().at(1), reassigned);
+  EXPECT_EQ(app.events()->indexOfId(QStringLiteral("removed")), -1);
+  EXPECT_EQ(app.events()->items().at(2), meeting);
+}
 
 TEST_F(StorageSafety, UndoProfileDeleteGivesItsEventsBack) {
   writeRaw(statePath(), stateDoc({profileJson("a", {}), profileJson("dup", {})}, "a"));

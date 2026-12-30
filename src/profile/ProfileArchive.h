@@ -35,8 +35,9 @@ QString restoredVaultHash(const QString& source, const QString& path, const Note
 void prepareRestoredState(QJsonObject& root, const QDateTime& at, const QVector<Profile>& live);
 
 Export pack(const Profile& profile, const QVector<CalEvent>& events, const QString& directory, const QString& version);
+bool validRecoveryProfiles(const QJsonObject& root);
 Import parse(const QByteArray& bytes);
-Import read(const QString& path, const QString& expectedHash = {});
+Import read(const QString& path, const QString& expectedHash = {}, const QString& recoveryId = {});
 void inspect(Import& incoming, const Profile& target, const QVector<CalEvent>& calendar);
 QStringList unpack(Import& incoming, const QString& directory, bool ru);
 

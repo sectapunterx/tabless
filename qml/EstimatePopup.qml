@@ -9,6 +9,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
+import "TaskFormDraft.js" as Form
 
 Popup {
     PopupArrival { popup: root; dialog: false }
@@ -46,8 +47,23 @@ Popup {
     property string _prefill: ""
     property bool _bad: false
     property bool _byKey: false
+    property var _origin: null
+    property int _before: 0
+    property int _other: -1
+    property bool _failed: false
+    Connections {
+        target: AppController
+        enabled: root.visible
+        function onActiveProfileChanged() { root.close(); }
+    }
 
     function openFor() {
+        if (root.visible) { input.forceActiveFocus(); return; }
+        root._origin = Form.context(AppController, root.taskId, "estimate");
+        if (!root._origin) return;
+        root._before = root.localMinutes;
+        root._other = -1;
+        root._failed = false;
         root._prefill = root.estimate > 0 ? root.fmt(root.estimate) : "";
         input.text = root._prefill;
         root._bad = false;
@@ -59,7 +75,12 @@ Popup {
     // What Enter would save: {ok, minutes}.
     readonly property var parsed: AppController.parseDuration(input.text, root.provider)
     // Saves my estimate; false (and the field marked) when it reads nothing.
-    function apply() {
+    function apply(replace) {
+        if (!root.visible || root._closing || input.inputMethodComposing) return false;
+        if (!Form.current(AppController, root._origin) || root.taskId !== root._origin.task) {
+            root._failed = true;
+            return false;
+        }
         const t = String(input.text).trim();
         // The tracker's estimate shown as it came is not made mine by Enter.
         if (t === root._prefill.trim()) {
@@ -71,11 +92,19 @@ Popup {
             return false;
         }
         const task = AppController.taskById(root.taskId);
-        if (task && task.id && task.estimateMinutes !== root.parsed.minutes) {
+        if (!task || !task.id) { root._failed = true; return false; }
+        const current = Number(task.estimateMinutes || 0);
+        if (current !== root.parsed.minutes) {
+            // Confirm only the exact value shown. A third edit arriving
+            // before the response gets its own choice.
+            if (current !== root._before && (replace !== true || root._other !== current)) {
+                root._other = current;
+                return false;
+            }
             const d = Object.assign({}, task);
             d._originalId = root.taskId;
             d.estimateMinutes = root.parsed.minutes;
-            AppController.saveTask(d);
+            if (!AppController.saveTask(d)) { root._failed = true; return false; }
         }
         root._finish();
         return true;
@@ -125,7 +154,9 @@ Popup {
     // would save, else what the task has.
     readonly property int _shownEstimate: root.parsed.ok && String(input.text).trim().length > 0 ? root.parsed.minutes
                                           : String(input.text).trim().length === 0 ? 0 : root.estimate
-    readonly property int _left: root._shownEstimate > 0 ? root._shownEstimate - root.spent
+    readonly property bool _remote: root.localMinutes <= 0 && input.text.trim() === root._prefill.trim()
+    readonly property int _left: root._remote && root.trackerRemaining >= 0 ? root.trackerRemaining
+                                 : root._shownEstimate > 0 ? root._shownEstimate - root.spent
                                  : root.trackerRemaining >= 0 ? root.trackerRemaining : -1
     readonly property real _ratio: root._shownEstimate > 0 ? Math.min(1, root.spent / root._shownEstimate) : 0
     readonly property bool _over: root._shownEstimate > 0 && root.spent > root._shownEstimate
@@ -134,6 +165,7 @@ Popup {
 
     contentItem: ColumnLayout {
         spacing: Theme.spMd
+        Keys.onEscapePressed: root.cancel()
 
         RowLayout {
             Layout.fillWidth: true
@@ -161,7 +193,7 @@ Popup {
                     border.color: root._bad ? Theme.danger : focused ? Theme.focusRing : Theme.borderStrong
                 }
                 Accessible.name: I18n.t("estimate.label")
-                onTextChanged: root._bad = false
+                onTextChanged: { root._bad = false; root._failed = false; root._other = -1; }
                 Keys.onReturnPressed: (e) => { root.apply(); e.accepted = true; }
                 Keys.onEnterPressed: (e) => { root.apply(); e.accepted = true; }
                 Keys.onEscapePressed: (e) => { root.cancel(); e.accepted = true; }
@@ -170,9 +202,10 @@ Popup {
         Text {
             objectName: "estimate-error"
             Layout.fillWidth: true
-            visible: root._bad
+            visible: root._bad || root._failed || root._other >= 0
             textFormat: Text.PlainText
-            text: I18n.t("estimate.bad")
+            text: root._failed ? I18n.t("estimate.saveFailed") : root._bad ? I18n.t("estimate.bad")
+                : I18n.t("estimate.changed").arg(root._other > 0 ? root.fmt(root._other) : "—")
             wrapMode: Text.Wrap
             color: Style.urgency ? Theme.danger : Theme.text
             font.family: Theme.fontUi
@@ -280,8 +313,14 @@ Popup {
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsXs
             }
-            KeyHint { keys: "Enter"; always: true }
-            KeyHint { keys: "Esc"; always: true }
+            PillButton {
+                objectName: "estimate-save"
+                primary: true
+                small: true
+                text: I18n.t(root._other >= 0 ? "estimate.useMine" : "common.save")
+                keyHint: root._other >= 0 ? "" : "↵"
+                onClicked: root.apply(root._other >= 0)
+            }
         }
     }
 }

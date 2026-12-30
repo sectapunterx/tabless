@@ -32,6 +32,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QTimeZone>
 
 #include <gtest/gtest.h>
 
@@ -96,6 +97,28 @@ TEST(CliVerbScan, FirstPositionalDecides) {
   EXPECT_EQ(classifyArgs({"--json", "today"}), Invocation::Command);
   EXPECT_EQ(classifyArgs({"--help"}), Invocation::Command);
   EXPECT_EQ(classifyArgs({"-v"}), Invocation::Command);
+}
+
+TEST(CliVerbScan, TheConsoleShimAndTheParserShareEveryCommand) {
+  for(const auto& item : kVerbNames) {
+    EXPECT_EQ(classifyArgs({"--view", "board", item.name}), Invocation::Command) << item.name;
+    EXPECT_EQ(verbName(item.verb), QString::fromLatin1(item.name));
+  }
+  const std::vector<std::wstring_view> args{L"--profile", L"add", L"--page", L"3", L"seen", L"disk full"};
+  EXPECT_EQ(classify<wchar_t>(args), Invocation::Command);
+  EXPECT_EQ(classifyArgs({"--open-task", "log", "--open-task-profile", "seen"}), Invocation::Window);
+  EXPECT_EQ(classifyArgs({"--view=board", "extra"}), Invocation::Window);
+  EXPECT_TRUE(helpText().contains(QStringLiteral("tabless --capture")));
+}
+
+TEST(CliVerbScan, WindowOptionsNeverChangeDataWhenMixedWithACommand) {
+  EXPECT_TRUE(parseArgs({"--capture", "--help"}).ok);
+  EXPECT_TRUE(parseArgs({"--view", "board", "--help"}).ok);
+  EXPECT_FALSE(parseArgs({"--capture", "add", "text"}).ok);
+  EXPECT_FALSE(parseArgs({"done", "APP-1", "--minimized"}).ok);
+  EXPECT_FALSE(parseArgs({"--data-dir", "one", "--data-dir", "two", "log", "text"}).ok);
+  EXPECT_FALSE(parseArgs({"note", "--stdin", "--title", "first", "--title", "other"}).ok);
+  EXPECT_FALSE(parseArgs({"focus", "start", "  "}).ok);
 }
 
 TEST(CliVerbScan, WindowLaunchesStayWindowLaunches) {
@@ -368,6 +391,35 @@ TEST(CliQueries, TodayIsDoingOrScheduledOrDueToday) {
   EXPECT_EQ(ids, (QStringList{QStringLiteral("T-2"), QStringLiteral("T-1"), QStringLiteral("T-6")}));
 }
 
+TEST(CliQueries, TodayUsesAllStagesAndTheSameLocalDayAsTheBoard) {
+  const QDate today(2026, 9, 20);
+  ProfileData p{"work", "Work", {}, {}};
+  p.statuses = {QVariantMap{{"id", "qa"}, {"category", "done"}},
+                QVariantMap{{"id", "shipped"}, {"category", "done"}},
+                QVariantMap{{"id", "doing"}, {"category", "prog"}},
+                QVariantMap{{"id", "done"}, {"category", "todo"}}};
+  p.tasks = {mkTask("A", "Checked", "qa"),
+             mkTask("B", "Shipped", "shipped"),
+             mkTask("C", "In progress", "doing"),
+             mkTask("D", "Reassigned", "done"),
+             mkTask("E", "Today", "done")};
+  for(int i : {0, 1, 3}) {
+    p.tasks[i].dueAt = today.addDays(-1).startOfDay();
+  }
+  p.tasks[4].dueHasTime = true;
+  for(const auto offset : {-12, 14}) {
+    p.tasks[4].dueAt = QDateTime(today, offset < 0 ? QTime(0, 5) : QTime(23, 55)).toTimeZone(QTimeZone(offset * 3600));
+    EXPECT_EQ(overdueTasks(p, today), QVector<int>{3});
+    EXPECT_EQ(todayTasks(p, today), (QVector<int>{2, 4}));
+  }
+  // The last column still holds open work when there is no Done stage.
+  p.statuses = {QVariantMap{{"id", "doing"}, {"category", "prog"}}};
+  p.tasks = {mkTask("F", "Work", "doing")};
+  EXPECT_EQ(todayTasks(p, today), QVector<int>{0});
+  p.tasks[0].dueAt = today.addDays(-1).startOfDay();
+  EXPECT_EQ(overdueTasks(p, today), QVector<int>{0});
+}
+
 TEST(CliQueries, TaskAddressesIncludeRepositoryAndTheEntireTrackerContext) {
   Task issue;
   issue.id = QStringLiteral("gl-a-42");
@@ -569,12 +621,17 @@ TEST(CliStdin, OnlyNoteAcceptsAStreamAndTitle) {
   EXPECT_FALSE(resolved->stdinLog);
   Request capture = parsed.request;
   capture.stdinOwner = "profile-id";
+  capture.stdinOwnerCreated = QStringLiteral("2026-10-06T09:00:00.155Z");
   capture.stdinAttachment = "byte-id";
   const auto submitted = decodeRequest(encodeRequest(capture));
   if(!submitted) {
     FAIL() << "Expected submitted to contain a value";
   }
   EXPECT_EQ(submitted->stdinOwner, capture.stdinOwner);
+  EXPECT_EQ(submitted->stdinOwnerCreated, capture.stdinOwnerCreated);
+  const auto targetReply = decodeResponse(encodeResponse({kExitOk, capture.stdinOwner, {}, capture.stdinOwnerCreated}));
+  ASSERT_TRUE(targetReply.has_value());
+  EXPECT_EQ(targetReply->stdinOwnerCreated, capture.stdinOwnerCreated);
   EXPECT_EQ(submitted->stdinAttachment, capture.stdinAttachment);
   EXPECT_TRUE(parseArgs({"note", "--stdin"}).ok);
   EXPECT_FALSE(parseArgs({"note", "hello", "--stdin"}).ok);
@@ -661,6 +718,9 @@ TEST_F(CliHeadlessTest, TerminalLogPersistsWithoutTakingOverAnOpenNote) {
     r.stdinOwner = QStringLiteral("deleted-profile");
     EXPECT_EQ(execute(c, r, now).exitCode, kExitNotFound);
     r.stdinOwner = probe.out;
+    r.stdinOwnerCreated = QStringLiteral("2001-01-01T10:00:00.000Z");
+    EXPECT_EQ(execute(c, r, now).exitCode, kExitNotFound);
+    r.stdinOwnerCreated = probe.stdinOwnerCreated;
     r.stdinAttachment = QStringLiteral("changed-bytes");
     EXPECT_EQ(execute(c, r, now).exitCode, kExitData);
     r.stdinAttachment.clear();
@@ -747,6 +807,58 @@ TEST_F(CliHeadlessTest, OpenWindowSerializesCapturesAndAcknowledgesOnlyPersisted
   EXPECT_EQ(ids.size(), 2);
   EXPECT_EQ(app.activeProfileId(), side);
   EXPECT_EQ(replied, 3);
+}
+
+TEST_F(CliHeadlessTest, RecreatingTheCaptureProfileDuringImportDoesNotRetargetAnAttachment) {
+  Profile original;
+  original.id = QStringLiteral("team");
+  original.name = QStringLiteral("Team");
+  original.statuses = columns();
+  original.createdAt = QDateTime(QDate(2001, 1, 1), QTime(10, 0));
+  Profile side = original;
+  side.id = QStringLiteral("side");
+  side.name = QStringLiteral("Side");
+  const QJsonObject state{{"schemaVersion", heap::state::kSchemaVersion},
+                          {"activeProfileId", "team"},
+                          {"profiles", QJsonArray{heap::state::profileToJson(original), heap::state::profileToJson(side)}}};
+  QFile file(dataFile());
+  ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+  ASSERT_GT(file.write(QJsonDocument(state).toJson()), 0);
+  file.close();
+  AppController app;
+  const QTemporaryDir spool(QDir(heap::paths::dataDir()).filePath(QStringLiteral(".stdin-XXXXXX")));
+  ASSERT_TRUE(spool.isValid());
+  QFile log(spool.filePath(QStringLiteral("terminal.log")));
+  ASSERT_TRUE(log.open(QIODevice::WriteOnly));
+  ASSERT_GT(log.write("ERROR private log\n"), 0);
+  log.close();
+  auto request = parseArgs({"note", "--stdin", "--profile", "team"}).request;
+  request.value = QDir(spool.path()).dirName();
+  request.stdinOwner = original.id;
+  request.stdinOwnerCreated = original.createdAt.toUTC().toString(Qt::ISODateWithMs);
+  QEventLoop loop;
+  QTimer timeout;
+  timeout.setSingleShot(true);
+  QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+  std::optional<Response> result;
+  executeTerminalCapture(app, request, QDateTime::currentDateTime(), [&](Response response) {
+    result = std::move(response);
+    loop.quit();
+  });
+  EXPECT_FALSE(result.has_value());
+  app.setActiveProfileId(side.id);
+  app.deleteProfile(original.id);
+  EXPECT_EQ(app.createProfile(original.name), original.id);
+  const int count = app.notes()->rowCount();
+  if(!result) {
+    timeout.start(15000);
+    loop.exec();
+  }
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result->exitCode, kExitNotFound);
+  EXPECT_TRUE(result->out.isEmpty());
+  EXPECT_EQ(app.notes()->rowCount(), count);
+  EXPECT_TRUE(log.exists());
 }
 
 TEST_F(CliHeadlessTest, RejectedWindowSaveNeverClaimsSuccessOrLeavesAPendingNote) {
@@ -968,6 +1080,125 @@ TEST_F(CliHeadlessTest, DoneMovesToDoneAndIsIdempotent) {
   EXPECT_EQ(s.profiles.at(ref.profile).tasks.at(ref.task).status, QStringLiteral("done"));
 }
 
+TEST_F(CliHeadlessTest, DoneUsesTheSelectedProfilesActualClosingColumn) {
+  AppController app;
+  const QString home = app.activeProfileId();
+  const QString work = app.createProfile("Delivery");
+  ASSERT_FALSE(work.isEmpty());
+  ASSERT_EQ(app.activeProfileId(), work);
+  app.tasks()->upsert(mkTask("SHIP-9", "Ship", "prog"));
+  app.setStatusCategory("done", "review");
+  ASSERT_TRUE(app.doneColumn().isEmpty());
+  app.setActiveProfileId(home);
+
+  const auto request = parseArgs({"done", "SHIP-9", "--profile", "Delivery"}).request;
+  const auto now = QDateTime::currentDateTime();
+  int activations = 0;
+  const QObject guard;
+  QObject::connect(&app, &AppController::activeProfileChanged, &guard, [&] {
+    ++activations;
+  });
+  const Response missing = execute(app, request, now);
+  EXPECT_EQ(missing.exitCode, kExitData);
+  EXPECT_TRUE(missing.out.isEmpty());
+  EXPECT_TRUE(missing.err.contains("Done"));
+  EXPECT_EQ(activations, 0);
+  EXPECT_EQ(app.activeProfileId(), home);
+  app.setActiveProfileId(work);
+  EXPECT_EQ(app.taskById("SHIP-9").value("status").toString(), "prog");
+
+  app.setStatusCategory("review", "done");
+  ASSERT_EQ(app.doneColumn(), "review");
+  app.setActiveProfileId(home);
+  activations = 0;
+  EXPECT_EQ(execute(app, request, now).exitCode, kExitOk);
+  EXPECT_EQ(activations, 0);
+  EXPECT_EQ(app.activeProfileId(), home);
+  app.setActiveProfileId(work);
+  EXPECT_EQ(app.taskById("SHIP-9").value("status").toString(), "review");
+  app.setStatusCategory("done", "done");
+  EXPECT_TRUE(execute(app, request, now).out.startsWith("Already done"));
+  EXPECT_EQ(app.taskById("SHIP-9").value("status").toString(), "review");
+  app.toggleDone({"SHIP-9"});
+  EXPECT_EQ(app.taskById("SHIP-9").value("status").toString(), "prog");
+}
+
+TEST_F(CliHeadlessTest, EditingATitleKeepsTheOriginalOffsetForStorageAndJson) {
+  AppController app;
+  const QDate day(2026, 9, 20);
+  const QDateTime clock = QDateTime::fromString("2026-09-20T00:00:00+14:00", Qt::ISODate);
+  const QDateTime plan = day.addDays(2).startOfDay();
+  for(const bool timed : {false, true}) {
+    Task task = mkTask(timed ? "DAY-1" : "DAY-2", "Check");
+    task.dueAt = clock;
+    task.dueHasTime = timed;
+    task.scheduledAt = plan;
+    app.tasks()->upsert(task);
+    auto draft = app.taskById(task.id);
+    EXPECT_EQ(draft.value("dueAt").toDateTime().date(), timed ? clock.toLocalTime().date() : day);
+    draft["title"] = "Updated";
+    ASSERT_TRUE(app.saveTask(draft));
+    const int row = app.tasks()->indexOfId(task.id);
+    ASSERT_GE(row, 0);
+    const auto& saved = app.tasks()->items().at(row);
+    EXPECT_EQ(saved.scheduledAt, plan);
+    EXPECT_EQ(saved.dueAt.offsetFromUtc(), clock.offsetFromUtc());
+    EXPECT_EQ(saved.dueHasTime, timed);
+    const auto json = taskJson({}, saved, QDateTime::currentDateTime());
+    EXPECT_EQ(json.value("dueAt").toString(), timed ? clock.toString(Qt::ISODate) : day.toString(Qt::ISODate));
+  }
+}
+
+TEST_F(CliHeadlessTest, IsoPlansAndDeadlinesKeepTheInstantAndShareTheDisplayedCalendarDay) {
+  const QDateTime now(QDate(2026, 9, 18), QTime(12, 0));
+  const QString id = QStringLiteral("PLAN-1");
+  {
+    AppController app;
+    app.tasks()->upsert(mkTask(id, "Plan"));
+    for(const auto* raw : {"2026-09-20T23:59:00Z",
+                           "2026-09-20T00:00:00+14:00",
+                           "2026-09-20T15:00:00-11:00",
+                           "2026-10-25T02:30:00+02:00",
+                           "2026-10-25T02:30:00+01:00",
+                           "2026-09-20"}) {
+      const auto iso = QString::fromLatin1(raw);
+      const bool timed = iso.contains('T');
+      const auto expected = timed ? QDateTime::fromString(iso, Qt::ISODate) : QDate::fromString(iso, Qt::ISODate).startOfDay();
+      const auto local = expected.toLocalTime();
+      for(const auto& verb : {QStringLiteral("due"), QStringLiteral("sched")}) {
+        const auto parsed = parseArgs({verb, id, iso});
+        ASSERT_TRUE(parsed.ok) << raw;
+        const auto response = execute(app, parsed.request, now);
+        ASSERT_EQ(response.exitCode, kExitOk) << qPrintable(response.err);
+        EXPECT_TRUE(response.out.contains(humanDate(local, timed, app.language(), now.date()))) << qPrintable(response.out);
+      }
+      const auto tasks = app.calendarTasks(local.date(), local.date(), false);
+      ASSERT_EQ(tasks.size(), 1) << raw;
+      const auto row = tasks.first().toMap();
+      EXPECT_EQ(row.value("dueDay").toInt(), 0);
+      EXPECT_EQ(row.value("schedDay").toInt(), 0);
+      EXPECT_EQ(row.value("dueHasTime").toBool(), timed);
+      EXPECT_EQ(row.value("scheduledHasTime").toBool(), timed);
+      EXPECT_DOUBLE_EQ(row.value("schedHour").toDouble(), timed ? local.time().hour() + local.time().minute() / 60.0 : -1.0);
+      EXPECT_EQ(app.dayLoads(local.date(), 1).first().toMap().value("taskCount").toInt(), 1);
+      for(const auto& field : {QStringLiteral("dueAt"), QStringLiteral("scheduledAt")}) {
+        EXPECT_EQ(row.value(field).toDateTime().toMSecsSinceEpoch(), expected.toMSecsSinceEpoch());
+        const auto stored = taskJson({}, app.tasks()->items().first(), now);
+        EXPECT_EQ(stored.value(field).toString(), iso);
+      }
+    }
+    app.flushSave();
+  }
+  const auto saved = reload();
+  const auto ref = findTask(saved, id, 0);
+  ASSERT_TRUE(ref.found());
+  const auto& task = saved.profiles.at(ref.profile).tasks.at(ref.task);
+  EXPECT_FALSE(task.dueHasTime);
+  EXPECT_FALSE(task.scheduledHasTime);
+  EXPECT_EQ(task.dueAt.date(), QDate(2026, 9, 20));
+  EXPECT_EQ(task.scheduledAt.date(), task.dueAt.date());
+}
+
 // A3-10: `list` names a tracker card by its key, so the lines that answer a
 // change do too — "Done INC-100", never the local id behind it.
 TEST_F(CliHeadlessTest, ChangeLinesNameATrackerCardByItsKey) {
@@ -1009,13 +1240,17 @@ TEST_F(CliHeadlessTest, ChangeLinesNameATrackerCardByItsKey) {
   EXPECT_EQ(resp.out, QStringLiteral("INC-100: estimate 2h\n"));
   r.verb = Verb::Sched;
   r.value = QStringLiteral("tomorrow");
-  EXPECT_TRUE(execute(c, r, now).out.startsWith(QStringLiteral("INC-100: when"))) << qPrintable(execute(c, r, now).out);
+  EXPECT_EQ(execute(c, r, now).out, QStringLiteral("INC-100 · Planned for Wed, Oct 7\n"));
+  r.verb = Verb::Due;
+  EXPECT_EQ(execute(c, r, now).out, QStringLiteral("INC-100 · Due Wed, Oct 7 · in Tabless only\n"));
   r.verb = Verb::Done;
   r.value.clear();
   resp = execute(c, r, now);
   EXPECT_EQ(resp.exitCode, kExitOk) << qPrintable(resp.err);
-  EXPECT_TRUE(resp.out.startsWith(QStringLiteral("Done INC-100"))) << qPrintable(resp.out);
-  EXPECT_TRUE(execute(c, r, now).out.contains(QStringLiteral("INC-100")));
+  EXPECT_TRUE(resp.out.startsWith(QStringLiteral("Done INC-100 in Tabless"))) << qPrintable(resp.out);
+  EXPECT_TRUE(execute(c, r, now).out.startsWith(QStringLiteral("Already done INC-100 in Tabless")));
+  c.setLanguage(QStringLiteral("ru"));
+  EXPECT_TRUE(execute(c, r, now).out.startsWith(QStringLiteral("Задача INC-100 уже выполнена в Tabless")));
   r.verb = Verb::Open;
   EXPECT_TRUE(execute(c, r, now).out.contains(QStringLiteral("INC-100")));
 }
@@ -1410,6 +1645,69 @@ TEST(CliToday, OverdueComesFirstInItsOwnGroup) {
   EXPECT_TRUE(answer(s, r, now).out.startsWith(QStringLiteral("T-1"))) << qPrintable(answer(s, r, now).out);
 }
 
+TEST(CliToday, ThePlanAndDeadlineKeepTheirLabelsAndTheirGroup) {
+  const QDate today(2026, 10, 6);
+  const QDateTime now(today, QTime(9, 0));
+  Snapshot s;
+  s.activeProfileId = QStringLiteral("w");
+  ProfileData p{QStringLiteral("w"), QStringLiteral("W"), {}, columns()};
+  p.tasks = {mkTask("A", "Trace\r\nfrom device", "todo"), mkTask("B", "Ship", "todo"), mkTask("C", "Triage", "todo")};
+  p.tasks[0].dueAt = today.addDays(-1).startOfDay();
+  p.tasks[0].scheduledAt = QDateTime(today, QTime(10, 30));
+  p.tasks[0].scheduledHasTime = true;
+  p.tasks[1].dueAt = today.startOfDay();
+  p.tasks[1].scheduledAt = today.startOfDay();
+  p.tasks[2].scheduledAt = today.startOfDay();
+  p.tasks[2].dueAt = today.startOfDay();
+  p.tasks[2].dueHasTime = true;
+  s.profiles.append(p);
+  Request r;
+  r.verb = Verb::Today;
+  const auto lines = answer(s, r, now).out.split(QChar('\n'));
+  ASSERT_EQ(lines.size(), 7);
+  EXPECT_EQ(lines.at(0), QStringLiteral("Overdue"));
+  EXPECT_TRUE(lines.at(1).contains(QStringLiteral("Trace from device  (planned 2026-10-06 10:30)  (due 2026-10-05)")));
+  EXPECT_EQ(lines.at(3), QStringLiteral("Today"));
+  EXPECT_TRUE(lines.at(4).contains(QStringLiteral("Ship  (planned and due 2026-10-06)")));
+  EXPECT_TRUE(lines.at(5).contains(QStringLiteral("Triage  (planned 2026-10-06)  (due 2026-10-06 00:00)")));
+  s.language = QStringLiteral("ru");
+  r.verb = Verb::List;
+  const auto ru = answer(s, r, now).out;
+  EXPECT_TRUE(ru.contains(QStringLiteral("(план 2026-10-06 10:30)  (срок 2026-10-05)")));
+  EXPECT_TRUE(ru.contains(QStringLiteral("(план и срок 2026-10-06)")));
+  r.json = true;
+  const auto data = QJsonDocument::fromJson(answer(s, r, now).out.toUtf8()).array();
+  ASSERT_EQ(data.size(), 3);
+  EXPECT_EQ(data.at(0).toObject().value("title").toString(), p.tasks[0].title);
+}
+
+TEST(CliToday, AStandaloneReminderUsesItsLocalInstantWithoutBecomingAPlan) {
+  const auto clock = QDateTime::fromString("2026-10-06T00:15:00+14:00", Qt::ISODate);
+  const auto local = clock.toLocalTime();
+  ProfileData p{QStringLiteral("w"), QStringLiteral("Work"), {}, columns()};
+  p.tasks = {mkTask("A", "Review"), mkTask("B", "Ordinary alert"), mkTask("C", "Without time")};
+  p.tasks[0].local.reminder = true;
+  p.tasks[0].local.remindAt = clock;
+  p.tasks[1].local.remindAt = clock;
+  p.tasks[2].local.reminder = true;
+  EXPECT_EQ(todayTasks(p, local.date()), QVector<int>{0});
+  EXPECT_TRUE(todayTasks(p, local.date().addDays(1)).isEmpty());
+  const auto listed = taskLines(p, {0, 1, 2}, QStringLiteral("en"));
+  EXPECT_TRUE(listed.contains(QStringLiteral("Review  (reminder %1)").arg(local.toString("yyyy-MM-dd HH:mm"))));
+  EXPECT_TRUE(listed.contains(QStringLiteral("Ordinary alert\n")));
+  EXPECT_TRUE(listed.contains(QStringLiteral("Without time  (reminder without a time)")));
+  EXPECT_FALSE(listed.contains("planned"));
+  const auto listedRu = taskLines(p, {0}, QStringLiteral("ru"));
+  EXPECT_TRUE(listedRu.contains(QStringLiteral("напоминание %1").arg(local.toString("yyyy-MM-dd HH:mm"))));
+  const auto json = taskJson(p, p.tasks[0], local);
+  EXPECT_TRUE(json.value("reminder").toBool());
+  EXPECT_EQ(json.value("remindAt").toString(), clock.toString(Qt::ISODate));
+  EXPECT_TRUE(json.value("scheduledAt").isNull());
+  EXPECT_TRUE(json.value("dueAt").isNull());
+  EXPECT_FALSE(taskJson(p, p.tasks[1], local).contains("reminder"));
+  EXPECT_TRUE(taskJson(p, p.tasks[2], local).value("remindAt").isNull());
+}
+
 TEST(CliSnapshot, ReadsTheLanguage) {
   QJsonObject root;
   root.insert(QStringLiteral("schemaVersion"), heap::state::kSchemaVersion);
@@ -1435,13 +1733,13 @@ TEST_F(CliHeadlessTest, SchedDueEstSomedayChangeTheTask) {
     r.value = QStringLiteral("tomorrow 14:00");
     Response resp = execute(c, r, now);
     EXPECT_EQ(resp.exitCode, kExitOk) << qPrintable(resp.err);
-    EXPECT_EQ(resp.out, QStringLiteral("TASK-1: when → Wed, Oct 7, 14:00\n"));
-    EXPECT_EQ(execute(c, r, now).out, QStringLiteral("TASK-1: already so\n"));
+    EXPECT_EQ(resp.out, QStringLiteral("TASK-1 · Planned for Wed, Oct 7, 14:00\n"));
+    EXPECT_EQ(execute(c, r, now).out, QStringLiteral("TASK-1 · No changes\n"));
 
     r.verb = Verb::Due;
     r.value = QStringLiteral("2026-10-09");
     resp = execute(c, r, now);
-    EXPECT_EQ(resp.out, QStringLiteral("TASK-1: due → Fri, Oct 9\n")) << qPrintable(resp.err);
+    EXPECT_EQ(resp.out, QStringLiteral("TASK-1 · Due Fri, Oct 9\n")) << qPrintable(resp.err);
 
     r.verb = Verb::Est;
     r.value = QStringLiteral("1h30m");
@@ -1490,7 +1788,7 @@ TEST_F(CliHeadlessTest, DotFollowsTheBranchAndNoneClears) {
   r.value = QStringLiteral("none");
   r.branch = QStringLiteral("feature/TASK-1-login");
   const Response resp = execute(c, r, now);
-  EXPECT_EQ(resp.out, QStringLiteral("TASK-1: no longer planned for a day\n")) << qPrintable(resp.err);
+  EXPECT_EQ(resp.out, QStringLiteral("TASK-1 · Removed the planned date\n")) << qPrintable(resp.err);
   EXPECT_FALSE(c.taskById(QStringLiteral("TASK-1")).value(QStringLiteral("scheduledAt")).toDateTime().isValid());
 
   r.branch = QStringLiteral("main");
@@ -1501,7 +1799,7 @@ TEST_F(CliHeadlessTest, DotFollowsTheBranchAndNoneClears) {
   r.verb = Verb::Someday;
   r.taskId = QStringLiteral("TASK-1");
   r.value = QStringLiteral("off");
-  EXPECT_EQ(execute(c, r, now).out, QStringLiteral("TASK-1: already so\n"));
+  EXPECT_EQ(execute(c, r, now).out, QStringLiteral("TASK-1 · No changes\n"));
 }
 
 TEST_F(CliHeadlessTest, SyncRepliesOnlyAfterTheWorkerAndSaveFinish) {

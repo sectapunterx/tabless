@@ -32,6 +32,14 @@ Item {
     signal canceled()
 
     property var _prevFocus: null
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() {
+            rd._prevFocus = null;
+            rd.cancel();
+        }
+    }
+    onVisibleChanged: if (!visible && rd.active) rd.cancel()
 
     function begin(id, label, carry) {
         rd.carry = carry !== false;
@@ -56,7 +64,7 @@ Item {
         rd.hint = "";
         const back = rd._prevFocus;
         rd._prevFocus = null;
-        if (back && back.forceActiveFocus) back.forceActiveFocus();
+        if (back && back.enabled && back.visible && back.forceActiveFocus) back.forceActiveFocus();
     }
     function cancel() {
         if (!rd.active) return;
@@ -96,9 +104,9 @@ Item {
         id: ghost
         objectName: "reschedule-ghost"
         visible: rd.active && rd.carry
-        x: Math.min(rd.width - width, rd.px + Theme.spMd)
-        y: Math.min(rd.height - height - hintBox.height - Theme.spXs, rd.py + Theme.spMd)
-        width: Math.min(Theme.px(220), ghostText.implicitWidth + 2 * Theme.spMd)
+        x: Math.max(0, Math.min(rd.width - width, rd.px + Theme.spMd))
+        y: Math.max(0, Math.min(rd.height - height - hintBox.height - Theme.spXs, rd.py + Theme.spMd))
+        width: Math.min(rd.width, Theme.px(220), ghostText.implicitWidth + 2 * Theme.spMd)
         height: Theme.px(24)
         radius: Theme.radiusSm
         color: Theme.panel3
@@ -122,9 +130,10 @@ Item {
         id: hintBox
         objectName: "reschedule-hint"
         visible: rd.active && rd.hint.length > 0
-        x: ghost.x
-        y: rd.carry ? ghost.y + ghost.height + Theme.spXs : Math.min(rd.height - height, rd.py + Theme.spMd)
-        width: hintText.implicitWidth + 2 * Theme.spMd
+        x: Math.max(0, Math.min(rd.width - width, ghost.x))
+        y: rd.carry ? ghost.y + ghost.height + Theme.spXs
+            : Math.max(0, Math.min(rd.height - height, rd.py + Theme.spMd))
+        width: Math.min(rd.width, hintText.implicitWidth + 2 * Theme.spMd)
         height: Theme.px(22)
         radius: Theme.radiusSm
         color: rd.ok ? Theme.accentSoft : Theme.panel2
@@ -134,6 +143,8 @@ Item {
             id: hintText
             objectName: "reschedule-hint-text"
             anchors.centerIn: parent
+            width: Math.max(0, parent.width - 2 * Theme.spMd)
+            elide: Text.ElideRight
             text: rd.hint
             textFormat: Text.PlainText
             color: rd.ok ? Theme.accentStrong : Theme.textDim

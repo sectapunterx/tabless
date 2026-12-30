@@ -4,6 +4,8 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QElapsedTimer>
+#include <QFontMetrics>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QMenu>
@@ -50,15 +52,25 @@ class TrayBackend : public NotificationCenter {
       return;
     }
     m_tray = new QSystemTrayIcon(trayIcon(), this);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0) && !defined(Q_OS_MACOS)
+    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this]() {
+      m_tray->setIcon(trayIcon());
+    });
+#endif
     m_tray->setToolTip(heap::build::productTitle());
 
     // Context menu so the app is controllable while running windowless (the
     // window hides to the tray on close). QMenu needs QtWidgets, which the app
-    // already links. Parented to no widget — QSystemTrayIcon owns it via
-    // setContextMenu. The items come from the app (setTrayMenu), refreshed
+    // already links. The backend owns the menu, not QSystemTrayIcon.
+    // The items come from the app (setTrayMenu), refreshed
     // each time it opens so the timer and the next meeting are current.
     auto* menu = new QMenu();
-    connect(menu, &QMenu::aboutToShow, this, &NotificationCenter::trayMenuAboutToShow, Qt::DirectConnection);
+    connect(menu, &QMenu::aboutToShow, this, [this]() {
+      m_click.stop();
+      m_opening = true;
+      emit trayMenuAboutToShow();
+      m_opening = false;
+    });
     m_tray->setContextMenu(menu);
     m_menu = menu;
     setTrayMenu(QStringLiteral("Tabless"),
@@ -73,10 +85,16 @@ class TrayBackend : public NotificationCenter {
     connect(&m_click, &QTimer::timeout, this, &NotificationCenter::companionRequested);
     connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
       if(reason == QSystemTrayIcon::Trigger) {
-        m_click.start(QGuiApplication::styleHints()->mouseDoubleClickInterval());
+        // Some shells also send a final release after DoubleClick.
+        if(!m_doubleClick.isValid() || m_doubleClick.elapsed() > 100) {
+          m_click.start(QGuiApplication::styleHints()->mouseDoubleClickInterval());
+        }
       } else if(reason == QSystemTrayIcon::DoubleClick) {
         m_click.stop();
+        m_doubleClick.start();
         emit showWindowRequested();
+      } else if(reason == QSystemTrayIcon::Context) {
+        m_click.stop();
       }
     });
     connect(m_tray, &QSystemTrayIcon::messageClicked, this, [this]() {
@@ -95,30 +113,49 @@ class TrayBackend : public NotificationCenter {
   }
 
   void setTrayMenu(const QString& header, const QVector<TrayItem>& items) override {
-    if(!m_menu) {
+    // Never move an action under a pointer on a timer tick. The next open
+    // pulls a fresh snapshot through trayMenuAboutToShow.
+    if(!m_menu || (!m_opening && m_menu->isVisible())) {
       return;
     }
     m_menu->clear();
     QAction* head = m_menu->addAction(header);
     head->setEnabled(false);
+    const QFontMetrics metrics = m_menu->fontMetrics();
+    const auto label = [&metrics](const QString& text, int em) {
+      // Imported titles may contain tabs, line breaks and literal ampersands.
+      // Only our own separator may enter QMenu's shortcut column.
+      return metrics.elidedText(text.simplified(), Qt::ElideRight, metrics.height() * em).replace(QLatin1Char('&'), QStringLiteral("&&"));
+    };
     for(const TrayItem& item : items) {
       if(item.id.isEmpty() && item.text.isEmpty()) {
         m_menu->addSeparator();
         continue;
       }
       // "text<Tab>hint": QMenu puts the hint in the key column on the right.
-      QAction* a = m_menu->addAction(item.hint.isEmpty() ? item.text : item.text + QLatin1Char('\t') + item.hint);
+      QString title = label(item.text, 26);
+      if(!item.hint.isEmpty()) {
+        title += QLatin1Char('\t') + label(item.hint, 20);
+      }
+      QAction* a = m_menu->addAction(title);
       a->setEnabled(item.enabled);
       const QString id = item.id;
-      connect(a, &QAction::triggered, this, [this, id]() {
-        if(id == QLatin1String("open")) {
-          emit showWindowRequested();
-        } else if(id == QLatin1String("quit")) {
-          emit quitRequested();
-        } else {
-          emit trayItemTriggered(id);
-        }
-      });
+      // Opening the target or stopping a timer may immediately rebuild the
+      // menu. Dispatch once Qt has finished processing the QAction.
+      connect(
+          a,
+          &QAction::triggered,
+          this,
+          [this, id]() {
+            if(id == QLatin1String("open")) {
+              emit showWindowRequested();
+            } else if(id == QLatin1String("quit")) {
+              emit quitRequested();
+            } else {
+              emit trayItemTriggered(id);
+            }
+          },
+          Qt::QueuedConnection);
     }
   }
 
@@ -150,6 +187,8 @@ class TrayBackend : public NotificationCenter {
 
  private:
   QTimer m_click;
+  QElapsedTimer m_doubleClick;
+  bool m_opening = false;
   QSystemTrayIcon* m_tray{};
   QMenu* m_menu{};
   QString m_lastId;

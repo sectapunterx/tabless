@@ -16,7 +16,8 @@ var GROUPS = ["surfaces", "lines", "text", "accent", "alerts", "overlay",
               "priority", "status", "events", "syntax",
               "editor", "markdown"];
 
-// heap 2 surfaces (APP-259) that only the built-ins name; not in the editor.
+// Optional surfaces carried through copies and JSON. Older themes without
+// these keys derive them in Theme.qml.
 var EXTRA_KEYS = ["card", "cardHover", "nav", "meetingBg"];
 
 var TOKENS = [
@@ -384,8 +385,7 @@ function resolve(id, customThemes, slot) {
         var v = t.colors ? t.colors[k] : undefined;
         colors[k] = isHex(v) ? v : base.colors[k];
     }
-    // heap 2 surfaces a built-in names (APP-259) ride along; a theme without
-    // them leaves them undefined and Theme derives them.
+    // Keep an omitted surface undefined so Theme can derive it.
     for (var j = 0; j < EXTRA_KEYS.length; j++) {
         var x = t.colors ? t.colors[EXTRA_KEYS[j]] : undefined;
         if (isHex(x)) colors[EXTRA_KEYS[j]] = x;
@@ -404,6 +404,12 @@ function validateTheme(obj) {
     for (var i = 0; i < TOKENS.length; i++) {
         var k = TOKENS[i].key;
         if (isHex(src[k])) { colors[k] = src[k].toLowerCase(); n++; }
+    }
+    // exportJson includes the card, navigation and meeting colours even
+    // though the editor only lists the main tokens.
+    for (var j = 0; j < EXTRA_KEYS.length; j++) {
+        var extra = EXTRA_KEYS[j];
+        if (isHex(src[extra])) { colors[extra] = src[extra].toLowerCase(); n++; }
     }
     if (n === 0) return null;
     var name = typeof obj.name === "string" && obj.name.trim().length ? obj.name.trim().slice(0, 60) : "";

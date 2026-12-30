@@ -19,6 +19,7 @@ class InlineCodeFrames : public QObject {
   Q_PROPERTY(QQuickTextDocument* target READ target WRITE setTarget NOTIFY targetChanged)
   Q_PROPERTY(QString family READ family WRITE setFamily NOTIFY familyChanged)
   Q_PROPERTY(QVariantList rects READ rects NOTIFY rectsChanged)
+  Q_PROPERTY(QVariantList links READ links NOTIFY linksChanged)
 
  public:
   explicit InlineCodeFrames(QObject* parent = nullptr);
@@ -39,6 +40,10 @@ class InlineCodeFrames : public QObject {
     return m_rects;
   }
 
+  QVariantList links() const {
+    return m_links;
+  }
+
   // Measure again now (the text's width changed).
   Q_INVOKABLE void refresh();
 
@@ -46,6 +51,7 @@ class InlineCodeFrames : public QObject {
   void targetChanged();
   void familyChanged();
   void rectsChanged();
+  void linksChanged();
 
  private:
   void schedule();
@@ -53,5 +59,6 @@ class InlineCodeFrames : public QObject {
   QPointer<QQuickTextDocument> m_target;
   QString m_family;
   QVariantList m_rects;
+  QVariantList m_links;
   QTimer m_timer;
 };

@@ -50,12 +50,14 @@
 #include "integrations/StatusMap.h"
 #include "integrations/StatusTime.h"
 #include "integrations/SyncState.h"
+#include "integrations/TrackerAccess.h"
 #include "integrations/TrackerConnections.h"
 #include "integrations/TrackerEstimate.h"
 #include "integrations/TrackerFields.h"
 #include "integrations/TrackerImages.h"
 #include "integrations/TrackerMerge.h"
 #include "keys/KeyNames.h"
+#include "local/DisplayDates.h"
 #include "local/Effective.h"
 #include "local/IssueIndex.h"
 #include "local/Priority.h"
@@ -97,6 +99,7 @@
 #include "safety/SafetyText.h"
 #include "storage/AsyncSaver.h"
 #include "storage/Attachments.h"
+#include "storage/LocalReset.h"
 #include "storage/Snapshots.h"
 #include "storage/StateIO.h"
 #include "sync/GitSyncPolicy.h"
@@ -145,6 +148,7 @@
 #include <QStorageInfo>
 #include <QSysInfo>
 #include <QSystemTrayIcon>
+#include <QTextBoundaryFinder>
 #include <QThread>
 #include <QTime>
 #include <QUrl>
@@ -273,27 +277,31 @@ const QHash<QString, I18nEntry>& i18nTable() {
   static const QHash<QString, I18nEntry> table = {
       {"selection.invalidFilter", {"Fix “%1” in the filter before selecting tasks.", "Исправьте «%1» в фильтре, чтобы выделить задачи."}},
       {"selection.deleteChanged",
-       {"The selection or its contents changed. Nothing was deleted. Review the selection and try again.",
-        "Выборка или её содержимое изменились. Ничего не удалено. Проверьте выборку и повторите."}},
-      {"task.created", {"Created: %1", "Создано: %1"}},
-      {"task.idTaken", {"%1 already exists — pick another id", "%1 уже занят — выберите другой id"}},
-      {"task.otherProfile", {"%1 was not saved: it belongs to another profile", "%1 не сохранена: она из другого профиля"}},
-      {"task.deleted", {"Deleted: %1", "Удалена: %1"}},
-      {"task.restored", {"Restored: %1", "Восстановлена: %1"}},
+       {"The selected tasks or their contents changed. Nothing was deleted. Check your selection and try again.",
+        "Набор задач или их содержимое изменились. Ничего не удалено. Проверьте выбранные задачи и повторите."}},
+      {"task.created", {"Created task %1", "Создана задача %1"}},
+      {"task.idTaken", {"The task key %1 is already in use. Choose another key.", "Ключ %1 уже занят. Введите другой ключ."}},
+      {"task.otherProfile",
+       {"Couldn’t save %1. Open the task in its original profile and try again.",
+        "Задача %1 из другого профиля. Откройте её в исходном профиле, чтобы сохранить правки."}},
+      {"task.deleted", {"Deleted task %1", "Удалена задача %1"}},
+      {"task.restored", {"Restored task %1", "Задача %1 восстановлена"}},
       {"task.moved", {"%1 → %2", "%1 → %2"}},
-      {"sync.summary", {"%1: %2 new · %3 updated", "%1: %2 новых · %3 обновлено"}},
-      {"sync.upToDate", {"%1 is up to date", "%1 — без изменений"}},
+      {"sync.summary", {"%1 · New tasks (%2) · Updated (%3)", "%1 · Новые задачи (%2) · Обновлено (%3)"}},
+      {"sync.upToDate", {"%1 is up to date", "%1 · Без изменений"}},
       // APP-180: the new tickets by name, three at most, then how many more.
-      {"sync.summaryNamed", {"%1: %2 new — %3 · %4 updated", "%1: %2 новых — %3 · %4 обновлено"}},
+      {"sync.summaryNamed", {"%1 · New tasks (%2) — %3 · Updated (%4)", "%1 · Новые задачи (%2) — %3 · Обновлено (%4)"}},
       {"sync.newMore", {"%1 more", "ещё %1"}},
-      {"sync.newTickets", {"%1 · New tickets (%2)", "%1 · Новые задачи (%2)"}},
+      {"sync.updatedOnly", {"%1 · Updated tasks (%2)", "%1 · Обновлённые задачи (%2)"}},
+      {"sync.newTickets", {"%1 · New tasks (%2)", "%1 · Новые задачи (%2)"}},
       {"shortcut.log.open.label", {"Event log", "Журнал событий"}},
       {"shortcut.log.open.desc",
-       {"What the notices said lately: syncs, new tickets, refusals, errors.",
-        "Что говорили уведомления: синхронизации, новые тикеты, отказы, ошибки."}},
+       {"Review recent notifications about syncs, new tasks and errors.",
+        "Последние уведомления о синхронизации, новых задачах и ошибках."}},
       {"ticket.noLink", {"No issue link on this task", "У задачи нет ссылки на тикет"}},
       {"link.refused",
-       {"Not opened: only web and mail links open from Tabless", "Не открыто: из Tabless открываются только веб-ссылки и почта"}},
+       {"Couldn’t open this link. Tabless supports only web and email links.",
+        "Ссылка не открыта. Tabless поддерживает только веб-адреса и ссылки на почту."}},
       {"ticket.notConnected", {"Connect this tracker to read its comments", "Подключите трекер, чтобы читать комментарии"}},
       {"notes.untitled", {"Untitled note", "Без названия"}},
       {"notes.inbox", {"Inbox", "Входящие"}},
@@ -301,51 +309,55 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"undo.deleteSeries", {"Series restored", "Серия восстановлена"}},
       {"undo.deleteFollowing", {"Following events restored", "Последующие события восстановлены"}},
       {"undo.deleteOccurrence", {"Event restored", "Событие восстановлено"}},
-      {"update.available", {"Version %1 is ready. Update when it suits you.", "Версия %1 готова. Обновите, когда будет удобно."}},
-      {"update.ready", {"%1 downloaded, SHA-256 checksum verified", "%1 скачано, контрольная сумма SHA-256 проверена"}},
+      {"update.available", {"Version %1 is available", "Доступна версия %1"}},
+      {"update.ready", {"Version %1 downloaded. The SHA-256 checksum matches.", "Версия %1 скачана. Контрольная сумма SHA-256 совпала."}},
       {"update.upToDate", {"You're up to date", "У вас последняя версия"}},
-      {"update.channel.available", {"A new %1 build is out: %2", "Есть новая %1-сборка: %2"}},
-      {"update.channel.upToDate", {"This is the latest %1 build", "Это последняя %1-сборка"}},
-      {"update.failed", {"Update check failed", "Не удалось проверить обновления"}},
+      {"update.channel.available", {"New build on the %1 channel · %2", "Доступна новая сборка канала %1 · %2"}},
+      {"update.channel.upToDate", {"You have the latest build on the %1 channel", "У вас последняя сборка канала %1"}},
+      {"update.failed", {"Couldn’t check for updates. Try again later.", "Не удалось проверить обновления. Повторите позже."}},
       {"task.recurs", {"next one %1", "следующая — %1"}},
-      {"task.noOpenColumn", {"Add an open column before creating a task.", "Сначала добавьте колонку для незавершённых задач."}},
-      {"timer.switched", {"Timer on %1 stopped · %2", "Таймер на %1 остановлен · %2"}},
+      {"task.noOpenColumn", {"Add a column for open tasks before creating a task.", "Сначала добавьте колонку для открытых задач."}},
+      {"timer.switched", {"Stopped the timer for %1 · %2", "Таймер задачи %1 остановлен · %2"}},
       {"dur.hm", {"%1 h %2 min", "%1 ч %2 мин"}},
       {"dur.m", {"%1 min", "%1 мин"}},
-      {"task.fromTemplate", {"Created from template: %1", "Создано по шаблону: %1"}},
+      {"task.fromTemplate", {"Created a task from the “%1” template", "Задача создана по шаблону «%1»"}},
       {"recovery.saved", {"Recovery log saved", "Журнал восстановления сохранён"}},
       {"recovery.empty", {"No recovery log to export", "Журнал восстановления пуст"}},
       {"update.checking", {"Checking for updates…", "Проверка обновлений…"}},
       {"update.downloading", {"Downloading %1…", "Скачивание %1…"}},
       {"update.verifying", {"Checking the SHA-256 checksum…", "Проверка контрольной суммы SHA-256…"}},
       {"update.verified",
-       {"%1 is downloaded. Its SHA-256 checksum matches the one published with the release, so the file is "
-        "intact and exactly what was released: %2",
-        "%1 скачано. Контрольная сумма SHA-256 совпала с опубликованной в релизе — файл целый и именно тот, "
-        "что был выпущен: %2"}},
+       {"Version %1 downloaded. The checksum matches the release.\nSHA-256 · %2",
+        "Версия %1 скачана. Контрольная сумма совпала с указанной в релизе.\nSHA-256 · %2"}},
       {"update.mismatch",
-       {"Update not installed: the file's SHA-256 checksum does not match the release's. It was deleted; try "
-        "again later or download from the release page.",
-        "Обновление не установлено: контрольная сумма SHA-256 файла не совпала с опубликованной в релизе. Файл "
-        "удалён; попробуйте позже или скачайте со страницы релиза."}},
+       {"Update not installed. The SHA-256 checksum didn’t match. Download the update again.",
+        "Обновление не установлено. Контрольная сумма SHA-256 не совпала. Скачайте обновление заново."}},
       {"update.noChecksum",
-       {"Update not installed: the release publishes no SHA-256 checksum for this file, so it cannot be checked.",
-        "Обновление не установлено: в релизе нет контрольной суммы SHA-256 для этого файла, проверить его нельзя."}},
-      {"update.downloadFailed", {"Download failed: %1", "Не удалось скачать: %1"}},
-      {"update.installing", {"Installing — Tabless will restart…", "Установка — Tabless перезапустится…"}},
-      {"update.installFailed", {"Could not install the update: %1", "Не удалось установить обновление: %1"}},
-      {"update.installed", {"Updated to %1", "Обновлено до %1"}},
-      {"sync.noTracker", {"Connect a tracker in Settings → Trackers first", "Сначала подключите трекер в разделе Настройки → Трекеры"}},
+       {"The release has no SHA-256 checksum for this file. Tabless couldn’t verify or install the update.",
+        "В релизе нет контрольной суммы SHA-256 для этого файла. Tabless не смог проверить и установить обновление."}},
+      {"update.downloadFailed",
+       {"Couldn’t download the update. Check your connection and try again.",
+        "Не удалось скачать обновление. Проверьте соединение и повторите попытку."}},
+      {"update.noPackage",
+       {"The release has no update for this installation. Check for updates later.",
+        "В релизе нет файла для этой сборки. Проверьте обновления позже."}},
+      {"update.writeFailed",
+       {"Couldn’t save the update. Check disk space and write permissions, then try again.",
+        "Не удалось сохранить обновление. Проверьте место на диске и права на запись, затем повторите попытку."}},
+      {"update.installing", {"Installing the update. Tabless will restart…", "Устанавливаем обновление. Tabless перезапустится…"}},
+      {"update.installFailed", {"Update error · %1", "Ошибка при обновлении · %1"}},
+      {"update.installed", {"Tabless updated to version %1", "Tabless обновлён до версии %1"}},
+      {"sync.noTracker", {"Connect a tracker in Settings → Trackers.", "Подключите трекер в разделе «Настройки → Трекеры»."}},
       {"sync.failed", {"%1 sync failed: %2", "%1: синхронизация не удалась — %2"}},
       // A feature paused after failing works again / was switched off (2026-10-21).
-      {"pause.resumed", {"%1 works again", "%1 снова работает"}},
-      {"pause.switchedOff", {"%1 switched off. On again in Settings.", "%1: выключено. Включить снова — в Настройках."}},
+      {"pause.resumed", {"%1 · Resumed", "%1 · Пауза снята"}},
+      {"pause.switchedOff", {"%1 is off. You can turn it back on in Settings.", "%1 отключено. Включить снова можно в настройках."}},
       {"feature.codeowners", {"CODEOWNERS", "CODEOWNERS"}},
       {"feature.mrThreads", {"Waiting on me", "«Ждут меня»"}},
-      {"feature.prFacts", {"PR state of my branches", "PR моих веток"}},
-      {"feature.trackerImages", {"Tracker pictures", "Картинки из трекера"}},
+      {"feature.prFacts", {"Merge and pull requests for my branches", "Статус запросов на слияние в моих ветках"}},
+      {"feature.trackerImages", {"Tracker images", "Изображения из трекера"}},
       {"feature.sync", {"%1 sync", "Синхронизация %1"}},
-      {"feature.live", {"%1 live updates", "Живые обновления %1"}},
+      {"feature.live", {"Frequent checks for %1", "Быстрые проверки %1"}},
       {"feature.ci", {"%1 CI", "CI из %1"}},
       {"feature.edit", {"Edits in %1", "Правки в %1"}},
       {"feature.calendar", {"Calendar “%1”", "Календарь «%1»"}},
@@ -357,134 +369,149 @@ const QHash<QString, I18nEntry>& i18nTable() {
        {"Signing in with a password is not available for this integration", "Вход по паролю для этой интеграции недоступен"}},
       {"int.needUrl", {"Enter the %1 server URL first", "Сначала укажите адрес сервера %1"}},
       {"int.signInFailed", {"%1 sign-in failed: %2", "%1: вход не удался — %2"}},
-      {"int.unknown", {"Unknown integration", "Неизвестная интеграция"}},
-      {"int.notConfigured", {"%1 is not fully configured", "%1 настроен не полностью"}},
+      {"int.unknown", {"Unknown service", "Неизвестный сервис"}},
+      {"int.notConfigured", {"Finish setting up the connection to %1.", "Завершите настройку подключения к %1."}},
       {"int.needs", {"%1 needs %2", "%1: нужно заполнить %2"}},
       {"int.noSite",
-       {"%1 sign-in granted no site — for a self-hosted Jira, fill in Advanced and press Connect",
-        "%1: вход не дал доступа ни к одному сайту — для своего Jira заполните «Дополнительно» и нажмите «Подключить»"}},
+       {"%1 didn’t grant access to any sites. For self-hosted Jira, choose “Self-hosted or token” and enter the server URL.",
+        "%1 не предоставил доступ к сайтам. Для корпоративной Jira выберите «Свой сервер или токен» и укажите адрес сервера."}},
       {"int.browserConnectedSite", {"%1 connected via browser — %2", "%1 подключён через браузер — %2"}},
       {"int.noBrowser", {"Browser sign-in is not available for this integration", "Вход через браузер для этой интеграции недоступен"}},
       {"int.noOAuthApp",
-       {"No OAuth app configured — add a client ID under Advanced first",
-        "OAuth-приложение не настроено — добавьте client ID в разделе «Дополнительно»"}},
+       {"Browser sign-in requires an OAuth client ID. Add it in the connection settings.",
+        "Для входа через браузер нужен Client ID приложения OAuth. Укажите его в настройках подключения."}},
       {"int.needSecret",
-       {"%1 browser sign-in needs an OAuth client secret — add one under Advanced",
-        "%1: для входа через браузер нужен client secret — добавьте его в разделе «Дополнительно»"}},
+       {"To sign in to %1 through a browser, add the OAuth client secret in the connection settings.",
+        "Для входа в %1 через браузер укажите Client secret приложения OAuth в настройках подключения."}},
       {"int.needQt",
-       {"%1 browser sign-in needs Qt 6.9 or newer — use an access token",
-        "%1: вход через браузер требует Qt 6.9 или новее — используйте токен доступа"}},
-      {"int.deviceCode", {"%1: open %2 and enter code %3", "%1: откройте %2 и введите код %3"}},
+       {"This build needs Qt 6.9 or later for %1 browser sign-in. Use an access token instead.",
+        "Версия Tabless с Qt до 6.9 не поддерживает вход в %1 через браузер. Используйте токен доступа."}},
+      {"int.deviceCode", {"To sign in to %1, open %2 and enter code %3.", "Чтобы войти в %1, откройте %2 и введите код %3."}},
       {"int.browserConnected", {"%1 connected via browser", "%1 подключён через браузер"}},
-      {"int.signedInNeeds", {"%1 signed in — now fill in %2", "%1: вход выполнен — теперь заполните %2"}},
-      {"int.browserStarting", {"Starting %1 browser sign-in…", "Запуск входа в %1 через браузер…"}},
-      {"int.browserOpening", {"Opening browser for %1 — OAuth redirect: %2", "Открываю браузер для %1 — OAuth redirect: %2"}},
-      {"git.noRepo",
-       {"No git repository configured — add one in Settings › Git", "Git-репозиторий не настроен — добавьте его в Настройки › Git"}},
+      {"int.signedInNeeds",
+       {"Signed in to %1. Complete these fields to finish connecting · %2", "Вход в %1 выполнен. Для подключения заполните поля %2."}},
+      {"int.browserStarting", {"Opening the browser to sign in to %1…", "Открываем браузер для входа в %1…"}},
+      {"git.noRepo", {"Add a repository in Settings → Git.", "Добавьте репозиторий в разделе «Настройки → Git»."}},
       {"git.noBranchName", {"Could not derive a branch name for %1", "Не удалось составить имя ветки для %1"}},
-      {"git.branchFailed", {"Branch create failed: %1", "Не удалось создать ветку: %1"}},
+      {"git.branchFailed", {"Couldn’t create the branch. %1", "Не удалось создать ветку. %1"}},
       {"git.branchCreated", {"Created branch %1", "Создана ветка %1"}},
-      {"contacts.updated", {"%1: %2 contact(s) updated", "%1: обновлено контактов — %2"}},
+      {"contacts.updated", {"%1 · Contacts updated · %2", "%1 · Обновлено контактов — %2"}},
       {"event.editUndone", {"Event change undone: %1", "Изменение события отменено: %1"}},
       {"event.cannotMoveSeries",
-       {"This repeat rule can't be moved by dragging — change the days in the editor",
-        "Это правило повтора нельзя перенести перетаскиванием — измените дни в редакторе"}},
+       {"Open the event editor to change which days this series repeats on.",
+        "Для такой серии дни повторения меняются в редакторе встречи."}},
       {"event.noteOccurrence",
        {"Reopen the meeting to select the exact occurrence.", "Откройте нужную встречу ещё раз, чтобы выбрать точную дату."}},
       {"event.badRule",
-       {"Repeat rule not supported, saved as a single event: %1", "Правило повтора не поддерживается, сохранено одно событие: %1"}},
-      {"task.idRequired", {"A task needs an id", "У задачи должен быть id"}},
-      {"task.titleRequired", {"A task needs a title", "У задачи должен быть заголовок"}},
-      {"task.idInvalid", {"“%1” can't be an id — no spaces or slashes", "«%1» не подходит для id — без пробелов и слэшей"}},
+       {"Saved a single event. Tabless doesn’t support the repeat rule “%1”.",
+        "Сохранена только одна встреча. Tabless не поддерживает правило повтора «%1»."}},
+      {"task.idRequired", {"Enter a task key.", "Введите ключ задачи."}},
+      {"task.titleRequired", {"Enter a task title.", "Введите название задачи."}},
+      {"task.idInvalid", {"Remove spaces, / and \\ from the key “%1”.", "Уберите пробелы, / и \\ из ключа «%1»."}},
       {"task.recoveredEdit", {"Recovered draft · %1", "Восстановленная правка · %1"}},
       {"task.recoveryCopy",
        {"The task changed elsewhere. Your edits are in the note “%1”.",
         "Задача изменилась в другом месте. Ваши правки сохранены в заметке «%1»."}},
-      {"task.editUndone", {"Edit undone: %1", "Правка отменена: %1"}},
-      {"task.createUndone", {"Creation undone: %1", "Создание отменено: %1"}},
+      {"task.editUndone", {"Edit undone · %1", "Правка отменена · %1"}},
+      {"task.createUndone", {"Undid the creation of task %1", "Создание задачи %1 отменено"}},
       // The local layer (APP-236…241, 251).
-      {"local.waitsOn", {"%1 waits on %2 — still open", "%1 ждёт %2 — ещё открыто"}},
-      {"local.draftCopied", {"Draft copied — paste it into the ticket", "Черновик скопирован — вставьте его в тикет"}},
+      {"local.waitsOn", {"%1 · Still blocked by open tasks · %2", "%1 · Блокирующие задачи ещё открыты — %2"}},
+      {"local.draftCopied", {"Draft copied", "Черновик скопирован"}},
       {"draft.notAllowed",
-       {"Sync the ticket and allow comments in its tracker settings.", "Обновите тикет и разрешите комментарии в настройках трекера."}},
+       {"Refresh the issue and check that posting comments is enabled in the tracker settings.",
+        "Обновите тикет и проверьте, разрешена ли отправка комментариев в настройках трекера."}},
       {"draft.posted", {"Comment published", "Комментарий опубликован"}},
       {"draft.unknown",
-       {"No confirmation. Check the ticket before sending again.", "Нет подтверждения. Проверьте тикет перед повторной отправкой."}},
+       {"Couldn’t confirm the post. Check the issue comments before sending it again.",
+        "Не удалось подтвердить публикацию. Проверьте комментарии в тикете перед повторной отправкой."}},
       {"draft.format",
-       {"Jira cannot preserve this formatting. Draft saved.", "Jira не сможет сохранить форматирование. Черновик сохранён."}},
-      {"draft.failed", {"Comment not confirmed. Draft saved. %1", "Публикация не подтверждена. Черновик сохранён. %1"}},
-      {"local.draftCleared", {"Draft cleared", "Черновик очищен"}},
-      {"local.notesCopied", {"Notes copied to the note “%1”", "Заметки скопированы в заметку «%1»"}},
+       {"Jira can’t preserve this formatting. The draft is saved in Tabless.",
+        "Форматирование несовместимо с Jira. Черновик сохранён в Tabless."}},
+      {"draft.failed",
+       {"Couldn’t confirm the post. Your draft is saved in Tabless. %1", "Публикация не подтверждена. Черновик сохранён в Tabless. %1"}},
+      {"local.draftCleared", {"Draft deleted", "Черновик удалён"}},
+      {"local.draftRestored", {"Draft restored", "Черновик восстановлен"}},
+      {"local.notesCopied", {"Created note “%1”", "Создана заметка «%1»"}},
       {"local.notesFrom", {"From the notes of task %1", "Из заметок задачи %1"}},
       {"local.tagRenamed", {"Tag #%1 → #%2", "Метка #%1 → #%2"}},
-      {"local.tagDeleted", {"Tag #%1 removed from %2 card(s)", "Метка #%1 снята с карточек: %2"}},
-      {"local.itemToCard", {"%1: now a card of its own", "%1: теперь своя карточка"}},
-      {"local.cardBack", {"%1 is a list item again", "%1 снова пункт списка"}},
-      {"local.blockCycle", {"%1 already blocks %2: the link would make a loop", "%1 уже блокирует %2: связь замкнула бы круг"}},
-      {"local.cardBackTimed", {"%1 has tracked time: it stays a card", "У %1 есть учтённое время: она остаётся карточкой"}},
+      {"local.tagDeleted", {"Removed #%1 · Cards affected · %2", "Метка #%1 снята · Карточек — %2"}},
+      {"local.itemToCard", {"Created task %1 from the checklist item", "Из пункта списка создана задача %1"}},
+      {"local.cardBack", {"Turned task %1 back into a checklist item", "Задача %1 снова стала пунктом списка"}},
+      {"local.blockCycle",
+       {"%1 already blocks %2. Linking them the other way would create a cycle.",
+        "Задача %1 уже блокирует %2. Обратная связь создала бы цикл."}},
+      {"local.cardBackTimed",
+       {"%1 has tracked time and can’t be converted back to a checklist item.",
+        "В задаче %1 учтено время. Её нельзя вернуть в список пунктов."}},
       {"local.cardBackRefused",
-       {"%1 holds its own text, labels or links: it stays a card", "В %1 есть свой текст, метки или связи: она остаётся карточкой"}},
+       {"%1 has text, labels or links. Tabless kept it as a task to preserve that information.",
+        "В задаче %1 есть текст, метки или связи. Чтобы их сохранить, Tabless оставил задачу на доске."}},
       {"local.relatedAmbiguous",
        {"Several tasks match “%1”. Paste the full ticket URL.", "По «%1» найдено несколько задач. Вставьте полный адрес тикета."}},
-      {"local.relatedNotFound", {"No task or link like “%1”", "Нет задачи или ссылки «%1»"}},
+      {"local.relatedNotFound", {"No tasks or links match “%1”.", "По запросу «%1» нет задач или ссылок."}},
       // audit-tasks: toasts for operations that became undoable.
       {"scratch.conflict",
        {"Scratchpad changed elsewhere. Your edits are in the note “%1”.", "Черновик уже изменился. Ваши правки сохранены в заметке «%1»."}},
       {"capture.private", {"Saved in Tabless", "Сохранено в Tabless"}},
-      {"undo.changedSince", {"Can't undo that — it has been changed since", "Нельзя отменить — это уже изменили после"}},
+      {"undo.changedSince",
+       {"Can’t undo this action because the data has changed since then.",
+        "Не удалось отменить действие. После него данные снова изменились."}},
       {"undo.column", {"Column change undone: %1", "Изменение колонки отменено: %1"}},
       {"undo.schedule", {"Scheduling undone: %1", "Планирование отменено: %1"}},
       {"undo.deadline", {"Due date change undone: %1", "Изменение срока отменено: %1"}},
       // Drag-to-reschedule (APP-249).
-      {"reschedule.scheduled", {"%1: when → %2", "%1: когда → %2"}},
-      {"reschedule.due", {"%1: due → %2", "%1: срок → %2"}},
-      {"reschedule.scheduledCleared", {"%1: no longer planned for a day", "%1: больше не запланировано на день"}},
-      {"reschedule.dueCleared", {"%1: due date removed", "%1: срок снят"}},
-      {"reschedule.localOnly", {"changed here only, not in the tracker", "изменено только здесь, не в трекере"}},
+      {"reschedule.scheduled", {"%1 · Planned for %2", "%1 · В плане на %2"}},
+      {"reschedule.due", {"%1 · Due %2", "%1 · Срок — %2"}},
+      {"reschedule.scheduledCleared", {"%1 · Removed the planned date", "%1 · Дата в плане снята"}},
+      {"reschedule.dueCleared", {"%1 · Due date removed", "%1 · Срок снят"}},
+      {"reschedule.localOnly", {"in Tabless only", "только в Tabless"}},
       {"reschedule.block", {"%1: %2–%3", "%1: %2–%3"}},
-      {"undo.carry", {"Carry undone", "Перенос отменён"}},
+      {"reschedule.bulkPlan", {"Planned dates updated · Tasks affected · %1", "Изменения плана · Задач — %1"}},
+      {"reschedule.bulkDue", {"Due dates updated in Tabless · Tasks affected · %1", "Сроки изменены в Tabless · Задач — %1"}},
+      {"undo.carry", {"Undid rescheduling", "Перенос отменён"}},
       {"carry.tomorrow", {"%1 → tomorrow", "%1 → завтра"}},
       {"carry.window", {"%1 → %2", "%1 → %2"}},
-      {"carry.someday", {"%1 → someday", "%1 → когда-нибудь"}},
-      {"carry.clear", {"%1: no longer planned for a day", "%1: больше не запланировано на день"}},
-      {"carry.many", {"%1 tasks", "Задач: %1"}},
-      {"carry.windows", {"the nearest free windows", "ближайшие свободные окна"}},
+      {"carry.someday", {"%1 → Someday", "%1 → Когда-нибудь"}},
+      {"carry.clear", {"%1 · Removed the planned date", "%1 · Дата в плане снята"}},
+      {"carry.many", {"Tasks · %1", "Задач — %1"}},
+      {"carry.windows", {"next available time slots", "ближайшее свободное время"}},
       {"calendar.slotTaken", {"This slot is no longer free. Choose another time.", "Это время уже занято. Выберите другой интервал."}},
-      {"carry.noWindow", {"no free window in the next two weeks", "нет свободного окна в ближайшие две недели"}},
-      {"carry.clearDue", {"%1: deadline removed", "%1: срок снят"}},
+      {"carry.noWindow", {"No free time in the next two weeks.", "В ближайшие две недели нет свободного времени."}},
+      {"carry.clearDue", {"%1 · Due date removed", "%1 · Срок снят"}},
       {"carry.dueStays",
-       {"%1 still overdue: the deadline stays (Shift S changes it)", "%1 всё ещё просрочено: срок остаётся (Shift S меняет его)"}},
+       {"%1 still overdue. Rescheduling leaves the due date unchanged.", "Просрочено — %1. Перенос в плане не меняет срок."}},
       {"carry.nothingDue",
-       {"Nothing to carry: these tasks have a deadline, not a plan date. Shift S changes the deadline",
-        "Нечего переносить: у этих задач срок, а не дата плана. Shift S меняет срок"}},
-      {"carry.nothing", {"Nothing to carry", "Нечего переносить"}},
+       {"The selected tasks have due dates only. Open a task and choose Due date to change it.",
+        "У выбранных задач указан только срок. Чтобы изменить его, выберите «Срок» в карточке."}},
+      {"carry.nothing", {"There’s nothing to reschedule.", "В плане нечего переносить."}},
       {"undo.timer", {"Timer change undone: %1", "Изменение таймера отменено: %1"}},
       {"undo.snooze", {"Snooze undone: %1", "Откладывание отменено: %1"}},
-      {"undo.bulkEdit", {"Change undone for %1 task(s)", "Изменение отменено для задач: %1"}},
-      {"task.bulkPriority", {"%1 task(s) → %2", "Задач: %1 → %2"}},
-      {"task.bulkLabel", {"%1 task(s) labelled %2", "Метка %2 — задач: %1"}},
-      {"task.bulkUnlabel", {"%2 removed from %1 task(s)", "Метка %2 снята — задач: %1"}},
+      {"undo.bulkEdit", {"Undid changes · Tasks affected · %1", "Изменение отменено · Задач — %1"}},
+      {"task.bulkPriority", {"Priority %2 · Tasks affected · %1", "Приоритет %2 · Задач — %1"}},
+      {"task.bulkLabel", {"Added %2 · Tasks affected · %1", "Метка %2 добавлена · Задач — %1"}},
+      {"task.bulkUnlabel", {"Removed %2 · Tasks affected · %1", "Метка %2 снята · Задач — %1"}},
       {"sync.conflicts",
-       {"%1 changed on both sides, your edits kept: %2 — open the card to compare",
-        "%1 изменены с обеих сторон, оставлены ваши правки: %2 — откройте карточку, чтобы сравнить"}},
-      {"sync.gone", {"%1 no longer in the tracker", "%1 больше нет в трекере"}},
-      {"sync.pushFailed", {"%1: the tracker did not take the change — %2", "%1: трекер не принял изменение — %2"}},
+       {"Conflicts · %1. Your edits are safe. Compare versions in the task cards for %2.",
+        "Конфликтов — %1. Ваши правки сохранены. Сравните версии в карточках %2."}},
+      {"sync.gone", {"No longer available in the tracker · %1", "Недоступно в трекере — %1"}},
+      {"sync.pushFailed", {"%1 · Couldn’t confirm the change in the tracker. %2", "%1 · Изменение в трекере не подтверждено. %2"}},
       {"onboarding.freshUndone", {"Demo content restored", "Демо-данные возвращены"}},
       {"notes.deleted", {"Note deleted: %1", "Заметка удалена: %1"}},
       {"notes.restored", {"Note restored: %1", "Заметка восстановлена: %1"}},
       {"calsub.readOnly",
        {"Open “%1” from “%2” to see available actions", "Откройте «%1» из календаря «%2», чтобы увидеть доступные действия"}},
       {"calsub.badLink",
-       {"Not a calendar link: it should start with https:// or webcal://",
-        "Это не ссылка на календарь: она должна начинаться с https:// или webcal://"}},
+       {"Enter a calendar link starting with https:// or webcal://.",
+        "Введите ссылку на календарь, которая начинается с https:// или webcal://."}},
       {"calsub.partial",
        {"The response is incomplete or contains a single invitation. Kept the last calendar.",
         "Ответ неполный или содержит отдельное приглашение. Оставлено прежнее расписание."}},
-      {"calsub.notCalendar", {"The link answered, but not with a calendar", "Ссылка ответила, но это не календарь"}},
+      {"calsub.notCalendar",
+       {"This link didn’t return a calendar. Check the subscription URL.", "По этой ссылке нет календаря. Проверьте адрес подписки."}},
       {"calsub.tooBig", {"The calendar is larger than 20 MB", "Календарь больше 20 МБ"}},
       {"calsub.noLink",
-       {"The link is not in the keychain any more — add the calendar again",
-        "Ссылки больше нет в хранилище ключей — добавьте календарь заново"}},
+       {"The calendar link is missing from secure storage. Add the calendar again.",
+        "Ссылки нет в системном хранилище. Добавьте календарь заново."}},
       {"calsub.outlookAlarmSaved",
        {"Reminder saved in desktop Outlook. Server sync is unconfirmed.",
         "Напоминание сохранено в Outlook на компьютере. Синхронизация с сервером не подтверждена."}},
@@ -498,42 +525,50 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"calsub.changeConflict",
        {"The meeting changed. Refresh and review it again.", "Встреча изменилась. Обновите календарь и проверьте её ещё раз."}},
       {"calsub.changeUnknown",
-       {"Could not confirm the change. Check the calendar before trying again.",
-        "Не удалось подтвердить изменение. Перед повтором проверьте календарь."}},
-      {"calsub.badStart", {"Enter a new local start as YYYY-MM-DD HH:mm.", "Укажите новое местное время в формате ГГГГ-ММ-ДД ЧЧ:ММ."}},
+       {"Couldn’t confirm the change. Refresh the calendar before trying again.",
+        "Изменение не подтверждено. Обновите календарь перед повторной попыткой."}},
+      {"calsub.badStart",
+       {"Enter the new local start time as YYYY-MM-DD HH:mm.", "Введите местное время начала в формате ГГГГ-ММ-ДД ЧЧ:ММ."}},
       {"calsub.defaultName", {"ICS calendar", "Календарь ICS"}},
       {"calsub.desktopName", {"Outlook on this computer", "Outlook на этом компьютере"}},
-      {"calsub.noDesktop", {"No Outlook on this computer answers", "На этом компьютере Outlook не отвечает"}},
-      {"calsub.desktopTwice", {"Outlook on this computer is already added", "Outlook этого компьютера уже добавлен"}},
+      {"calsub.noDesktop",
+       {"Outlook isn’t responding. Check that you can open it on this computer.",
+        "Outlook не отвечает. Проверьте, открывается ли он на этом компьютере."}},
+      {"calsub.desktopTwice", {"Outlook on this computer is already connected.", "Outlook на этом компьютере уже подключён."}},
       {"calsub.dav.badAddress",
-       {"Not a server address: it should start with https://", "Это не адрес сервера: он должен начинаться с https://"}},
-      {"calsub.dav.plainHttp", {"The password is only sent over https", "Пароль отправляется только по https"}},
+       {"Enter a CalDAV server URL starting with https://.", "Введите адрес сервера CalDAV, который начинается с https://."}},
+      {"calsub.dav.plainHttp", {"Use an https:// address to send the password.", "Для передачи пароля укажите адрес с https://."}},
       {"calsub.dav.crossOrigin",
-       {"The server pointed to another address; the password is only sent to the one you entered",
-        "Сервер указал на другой адрес; пароль отправляется только на введённый"}},
+       {"The server redirected the request to another address. Tabless didn’t send the password there.",
+        "Сервер перенаправил запрос на другой адрес. Tabless не отправил туда пароль."}},
       {"calsub.dav.defaultName", {"CalDAV calendar", "Календарь CalDAV"}},
-      {"calsub.dav.auth", {"The server did not accept the user or password", "Сервер не принял пользователя или пароль"}},
-      {"calsub.dav.notCalDav", {"The address answered, but not as a CalDAV calendar", "Адрес ответил, но это не календарь CalDAV"}},
+      {"calsub.dav.auth",
+       {"The server rejected sign-in. Check your username and password.", "Сервер отклонил вход. Проверьте имя пользователя и пароль."}},
+      {"calsub.dav.notCalDav",
+       {"No CalDAV calendar found. Check the server URL.", "По этому адресу нет календаря CalDAV. Проверьте адрес сервера."}},
       {"calsub.dav.invalidData",
-       {"The server returned incomplete calendar data; previous events were kept",
-        "Сервер вернул неполные данные календаря; предыдущие события сохранены"}},
+       {"The server returned incomplete data. Tabless kept the previous events.",
+        "Сервер вернул неполные данные. Сохранены предыдущие события."}},
       {"calsub.dav.noCalendars", {"No calendar with events at this address", "По этому адресу нет календаря со встречами"}},
-      {"notes.merged", {"“%1” merged into “%2”", "«%1» добавлена в «%2»"}},
+      {"notes.merged", {"Merged “%1” into “%2”", "Заметка «%1» добавлена в «%2»"}},
       {"notes.undo.merge", {"Merge undone: %1", "Объединение отменено: %1"}},
       {"docs.untitledPage", {"Untitled page", "Без названия"}},
-      {"docs.undo.deletePage", {"Page deleted", "Страница удалена"}},
-      {"docs.undo.editPage", {"Page edited: %1", "Изменение страницы «%1»"}},
+      {"docs.undo.deletePage", {"Undid page deletion", "Удаление страницы отменено"}},
+      {"docs.undo.editPage", {"Undid the change to “%1”", "Изменение страницы «%1» отменено"}},
       {"notes.daily", {"Today's note", "Заметка на сегодня"}},
-      {"notes.vault.badFolder", {"That folder could not be opened.", "Не удалось открыть папку."}},
+      {"notes.vault.badFolder",
+       {"Couldn’t open the folder. Check the path and your access to it.", "Не удалось открыть папку. Проверьте путь и права доступа."}},
       {"notes.vault.unreadable", {"Could not read %1", "Не удалось прочитать %1"}},
-      {"notes.vault.tooBig", {"Skipped %1: %2 MB is too big for a note", "Пропущен %1: %2 МБ — слишком много для заметки"}},
-      {"notes.vault.binary", {"Skipped %1: not a text file", "Пропущен %1: это не текстовый файл"}},
-      {"notes.vault.conflict", {"%1 changed both here and on disk — kept both", "%1 изменён и здесь, и на диске — сохранены обе версии"}},
+      {"notes.vault.tooBig",
+       {"Skipped %1. The file is %2 MB and exceeds the note size limit.",
+        "Файл %1 пропущен. Размер %2 МБ превышает ограничение для заметки."}},
+      {"notes.vault.binary", {"Skipped %1. Import requires a text file.", "Файл %1 пропущен. Для импорта нужен текстовый файл."}},
+      {"notes.vault.conflict", {"%1 changed both in Tabless and on disk", "%1 изменён и в Tabless, и на диске"}},
       {"notes.vault.conflictSuffix", {" (from disk)", " (с диска)"}},
-      {"notes.actions.undo", {"Task extraction undone", "Создание задач из заметки отменено"}},
+      {"notes.actions.undo", {"Undid task creation from the note", "Создание задач из заметки отменено"}},
       {"notes.vault.undo", {"Notes import undone", "Импорт заметок отменён"}},
       {"notes.vault.sourceLost",
-       {"Folder pairing changed. Preview this folder again.", "Связь с папкой изменилась. Откройте предпросмотр заново."}},
+       {"The linked folder changed. Preview the import again.", "Связь с папкой изменилась. Снова откройте предпросмотр импорта."}},
       {"notes.vault.changed",
        {"Files or notes changed since preview. Review the folder again.",
         "После просмотра изменились файлы или заметки. Проверьте папку ещё раз."}},
@@ -544,11 +579,11 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"notes.vault.busy", {"Another export is in progress.", "Экспорт уже выполняется."}},
       {"notes.vault.attention", {"Check the Markdown file for %1", "Проверьте Markdown-файл заметки «%1»"}},
       {"notes.vault.localError",
-       {"Cannot save the folder association. No notes imported.", "Не удалось записать связь с папкой. Заметки не импортированы."}},
+       {"Couldn’t save the folder link. No notes were imported.", "Не удалось сохранить связь с папкой. Заметки не импортированы."}},
       {"notes.vault.unknown", {"Previous import on another device", "Прошлый импорт на другом устройстве"}},
-      {"notes.vault.legacy", {"Older import without a source", "Старый импорт без источника"}},
+      {"notes.vault.legacy", {"Unknown folder from an earlier import", "Источник предыдущего импорта неизвестен"}},
       {"docs.pageDeleted", {"Page deleted: %1", "Страница удалена: %1"}},
-      {"docs.pagesDeleted", {"Page deleted: %1 and %2 subpage(s)", "Удалена страница %1 и подстраниц: %2"}},
+      {"docs.pagesDeleted", {"Deleted “%1” · Subpages deleted · %2", "Страница «%1» удалена · Подстраниц — %2"}},
       {"search.notes", {"Notes", "Заметки"}},
       {"search.docs", {"Docs", "Документы"}},
       {"notes.undo.rename", {"Rename undone: %1", "Переименование отменено: %1"}},
@@ -577,21 +612,23 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"event.scheduleUndone", {"Scheduling undone: %1", "Планирование отменено: %1"}},
       {"status.doingUndone", {"Column change undone: %1", "Изменение колонки отменено: %1"}},
       {"ics.error.notCalendar", {"That file is not a calendar (.ics).", "Это не файл календаря (.ics)."}},
-      {"ics.reimported", {"Calendar imported again: %1 events", "Календарь импортирован снова: событий %1"}},
+      {"ics.reimported", {"Imported the calendar again · Events · %1", "Календарь импортирован повторно · Событий — %1"}},
       {"event.seriesDeleted", {"Deleted series: %1", "Удалена серия: %1"}},
-      {"event.followingDeleted", {"Deleted this and following: %1", "Удалены это и следующие: %1"}},
-      {"undo.redone", {"Redone", "Повторено"}},
-      {"undo.gone", {"Can't undo that any more", "Это уже не отменить"}},
+      {"event.followingDeleted", {"Deleted this and all later occurrences of %1", "Удалены эта встреча и следующие повторы · %1"}},
+      {"undo.redone", {"Redid the action", "Действие повторено"}},
+      {"undo.gone", {"This action can no longer be undone.", "Это действие больше нельзя отменить."}},
       {"shortcut.cal.today.label", {"Calendar: today", "Календарь: сегодня"}},
       {"shortcut.cal.today.desc", {"Jump the calendar back to today.", "Вернуть календарь к сегодняшнему дню."}},
       {"shortcut.cal.prev.label", {"Calendar: previous", "Календарь: назад"}},
       {"shortcut.cal.prev.desc",
-       {"Step back one day, week or month, as the calendar shows.", "Шаг назад на день, неделю или месяц — как показывает календарь."}},
+       {"Go to the previous day, week or month in the current calendar view.",
+        "Перейти к предыдущему дню, неделе или месяцу в зависимости от вида календаря."}},
       {"shortcut.cal.next.label", {"Calendar: next", "Календарь: вперёд"}},
       {"shortcut.cal.next.desc",
-       {"Step forward one day, week or month, as the calendar shows.", "Шаг вперёд на день, неделю или месяц — как показывает календарь."}},
+       {"Go to the next day, week or month in the current calendar view.",
+        "Перейти к следующему дню, неделе или месяцу в зависимости от вида календаря."}},
       {"shortcut.cal.findMeeting.label", {"Calendar: find a meeting", "Календарь: найти встречу"}},
-      {"shortcut.cal.findMeeting.desc", {"Find a meeting and open its occurrence.", "Найти встречу и открыть нужный повтор."}},
+      {"shortcut.cal.findMeeting.desc", {"Find a meeting and open it on a specific date.", "Найти встречу и открыть её на нужную дату."}},
       {"shortcut.cal.goToDate.label", {"Calendar: go to date", "Календарь: перейти к дате"}},
       {"shortcut.cal.goToDate.desc", {"Open a date picker and jump straight there.", "Открыть выбор даты и перейти сразу к ней."}},
       {"shortcut.notes.new.label", {"Notes: new note", "Заметки: новая заметка"}},
@@ -602,26 +639,25 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"shortcut.notes.prev.desc", {"Open the previous note in the list.", "Открыть предыдущую заметку в списке."}},
       {"shortcut.notes.recent.label", {"Notes: recent note", "Заметки: недавняя"}},
       {"shortcut.notes.recent.desc",
-       {"Back to the note opened before; hold Ctrl and press again to go further back.",
-        "Вернуться к прошлой заметке; держите Ctrl и жмите ещё раз, чтобы идти дальше назад."}},
-      {"shortcut.notes.recentBack.label", {"Notes: recent note, other way", "Заметки: недавняя, в обратную сторону"}},
+       {"Return to the previous note or choose another recent note.", "Вернуться к предыдущей заметке или выбрать другую из недавних."}},
+      {"shortcut.notes.recentBack.label", {"Notes · Recent notes in reverse", "Заметки · Недавние в обратном порядке"}},
       {"shortcut.notes.recentBack.desc",
-       {"The same list of recent notes, walked from the oldest.", "Тот же список недавних заметок, с самой давней."}},
+       {"Browse recent notes starting with the oldest.", "Показать недавние заметки, начиная с самой давней."}},
       {"shortcut.notes.close.label", {"Notes: close the note", "Заметки: закрыть заметку"}},
       {"shortcut.notes.close.desc", {"Close the open note and go back to the one before it.", "Закрыть заметку и вернуться к предыдущей."}},
       {"shortcut.notes.rename.label", {"Notes: rename note", "Заметки: переименовать"}},
-      {"shortcut.notes.rename.desc", {"Rename or re-file the open note.", "Переименовать открытую заметку или сменить её папку."}},
+      {"shortcut.notes.rename.desc",
+       {"Rename the open note or move it to another folder.", "Переименовать открытую заметку или переместить в другую папку."}},
       {"shortcut.notes.toggleList.label", {"Notes: show or hide the list", "Заметки: показать или скрыть список"}},
-      {"shortcut.notes.delete.label", {"Knowledge: delete the note or page", "Знания: удалить заметку или страницу"}},
+      {"shortcut.notes.delete.label", {"Delete note or page", "Удалить заметку или страницу"}},
       {"shortcut.notes.delete.desc",
-       {"Delete the note or doc page the Knowledge list is on. Undo brings it back.",
-        "Удалить заметку или страницу, на которой стоит список «Знаний». Отмена вернёт её."}},
+       {"Delete the selected note or page. You can undo this action.", "Удалить выбранную заметку или страницу. Действие можно отменить."}},
       {"shortcut.editor.deleteBlock.label", {"Document: delete the block", "Документ: удалить блок"}},
       {"shortcut.editor.deleteBlock.desc",
-       {"Delete the paragraph, list or code block the caret is in (the one last edited, with no block open). Undo brings it "
-        "back.",
-        "Удалить абзац, список или блок кода под курсором (без открытого блока — последний правленный). Отмена вернёт его."}},
-      {"keymap.scheme.switched", {"Keys: %1. Your own keys stayed.", "Клавиши: %1. Ваши собственные сочетания остались."}},
+       {"Delete the block at the cursor. Outside the editor, this deletes the last block you edited. You can undo it.",
+        "Удалить блок под курсором. Если курсор вне текста, удаляется последний изменённый блок. Действие можно отменить."}},
+      {"keymap.scheme.switched",
+       {"Keyboard layout · %1. Your custom shortcuts are unchanged.", "Схема клавиш — %1. Ваши сочетания сохранены."}},
       {"keymap.scheme.classic", {"Classic", "Классическая"}},
       {"keymap.scheme.vim", {"Vim", "Vim"}},
       {"shortcut.notes.toggleList.desc", {"Fold the list of notes away, or bring it back.", "Свернуть список заметок или вернуть его."}},
@@ -633,85 +669,90 @@ const QHash<QString, I18nEntry>& i18nTable() {
        {"Add an empty row below the one the caret is in.", "Добавить пустую строку под строкой с курсором."}},
       {"shortcut.notes.table.columnLeft.label", {"Notes: table column left", "Заметки: столбец таблицы слева"}},
       {"shortcut.notes.table.columnLeft.desc",
-       {"Add an empty column left of the caret's.", "Добавить пустой столбец слева от столбца с курсором."}},
+       {"Insert an empty column to the left of the current one.", "Добавить пустой столбец слева от текущего."}},
       {"shortcut.notes.table.columnRight.label", {"Notes: table column right", "Заметки: столбец таблицы справа"}},
       {"shortcut.notes.table.columnRight.desc",
-       {"Add an empty column right of the caret's.", "Добавить пустой столбец справа от столбца с курсором."}},
+       {"Insert an empty column to the right of the current one.", "Добавить пустой столбец справа от текущего."}},
       {"shortcut.notes.table.deleteRow.label", {"Notes: delete table row", "Заметки: удалить строку таблицы"}},
       {"shortcut.notes.table.deleteRow.desc", {"Delete the row the caret is in.", "Удалить строку таблицы, в которой курсор."}},
       {"shortcut.notes.table.deleteColumn.label", {"Notes: delete table column", "Заметки: удалить столбец таблицы"}},
       {"shortcut.notes.table.deleteColumn.desc", {"Delete the column the caret is in.", "Удалить столбец таблицы, в котором курсор."}},
       {"shortcut.cal.prevDay.label", {"Calendar: previous day", "Календарь: предыдущий день"}},
-      {"shortcut.cal.prevDay.desc", {"Move the selected day back by one.", "Сдвинуть выбранный день на один назад."}},
+      {"shortcut.cal.prevDay.desc", {"Select the previous day.", "Выбрать предыдущий день."}},
       {"shortcut.cal.nextDay.label", {"Calendar: next day", "Календарь: следующий день"}},
-      {"shortcut.cal.nextDay.desc", {"Move the selected day forward by one.", "Сдвинуть выбранный день на один вперёд."}},
+      {"shortcut.cal.nextDay.desc", {"Select the next day.", "Выбрать следующий день."}},
       {"shortcut.cal.newEvent.label", {"New event", "Новое событие"}},
       {"shortcut.cal.newEvent.desc",
-       {"Open the event editor at the next free slot of the selected day.",
-        "Открыть редактор события на ближайшем свободном слоте выбранного дня."}},
+       {"Open the event editor at the next available time on the selected day.",
+        "Предложить ближайшее свободное время в выбранный день и открыть редактор встречи."}},
       {"shortcut.cal.taskEarlier.label", {"Task: a day earlier", "Задача: на день раньше"}},
       {"shortcut.cal.taskEarlier.desc",
-       {"Week, Month, Timeline: move the focused task's date back a day.",
-        "Неделя, месяц, лента: сдвинуть дату задачи в фокусе на день назад."}},
+       {"In Day, Week or Month, move the focused task back one day.", "В любом виде календаря перенести выбранную задачу на день раньше."}},
       {"shortcut.cal.taskLater.label", {"Task: a day later", "Задача: на день позже"}},
       {"shortcut.cal.taskLater.desc",
-       {"Week, Month, Timeline: move the focused task's date forward a day.",
-        "Неделя, месяц, лента: сдвинуть дату задачи в фокусе на день вперёд."}},
+       {"In Day, Week or Month, move the focused task forward one day.",
+        "В любом виде календаря перенести выбранную задачу на день позже."}},
       {"shortcut.cal.taskEarlierWeek.label", {"Task: a week earlier", "Задача: на неделю раньше"}},
       {"shortcut.cal.taskEarlierWeek.desc",
-       {"Week, Month, Timeline: move the focused task's date back a week.",
-        "Неделя, месяц, лента: сдвинуть дату задачи в фокусе на неделю назад."}},
+       {"In Day, Week or Month, move the focused task back one week.",
+        "В любом виде календаря перенести выбранную задачу на неделю раньше."}},
       {"shortcut.cal.taskLaterWeek.label", {"Task: a week later", "Задача: на неделю позже"}},
       {"shortcut.cal.taskLaterWeek.desc",
-       {"Week, Month, Timeline: move the focused task's date forward a week.",
-        "Неделя, месяц, лента: сдвинуть дату задачи в фокусе на неделю вперёд."}},
+       {"In Day, Week or Month, move the focused task forward one week.",
+        "В любом виде календаря перенести выбранную задачу на неделю позже."}},
       {"shortcut.cal.taskTimeEarlier.label", {"Task: earlier in the day", "Задача: раньше в течение дня"}},
       {"shortcut.cal.taskTimeEarlier.desc",
-       {"Move a task planned at a time one grid step earlier.", "Сдвинуть задачу, запланированную на время, на шаг сетки раньше."}},
+       {"In any calendar view, move a timed task one grid step earlier.",
+        "В любом виде календаря сдвинуть задачу с заданным временем на шаг сетки раньше."}},
       {"shortcut.cal.taskTimeLater.label", {"Task: later in the day", "Задача: позже в течение дня"}},
       {"shortcut.cal.taskTimeLater.desc",
-       {"Move a task planned at a time one grid step later.", "Сдвинуть задачу, запланированную на время, на шаг сетки позже."}},
+       {"In any calendar view, move a timed task one grid step later.",
+        "В любом виде календаря сдвинуть задачу с заданным временем на шаг сетки позже."}},
       {"shortcut.board.cursorDown.label", {"Cursor down", "Курсор вниз"}},
-      {"shortcut.board.cursorDown.desc", {"The next item: a card, a row, a meeting.", "Следующий элемент: карточка, строка, встреча."}},
+      {"shortcut.board.cursorDown.desc", {"Select the next card, row or event.", "Выбрать следующую карточку, строку или встречу."}},
       {"shortcut.board.cursorUp.label", {"Cursor up", "Курсор вверх"}},
-      {"shortcut.board.cursorUp.desc", {"The previous item: a card, a row, a meeting.", "Предыдущий элемент: карточка, строка, встреча."}},
-      {"shortcut.board.cursorLeft.label", {"Column or day left", "Колонка или день левее"}},
+      {"shortcut.board.cursorUp.desc", {"Select the previous card, row or event.", "Выбрать предыдущую карточку, строку или встречу."}},
+      {"shortcut.board.cursorLeft.label", {"Go to the previous column or day", "Перейти к колонке слева или предыдущему дню"}},
       {"shortcut.board.cursorLeft.desc",
        {"The previous column on the board, the previous day in the calendar and on Today.",
         "Предыдущая колонка на доске, предыдущий день в календаре и на «Сегодня»."}},
-      {"shortcut.board.cursorRight.label", {"Column or day right", "Колонка или день правее"}},
+      {"shortcut.board.cursorRight.label", {"Go to the next column or day", "Перейти к колонке справа или следующему дню"}},
       {"shortcut.board.cursorRight.desc",
        {"The next column on the board, the next day in the calendar and on Today.",
         "Следующая колонка на доске, следующий день в календаре и на «Сегодня»."}},
-      {"shortcut.board.open.label", {"Open", "Открыть"}},
+      {"shortcut.board.open.label", {"Open task or event", "Открыть задачу или встречу"}},
       {"shortcut.board.open.desc", {"Open the task or meeting under the cursor.", "Открыть задачу или встречу под курсором."}},
       {"shortcut.board.toggleSelect.label", {"Board: select card", "Доска: выделить карточку"}},
       {"shortcut.board.toggleSelect.desc",
        {"Add or remove the card under the cursor from the selection.", "Добавить карточку под курсором в выделение или убрать из него."}},
-      {"shortcut.board.moveDown.label", {"Move down / later", "Ниже / позже"}},
+      {"shortcut.board.moveDown.label", {"Move down or reschedule for later", "Переместить ниже или на более позднее время"}},
       {"shortcut.board.moveDown.desc",
-       {"On the board, swap the card with the one below; in the calendar, a grid step later. Also Ctrl+Down.",
-        "На доске поменять карточку местами с нижней; в календаре — на шаг сетки позже. Также Ctrl+↓."}},
-      {"shortcut.board.moveUp.label", {"Move up / earlier", "Выше / раньше"}},
+       {"Swap with the card below. On Today, move a task or reminder one step later. In Month, move a task one week later unless the "
+        "calendar uses this key.",
+        "На доске поменять карточку местами с нижней. На «Сегодня» сдвинуть задачу или напоминание на шаг позже. "
+        "В «Месяце» задача сдвинется на неделю вперёд, если сочетание не занято календарём."}},
+      {"shortcut.board.moveUp.label", {"Move up or reschedule earlier", "Переместить выше или на более раннее время"}},
       {"shortcut.board.moveUp.desc",
-       {"On the board, swap the card with the one above; in the calendar, a grid step earlier. Also Ctrl+Up.",
-        "На доске поменять карточку местами с верхней; в календаре — на шаг сетки раньше. Также Ctrl+↑."}},
+       {"Swap with the card above. On Today, move a task or reminder one step earlier. In Month, move a task one week earlier unless the "
+        "calendar uses this key.",
+        "На доске поменять карточку местами с верхней. На «Сегодня» сдвинуть задачу или напоминание на шаг раньше. "
+        "В «Месяце» задача сдвинется на неделю назад, если сочетание не занято календарём."}},
       {"shortcut.board.columnLeft.label", {"Move the column left", "Сдвинуть колонку влево"}},
       {"shortcut.board.columnLeft.desc",
-       {"On a column header: move the column one place left.", "На заголовке колонки: сдвинуть колонку на место левее."}},
+       {"Move the column one place left when its header is selected.",
+        "Выберите заголовок колонки, чтобы переместить её на одну позицию влево."}},
       {"shortcut.board.columnRight.label", {"Move the column right", "Сдвинуть колонку вправо"}},
       {"shortcut.board.columnRight.desc",
-       {"On a column header: move the column one place right. Elsewhere this key opens the log.",
-        "На заголовке колонки: сдвинуть колонку на место правее. В остальных местах эта клавиша открывает журнал."}},
-      {"shortcut.board.moveLeft.label", {"Move left / a day earlier", "Левее / на день раньше"}},
+       {"Move the column one place right when its header is selected.",
+        "Выберите заголовок колонки, чтобы переместить её на одну позицию вправо."}},
+      {"shortcut.board.moveLeft.label", {"Move left or one day earlier", "Переместить влево или на день раньше"}},
       {"shortcut.board.moveLeft.desc",
-       {"Move the selection, or the item under the cursor, to the previous column; in the calendar and on Today, a day earlier. Also "
-        "Ctrl+Left.",
-        "Перенести выделение или элемент под курсором в предыдущую колонку; в календаре и на «Сегодня» — на день раньше. Также Ctrl+←."}},
-      {"shortcut.board.moveRight.label", {"Move right / a day later", "Правее / на день позже"}},
+       {"Move the card or selection to the previous column. On Today or in the calendar, move the plan a day earlier.",
+        "Перенести карточку или выделение в предыдущую колонку. На «Сегодня» и в календаре сдвинуть план на день раньше."}},
+      {"shortcut.board.moveRight.label", {"Move right or one day later", "Переместить вправо или на день позже"}},
       {"shortcut.board.moveRight.desc",
-       {"Move the selection, or the item under the cursor, to the next column; in the calendar and on Today, a day later. Also Ctrl+Right.",
-        "Перенести выделение или элемент под курсором в следующую колонку; в календаре и на «Сегодня» — на день позже. Также Ctrl+→."}},
+       {"Move the card or selection to the next column. On Today or in the calendar, move the plan a day later.",
+        "Перенести карточку или выделение в следующую колонку. На «Сегодня» и в календаре сдвинуть план на день позже."}},
       {"shortcut.board.selectDown.label", {"Board: select down", "Доска: выделить вниз"}},
       {"shortcut.board.selectDown.desc", {"Add the next card down to the selection.", "Добавить в выделение карточку ниже."}},
       {"shortcut.board.selectUp.label", {"Board: select up", "Доска: выделить вверх"}},
@@ -724,68 +765,67 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"shortcut.board.selectColumnRight.desc",
        {"Select every card in the cursor's column, then step to the next column.",
         "Выделить все карточки колонки с курсором и перейти в колонку правее."}},
-      {"shortcut.board.cardMenu.label", {"Board: card menu", "Доска: меню карточки"}},
+      {"shortcut.board.cardMenu.label", {"Task or event menu", "Меню задачи или встречи"}},
       {"shortcut.board.cardMenu.desc",
-       {"Open the menu of the card under the cursor: status, priority, archive…",
-        "Открыть меню карточки под курсором: статус, приоритет, архив…"}},
-      {"shortcut.board.ciPopover.label", {"Board: CI of the card", "Доска: CI карточки"}},
+       {"Show actions for the selected task or meeting.", "Показать действия с выбранной задачей или встречей."}},
+      {"shortcut.board.ciPopover.label", {"Task CI checks", "Проверки CI для задачи"}},
       {"shortcut.board.ciPopover.desc",
-       {"Show the CI of the card under the cursor: the failed jobs and the end of the log",
-        "Показать CI карточки под курсором: упавшие джобы и конец лога"}},
-      {"shortcut.board.archive.label", {"Board: archive card", "Доска: в архив"}},
+       {"Inspect the pipeline and failed jobs on the board, in the list or in Today.",
+        "Открыть результат проверки и ошибки в задаче на доске, в списке или на экране «Сегодня»."}},
+      {"shortcut.board.archive.label", {"Archive selected tasks", "Архивировать выбранные задачи"}},
       {"shortcut.board.archive.desc",
        {"Archive the selection, or the card under the cursor.", "Отправить в архив выделение или карточку под курсором."}},
-      {"shortcut.board.collapseColumn.label", {"Board: fold column", "Доска: свернуть колонку"}},
+      {"shortcut.board.collapseColumn.label", {"Collapse or expand column", "Свернуть или развернуть колонку"}},
       {"shortcut.board.collapseColumn.desc",
-       {"Fold or unfold the column the cursor is in.", "Свернуть или развернуть колонку с курсором."}},
+       {"Collapse or expand the current column on the board.", "Свернуть или развернуть текущую колонку на доске."}},
       {"shortcut.task.openExternal.label", {"Open in tracker", "Открыть в трекере"}},
       {"shortcut.task.openExternal.desc",
-       {"Opens the selected (or hovered) mirrored issue in its tracker.",
-        "Открывает выбранный (или под курсором) синхронизированный тикет в трекере."}},
+       {"Open the selected task’s original issue in your browser.", "Открыть исходный тикет выбранной задачи в браузере."}},
       {"task.moveUndone", {"Move undone: %1", "Перемещение отменено: %1"}},
-      {"task.archived", {"Archived: %1", "В архиве: %1"}},
-      {"task.archived.doneKey", {" · done is %1", " · готово — %1"}},
+      {"task.archived", {"Archived task %1", "Задача %1 в архиве"}},
+      {"task.archived.doneKey", {" · %1 completes the selected task", " · %1 завершает выбранную задачу"}},
       {"search.elsewhere", {"In other profiles: %1", "Есть в других профилях: %1"}},
       {"search.elsewhere.one", {"%1 in %2", "%1 в «%2»"}},
-      {"task.unarchived", {"Unarchived: %1", "Из архива: %1"}},
-      {"task.archiveUndone", {"Restored: %1", "Восстановлено: %1"}},
+      {"task.unarchived", {"Restored task %1 from the archive", "Задача %1 возвращена из архива"}},
       {"event.deleted", {"Deleted event: %1", "Удалено событие: %1"}},
-      {"event.restored", {"Restored: %1", "Восстановлено: %1"}},
+      {"event.restored", {"Restored event “%1”", "Событие «%1» восстановлено"}},
       {"event.scheduled", {"%1 scheduled for %2", "%1 запланировано на %2"}},
-      {"person.added", {"Added: %1", "Добавлен: %1"}},
-      {"person.deleted", {"Removed: %1", "Удалён: %1"}},
-      {"person.pinged", {"Wrote to %1 — waiting for the reply", "Написал: %1 — жду ответа"}},
+      {"person.added", {"Added contact %1", "Добавлен контакт %1"}},
+      {"person.deleted", {"Deleted contact %1", "Контакт %1 удалён"}},
+      {"person.pinged", {"Waiting for a reply from %1", "%1 · Жду ответа"}},
       {"ping.notifyTitle", {"Message %1", "Написать: %1"}},
       {"ping.nudgeTitle", {"Waiting for a reply", "Жду ответа"}},
-      {"ping.nudgeBody", {"%1 · you wrote %2 ago", "%1 · написал %2 назад"}},
+      {"ping.nudgeBody", {"%1 · Marked as sent %2 ago", "%1 · Сообщение отмечено как отправленное %2 назад"}},
       {"notify.action.wrote", {"Wrote", "Написал"}},
-      {"person.replied", {"%1 replied", "Ответил: %1"}},
-      {"person.written", {"Marked as written to %1", "Отмечено как написанное · %1"}},
-      {"person.owe", {"I owe %1 a reply", "От меня ждут ответа · %1"}},
-      {"person.deferred", {"Moved to %1", "Перенесено на %1"}},
+      {"person.replied", {"%1 replied", "%1 · Ответ получен"}},
+      {"person.written", {"Marked your message to %1 as sent", "%1 · Сообщение отмечено как отправленное"}},
+      {"person.owe", {"Waiting for my reply · %1", "Ждёт моего ответа · %1"}},
+      {"person.deferred", {"Remind me %1", "Напомнить %1"}},
       {"person.chooseQuestion", {"Which question did they answer?", "На какой вопрос ответили?"}},
       {"person.linkUndone", {"Question restored", "Вопрос восстановлен"}},
       {"person.staleQuestion", {"This question changed. Reopen it.", "Вопрос изменился. Откройте его снова."}},
-      {"person.stateUndone", {"Back on the list: %1", "Снова в списке: %1"}},
-      {"person.backToTodo", {"Message again: %1", "Снова написать: %1"}},
-      {"threads.ignored", {"Thread ignored · it comes back if someone writes in it", "Тред в игноре · вернётся, если в нём напишут снова"}},
-      {"threads.ignoreUndone", {"The thread waits again", "Тред снова ждёт"}},
-      {"threads.unignored", {"The thread is back", "Тред вернулся из игнора"}},
-      {"threads.unignoreUndone", {"The thread is ignored again", "Тред снова в игноре"}},
-      {"threads.linkCopied", {"Thread link copied", "Ссылка на тред скопирована"}},
-      {"waits.snoozed", {"Put off until tomorrow, %1", "Отложено до завтра, %1"}},
+      {"person.stateUndone", {"Restored the previous status for %1", "Предыдущий статус контакта %1 восстановлен"}},
+      {"person.backToTodo", {"Back in Who to message · %1", "Снова в списке «Кому написать» · %1"}},
+      {"threads.ignored", {"Discussion hidden until the next reply", "Обсуждение скрыто до нового ответа"}},
+      {"threads.ignoreUndone", {"Discussion restored", "Обсуждение снова видно"}},
+      {"threads.unignored", {"Discussion restored", "Обсуждение снова видно"}},
+      {"threads.unignoreUndone", {"Discussion hidden until the next reply", "Обсуждение скрыто до нового ответа"}},
+      {"threads.linkCopied", {"Discussion link copied", "Ссылка на обсуждение скопирована"}},
+      {"waits.snoozed", {"Snoozed until tomorrow at %1", "Отложено до завтра, %1"}},
       {"waits.snoozeUndone", {"Back on the list", "Снова в списке"}},
-      {"person.done", {"Done: %1", "Готово: %1"}},
-      {"person.restored", {"Restored: %1", "Восстановлён: %1"}},
-      {"person.idTaken", {"%1 is already taken by %2 — pick another id", "%1 уже занят: %2 — выберите другой id"}},
-      {"person.createUndone", {"Creation undone: %1", "Создание отменено: %1"}},
+      {"person.done", {"Removed from Who to message · %1", "Убрано из списка «Кому написать» · %1"}},
+      {"person.restored", {"Restored contact %1", "Контакт %1 восстановлен"}},
+      {"person.idTaken",
+       {"%2 already uses the contact ID %1. Choose a different ID.",
+        "Идентификатор %1 уже используется для контакта %2. Выберите другой."}},
+      {"person.createUndone", {"Undid creation of contact %1", "Создание контакта %1 отменено"}},
       // The people a merge request waits on, onto "Кому написать" (dogfood 2026-10-20).
-      {"mr.ping.added", {"Who to message: %1", "В «Кому написать»: %1"}},
+      {"mr.ping.added", {"Added to Who to message · %1", "Добавлено в «Кому написать» · %1"}},
       {"mr.ping.existing", {"Already listed: %1", "Уже в списке: %1"}},
       {"mr.ping.failed", {"Could not add: %1", "Не удалось добавить: %1"}},
-      {"mr.ping.undone", {"Off Who to message: %1", "Убраны из «Кому написать»: %1"}},
-      {"mr.ping.nobody", {"The request waits on no one", "Запрос никого не ждёт"}},
-      {"mr.ping.noRequest", {"No open merge request on this task", "У задачи нет открытого запроса на слияние"}},
+      {"mr.ping.undone", {"Undid adding %1 to Who to message", "Добавление в «Кому написать» отменено · %1"}},
+      {"mr.ping.nobody", {"No reviewers need a follow-up.", "Ревьюеров, которым нужно написать, нет."}},
+      {"mr.ping.noRequest", {"No open merge or pull request is linked to this task.", "К задаче не привязан открытый MR или PR."}},
       {"mr.ping.question", {"Review %1", "Ревью %1"}},
       {"person.editUndone", {"Edit undone: %1", "Правка отменена: %1"}},
       {"status.added", {"Column added: %1", "Колонка добавлена: %1"}},
@@ -794,146 +834,152 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"profile.created", {"Profile created: %1", "Профиль создан: %1"}},
       {"profile.personal", {"Personal", "Личное"}},
       // The sheets name it "Example" in both languages (DG-007).
-      {"profile.example", {"Example", "Example"}},
+      {"profile.example", {"Sample", "Пример"}},
       {"profile.deleted", {"Profile removed: %1", "Удалён профиль: %1"}},
       {"profile.restored", {"Profile restored: %1", "Восстановлен профиль: %1"}},
-      {"profile.duplicated", {"Profile duplicated: %1", "Дублирован профиль: %1"}},
+      {"profile.duplicated", {"Created profile copy “%1”", "Создана копия профиля «%1»"}},
       // Moving tasks to another profile (A5-14).
       {"move.profile.one", {"%1 moved to %2", "%1 перенесена в «%2»"}},
       {"move.profile.many", {"%1 tasks moved to %2", "Перенесено в «%2»: %1"}},
-      {"move.profile.renamed", {"%1 is %2 there: the id was taken", "%1 там — %2: этот ID был занят"}},
+      {"move.profile.renamed",
+       {"The task key changed from %1 to %2 because the original was already in use.",
+        "У задачи %1 новый ключ %2. В этом профиле исходный ключ уже занят."}},
       {"move.profile.trackerKept",
-       {"Tracker cards stay in %1, whose integration pulled them: %2",
-        "Карточки трекера остаются в «%1» — их подтянула его интеграция: %2"}},
+       {"Tracker cards stayed in their original profile “%1” · %2", "Связанные с трекером карточки остались в профиле «%1» · %2"}},
       {"move.profile.undone", {"Back in %1: %2", "Снова в «%1»: %2"}},
       {"move.profile.redone", {"Moved to %1 again: %2", "Снова в «%1»: %2"}},
-      {"move.profile.gone", {"Can't take the move back: a profile is gone", "Перенос не отменить: профиля больше нет"}},
+      {"move.profile.gone",
+       {"Couldn’t undo the move. One of the profiles was deleted.", "Перенос нельзя отменить. Один из профилей удалён."}},
       {"profile.exported", {"Profile exported: %1", "Профиль экспортирован: %1"}},
-      {"task.keyCopied", {"Copied: %1", "Скопировано: %1"}},
-      {"ci.failedTitle", {"CI failed", "CI упал"}},
-      {"ci.failedTitleN", {"CI failed in %1 merge requests", "CI упал в %1 MR"}},
+      {"task.keyCopied", {"Copied task key %1", "Ключ задачи %1 скопирован"}},
+      {"ci.failedTitle", {"CI failed", "Проверка CI не прошла"}},
+      {"ci.failedTitleN", {"CI failed · Requests affected · %1", "Запросов с ошибкой CI — %1"}},
       {"ci.passedTitle", {"CI passed", "CI прошёл"}},
-      {"ci.passedTitleN", {"CI passed in %1 merge requests", "CI прошёл в %1 MR"}},
-      {"ci.summaryTitle", {"CI while you were away: %1 failed, %2 passed", "CI, пока вас не было: упал — %1, прошёл — %2"}},
+      {"ci.passedTitleN", {"CI passed · Requests affected · %1", "Запросов с успешным CI — %1"}},
+      {"ci.summaryTitle", {"CI while you were away · %1 failed, %2 passed", "CI за время отсутствия · С ошибками — %1 · Успешно — %2"}},
       {"profile.mdCopied", {"Profile Markdown copied to clipboard", "Markdown профиля скопирован в буфер"}},
       {"profile.imported", {"Profile imported: %1", "Импортирован профиль: %1"}},
-      {"tasks.renamed", {"Tasks renamed: %1", "Переименовано задач: %1"}},
-      {"tasks.renameTaken", {"Ids not renamed: %1 is already taken (%2 in all)", "Номера не переименованы: %1 уже занят (всего %2)"}},
+      {"tasks.renamed", {"Task keys changed · Total · %1", "Ключи задач изменены · Всего — %1"}},
+      {"tasks.renameTaken",
+       {"Task keys unchanged. %1 is already in use. Conflicts · %2", "Ключи задач не изменены. Ключ %1 уже занят. Всего совпадений — %2."}},
       {"notify.meetingSoon", {"In %1 min", "Через %1 мин"}},
       {"notify.meetingNow", {"Starting now", "Начинается"}},
       {"notify.meetingSoonTitled", {"%1 in %2 min", "%1 через %2 мин"}},
       {"notify.meetingNowTitled", {"%1 is starting", "%1 начинается"}},
       {"notify.action.join", {"Join", "Подключиться"}},
       {"net.toast.untrusted",
-       {"%1: the certificate is not trusted, nothing was sent. Check it in Settings → Network",
-        "%1: сертификат не доверенный, ничего не отправлено. Проверьте в Настройки → Сеть"}},
+       {"%1 · Couldn’t verify the certificate. Check the connection in Settings → Network.",
+        "%1 · Не удалось проверить сертификат. Проверьте подключение в разделе «Настройки → Сеть»."}},
       {"tray.newTask", {"New task…", "Новая задача…"}},
       {"tray.quickNote", {"Quick note…", "Быстрая заметка…"}},
       {"tray.stopTimer", {"Stop timer", "Остановить таймер"}},
       {"tray.next", {"Next: %1", "Далее: %1"}},
       {"tray.open", {"Open Tabless", "Открыть Tabless"}},
-      {"tray.dnd", {"Do not disturb for 1 h", "Не беспокоить 1 ч"}},
-      {"tray.dndUntil", {"Do not disturb until %1 — turn off", "Не беспокоить до %1 — выключить"}},
-      {"tray.quit", {"Quit", "Выход"}},
-      {"tray.tooltip", {"%2 — %1 to capture", "%2 — %1, чтобы записать"}},
+      {"tray.dnd", {"Do not disturb for 1 hour", "Не беспокоить 1 час"}},
+      {"tray.dndUntil", {"Turn off Do not disturb (until %1)", "Выключить «Не беспокоить» (до %1)"}},
+      {"tray.quit", {"Quit Tabless", "Выйти из Tabless"}},
+      {"tray.tooltip", {"%2 · Quick capture · %1", "%2 · Быстрый ввод — %1"}},
       {"notify.dueToday", {"Due today", "Срок сегодня"}},
       {"notify.dueTomorrow", {"Due tomorrow", "Срок завтра"}},
       {"notify.waitingOn", {"waiting on %1", "ждёт ответа: %1"}},
       {"backup.restored", {"Restored from %1", "Восстановлено из %1"}},
-      {"history.notFound", {"That snapshot is gone", "Этого снимка больше нет"}},
+      {"history.notFound", {"This snapshot is no longer available. Choose another.", "Этого снимка больше нет. Выберите другой."}},
       {"history.changed",
        {"The data changed after the preview. Check the latest comparison and try again.",
         "Данные изменились после предпросмотра. Сверьте изменения ещё раз."}},
-      {"history.damaged", {"That snapshot cannot be read", "Этот снимок не читается"}},
-      {"history.newer", {"That snapshot was made by a newer Tabless", "Этот снимок сделан более новой версией Tabless"}},
+      {"history.damaged", {"Couldn’t read this snapshot. Choose another.", "Не удалось прочитать снимок. Выберите другой."}},
+      {"history.newer",
+       {"This snapshot needs a newer version of Tabless. Update the app to open it.",
+        "Снимок создан в более новой версии Tabless. Обновите приложение."}},
       {"history.restored",
-       {"Restored to %1. The state before it is in the time machine too.",
-        "Состояние на %1 восстановлено. То, что было до него, тоже есть в машине времени."}},
+       {"Restored your data as of %1. The previous version is available in Time Machine.",
+        "Данные на %1 восстановлены. Предыдущая версия доступна в «Машине времени»."}},
       {"history.restoredName", {"%1 (restored %2)", "%1 (восстановлен %2)"}},
       {"history.profileRestored", {"Restored as profile %1", "Восстановлено как профиль «%1»"}},
       {"history.profileGone",
        {"Profile %1 no longer exists. Restore it as a copy first.", "Профиля «%1» больше нет. Сначала восстановите его копией."}},
-      {"history.taskElsewhere", {"%1 lives in profile %2 now", "%1 сейчас в профиле «%2»"}},
-      {"history.undo.item", {"Restore %1", "Восстановление «%1»"}},
+      {"history.taskElsewhere", {"Task %1 is now in the “%2” profile.", "Задача %1 сейчас в профиле «%2»."}},
+      {"history.undo.item", {"Undid the restoration of “%1”", "Восстановление «%1» отменено"}},
       {"history.itemRestored", {"Restored: %1", "Восстановлено: %1"}},
       {"data.recovered",
-       {"Your data file was damaged, so backup %1 was opened instead — changes made after that backup are not in it. "
-        "The damaged file is kept in the data folder as %2.",
-        "Файл данных был повреждён, поэтому открыт бэкап %1 — изменений, сделанных после него, здесь нет. "
-        "Повреждённый файл сохранён в папке данных как %2."}},
+       {"The data file was damaged. Tabless opened backup %1, which excludes later edits. The damaged file is saved as %2 in the data "
+        "folder.",
+        "Файл данных повреждён. Открыта резервная копия %1. В ней нет более поздних правок. Повреждённый файл сохранён в папке данных под "
+        "именем %2."}},
       {"data.corruptKept",
-       {"Your data file was damaged and there is no backup, so this is an empty workspace, not a new install. "
-        "The damaged file is kept in the data folder as %1.",
-        "Файл данных был повреждён, бэкапа нет, поэтому открыто пустое пространство — это не новая установка. "
-        "Повреждённый файл сохранён в папке данных как %1."}},
+       {"The data file was damaged and no backup was found. Tabless opened an empty workspace and kept the damaged file as %1 in the data "
+        "folder.",
+        "Файл данных повреждён. Резервная копия не найдена. Tabless открыл пустое рабочее пространство и сохранил повреждённый файл под "
+        "именем %1 в папке данных."}},
       {"data.schemaTooNew",
-       {"Read-only: this data file was written by a newer Tabless (schema v%1, this build reads v%2). "
-        "Nothing you change now is saved — update Tabless to edit it.",
-        "Только чтение: файл данных записан более новой версией Tabless (схема v%1, эта сборка знает v%2). "
-        "Изменения сейчас не сохраняются — обновите Tabless, чтобы редактировать."}},
+       {"Read-only. Update Tabless to save edits. The data file uses format v%1. This version supports up to v%2.",
+        "Только чтение. Обновите Tabless, чтобы сохранять изменения. Формат файла — v%1, эта версия поддерживает до v%2."}},
       // ── audit-plat: storage health banner (PLAT-1/4) ──
       {"storage.unreadable",
-       {"Read-only: %1 could not be opened (%2). Nothing is saved over it until it opens — changes made now "
-        "are not kept.",
-        "Только чтение: не удаётся открыть %1 (%2). Пока файл не откроется, поверх него ничего не "
-        "сохраняется — изменения сейчас не сохранятся."}},
-      {"storage.showingBackup", {"Showing backup %1.", "Показан бэкап %1."}},
+       {"Read-only. Tabless couldn’t open %1 (%2). Changes won’t be saved.",
+        "Только чтение. Tabless не удалось открыть %1 (%2). Новые изменения не сохраняются."}},
+      {"storage.showingBackup", {"Showing backup %1.", "Показана резервная копия %1."}},
       {"storage.editNotKept",
-       {"Not saved: this session is read-only, the change is lost when Tabless closes",
-        "Не сохранено: сессия только для чтения, правка пропадёт при закрытии Tabless"}},
-      {"storage.damagedLocked", {"the file is damaged and could not be set aside", "файл повреждён и его не удалось отложить в сторону"}},
+       {"This session is read-only. Save a copy before quitting to keep your edits.",
+        "В режиме только для чтения правки остаются в памяти. Сохраните копию перед выходом."}},
+      {"storage.damagedLocked", {"couldn’t move the damaged file", "повреждённый файл не удалось переместить"}},
       {"storage.writeFailed",
-       {"Not saved: writing %1 failed (%2). Your changes are kept in memory and Tabless keeps retrying.",
-        "Не сохранено: запись %1 не удалась (%2). Изменения в памяти, Tabless повторяет попытки."}},
+       {"Couldn’t save %1 (%2). Your changes are still in memory. Keep Tabless open while it retries.",
+        "Не удалось сохранить %1 (%2). Изменения пока в памяти. Оставьте Tabless открытым для повторной попытки."}},
       // The storage strip's lead (R2-037), and "Save a copy elsewhere…".
       {"storage.reason.noSpace", {"no space left on disk %1", "на диске %1 нет места"}},
       {"storage.reason.readOnly", {"the disk is read-only", "диск только для чтения"}},
-      {"storage.reason.noAccess", {"no permission to write the data folder", "нет прав на запись в папку данных"}},
+      {"storage.reason.noAccess", {"no permission to write to the data folder", "нет прав на запись в папку данных"}},
       {"storage.reason.locked", {"the data file is busy or unavailable", "файл данных занят или недоступен"}},
-      {"storage.copySaved", {"A copy is saved: %1", "Копия сохранена: %1"}},
-      {"storage.copyFailed", {"The copy was not saved (%1)", "Копия не сохранилась (%1)"}},
+      {"storage.copySaved", {"Saved a copy · %1", "Копия сохранена · %1"}},
       {"task.conflictMixed", {"%1: your choice is applied", "%1: выбор применён"}},
-      {"task.keptLocal", {"%1 kept as your own task", "%1 оставлена у вас"}},
-      {"task.keptLocal.note", {"Was %1 in %2 (deleted there).", "Была %1 в %2 (там удалена)."}},
+      {"task.keptLocal", {"Kept %1 as a local task", "%1 сохранена как локальная задача"}},
+      {"task.keptLocal.note", {"The original issue %1 is unavailable in %2.", "Исходный тикет %1 недоступен в %2."}},
       {"keychain.name.win", {"Windows Credential Manager", "Диспетчер учётных данных Windows"}},
       {"keychain.name.mac", {"macOS Keychain", "Связка ключей macOS"}},
-      {"keychain.name.linux", {"The system keyring", "Системное хранилище ключей"}},
+      {"keychain.name.linux", {"System keyring", "Системное хранилище паролей"}},
       {"storage.dirUnwritable",
-       {"Not saved: the data folder is not writable (%1). Nothing you change is saved.",
-        "Не сохранено: папка данных недоступна для записи (%1). Изменения не сохраняются."}},
+       {"Changes aren’t being saved. Check write access to the data folder (%1).",
+        "Изменения не сохраняются. Проверьте права на запись в папку данных (%1)."}},
       {"settings.resetDone",
-       {"Settings reset to defaults — connections, repos, themes and layout kept",
-        "Настройки сброшены — подключения, репозитории, темы и раскладка сохранены"}},
+       {"Restored default settings. Your connections, repositories and custom themes are unchanged.",
+        "Стандартные настройки восстановлены. Подключения, репозитории и ваши темы сохранены."}},
       {"settings.resetUndone", {"Settings restored", "Настройки восстановлены"}},
-      {"person.nameRequired", {"A person needs a name — kept the old one", "У человека должно быть имя — оставлено прежнее"}},
-      {"storage.savedAgain", {"Saved — writing to disk works again", "Сохранено — запись на диск снова работает"}},
-      {"storage.reopened", {"state.json opened — your data is loaded", "state.json открыт — данные загружены"}},
-      {"storage.stillLocked", {"state.json still can't be opened", "state.json всё ещё не открывается"}},
+      {"person.nameRequired", {"Enter a name to save this contact.", "Введите имя. Изменения не сохранены."}},
+      {"storage.savedAgain", {"Changes saved to disk.", "Изменения сохранены на диск."}},
+      {"storage.reopened", {"The data file is available again. Your data has loaded.", "Файл данных снова доступен. Данные загружены."}},
+      {"storage.stillLocked",
+       {"The data file is still unavailable. Check your access and try again.",
+        "Файл данных всё ещё недоступен. Проверьте права доступа и повторите."}},
       {"backup.snapshotFailed",
-       {"Restore cancelled: could not snapshot the current state first",
-        "Восстановление отменено: не удалось сохранить текущее состояние"}},
-      {"backup.invalid", {"%1 is not a Tabless, lowkey or heap state file", "%1 — не файл состояния Tabless, lowkey или heap"}},
-      {"hotkeys.reset", {"Hotkeys reset to defaults", "Хоткеи сброшены к дефолту"}},
+       {"Couldn’t back up your current data. The operation was cancelled.",
+        "Не удалось создать резервную копию текущих данных. Операция отменена."}},
+      {"backup.invalid", {"%1 isn’t a Tabless data backup.", "Файл %1 не содержит резервную копию данных Tabless."}},
+      {"hotkeys.reset", {"Restored default keyboard shortcuts", "Восстановлены стандартные сочетания клавиш"}},
       {"onboarding.startedFresh", {"Demo cleared — your workspace is empty", "Демо очищено — рабочее пространство пустое"}},
-      {"branch.required", {"Set a branch — required by Settings", "Укажите ветку — этого требуют настройки"}},
-      {"deadline.snoozed", {"%1: due date snoozed", "%1: срок отложен"}},
+      {"branch.required",
+       {"Enter a Git branch. Your task settings require one.", "Укажите ветку Git. В настройках задач она отмечена как обязательная."}},
+      {"deadline.snoozed", {"Due date moved for %1", "Срок задачи %1 перенесён"}},
       {"notify.action.open", {"Open", "Открыть"}},
-      {"notify.action.done", {"Mark done", "Готово"}},
+      {"notify.action.done", {"Complete task", "Завершить задачу"}},
       {"notify.snoozedUntil", {"Reminder snoozed until %1", "Напоминание отложено до %1"}},
       {"notify.reminderTitle", {"Reminder", "Напоминание"}},
-      {"notify.test.title", {"Tabless test reminder", "Tabless — проверка напоминания"}},
-      {"notify.test.body", {"Buttons work like on a real reminder.", "Кнопки работают как у настоящего напоминания."}},
+      {"notify.test.title", {"Tabless test notification", "Пробное уведомление Tabless"}},
+      {"notify.test.body",
+       {"If you can see this message, desktop notifications are working.",
+        "Если вы видите это сообщение, системные уведомления работают."}},
       {"notify.test.sent",
-       {"Test reminder sent. Nothing showed up? Check the system's notification settings for Tabless.",
-        "Пробное напоминание отправлено. Ничего не появилось — проверьте настройки уведомлений системы для Tabless."}},
+       {"Sent a test to your system. If it didn’t appear, check notification permissions for Tabless.",
+        "Тестовое уведомление передано системе. Если оно не появилось, проверьте разрешения для Tabless."}},
       {"notify.test.sentSystemOff",
-       {"Test reminder sent. “Desktop notifications” is off, so real reminders show only here in the app.",
-        "Пробное напоминание отправлено. «Уведомления в системе» выключены — настоящие напоминания будут только здесь, в приложении."}},
+       {"Sent the test to your system. Desktop notifications are off, so regular reminders will only appear in Tabless.",
+        "Тест передан системе. Уведомления в системе отключены, поэтому обычные напоминания появятся только в Tabless."}},
       {"notify.test.noNotifier",
-       {"This system has no notification service for Tabless: reminders show only here in the app.",
-        "В этой системе Tabless не может показывать уведомления: напоминания будут только здесь, в приложении."}},
+       {"Desktop notifications are unavailable. Reminders will appear in Tabless.",
+        "Системные уведомления недоступны. Напоминания будут появляться в Tabless."}},
       {"settings.system.startAtLogin.failed",
-       {"Could not change the login start: the system refused", "Не удалось изменить автозапуск: система не дала"}},
+       {"Couldn’t change whether Tabless starts at login. Check system permissions for Tabless.",
+        "Система отклонила изменение автозапуска. Проверьте разрешения для Tabless."}},
       // Timeline row badge — the only date arithmetic rendered from C++.
       {"deadline.overdue", {"%1d overdue", "просрочено на %1 д"}},
       {"deadline.overdueLong", {"%1 overdue", "просрочено на %1"}},
@@ -941,7 +987,8 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"span.months", {"%1 mo", "%1 мес."}},
       {"span.years", {"%1 yr", "%1 г."}},
       {"workday.adjusted",
-       {"A working day ends after it starts — kept %1:00–%2:00", "Рабочий день должен заканчиваться позже начала — оставлено %1:00–%2:00"}},
+       {"Adjusted working hours to %1:00–%2:00. The end time must be later than the start time.",
+        "Установлен рабочий день с %1:00 до %2:00. Время окончания должно быть позже начала."}},
       {"status.nameTaken", {"A column named %1 already exists", "Колонка «%1» уже есть"}},
       {"profile.nameTaken", {"A profile named %1 already exists", "Профиль «%1» уже есть"}},
       {"deadline.today", {"today", "сегодня"}},
@@ -951,63 +998,75 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"deadline.inDays", {"+%1d", "+%1 д"}},
       {"deadline.inDaysShort", {"+%1d", "+%1 д"}},
       {"slot.freed", {"Freed: %1", "Освобождено: %1"}},
-      {"hotkeys.builtinTaken", {"%1 is built in for “%2” and can't be reassigned", "%1 встроено в «%2» и не переназначается"}},
-      {"hotkeys.builtin.notesMode", {"Notes: cycle editor / split / preview", "Заметки: редактор / разделённый / просмотр"}},
+      {"hotkeys.builtinTaken",
+       {"%1 is reserved for “%2”. Choose a different shortcut.", "Сочетание %1 закреплено за действием «%2». Выберите другое."}},
+      {"hotkeys.builtin.notesMode",
+       {"Switch between editor, split and preview modes", "Переключать редактор, раздельный вид и просмотр заметки"}},
       {"hotkeys.builtin.attach", {"Attach files", "Прикрепить файлы"}},
-      {"import.emptyJson", {"Empty JSON", "Пустой JSON"}},
-      {"import.invalidJson", {"Invalid JSON", "Невалидный JSON"}},
-      {"import.missingProfile", {"JSON has no 'profile' block or expected fields", "В JSON нет блока 'profile' или ожидаемых полей"}},
-      {"import.emptyPath", {"Empty path", "Пустой путь"}},
-      {"import.openFail", {"Cannot open: ", "Не открывается: "}},
-      {"profile.merged", {"Merged into %1: %2 added", "Слито с «%1»: добавлено %2"}},
-      {"profile.mergedKept", {"Merged into %1: %2 added, kept as they were: %3", "Слито с «%1»: добавлено %2, оставлены как были: %3"}},
+      {"import.emptyJson", {"The file contains no JSON data.", "В файле нет данных JSON."}},
+      {"import.invalidJson", {"Couldn’t read the JSON. Check the file format.", "Не удалось прочитать JSON. Проверьте формат файла."}},
+      {"import.missingProfile",
+       {"No profile data found in this JSON. Select a profile file exported from Tabless.",
+        "В JSON нет данных профиля. Выберите файл экспорта Tabless."}},
+      {"import.emptyPath", {"Choose a file.", "Выберите файл."}},
+      {"import.openFail", {"Couldn’t open the file ", "Не удалось открыть файл "}},
+      {"profile.merged", {"Added to “%1” · %2", "В профиль «%1» добавлено — %2"}},
+      {"profile.mergedKept", {"Added to “%1” · %2 · Kept unchanged · %3", "В профиль «%1» добавлено — %2 · Без изменений — %3"}},
       {"event.newDefault", {"New event", "Новое событие"}},
-      {"palette.fromTemplate", {"New from template: %1", "Новая по шаблону: %1"}},
-      {"palette.templateSub", {"Enter creates a local task · Undo available", "Enter создаст личную задачу · Можно отменить"}},
-      {"palette.profileTasks", {"%1 tasks", "задач: %1"}},
+      {"palette.fromTemplate", {"Create a task from “%1”", "Создать задачу по шаблону «%1»"}},
+      {"palette.templateSub",
+       {"Press Enter to create a local task. You can undo it.", "Enter создаст задачу в Tabless. Создание можно отменить."}},
+      {"palette.profileTasks", {"Tasks · %1", "Задач — %1"}},
       {"palette.repeats", {"repeats", "повторяется"}},
       // ---- Shortcuts catalog (labels + descriptions) ----
-      {"shortcut.palette.open.label", {"Command line", "Командная строка"}},
+      {"shortcut.palette.open.label", {"Search and commands", "Поиск и команды"}},
       {"shortcut.palette.open.desc",
-       {"Search, filter and act in one line: tasks, notes, docs, people and commands.",
-        "Поиск, фильтр и действия в одной строке: задачи, заметки, доки, люди и команды."}},
-      {"shortcut.palette.commands.label", {"Command", "Команда"}},
+       {"Find tasks, notes, pages, contacts and commands from any screen.",
+        "Искать задачи, заметки, страницы, контакты и команды из любого раздела."}},
+      {"shortcut.palette.commands.label", {"Search commands", "Поиск по командам"}},
       {"shortcut.palette.commands.desc",
-       {"The command line on its commands, as > does inside it.", "Командная строка сразу на командах, как «>» в ней."}},
-      {"shortcut.timeMachine.open.label", {"Time machine", "Машина времени"}},
-      {"shortcut.timeMachine.open.desc", {"Bring back an earlier state from a snapshot.", "Вернуть прежнее состояние из снимка."}},
-      {"shortcut.standup.draft.label", {"Standup draft", "Черновик стендапа"}},
+       {"Open the command list directly. You can also type > in the search field.",
+        "Открыть поиск сразу со списком команд. В строке поиска тот же список открывает знак >."}},
+      {"shortcut.timeMachine.open.label", {"Time Machine", "Машина времени"}},
+      {"shortcut.timeMachine.open.desc",
+       {"Choose a snapshot, compare versions and recover your data.", "Выбрать снимок, сравнить версии и восстановить данные."}},
+      {"shortcut.standup.draft.label", {"Standup draft", "Черновик для стендапа"}},
       {"shortcut.standup.draft.desc",
-       {"Yesterday / Today / Blockers from what Tabless saw; to edit and copy.",
-        "Вчера / Сегодня / Блокеры из того, что видно в Tabless; поправить и скопировать."}},
+       {"Prepare yesterday’s progress, today’s plans and blockers from your tasks. Edit and copy the draft.",
+        "Собрать по задачам итоги вчерашнего дня, планы и препятствия. Черновик можно изменить и скопировать."}},
       {"shortcut.recap.open.label", {"Weekly recap", "Сводка недели"}},
-      {"shortcut.example.open.label", {"Open the example", "Открыть пример"}},
+      {"shortcut.example.open.label", {"Open sample profile", "Открыть пример"}},
       {"shortcut.example.open.desc",
-       {"A profile with sample tasks, notes and a day to try things on.", "Профиль с примером задач, заметок и дня, чтобы попробовать."}},
-      {"shortcut.recap.open.desc", {"What changed column last week.", "Что сменило колонку на прошлой неделе."}},
-      {"shortcut.endOfDay.open.label", {"End of day", "Конец дня"}},
+       {"Explore sample tasks, notes and meetings in a separate profile.",
+        "Перейти в отдельный профиль с примерами задач, заметок и встреч."}},
+      {"shortcut.recap.open.desc", {"Review task changes for the week.", "Посмотреть, как менялись задачи за неделю."}},
+      {"shortcut.endOfDay.open.label", {"End of day", "Итоги дня"}},
       {"shortcut.endOfDay.open.desc",
-       {"Today's summary: closed, carrying over, timers running.", "Итог дня: закрыто, переходит на завтра, идущие таймеры."}},
+       {"Review completed tasks, tomorrow’s plans and running timers.",
+        "Проверить выполненные задачи, планы на завтра и запущенные таймеры."}},
       {"shortcut.welcome.replay.label", {"Getting started", "С чего начать"}},
       {"shortcut.welcome.replay.desc", {"Open the guide.", "Открыть руководство."}},
       {"shortcut.task.new.label", {"New task", "Новая задача"}},
-      {"shortcut.task.new.desc", {"Create a ticket in the active profile.", "Создать тикет в активном профиле."}},
-      {"shortcut.task.done.label", {"Done", "Готово"}},
+      {"shortcut.task.new.desc", {"Add a task to the active profile.", "Добавить задачу в текущий профиль."}},
+      {"shortcut.task.done.label", {"Complete task", "Завершить задачу"}},
       {"shortcut.task.done.desc",
-       {"The task under the cursor, or the selected ones, to Done; again puts it back.",
-        "Задача под курсором или выбранные — в «Готово»; повторно — обратно."}},
-      {"task.doneUndone", {"Done undone", "«Готово» отменено"}},
-      {"task.reopenUndone", {"Reopen undone", "Возврат отменён"}},
-      {"task.done.one", {"Done: %1", "Готово: %1"}},
-      {"task.done.many", {"Done: %1 tasks", "Готово задач: %1"}},
-      {"task.done.localOnly", {" · only here, the tracker is not told", " · только у вас, в трекер не ушло"}},
-      {"task.done.unchecked", {" · %1 checklist items not ticked", " · не отмечено пунктов: %1"}},
+       {"Complete the current or selected tasks in Tabless. If all are complete, reopen them.",
+        "Завершить текущую или выделенные задачи в Tabless. Если все они уже выполнены, вернуть их в работу."}},
+      {"task.doneUndone", {"Task completion undone", "Завершение отменено"}},
+      {"task.reopenUndone", {"Undid reopening", "Возврат в работу отменён"}},
+      {"task.done.one", {"%1 completed", "Задача %1 выполнена"}},
+      {"task.done.many", {"Tasks completed · %1", "Завершено задач — %1"}},
+      {"task.done.tracked", {" in Tabless", " в Tabless"}},
+      {"task.done.manyTracked", {"Tasks completed in Tabless · %1", "В Tabless завершено задач — %1"}},
+      {"task.reopened.manyTracked", {"Tasks reopened in Tabless · %1", "В Tabless возвращено в работу — %1"}},
+      {"task.done.unchecked", {" · Unchecked items · %1", " · Невыполненных пунктов — %1"}},
       {"task.reopened.one", {"%1 is back in “%2”", "%1 снова в «%2»"}},
-      {"task.reopened.many", {"%1 tasks are back where they were", "Задач возвращено: %1"}},
+      {"task.reopened.many", {"Tasks reopened · %1", "Возвращено в работу — %1"}},
       {"shortcut.section.today.label", {"Go to Today", "Перейти в «Сегодня»"}},
-      {"shortcut.section.today.desc", {"The day: meetings, what is due, what you are on.", "День: встречи, сроки, что в работе."}},
+      {"shortcut.section.today.desc", {"See today’s meetings, due dates and tasks.", "Посмотреть встречи, сроки и задачи на сегодня."}},
       {"shortcut.section.tasks.label", {"Go to Tasks", "Перейти в «Задачи»"}},
-      {"shortcut.section.tasks.desc", {"Board or list, on the lens you left.", "Доска или список — на том виде, где вы остановились."}},
+      {"shortcut.section.tasks.desc",
+       {"Open the board or list you used last.", "Открыть доску или список, где вы работали в прошлый раз."}},
       // The Calendar's own place in the sidebar (dogfood 2026-10-22).
       {"shortcut.section.calendar.label", {"Go to Calendar", "Перейти в «Календарь»"}},
       {"shortcut.section.calendar.desc",
@@ -1015,40 +1074,45 @@ const QHash<QString, I18nEntry>& i18nTable() {
         "Встречи, задачи со временем, напоминания и сроки — по дням, неделям или месяцам."}},
       // The sidebar row is "Notes" (A1-31, A6-27): one name for one screen.
       {"shortcut.section.knowledge.label", {"Go to Notes", "Перейти в «Заметки»"}},
-      {"notes.wiki.missing", {"no such note", "нет такой"}},
+      {"notes.wiki.missing", {"Note not found", "Заметка не найдена"}},
       {"shortcut.section.knowledge.desc", {"Your notes and the links between them.", "Ваши заметки и ссылки между ними."}},
       // ---- The 0.8.0 keymap (keymap.md, APP-272) ----
       {"shortcut.view.calendar.label", {"Go to Calendar", "Перейти к календарю"}},
-      {"shortcut.view.calendar.desc", {"Week or month, the one used last.", "Неделя или месяц — какой был последним."}},
+      {"shortcut.view.calendar.desc", {"Open the calendar view you used last.", "Открыть последний вид календаря."}},
       {"shortcut.cal.zoomDay.label", {"Calendar: day", "Календарь: день"}},
       {"shortcut.cal.zoomDay.desc", {"Zoom the calendar to one day.", "Показать в календаре один день."}},
-      {"shortcut.cursor.first.label", {"To the first", "К первому"}},
-      {"shortcut.cursor.first.desc", {"The cursor on the first item of the view.", "Курсор на первый элемент вида."}},
-      {"shortcut.cursor.last.label", {"To the last", "К последнему"}},
-      {"shortcut.cursor.last.desc", {"The cursor on the last item of the view.", "Курсор на последний элемент вида."}},
+      {"shortcut.cursor.first.label", {"Go to first item", "К первому элементу"}},
+      {"shortcut.cursor.first.desc", {"Move to the top of the list.", "Перейти к началу списка."}},
+      {"shortcut.cursor.last.label", {"Go to last item", "К последнему элементу"}},
+      {"shortcut.cursor.last.desc", {"Move to the bottom of the list.", "Перейти к концу списка."}},
       {"shortcut.cursor.pageDown.label", {"Half a screen down", "Полэкрана вниз"}},
       {"shortcut.cursor.pageDown.desc", {"Move the cursor half a screen down.", "Сдвинуть курсор на полэкрана вниз."}},
       {"shortcut.cursor.pageUp.label", {"Half a screen up", "Полэкрана вверх"}},
       {"shortcut.cursor.pageUp.desc", {"Move the cursor half a screen up.", "Сдвинуть курсор на полэкрана вверх."}},
-      {"shortcut.nav.back.label", {"Back", "Назад по переходам"}},
-      {"shortcut.nav.back.desc", {"Where you were before, like Vim's jumplist.", "Туда, где вы были до этого, как jumplist в Vim."}},
-      {"shortcut.nav.forward.label", {"Forward", "Вперёд по переходам"}},
-      {"shortcut.nav.forward.desc", {"Forward again after going back.", "Снова вперёд после «назад»."}},
+      {"shortcut.nav.back.label", {"Back", "Назад"}},
+      {"shortcut.nav.back.desc", {"Go back to the previous screen or document.", "Вернуться к предыдущему экрану или документу."}},
+      {"shortcut.nav.forward.label", {"Forward", "Вперёд"}},
+      {"shortcut.nav.forward.desc",
+       {"Reopen the screen or document you just left.", "Снова открыть экран или документ после перехода назад."}},
       {"shortcut.task.newBelow.label", {"New task below", "Новая задача ниже"}},
       {"shortcut.task.newBelow.desc",
-       {"In the same column, group or day as the cursor.", "В той же колонке, группе или дне, что и курсор."}},
+       {"Create in the same column. Manual order places the new card directly below the current one.",
+        "В той же колонке. При ручной сортировке новая карточка встанет сразу под текущей."}},
       {"shortcut.task.newAbove.label", {"New task above", "Новая задача выше"}},
       {"shortcut.task.newAbove.desc",
-       {"In the same column, group or day as the cursor.", "В той же колонке, группе или дне, что и курсор."}},
+       {"Create in the same column. Manual order places the new card directly above the current one.",
+        "В той же колонке. При ручной сортировке новая карточка встанет сразу над текущей."}},
       {"shortcut.task.rename.label", {"Rename", "Переименовать"}},
-      {"shortcut.task.rename.desc", {"Rename the task under the cursor.", "Переименовать задачу под курсором."}},
+      {"shortcut.task.rename.desc",
+       {"Rename the focused task or edit the focused checklist item.",
+        "Переименовать выбранную задачу или изменить строку чек-листа в фокусе."}},
       {"shortcut.task.schedule.label", {"Schedule", "Запланировать"}},
       {"shortcut.task.schedule.desc",
-       {"Put the task in the next free slot of the selected day.", "Поставить задачу в ближайшее свободное окно выбранного дня."}},
+       {"Reschedule the task or change the reminder time.", "Переносит задачу в плане или меняет время напоминания."}},
       {"shortcut.task.due.label", {"Due date", "Срок"}},
       {"shortcut.task.due.desc", {"Set the task's due date.", "Задать срок задачи."}},
       {"shortcut.task.priority0.label", {"Priority P0", "Приоритет P0"}},
-      {"shortcut.task.priority0.desc", {"Urgent: drop everything.", "Срочно: всё остальное потом."}},
+      {"shortcut.task.priority0.desc", {"Set the highest priority.", "Назначить наивысший приоритет."}},
       {"shortcut.task.priority1.label", {"Priority P1", "Приоритет P1"}},
       {"shortcut.task.priority1.desc", {"High.", "Высокий."}},
       {"shortcut.task.priority2.label", {"Priority P2", "Приоритет P2"}},
@@ -1057,52 +1121,40 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"shortcut.task.priority3.desc", {"Low.", "Низкий."}},
       {"shortcut.task.timer.label", {"Timer", "Таймер"}},
       {"shortcut.task.timer.desc", {"Start or pause the task's timer.", "Запустить или поставить на паузу таймер задачи."}},
-      {"shortcut.task.pingReviewers.label", {"Who the request waits on → Who to message", "Кого ждёт запрос → «Кому написать»"}},
+      {"shortcut.task.pingReviewers.label", {"Add reviewers to Who to message", "Добавить ревьюеров в «Кому написать»"}},
       {"shortcut.task.pingReviewers.desc",
-       {"The people the task's merge request waits on go to Who to message.", "Тех, кого ждёт merge request задачи, — в «Кому написать»."}},
-      {"shortcut.task.estimate.label", {"Estimate", "Оценка"}},
-      {"shortcut.task.estimate.desc",
-       {"Set the estimate of the open task, in its card.", "Оценить открытую задачу — прямо в её карточке."}},
-      {"shortcut.task.copyId.label", {"Copy ID", "Копировать ID"}},
-      {"shortcut.task.copyId.desc", {"The task's ID to the clipboard.", "ID задачи — в буфер обмена."}},
+       {"Add the reviewers you’re waiting for to your personal list. This doesn’t send a message.",
+        "Добавить в личный список тех, от кого ждёте ревью. Сообщения не отправляются."}},
+      {"shortcut.task.estimate.label", {"Time estimate", "Оценка времени"}},
+      {"shortcut.task.estimate.desc", {"Estimate how long the open task will take.", "Указать, сколько времени займёт открытая задача."}},
+      {"shortcut.task.copyId.label", {"Copy task key", "Копировать ключ задачи"}},
+      {"shortcut.task.copyId.desc", {"Copy selected task keys to the clipboard.", "Скопировать ключи выбранных задач в буфер обмена."}},
       {"shortcut.task.copyBranch.label", {"Copy branch name", "Копировать имя ветки"}},
-      {"shortcut.task.copyBranch.desc", {"The git branch of the task to the clipboard.", "Ветку git задачи — в буфер обмена."}},
+      {"shortcut.task.copyBranch.desc",
+       {"Copy Git branch names from the selected tasks.", "Скопировать имена веток Git из выбранных задач."}},
       {"shortcut.task.copyLink.label", {"Copy tracker link", "Копировать ссылку в трекере"}},
-      {"shortcut.task.copyLink.desc", {"The issue's link to the clipboard.", "Ссылку на тикет — в буфер обмена."}},
-      {"shortcut.task.createBranch.label", {"Create git branch", "Создать ветку git"}},
+      {"shortcut.task.copyLink.desc", {"Copy links to the original issues.", "Скопировать ссылки на исходные тикеты в трекере."}},
+      {"shortcut.task.createBranch.label", {"Create Git branch", "Создать ветку Git"}},
       {"shortcut.task.createBranch.desc",
-       {"A branch named after the task in the active repository.", "Ветка с именем задачи в активном репозитории."}},
+       {"Check the repository and branch name before creating the branch.", "Проверить репозиторий и имя ветки перед созданием."}},
       {"shortcut.task.moveProfile.label", {"Move to profile…", "Перенести в профиль…"}},
       {"shortcut.task.moveProfile.desc",
-       {"The task, or the selection, to another profile: a picker, type to filter.",
-        "Задачу или выбранные — в другой профиль: список, печатайте для фильтра."}},
-      {"shortcut.selection.toggle.label", {"Select task", "Отметить задачу"}},
+       {"Move selected tasks to another profile. Type a profile name to find it.",
+        "Переместить выбранные задачи в другой профиль. Профиль можно найти по названию."}},
+      {"shortcut.selection.toggle.label", {"Select or deselect task", "Выделить задачу или снять выделение"}},
       {"shortcut.selection.toggle.desc",
        {"Add the task under the cursor to the selection, or take it out.", "Добавить задачу под курсором в выделение или убрать."}},
       {"shortcut.selection.range.label", {"Select a range", "Выделить диапазон"}},
-      {"shortcut.selection.range.desc", {"Then j / k grow the selection from the cursor.", "Дальше j / k расширяют выделение от курсора."}},
-      {"keymap.notice.kept", {"Tabless has new keys; yours stay: %1.", "В Tabless новые клавиши; ваши остались: %1."}},
-      {"keymap.notice.moved", {"%1 is now %2. All keys: ?", "%1 теперь — %2; карта сочетаний — ?"}},
-      {"keymap.was.view.board", {"Today; the board is g b", "«Сегодня»; доска — g b"}},
-      {"keymap.was.view.timeline", {"Tasks; the list is g l", "«Задачи»; список — g l"}},
-      {"keymap.was.view.week", {"Knowledge; the calendar is g c", "«Знания»; календарь — g c"}},
-      {"keymap.was.view.month", {"your first view; the month is g c, then z m", "первый из «Моих видов»; месяц — g c, затем z m"}},
-      {"keymap.was.view.archive",
-       {"your second view; the archive is the is:archived filter", "второй из «Моих видов»; архив — фильтр is:archived"}},
-      {"keymap.was.view.docs", {"your third view; docs are g d", "третий из «Моих видов»; доки — g d"}},
-      {"keymap.was.view.notes", {"your fourth view; notes are g n", "четвёртый из «Моих видов»; заметки — g n"}},
-      {"keymap.was.view.settings", {"your fifth view; settings are Ctrl ,", "пятый из «Моих видов»; настройки — Ctrl ,"}},
-      {"keymap.was.task.openExternal", {"a new task below; open in the tracker is g x", "новая задача ниже; открыть в трекере — g x"}},
-      {"keymap.was.board.collapseColumn", {"the start of z a, which folds the column", "начало z a — свернуть колонку"}},
-      {"keymap.was.cal.today", {"the timer; back to today is 0, in the Calendar t", "таймер; к сегодня — 0, в «Календаре» t"}},
-      {"keymap.was.cal.goToDate", {"the start of g …; a date is : and the date", "начало g …; к дате — «:» и дата"}},
-      {"keymap.was.savedView.1", {"free; your views are Ctrl 6… and g 1…", "свободна; «Мои виды» — Ctrl 6… и g 1…"}},
-      {"keymap.was.savedView.2", {"free; your views are Ctrl 6… and g 1…", "свободна; «Мои виды» — Ctrl 6… и g 1…"}},
-      {"keymap.was.savedView.3", {"free; your views are Ctrl 6… and g 1…", "свободна; «Мои виды» — Ctrl 6… и g 1…"}},
-      // What Ctrl 4 / Ctrl 5 did before the Calendar had its place (schema 6).
-      {"keymap.was.savedView.1@6", {"the Calendar; your first view is Ctrl 6", "«Календарь»; первый из «Моих видов» — Ctrl 6"}},
-      {"keymap.was.savedView.2@6", {"Docs; your second view is Ctrl 7", "«Доки»; второй из «Моих видов» — Ctrl 7"}},
-      {"hotkeys.common", {"Everywhere else %1 means “%2”. Take it for this anyway?", "Везде %1 — это «%2». Всё равно занять?"}},
+      {"shortcut.selection.range.desc",
+       {"Start at the current task. Move up or down to change the selection range.",
+        "Начать выделение с текущей задачи. Перемещайте курсор вверх или вниз, чтобы изменить диапазон."}},
+      {"keymap.notice.kept",
+       {"New shortcuts are available. Your custom binding for %1 was kept.", "Добавлены новые сочетания. Ваше назначение %1 сохранено."}},
+      {"keymap.notice.moved", {"%1 now → %2", "Теперь %1 → %2"}},
+      {"keymap.notice.prefix", {"start of a key sequence", "начало сочетания"}},
+      {"keymap.notice.free", {"unassigned", "не назначено"}},
+      {"hotkeys.common",
+       {"%1 normally means “%2”. Assign it to another command?", "Обычно %1 выполняет действие «%2». Назначить сочетание другой команде?"}},
       {"hotkeys.common.copy", {"copy", "копировать"}},
       {"hotkeys.common.paste", {"paste", "вставить"}},
       {"hotkeys.common.cut", {"cut", "вырезать"}},
@@ -1112,29 +1164,27 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"hotkeys.common.selectAll", {"select all", "выделить всё"}},
       {"hotkeys.common.undo", {"undo", "отменить"}},
       {"hotkeys.common.erase", {"erase a character", "стереть символ"}},
-      {"hotkeys.reserved.system", {"The system keeps this key", "Эту клавишу занимает система"}},
-      {"hotkeys.prefixTaken", {"%1 cannot be bound: %2 (%3) starts the same way", "%1 нельзя назначить: так же начинается %2 («%3»)"}},
-      {"hotkeys.reserved.navigation", {"Tab moves between fields in every dialog", "Tab переводит между полями во всех диалогах"}},
-      {"shell.notice.keys",
-       {"Tabless has a new sidebar: Ctrl+1 Today, Ctrl+2 Tasks, Ctrl+3 Knowledge, Ctrl+, Settings. Blocked and In review are in My views.",
-        "В Tabless новый сайдбар: Ctrl+1 «Сегодня», Ctrl+2 «Задачи», Ctrl+3 «Знания», Ctrl+, «Настройки». «Заблокировано» и «На ревью» — в "
-        "«Моих видах»."}},
-      {"shell.notice.kept", {" Your own keys stay: %1.", " Ваши клавиши остались: %1."}},
+      {"hotkeys.reserved.system",
+       {"This shortcut is reserved by your system. Choose another.", "Система уже использует это сочетание. Выберите другое."}},
+      {"hotkeys.prefixTaken",
+       {"%1 already starts the sequence %2 for “%3”.", "Сочетание %1 уже начинает последовательность %2 для команды «%3»."}},
+      {"hotkeys.reserved.navigation",
+       {"Tab moves between fields. Choose another shortcut.", "Tab перемещает фокус между полями. Выберите другое сочетание."}},
       {"shortcut.view.board.label", {"Go to Board", "Перейти к доске"}},
-      {"shortcut.view.board.desc", {"Kanban of the active profile.", "Канбан активного профиля."}},
+      {"shortcut.view.board.desc", {"Open the current profile’s personal task board.", "Открыть личную доску задач текущего профиля."}},
       {"shortcut.view.timeline.label", {"Go to List", "Перейти к списку"}},
-      {"shortcut.view.timeline.desc", {"Tasks as a list, grouped by date.", "Задачи списком, по сроку."}},
+      {"shortcut.view.timeline.desc",
+       {"Open the task list with your grouping and sort order.", "Открыть список задач с вашей группировкой и сортировкой."}},
       {"shortcut.view.week.label", {"Go to Week", "Перейти к неделе"}},
-      {"shortcut.view.week.desc", {"Seven-day planner.", "Семидневный планировщик."}},
+      {"shortcut.view.week.desc", {"Open the weekly calendar.", "Открыть календарь на неделю."}},
       {"shortcut.view.month.label", {"Go to Month", "Перейти к месяцу"}},
       {"shortcut.view.month.desc", {"Month grid of due dates and events.", "Сетка месяца: сроки и события."}},
       {"shortcut.view.docs.label", {"Go to Docs", "Перейти в «Доки»"}},
-      {"shortcut.view.docs.desc", {"Specs, links, snippets, contacts.", "Спеки, ссылки, сниппеты, контакты."}},
+      {"shortcut.view.docs.desc", {"Open pages, links and code snippets.", "Открыть страницы, ссылки и фрагменты кода."}},
       {"shortcut.view.notes.label", {"Go to Notes", "Перейти к заметкам"}},
-      {"shortcut.view.notes.desc", {"Markdown canvas of the active profile.", "Markdown-канвас активного профиля."}},
+      {"shortcut.view.notes.desc", {"Open notes for the current profile.", "Открыть заметки текущего профиля."}},
       {"shortcut.view.settings.label", {"Go to Settings", "Перейти к настройкам"}},
-      {"shortcut.view.settings.desc",
-       {"Full settings panel: profile, appearance, integrations.", "Полная панель настроек: профиль, внешний вид, интеграции."}},
+      {"shortcut.view.settings.desc", {"Open app and connection settings.", "Открыть настройки приложения и подключений."}},
       {"shortcut.zoom.in.label", {"Zoom in", "Увеличить интерфейс"}},
       {"shortcut.zoom.in.desc",
        {"Larger text and spacing, one step of Settings → Appearance → Scale.",
@@ -1146,111 +1196,114 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"shortcut.zoom.reset.label", {"Reset zoom", "Сбросить масштаб"}},
       {"shortcut.zoom.reset.desc", {"Back to the default size.", "Вернуть размер по умолчанию."}},
       {"shortcut.profile.next.label", {"Next profile", "Следующий профиль"}},
-      {"shortcut.profile.next.desc", {"Cycle forward through profiles.", "Циклит по списку профилей вперёд."}},
+      {"shortcut.profile.next.desc",
+       {"Switch to the next profile, returning to the first after the last.",
+        "Перейти к следующему профилю. После последнего откроется первый."}},
       {"shortcut.profile.prev.label", {"Previous profile", "Предыдущий профиль"}},
-      {"shortcut.profile.prev.desc", {"Cycle backward through profiles.", "Циклит по списку профилей назад."}},
-      {"shortcut.profile.exportMd.label", {"Export profile to Markdown", "Экспорт профиля в Markdown"}},
+      {"shortcut.profile.prev.desc",
+       {"Switch to the previous profile, wrapping to the last from the first.",
+        "Перейти к предыдущему профилю. Перед первым откроется последний."}},
+      {"shortcut.profile.exportMd.label", {"Copy profile summary as Markdown", "Копировать сводку профиля в Markdown"}},
       {"shortcut.profile.exportMd.desc",
-       {"Puts a markdown summary of the active profile into the clipboard.", "Кладёт markdown-выжимку активного профиля в буфер."}},
-      {"shortcut.profile.weeklyReport.label", {"Weekly shipped report", "Недельный отчёт"}},
-      {"shortcut.sync.all.label", {"Sync everything", "Синхронизировать всё"}},
-      {"shortcut.sync.all.desc", {"Pulls every connected tracker now.", "Забирает данные всех подключённых трекеров сейчас."}},
+       {"Copy a summary of the active profile to the clipboard.", "Скопировать сводку текущего профиля в буфер обмена."}},
+      {"shortcut.profile.weeklyReport.label", {"Weekly report", "Недельный отчёт"}},
+      {"shortcut.sync.all.label", {"Refresh sources", "Обновить источники"}},
+      {"shortcut.sync.all.desc",
+       {"Refresh the active profile’s connected trackers and directories, plus calendars.",
+        "Проверить подключённые трекеры и справочники текущего профиля, а также календари."}},
       {"shortcut.profile.weeklyReport.desc",
        {"Review the weekly Markdown report before copying.", "Открывает недельный отчёт для проверки перед копированием."}},
       {"shortcut.tweaks.open.label", {"Appearance settings", "Настройки внешнего вида"}},
-      {"shortcut.tweaks.open.desc", {"Settings, scrolled to Appearance.", "Настройки на разделе «Внешний вид»."}},
+      {"shortcut.tweaks.open.desc", {"Open Appearance in Settings.", "Открыть раздел «Внешний вид» в настройках."}},
       {"shortcut.profile.open.label", {"Switch profile", "Сменить профиль"}},
       {"shortcut.profile.open.desc", {"Open the profile menu.", "Открыть меню профилей."}},
       {"shortcut.app.report.label", {"Report an issue", "Сообщить о проблеме"}},
       {"shortcut.app.report.desc", {"Preview a report before sharing it.", "Проверить содержимое отчёта перед отправкой."}},
       {"shortcut.app.quit.label", {"Quit Tabless", "Выйти из Tabless"}},
       {"shortcut.app.quit.desc", {"Save changes and stop background capture.", "Сохранить работу и завершить фоновый захват."}},
-      {"shortcut.workspace.customize.label", {"Workspace Studio", "Конструктор интерфейса"}},
-      {"shortcut.workspace.customize.desc", {"Toggle layout customization mode.", "Открыть или закрыть конструктор интерфейса."}},
-      {"shortcut.hotkeys.open.label", {"Keyboard cheat sheet", "Шпаргалка клавиш"}},
-      {"shortcut.hotkeys.open.desc", {"Every key by area, with a search.", "Все клавиши по разделам, с поиском."}},
+      {"shortcut.workspace.customize.label", {"Edit screen", "Редактировать экран"}},
+      {"shortcut.workspace.customize.desc",
+       {"Enter or leave Workspace Studio to customize your screens.", "Открыть редактор экранов или выйти из него."}},
+      {"shortcut.hotkeys.open.label", {"Keyboard shortcuts", "Сочетания клавиш"}},
+      {"shortcut.hotkeys.open.desc",
+       {"Browse shortcuts by section or search for an action by name.",
+        "Посмотреть сочетания по разделам или найти действие по названию."}},
       {"shortcut.hotkeys.edit.label", {"Change shortcuts…", "Изменить сочетания…"}},
       {"shortcut.hotkeys.edit.desc",
-       {"Give any action a key of your own, two-key sequences included.",
-        "Назначить любому действию свою клавишу, в том числе из двух нажатий."}},
+       {"Change keyboard shortcuts, including two-key sequences.",
+        "Переназначить клавиши действий. Можно задать последовательность из двух нажатий."}},
       {"shortcut.redo.label", {"Redo", "Повторить"}},
-      {"shortcut.redo.desc", {"Re-apply the operation Ctrl+Z reversed.", "Повторить отменённое действие."}},
+      {"shortcut.redo.desc", {"Redo the last undone change.", "Повторить отменённое действие."}},
       {"shortcut.undo.label", {"Undo", "Отменить"}},
-      {"shortcut.undo.desc",
-       {"Restore the last deleted task / event / profile.", "Восстановить последнюю удалённую задачу/событие/профиль."}},
-      {"shortcut.search.focus.label", {"Section filter", "Фильтр раздела"}},
+      {"shortcut.undo.desc", {"Undo the last reversible action.", "Отменить последнее действие, которое можно вернуть."}},
+      {"shortcut.search.focus.label", {"Search current section", "Поиск в текущем разделе"}},
       {"shortcut.search.focus.desc",
-       {"The filter line of the section; Esc goes back to the cursor.", "Строка фильтра раздела; Esc — обратно на курсор."}},
-      {"shortcut.quick-capture.label", {"Quick-capture task", "Быстрое создание задачи"}},
+       {"Focus search in the current section. Press Esc to return to the content.",
+        "Перейти к поиску в открытом разделе. Esc вернёт фокус к содержимому."}},
+      {"shortcut.quick-capture.label", {"Quick capture", "Быстрый ввод"}},
       {"shortcut.quick-capture.desc",
-       {"Open Quick-capture with on-the-fly date parsing.", "Открыть быстрый ввод с разбором даты на лету."}},
-      {"shortcut.quick-capture-notes.label", {"Quick-capture note", "Быстрая заметка"}},
+       {"Capture a task or reminder. Include a date and time in the text.",
+        "Записать задачу или напоминание. Дату и время можно указать в тексте."}},
+      {"shortcut.quick-capture-notes.label", {"Quick note", "Быстрая заметка"}},
       {"shortcut.quick-capture-notes.desc",
-       {"Open Quick-capture for Notes (appends to the Notes block).", "Открыть быстрый ввод заметки (дописывает в блок заметок)."}},
+       {"Create a note or add text to an existing one.", "Записать новую заметку или добавить текст в существующую."}},
       {"shortcut.companion.open.label", {"Mini-panel", "Мини-панель"}},
       {"shortcut.companion.open.desc",
-       {"Open the compact companion panel over any app (active task, next meeting, waiting on me).",
-        "Открыть компактную мини-панель поверх любого приложения (текущая задача, встреча, ждут меня)."}},
-      {"shortcut.devtools.open.label", {"Dev utilities", "Dev-утилиты"}},
+       {"See your current task, next meeting and requests waiting for a reply.",
+        "Показать текущую задачу, ближайшую встречу и запросы, которые ждут ответа."}},
+      {"shortcut.devtools.open.label", {"Developer tools", "Утилиты разработчика"}},
       {"shortcut.devtools.open.desc",
-       {"Open instant offline converter (timestamp, JWT, base64, hex, diff, bytes, UUID) over any app.",
-        "Открыть быстрый офлайн-конвертер (timestamp, JWT, base64, hex, diff, байты, UUID) поверх любого окна."}},
-      {"shortcut.retro.open.label", {"Year / Quarter Retro", "Ретроспектива и Brag Doc"}},
+       {"Compare text and work with timestamps, JWT, Base64 and other formats locally.",
+        "Открыть локальные инструменты для сравнения текста и работы с датами, JWT, Base64 и другими форматами."}},
+      {"shortcut.retro.open.label", {"Quarterly and yearly review", "Итоги квартала и года"}},
       {"shortcut.retro.open.desc",
-       {"Review shipped tasks, heatmap, focus vs meetings, cycle time and export a Brag Document.",
-        "Итоги за период: закрытые задачи, heatmap, баланс фокуса и встреч, Cycle Time и Brag Document."}},
+       {"Compare focus time with meetings, review completed tasks and prepare a list of accomplishments.",
+        "Сравнить время на работу и встречи, посмотреть выполненные задачи и подготовить список достижений."}},
       {"tray.companion", {"Mini-panel", "Мини-панель"}},
       {"shortcut.view.archive.label", {"Go to Archive", "Перейти к архиву"}},
-      {"shortcut.view.archive.desc", {"The list with \"is:archived\", by month.", "Список с условием «в архиве», по месяцам."}},
-      {"shortcut.people.open.label", {"Whom to write: everyone", "Кому написать: все"}},
+      {"shortcut.view.archive.desc", {"Show archived tasks in the list.", "Показать архивные задачи в списке."}},
+      {"shortcut.people.open.label", {"Who to message", "Кому написать"}},
       {"shortcut.people.open.desc",
-       {"The people something is pending on, one of them open beside the list.",
-        "Люди, от которых что-то ждёте; один открыт рядом со списком."}},
-      {"shortcut.rail.toggle.label", {"Expand / collapse sidebar", "Развернуть/свернуть боковую панель"}},
+       {"Open contacts to see who needs a message and whose reply you’re waiting for.",
+        "Открыть контакты, проверить, кому написать и от кого вы ждёте ответа."}},
+      {"shortcut.rail.toggle.label", {"Collapse or expand the sidebar", "Свернуть или развернуть боковую панель"}},
       {"shortcut.rail.toggle.desc",
-       {"Switch the left sidebar between labels and the icon-only rail.",
-        "Переключить левую панель между подписями и узкой полосой иконок."}},
-      {"shortcut.theme.toggle.label", {"Toggle light / dark", "Переключить светлую/тёмную"}},
+       {"Show section names or switch to icons only.", "Показать названия разделов или оставить только значки."}},
+      {"shortcut.theme.toggle.label", {"Switch between light and dark themes", "Сменить светлую или тёмную тему"}},
       {"shortcut.theme.toggle.desc", {"Flip the app theme between dark and light.", "Переключить тему приложения между тёмной и светлой."}},
       {"shortcut.person.new.label", {"New contact", "Новый контакт"}},
       {"shortcut.person.new.desc", {"Add a person to the active profile.", "Добавить человека в активный профиль."}},
       {"shortcut.profile.new.label", {"New profile", "Новый профиль"}},
       {"shortcut.profile.new.desc", {"Create a new profile.", "Создать новый профиль."}},
-      {"shortcut.selection.selectAll.label", {"Select all visible", "Выделить все видимые"}},
+      {"shortcut.selection.selectAll.label", {"Select all visible tasks", "Выделить все видимые задачи"}},
       {"shortcut.selection.selectAll.desc",
-       {"Select every ticket visible in the current view.", "Выделить все тикеты, видимые в текущем виде."}},
+       {"Select the tasks shown by the current filters.", "Выделить задачи, которые видны при текущих фильтрах."}},
       {"shortcut.selection.clearSel.label", {"Clear selection", "Снять выделение"}},
-      {"shortcut.selection.clearSel.desc", {"Drop the current multi-selection.", "Сбросить текущее множественное выделение."}},
-      {"shortcut.selection.deleteSel.label", {"Delete", "Удалить"}},
+      {"shortcut.selection.clearSel.desc", {"Deselect all tasks.", "Снять выделение со всех задач."}},
+      {"shortcut.selection.deleteSel.label", {"Delete tasks", "Удалить задачи"}},
       {"shortcut.selection.deleteSel.desc",
-       {"Delete the selected tasks, or the one under the cursor (undoable for 5s).",
-        "Удалить выделенные задачи или задачу под курсором (отменимо 5 с)."}},
+       {"Delete selected tasks or the task under the cursor. You can undo the deletion.",
+        "Удалить выбранные задачи или задачу под курсором. Удаление можно отменить."}},
       // ---- Regions, column order, block length (APP-277 / APP-278) ----
       {"shortcut.region.next.label", {"Next region", "Следующая область"}},
-      {"shortcut.region.next.desc",
-       {"Sidebar, content, the side panel and the header in turn.", "По кругу: сайдбар, содержимое, боковая панель, шапка."}},
+      {"shortcut.region.next.desc", {"Move keyboard focus to the next part of the window.", "Перейти в следующую область открытого окна."}},
       {"shortcut.region.prev.label", {"Previous region", "Предыдущая область"}},
-      {"shortcut.region.prev.desc", {"The same circle, backwards.", "Тот же круг в обратную сторону."}},
-      {"shortcut.cal.longer.label", {"Block longer", "Блок длиннее"}},
+      {"shortcut.region.prev.desc",
+       {"Move keyboard focus to the previous part of the window.", "Перейти в предыдущую область открытого окна."}},
+      {"shortcut.cal.longer.label", {"Increase duration", "Увеличить длительность"}},
       {"shortcut.cal.longer.desc",
        {"Make the task block or meeting under the cursor one grid step longer.",
         "Сделать блок задачи или встречу под курсором длиннее на шаг сетки."}},
-      {"shortcut.cal.shorter.label", {"Block shorter", "Блок короче"}},
+      {"shortcut.cal.shorter.label", {"Decrease duration", "Уменьшить длительность"}},
       {"shortcut.cal.shorter.desc",
        {"Make the task block or meeting under the cursor one grid step shorter.",
         "Сделать блок задачи или встречу под курсором короче на шаг сетки."}},
       // ---- Selection action bar ----
-      {"selection.bar.count", {"%1 selected", "Выделено: %1"}},
-      {"selection.bar.move", {"Move to…", "Переместить…"}},
-      {"selection.bar.archive", {"Archive", "Архивировать"}},
-      {"selection.bar.unarchive", {"Unarchive", "Из архива"}},
-      {"selection.bar.delete", {"Delete", "Удалить"}},
-      {"selection.bar.clear", {"Clear", "Снять"}},
       {"selection.toast.deleted", {"Tasks deleted: %1", "Удалено задач: %1"}},
       {"selection.toast.restored", {"Tasks restored: %1", "Восстановлено задач: %1"}},
       {"selection.toast.moved", {"Tasks moved: %1", "Перемещено задач: %1"}},
-      {"selection.toast.archived", {"Tasks archived: %1", "Задач в архиве: %1"}},
-      {"selection.toast.unarchived", {"Tasks unarchived: %1", "Задач возвращено из архива: %1"}},
+      {"selection.toast.archived", {"Tasks archived · %1", "Перемещено в архив · Задач — %1"}},
+      {"selection.toast.unarchived", {"Tasks restored from the archive · %1", "Возвращено из архива · Задач — %1"}},
       // ---- Notification copy ----
       {"notify.deadlineTitle", {"Due %1", "Срок %1"}},
       {"notify.blockNow", {"Time for “%1”", "Время для «%1»"}},
@@ -1258,27 +1311,37 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"notify.blockBody", {"planned for %1–%2", "запланировано на %1–%2"}},
       {"notify.remindTitle", {"Reminder: %1", "Напоминание: %1"}},
       {"notify.selfRemindBody", {"Reminder · %1", "Напоминание · %1"}},
-      {"notify.selfRemindLate", {"Late reminder · %1", "Пропущенное напоминание · %1"}},
+      {"notify.selfRemindLate", {"Missed reminder · %1", "Пропущенное напоминание · %1"}},
       {"notify.selfRemindMoved", {"I'll remind you %1 at %2", "Напомню %1 в %2"}},
       {"notify.action.plus15", {"+15 min", "+15 мин"}},
-      {"notify.action.tomorrow", {"Tomorrow", "Завтра"}},
-      {"notify.remindBody", {"at %1", "на %1"}},
-      {"notify.remindLate", {"late · %1", "с опозданием · %1"}},
+      {"notify.selfDone", {"Reminder completed", "Напоминание завершено"}},
+      {"notify.selfReopened", {"Reminder back on the list", "Напоминание снова в списке"}},
+      {"notify.inactiveDone", {"Task completed in Tabless", "Задача выполнена в Tabless"}},
+      {"notify.inactiveBlocked",
+       {"Couldn’t complete the task. Check the task and its column in this profile.",
+        "Не удалось завершить задачу. Проверьте карточку и колонку в этом профиле."}},
+      {"notify.action.tomorrow", {"Next workday", "В следующий рабочий день"}},
+      {"notify.remindBody", {"Reminder for %1", "Напоминание на %1"}},
+      {"notify.remindLate", {"Missed reminder · %1", "Пропущенное напоминание · %1"}},
       {"notify.action.snooze", {"Snooze", "Отложить"}},
-      {"remind.set", {"Reminder at %1", "Напомню в %1"}},
+      {"remind.set", {"Reminder set for %1", "Напоминание · %1"}},
       {"remind.setLead", {"Reminder %1 min before", "Напомню за %1 мин"}},
       {"remind.cleared", {"Reminder removed", "Напоминание снято"}},
       {"remind.noTime",
-       {"“%1” has no time yet: give it one, or say when to remind", "У «%1» нет времени: задайте его или скажите, когда напомнить"}},
+       {"Set a time for “%1” or choose an exact reminder time.", "Укажите время для «%1» или выберите точное время напоминания."}},
       {"safety.blocked", {"Blocked tasks · %1", "Заблокированные задачи · %1"}},
       {"remind.expired",
        {"This reminder is over 12 hours late. Choose another time.", "Опоздание больше 12 часов. Выберите новое время напоминания."}},
       {"freewin.changed", {"The task or available time changed. Choose a new slot.", "Задача или время изменились. Выберите новое окно."}},
-      {"remind.stale", {"The task or its reminder has changed", "Задача или время напоминания изменились"}},
-      {"remind.unknown", {"Can’t read “%1” as a time", "Не понял «%1» как время"}},
-      {"undo.remind", {"Reminder for %1", "Напоминание для %1"}},
+      {"remind.stale",
+       {"The task or its reminder time changed. Open the latest reminder.",
+        "Задача или время изменились. Откройте актуальное напоминание."}},
+      {"remind.unknown",
+       {"Couldn’t read “%1” as a time. Try a time such as 15:30.",
+        "Не удалось распознать время «%1». Введите часы и минуты, например 15:30."}},
+      {"undo.remind", {"Undid the reminder change for %1", "Изменение напоминания для %1 отменено"}},
       {"notify.action.snooze15", {"In 15 min", "Через 15 мин"}},
-      {"notify.action.window", {"Next free window", "В ближайшее окно"}},
+      {"notify.action.window", {"Next free slot", "На свободное время"}},
       {"notify.overdueTitle", {"Overdue %1", "Просрочено %1"}},
       {"notify.deadlineWhen.overdue", {"just now", "только что"}},
       {"notify.deadlineWhen.overdueH", {"by %1 h", "на %1 ч"}},
@@ -1367,6 +1430,7 @@ AppController::AppController(QObject* parent) :
   // While state.json is locked (read-only session), look again every few
   // seconds; the first time it opens and nothing was typed meanwhile, load it.
   m_storageRetryTimer = new QTimer(this);
+  m_storageRetryTimer->setObjectName(QStringLiteral("storage-reopen-timer"));
   m_storageRetryTimer->setInterval(5000);
   connect(m_storageRetryTimer, &QTimer::timeout, this, [this]() {
     if(m_storageState != QLatin1String("unreadable")) {
@@ -1376,12 +1440,7 @@ AppController::AppController(QObject* parent) :
     if(m_editsWhileBlocked) {
       return;  // reloading would discard them; the banner's Retry decides
     }
-    if(heap::storage::readWithRetry(stateFilePath(), {}).kind != heap::storage::ReadResult::Unreadable) {
-      reloadStateFromDisk();
-      if(m_storageState == QLatin1String("ok")) {
-        emit toast(tr_("storage.reopened"));
-      }
-    }
+    requestStorageReload(true, {});
   });
 
   m_activePeople.setSourceModel(&m_people);
@@ -1568,8 +1627,14 @@ AppController::AppController(QObject* parent) :
               m_notifier->post(n);
             }
             // A passed run is good news, said quietly (dogfood 2026-10-20).
-            if(notif.value("soundOnPing", false).toBool() && kind != QLatin1String("ciPassed")) {
-              QApplication::beep();
+            // Meetings have their own schedule. Do not ring twice or add a
+            // generic system beep after the user silenced Tabless.
+            if(notif.value("soundOnPing", false).toBool()) {
+              if(kind == QLatin1String("ci")) {
+                playSound_(static_cast<int>(heap::platform::SoundCue::Refuse), m_automationNow);
+              } else if(kind == QLatin1String("standup")) {
+                playSound_(static_cast<int>(heap::platform::SoundCue::MeetCall), m_automationNow);
+              }
             }
             // The title is what says why ("Starting now", "Deadline in 1 hour"); the
             // in-app toast used to show only the body, a bare task title.
@@ -1590,7 +1655,6 @@ AppController::AppController(QObject* parent) :
   connect(&m_tasks, &QAbstractItemModel::modelReset, this, dropStatusCounts);
   connect(&m_tasks, &QAbstractItemModel::rowsInserted, this, dropStatusCounts);
   connect(&m_tasks, &QAbstractItemModel::rowsRemoved, this, dropStatusCounts);
-  connect(&m_tasks, &QAbstractItemModel::dataChanged, this, dropStatusCounts);
   const auto queueTaskTitles = [this]() {
     if(m_taskTitlesQueued) {
       return;
@@ -1601,7 +1665,20 @@ AppController::AppController(QObject* parent) :
   connect(&m_tasks, &QAbstractItemModel::modelReset, this, queueTaskTitles);
   connect(&m_tasks, &QAbstractItemModel::rowsInserted, this, queueTaskTitles);
   connect(&m_tasks, &QAbstractItemModel::rowsRemoved, this, queueTaskTitles);
-  connect(&m_tasks, &QAbstractItemModel::dataChanged, this, queueTaskTitles);
+  connect(&m_tasks,
+          &QAbstractItemModel::dataChanged,
+          this,
+          [dropStatusCounts, queueTaskTitles](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
+            // Editing a reply or ticking a timer must not rebuild every title,
+            // external key, status and column count on each keystroke or tick.
+            if(roles.isEmpty() || roles.contains(TaskModel::StatusRole) || roles.contains(TaskModel::ArchivedRole)) {
+              dropStatusCounts();
+            }
+            if(roles.isEmpty() || roles.contains(TaskModel::StatusRole) || roles.contains(TaskModel::TitleRole) ||
+               roles.contains(TaskModel::TicketRole)) {
+              queueTaskTitles();
+            }
+          });
   // A column's stage changes every ring of its tasks (taskStages).
   connect(this, &AppController::statusesChanged, this, queueTaskTitles);
   // Status moves for the Monday recap, noticed the same way: from the model,
@@ -1729,6 +1806,17 @@ AppController::AppController(QObject* parent) :
   }
 
   connect(this, &AppController::todayChanged, this, &AppController::waitingOnChanged);
+  // An imported timestamp can move to another local day while travelling.
+  // Re-evaluate only the display roles, without a model reset or an edit.
+  connect(this, &AppController::calendarTimeZoneChanged, this, [this]() {
+    const int last = m_tasks.rowCount() - 1;
+    if(last >= 0) {
+      emit m_tasks.dataChanged(
+          m_tasks.index(0, 0),
+          m_tasks.index(last, 0),
+          {TaskModel::DeadlineRole, TaskModel::DueAtRole, TaskModel::ScheduledAtRole, TaskModel::DeferStateRole, TaskModel::LocalRole});
+    }
+  });
   connect(this, &AppController::activeProfileChanged, this, &AppController::closeMattermost);
   connect(&m_people, &PersonModel::dataChanged, this, [this] {
     if(!m_waitingOn.isEmpty()) {
@@ -1744,7 +1832,20 @@ AppController::AppController(QObject* parent) :
   // the window that owns both may start a moment later.
   if(!s_headless) {
     m_globalHotkey = heap::platform::GlobalHotkey::create(this);
-    connect(m_globalHotkey.get(), &heap::platform::GlobalHotkey::activated, this, &AppController::onGlobalHotkey);
+    connect(m_globalHotkey.get(), &heap::platform::GlobalHotkey::activated, this, [this](int id) {
+      if(!m_recordingGlobalShortcuts) {
+        onGlobalHotkey(id);
+        return;
+      }
+      // Only a real OS activation belongs to the recorder. Tray commands
+      // share the handlers below but carry no keyboard gesture.
+      const QString action = globalHotkeyAction(id);
+      if(!action.isEmpty()) {
+        // The portal may have remapped the trigger, and returns only its id.
+        emit globalShortcutRecorded(globalHotkeyBackend() == QLatin1String("portal") ? QString() : shortcutFor(action));
+      }
+    });
+    connect(m_globalHotkey.get(), &heap::platform::GlobalHotkey::backendChanged, this, &AppController::globalHotkeyBackendChanged);
     registerGlobalHotkeys();
 
     // ---- Git watcher ----
@@ -1876,8 +1977,12 @@ AppController::AppController(QObject* parent) :
       setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.mismatch"));
     } else if(kind == static_cast<int>(DownloadFailure::NoChecksum)) {
       setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.noChecksum"));
+    } else if(kind == static_cast<int>(DownloadFailure::NoAsset)) {
+      setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.noPackage"));
+    } else if(kind == static_cast<int>(DownloadFailure::Disk)) {
+      setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.writeFailed"));
     } else {
-      setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.downloadFailed"), error);
+      setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.downloadFailed"));
     }
     emit toast(updateStatus(), QStringLiteral("warning"));
   });
@@ -2191,6 +2296,8 @@ AppController::AppController(QObject* parent) :
 }
 
 AppController::~AppController() {
+  // A queued completion cannot install a recovered state during shutdown.
+  m_snapshotRestore.reset();
   cancelPersonalGitSync();
   cancelVaultRequest({});
   if(m_inboxChanged) {
@@ -2277,6 +2384,7 @@ void AppController::refreshToday(const QDate& current) {
       // QML represents a calendar date as a local midnight. Recreate that
       // value even when the civil date itself has not changed.
       emit selectedDateChanged();
+      emit todayChanged();
     }
     return;
   }
@@ -2732,7 +2840,13 @@ void AppController::syncActiveNoteBody() {
 }
 
 void AppController::setActiveNoteId(const QString& id) {
-  if(id == m_activeNoteId) {
+  // A queued link may outlive its profile or document. Reject it before
+  // flushing the current draft. An explicit empty id still clears selection.
+  const auto profile = m_activeProfileId;
+  const auto current = [&] {
+    return profile == m_activeProfileId && (id.isEmpty() || m_notes.indexOfId(id) >= 0);
+  };
+  if(id == m_activeNoteId || !current()) {
     return;
   }
   // The editor flushes on this, while the note being left is still active, so
@@ -2740,7 +2854,7 @@ void AppController::setActiveNoteId(const QString& id) {
   // flush may itself adopt orphaned text into a new note, which changes
   // m_activeNoteId — hence the second check.
   emit aboutToChangeActiveNote();
-  if(id == m_activeNoteId) {
+  if(id == m_activeNoteId || !current()) {
     return;
   }
   adoptOrphanNotesState();
@@ -3314,7 +3428,7 @@ QVariantMap AppController::captureNoteEntry(
     return {};
   }
   const auto& note = m_notes.items().at(row);
-  const qsizetype start = std::max<qsizetype>(0, note.body.size() - text.trimmed().size());
+  const qsizetype start = std::max<qsizetype>(0, note.body.size() - text.size());
   const int line = static_cast<int>(QStringView(note.body).left(start).count(QLatin1Char('\n')));
   return {{"profileId", owner}, {"id", id}, {"title", note.title}, {"line", line}};
 }
@@ -3324,9 +3438,11 @@ QStringList AppController::noteLabels() const {
   if(m_language != QLatin1String("ru")) {
     out = {QStringLiteral("personal"), QStringLiteral("hr"), QStringLiteral("work")};
   }
+  QSet<QString> seen(out.cbegin(), out.cend());
   const auto add = [&](const QString& t) {
     const QString l = heap::notes::normLabel(t);
-    if(!l.isEmpty() && !out.contains(l)) {
+    if(!l.isEmpty() && !seen.contains(l)) {
+      seen.insert(l);
       out << l;
     }
   };
@@ -3408,7 +3524,7 @@ QVariantMap AppController::quickNoteDraft() const {
 }
 
 void AppController::setQuickNoteDraft(
-    const QString& text, const QString& attachId, const QString& label, const QString& owner, bool forceNew) {
+    const QString& text, const QString& attachId, const QString& label, const QString& owner, bool forceNew, const QString& targetId) {
   const QString profile = owner.isEmpty() ? m_activeProfileId : owner;
   if(profileIndexOf(profile) < 0) {
     return;
@@ -3418,7 +3534,7 @@ void AppController::setQuickNoteDraft(
   if(text.trimmed().isEmpty()) {
     data.remove("draft");
   } else {
-    data["draft"] = QJsonObject{{"text", text}, {"attachId", attachId}, {"label", label}, {"forceNew", forceNew}};
+    data["draft"] = QJsonObject{{"text", text}, {"attachId", attachId}, {"label", label}, {"forceNew", forceNew}, {"targetId", targetId}};
   }
   if(data != previous) {
     putQuickNotes(m_settingsExtra, profile, data);
@@ -3431,8 +3547,10 @@ QString AppController::appendNoteEntry(const QString& text, const QString& label
 }
 
 QString AppController::appendNoteEntryAt(const QString& text, const QString& label, const QDateTime& now, bool forceNew) {
-  const QString body = text.trimmed();
-  if(body.isEmpty()) {
+  // Markdown indentation and two trailing spaces carry meaning. Test for
+  // a blank entry without modifying the text or its target line.
+  const QString& body = text;
+  if(body.trimmed().isEmpty()) {
     return {};
   }
   // The editor's debounced keystrokes go into notesState first: the entry is
@@ -3480,7 +3598,7 @@ QString AppController::appendNoteEntryAt(const QString& text, const QString& lab
   }
   const bool open = targetId == m_activeNoteId;
   QString next = open ? m_notesState : noteBody(targetId);
-  while(next.endsWith(QLatin1Char('\n')) || next.endsWith(QLatin1Char(' ')) || next.endsWith(QLatin1Char('\t'))) {
+  while(next.endsWith(QLatin1Char('\n'))) {
     next.chop(1);
   }
   // A rule between entries, not under the note's own heading: a note made by
@@ -3790,31 +3908,6 @@ QVariantList AppController::outgoingNoteLinks(const QString& markdown) const {
   return out;
 }
 
-QVariantMap AppController::noteStats(const QString& markdown) const {
-  // Counted here rather than with a JavaScript regex over the whole note on
-  // every keystroke, which is what the header used to do — at 3 MB that alone
-  // was a good part of each keystroke. Names in any script.
-  static const QRegularExpression mentionRx(QStringLiteral("(?:^|[\\s.,;:!?()\\[\\]{}])@[\\p{L}\\p{N}_.-]+"));
-  static const QRegularExpression ticketRx(QStringLiteral("(?:^|[\\s.,;:!?()\\[\\]{}])#[A-Z][A-Z0-9]*-\\d+"));
-  QVariantMap out;
-  out["lines"] = markdown.isEmpty() ? 0 : static_cast<int>(markdown.count(QLatin1Char('\n'))) + 1;
-  int mentions = 0;
-  if(markdown.contains(QLatin1Char('@'))) {
-    for(auto it = mentionRx.globalMatch(markdown); it.hasNext(); it.next()) {
-      ++mentions;
-    }
-  }
-  int tickets = 0;
-  if(markdown.contains(QLatin1Char('#'))) {
-    for(auto it = ticketRx.globalMatch(markdown); it.hasNext(); it.next()) {
-      ++tickets;
-    }
-  }
-  out["mentions"] = mentions;
-  out["tickets"] = tickets;
-  return out;
-}
-
 int AppController::noteHeadingOffset(const QString& markdown, const QString& heading) const {
   return heap::notes::headingOffset(markdown, heading);
 }
@@ -3825,344 +3918,6 @@ void AppController::setAppSettingsJson(const QString& v) {
   }
   m_appSettingsJson = checkedIntegrationSettings(v);
   emit appSettingsJsonChanged();
-  scheduleSave();
-}
-
-void AppController::moveTask(const QString& id, const QString& newStatus) {
-  moveTaskRanked(id, newStatus, std::nullopt);
-}
-
-QString AppController::doneColumn() const {
-  for(const QVariant& v : m_statuses) {
-    const QString id = v.toMap().value(QStringLiteral("id")).toString();
-    if(statusCategory(id) == QStringLiteral("done")) {
-      return id;
-    }
-  }
-  return {};
-}
-
-namespace {
-
-// Unticked checklist items, the card's own and "- [ ]" lines in the text.
-int uncheckedItems(const Task& t) {
-  int n = 0;
-  for(const LocalCheckItem& c : t.local.checklist) {
-    n += c.done ? 0 : 1;
-  }
-  static const QRegularExpression kOpen(QStringLiteral(R"((?m)^\s*[-*+]\s+\[ \])"));
-  for(auto it = kOpen.globalMatch(t.desc); it.hasNext(); it.next()) {
-    ++n;
-  }
-  return n;
-}
-
-}  // namespace
-
-QVariantMap AppController::toggleDone(const QStringList& ids) {
-  QVariantMap out{{QStringLiteral("count"), 0}};
-  QStringList present;
-  bool allDone = true;
-  for(const QString& id : ids) {
-    const int row = m_tasks.indexOfId(id);
-    if(row < 0 || present.contains(id)) {
-      continue;
-    }
-    present << id;
-    allDone = allDone && statusCategory(m_tasks.items().at(row).status) == QStringLiteral("done");
-  }
-  if(present.isEmpty()) {
-    return out;
-  }
-  const QString doneCol = doneColumn();
-  if(!allDone && doneCol.isEmpty()) {
-    out[QStringLiteral("error")] = QStringLiteral("noDoneColumn");
-    emit doneColumnMissing();
-    return out;
-  }
-  // Where a task goes back to when it has no column of its own to return
-  // to: the first "to do" stage, else the first column that is not done.
-  const QString backTo = heap::board::firstOpenColumn(m_statuses);
-
-  int moved = 0;
-  int unchecked = 0;
-  bool localOnly = false;
-  QString lastTarget;
-  m_heldRecursNote.clear();
-  {
-    const UndoScope scope(this, allDone ? tr_(QStringLiteral("task.reopenUndone")) : tr_(QStringLiteral("task.doneUndone")));
-    for(const QString& id : present) {
-      const int row = m_tasks.indexOfId(id);
-      if(row < 0) {
-        continue;  // a recurrence spawn reordered nothing, but stay safe
-      }
-      Task t = m_tasks.items().at(row);
-      const bool isDone = statusCategory(t.status) == QStringLiteral("done");
-      if(allDone) {
-        QString target = t.local.doneFrom;
-        if(target.isEmpty() || statusIndexOf(target) < 0 || statusCategory(target) == QStringLiteral("done")) {
-          target = backTo;
-        }
-        if(target.isEmpty()) {
-          continue;
-        }
-        t.local.doneFrom.clear();
-        m_tasks.upsert(t);
-        m_moveToastHeld = true;
-        moveTask(id, target);
-        m_moveToastHeld = false;
-        lastTarget = target;
-      } else if(!isDone) {
-        unchecked += uncheckedItems(t);
-        if(!t.externalProvider.isEmpty() && !trackerWriteEnabled(t.externalProvider)) {
-          localOnly = true;
-        }
-        t.local.doneFrom = t.status;
-        m_tasks.upsert(t);
-        m_moveToastHeld = true;
-        moveTask(id, doneCol);
-        m_moveToastHeld = false;
-        lastTarget = doneCol;
-      } else {
-        continue;
-      }
-      const int after = m_tasks.indexOfId(id);
-      if(after >= 0 && m_tasks.items().at(after).status == lastTarget) {
-        ++moved;
-      }
-    }
-  }
-  out[QStringLiteral("count")] = moved;
-  out[QStringLiteral("reopened")] = allDone;
-  out[QStringLiteral("unchecked")] = unchecked;
-  out[QStringLiteral("localOnly")] = localOnly;
-  if(moved == 0) {
-    m_heldRecursNote.clear();
-    return out;
-  }
-  const auto columnName = [this](const QString& id) {
-    const int i = statusIndexOf(id);
-    return i < 0 ? id : m_statuses[i].toMap().value(QStringLiteral("name")).toString();
-  };
-  QString msg;
-  if(allDone) {
-    msg = moved == 1 ? tr_(QStringLiteral("task.reopened.one")).arg(displayKey(present.first()), columnName(lastTarget))
-                     : tr_(QStringLiteral("task.reopened.many")).arg(moved);
-  } else {
-    msg = moved == 1 ? tr_(QStringLiteral("task.done.one")).arg(displayKey(present.first()))
-                     : tr_(QStringLiteral("task.done.many")).arg(moved);
-    if(localOnly) {
-      msg += tr_(QStringLiteral("task.done.localOnly"));
-    }
-    if(unchecked > 0) {
-      msg += tr_(QStringLiteral("task.done.unchecked")).arg(unchecked);
-    }
-  }
-  if(!m_heldRecursNote.isEmpty()) {
-    msg += QStringLiteral(" · ") + m_heldRecursNote;
-  }
-  m_heldRecursNote.clear();
-  emit undoableToast(msg, 5);
-  return out;
-}
-
-void AppController::syncNoteChecklistsForTask(const QString& taskId, bool done) {
-  if(taskId.isEmpty()) {
-    return;
-  }
-  QStringList tokens{taskId};
-  const int row = m_tasks.indexOfId(taskId);
-  if(row >= 0) {
-    const QString ext = externalKeyOf(m_tasks.items().at(row));
-    if(!ext.isEmpty() && !tokens.contains(ext, Qt::CaseInsensitive)) {
-      const auto choices = noteTaskTargets({ext});
-      if(choices.size() == 1 && choices.first().toMap().value("id").toString() == taskId) {
-        tokens << ext;
-      }
-    }
-  }
-  const QScopedValueRollback<bool> appUndo(m_noteAppHistory, true);
-  const QVector<Note> notes = m_notes.items();
-  for(const Note& n : notes) {
-    bool quickHit = false;
-    for(const QString& tok : tokens) {
-      if(n.body.contains(tok, Qt::CaseInsensitive)) {
-        quickHit = true;
-        break;
-      }
-    }
-    if(!quickHit) {
-      continue;
-    }
-    const QString body = heap::notes::markLinkedChecklists(n.body, tokens, done);
-    if(body != n.body) {
-      setNoteBody(n.id, body);
-    }
-  }
-}
-
-void AppController::moveTaskRanked(const QString& id, const QString& newStatus, std::optional<double> rank) {
-  const int row = m_tasks.indexOfId(id);
-  if(row < 0) {
-    return;
-  }
-  const Task& t = m_tasks.items().at(row);
-  if(t.status == newStatus) {
-    return;
-  }
-  if(!canTransitionStatus(id, newStatus)) {
-    return;
-  }
-  QString statusName = newStatus;
-  for(const auto& v : m_statuses) {
-    const QVariantMap m = v.toMap();
-    if(m.value("id").toString() == newStatus) {
-      statusName = m.value("name").toString();
-      break;
-    }
-  }
-  const QString taskId = t.id;
-  const QString prevStatus = t.status;
-  // Placed after the guards so a rejected or no-op move records nothing. It
-  // covers the recurrence spawn and the focus block below too, which the old
-  // hand-written undo did not.
-  if((statusCategory(newStatus) == QLatin1String("done")) != (statusCategory(prevStatus) == QLatin1String("done"))) {
-    emit aboutToChangeActiveNote();
-    syncActiveNoteBody();
-  }
-  const UndoScope scope(this, tr_("task.moveUndone").arg(taskId));
-  // Capture before any upsert can invalidate the `t` reference (HEAP-77).
-  const QString recurrence = t.recurrence;
-  const QDate recurBase = heap::recur::planDates(t).anchor();
-  m_tasks.setStatus(id, newStatus, {}, rank);
-  completionSoundOnMove_(prevStatus, newStatus);
-
-  // Mirror the change back to the linked tracker issue (e.g. moving to Done
-  // closes the GitHub issue / transitions the Jira issue). Routed to whichever
-  // provider owns the task. No-op for locally-created, unlinked tasks.
-  // An issue pulled from an "assigned to me" endpoint belongs to some other
-  // repo, but the push path is built from the configured one — the PATCH would
-  // land on a different issue that happens to share the number. Its own repo is
-  // known, but writing back through it is HEAP-155's problem; skip it here.
-  pushStatusToTracker(taskId, newStatus);
-
-  // Re-evaluate blocked-stuck set (the task may have left "blocked").
-  if(m_blockedStuckIds.remove(id)) {
-    m_tasks.setBlockedStuckIds(m_blockedStuckIds);
-    emit blockedStuckChanged();
-  }
-
-  // A focus block when the card enters a "doing" column (In Progress, or any
-  // column marked so), and the future ones dropped when it leaves one — for
-  // Done, and equally for a card put back in To Do.
-  focusBlockOnStatusChange(taskId, prevStatus, newStatus);
-  // Any column of the Done kind finishes the task, not only the one whose id
-  // is "done" (IDIOT-CAL-4): a "Shipped" column ended a weekly series.
-  const bool finished = statusCategory(newStatus) == QStringLiteral("done");
-  const bool wasFinished = statusCategory(prevStatus) == QStringLiteral("done");
-  if(finished) {
-    dropFutureFocusBlocks(taskId);
-    // A finished task tracks no more time (IDIOT-CAL-6).
-    m_tasks.stopTiming(taskId);
-  }
-  if(finished != wasFinished) {
-    syncNoteChecklistsForTask(taskId, finished);
-  }
-
-  // Recurring task completed → spawn the next occurrence (HEAP-77).
-  QString recursNote;
-  if(finished && !wasFinished && !recurrence.isEmpty()) {
-    const QDate today = QDate::currentDate();
-    const QDate base = recurBase.isValid() ? recurBase : today;
-    // The first occurrence still ahead: a weekly task finished three weeks
-    // late used to spawn a copy that was already overdue.
-    // A plain monthly rule keeps the day of the date it starts from, so the
-    // 31st became the 28th after February for good (IDIOT-CAL-5). The copy
-    // carries the day as the parser writes it, "every:month:31" (and
-    // "every:2:month:31" for one every two months).
-    const QString seriesRule = heap::recur::seriesRule(recurrence, recurBase);
-    const QDate next = heap::recur::nextOccurrenceAfter(seriesRule, base, today);
-    const int srcRow = m_tasks.indexOfId(taskId);
-    // Fresh unique id (strip any prior "-rN" suffix) so upsert inserts a new
-    // row rather than overwriting the just-completed one.
-    QString stem = taskId;
-    static const QRegularExpression kRSuffix(QStringLiteral("-r\\d+$"));
-    stem.remove(kRSuffix);
-    // Done → In Progress → Done again is one completion, not two: when the
-    // series already holds an open copy on that date, none is spawned.
-    const QString successor = srcRow < 0 ? QString() : m_tasks.items().at(srcRow).local.nextOccurrenceId;
-    bool alreadySpawned = !successor.isEmpty() && m_tasks.indexOfId(successor) >= 0;
-    const QRegularExpression series(QStringLiteral("^%1(-r\\d+)?$").arg(QRegularExpression::escape(stem)));
-    for(const Task& other : m_tasks.items()) {
-      if(alreadySpawned) {
-        break;
-      }
-      if(other.id == taskId || other.archived || statusCategory(other.status) == QStringLiteral("done") ||
-         (other.recurrence != recurrence && other.recurrence != seriesRule) || !series.match(other.id).hasMatch()) {
-        continue;
-      }
-      const QDateTime otherDue = heap::local::effectiveDueAt(other);
-      QDate otherDate;
-      if(otherDue.isValid()) {
-        otherDate = otherDue.date();
-      } else if(other.scheduledAt.isValid()) {
-        otherDate = other.scheduledAt.date();
-      } else if(other.local.reminder) {
-        otherDate = other.local.remindAt.date();
-      }
-      if(otherDate == next) {
-        alreadySpawned = true;
-        break;
-      }
-    }
-    const QString nextColumn = heap::board::firstOpenColumn(m_statuses);
-    if(next.isValid() && srcRow >= 0 && !alreadySpawned && !nextColumn.isEmpty()) {
-      Task copy = heap::recur::nextPlan(m_tasks.items().at(srcRow), base.daysTo(next));
-      // A completed copy may have been moved to another workspace. Reserve
-      // its id there too, as we do for ordinary new tasks.
-      const QString prefix = stem + QStringLiteral("-r");
-      QSet<QString> reserved;
-      for(const auto& profile : std::as_const(m_profiles)) {
-        if(profile.id != m_activeProfileId) {
-          for(const auto& existing : profile.tasks) {
-            if(existing.id.startsWith(prefix)) {
-              reserved.insert(existing.id);
-            }
-          }
-        }
-      }
-      QString newId;
-      int n = 1;
-      do {
-        newId = prefix + QString::number(n++);
-      } while(m_tasks.indexOfId(newId) >= 0 || reserved.contains(newId));
-      copy.id = newId;
-      copy.status = nextColumn;
-      const QVector<::Task> column = columnTasks(copy.status, QString());
-      copy.rank = heap::board::between(column.isEmpty() ? 0.0 : column.last().rank, 0.0, !column.isEmpty(), false);
-      copy.statusChangedAt = QDateTime::currentDateTime();
-      copy.recurrence = seriesRule;
-      Task previous = m_tasks.items().at(srcRow);
-      previous.local.nextOccurrenceId = newId;
-      m_tasks.upsert(previous);
-      m_tasks.upsert(copy);
-      // The day as everywhere else ("tomorrow, Tue, Oct 13"), not an ISO
-      // date and the copy's "-r1" id (A2-19); the copy is planned, not due.
-      recursNote = tr_("task.recurs").arg(dayWords_(copy.scheduledAt.isValid() ? copy.scheduledAt.date() : next));
-    }
-  }
-
-  // One toast: the move toast used to replace the recurrence one at once.
-  if(m_bulkMoveDepth == 0 && !m_moveToastHeld) {
-    const QString moved = tr_("task.moved").arg(displayKey(taskId), statusName);
-    emit undoableToast(recursNote.isEmpty() ? moved : moved + QStringLiteral(" · ") + recursNote, 5);
-  } else if(!recursNote.isEmpty() && m_moveToastHeld) {
-    // toggleDone says it in its own toast (A2-18): a toast of its own here
-    // was replaced at once by "Done".
-    m_heldRecursNote = recursNote;
-  } else if(!recursNote.isEmpty()) {
-    emit toast(recursNote);
-  }
   scheduleSave();
 }
 
@@ -4721,15 +4476,10 @@ void AppController::loadCommentCache() const {
 }
 
 static QJsonObject commentPage(const Task& t, const QVector<heap::integrations::ExternalComment>& comments, int total, int older) {
-  // A cache, not data: the newest few per ticket, a long one clipped, and
-  // only the tickets read most recently.
-  constexpr int kKeep = 30;
-  constexpr qsizetype kMaxBody = 12000;
+  // The provider already paginates. Keep a complete page for both online
+  // and offline reading. The cache evicts whole tickets by age and size.
   QJsonArray list;
   for(const heap::integrations::ExternalComment& c : comments) {
-    if(list.size() >= kKeep) {
-      break;
-    }
     QString url = c.url;
     if(url.isEmpty() && !t.externalUrl.isEmpty()) {
       url = t.externalUrl + c.anchor;
@@ -4739,7 +4489,7 @@ static QJsonObject commentPage(const Task& t, const QVector<heap::integrations::
                             {QStringLiteral("avatarUrl"), c.avatarUrl},
                             {QStringLiteral("email"), c.email},
                             {QStringLiteral("mine"), c.mine},
-                            {QStringLiteral("body"), c.body.size() > kMaxBody ? c.body.left(kMaxBody) + QChar(0x2026) : c.body},
+                            {QStringLiteral("body"), c.body},
                             {QStringLiteral("createdAt"), c.createdAt.toString(Qt::ISODateWithMs)},
                             {QStringLiteral("url"), url}});
   }
@@ -5309,10 +5059,11 @@ bool AppController::openExternalLink(const QString& url) {
     emit toast(tr_("link.refused"), QStringLiteral("warning"));
     return false;
   }
-  m_lastOpenedExternalLink = u.toString();
-  if(!QStandardPaths::isTestModeEnabled()) {
-    QDesktopServices::openUrl(u);
+  if(!QStandardPaths::isTestModeEnabled() && !QDesktopServices::openUrl(u)) {
+    emit toast(tr_("link.openFailed"), QStringLiteral("warning"));
+    return false;
   }
+  m_lastOpenedExternalLink = u.toString();
   return true;
 }
 
@@ -5360,6 +5111,22 @@ void AppController::rebalanceColumn(const QString& statusId) {
   m_tasks.setRanks(ranks);
 }
 
+// Dragging a card and inserting beside it must use the same gap, including
+// the case where the ranks are too close to represent another midpoint.
+double AppController::columnRankAt(const QVector<::Task>& ordered, int at, const QString& statusId, const QString& excludeId) {
+  const bool before = at > 0;
+  const bool after = at < ordered.size();
+  double lo = before ? ordered.at(at - 1).rank : 0.0;
+  double hi = after ? ordered.at(at).rank : 0.0;
+  if(before && after && heap::board::needsRebalance(lo, hi)) {
+    rebalanceColumn(statusId);
+    const auto spread = columnTasks(statusId, excludeId);
+    lo = spread.at(at - 1).rank;
+    hi = spread.at(at).rank;
+  }
+  return heap::board::between(lo, hi, before, after);
+}
+
 void AppController::moveTaskTo(const QString& id, const QString& statusId, const QString& beforeTaskId) {
   const int row = m_tasks.indexOfId(id);
   if(row < 0 || statusId.isEmpty() || statusIndexOf(statusId) < 0) {
@@ -5385,21 +5152,7 @@ void AppController::moveTaskTo(const QString& id, const QString& statusId, const
     }
   }
 
-  const bool hasBefore = at > 0;
-  const bool hasAfter = at < ordered.size();
-  const double beforeRank = hasBefore ? ordered.at(at - 1).rank : 0.0;
-  const double afterRank = hasAfter ? ordered.at(at).rank : 0.0;
-
-  double rank = 0.0;
-  if(hasBefore && hasAfter && heap::board::needsRebalance(beforeRank, afterRank)) {
-    rebalanceColumn(statusId);
-    const QVector<::Task> spread = columnTasks(statusId, id);
-    const double lo = at > 0 ? spread.at(at - 1).rank : 0.0;
-    const double hi = at < spread.size() ? spread.at(at).rank : 0.0;
-    rank = heap::board::between(lo, hi, at > 0, at < spread.size());
-  } else {
-    rank = heap::board::between(beforeRank, afterRank, hasBefore, hasAfter);
-  }
+  const double rank = columnRankAt(ordered, at, statusId, id);
 
   // The status change carries the recurrence spawn, the focus block and the
   // tracker push with it, so it goes through moveTask rather than being
@@ -5425,7 +5178,7 @@ void AppController::moveSelectedTasksTo(const QString& statusId, const QString& 
   if(m_selectedTaskIdsList.isEmpty()) {
     return;
   }
-  const UndoScope scope(this, tr_("selection.toast.moved").arg(m_selectedTaskIdsList.size()));
+  const UndoScope scope(this, tr_("selection.moveUndone"));
   // Move them in board order and keep inserting before the same card, so the
   // block lands in the order it had rather than reversed.
   QVector<::Task> picked;
@@ -5714,7 +5467,7 @@ bool ownedFocusBlock(const CalEvent& event, const QString& profile) {
 
 }  // namespace
 
-bool AppController::saveCapturedTask(const QVariantMap& task, const QVariantMap& meeting) {
+bool AppController::saveCapturedTask(const QVariantMap& task, const QVariantMap& meeting, bool announceCreation) {
   const auto id = task.value("id").toString();
   const auto event = meeting.value("id").toString();
   const auto rule = meeting.value("rrule").toString();
@@ -5722,7 +5475,7 @@ bool AppController::saveCapturedTask(const QVariantMap& task, const QVariantMap&
     return false;
   }
   if(meeting.isEmpty()) {
-    return saveTask(task);
+    return saveTask(task, announceCreation);
   }
   if(meeting.value("profileId").toString() != m_activeProfileId || meeting.value("taskId").toString() != id || event.isEmpty() ||
      m_events.indexOfId(event) >= 0 || !meeting.value("date").toDate().isValid() ||
@@ -5730,7 +5483,7 @@ bool AppController::saveCapturedTask(const QVariantMap& task, const QVariantMap&
     return false;
   }
   const UndoScope scope(this, tr_("event.editUndone").arg(meeting.value("title").toString()));
-  if(!saveTask(task)) {
+  if(!saveTask(task, false)) {
     return false;
   }
   saveEvent(meeting);
@@ -5745,20 +5498,46 @@ bool AppController::saveCapturedTask(const QVariantMap& task, const QVariantMap&
       m_events.upsert(saved);
       m_tasks.upsert(captured);
     }
+    if(announceCreation) {
+      emit toast(tr_("task.created").arg(id));
+    }
     return true;
   }
   m_tasks.removeById(id);
   return false;
 }
 
-QVariantMap AppController::captureParse(const QString& raw,
-                                        const QDateTime& reference,
-                                        const QStringList& rejected,
-                                        const QString& targetProfile) const {
+namespace {
+constexpr qsizetype captureTitleLimit = 200;
+
+// Keep a long paste in the description, including indentation and the
+// remainder of the word. Never split a combining sequence or an emoji.
+void splitCaptureTitle(QVariantMap& draft) {
+  const auto title = draft.value("title").toString();
+  if(title.size() <= captureTitleLimit) {
+    return;
+  }
+  QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme, title.left(captureTitleLimit + 2));
+  boundary.setPosition(captureTitleLimit);
+  qsizetype cut = boundary.isAtBoundary() ? captureTitleLimit : boundary.toPreviousBoundary();
+  while(cut > 0 && title.at(cut - 1).isSpace()) {
+    --cut;
+  }
+  if(cut <= 0) {
+    return;
+  }
+  const auto description = draft.value("desc").toString();
+  draft["title"] = title.left(cut);
+  draft["desc"] = title.mid(cut) + (description.isEmpty() ? QString() : "\n\n" + description);
+}
+}  // namespace
+
+QVariantMap AppController::captureParse(
+    const QString& raw, const QDateTime& reference, const QStringList& rejected, const QString& targetProfile, bool literal) const {
   // "+Side project" names the profile (A5-21); the rest is read without it.
-  const heap::capture::ProfileSigil sigil = profileSigilIn(raw);
+  const auto sigil = literal ? heap::capture::ProfileSigil{} : profileSigilIn(raw);
   const auto text = heap::capture::withoutSigil(raw, sigil);
-  auto meta = heap::text::extractMeta(text);
+  auto meta = heap::text::extractMeta(text, false, literal);
   const auto& fallback = targetProfile.isEmpty() ? m_activeProfileId : targetProfile;
   const auto& profile = sigil.index >= 0 ? m_profiles.at(sigil.index).id : fallback;
   const int index = profileIndexOf(profile);
@@ -5778,7 +5557,10 @@ QVariantMap AppController::captureParse(const QString& raw,
                                  {"lead", task.local.remindLead}});
     }
   }
-  if(!matches.isEmpty()) {
+  // A ticket number on its own is a useful local title. Keep the lookup
+  // above, but do not claim that number as a new id.
+  const bool keyOnly = !meta.ticketKey.isEmpty() && meta.head.trimmed() == meta.ticketKey;
+  if(!matches.isEmpty() || keyOnly) {
     const auto key = meta.ticketKey;
     meta = heap::text::extractMeta(text, /*keepTicketKey=*/true);
     meta.ticketKey = key;
@@ -5790,13 +5572,19 @@ QVariantMap AppController::captureParse(const QString& raw,
   out["profileStart"] = sigil.start;
   out["profileEnd"] = sigil.end;
   heap::capture::Parsed p;
-  if(m_chrono) {
+  if(literal) {
+    p.title = meta.title;
+  } else if(m_chrono) {
     p = heap::capture::parse(meta.title, *m_chrono, reference.isValid() ? reference : QDateTime::currentDateTime(), rejected);
   } else {
     p.title = meta.title.simplified();
   }
   out["title"] = p.title;
+  out["titleLimit"] = static_cast<int>(captureTitleLimit);
   out["source"] = meta.title;
+  out["desc"] = meta.desc;
+  out["handles"] = meta.handles;
+  out["keyOnly"] = keyOnly;
   out["when"] = p.when;
   out["whenHasTime"] = p.whenHasTime;
   out["whenEnd"] = p.whenEnd;
@@ -5850,66 +5638,43 @@ QVariantMap AppController::captureParse(const QString& raw,
   return out;
 }
 
-QVariantMap AppController::quickTaskDraft(const QString& raw, const QDateTime& reference, const QStringList& rejected) const {
-  // A ticket key another task already holds cannot be the new task's id
-  // (newQuickTaskDraft falls back to the prefix), so it stays in the title:
-  // "APP-101 follow up with QA" used to lose its only link to the ticket
-  // (TASKS-22, audit 2026-09-30).
-  const heap::capture::ProfileSigil sigil = profileSigilIn(raw);
-  const QString text = heap::capture::withoutSigil(raw, sigil);
-  heap::text::TaskMeta meta = heap::text::extractMeta(text);
-  if(ticketKeyTaken(meta.ticketKey)) {
-    meta = heap::text::extractMeta(text, /*keepTicketKey=*/true);
-  }
-  QVariantMap draft = newQuickTaskDraft(meta.ticketKey);
+QVariantMap AppController::quickTaskDraft(const QString& raw, const QDateTime& reference, const QStringList& rejected, bool literal) const {
+  // Preview and commit use the same interpretation, including text that
+  // happens to look like a ticket id, a priority or a profile selector.
+  const auto parsed = captureParse(raw, reference, rejected, {}, literal);
+  const auto key =
+      parsed.value("keyOnly").toBool() || parsed.value("ticketTaken").toBool() ? QString() : parsed.value("ticketKey").toString();
+  QVariantMap draft = newQuickTaskDraft(key);
   draft["_isNew"] = true;
-  // "+Side project": the profile the capture saves into (A5-21).
-  if(sigil.index >= 0) {
-    draft["_targetProfileId"] = m_profiles.at(sigil.index).id;
-  } else if(sigil.ambiguous) {
+  if(!parsed.value("profileId").toString().isEmpty()) {
+    draft["_targetProfileId"] = parsed.value("profileId");
+  } else if(parsed.value("profileAmbiguous").toBool()) {
     draft["_ambiguousProfile"] = true;
   }
-
-  // The date words and the estimate are cut out of the title. A date after
-  // a deadline word ("до пятницы", "due fri") is the deadline; any other is
-  // when the task is done (APP-245). One date is no longer both.
-  heap::capture::Parsed parsed;
-  if(m_chrono) {
-    parsed = heap::capture::parse(meta.title, *m_chrono, reference.isValid() ? reference : QDateTime::currentDateTime(), rejected);
-  } else {
-    parsed.title = meta.title.simplified();
+  draft["title"] = parsed.value("title");
+  for(const auto* field : {"priority", "desc", "recurrence"}) {
+    if(!parsed.value(field).toString().isEmpty()) {
+      draft[field] = parsed.value(field);
+    }
   }
-  draft["title"] = parsed.title;
-  if(!meta.priority.isEmpty()) {
-    draft["priority"] = meta.priority;
+  if(!parsed.value("labels").toStringList().isEmpty()) {
+    draft["labels"] = parsed.value("labels");
   }
-  if(!meta.labels.isEmpty()) {
-    draft["labels"] = meta.labels;
+  if(parsed.value("when").toDateTime().isValid()) {
+    draft["scheduledAt"] = parsed.value("when");
+    draft["scheduledHasTime"] = parsed.value("whenHasTime");
   }
-  if(!meta.desc.isEmpty()) {
-    draft["desc"] = meta.desc;
+  if(parsed.value("due").toDateTime().isValid()) {
+    draft["dueAt"] = parsed.value("due");
+    draft["dueHasTime"] = parsed.value("dueHasTime");
   }
-  // The parsed datetimes land on the task itself — including the clock time,
-  // which used to survive only as a side calendar block (HEAP-115).
-  if(parsed.when.isValid()) {
-    draft["scheduledAt"] = parsed.when;
-    draft["scheduledHasTime"] = parsed.whenHasTime;
+  if(parsed.value("remind").toDateTime().isValid()) {
+    draft["remindAt"] = parsed.value("remind");
   }
-  if(parsed.due.isValid()) {
-    draft["dueAt"] = parsed.due;
-    draft["dueHasTime"] = parsed.dueHasTime;
+  if(parsed.value("estimateMinutes").toInt() > 0) {
+    draft["estimateMinutes"] = parsed.value("estimateMinutes");
   }
-  if(parsed.remind.isValid()) {
-    draft["remindAt"] = parsed.remind;
-  }
-  if(parsed.estimateMinutes > 0) {
-    draft["estimateMinutes"] = parsed.estimateMinutes;
-  }
-  // A parsed recurrence ("every weekday…") makes completing the task
-  // regenerate it (HEAP-77).
-  if(!parsed.recurrence.isEmpty()) {
-    draft["recurrence"] = parsed.recurrence;
-  }
+  splitCaptureTitle(draft);
   return draft;
 }
 
@@ -5936,8 +5701,10 @@ QVariantMap AppController::saveCaptureBatch(const QVariantList& lines,
       const auto request = line.toMap();
       const QString raw = request.value("raw").toString();
       const QString profile = request.value("profileId").toString();
-      const auto sigil = profileSigilIn(raw);
+      const bool literal = request.value("literal").toBool();
+      const auto sigil = literal ? heap::capture::ProfileSigil{} : profileSigilIn(raw);
       if(sigil.ambiguous || profileIndexOf(profile) < 0 || !request.value("valid").toBool() ||
+         (literal && (request.value("kind").toString() != "task" || request.value("book").toBool())) ||
          (sigil.index >= 0 && m_profiles.at(sigil.index).id != profile)) {
         remaining.append(raw);
         continue;
@@ -6018,8 +5785,8 @@ QVariantMap AppController::saveCaptureBatch(const QVariantList& lines,
         ++saved;
         continue;
       }
-      auto draft =
-          reminder ? reminderDraft(raw, reference, request.value("choice").toString(), rejected) : quickTaskDraft(raw, reference, rejected);
+      auto draft = reminder ? reminderDraft(raw, reference, request.value("choice").toString(), rejected)
+                            : quickTaskDraft(raw, reference, rejected, literal);
       draft["_profileId"] = profile;
       const auto column = request.value("column", status).toString();
       if(!column.isEmpty() && statusIndexOf(column) < 0 && request.contains("column")) {
@@ -6030,10 +5797,6 @@ QVariantMap AppController::saveCaptureBatch(const QVariantList& lines,
         draft["status"] = column;
       }
       const auto title = draft.value("title").toString().trimmed();
-      if(title.size() > 200) {
-        draft["title"] = title.left(200).trimmed();
-        draft["desc"] = (title.mid(200) + "\n\n" + draft.value("desc").toString()).trimmed();
-      }
       const bool book = request.value("book").toBool();
       QVariantMap meeting;
       if(book && !reminder) {
@@ -6171,30 +5934,17 @@ namespace {
 // `- [ ]` lines in the description — they render as checkboxes in the notes
 // preview and stay plain, editable text everywhere else.
 struct TaskTemplate {
+  // The original names are stable command identifiers, never user data.
   QString name;
-  QString title;
-  QString desc;
+  QString textKey;
   QString priority;
 };
 
 const QVector<TaskTemplate>& builtinTemplates() {
   static const QVector<TaskTemplate> kTemplates = {
-      {QStringLiteral("PR review"),
-       QStringLiteral("Review PR: "),
-       QStringLiteral("- [ ] Pull the branch and build\n- [ ] Tests pass locally\n- [ ] Logic + edge cases\n- [ ] Naming / style\n- [ ] "
-                      "No leftover debug code\n- [ ] Approve or request changes"),
-       QStringLiteral("P2")},
-      {QStringLiteral("Release checklist"),
-       QStringLiteral("Release "),
-       QStringLiteral("- [ ] Version bumped\n- [ ] Changelog updated\n- [ ] CI green on main\n- [ ] Tag pushed\n- [ ] Artifacts signed\n- "
-                      "[ ] Release notes published\n- [ ] Announce"),
-       QStringLiteral("P1")},
-      {QStringLiteral("Bug report"),
-       QStringLiteral("Bug: "),
-       QStringLiteral(
-           "**Steps to reproduce:**\n1. \n\n**Expected:**\n\n**Actual:**\n\n- [ ] Repro confirmed\n- [ ] Root cause\n- [ ] Fix + "
-           "test"),
-       QStringLiteral("P1")},
+      {QStringLiteral("PR review"), QStringLiteral("taskTemplate.review"), QStringLiteral("P2")},
+      {QStringLiteral("Release checklist"), QStringLiteral("taskTemplate.release"), QStringLiteral("P1")},
+      {QStringLiteral("Bug report"), QStringLiteral("editor.tpl.bug"), QStringLiteral("P1")},
   };
   return kTemplates;
 }
@@ -6205,8 +5955,9 @@ QVariantList AppController::taskTemplates() const {
   for(const auto& t : builtinTemplates()) {
     QVariantMap m;
     m["name"] = t.name;
-    m["title"] = t.title;
-    m["desc"] = t.desc;
+    m["label"] = tr_(t.textKey);
+    m["title"] = tr_(t.textKey + ".title");
+    m["desc"] = tr_(t.textKey + ".desc");
     out.append(m);
   }
   return out;
@@ -6224,8 +5975,10 @@ void AppController::createTaskFromTemplate(const QString& name) {
   Task t;
   t.id = draft.value("id").toString();
   const UndoScope scope(this, tr_("task.createUndone").arg(t.id));
-  t.title = it->title;
-  t.desc = it->desc;
+  // The language may have changed since the command was listed. Resolve
+  // the text once here. From this point on the user owns the saved copy.
+  t.title = tr_(it->textKey + ".title");
+  t.desc = tr_(it->textKey + ".desc");
   t.priority = it->priority;
   t.status = draft.value("status").toString();
   if(t.status.isEmpty()) {
@@ -6242,7 +5995,7 @@ void AppController::createTaskFromTemplate(const QString& name) {
   noteTaskIdUsed(t.id);
   focusBlockOnStatusChange(t.id, QString(), t.status);
   scheduleSave();
-  emit undoableToast(tr_("task.fromTemplate").arg(it->name), 6);
+  emit undoableToast(tr_("task.fromTemplate").arg(tr_(it->textKey)), 6);
   emit openTaskRequested(t.id, m_activeProfileId);  // open the editor so the user fills in the blank
 }
 
@@ -6362,7 +6115,7 @@ void AppController::rekeyTask(Task& task, const QString& originalId, bool retain
   noteTaskIdUsed(task.id);
 }
 
-bool AppController::saveTask(const QVariantMap& draft) {
+bool AppController::saveTask(const QVariantMap& draft, bool announceCreation) {
   if(draft.value("_ambiguousProfile").toBool()) {
     emit toast(tr_("capture.ambiguousProfile"), QStringLiteral("warning"));
     return false;
@@ -6462,6 +6215,17 @@ bool AppController::saveTask(const QVariantMap& draft) {
   }
   const int priorRow = isNew ? -1 : m_tasks.indexOfId(originalId.isEmpty() ? t.id : originalId);
   const Task* prior = priorRow >= 0 ? &m_tasks.items().at(priorRow) : nullptr;
+  // A full editor/CLI snapshot includes an empty remindAt for a relative
+  // alert. Only an explicit change may replace the current alarm or its lead.
+  const bool snapshot = prior && draft.contains("_originalRemindAt");
+  const auto originalAlarm = draft.value("_originalRemindAt").toDateTime();
+  const auto alarm = draft.value("remindAt").toDateTime();
+  const bool changeAlarm = draft.contains("remindAt") && (!snapshot || alarm != originalAlarm);
+  if(changeAlarm && snapshot &&
+     (prior->local.remindAt != originalAlarm || prior->local.remindLead != draft.value("remindLead", -1).toInt())) {
+    emit toast(tr_("remind.stale"), QStringLiteral("warning"));
+    return false;
+  }
   // A status no column has, or a priority outside P0..P3, hides the card: no
   // column draws it and no filter matches it. Keep what the task had, or fall
   // back to an open column and the default priority.
@@ -6494,6 +6258,23 @@ bool AppController::saveTask(const QVariantMap& draft) {
     emit toast(tr_("branch.required"));
     playSound_(static_cast<int>(heap::platform::SoundCue::Refuse));
     return false;
+  }
+
+  // No field means a regular creation (CLI, templates, ...). An empty
+  // proposal explicitly leaves the calendar alone, including if preferences
+  // change or a new window opens while the user is typing.
+  std::optional<QDateTime> accepted;
+  if(isNew && draft.contains("_focusOffer")) {
+    const auto offer = draft.value("_focusOffer").toMap();
+    accepted = offer.value("start").toDateTime();
+    if(accepted->isValid()) {
+      const auto now = automaticFocusOffer(t.status, t.estimateMinutes);
+      if(t.scheduledAt.isValid() || t.someday || now.value("start").toDateTime() != *accepted ||
+         now.value("minutes").toInt() != offer.value("minutes").toInt()) {
+        emit toast(tr_("capture.focusChanged"), QStringLiteral("warning"));
+        return false;
+      }
+    }
   }
 
   // Everything from here on is one undoable edit: the rename, the re-keyed
@@ -6559,6 +6340,13 @@ bool AppController::saveTask(const QVariantMap& draft) {
       if(t.recurrence != prev.recurrence) {
         t.local.nextOccurrenceId.clear();
       }
+      // QML round-trips the displayed day or instant in the viewer's zone.
+      // Editing only a title must not rewrite a stored offset or create a
+      // personal deadline on an otherwise untouched tracker card.
+      if(t.scheduledHasTime == prev.scheduledHasTime && t.scheduledAt == heap::local::displayScheduledAt(prev)) {
+        t.scheduledAt = prev.scheduledAt;
+      }
+      const bool sameDue = t.dueHasTime == heap::local::effectiveDueHasTime(prev) && t.dueAt == heap::local::displayDueAt(prev);
       if(!t.externalId.isEmpty()) {
         const QString chosenPriority = t.priority;
         const QDateTime chosenDue = t.dueAt;
@@ -6567,7 +6355,11 @@ bool AppController::saveTask(const QVariantMap& draft) {
         t.dueAt = prev.dueAt;
         t.dueHasTime = prev.dueHasTime;
         heap::local::setMyPriority(t, chosenPriority);
-        heap::local::setMyDue(t, chosenDue, chosenDueHasTime);
+        if(!sameDue) {
+          heap::local::setMyDue(t, chosenDue, chosenDueHasTime);
+        }
+      } else if(sameDue) {
+        t.dueAt = prev.dueAt;
       }
       // A label sent as plain text keeps the colour it already had.
       for(Label& l : t.labels) {
@@ -6590,12 +6382,12 @@ bool AppController::saveTask(const QVariantMap& draft) {
   }
 
   // A reminder said in the input ("напомни в 15:00 …", APP-319).
-  if(draft.contains("remindAt")) {
-    t.local.remindAt = draft.value("remindAt").toDateTime();
+  if(changeAlarm) {
+    t.local.remindAt = alarm;
     t.local.remindLead = -1;
   }
   // A reminder to self (dogfood 2026-10-22); an edit keeps the flag.
-  if(draft.contains("reminder")) {
+  if(!snapshot && draft.contains("reminder")) {
     t.local.reminder = draft.value("reminder").toBool();
   }
 
@@ -6624,12 +6416,23 @@ bool AppController::saveTask(const QVariantMap& draft) {
     }
   }
 
-  // A new card goes to the top of its column: it is the thing the user just
-  // thought of, and a card appended below everything else in a long column is
-  // a card they have to go looking for.
   if(isNew) {
-    const QVector<::Task> ordered = columnTasks(t.status, t.id);
-    t.rank = heap::board::beforeFirst(ordered.isEmpty() ? 0.0 : ordered.first().rank, !ordered.isEmpty());
+    // Default to the top. Only an explicit insert beside a still-visible
+    // neighbour in the same profile and column overrides this. A draft can
+    // outlive the card or be retargeted while the editor is open.
+    const auto ordered = columnTasks(t.status, t.id);
+    const auto anchor = draft.value("_beside").toMap();
+    int at = 0;
+    if(anchor.value("profile").toString() == m_activeProfileId && anchor.value("status").toString() == t.status) {
+      const QString id = anchor.value("id").toString();
+      for(int i = 0; i < ordered.size(); ++i) {
+        if(ordered.at(i).id == id && !ordered.at(i).archived) {
+          at = i + (anchor.value("below").toBool() ? 1 : 0);
+          break;
+        }
+      }
+    }
+    t.rank = columnRankAt(ordered, at, t.status, t.id);
   }
 
   // A status picked in the editor is the same move as a drag on the board: it
@@ -6649,8 +6452,10 @@ bool AppController::saveTask(const QVariantMap& draft) {
   }
   if(isNew) {
     noteTaskIdUsed(t.id);
-    focusBlockOnStatusChange(t.id, QString(), t.status);
-    emit toast(tr_("task.created").arg(t.id));
+    focusBlockOnStatusChange(t.id, QString(), t.status, accepted);
+    if(announceCreation) {
+      emit toast(tr_("task.created").arg(t.id));
+    }
   } else if(statusMoved) {
     moveTask(t.id, statusAfter);
   }
@@ -6663,9 +6468,9 @@ AppController::TaskEventChanges AppController::taskEventChanges(const QSet<QStri
   for(const CalEvent& e : editableTaskLinks(m_events, m_profiles, m_activeProfileId, taskIds)) {
     const int row = m_tasks.indexOfId(e.taskId);
     if(row >= 0 && (ownedFocusBlock(e, m_activeProfileId) || capturedTogether(m_tasks.items().at(row), e, m_activeProfileId))) {
-      changes.remove.append(e.id);
+      changes.remove.append(e);
     } else {
-      changes.detach.append(e.id);
+      changes.detach.append(e);
     }
   }
   return changes;
@@ -6673,11 +6478,11 @@ AppController::TaskEventChanges AppController::taskEventChanges(const QSet<QStri
 
 void AppController::releaseTaskEvents(const QSet<QString>& taskIds) {
   const auto changes = taskEventChanges(taskIds);
-  for(const auto& id : changes.detach) {
-    m_events.setTaskId(id, {});
+  for(const auto& event : changes.detach) {
+    m_events.setTaskId(event.id, {});
   }
-  for(const auto& id : changes.remove) {
-    m_events.removeById(id);
+  for(const auto& event : changes.remove) {
+    m_events.removeById(event.id);
   }
 }
 
@@ -6878,9 +6683,7 @@ void AppController::saveEvent(const QVariantMap& draft) {
   e.attendees = draft.value("attendees").toString();
   e.date = draft.value("date").toDate();
   e.taskId = str("taskId", prev ? prev->taskId : QString());
-  // EventEditor no longer exposes profileId — preserve the prior value
-  // (round-tripped through showForId) when the draft omits the key, so
-  // existing saved attribution survives an edit.
+  // Keep the owner when a partial draft omits the profile.
   e.profileId = str("profileId", prev ? prev->profileId : QString());
   e.context = draft.value("context").toString();
   e.allDay = draft.value("allDay").toBool();
@@ -7443,7 +7246,8 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
   QVector<heap::plan::TaskIn> timed;
   for(const Src& s : std::as_const(all)) {
     const Task& t = *s.task;
-    if(t.archived || !t.scheduledHasTime || t.scheduledAt.date() != date) {
+    const auto scheduled = heap::local::displayScheduledAt(t);
+    if(t.archived || !t.scheduledHasTime || scheduled.date() != date) {
       continue;
     }
     heap::plan::TaskIn in;
@@ -7452,7 +7256,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     in.title = t.title;
     in.status = t.status;
     in.category = s.stage.category;
-    in.scheduledAt = t.scheduledAt;
+    in.scheduledAt = scheduled;
     in.minutes = heap::integrations::planMinutes(t) > 0 ? heap::integrations::planMinutes(t) : noEstimateMin;
     in.profileName = s.profileName;
     in.profileId = s.profileId;
@@ -7524,7 +7328,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     if(t.archived || cat == QLatin1String("done")) {
       continue;
     }
-    const QDateTime due = heap::local::effectiveDueAt(t);
+    const QDateTime due = heap::local::displayDueAt(t);
     const bool dueHasTime = heap::local::effectiveDueHasTime(t);
     if(s.stage.doing) {
       QVariantMap m{{"id", t.id},
@@ -7571,6 +7375,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
       entry.priority = heap::local::effectivePriority(t);
       dueEntries.append(entry);
       deadlines.append(QVariantMap{{"id", t.id},
+                                   {"isTiming", t.timerStartedAt.isValid()},
                                    {"key", displayTicketKey(t)},
                                    {"waiting", s.own ? waitingName.value(t.id) : QString()},
                                    {"title", t.title},
@@ -7595,7 +7400,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     // with no time, or one from an earlier day still open, at the bottom of
     // today under "someday".
     if(t.local.reminder) {
-      const QDateTime at = t.local.remindAt;
+      const QDateTime at = heap::local::displayReminderAt(t);
       const bool onDay = at.isValid() && at.date() == date;
       const bool someday = date == m_today && (!at.isValid() || at.date() < date);
       if(onDay || someday) {
@@ -7619,7 +7424,8 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     }
     // A missed plan is neither a missed deadline nor a reservation for today.
     // Leave the original schedule and any date-relative alerts untouched.
-    if(date == m_today && !t.someday && !t.local.reminder && t.scheduledAt.isValid() && t.scheduledAt.date() < date) {
+    const auto scheduled = heap::local::displayScheduledAt(t);
+    if(date == m_today && !t.someday && !t.local.reminder && scheduled.isValid() && scheduled.date() < date) {
       unfinished.append(QVariantMap{{"kind", "task"},
                                     {"id", t.id},
                                     {"key", displayTicketKey(t)},
@@ -7628,7 +7434,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
                                     {"category", cat},
                                     {"dayOnly", true},
                                     {"unfinished", true},
-                                    {"scheduledAt", t.scheduledAt},
+                                    {"scheduledAt", scheduled},
                                     {"due", due},
                                     {"profileName", s.profileName},
                                     {"profileId", s.profileId},
@@ -7636,7 +7442,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     }
     // Planned for the day without a time (IDIOT-CAL-10): "fix login
     // tomorrow" showed on the week's column and nowhere on Today.
-    if(t.scheduledAt.isValid() && !t.scheduledHasTime && t.scheduledAt.date() == date) {
+    if(scheduled.isValid() && !t.scheduledHasTime && scheduled.date() == date) {
       dayOnly.append(QVariantMap{{"kind", "task"},
                                  {"id", t.id},
                                  {"key", displayTicketKey(t)},
@@ -8111,6 +7917,15 @@ bool AppController::updateEventDetails(const QString& id, const QVariantMap& cha
   if(updated == before) {
     return true;
   }
+  // Compare only fields this editor changed. A delayed autosave may
+  // coexist with a new room or alarm, but never overwrite another title.
+  if(changes.contains("expectedDetails")) {
+    CalEvent expected = before;
+    applyEventDetails(expected, changes.value("expectedDetails").toMap());
+    if(expected != before) {
+      return false;
+    }
+  }
   const bool relink = updated.profileId != before.profileId || updated.taskId != before.taskId;
   if(relink && !updated.profileId.isEmpty() && profileIndexOf(updated.profileId) < 0) {
     return false;
@@ -8151,12 +7966,13 @@ QString AppController::saveOccurrence(const QVariantMap& draft, const QString& s
   const QDate original = draft.value("originalDate").toDate();
   const int masterRow = masterId.isEmpty() ? -1 : m_events.indexOfId(masterId);
 
-  // Not part of a series (or the series is gone): an ordinary save.
-  if(masterId.isEmpty() || !original.isValid() || masterRow < 0) {
-    if(masterId.isEmpty() || scope == QStringLiteral("all")) {
-      saveEvent(draft);
-      return draft.value("id").toString();
-    }
+  if(masterId.isEmpty()) {
+    saveEvent(draft);
+    return draft.value("id").toString();
+  }
+  // A deleted series must not be re-created by a late scope answer.
+  if(!original.isValid() || masterRow < 0) {
+    showToast(tr_("calendar.resultChanged"));
     return {};
   }
   const CalEvent master = m_events.items().at(masterRow);
@@ -8491,12 +8307,40 @@ QString AppController::splitEditedSeries(
   return tail.id;
 }
 
+namespace {
+// A scope review may be left open while another editor updates the
+// event. Reuse its new details only if it is still the same slot.
+QVariantMap currentDragSource(const AppController& app, const QVariantMap& snapshot) {
+  const QString id = snapshot.value("id").toString();
+  const QDate sourceDay = snapshot.value("occurrenceDate", snapshot.value("originalDate")).toDate();
+  auto current = snapshot.value("masterId").toString().isEmpty() ? app.eventById(id) : app.resolveEventOccurrence(id, sourceDay);
+  if(id.isEmpty() || current.value("id").toString() != id || snapshot.value("date").toDate() != current.value("date").toDate() ||
+     snapshot.value("endDate").toDate() != current.value("endDate").toDate() ||
+     snapshot.value("allDay").toBool() != current.value("allDay").toBool() ||
+     std::abs(snapshot.value("start").toDouble() - current.value("start").toDouble()) > 1e-8 ||
+     std::abs(snapshot.value("end").toDouble() - current.value("end").toDouble()) > 1e-8) {
+    return {};
+  }
+  for(const auto& key : {QStringLiteral("profileId"), QStringLiteral("taskId"), QStringLiteral("masterId")}) {
+    if(snapshot.contains(key) && snapshot.value(key).toString() != current.value(key).toString()) {
+      return {};
+    }
+  }
+  return current;
+}
+}  // namespace
+
 QString AppController::moveOccurrence(const QVariantMap& occurrence, double deltaHours, const QString& scope) {
   if(refuseSubscriptionEdit(occurrence.value("id").toString(), occurrence.value("masterId").toString())) {
     return {};
   }
   QString id = occurrence.value("id").toString();
-  if(id.isEmpty() || m_events.indexOfId(id) < 0 || !std::isfinite(deltaHours)) {
+  if(!std::isfinite(deltaHours)) {
+    return {};
+  }
+  QVariantMap d = currentDragSource(*this, occurrence);
+  if(d.isEmpty()) {
+    showToast(tr_("calendar.resultChanged"));
     return {};
   }
   const bool allDay = occurrence.value("allDay").toBool();
@@ -8543,7 +8387,6 @@ QString AppController::moveOccurrence(const QVariantMap& occurrence, double delt
     }
   }
 
-  QVariantMap d = occurrence;
   d["date"] = nd;
   d["endDate"] = ned > nd ? QVariant(ned) : QVariant();
   d["start"] = ns;
@@ -8564,12 +8407,15 @@ void AppController::resizeOccurrence(const QVariantMap& occurrence, double start
   if(refuseSubscriptionEdit(occurrence.value("id").toString(), occurrence.value("masterId").toString())) {
     return;
   }
-  const QString id = occurrence.value("id").toString();
-  if(id.isEmpty() || occurrence.value("allDay").toBool()) {
+  if(occurrence.value("allDay").toBool() || !std::isfinite(start) || !std::isfinite(end) || end <= start) {
+    return;
+  }
+  QVariantMap d = currentDragSource(*this, occurrence);
+  if(d.isEmpty() || d.value("endDate").toDate() > d.value("date").toDate()) {
+    showToast(tr_("calendar.resultChanged"));
     return;
   }
   const heap::cal::HourRange hours = heap::cal::clampHours(start, end, snapStepHours());
-  QVariantMap d = occurrence;
   d["start"] = hours.start;
   d["end"] = hours.end;
   d["endDate"] = QVariant();
@@ -9782,7 +9628,7 @@ QVector<DocPage> childrenOf(const QVector<DocPage>& all, const QString& parentId
 }  // namespace
 
 void AppController::setActiveDocPageId(const QString& id) {
-  if(id == m_activeDocPageId) {
+  if(id == m_activeDocPageId || (!id.isEmpty() && m_docPages.indexOfId(id) < 0)) {
     return;
   }
   m_activeDocPageId = id;
@@ -10006,15 +9852,16 @@ QVariantList AppController::calendarTasks(const QDate& from, const QDate& to, bo
     if(t.archived && !includeArchived) {
       continue;
     }
-    const QDateTime dueAt = heap::local::effectiveDueAt(t);
+    const QDateTime dueAt = heap::local::displayDueAt(t);
     const bool dueHasTime = heap::local::effectiveDueHasTime(t);
     const QDate due = dueAt.isValid() ? dueAt.date() : QDate();
-    const QDate sched = t.scheduledAt.isValid() ? t.scheduledAt.date() : QDate();
+    const auto scheduled = heap::local::displayScheduledAt(t);
+    const QDate sched = scheduled.date();
     const bool dueIn = due.isValid() && due >= from && due <= to;
     const bool schedIn = sched.isValid() && sched >= from && sched <= to;
     // A reminder to self (dogfood 2026-10-22) is on the calendar at its
     // moment, a layer of its own; one with no moment is only on Today.
-    const QDateTime remindAt = t.local.reminder ? t.local.remindAt : QDateTime();
+    const QDateTime remindAt = heap::local::displayReminderAt(t);
     const bool remindIn = remindAt.isValid() && remindAt.date() >= from && remindAt.date() <= to;
     if(!dueIn && !schedIn && !remindIn) {
       continue;
@@ -10028,7 +9875,7 @@ QVariantList AppController::calendarTasks(const QDate& from, const QDate& to, bo
     m["status"] = t.status;
     m["deadline"] = due.isValid() ? QVariant(due) : QVariant();
     m["dueAt"] = dueAt;
-    m["scheduledAt"] = t.scheduledAt;
+    m["scheduledAt"] = scheduled;
     m["hasTime"] = dueHasTime;
     m["dueHasTime"] = dueHasTime;
     m["scheduledHasTime"] = t.scheduledHasTime;
@@ -10041,7 +9888,7 @@ QVariantList AppController::calendarTasks(const QDate& from, const QDate& to, bo
     m["dueDay"] = dueIn ? static_cast<int>(from.daysTo(due)) : -1;
     m["schedDay"] = schedIn ? static_cast<int>(from.daysTo(sched)) : -1;
     // A scheduled clock time, as an hour, or -1 when the schedule is a date.
-    m["schedHour"] = (schedIn && t.scheduledHasTime) ? t.scheduledAt.time().hour() + (t.scheduledAt.time().minute() / 60.0) : -1.0;
+    m["schedHour"] = (schedIn && t.scheduledHasTime) ? scheduled.time().hour() + (scheduled.time().minute() / 60.0) : -1.0;
     m["reminder"] = t.local.reminder;
     m["remindAt"] = remindAt;
     m["remindDay"] = remindIn ? static_cast<int>(from.daysTo(remindAt.date())) : -1;
@@ -10075,15 +9922,22 @@ QVariantList AppController::calendarRepeats(const QDate& from, const QDate& to, 
     }
     const bool plan = showPlans && source.scheduled.isValid();
     const bool due = showDue && source.due.isValid();
-    const bool sameDay = plan && due && source.scheduled.date() == source.due.date();
     const bool dueTimed = heap::local::effectiveDueHasTime(t);
+    const bool localPair = plan && due && source.scheduled.date() == source.due.date() &&
+                           (!t.scheduledHasTime || source.scheduled.timeSpec() == Qt::LocalTime) &&
+                           (!dueTimed || source.due.timeSpec() == Qt::LocalTime);
 
     // Query the rule in its own date range. A Wednesday block with a
     // Friday deadline must still be found when only Wednesday is visible.
     const auto append = [&](auto field, const QString& kind, bool timed) {
       const auto& initial = source.*field;
       const auto offset = initial.date().daysTo(anchor);
-      const auto dates = heap::recur::occurrencesBetween(t.recurrence, anchor, today, from.addDays(offset), to.addDays(offset));
+      // Shift recurrences in the original zone, then convert each occurrence.
+      // UTC-12 and UTC+14 can put the same instant two dates apart.
+      constexpr int limit = 62;
+      const int margin = timed && initial.timeSpec() != Qt::LocalTime ? 2 : 0;
+      const auto dates = heap::recur::occurrencesBetween(
+          t.recurrence, anchor, today, from.addDays(offset - margin), to.addDays(offset + margin), limit + 2 * margin);
       if(dates.isEmpty()) {
         return;
       }
@@ -10099,16 +9953,25 @@ QVariantList AppController::calendarRepeats(const QDate& from, const QDate& to, 
                     {"scheduledHasTime", t.scheduledHasTime},
                     {"searchText", m_tasks.data(idx, TaskModel::SearchTextRole)},
                     {"ticket", m_tasks.data(idx, TaskModel::TicketRole)},
-                    {"ghost", true},
-                    {"repeatKind", kind},
-                    {"ghostKey", t.id + "@" + kind}};
+                    {"ghost", true}};
+      int shown = 0;
       for(const auto& date : dates) {
-        const auto rolled = source.shifted(anchor.daysTo(date));
+        auto rolled = source.shifted(anchor.daysTo(date));
+        rolled.due = heap::local::displayTaskDate(rolled.due, dueTimed);
+        rolled.scheduled = heap::local::displayTaskDate(rolled.scheduled, t.scheduledHasTime);
+        rolled.reminder = heap::local::displayTaskDate(rolled.reminder, true);
         const auto& stamp = rolled.*field;
         const QDate day = stamp.date();
         if(!stamp.isValid() || day <= today || day < from || day > to) {
           continue;
         }
+        const bool sameDay = kind != QLatin1String("reminder") && plan && due && rolled.scheduled.date() == rolled.due.date();
+        if(sameDay && kind == QLatin1String("due")) {
+          continue;
+        }
+        const QString label = sameDay ? QStringLiteral("both") : kind;
+        m["repeatKind"] = label;
+        m["ghostKey"] = t.id + "@" + label;
         m["date"] = day;
         m["day"] = static_cast<int>(from.daysTo(day));
         m["hour"] = timed ? stamp.time().hour() + (stamp.time().minute() / 60.0) : -1.0;
@@ -10116,15 +9979,18 @@ QVariantList AppController::calendarRepeats(const QDate& from, const QDate& to, 
         m["scheduledAt"] = rolled.scheduled;
         m["remindAt"] = rolled.reminder;
         out.append(m);
+        if(++shown >= limit) {
+          break;
+        }
       }
     };
     if(plan) {
-      append(&heap::recur::PlanDates::scheduled, sameDay ? QStringLiteral("both") : QStringLiteral("plan"), t.scheduledHasTime);
+      append(&heap::recur::PlanDates::scheduled, QStringLiteral("plan"), t.scheduledHasTime);
     }
-    if(due && !sameDay) {
+    if(due && !localPair) {
       append(&heap::recur::PlanDates::due, QStringLiteral("due"), dueTimed);
     }
-    if(showReminders && t.local.reminder && source.reminder.isValid() && !source.scheduled.isValid() && !source.due.isValid()) {
+    if(showReminders && t.local.reminder && source.reminder.isValid()) {
       append(&heap::recur::PlanDates::reminder, QStringLiteral("reminder"), true);
     }
   }
@@ -10382,7 +10248,8 @@ QVector<QPair<double, double>> AppController::busySpans(const QDate& date,
     const auto& tasks = active ? m_tasks.items() : p.tasks;
     const auto done = heap::board::doneColumnIds(active ? m_statuses : p.statuses);
     for(const auto& t : tasks) {
-      if(t.archived || !t.scheduledHasTime || t.scheduledAt.date() != date || done.contains(t.status)) {
+      const auto scheduled = heap::local::displayScheduledAt(t);
+      if(t.archived || !t.scheduledHasTime || scheduled.date() != date || done.contains(t.status)) {
         continue;
       }
       if(own && t.id == exceptTaskId) {
@@ -10402,7 +10269,7 @@ QVector<QPair<double, double>> AppController::busySpans(const QDate& date,
         in.profileId = p.id;
       }
       in.title = t.title;
-      in.scheduledAt = t.scheduledAt;
+      in.scheduledAt = scheduled;
       const int minutes = heap::integrations::planMinutes(t);
       in.minutes = minutes > 0 ? minutes : fallback;
       timed.append(in);
@@ -10606,7 +10473,7 @@ int AppController::carryTasksAt(const QStringList& ids, const QString& mode, con
     const bool wasTimed = t.scheduledHasTime;
     const bool wasSomeday = t.someday;
     if(tomorrow) {
-      const heap::plan::Planned p = heap::plan::toTomorrow(t.scheduledAt, t.scheduledHasTime, today);
+      const heap::plan::Planned p = heap::plan::toTomorrow(heap::local::displayScheduledAt(t), t.scheduledHasTime, today);
       t.scheduledAt = p.at;
       t.scheduledHasTime = p.hasTime;
       t.someday = false;
@@ -10653,8 +10520,7 @@ int AppController::carryTasksAt(const QStringList& ids, const QString& mode, con
     if(wasTimed) {
       moveLinkedFocusBlocks(t.id, was, t.scheduledHasTime ? t.scheduledAt : QDateTime());
     }
-    const QDateTime due = heap::local::effectiveDueAt(t);
-    if(due.isValid() && due.date() < today && statusCategory(t.status) != QLatin1String("done")) {
+    if(heap::local::overdueOn(t, today, statusCategory(t.status) == QLatin1String("done"))) {
       ++stillOverdue;
     }
     ++changed;
@@ -10699,6 +10565,100 @@ int AppController::carryTasksAt(const QStringList& ids, const QString& mode, con
 }
 
 bool AppController::rescheduleTask(const QString& taskId, const QString& field, const QDateTime& when, bool hasTime) {
+  return rescheduleTaskImpl(taskId, field, when, hasTime, false);
+}
+
+QVariantList AppController::taskScheduleSequence(const QStringList& ids) const {
+  QVariantList rows;
+  rows.reserve(ids.size());
+  QSet<QString> seen;
+  const int fallback = taskBlockMinutes({});
+  qint64 offset = 0;
+  for(const auto& id : ids) {
+    if(seen.contains(id)) {
+      continue;
+    }
+    const int row = m_tasks.indexOfId(id);
+    if(row < 0) {
+      return {};
+    }
+    seen.insert(id);
+    const auto& task = m_tasks.items().at(row);
+    const int planned = heap::integrations::planMinutes(task);
+    const int minutes = planned > 0 ? planned : fallback;
+    // Keep the address and effective dates alongside the preview. No
+    // building a full task document for every selected row in QML.
+    const auto source = heap::integrations::ticketAddress(activeProfileId(), task, task.externalMeta.scope);
+    QVariantMap entry{{"id", id},
+                      {"title", task.title},
+                      {"minutes", minutes},
+                      {"offset", offset},
+                      {"address", source},
+                      {"kind", task.externalMeta.details.value("kind").toString()},
+                      {"scheduledAt", heap::local::displayScheduledAt(task)},
+                      {"scheduledHasTime", task.scheduledHasTime},
+                      {"someday", task.someday},
+                      {"dueAt", heap::local::displayDueAt(task)},
+                      {"dueHasTime", heap::local::effectiveDueHasTime(task)}};
+    // The single-card shortcut moves the alarm itself. Capture the same
+    // ownership and time fields that Today passes to addCapturedReminder.
+    if(ids.size() == 1 && task.local.reminder) {
+      entry["reminder"] = true;
+      entry["profileId"] = m_activeProfileId;
+      entry["url"] = task.externalUrl;
+      entry["remindAt"] = heap::local::displayReminderAt(task);
+      entry["lead"] = task.local.remindLead;
+      entry["closed"] = task.archived || statusCategory(task.status) == QStringLiteral("done");
+    }
+    rows.append(entry);
+    offset += minutes;
+  }
+  return rows;
+}
+
+bool AppController::rescheduleTasks(const QStringList& ids, const QString& field, const QDateTime& when, bool hasTime, bool clear) {
+  const bool due = field == QLatin1String("due");
+  if((!due && field != QLatin1String("scheduled")) || (!clear && !when.isValid())) {
+    return false;
+  }
+  const auto rows = taskScheduleSequence(ids);
+  if(rows.isEmpty()) {
+    return false;
+  }
+  const bool sequence = hasTime && !due && !clear;
+  if(sequence) {
+    const auto last = rows.last().toMap();
+    const auto minutes = last.value("offset").toLongLong() + last.value("minutes").toInt();
+    if(when.addSecs(minutes * 60) > when.date().addDays(1).startOfDay()) {
+      return false;  // A local focus reservation cannot cross midnight.
+    }
+  }
+  QVector<QDateTime> slotsAt;
+  slotsAt.reserve(rows.size());
+  for(const auto& entry : rows) {
+    const auto row = entry.toMap();
+    const auto at = sequence ? when.addSecs(row.value("offset").toLongLong() * 60) : when;
+    if(!clear && !at.isValid()) {
+      return false;
+    }
+    slotsAt.append(clear ? QDateTime() : at);
+  }
+  // Each record and any matching private focus block form one undo entry
+  // together. The normal single-card path owns all effective-date rules.
+  UndoScope scope(this, tr_("undo.bulkEdit").arg(rows.size()));
+  int changed = 0;
+  for(qsizetype i = 0; i < rows.size(); ++i) {
+    changed += rescheduleTaskImpl(rows.at(i).toMap().value("id").toString(), field, slotsAt.at(i), hasTime && !clear, true) ? 1 : 0;
+  }
+  if(changed > 0) {
+    scope.setLabel(tr_("undo.bulkEdit").arg(changed));
+    emit undoableToast(tr_(due ? "reschedule.bulkDue" : "reschedule.bulkPlan").arg(changed), 5);
+    scheduleSave();
+  }
+  return true;
+}
+
+bool AppController::rescheduleTaskImpl(const QString& taskId, const QString& field, const QDateTime& when, bool hasTime, bool bulk) {
   const bool due = field == QStringLiteral("due");
   if(!due && field != QStringLiteral("scheduled")) {
     return false;
@@ -10714,14 +10674,16 @@ bool AppController::rescheduleTask(const QString& taskId, const QString& field, 
   bool nextHasTime = false;
   if(when.isValid() && when.date().isValid()) {
     nextHasTime = hasTime;
-    next = QDateTime(when.date(), hasTime ? QTime(when.time().hour(), when.time().minute()) : QTime(0, 0));
+    // Keep an explicit UTC offset and the correct occurrence of a repeated
+    // DST hour. Reconstructing the wall clock in the local zone shifts both.
+    next = hasTime ? when.addMSecs(-when.time().second() * 1000 - when.time().msec()) : when.date().startOfDay();
   }
   const bool mine = due && !t.externalId.isEmpty();  // a tracker card's date is mine (APP-238)
   QDateTime& slot = due ? t.dueAt : t.scheduledAt;
   bool& slotHasTime = due ? t.dueHasTime : t.scheduledHasTime;
-  const QDateTime current = mine ? heap::local::effectiveDueAt(t) : slot;
+  const QDateTime current = due ? heap::local::displayDueAt(t) : heap::local::displayScheduledAt(t);
   const bool currentHasTime = mine ? heap::local::effectiveDueHasTime(t) : slotHasTime;
-  if(current == next && currentHasTime == nextHasTime) {
+  if(current == next && currentHasTime == nextHasTime && (due || !t.someday || !next.isValid())) {
     return false;
   }
   const UndoScope scope(this, tr_(due ? "undo.deadline" : "undo.schedule").arg(t.id));
@@ -10731,6 +10693,9 @@ bool AppController::rescheduleTask(const QString& taskId, const QString& field, 
   } else {
     slot = next;
     slotHasTime = nextHasTime;
+    if(!due && next.isValid()) {
+      t.someday = false;
+    }
     if(!due && !nextHasTime) {
       t.scheduledMinutes = 0;
     }
@@ -10739,13 +10704,16 @@ bool AppController::rescheduleTask(const QString& taskId, const QString& field, 
   if(!due && currentHasTime) {
     moveLinkedFocusBlocks(t.id, was, nextHasTime ? next : QDateTime());
   }
+  if(bulk) {
+    return true;
+  }
 
   QString what;
   if(!next.isValid()) {
     what = tr_(due ? "reschedule.dueCleared" : "reschedule.scheduledCleared").arg(t.id);
   } else {
-    const QString at =
-        nextHasTime ? dateTimeLabel(next, QStringLiteral("weekdayDay")) : dateLabel(next.date(), QStringLiteral("weekdayDay"));
+    const QString at = nextHasTime ? dateTimeLabel(next.toLocalTime(), QStringLiteral("weekdayDay"))
+                                   : dateLabel(next.date(), QStringLiteral("weekdayDay"));
     what = tr_(due ? "reschedule.due" : "reschedule.scheduled").arg(t.id, at);
   }
   // A tracker's deadline changed here is a local value from now on; the toast
@@ -10821,8 +10789,9 @@ void AppController::moveLinkedFocusBlocks(
     }
     CalEvent m = e;
     const double length = minutes > 0 ? minutes / 60.0 : e.end - e.start;
-    const double start = now.time().hour() + (now.time().minute() / 60.0);
-    m.date = now.date();
+    const auto local = now.toLocalTime();
+    const double start = local.time().hour() + (local.time().minute() / 60.0);
+    m.date = local.date();
     m.start = start;
     m.end = qMin(24.0, start + length);
     m.endDate = QDate();
@@ -11043,27 +11012,118 @@ QVariantMap AppController::newPersonDraft() const {
   return m;
 }
 
-QString AppController::personIdForAuthor(const QString& login, const QString& email, const QString& name) const {
+namespace {
+
+// A contact can appear on many tickets. The host (including Jira's context
+// path) and connection slot are stable across project and filter changes.
+// Keep the address opaque and independent of display names and credentials.
+QString authorScope(const QString& profile, const TaskModel& tasks, const QString& taskId) {
+  if(taskId.isEmpty()) {
+    return {};
+  }
+  const int row = tasks.indexOfId(taskId);
+  if(profile.isEmpty() || row < 0) {
+    return {};
+  }
+  const auto& task = tasks.items().at(row);
+  const auto site = heap::local::IssueIndex::site(task.externalUrl);
+  if(site.isEmpty() || task.externalProvider.isEmpty()) {
+    return {};
+  }
+  const auto slot = heap::integrations::connections::scopePrefix(task.externalMeta.scope);
+  QJsonArray owner{profile, task.externalProvider, site, slot};
+  if(task.externalProvider != QLatin1String("jira")) {
+    // A reverse proxy can serve two forges on paths of the same host.
+    // With no project on a legacy issue, scope it to that issue alone.
+    const auto path = QUrl(task.externalUrl).adjusted(QUrl::NormalizePathSegments | QUrl::StripTrailingSlash).path();
+    const auto project = task.externalMeta.project;
+    const auto at = project.isEmpty() ? -1 : path.lastIndexOf(QChar('/') + project + QChar('/'));
+    owner.append(at < 0 ? path : path.left(at));
+  }
+  const auto stamp = QCryptographicHash::hash(QJsonDocument(owner).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256);
+  return QString::fromLatin1(stamp.toHex());
+}
+
+bool possibleAuthor(const Person& person, const QString& scope) {
+  // A second question captured for a person is not a second contact.
+  const QString saved = person.extra.value("trackerAuthorScope").toString();
+  return !person.extra.contains("captureHandle") && (saved.isEmpty() || saved == scope);
+}
+
+}  // namespace
+
+QString AppController::personIdForAuthor(const QString& login, const QString& email, const QString& name, const QString& taskId) const {
+  const QString scope = authorScope(activeProfileId(), m_tasks, taskId);
+  const bool fromTracker = !taskId.isEmpty();
+  if(fromTracker && scope.isEmpty()) {
+    return {};
+  }
   const QString who = login.trimmed();
   const QString mail = email.trimmed();
+  const QString title = name.simplified();
+  // Never downgrade a known email to a matching login or display name.
+  // Legacy contacts have no source. A unique email can still identify one,
+  // but a login alone needs a confirmed instance.
   QString found;
   for(const Person& p : m_people.items()) {
-    const auto account = p.extra.value("email").toString();
-    const bool matchMail = !mail.isEmpty() && account.compare(mail, Qt::CaseInsensitive) == 0;
-    const bool matchHandle = !who.isEmpty() && (p.id.compare(who, Qt::CaseInsensitive) == 0 ||
-                                                p.extra.value("login").toString().compare(who, Qt::CaseInsensitive) == 0);
-    if(matchMail || matchHandle) {
-      if(!found.isEmpty() || (!mail.isEmpty() && !account.isEmpty() && !matchMail)) {
-        return {};
+    if(!possibleAuthor(p, scope)) {
+      continue;
+    }
+    const auto account = p.extra.value("email").toString().trimmed();
+    const auto handle = p.extra.value("login").toString().trimmed();
+    bool match = false;
+    if(!mail.isEmpty()) {
+      match = account.compare(mail, Qt::CaseInsensitive) == 0;
+    } else if(!who.isEmpty()) {
+      if(fromTracker) {
+        match = p.extra.value("trackerAuthorScope").toString() == scope && handle.compare(who, Qt::CaseInsensitive) == 0;
+      } else {
+        match = handle.compare(who, Qt::CaseInsensitive) == 0 ||
+                ((!handle.isEmpty() || !account.isEmpty()) && p.id.compare(who, Qt::CaseInsensitive) == 0);
       }
-      found = p.id;
+    } else if(!fromTracker) {
+      match = !title.isEmpty() && p.name.simplified().compare(title, Qt::CaseInsensitive) == 0;
+    }
+    if(!match) {
+      continue;
+    }
+    if(!found.isEmpty()) {
+      return {};
+    }
+    found = p.id;
+  }
+  return found;
+}
+
+QVariantMap AppController::trackerAuthorOptions(const QString& taskId,
+                                                const QString& login,
+                                                const QString& email,
+                                                const QString& name) const {
+  const QString scope = authorScope(activeProfileId(), m_tasks, taskId);
+  if(scope.isEmpty()) {
+    return {};
+  }
+  const QString who = login.trimmed();
+  const QString mail = email.trimmed();
+  const QString title = name.simplified();
+  QVariantList choices;
+  for(const Person& p : m_people.items()) {
+    if(!possibleAuthor(p, scope)) {
+      continue;
+    }
+    const auto account = p.extra.value("email").toString().trimmed();
+    const auto handle = p.extra.value("login").toString().trimmed();
+    const bool sameMail = !mail.isEmpty() && account.compare(mail, Qt::CaseInsensitive) == 0;
+    const bool sameLogin = !who.isEmpty() && handle.compare(who, Qt::CaseInsensitive) == 0;
+    const bool sameName = !title.isEmpty() && p.name.simplified().compare(title, Qt::CaseInsensitive) == 0;
+    if((!mail.isEmpty() && !account.isEmpty() && !sameMail) || (!who.isEmpty() && !handle.isEmpty() && !sameLogin && !sameMail)) {
+      continue;
+    }
+    if(sameMail || sameLogin || sameName || (!who.isEmpty() && p.id.compare(who, Qt::CaseInsensitive) == 0)) {
+      choices.append(QVariantMap{{"id", p.id}, {"author", p.name}, {"role", p.role}, {"email", account}, {"login", handle}});
     }
   }
-  if(!found.isEmpty()) {
-    return found;
-  }
-  const QString byName = name.trimmed().isEmpty() ? QString() : personIdForHandle(name);
-  return byName.isEmpty() && !who.isEmpty() ? personIdForHandle(who) : byName;
+  return {{"scope", scope}, {"choices", choices}};
 }
 
 void AppController::openPersonCard(const QString& id) {
@@ -11438,6 +11498,10 @@ bool AppController::savePerson(const QVariantMap& draft) {
       p.extra.insert(QLatin1String(key), v);
     }
   }
+  const QString author = draft.value("_trackerAuthorScope").toString();
+  if(isNew && !author.isEmpty()) {
+    p.extra.insert("trackerAuthorScope", author);
+  }
   // upsert() on an id someone else holds replaces that person whole — name,
   // role, question — with no undo (SHELL-24). A new person, or an edit that
   // moves to another id, must pick a free one.
@@ -11806,9 +11870,9 @@ int AppController::statusIndexOf(const QString& id) const {
 // whole and carried into filters and the status mapping (IDIOT-TASKS-16).
 static constexpr int kMaxColumnName = 60;
 
-void AppController::addStatus(const QString& typedName, const QString& color) {
+void AppController::addStatus(const QString& typedName, const QString& color, const QString& category) {
   const QString name = typedName.left(kMaxColumnName);
-  if(name.trimmed().isEmpty()) {
+  if(name.trimmed().isEmpty() || (!category.isEmpty() && !heap::board::isColumnCategory(category))) {
     return;
   }
   if(statusNameTaken(name, QString())) {
@@ -11841,8 +11905,8 @@ void AppController::addStatus(const QString& typedName, const QString& color) {
   m["id"] = id;
   m["name"] = name;
   m["color"] = QColor(color.isEmpty() ? QStringLiteral("#5cc2dd") : color);
-  // A new column is "to do" until the user picks its stage (APP-259).
-  m["category"] = QStringLiteral("todo");
+  // An explicit choice like “Create Done column” is one undoable edit.
+  m["category"] = category.isEmpty() ? QStringLiteral("todo") : category;
   m["categoryGuessed"] = false;
   const UndoScope scope(this, tr_("undo.column").arg(name));
   m_statuses.append(m);
@@ -12078,8 +12142,8 @@ QVariantMap AppController::taskById(const QString& id) const {
   m["desc"] = t.desc;
   m["priority"] = heap::local::effectivePriority(t);
   m["status"] = t.status;
-  m["scheduledAt"] = t.scheduledAt;
-  m["dueAt"] = heap::local::effectiveDueAt(t);
+  m["scheduledAt"] = heap::local::displayScheduledAt(t);
+  m["dueAt"] = heap::local::displayDueAt(t);
   m["scheduledHasTime"] = t.scheduledHasTime;
   m["dueHasTime"] = heap::local::effectiveDueHasTime(t);
   m["branch"] = t.branch;
@@ -12087,6 +12151,7 @@ QVariantMap AppController::taskById(const QString& id) const {
   m["trackedSeconds"] = t.trackedSeconds;
   m["isTiming"] = t.timerStartedAt.isValid();
   m["recurrence"] = t.recurrence;
+  m["recurrenceAnchor"] = heap::recur::planDates(t).anchor().startOfDay();
   m["labels"] = labelsToVariant(t.labels);
   m["estimateMinutes"] = t.estimateMinutes;
   m["blockMinutes"] = taskBlockMinutes(t.id);
@@ -12107,6 +12172,7 @@ QVariantMap AppController::taskById(const QString& id) const {
   }
   m["localTags"] = tags;
   // "Remind me" (APP-319): as set, and the moment it comes to.
+  m["_originalRemindAt"] = t.local.remindAt;
   m["remindAt"] = t.local.remindAt;
   m["remindLead"] = t.local.remindLead;
   m["reminder"] = t.local.reminder;
@@ -12155,14 +12221,19 @@ QString AppController::matchesElsewhere(const QString& text) const {
     if(p.id == m_activeProfileId) {
       continue;
     }
-    const heap::query::TaskQuery q = heap::query::TaskQuery::compile(text, m_today, p.statuses, m_profileNews.value(p.id).latest);
+    auto q = heap::query::TaskQuery::compile(text, m_today, p.statuses, m_profileNews.value(p.id).latest);
+    if(q.usesBlocked()) {
+      q.setBlockedIds(heap::query::openlyBlockedIds(p.tasks, [&q](const Task& t) {
+        return q.isDone(t);
+      }));
+    }
     const QString free = q.freeText();
     int n = 0;
     for(const Task& t : p.tasks) {
-      if(t.archived) {
+      if(t.archived && !q.asksArchived()) {
         continue;
       }
-      const QString hay = TaskModel::searchTextOf(t);
+      const QString hay = free.isEmpty() ? QString() : TaskModel::searchTextOf(t);
       if(heap::query::textMatches(hay, free) && (!q.isQuery() || q.matches(t, hay))) {
         ++n;
       }
@@ -12647,35 +12718,6 @@ void AppController::rememberStatuses() {
   m_knownStatus.clear();
   for(const Task& t : m_tasks.items()) {
     m_knownStatus.insert(t.id, t.status);
-  }
-}
-
-void AppController::noteStatusMoves(int first, int last) {
-  bool moved = false;
-  for(int r = qMax(0, first); r <= last && r < m_tasks.items().size(); ++r) {
-    const Task& t = m_tasks.items().at(r);
-    const auto it = m_knownStatus.find(t.id);
-    if(it == m_knownStatus.end()) {
-      m_knownStatus.insert(t.id, t.status);
-      continue;
-    }
-    if(*it == t.status) {
-      continue;
-    }
-    m_statusLog.append({.taskId = t.id,
-                        .from = *it,
-                        .to = t.status,
-                        .at = t.statusChangedAt.isValid() ? t.statusChangedAt : QDateTime::currentDateTime()});
-    *it = t.status;
-    moved = true;
-  }
-  if(moved) {
-    // A recap looks back one week; a quarter of a year is plenty.
-    const QDateTime horizon = QDateTime::currentDateTime().addDays(-92);
-    if(m_statusLog.size() > 2000 || m_statusLog.constFirst().at < horizon) {
-      m_statusLog = heap::recap::pruned(m_statusLog, horizon);
-    }
-    scheduleSave();
   }
 }
 
@@ -13338,97 +13380,178 @@ void AppController::removeDebugProfile() {
   deleteProfile(id);
 }
 
-void AppController::resetToFirstRun() {
-  // Destructive: erase every trace of user data — on disk and in memory — and
-  // re-seed the app exactly as a fresh install (Example profile + onboarding).
-  // m_loading gates the debounced writer so nothing persists a half-torn state
-  // while we tear it down.
-  m_loading = true;
+struct AppController::LocalResetReview {
+  QString ticket;
+  QString owner;
+  QString settings;
+  QVector<Profile> profiles;
+  QVector<CalEvent> events;
+  quint64 generation = 0;
+  std::shared_ptr<const heap::storage::LocalReset> plan;
+};
 
-  // 1. Remove persisted state so a crash mid-reset can't half-recover and the
-  //    next launch sees a genuine first run. Backups + quarantined corrupt
-  //    snapshots must go too, or loadStateOnStart would resurrect old data.
-  // A pending debounced write lands first, so it cannot recreate anything
-  // after the wipe.
-  if(m_saver) {
-    m_saver->flush();
+void AppController::setLocalResetHandler(LocalResetHandler handler) {
+  m_localResetHandler = std::move(handler);
+}
+
+QString AppController::localResetBlock() const {
+  if(m_loading || m_saveBlocked || m_storageState != QLatin1String("ok") || m_storageDamagedAt >= 0 || !m_saver || !m_localResetHandler ||
+     m_profiles.isEmpty()) {
+    return tr_("settings.data.wipe.blocked");
   }
-  QFile::remove(stateFilePath());
-  QDir(backupDirPath()).removeRecursively();
-  // The time machine's snapshots are the same data, compressed, and the
-  // attachments are its files: the dialog promises every copy goes (A5-6).
-  QDir(historyDirPath()).removeRecursively();
-  QDir(attachmentsDir()).removeRecursively();
-  {
-    const QDir dir(dataDir());
-    const QStringList corrupt = dir.entryList(QStringList{"state.corrupt-*.json"}, QDir::Files);
-    for(const QString& f : corrupt) {
-      QFile::remove(dir.filePath(f));
+  const bool storageBusy = m_exitStage != ExitStage::Idle || m_storageRecoveryBusy || m_snapshotRestore || m_listingSnapshots ||
+                           m_readingSnapshot || (m_profileTransfer && m_profileTransfer->busy()) || m_gitSyncRunning ||
+                           m_workspaceFileBusy || m_attachmentImportBusy || m_terminalCaptureBusy || !m_pendingTerminalCaptures.isEmpty() ||
+                           m_vaultRequest || m_vaultExportActive || vaultBusyForReset() || (m_secretStore && m_secretStore->busy());
+  const bool pending = !m_syncInFlight.isEmpty() || !m_pendingChecks.isEmpty() || !m_pendingPushes.isEmpty() ||
+                       !m_pendingLookups.isEmpty() || !m_postingComments.isEmpty() || !m_commentReads.isEmpty() ||
+                       !m_worklog.running.isEmpty() || !m_trackerEdits.isEmpty() || !m_trackerEditConflicts.isEmpty() ||
+                       !m_ciActions.isEmpty() || !m_reviewActions.isEmpty() || !m_ticketActions.isEmpty() || !m_inboxRequest.isEmpty() ||
+                       !m_browserSignIns.isEmpty() || !m_refreshing.isEmpty() || !m_loadingTrackerConnections.isEmpty() ||
+                       !m_switchingConnections.isEmpty() || !m_mattermostPending.isEmpty() || m_outlookThread || m_outlookReadAgain ||
+                       (m_updater && m_updater->isDownloading());
+  const auto busy = tr_("settings.data.wipe.busy");
+  if(storageBusy || pending) {
+    return busy;
+  }
+  for(const auto& cal : m_calSubState) {
+    if(cal.busy || cal.writing) {
+      return busy;
     }
   }
+  const auto requesting = [](const QObject* object) {
+    const auto replies = object->findChildren<QNetworkReply*>();
+    return std::any_of(replies.cbegin(), replies.cend(), [](const auto* reply) {
+      return reply->isRunning();
+    });
+  };
+  if(requesting(this)) {
+    return busy;
+  }
+  for(const auto& provider : m_syncProviders) {
+    if(provider && requesting(provider.get())) {
+      return busy;
+    }
+  }
+  return {};
+}
 
-  // 2. Drop transient UI state that points at rows we're about to delete.
-  m_undo.clear();
-  m_parkedUndo.clear();
-  emit pendingUndoChanged();
-  clearSelection();
-  m_focusedStatus.clear();
-  emit focusedStatusChanged();
+bool AppController::pendingResetWrites() const {
+  return (m_saveTimer && m_saveTimer->isActive()) || (m_saver && m_saver->busy()) || m_inboxChanged || m_inboxWriter.activeThreadCount() ||
+         (m_commentCacheSaveTimer && m_commentCacheSaveTimer->isActive());
+}
 
-  // 3. Reset preferences to their defaults. Language is preserved so the
-  //    reseeded demo + UI stay in the user's tongue.
-  m_theme = "dark";
-  m_density = "comfy";
-  m_currentView = "today";
-  m_sectionViews.clear();
-  m_workdayStart = 9;
-  m_workdayEnd = 19;
-  m_crumbProject.clear();
-  m_crumbUser = "You";
-  m_selectedDate = m_today;
-  m_appSettingsJson.clear();
-  resetAllShortcuts();
-  emit themeChanged();
-  emit densityChanged();
-  emit currentViewChanged();
-  emit workdayChanged();
-  emit crumbProjectChanged();
-  emit crumbUserChanged();
-  emit selectedDateChanged();
-  emit appSettingsJsonChanged();
+bool AppController::sameResetReview(const LocalResetReview& review) {
+  emit flushEditorsRequested();
+  snapshotActiveProfile();
+  return review.owner == m_activeProfileId && review.settings == m_appSettingsJson && review.profiles == m_profiles &&
+         review.events == m_events.items();
+}
 
-  // 4. Clear every profile + model, then re-seed like a fresh install.
-  m_profiles.clear();
-  m_activeProfileId.clear();
-  m_rootExtra = {};
-  m_calendarReads = {};
-  m_calSubState.clear();
-  m_history.clear();
-  m_threadIgnores = {};
-  m_waitSnoozes = {};
-  m_waitsDay = {};
-  scheduleWaitsExpiry();
-  m_pingsRead = {};
-  m_waitsKnown.clear();
-  m_settingsExtra = {};
-  m_taskSeq.clear();
-  m_events.reset({});
-  m_tasks.reset({});
-  m_people.reset({});
-  m_notesState.clear();
-  emit notesStateChanged();
-  m_docsState.clear();
-  emit docsStateChanged();
+QString AppController::reviewLocalReset() {
+  emit flushEditorsRequested();
+  snapshotActiveProfile();
+  auto review = std::make_shared<LocalResetReview>();
+  review->ticket = QUuid::createUuid().toString(QUuid::Id128);
+  review->owner = m_activeProfileId;
+  review->settings = m_appSettingsJson;
+  review->profiles = m_profiles;
+  review->events = m_events.items();
+  m_localResetReview = review;
+  QTimer::singleShot(0, this, [this, review] {
+    prepareLocalReset(review, 20);
+  });
+  return review->ticket;
+}
 
-  m_welcomeSeen = false;
-  m_demoActive = false;
-  seedStartingWorkspace();
+void AppController::prepareLocalReset(const std::shared_ptr<LocalResetReview>& review, int retries) {
+  if(review != m_localResetReview) {
+    return;
+  }
+  const auto block = localResetBlock();
+  if(!block.isEmpty()) {
+    emit localResetReviewed(review->ticket, block);
+    return;
+  }
+  if(pendingResetWrites()) {
+    // Let an ordinary debounced save settle while the confirmation is open.
+    // Never force a write or wait for a worker on the UI thread.
+    if(retries > 0) {
+      QTimer::singleShot(100, this, [this, review, retries] {
+        prepareLocalReset(review, retries - 1);
+      });
+    } else {
+      emit localResetReviewed(review->ticket, tr_("settings.data.wipe.busy"));
+    }
+    return;
+  }
+  if(!sameResetReview(*review)) {
+    emit localResetReviewed(review->ticket, tr_("profile.err.changed"));
+    return;
+  }
+  review->generation = m_saveGeneration;
+  auto profile = makeStartingProfile(tr_("profile.personal"), {});
+  profile.id = QStringLiteral("default");
+  profile.statuses.clear();
+  for(const auto& status : SampleData::statuses(m_language == QStringLiteral("ru") ? SampleData::Lang::Ru : SampleData::Lang::En)) {
+    profile.statuses.append(status);
+  }
+  profile.docsState = QStringLiteral(R"({"sections":[],"snippets":[],"contacts":[]})");
+  const auto appearance = heap::platform::firstRunAppearanceJson(heap::platform::systemAccessibilityPrefs());
+  const QJsonObject settings{{"app", QJsonDocument::fromJson(appearance.toUtf8()).object()},
+                             {"welcomeSeen", false},
+                             {"demoActive", false},
+                             {"language", pseudoLocale() ? m_languageUnderPseudo : m_language},
+                             {"gitLineDefault", true},
+                             {"themeLowkey", true},
+                             {"lastRunVersion", appVersion()}};
+  const QJsonObject root{{"schemaVersion", heap::state::kSchemaVersion},
+                         {"activeProfileId", profile.id},
+                         {"settings", settings},
+                         {"profiles", QJsonArray{heap::state::profileToJson(profile)}},
+                         {"events", QJsonArray{}}};
+  QStringList profiles;
+  for(const auto& p : std::as_const(m_profiles)) {
+    profiles.append(p.id);
+  }
+  auto obstacle = std::make_shared<QString>();
+  auto plan = std::make_shared<std::shared_ptr<const heap::storage::LocalReset>>();
+  auto* worker = QThread::create([owner = review->owner, dir = dataDir(), root, profiles, obstacle, plan] {
+    *plan = heap::storage::LocalReset::prepare(dir, profiles, owner, QJsonDocument(root).toJson(QJsonDocument::Compact), obstacle.get());
+  });
+  connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+  connect(worker, &QThread::finished, this, [this, review, obstacle, plan] {
+    if(m_localResetReview != review) {
+      return;
+    }
+    review->plan = std::move(*plan);
+    const auto reason = review->plan ? QString() : tr_("settings.data.wipe.unsafe").arg(QDir::toNativeSeparators(*obstacle));
+    emit localResetReviewed(review->ticket, reason);
+  });
+  worker->start(QThread::LowPriority);
+}
 
-  // 5. Persist the fresh state immediately and let the UI re-onboard.
-  m_loading = false;
-  saveStateNow();
-  m_saver->flush();  // on disk before the UI re-onboards
-  emit firstRunReset();
+void AppController::cancelLocalReset(const QString& ticket) {
+  if(m_localResetReview && m_localResetReview->ticket == ticket) {
+    m_localResetReview.reset();
+  }
+}
+
+bool AppController::resetToFirstRun(const QString& ticket) {
+  const auto review = m_localResetReview;
+  if(!review || review->ticket != ticket || !review->plan) {
+    return false;
+  }
+  const bool unchanged = sameResetReview(*review);
+  const auto block = localResetBlock();
+  if(review != m_localResetReview || !unchanged || !block.isEmpty() || pendingResetWrites() || m_saveGeneration != review->generation) {
+    m_localResetReview.reset();
+    emit localResetReviewed(ticket, !block.isEmpty() ? block : tr_("profile.err.changed"));
+    return false;
+  }
+  m_localResetReview.reset();
+  m_localResetHandler(review->plan);
+  return true;
 }
 
 void AppController::resetSettingsToDefaults() {
@@ -13753,26 +13876,28 @@ bool AppController::applyUndoEntry(const heap::undo::Entry& entry, bool backward
       for(WaitingOn& w : restored.waitingOn) {
         w.taskId = renamed.value(w.taskId, w.taskId);
       }
-      for(const auto& edit : std::views::reverse(entry.events)) {
-        CalEvent sample = edit.before;
-        sample.profileId = restored.id;
-        sample.taskId = renamed.value(sample.taskId, sample.taskId);
-        sample.id = availableExampleEventId(m_events, sample.id);
-        m_events.insertAt(edit.rowBefore, sample);
-      }
     }
-    // Give back the events the deletion detached — only those still detached;
-    // one the user has since assigned elsewhere stays where they put it.
-    for(const QString& eventId : entry.profileEventIds) {
-      const int row = m_events.indexOfId(eventId);
-      if(row < 0) {
-        continue;
+    for(const auto& edit : std::views::reverse(entry.events)) {
+      CalEvent event = edit.before;
+      event.profileId = restored.id;
+      event.taskId = renamed.value(event.taskId, event.taskId);
+      if(edit.existsAfter) {
+        // A sync or another editor may have changed, reassigned or deleted
+        // this calendar row since removal. Only reclaim our exact detach.
+        const int row = m_events.indexOfId(edit.id);
+        if(row < 0 || m_events.items().at(row) != edit.after) {
+          continue;
+        }
+      } else {
+        event.id = availableExampleEventId(m_events, event.id);
       }
-      CalEvent e = m_events.items().at(row);
-      if(e.profileId.isEmpty()) {
-        e.profileId = restored.id;
-        e.taskId = renamed.value(e.taskId, e.taskId);
-        m_events.upsert(e);
+      if(ownedFocusBlock(edit.before, entry.profile.id)) {
+        event.extra.insert(QStringLiteral("taskFocusBlock"), focusReceipt(event));
+      }
+      if(edit.existsAfter) {
+        m_events.upsert(event);
+      } else {
+        m_events.insertAt(edit.rowBefore, event);
       }
     }
     m_profiles.insert(idx, restored);
@@ -14260,10 +14385,19 @@ QVariantList AppController::undoHistory(int limit) const {
 }
 
 void AppController::redo() {
-  if(!m_undo.canRedo()) {
+  redoEntry(pendingRedoSerial());
+}
+
+// A delayed action names one specific change. Recheck after flushing an
+// editor, which can publish a new history entry and truncate the redo tail.
+void AppController::redoEntry(double serial) {
+  if(serial <= 0 || serial != pendingRedoSerial()) {
     return;
   }
   flushNotesForUndo();
+  if(serial != pendingRedoSerial()) {
+    return;
+  }
   heap::undo::Entry* entry = m_undo.takeRedo();
   if(entry == nullptr) {
     return;
@@ -14432,15 +14566,16 @@ void AppController::autoCheckForUpdates() {
   }
 }
 
-void AppController::openLatestRelease() const {
+void AppController::openLatestRelease() {
   if(!m_latestReleaseUrl.isEmpty() && heap::net::isOpenableExternalLink(m_latestReleaseUrl)) {
-    QDesktopServices::openUrl(QUrl(m_latestReleaseUrl));
+    openExternalLink(m_latestReleaseUrl);
   }
 }
 
 bool AppController::updateCanInstall() const {
   const auto kind = static_cast<heap::update::PackageKind>(m_packageKind);
   return m_updater && !m_availableVersion.isEmpty() && kind != heap::update::PackageKind::None &&
+         m_updateStatus != QLatin1String("update.noChecksum") && m_updateStatus != QLatin1String("update.noPackage") &&
          m_updater->latestAssets().contains(heap::update::assetNameFor(kind, m_updater->latestTag()));
 }
 
@@ -14484,6 +14619,20 @@ void AppController::cancelUpdateDownload() {
 
 void AppController::prepareExit(bool install) {
   if(m_exitStage != ExitStage::Idle) {
+    return;
+  }
+  cancelSnapshotRestore(m_snapshotRestoreTicket);
+  if(m_storageRecoveryBusy) {
+    m_exitStage = ExitStage::Preparing;
+    connect(
+        this,
+        &AppController::storageRecoveryFinished,
+        this,
+        [this, install] {
+          m_exitStage = ExitStage::Idle;
+          prepareExit(install);
+        },
+        Qt::SingleShotConnection);
     return;
   }
   if(m_profileTransfer && m_profileTransfer->busy()) {
@@ -16018,7 +16167,7 @@ void AppController::reportSync(const QString& label, const MergeStats& stats, bo
       const Task& t = m_tasks.items().at(row);
       QString title = t.title.simplified();
       if(title.size() > 40) {
-        title = title.left(39).trimmed() + QChar(0x2026);
+        title = title.left(title.at(38).isHighSurrogate() ? 38 : 39).trimmed() + QChar(0x2026);
       }
       const QString key = externalKeyOf(t);
       names.append(title.isEmpty() ? key : key + QChar(' ') + title);
@@ -16065,8 +16214,21 @@ void AppController::reportSync(const QString& label, const MergeStats& stats, bo
                         heap::notify::routingId(kind, heap::notify::taskRef(m_activeProfileId, newIds.first())));
       return;
     }
-    emit syncNews(message, newIds);
+    // The full names stay in the event log. A transient notice needs only
+    // enough context to decide whether to switch tasks, plus any warnings.
+    if(stats.updated > 0) {
+      parts.first() = tr_("sync.summary").arg(label).arg(stats.added).arg(stats.updated);
+    } else if(newIds.size() == 1) {
+      parts.first() = label + QStringLiteral(" · ") + names.first();
+    } else {
+      parts.first() = tr_("sync.newTickets").arg(label).arg(newIds.size());
+    }
+    emit syncNews(parts.join(QStringLiteral(" · ")), newIds);
     return;
+  }
+  if(stats.added == 0 && stats.updated > 0) {
+    parts.first() = tr_("sync.updatedOnly").arg(label).arg(stats.updated);
+    message = parts.join(QStringLiteral(" · "));
   }
   emit toast(message);
 }
@@ -16247,7 +16409,9 @@ QVariantList AppController::statusMappingFor(const QString& providerId) const {
   for(const QString& s : cfg.value(QStringLiteral("seenStatuses")).toStringList()) {
     add(s, QString(), m_trackerStatusCategories.value(providerId + QChar('\n') + s.trimmed().toLower()));
   }
+  QSet<QString> mapped;
   for(auto it = overrides.constBegin(); it != overrides.constEnd(); ++it) {
+    mapped.insert(it.key().trimmed().toLower());
     add(it.key(), QString(), m_trackerStatusCategories.value(providerId + QChar('\n') + it.key().trimmed().toLower()));
   }
   std::stable_sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
@@ -16268,7 +16432,7 @@ QVariantList AppController::statusMappingFor(const QString& providerId) const {
     row.insert(QStringLiteral("column"), column);
     // The UI shows a guess differently from a decision: a guess is what the
     // built-in table came up with and may be wrong, a decision is the user's.
-    row.insert(QStringLiteral("overridden"), overrides.contains(e.status));
+    row.insert(QStringLiteral("overridden"), mapped.contains(e.status.trimmed().toLower()));
     // Neither in the built-in table nor of a kind the tracker said: the
     // column is only the fallback (Settings says "not recognised — the
     // default picked", DG-093). A kind is a recognition too.
@@ -16365,12 +16529,13 @@ QDateTime AppController::fetchNow() const {
 }
 
 void AppController::setStatusMapping(const QString& providerId, const QString& status, const QString& column) {
-  if(providerId.isEmpty() || status.isEmpty()) {
+  const auto name = status.trimmed();
+  if(providerId.isEmpty() || name.isEmpty()) {
     return;
   }
   // Only a real column: an id no board has would hide every ticket carrying
   // that status, with nothing on screen to explain where they went.
-  QString target = column.trimmed();
+  const QString target = column.trimmed();
   if(!target.isEmpty()) {
     bool known = false;
     for(const QVariant& v : m_statuses) {
@@ -16391,25 +16556,30 @@ void AppController::setStatusMapping(const QString& providerId, const QString& s
       }
     }
     if(!known) {
-      target.clear();
+      return;
     }
   }
 
   QVariantMap settings = settingsMap();
   QVariantMap integrations = settings.value(QStringLiteral("integrations")).toMap();
   QVariantMap cfg = integrations.value(providerId).toMap();
-  QVariantMap map = cfg.value(QStringLiteral("statusMap")).toMap();
-  if(target.isEmpty()) {
-    // Clearing is how the user goes back to the built-in guess, so an empty
-    // value must remove the key rather than store "".
-    if(!map.remove(status)) {
-      return;
+  const QVariantMap before = cfg.value(QStringLiteral("statusMap")).toMap();
+  QVariantMap map = before;
+  // Match StatusMap::column. Keep legacy choices untouched until the user
+  // edits this particular row. A reset also removes old spelling variants.
+  const auto key = name.toLower();
+  for(auto it = map.begin(); it != map.end();) {
+    if(it.key().trimmed().toLower() == key) {
+      it = map.erase(it);
+    } else {
+      ++it;
     }
-  } else {
-    if(map.value(status).toString() == target) {
-      return;
-    }
-    map.insert(status, target);
+  }
+  if(!target.isEmpty()) {
+    map.insert(name, target);
+  }
+  if(map == before) {
+    return;
   }
   cfg.insert(QStringLiteral("statusMap"), map);
   integrations.insert(providerId, cfg);
@@ -16480,9 +16650,8 @@ void AppController::applyIntegrationSettings() {
     for(auto* manager : managers) {
       connect(manager, &QNetworkAccessManager::finished, provider, [this, provider, providerId](QNetworkReply* reply) {
         const auto status = heap::integrations::replyHttpStatus(reply);
-        const auto verb = reply->operation();
-        const bool writing = verb != QNetworkAccessManager::GetOperation && verb != QNetworkAccessManager::HeadOperation;
-        if(provider->retired() || (status != 401 && status != 403) || (status == 403 && !writing && !m_syncInFlight.contains(providerId)) ||
+        if(provider->retired() || (status != 401 && status != 403) ||
+           (status == 403 && !heap::integrations::deniedWriteOrPull(*reply, m_syncInFlight.contains(providerId))) ||
            reply->hasRawHeader("Retry-After") || reply->rawHeader("X-RateLimit-Remaining") == "0") {
           return;
         }
@@ -17585,7 +17754,12 @@ QVariantMap AppController::providerBadges() const {
   QVariantMap out;
   for(const heap::integrations::ProviderDescriptor& d : heap::integrations::providerCatalog()) {
     out.insert(d.id,
-               QVariantMap{{QStringLiteral("name"), d.displayName}, {QStringLiteral("icon"), d.icon}, {QStringLiteral("color"), d.color}});
+               QVariantMap{{QStringLiteral("name"), d.displayName},
+                           {QStringLiteral("icon"), d.icon},
+                           {QStringLiteral("color"), d.color},
+                           {QStringLiteral("readsComments"), d.readsComments()},
+                           {QStringLiteral("writesComments"), d.writesComments},
+                           {QStringLiteral("createsTickets"), d.createsTickets}});
   }
   return out;
 }
@@ -17610,12 +17784,7 @@ bool AppController::openTaskExternal(const QString& taskId) {
     emit toast(tr_("ticket.noLink"));
     return false;
   }
-  if(!heap::net::isOpenableExternalLink(url)) {
-    emit toast(tr_("link.refused"), QStringLiteral("warning"));
-    return false;
-  }
-  QDesktopServices::openUrl(url);
-  return true;
+  return openExternalLink(url.toString(QUrl::FullyEncoded));
 }
 
 void AppController::fetchTicketComments(const QString& taskId, int cursor) {
@@ -17772,6 +17941,9 @@ QVariantList AppController::integrationCatalog() const {
     m.insert(QStringLiteral("directory"), d.kind == heap::integrations::ProviderKind::Directory);
     // Whether the card offers "change the status in …" (APP-243).
     m.insert(QStringLiteral("writesStatus"), heap::integrations::writesStatus(d));
+    m.insert(QStringLiteral("readsComments"), d.readsComments());
+    m.insert(QStringLiteral("writesComments"), d.writesComments);
+    m.insert(QStringLiteral("createsTickets"), d.createsTickets);
     // Whether the pull reads the CI of open MRs / PRs (the card's CI switch).
     m.insert(QStringLiteral("hasCi"), !d.ciStyle.isEmpty());
     // Merge / pull requests (APP-242): the config keys the card's switches
@@ -17988,7 +18160,10 @@ void AppController::ensureFreshToken(const QString& providerId, std::function<vo
 
 QString AppController::providerReason(const QString& reason) const {
   if(reason.startsWith(QStringLiteral("ci.")) || reason.startsWith(QStringLiteral("review."))) {
-    return tr_(reason);
+    const auto text = tr_(reason);
+    if(!text.isEmpty() && text != reason) {
+      return text;
+    }
   }
   return heap::integrations::translateProviderReason(reason, m_language == QStringLiteral("ru"));
 }
@@ -18196,11 +18371,14 @@ QVariantList AppController::integrationHealthAt(const QDateTime& now) const {
         {QStringLiteral("expiry"), expiryText(expiryFromString(cfg.value(QStringLiteral("tokenExpiresAt")).toString()), now, ru)},
         {QStringLiteral("offline"), m_offlineProviders.contains(d.id)},
         // For the problem strip and the sync indicator (R2-035/036/048):
-        // what kind of failure, when (clock time), whether a pull is out now,
+        // what kind of failure, when (including date for older failures), whether a pull is out now,
         // whether this tracker ever answered, and the moves waiting for it.
         {QStringLiteral("kind"), failing ? QString::fromLatin1(kKinds[static_cast<int>(h.lastFailure)]) : QString()},
         {QStringLiteral("failedAt"),
-         failing && h.lastFailureAt.isValid() ? heap::text::formatTime(h.lastFailureAt.time(), twelveHourClock()) : QString()},
+         !failing || !h.lastFailureAt.isValid() ? QString()
+         : h.lastFailureAt.toLocalTime().date() == now.toLocalTime().date()
+             ? heap::text::formatTime(h.lastFailureAt.toLocalTime().time(), twelveHourClock())
+             : heap::text::formatDateTime(h.lastFailureAt.toLocalTime(), "dayMonthYear", m_language, twelveHourClock())},
         {QStringLiteral("failedAtMs"), failing && h.lastFailureAt.isValid() ? double(h.lastFailureAt.toMSecsSinceEpoch()) : 0.0},
         {QStringLiteral("inFlight"), m_syncInFlight.contains(d.id)},
         {QStringLiteral("everOk"), h.lastOk.isValid()},
@@ -18480,7 +18658,8 @@ void AppController::keepGoneTicketLocally(const QString& taskId) {
   const heap::integrations::ProviderDescriptor* d = heap::integrations::findDescriptor(t.externalProvider);
   const QString tracker = d ? d->displayName : t.externalProvider;
   {
-    const UndoScope scope(this, tr_("task.keptLocal").arg(key));
+    UndoScope scope(this, tr_("task.localUndone").arg(key));
+    scope.setRedoLabel(tr_("task.keptLocal").arg(key));
     // Where it came from stays readable in the task's own notes.
     QString line = tr_("task.keptLocal.note").arg(key, tracker);
     if(!t.externalUrl.isEmpty()) {
@@ -18570,7 +18749,8 @@ void AppController::archiveOutOfScope(const QString& providerId) {
   if(ids.isEmpty()) {
     return;
   }
-  const UndoScope undo(this, tr_("int.outOfScopeArchived").arg(ids.size()));
+  UndoScope undo(this, tr_("selection.toast.unarchived").arg(ids.size()));
+  undo.setRedoLabel(tr_("int.outOfScopeArchived").arg(ids.size()));
   for(const QString& id : ids) {
     m_tasks.setArchived(id, true);
   }
@@ -18788,6 +18968,7 @@ void AppController::connectOAuth(const QString& providerId) {
 
   auto* mgr = new heap::integrations::OAuthManager(this);
   heap::integrations::OAuthManager::Params p;
+  p.language = m_language;
   p.tokenUrl = expandHost(d->oauth.tokenUrl);
   p.clientId = clientId;
   p.clientSecret = clientSecret;
@@ -18887,21 +19068,24 @@ void AppController::connectOAuth(const QString& providerId) {
               emit integrationNeedsFields(providerId, missing);
             }
           });
-  if(deviceFlow) {
-    emit toast(tr_("int.browserStarting").arg(label));
-  } else {
-    emit toast(tr_("int.browserOpening").arg(label, heap::integrations::OAuthManager::redirectUri()));
-  }
+  emit toast(tr_(deviceFlow ? "int.deviceStarting" : "int.browserStarting").arg(label));
   mgr->start(p);
 }
 
 void AppController::scheduleSave() {
+  if(!m_loading) {
+    ++m_storageRevision;
+    if((m_saveBlocked && !m_editsWhileBlocked) || !m_recoveryCopyKey.isEmpty()) {
+      m_editsWhileBlocked = m_saveBlocked;
+      clearRecoveryCopy();
+      emit storageRecoveryChanged();
+    }
+  }
   if(m_saveBlocked && !m_loading) {
     // From here on a reload would throw work away, so the silent auto-reopen
     // stops. The banner sits above the work, not at the edit, so the edit
     // itself says it is not kept, at most every few seconds (PLAT-8, audit
     // 2026-09-30).
-    m_editsWhileBlocked = true;
     constexpr qint64 kBlockedEditToastGapMs = 15 * 1000;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if(m_lastBlockedEditToastMs == 0 || now - m_lastBlockedEditToastMs >= kBlockedEditToastGapMs) {
@@ -19070,7 +19254,10 @@ void AppController::applyProfileToModels(const Profile& p) {
     }
   }
   m_notes.reset(notes);
-  if(activeId.isEmpty() && !notes.isEmpty()) {
+  if(!activeId.isEmpty() && m_notes.indexOfId(activeId) < 0) {
+    activeId.clear();
+  }
+  if(activeId.isEmpty() && !notes.isEmpty() && p.notesState.trimmed().isEmpty()) {
     activeId = notes.first().id;
   }
   m_activeNoteId = activeId;
@@ -19083,6 +19270,9 @@ void AppController::applyProfileToModels(const Profile& p) {
   emit notesStateChanged();
   m_docPages.reset(p.docPages);
   m_activeDocPageId = p.activeDocPageId.isEmpty() && !p.docPages.isEmpty() ? p.docPages.first().id : p.activeDocPageId;
+  if(!m_activeDocPageId.isEmpty() && m_docPages.indexOfId(m_activeDocPageId) < 0) {
+    m_activeDocPageId.clear();
+  }
   emit activeDocPageChanged();
   setSavedViews(p.savedViews);
   // Events are global — not reset on profile switch.
@@ -19467,28 +19657,6 @@ QJsonObject AppController::buildStateHead() {
   return head;
 }
 
-bool AppController::saveStateCopyTo(const QUrl& fileUrl) {
-  const QString path = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
-  if(path.isEmpty() || m_loading) {
-    return false;
-  }
-  snapshotActiveProfile();
-  QJsonObject root = buildStateHead();
-  QJsonArray profilesArr;
-  for(const Profile& p : m_profiles) {
-    profilesArr.append(heap::state::profileToJson(p));
-  }
-  root["profiles"] = profilesArr;
-  root["events"] = heap::state::eventsToJson(m_events.items());
-  if(!m_history.isEmpty()) {
-    root["taskHistory"] = m_history.toJson();
-  }
-  QString error;
-  const bool ok = heap::storage::writeAtomically(path, QJsonDocument(root).toJson(QJsonDocument::Compact), &error);
-  emit toast(ok ? tr_("storage.copySaved").arg(QDir::toNativeSeparators(path)) : tr_("storage.copyFailed").arg(error));
-  return ok;
-}
-
 void AppController::saveStateNow() {
   // m_saveBlocked is re-checked here, not only in scheduleSave(): flushSave()
   // and the quit path call this directly.
@@ -19525,7 +19693,20 @@ void AppController::saveStateNow() {
 
   const bool forUpdate = m_exitStage == ExitStage::SavingForUpdate;
   const bool forImport = m_profileTransfer && m_profileTransfer->awaitingSnapshot();
-  auto job = [head, profiles, events, history, path, backups, backupDue, writer, historyDir, historyPolicy, forUpdate, forImport]() {
+  const auto forRestore = pendingSnapshotRestore();
+  auto job = [head,
+              profiles,
+              events,
+              history,
+              path,
+              backups,
+              backupDue,
+              writer,
+              historyDir,
+              historyPolicy,
+              forUpdate,
+              forImport,
+              forRestore]() {
     QJsonObject root = head;
     QJsonArray profilesArr;
     for(const Profile& p : profiles) {
@@ -19563,6 +19744,8 @@ void AppController::saveStateNow() {
       outcome.importSnapshot =
           !heap::history::write(historyDir, bytes, heap::history::summarize(root), QDateTime::currentDateTime(), QStringLiteral("import"))
                .isEmpty();
+    } else if(forRestore) {
+      prepareSnapshotRestore(*forRestore, bytes, root, historyDir, profiles);
     } else {
       heap::history::maybeSnapshot(historyDir, bytes, heap::history::summarize(root), QDateTime::currentDateTime(), historyPolicy);
     }
@@ -19572,6 +19755,7 @@ void AppController::saveStateNow() {
 }
 
 void AppController::onSaveFinished(const heap::storage::SaveOutcome& outcome) {
+  snapshotRestoreSaved(outcome);
   personalSyncSaved(outcome);
   if(m_profileTransfer) {
     m_profileTransfer->afterSave(outcome);
@@ -19658,6 +19842,10 @@ void AppController::setStorageState(const QString& state, const QString& message
   if(state == QLatin1String("ok")) {
     m_storageSpec.clear();
     m_storageReason.clear();
+    if(!m_recoveryCopyKey.isEmpty()) {
+      clearRecoveryCopy();
+      emit storageRecoveryChanged();
+    }
   }
   if(state == m_storageState && message == m_storageMessage) {
     return;
@@ -19678,31 +19866,25 @@ void AppController::dismissStorageNotice() {
   }
 }
 
-void AppController::retryStorage() {
+void AppController::retryStorage(const QString& reviewedCopy) {
+  if(m_storageRecoveryBusy || m_exitStage != ExitStage::Idle) {
+    return;
+  }
   if(m_storageState == QLatin1String("writeFailed")) {
+    emit flushEditorsRequested();
     if(m_saveTimer) {
       m_saveTimer->stop();
     }
     saveStateNow();
-    m_saver->flush();
     return;
   }
-  if(m_storageState != QLatin1String("unreadable")) {
-    return;
-  }
-  const heap::storage::ReadResult probe = heap::storage::readWithRetry(stateFilePath(), {});
-  if(probe.kind == heap::storage::ReadResult::Unreadable) {
-    setStorageStateT(m_storageState, {{QStringLiteral("storage.unreadable"), {QDir::toNativeSeparators(stateFilePath()), probe.error}}});
-    emit toast(tr_("storage.stillLocked"));
-    return;
-  }
-  reloadStateFromDisk();
-  if(m_storageState == QLatin1String("ok")) {
-    emit toast(tr_("storage.reopened"));
-  }
+  requestStorageReload(false, reviewedCopy);
 }
 
-void AppController::reloadStateFromDisk() {
+void AppController::reloadStateFromDisk(const PreparedSnapshot* prepared) {
+  cancelSnapshotRestore(m_snapshotRestoreTicket);
+  releaseSnapshotPreview(m_snapshotTicket);
+  m_snapshotReview.reset();
   if(m_saver) {
     m_saver->flush();
   }
@@ -19731,8 +19913,16 @@ void AppController::reloadStateFromDisk() {
   m_taskSeq.clear();
   m_saveBlocked = false;
   m_editsWhileBlocked = false;
+  clearRecoveryCopy();
+  emit storageRecoveryChanged();
   setStorageState(QStringLiteral("ok"), QString());
-  loadStateOnStart();
+  if(prepared) {
+    m_storageDamagedAt = -1;
+    const bool current = prepared->root.value("schemaVersion").toInt() == heap::state::kSchemaVersion;
+    loadStateDocument(prepared->root, false, current ? prepared : nullptr);
+  } else {
+    loadStateOnStart();
+  }
   if(m_profiles.isEmpty()) {
     seedStartingWorkspace();
   }
@@ -19868,7 +20058,7 @@ void AppController::loadStateOnStart() {
   loadStateDocument(doc.object(), /*viewOnly=*/false);
 }
 
-void AppController::loadStateDocument(QJsonObject root, bool viewOnly) {
+void AppController::loadStateDocument(QJsonObject root, bool viewOnly, const PreparedSnapshot* prepared) {
   const QString path = stateFilePath();
 
   // ----- schema ladder: field-level upgrades, before anything parses a task ---
@@ -20091,7 +20281,9 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly) {
       m_gitSyncLastError = tr_("settings.sync.credentials");
     }
     // APP-167's completion-sound switch is the Sound switch now (APP-177).
-    bool appChanged = s.contains("app") && s["app"].isObject();
+    // A replacement file with no connection settings must not inherit
+    // providers (and their credential references) from a read-only backup.
+    bool appChanged = !m_appSettingsJson.isEmpty() || (s.contains("app") && s["app"].isObject());
     heap::platform::migrateLegacySoundSetting(app);
     if(migrateExampleProfileBindings(app)) {
       appChanged = true;
@@ -20120,7 +20312,7 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly) {
       m_themeLowkeyDone = true;
       QJsonObject app;
       const bool themed = migrateLowkeyTheme(app);
-      if(migrateGitWorkingLine(app) || themed) {
+      if(migrateGitWorkingLine(app) || themed || !m_appSettingsJson.isEmpty()) {
         m_appSettingsJson = QJsonDocument(app).toJson(QJsonDocument::Compact);
         emit appSettingsJsonChanged();
       }
@@ -20134,6 +20326,7 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly) {
 
   if(schema >= 2 && root.value("profiles").isArray()) {
     // ----- schema v2 / v3: profiles array -----
+    qsizetype preparedRow = 0;
     for(const auto& it : root["profiles"].toArray()) {
       if(!it.isObject()) {
         continue;
@@ -20141,7 +20334,8 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly) {
       // For v2, profiles still carried their own events — hoist them
       // into the global pool tagged with the source profile id.
       QVector<CalEvent> legacy;
-      Profile p = heap::state::profileFromJson(it.toObject(), schema < 3 ? &legacy : nullptr);
+      Profile p =
+          prepared ? prepared->profiles.at(preparedRow++) : heap::state::profileFromJson(it.toObject(), schema < 3 ? &legacy : nullptr);
       if(schema < heap::state::kPassThroughSince) {
         heap::state::dropPassThrough(p);  // pass-through is for the version this build writes
       }
@@ -20167,7 +20361,7 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly) {
     }
     // schema v3 keeps events at top level.
     if(schema >= 3 && root.contains("events")) {
-      globalEvents = heap::state::eventsFromJson(root["events"].toArray());
+      globalEvents = prepared ? prepared->events : heap::state::eventsFromJson(root["events"].toArray());
     }
     if(schema < heap::state::kPassThroughSince) {
       heap::state::dropPassThrough(globalEvents);
@@ -20428,25 +20622,26 @@ void AppController::deleteProfile(const QString& id) {
     m_undo.clear();
   }
   m_parkedUndo.remove(id);
-  // Events that were attributed to this profile become "unassigned"
-  // (still visible in the calendar, but with no feature dot). Their ids go
-  // into the entry so the undo can give them back.
-  QStringList detached;
-  heap::undo::Edits<CalEvent> sampleEvents;
+  // A task id is local to its profile. Leaving one on an unassigned
+  // meeting could open an unrelated task with the same id in another profile.
+  heap::undo::Edits<CalEvent> calendarChanges;
   for(int r = m_events.rowCount() - 1; r >= 0; --r) {
-    const QModelIndex mi = m_events.index(r, 0);
-    if(m_events.data(mi, EventModel::ProfileIdRole).toString() == id) {
-      const CalEvent& e = m_events.items().at(r);
-      if(id == QLatin1String(kExampleProfileId) && isSampleEvent(e)) {
-        sampleEvents.append(heap::undo::Edit<CalEvent>{e.id, r, -1, true, false, e, CalEvent{}});
-        m_events.removeById(sampleEvents.constLast().id);
-        continue;
-      }
-      CalEvent copy = e;
-      detached.append(copy.id);
-      copy.profileId.clear();
-      m_events.upsert(copy);
+    const CalEvent& e = m_events.items().at(r);
+    if(e.profileId != id) {
+      continue;
     }
+    if(id == QLatin1String(kExampleProfileId) && isSampleEvent(e)) {
+      calendarChanges.append(heap::undo::Edit<CalEvent>{e.id, r, -1, true, false, e, CalEvent{}});
+      m_events.removeById(calendarChanges.constLast().id);
+      continue;
+    }
+    CalEvent detached = e;
+    detached.profileId.clear();
+    detached.taskId.clear();
+    detached.extra.remove(QStringLiteral("taskFocusBlock"));
+    detached.extra.remove(QStringLiteral("capturePair"));
+    calendarChanges.append(heap::undo::Edit<CalEvent>{e.id, r, r, true, true, e, detached});
+    m_events.upsert(detached);
   }
 
   // Restoring a profile swaps every collection at once, so this is not a diff.
@@ -20458,8 +20653,7 @@ void AppController::deleteProfile(const QString& id) {
   entry.quickNotes = quickNotesFor(m_settingsExtra, id);
   putQuickNotes(m_settingsExtra, id, {});
   entry.profileRow = i;
-  entry.profileEventIds = detached;
-  entry.events = std::move(sampleEvents);
+  entry.events = std::move(calendarChanges);
   entry.label = tr_("profile.restored").arg(m_profiles[i].name);
   entry.at = QDateTime::currentDateTime();
   entry.serial = ++m_undoSerialCounter;
@@ -20751,6 +20945,10 @@ QVariantList AppController::listBackups() const {
 }
 
 bool AppController::restoreFromBackup(const QString& fileName) {
+  if(m_snapshotRestore) {
+    emit toast(tr_("history.changed"), QStringLiteral("warning"));
+    return false;
+  }
   // Names come from listBackups(); anything with a path in it is not one.
   if(fileName.isEmpty() || fileName.contains('/') || fileName.contains(QChar(0x5C))) {
     return false;
@@ -20801,7 +20999,7 @@ bool AppController::restoreFromBackup(const QString& fileName) {
   return true;
 }
 
-bool AppController::replaceStateFile(const QByteArray& bytes) {
+bool AppController::replaceStateFile(const QByteArray& bytes, const PreparedSnapshot* prepared) {
   // Every task id handed out so far, in any profile, before the state that
   // holds them goes (TM-2).
   const QHash<QString, int> seqBefore = m_taskSeq;
@@ -20819,7 +21017,7 @@ bool AppController::replaceStateFile(const QByteArray& bytes) {
   }
   // Reload from disk. The undo history described the state that was just
   // replaced, so it goes with it (reloadStateFromDisk clears it).
-  reloadStateFromDisk();
+  reloadStateFromDisk(prepared);
   // The id counter never goes back, whether the state came from the time
   // machine or from backups/. Restored to the older file's, it handed the next
   // new task the id of one the restore had just removed — and that one is
@@ -20996,22 +21194,13 @@ QVariantList AppController::commandPaletteEntries() const {
 
   QVariantList out;
 
-  // Today's note. A daily note that has to be made by hand is one people
-  // stop making, so it is one keystroke away from anywhere.
-  {
-    QVariantMap m;
-    m["kind"] = "dailyNote";
-    m["label"] = tr_("notes.daily");
-    m["sub"] = QDate::currentDate().toString(Qt::ISODate);
-    m["color"] = QStringLiteral("#7bc47f");
-    out.append(m);
-  }
-
   // Task templates (HEAP-77) — "New from template: …" actions.
+  const bool otherRu = m_language != QLatin1String("ru");
   for(const auto& t : builtinTemplates()) {
     QVariantMap m;
     m["kind"] = "template";
-    m["label"] = tr_("palette.fromTemplate").arg(t.name);
+    m["label"] = tr_("palette.fromTemplate").arg(tr_(t.textKey));
+    m["keywords"] = trIn_("palette.fromTemplate", otherRu).arg(trIn_(t.textKey, otherRu));
     m["sub"] = tr_("palette.templateSub");
     m["templateName"] = t.name;
     m["color"] = QStringLiteral("#b58ad7");
@@ -21466,6 +21655,21 @@ void AppController::seedShortcutCatalog() {
   emit shortcutsChanged();
 }
 
+QString AppController::globalHotkeyAction(int id) {
+  switch(id) {
+    case HotkeyQuickCapture:
+      return QStringLiteral("quick-capture");
+    case HotkeyQuickCaptureNotes:
+      return QStringLiteral("quick-capture-notes");
+    case HotkeyCompanion:
+      return QStringLiteral("companion.open");
+    case HotkeyDevTools:
+      return QStringLiteral("devtools.open");
+    default:
+      return {};
+  }
+}
+
 void AppController::registerGlobalHotkeys() {
   if(!m_globalHotkey) {
     return;
@@ -21474,20 +21678,23 @@ void AppController::registerGlobalHotkeys() {
   // in Settings → Hotkeys controls both. RegisterHotKey intercepts the
   // combination even when the window is focused, so the in-app QML Shortcut
   // only fires as a fallback when the OS registration is refused.
-  const auto arm = [this](int id, const QString& catalogId) {
+  const auto arm = [this](int id) {
+    const QString catalogId = globalHotkeyAction(id);
+    m_globalHotkey->setDescription(id, shortcutLabel(catalogId));
     const QString seq = shortcutFor(catalogId);
     if(seq.isEmpty() || !m_globalHotkey->registerHotkey(id, seq)) {
       m_globalHotkey->unregister(id);
     }
   };
-  arm(HotkeyQuickCapture, QStringLiteral("quick-capture"));
-  arm(HotkeyQuickCaptureNotes, QStringLiteral("quick-capture-notes"));
-  arm(HotkeyCompanion, QStringLiteral("companion.open"));
+  arm(HotkeyQuickCapture);
+  arm(HotkeyQuickCaptureNotes);
+  arm(HotkeyCompanion);
   if(devToolsSettings().value(QStringLiteral("devUtils"), true).toBool()) {
-    arm(HotkeyDevTools, QStringLiteral("devtools.open"));
+    arm(HotkeyDevTools);
   } else {
     m_globalHotkey->unregister(HotkeyDevTools);
   }
+  refreshTray();
 }
 
 void AppController::onGlobalHotkey(int id) {
@@ -21640,17 +21847,51 @@ void AppController::noteKeyPressed(const QString& chord) {
     m_settingsExtra.insert(QStringLiteral("keymapNotice"), notice);
   }
   scheduleSave();
-  QString what;
-  for(const LegacyKey& k : kLegacyKeys) {
-    if(QString::fromLatin1(k.sequence) == seq) {
-      // A key that changed twice says what it did last ("…@6"), when there
-      // is a text for that.
-      const QString own = QStringLiteral("keymap.was.%1@%2").arg(QString::fromLatin1(k.oldId)).arg(k.changedIn);
-      const QString said = tr_(own);
-      what = said != own ? said : tr_(QStringLiteral("keymap.was.") + QString::fromLatin1(k.oldId));
+  // One key can have moved twice. Report its most recent former action
+  // using the live catalogue, including the user's remaps and platform.
+  QString previous;
+  for(const LegacyKey& key : kLegacyKeys) {
+    if(seq == QLatin1String(key.sequence)) {
+      previous = QString::fromLatin1(key.oldId);
     }
   }
-  emit toast(tr_(QStringLiteral("keymap.notice.moved")).arg(keyText(seq), what));
+  if(previous.isEmpty()) {
+    return;
+  }
+  if(previous == QLatin1String("view.notes") && shortcutFor(previous).isEmpty()) {
+    previous = QStringLiteral("section.knowledge");
+  }
+  const QString former = shortcutLabel(previous);
+  QString replacement;
+  QStringList current;
+  bool prefix = false;
+  bool unchanged = false;
+  for(const auto& item : std::as_const(m_shortcuts)) {
+    const auto row = item.toMap();
+    const QString binding = row.value("sequence").toString();
+    if(binding.isEmpty()) {
+      continue;
+    }
+    const auto id = baseShortcutId(row.value("id").toString());
+    if(binding == seq) {
+      unchanged = unchanged || id == previous;
+      const QString label = row.value("label").toString();
+      if(!current.contains(label)) {
+        current.append(label);
+      }
+    }
+    prefix = prefix || binding.startsWith(seq + QStringLiteral(", "));
+    if(replacement.isEmpty() && id == previous && binding != seq) {
+      replacement = keyText(binding);
+    }
+  }
+  if(unchanged && current.size() == 1) {
+    return;
+  }
+  const QString unbound = tr_("keymap.notice.free");
+  const auto action = current.isEmpty() ? (prefix ? tr_("keymap.notice.prefix") : unbound) : current.join(QStringLiteral(" / "));
+  const auto now = tr_("keymap.notice.moved").arg(keyText(seq), action);
+  emit toast(now + QLatin1Char('\n') + former + QStringLiteral(" · ") + (replacement.isEmpty() ? unbound : replacement));
 }
 
 QString AppController::keyText(const QString& sequence) const {
@@ -22339,13 +22580,15 @@ void AppController::setArchived(const QString& taskId, bool archived) {
   }
   // The scope records the change, so an accidental (un)archive is reversible
   // without this function knowing anything about undo.
-  const UndoScope scope(this, tr_("task.archiveUndone").arg(taskId));
+  const auto key = displayKey(taskId);
+  UndoScope scope(this, tr_(archived ? "task.unarchived" : "task.archived").arg(key));
+  scope.setRedoLabel(tr_(archived ? "task.archived" : "task.unarchived").arg(key));
   m_tasks.setArchived(taskId, archived);
   if(archived) {
     dropFutureFocusBlocks(taskId);
   }
 
-  QString msg = tr_(archived ? "task.archived" : "task.unarchived").arg(displayKey(taskId));
+  QString msg = tr_(archived ? "task.archived" : "task.unarchived").arg(key);
   // e is "complete" in Todoist: the toast names the key for done (A5-20).
   const QString doneKey = shortcutText(QStringLiteral("task.done"));
   if(archived && !doneKey.isEmpty()) {
@@ -22438,20 +22681,23 @@ void AppController::clearSelection() {
   emit selectedTaskIdsChanged();
 }
 
-QVariantMap AppController::beginTaskDeletion() {
+QVariantMap AppController::beginTaskDeletion(const QString& taskId) {
   pruneSelectionToFilter_();
   m_taskDeletion = {};
-  if(m_selectedTaskIdsList.isEmpty()) {
+  const QStringList ids = taskId.isEmpty() ? m_selectedTaskIdsList : QStringList{taskId};
+  if(ids.isEmpty()) {
     return {};
   }
   // Keep the actual records, not only their count. A background pull
   // or another window may replace a row while the question is open.
   TaskDeletion pending;
   pending.profile = m_activeProfileId;
-  pending.tasks.reserve(m_selectedTaskIdsList.size());
+  pending.taskId = taskId;
+  pending.selection = m_selectedTaskIds;
+  pending.tasks.reserve(ids.size());
   QSet<QString> providers;
   int tracked = 0;
-  for(const auto& id : std::as_const(m_selectedTaskIdsList)) {
+  for(const auto& id : ids) {
     const int row = m_tasks.indexOfId(id);
     if(row < 0) {
       return {};
@@ -22464,10 +22710,11 @@ QVariantMap AppController::beginTaskDeletion() {
     }
   }
   pending.key = QUuid::createUuid().toString(QUuid::WithoutBraces);
-  pending.events = taskEventChanges(m_selectedTaskIds);
+  pending.events = taskEventChanges(taskId.isEmpty() ? pending.selection : QSet<QString>{taskId});
   m_taskDeletion = std::move(pending);
   return {{"key", m_taskDeletion.key},
           {"profile", m_activeProfileId},
+          {"title", ids.size() == 1 ? m_taskDeletion.tasks.first().title : QString()},
           {"count", static_cast<int>(m_taskDeletion.tasks.size())},
           {"tracked", tracked},
           {"provider", providers.size() == 1 ? *providers.cbegin() : QString()},
@@ -22490,14 +22737,21 @@ bool AppController::finishTaskDeletion(const QString& key, bool confirmed) {
   pruneSelectionToFilter_();
   const auto unchanged = [this](const Task& task) {
     const int row = m_tasks.indexOfId(task.id);
-    return row >= 0 && m_selectedTaskIds.contains(task.id) && m_tasks.items().at(row) == task;
+    return row >= 0 && m_tasks.items().at(row) == task;
   };
-  if(pending.profile != m_activeProfileId || pending.tasks.size() != m_selectedTaskIds.size() ||
-     !std::all_of(pending.tasks.cbegin(), pending.tasks.cend(), unchanged) || pending.events != taskEventChanges(m_selectedTaskIds)) {
+  // A single card may be outside the selection. Check both the saved address
+  // and the data the dialog described, including edits to the same event id.
+  const auto targets = pending.taskId.isEmpty() ? pending.selection : QSet<QString>{pending.taskId};
+  if(pending.profile != m_activeProfileId || pending.selection != m_selectedTaskIds ||
+     !std::all_of(pending.tasks.cbegin(), pending.tasks.cend(), unchanged) || pending.events != taskEventChanges(targets)) {
     emit toast(tr_("selection.deleteChanged"), QStringLiteral("warning"));
     return false;
   }
-  deleteSelectedTasks();
+  if(pending.taskId.isEmpty()) {
+    deleteSelectedTasks();
+  } else {
+    deleteTask(pending.taskId);
+  }
   return true;
 }
 
@@ -22561,7 +22815,7 @@ void AppController::moveSelectedTasksToStatus(const QString& statusId) {
   }
   // A bulk move used to record nothing at all, so dragging a wrong selection
   // across the board was unrecoverable. The scope covers it for free.
-  UndoScope scope(this, tr_("selection.toast.moved").arg(m_selectedTaskIdsList.size()));
+  UndoScope scope(this, tr_("selection.moveUndone"));
   // Each card goes through moveTask, so a bulk move does what a drag does: the
   // tracker hears about it, the review-branch rule applies, a finished
   // recurring task spawns its next one. Only the per-card toast is held back.
@@ -22586,7 +22840,7 @@ void AppController::moveSelectedTasksToStatus(const QString& statusId) {
     playSound_(cue);
   }
   if(moved > 0) {
-    scope.setLabel(tr_("selection.toast.moved").arg(moved));
+    scope.setRedoLabel(tr_("selection.toast.moved").arg(moved));
     emit undoableToast(tr_("selection.toast.moved").arg(moved), 5);
     scheduleSave();
   }
@@ -22608,7 +22862,8 @@ void AppController::setSelectedTasksArchived(bool archived) {
   }
   // Same as the bulk move above: this recorded nothing before, so archiving
   // the wrong selection meant restoring each ticket by hand.
-  UndoScope scope(this, tr_(archived ? "selection.toast.archived" : "selection.toast.unarchived").arg(m_selectedTaskIdsList.size()));
+  const auto inverse = archived ? "selection.toast.unarchived" : "selection.toast.archived";
+  UndoScope scope(this, tr_(inverse).arg(m_selectedTaskIdsList.size()));
   QSet<QString> changed;
   const auto selected = m_selectedTaskIdsList;
   for(const QString& id : selected) {
@@ -22624,7 +22879,8 @@ void AppController::setSelectedTasksArchived(bool archived) {
   }
   if(!changed.isEmpty()) {
     const auto message = tr_(archived ? "selection.toast.archived" : "selection.toast.unarchived").arg(changed.size());
-    scope.setLabel(message);
+    scope.setLabel(tr_(inverse).arg(changed.size()));
+    scope.setRedoLabel(message);
     emit undoableToast(message, 5);
     // Keep an unrelated active card selected in a mixed archive search.
     m_selectedTaskIds.subtract(changed);
@@ -22697,51 +22953,26 @@ void AppController::setStatusDoing(const QString& statusId, bool doing) {
   }
 }
 
-void AppController::focusBlockOnStatusChange(const QString& taskId, const QString& from, const QString& to) {
-  const bool wasDoing = !from.isEmpty() && isDoingStatus(from);
-  const bool isDoing = isDoingStatus(to);
-  if(isDoing && !wasDoing) {
-    // A fact, not a refusal (APP-240): it still waits on something open.
-    noteOpenBlockers_(taskId);
-    if(settingsMap().value("calendar").toMap().value("autoFocusBlock", true).toBool()) {
-      scheduleFocusBlockFor(taskId);
-    }
-  } else if(wasDoing && !isDoing) {
-    // Time set aside for work that stopped being in progress — finished, put
-    // back, parked in review — is time given back.
-    dropFutureFocusBlocks(taskId);
+// A proposal reserves nothing. Capture and the editor can accept only the
+// interval they actually showed, or create a card without blocking time.
+QVariantMap AppController::automaticFocusOffer(const QString& status, int estimateMinutes) const {
+  if(!settingsMap().value("calendar").toMap().value("autoFocusBlock", false).toBool() || !isDoingStatus(status)) {
+    return {};
   }
+  const int minutes = qMax(15, estimateMinutes > 0 ? estimateMinutes : taskBlockMinutes({}));
+  const QDateTime start = firstFocusSlot({}, minutes);
+  if(!start.isValid()) {
+    return {};
+  }
+  return {{"start", start}, {"minutes", minutes}, {"end", start.addSecs(minutes * 60)}};
 }
 
-void AppController::scheduleFocusBlockFor(const QString& taskId) {
-  const int row = m_tasks.indexOfId(taskId);
-  if(row < 0) {
-    return;
-  }
-  const Task& t = m_tasks.items().at(row);
+QDateTime AppController::firstFocusSlot(const QString& taskId, int minutes) const {
   const QDateTime now = QDateTime::currentDateTime();
-  if(t.archived || t.someday || (t.scheduledHasTime && t.scheduledAt > now)) {
-    return;
-  }
-  // One planned block per task is enough: a card dragged back and forth
-  // through In Progress must not stack them up.
-  for(const CalEvent& e : m_events.items()) {
-    if(e.profileId == m_activeProfileId && e.taskId == taskId && e.type == QStringLiteral("focus") &&
-       QDateTime(e.date, heap::cal::hourToTime(qMin(e.end, 23.99))) > now) {
-      return;
-    }
-  }
-  // As long as the task's estimate when it has one (APP-246), else the
-  // focus-block length from settings — the same rule as a drop on the grid.
-  const int durMin = taskBlockMinutes(taskId);
-  const double dur = std::max(0.25, durMin / 60.0);
-  // The first free stretch inside working hours, on a working day, within the
-  // coming week. A Saturday-night drag used to book 21:00 that same night.
-  // The same search as "next free window" (APP-253): task blocks are busy too.
   heap::plan::WindowAsk ask;
   ask.date = now.date();
   ask.now = now;
-  ask.hours = dur;
+  ask.hours = minutes / 60.0;
   ask.workStart = m_workdayStart;
   ask.workEnd = m_workdayEnd;
   ask.lunch = lunchSpan();
@@ -22755,7 +22986,52 @@ void AppController::scheduleFocusBlockFor(const QString& taskId) {
       [this](const QDate& d) {
         return isWorkDay(d);
       });
-  if(day.isValid()) {
+  return day.isValid() ? QDateTime(day, heap::cal::hourToTime(start)) : QDateTime();
+}
+
+void AppController::focusBlockOnStatusChange(const QString& taskId,
+                                             const QString& from,
+                                             const QString& to,
+                                             std::optional<QDateTime> accepted) {
+  const bool wasDoing = !from.isEmpty() && isDoingStatus(from);
+  const bool isDoing = isDoingStatus(to);
+  if(isDoing && !wasDoing) {
+    // A fact, not a refusal (APP-240): it still waits on something open.
+    noteOpenBlockers_(taskId);
+    if(accepted ? accepted->isValid() : settingsMap().value("calendar").toMap().value("autoFocusBlock", false).toBool()) {
+      scheduleFocusBlockFor(taskId, accepted);
+    }
+  } else if(wasDoing && !isDoing) {
+    // Time set aside for work that stopped being in progress — finished, put
+    // back, parked in review — is time given back.
+    dropFutureFocusBlocks(taskId);
+  }
+}
+
+void AppController::scheduleFocusBlockFor(const QString& taskId, std::optional<QDateTime> accepted) {
+  const int row = m_tasks.indexOfId(taskId);
+  if(row < 0) {
+    return;
+  }
+  const Task& t = m_tasks.items().at(row);
+  const QDateTime now = QDateTime::currentDateTime();
+  if(t.archived || t.someday || t.scheduledAt.isValid() || t.local.reminder) {
+    return;
+  }
+  // One planned block per task is enough: a card dragged back and forth
+  // through In Progress must not stack them up.
+  for(const CalEvent& e : m_events.items()) {
+    if(e.profileId == m_activeProfileId && e.taskId == taskId && e.type == QStringLiteral("focus") &&
+       QDateTime(e.date, heap::cal::hourToTime(qMin(e.end, 23.99))) > now) {
+      return;
+    }
+  }
+  const int minutes = qMax(15, taskBlockMinutes(taskId));
+  const QDateTime slot = accepted ? *accepted : firstFocusSlot(taskId, minutes);
+  if(slot.isValid()) {
+    const QDate day = slot.date();
+    const double start = slot.time().msecsSinceStartOfDay() / 3600000.0;
+    const double dur = minutes / 60.0;
     CalEvent e;
     e.id = mintEventId();
     const QString focusWord = m_language == QLatin1String("ru") ? QString::fromUtf8("Фокус") : QStringLiteral("Focus");
@@ -22768,27 +23044,28 @@ void AppController::scheduleFocusBlockFor(const QString& taskId) {
     e.profileId = m_activeProfileId;
     e.extra.insert(QStringLiteral("taskFocusBlock"), focusReceipt(e));
     m_events.upsert(e);
-    // The task is scheduled for the block, unless it already has a time of
-    // its own. Otherwise the week and the rail still said "needs a slot".
     Task copy = m_tasks.items().at(row);
-    if(!copy.scheduledAt.isValid()) {
-      copy.scheduledAt = QDateTime(day, heap::cal::hourToTime(start));
-      copy.scheduledHasTime = true;  // the deadline keeps its own flag (schema v10)
-      m_tasks.upsert(copy);
-    }
+    copy.scheduledAt = slot;
+    copy.scheduledHasTime = true;  // the deadline keeps its own flag (schema v10)
+    m_tasks.upsert(copy);
     scheduleSave();
     return;
   }
 }
 
-void AppController::dropFutureFocusBlocks(const QString& taskId) {
+QVector<CalEvent> AppController::futureFocusBlocks(const QString& owner, const QString& taskId) const {
   const QDateTime now = QDateTime::currentDateTime();
   QVector<CalEvent> doomed;
   for(const CalEvent& e : m_events.items()) {
-    if(e.taskId == taskId && ownedFocusBlock(e, m_activeProfileId) && QDateTime(e.date, heap::cal::hourToTime(e.start)) > now) {
+    if(e.taskId == taskId && ownedFocusBlock(e, owner) && QDateTime(e.date, heap::cal::hourToTime(e.start)) > now) {
       doomed.append(e);
     }
   }
+  return doomed;
+}
+
+void AppController::dropFutureFocusBlocks(const QString& taskId) {
+  const auto doomed = futureFocusBlocks(m_activeProfileId, taskId);
   for(const CalEvent& e : doomed) {
     m_events.removeById(e.id);
     followFocusBlock(e, nullptr);
@@ -22846,7 +23123,8 @@ void AppController::runAutomationAt(const QDateTime& now) {
     const auto& tasks = own ? m_tasks.items() : profile.tasks;
     QSet<QString> stuck;
     for(const auto& t : tasks) {
-      if(t.archived || t.someday || t.scheduledAt.date() > today || !blocked.contains(t.status) || !t.statusChangedAt.isValid()) {
+      if(t.archived || t.someday || heap::local::displayScheduledAt(t).date() > today || !blocked.contains(t.status) ||
+         !t.statusChangedAt.isValid()) {
         continue;
       }
       if(t.statusChangedAt.daysTo(now) >= stuckDays) {
@@ -22954,7 +23232,10 @@ void AppController::runAutomationAt(const QDateTime& now) {
       if(t.archived || !dueAt.isValid() || doneIds.contains(t.status)) {
         return;
       }
-      const qint64 days = today.daysTo(dueAt.date());
+      // The deduplication key below keeps the original offset of a timed
+      // deadline. Only its calendar day depends on the viewer's zone.
+      const QDate dueDay = heap::local::displayDueAt(t).date();
+      const qint64 days = today.daysTo(dueDay);
       if(days < -2 || days > lastDueDay) {
         return;
       }
@@ -22963,7 +23244,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
       const QDateTime deadlineAt = heap::local::effectiveDueHasTime(t) ? dueAt : QDateTime(dueAt.date(), QTime(23, 59));
       heap::cal::DeadlineCall call = heap::cal::deadlineReminder(t.id, deadlineAt, now, leadHours);
       if(call.due && !sentHere(profileId, t.id, call.key)) {
-        dueTasks.append({profileId, t.id, t.title, dueAt.date(), deadlineAt, std::move(call)});
+        dueTasks.append({profileId, t.id, t.title, dueDay, deadlineAt, std::move(call)});
       }
     };
     for(const Task& t : m_tasks.items()) {
@@ -23019,7 +23300,8 @@ void AppController::runAutomationAt(const QDateTime& now) {
       if(t.archived || !t.scheduledHasTime || !t.scheduledAt.isValid()) {
         return;
       }
-      if(qAbs(today.daysTo(t.scheduledAt.date())) > 1) {
+      const auto scheduled = heap::local::displayScheduledAt(t);
+      if(qAbs(today.daysTo(scheduled.date())) > 1) {
         return;
       }
       if(doneIds.contains(t.status)) {
@@ -23032,14 +23314,14 @@ void AppController::runAutomationAt(const QDateTime& now) {
       markReminderSent(call.key, now);
       // As long as Today draws it, whichever profile it is in (F1-new-11).
       const int minutes = heap::integrations::planMinutes(t) > 0 ? heap::integrations::planMinutes(t) : taskBlockMinutes(QString());
-      const QDateTime end = t.scheduledAt.addSecs(60LL * minutes);
+      const QDateTime end = scheduled.addSecs(60LL * minutes);
       const QString title =
           call.minutesLeft <= 0 ? tr_("notify.blockNow").arg(t.title) : tr_("notify.blockSoon").arg(t.title).arg(call.minutesLeft);
       notifyTaskAt(
           heap::notify::occurrenceRef(profileId, t.id, t.scheduledAt),
           title,
           tr_("notify.blockBody")
-              .arg(heap::text::formatTime(t.scheduledAt.time(), twelveHourClock()), heap::text::formatTime(end.time(), twelveHourClock())),
+              .arg(heap::text::formatTime(scheduled.time(), twelveHourClock()), heap::text::formatTime(end.time(), twelveHourClock())),
           QStringLiteral("taskBlock"),
           now);
     };
@@ -23086,8 +23368,9 @@ void AppController::runAutomationAt(const QDateTime& now) {
          std::any_of(m_heldNotifications.cbegin(), m_heldNotifications.cend(), pending)) {
         return;
       }
-      const QString at = (today != fireAt.date() ? fireAt.date().toString(Qt::ISODate) + " " : QString()) +
-                         heap::text::formatTime(fireAt.time(), twelveHourClock());
+      const auto localAlarm = heap::local::displayTaskDate(fireAt, true);
+      const QString at = (today != localAlarm.date() ? localAlarm.date().toString(Qt::ISODate) + " " : QString()) +
+                         heap::text::formatTime(localAlarm.time(), twelveHourClock());
       // A reminder to self says only what it is about; its buttons are Done,
       // +15 min and Tomorrow (dogfood 2026-10-22).
       if(t.local.reminder) {
@@ -24005,6 +24288,9 @@ void AppController::notifyTaskAt(
       emit toast(inApp);
     }
   };
+  if(notif.value("soundOnPing", false).toBool()) {
+    playSound_(static_cast<int>(heap::platform::SoundCue::MeetCall), now);
+  }
   // Suppress the OS toast when notifications are disabled, unavailable, or the
   // window is currently focused. In the focused case the in-app Toast bar below
   // already shows the message — emitting both is the double-notification bug on
@@ -24034,9 +24320,6 @@ void AppController::notifyTaskAt(
   }
   m_notifier->post(n);
 
-  if(notif.value("soundOnPing", false).toBool()) {
-    QApplication::beep();
-  }
   inAppToast();
 }
 
@@ -24135,9 +24418,8 @@ void AppController::onNotifierAction(const QString& notificationId, const QStrin
       return;
     }
     const QUrl url = QUrl::fromUserInput(meetingJoinUrl(target.id));
-    if(url.isValid() && (url.scheme() == QLatin1String("https") || url.scheme() == QLatin1String("http"))) {
-      QDesktopServices::openUrl(url);
-    } else {
+    if(!url.isValid() || (url.scheme() != QLatin1String("https") && url.scheme() != QLatin1String("http")) ||
+       !openExternalLink(url.toString(QUrl::FullyEncoded))) {
       openReminder(notificationId);
     }
     return;
@@ -24160,56 +24442,30 @@ void AppController::onNotifierAction(const QString& notificationId, const QStrin
   if(actionId != QLatin1String(heap::notify::kDone)) {
     return;
   }
-  // Done is done to the task the reminder was about, in its own profile, and
-  // the window stays where it is: switching to that profile for good pulled
-  // the workspace out from under an open editor, whose Save then wrote the
-  // edited task into the other profile (PRES-1). The switch there and back is
-  // what `heap done` does for a task of another profile.
-  const ReminderTask target = reminderTask(taskId);
-  if(target.profileId.isEmpty()) {
+  const auto target = reminderTask(taskId);
+  const auto index = profileIndexOf(target.profileId);
+  if(index < 0) {
+    emit toast(tr_("remind.stale"), QStringLiteral("warning"));
     return;
   }
-  const QString current = m_activeProfileId;
-  setActiveProfileId(target.profileId);
-  if(m_activeProfileId == target.profileId && statusCategory(target.task.status) != QLatin1String("done")) {
-    const auto done = doneColumn();
-    if(done.isEmpty()) {
+  const bool active = target.profileId == m_activeProfileId;
+  const auto profileName = m_profiles.at(index).name;
+  const auto result = completeTaskInProfile(target.profileId, target.task.id);
+  if(result.value("count").toInt() > 0) {
+    if(!active) {
+      const auto message = target.task.local.reminder ? tr_("notify.selfDone") : tr_("notify.inactiveDone");
+      emit toast(profileName + QStringLiteral(" · ") + message + QStringLiteral(" · ") + target.task.title);
+    }
+    if(m_notifier) {
+      m_notifier->dismiss(notificationId);
+    }
+  } else if(!result.value("alreadyDone").toBool()) {
+    if(active && result.value("error").toString() == QLatin1String("noDoneColumn")) {
       emit doneColumnMissing();
-    } else {
-      moveTask(target.task.id, done);
+    } else if(!active) {
+      emit toast(profileName + QStringLiteral(" · ") + tr_("notify.inactiveBlocked"), QStringLiteral("warning"));
     }
   }
-  setActiveProfileId(current);
-}
-
-void AppController::remindNextWorkday(const QString& notificationId, const QDateTime& now) {
-  const auto [kind, ref] = heap::notify::parseRoutingId(notificationId);
-  const ReminderTask target = reminderTask(ref);
-  if(target.profileId.isEmpty()) {
-    return;
-  }
-  const QDateTime at = heap::capture::nextWorkdayStart(now, workHours());
-  // Moved in its own profile, as Done is (PRES-1): there and back.
-  const QString current = m_activeProfileId;
-  if(target.profileId != current) {
-    setActiveProfileId(target.profileId);
-  }
-  const int row = m_tasks.indexOfId(target.task.id);
-  if(row >= 0) {
-    const UndoScope scope(this, tr_("undo.remind").arg(target.task.id));
-    Task t = m_tasks.items().at(row);
-    t.local.remindAt = at;
-    t.local.remindLead = -1;
-    m_tasks.upsert(t);
-    scheduleSave();
-  }
-  if(target.profileId != current) {
-    setActiveProfileId(current);
-  }
-  if(m_notifier) {
-    m_notifier->dismiss(notificationId);
-  }
-  emit toast(tr_("notify.selfRemindMoved").arg(dayWords_(at.date()), heap::text::formatTime(at.time(), twelveHourClock())));
 }
 
 void AppController::reminderAction(const QString& notificationId, const QString& actionId) {

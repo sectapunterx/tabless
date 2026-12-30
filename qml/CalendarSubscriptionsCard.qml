@@ -5,18 +5,20 @@ import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
 import "ArmGuard.js" as ArmGuard
+import "PopupStack.js" as PopupStack
 
 // Shared calendars. Each external change is authorized separately in the meeting.
 Rectangle {
     id: root
     objectName: "calendar-subscriptions"
+    property bool embedded: false
 
     Layout.fillWidth: true
-    implicitHeight: col.implicitHeight + Theme.sp2xl * 2
+    implicitHeight: col.implicitHeight + root.inset * 2
     radius: Theme.radiusLg
-    color: Theme.panel
+    color: root.embedded ? "transparent" : Theme.panel
     border.color: Theme.border
-    border.width: 1
+    border.width: root.embedded ? 0 : 1
 
     readonly property var subs: AppController.calendarSubscriptions
     // A desktop Outlook answers COM here (Windows) and is not added yet.
@@ -36,16 +38,93 @@ Rectangle {
         return m % 60 === 0 ? I18n.t("calsub.hours").arg(m / 60) : I18n.t("calsub.minutes").arg(m);
     }
     property string addError: ""
+    readonly property bool compact: width < Theme.px(770)
+    readonly property int inset: embedded ? Theme.spXs : compact ? Theme.spMd : Theme.sp2xl
+    readonly property bool hasInput: !!(nameField.text || linkField.text || userField.text || passwordField.text)
+    function focusInput() {
+        if (!root.subs.length) nameField.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function sourceLabel(s) {
+        if (!s || !s.id) return "";
+        const sameName = root.subs.filter(other => other.name === s.name);
+        if (sameName.length < 2) return s.name;
+        const labels = [s.name, s.kind, s.user || ""];
+        if (sameName.some(other => other.id !== s.id && other.kind === s.kind && other.user === s.user))
+            labels.push(s.id);
+        return labels.filter(Boolean).join(" · ");
+        }
+        function displayAddress(url) {
+            return String(url || "").split(/[?#]/)[0].replace(/^(https?:\/\/)[^/]*@/i, "$1");
+    }
+    function confirmClose(after) {
+        if (discard.visible) { discard.close(); return; }
+        if (removeDialog.visible) { removeDialog.close(); return; }
+        if (credentials.visible) { credentials.dismissTop(); return; }
+        if (root.hasInput) discard.ask(after);
+        else after();
+    }
+    function selectKind(kind) {
+        if (root.addKind === kind) return;
+        if (linkField.text || passwordField.text || userField.text)
+            discard.ask(() => root.addKind = kind);
+        else root.addKind = kind;
+    }
+    DiscardPrompt {
+        id: discard
+        objectName: "calendar-source-discard"
+        fact: I18n.t("calsub.discardInput")
+    }
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { root.clearCredentials(); }
+    }
+    SmallDialog {
+        id: removeDialog
+        objectName: "calendar-source-remove"
+        property var source: ({})
+        property double reviewedAt: 0
+        function ask(row) {
+            source = Object.assign({}, row);
+            reviewedAt = Date.now();
+            open();
+        }
+        readonly property var current: root.subs.find(s => s.id === source.id)
+        readonly property bool unchanged: !!current && current.name === source.name && current.kind === source.kind
+            && current.user === source.user && current.url === source.url
+        title: I18n.t("calsub.removeConfirm")
+        fact: !unchanged ? I18n.t("calsub.changed") : root.sourceLabel(source)
+        onOpened: keepSource.forceActiveFocus(Qt.TabFocusReason)
+        onClosed: source = ({})
+        buttons: [
+            PillButton { id: keepSource; primary: true; text: I18n.t("common.cancel"); onClicked: removeDialog.close() },
+            PillButton {
+                danger: true
+                enabled: removeDialog.unchanged && !removeDialog.current.writing
+                text: I18n.t("calsub.remove")
+                onClicked: {
+                    if (!removeDialog.opened || !removeDialog.unchanged || ArmGuard.tooSoon(removeDialog.reviewedAt)) return;
+                    const id = removeDialog.source.id;
+                    removeDialog.close();
+                    AppController.removeCalendarSubscription(id);
+                }
+            }
+        ]
+    }
     // Which of `intervals` a new calendar refreshes at; 15 minutes to start.
     property int everyIndex: 1
 
     // What the form adds: a link (.ics) or a CalDAV server.
     property string addKind: "link"
     onAddKindChanged: {
-        addError = "";
+        const name = nameField.text;
         clearCredentials();
+        nameField.text = name;
     }
     function clearCredentials() {
+        discard.close();
+        removeDialog.close();
+        addError = "";
+        nameField.clear();
         if (credentials.visible) credentials.close();
         linkField.clear();
         passwordField.clear();
@@ -57,30 +136,48 @@ Rectangle {
         objectName: "calsub-retry-dialog"
         parent: QQC.Overlay.overlay
         anchors.centerIn: QQC.Overlay.overlay
-        width: Theme.popupWidth(440, QQC.Overlay.overlay)
+        width: Theme.popupWidth(Theme.px(440), QQC.Overlay.overlay)
+        height: Theme.popupHeight(implicitHeight, QQC.Overlay.overlay)
         padding: Theme.inset
         modal: true
         focus: true
         QQC.Overlay.modal: ModalScrim {}
-        closePolicy: QQC.Popup.CloseOnEscape
+        closePolicy: QQC.Popup.NoAutoClose
+        QQC.Overlay.onPressed: if (PopupStack.isTopmost(credentials, QQC.Overlay.overlay)
+            && PopupStack.pressedOutside(credentials, AppController.lastPressGlobalPos())) credentials.dismissTop()
+        Shortcut { sequence: "Escape"; enabled: credentials.opened && !retryDiscard.visible; onActivated: credentials.dismissTop() }
         background: ModalSurface {}
         property var source: ({})
         property bool refused: false
         function showFor(source) {
+            if (credentials.visible) return;
             credentials.source = Object.assign({}, source);
+            sourceDetail.contentItem.contentY = 0;
             credentials.refused = false;
             replacement.clear();
             credentials.open();
             replacement.forceActiveFocus();
         }
         function retry() {
-            if (!replacement.text.length) return;
+            if (!credentials.opened || !replacement.text.length) return;
             const source = credentials.source;
             if (AppController.retryCalDavPassword(source.id, source.url, source.user, replacement.text))
                 credentials.close();
             else credentials.refused = true;
         }
+        function dismissTop() {
+            if (retryDiscard.visible) retryDiscard.close();
+            else if (replacement.text.length) retryDiscard.ask(() => credentials.close());
+            else credentials.close();
+            return true;
+        }
+        DiscardPrompt {
+            id: retryDiscard
+            fact: I18n.t("calsub.discardPassword")
+            onClosed: if (credentials.visible) replacement.forceActiveFocus()
+        }
         onClosed: {
+            retryDiscard.close();
             replacement.clear();
             credentials.source = ({});
         }
@@ -90,19 +187,31 @@ Rectangle {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
                 color: Theme.text
                 font.pixelSize: Theme.fsMd
                 text: I18n.t("calsub.dav.retry") + " · " + (credentials.source.name || "")
             }
-            Text {
+            QQC.ScrollView {
+                id: sourceDetail
                 Layout.fillWidth: true
-                textFormat: Text.PlainText
-                color: Theme.textMuted
-                font.pixelSize: Theme.fsSm
-                wrapMode: Text.Wrap
-                text: (credentials.source.user || "") + " · "
-                    + String(credentials.source.url || "").split(/[?#]/)[0] + "\n"
-                    + I18n.t("calsub.dav.retryHint")
+                Layout.preferredHeight: Math.min(detailText.implicitHeight, Theme.px(128))
+                Layout.minimumHeight: Theme.px(36)
+                clip: true
+                contentWidth: availableWidth
+                contentHeight: detailText.implicitHeight
+                QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
+                Text {
+                    id: detailText
+                    width: Math.max(0, sourceDetail.availableWidth - Theme.spMd)
+                    textFormat: Text.PlainText
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fsSm
+                    wrapMode: Text.Wrap
+                    text: (credentials.source.user || "") + " · "
+                        + root.displayAddress(credentials.source.url) + "\n" + I18n.t("calsub.dav.retryHint")
+                }
             }
             DesktopField {
                 id: replacement
@@ -115,6 +224,7 @@ Rectangle {
                 placeholderTextColor: Theme.textDim
                 Accessible.name: placeholderText
                 onAccepted: credentials.retry()
+                Keys.onEscapePressed: (event) => { credentials.dismissTop(); event.accepted = true; }
                 onTextChanged: credentials.refused = false
             }
             Text {
@@ -131,7 +241,7 @@ Rectangle {
                 Item { Layout.fillWidth: true }
                 PillButton {
                     text: I18n.t("common.cancel")
-                    onClicked: credentials.close()
+                    onClicked: credentials.dismissTop()
                 }
                 PillButton {
                     primary: true
@@ -156,32 +266,40 @@ Rectangle {
             passwordField.text = "";
             root.addError = "";
         } else {
-            root.addError = r.error || "";
+            root.addError = r.error || I18n.t("calsub.failed");
         }
         return !!r.ok;
     }
 
     function addDesktop() {
         const r = AppController.addOutlookDesktopCalendar(root.intervals[root.everyIndex]);
-        root.addError = r.ok ? "" : (r.error || "");
+        root.addError = r.ok ? "" : (r.error || I18n.t("calsub.failed"));
         return !!r.ok;
+    }
+
+    function summaryOf(s) {
+        if (s.busy) return s.name + " · " + I18n.t("calsub.status.busy");
+        const stamp = I18n.syncStamp(s.lastSync);
+        if (!stamp) return I18n.t("calendar.notSynced").arg(s.name);
+        if (s.error || s.cached) return s.name + " · " + I18n.t("calsub.stale").arg(stamp);
+        return I18n.t("settings.cal.ics.item").arg(s.name).arg(stamp);
     }
 
     function statusOf(s) {
         if (s.busy) return I18n.t("calsub.status.busy");
+        const stamp = I18n.syncStamp(s.lastSync);
         if (s.error && s.error.length > 0) return I18n.t("calsub.status.error").arg(s.error)
-                    + (s.lastSync ? " · " + I18n.fmtDateTime(new Date(s.lastSync), "dayMonthYear") : "");
-        if (!s.lastSync) return I18n.t("calsub.status.never");
-        const when = new Date(s.lastSync);
-        const line = I18n.t("calsub.status.ok").arg(s.events)
-                   .arg(I18n.fmtDateTime(when, "dayMonthYear"));
+                    + (stamp ? " · " + I18n.t("calsub.stale").arg(stamp) : "");
+        if (!stamp) return I18n.t("calsub.status.never");
+        if (s.cached) return I18n.t("calsub.stale").arg(stamp);
+        const line = I18n.t("calsub.status.ok").arg(s.events).arg(stamp);
         return s.live ? I18n.t("calsub.status.live").arg(line) : line;
     }
 
     ColumnLayout {
         id: col
         anchors.fill: parent
-        anchors.margins: Theme.sp2xl
+        anchors.margins: root.inset
         spacing: Theme.spLg
 
         Text {
@@ -202,11 +320,13 @@ Rectangle {
 
         // Exchange that will not publish a link: read the Outlook on this
         // computer instead.
-        RowLayout {
+        GridLayout {
             objectName: "calsub-desktop"
             visible: root.canAddDesktop
             Layout.fillWidth: true
-            spacing: Theme.spMd
+            columns: root.compact ? 1 : 2
+            columnSpacing: Theme.spMd
+            rowSpacing: Theme.spSm
             Text {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
@@ -235,17 +355,23 @@ Rectangle {
                 radius: Theme.radiusMd
                 color: Theme.panel2
                 border.color: Theme.border
-                RowLayout {
+                GridLayout {
                     id: subLine
                     anchors.fill: parent
                     anchors.leftMargin: Theme.spLg; anchors.rightMargin: Theme.spMd
-                    spacing: Theme.spMd
+                    columns: root.compact ? 1 : 2
+                    columnSpacing: Theme.spMd
+                    rowSpacing: Theme.spSm
+                    anchors.topMargin: Theme.spMd
+                    anchors.bottomMargin: Theme.spMd
                     ColumnLayout {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: Theme.px(450)
                         spacing: Theme.sp2xs
                         Text {
                             textFormat: Text.PlainText
-                            text: subRow.modelData.name
+                            text: root.sourceLabel(subRow.modelData)
                             color: Theme.text
                             font.pixelSize: Theme.fsMd
                             font.weight: Theme.fwTitle
@@ -256,9 +382,9 @@ Rectangle {
                             objectName: "calsub-status-" + subRow.modelData.id
                             textFormat: Text.PlainText
                             text: root.statusOf(subRow.modelData)
-                            color: subRow.modelData.error && subRow.modelData.error.length > 0 ? Theme.danger : Theme.textDim
+                            color: subRow.modelData.error ? Theme.danger : subRow.modelData.cached ? Theme.warning : Theme.textDim
                             font.pixelSize: Theme.fsXs
-                            elide: Text.ElideRight
+                            wrapMode: Text.Wrap
                             Layout.fillWidth: true
                         }
                         PillButton {
@@ -279,7 +405,8 @@ Rectangle {
                         // How often, changeable after adding (dogfood
                         // 2026-10-19, item 13). With Outlook live this is
                         // the safety net; the hint says so.
-                        RowLayout {
+                        Flow {
+                            Layout.minimumWidth: 0
                             Layout.fillWidth: true
                             spacing: Theme.spXs
                             Text {
@@ -309,6 +436,7 @@ Rectangle {
                                 selected: subRow.modelData.auto === false
                                 onClicked: AppController.setCalendarSubscriptionAuto(subRow.modelData.id, false)
                             }
+                            }
                             Text {
                                 objectName: "calsub-live-hint-" + subRow.modelData.id
                                 visible: subRow.modelData.live === true
@@ -317,30 +445,27 @@ Rectangle {
                                 text: I18n.t("calsub.liveHint")
                                 color: Theme.textDim
                                 font.pixelSize: Theme.fsXs
-                                elide: Text.ElideRight
+                                wrapMode: Text.Wrap
                             }
-                        }
                     }
-                    PillButton {
-                        objectName: "calsub-refresh-" + subRow.modelData.id
-                        text: I18n.t("calsub.refresh")
-                        enabled: !subRow.modelData.busy
-                        onClicked: AppController.refreshCalendarSubscription(subRow.modelData.id)
-                    }
-                    PillButton {
-                        id: removeBtn
-                        objectName: "calsub-remove-" + subRow.modelData.id
-                        enabled: !subRow.modelData.writing
-                        property bool armed: false
-                        property real armedAt: 0
-                        danger: true
-                        text: armed ? I18n.t("calsub.removeConfirm") : I18n.t("calsub.remove")
-                        onClicked: {
-                            if (!armed) { armed = true; armedAt = Date.now(); disarm.restart(); return; }
-                            if (ArmGuard.tooSoon(armedAt)) return;  // a double-click (IDIOT-SHELL-5)
-                            AppController.removeCalendarSubscription(subRow.modelData.id);
+                    Flow {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: Theme.px(246)
+                        spacing: Theme.spXs
+                        PillButton {
+                            objectName: "calsub-refresh-" + subRow.modelData.id
+                            text: I18n.t("calsub.refresh")
+                            enabled: !subRow.modelData.busy && !subRow.modelData.writing
+                            onClicked: AppController.refreshCalendarSubscription(subRow.modelData.id)
                         }
-                        Timer { id: disarm; interval: 3000; onTriggered: removeBtn.armed = false }
+                        PillButton {
+                            objectName: "calsub-remove-" + subRow.modelData.id
+                            enabled: !subRow.modelData.writing
+                            danger: true
+                            text: I18n.t("calsub.remove")
+                            onClicked: removeDialog.ask(subRow.modelData)
+                        }
                     }
                 }
             }
@@ -354,30 +479,45 @@ Rectangle {
                 objectName: "calsub-kind-link"
                 text: I18n.t("calsub.kind.link")
                 selected: root.addKind === "link"
-                onClicked: root.addKind = "link"
+                onClicked: root.selectKind("link")
             }
             PillButton {
                 objectName: "calsub-kind-caldav"
                 text: "CalDAV"
                 selected: root.addKind === "caldav"
-                onClicked: root.addKind = "caldav"
+                onClicked: root.selectKind("caldav")
             }
         }
         GridLayout {
             Layout.fillWidth: true
-            columns: 3
+            columns: root.compact ? 1 : 3
             columnSpacing: Theme.spLg
             rowSpacing: Theme.spXs
 
-            Text { text: I18n.t("calsub.name"); color: Theme.textMuted; font.pixelSize: Theme.fsXs }
-            Text { text: root.addKind === "caldav" ? I18n.t("calsub.dav.address") : I18n.t("calsub.link"); color: Theme.textMuted; font.pixelSize: Theme.fsXs }
-            Text { text: I18n.t("calsub.every"); color: Theme.textMuted; font.pixelSize: Theme.fsXs }
+            Text {
+                Layout.row: 0; Layout.column: 0
+                text: I18n.t("calsub.name"); color: Theme.textMuted; font.pixelSize: Theme.fsXs
+            }
+            Text {
+                Layout.row: root.compact ? 2 : 0; Layout.column: root.compact ? 0 : 1
+                text: root.addKind === "caldav" ? I18n.t("calsub.dav.address") : I18n.t("calsub.link")
+                color: Theme.textMuted; font.pixelSize: Theme.fsXs
+            }
+            Text {
+                Layout.row: root.compact ? 4 : 0; Layout.column: root.compact ? 0 : 2
+                text: I18n.t("calsub.every"); color: Theme.textMuted; font.pixelSize: Theme.fsXs
+            }
 
             QQC.TextField {
                 id: nameField
                 QQC.ContextMenu.menu: TextEditMenu { editor: nameField }
                 objectName: "calsub-name"
+                Layout.row: 1
+                Layout.column: 0
+                Layout.minimumWidth: 0
+                Layout.fillWidth: root.compact
                 Layout.preferredWidth: Theme.px(155)
+                onTextEdited: root.addError = ""
                 placeholderText: I18n.t(root.addKind === "caldav" ? "calsub.dav.name" : "calsub.defaultName")
                 Accessible.name: I18n.t("calsub.name")
                 onAccepted: linkField.forceActiveFocus()
@@ -389,7 +529,10 @@ Rectangle {
             }
             QQC.TextField {
                 id: linkField
-                Layout.minimumWidth: Theme.px(130)
+                Layout.row: root.compact ? 3 : 1
+                Layout.column: root.compact ? 0 : 1
+                Layout.minimumWidth: Theme.px(90)
+                onTextEdited: root.addError = ""
                 Layout.preferredWidth: Theme.px(220)
                 QQC.ContextMenu.menu: TextEditMenu { editor: linkField }
                 objectName: "calsub-link"
@@ -408,7 +551,12 @@ Rectangle {
                     else root.add();
                 }
             }
-            Row {
+            Flow {
+                Layout.row: root.compact ? 5 : 1
+                Layout.column: root.compact ? 0 : 2
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: Theme.px(285)
                 objectName: "calsub-every"
                 spacing: Theme.spXs
                 Repeater {
@@ -425,15 +573,20 @@ Rectangle {
             }
         }
         // CalDAV: who signs in. The password goes to the keychain.
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
             visible: root.addKind === "caldav"
-            spacing: Theme.spLg
+            columns: root.compact ? 1 : 2
+            columnSpacing: Theme.spLg
+            rowSpacing: Theme.spXs
             QQC.TextField {
                 id: userField
                 QQC.ContextMenu.menu: TextEditMenu { editor: userField }
                 objectName: "calsub-dav-user"
                 Layout.preferredWidth: Theme.px(155)
+                Layout.minimumWidth: 0
+                Layout.fillWidth: root.compact
+                onTextEdited: root.addError = ""
                 placeholderText: I18n.t("calsub.dav.user")
                 Accessible.name: placeholderText
                 onAccepted: passwordField.forceActiveFocus()
@@ -446,7 +599,9 @@ Rectangle {
             DesktopField {
                 id: passwordField
                 objectName: "calsub-dav-password"
+                Layout.minimumWidth: 0
                 Layout.fillWidth: true
+                onTextEdited: root.addError = ""
                 placeholderText: I18n.t("calsub.dav.password")
                 Accessible.name: placeholderText
                 placeholderTextColor: Theme.textDim
@@ -458,9 +613,11 @@ Rectangle {
                 onAccepted: root.add()
             }
         }
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
-            spacing: Theme.spMd
+            columns: root.compact ? 1 : 2
+            columnSpacing: Theme.spMd
+            rowSpacing: Theme.spXs
             Text {
                 objectName: "calsub-error"
                 Layout.fillWidth: true
@@ -469,14 +626,14 @@ Rectangle {
                 text: root.addError
                 color: Theme.danger
                 font.pixelSize: Theme.fsXs
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
             }
             Item { Layout.fillWidth: true; visible: root.addError.length === 0 }
             PillButton {
                 objectName: "calsub-add"
                 text: I18n.t("calsub.add")
                 primary: true
-                enabled: linkField.text.trim().length > 0
+                enabled: linkField.text.trim().length > 0 && (root.addKind !== "caldav" || (userField.text.trim().length > 0 && passwordField.text.length > 0))
                 onClicked: root.add()
             }
         }

@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QDateTime>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <memory>
 
 // "Ждут меня" (dogfood 2026-10-21 item 2): where on a merge / pull request
 // someone waits for me — a review asked of me, an open thread whose last word
@@ -31,6 +33,9 @@ struct ThreadNote {
   QDateTime at;
   QString body;
   QString url;  // the note's own web link (GitLab: MR URL + #note_<id>)
+  QString displayName;
+  QString email;   // Only a published address supplied with this author.
+  QString avatar;  // A candidate only. Validate against the review origin before display.
 };
 
 struct MrThread {
@@ -47,6 +52,15 @@ struct MrThread {
   QString before;  // GitHub cursor for the previous page, only loaded on demand
   bool canResolve = false;
   bool canReply = false;
+  QString side;  // LEFT for a removed line, RIGHT for the new version.
+  QString diffHead;
+  QString hunk;  // GitHub supplies the context of the original comment.
+  int originalLine = 0;
+  bool outdated = false;
+  bool canReopen = false;
+  QString lastStamp;          // Last comment content as shown, before any remote edits.
+  int startLine = 0;          // Same side and version as line. Zero for a single point.
+  int originalStartLine = 0;  // GitHub's original hunk may predate the current coordinates.
 };
 
 // Things that happened to the request that are not talk: a push, an
@@ -64,6 +78,8 @@ struct MrThreadFacts {
   QList<MrThread> threads;
   QList<MrEvent> events;
   QString viewer;  // GitHub says who the token is ("" on GitLab)
+  bool partial = false;
+  QString head;  // GitHub's PR revision at the time the line positions were read.
 };
 
 // GitLab `GET …/merge_requests/:iid/discussions`, every page one after
@@ -72,7 +88,7 @@ MrThreadFacts parseGitlabDiscussions(const QByteArray& pages, const QString& mrU
 // GitHub GraphQL answer to githubThreadsQuery().
 MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok = nullptr);
 // The query, as the JSON body of POST /graphql: read only (a `query`).
-QByteArray githubThreadsQuery(const QString& owner, const QString& repo, int number);
+QByteArray githubThreadsQuery(const QString& owner, const QString& repo, int number, const QString& after = {});
 
 // Whether `body` names @login (a word boundary after it; any case).
 bool mentions(const QString& body, const QString& login);
@@ -233,11 +249,15 @@ class MrThreadWatch : public QObject {
     QString readStamp;  // the stamp the facts are for
     QString wantStamp;  // the stamp of the latest list
     MrThreadFacts facts;
+    QJsonArray snapshot;
     bool reading = false;
     quint64 generation = 0;
   };
 
+  struct GithubWalk;
   void read(const WatchedMr& mr);
+  void githubPage(const std::shared_ptr<GithubWalk>& walk);
+  QList<qint64> m_extraReadTimes;
   void finish(const QString& url, const QString& stamp, quint64 generation, const MrThreadFacts& facts, int status, bool held);
   quint64 m_generation = 0;
 

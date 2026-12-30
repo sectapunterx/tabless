@@ -251,7 +251,7 @@ Item {
         property int n: 1
         property var owner: null
         sequence: vk.owner && vk.owner.host ? vk.owner.host._kbd("savedView." + vk.n) : ""
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         // Not while a field takes typed text: a saved view replaced the
         // filter being typed in the header (IDIOT-SHELL-7).
         enabled: String(vk.sequence).length > 0 && !!vk.owner && !!vk.owner.host && vk.owner.host._globalKeysOn

@@ -34,6 +34,32 @@ TestCase {
         compare(mv.cells.length, mv.rows * 7);
     }
 
+    function test_tray_drop_uses_its_owner_and_preserves_a_newer_plan() {
+        const mv = make('import TodoCpp; MonthView { anchors.fill: parent }');
+        const draft = AppController.newTaskDraft("todo");
+        draft.title = "Month tray address";
+        draft.scheduledAt = null;
+        draft.dueAt = new Date(2031, 4, 25);
+        draft.dueHasTime = false;
+        AppController.saveTask(draft);
+        try {
+            const day = new Date(2031, 4, 20);
+            const source = { taskId: draft.id };
+            verify(!mv.dropUndated(source, day));
+            source.owner = AppController.activeProfileId + "-elsewhere";
+            verify(!mv.dropUndated(source, day));
+            source.owner = AppController.activeProfileId;
+            verify(mv.dropUndated(source, day));
+            verify(!mv.dropUndated(source, new Date(2031, 4, 21)));
+            const saved = AppController.taskById(draft.id);
+            verify(mv.isSameDay(saved.scheduledAt, day));
+            verify(!saved.scheduledHasTime);
+            verify(mv.isSameDay(saved.dueAt, draft.dueAt));
+        } finally {
+            AppController.deleteTask(draft.id);
+        }
+    }
+
     // October 2026 starts on a Thursday and fits five weeks: no trailing
     // week of November (DG-050, X-Oth-DayMonth).
     function test_month_has_only_the_weeks_it_touches() {

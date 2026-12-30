@@ -239,6 +239,83 @@ TestCase {
         compare(findChild(nv, "knowledge-title").text, I18n.t("siderail.notes"));
     }
 
+    function test_new_uses_current_catalogue_and_keeps_link_input() {
+        const nv = docsOf();
+        const dlg = findChild(nv, "knowledge-doc-dialog");
+        const address = findChild(nv, "docs-link-address");
+        nv.selectDocTab("ref");
+        nv.runNotesCommand("new");
+        tryVerify(() => address.activeFocus);
+        address.text = "https://example.invalid/guide";
+        nv.runNotesCommand("new");
+        compare(address.text, "https://example.invalid/guide");
+        for (const kind of ["snippet", "contact"]) {
+            nv.selectDocTab(kind);
+            nv.runNotesCommand("new");
+            tryCompare(dlg, "opened", true);
+            compare(dlg.kind, kind);
+            keyClick(Qt.Key_Escape);
+            tryCompare(dlg, "visible", false);
+        }
+        nv.selectDocTab("ref");
+        compare(address.text, "https://example.invalid/guide");
+        address.clear();
+        nv.selectDocTab("page");
+        nv.runNotesCommand("new");
+        tryVerify(() => findChild(nv, "docs-page-name").activeFocus);
+    }
+
+    function test_first_link_hides_the_idle_filter_and_keeps_search_after_save() {
+        const keep = AppController.docsState;
+        try {
+            AppController.docsState = "{}";
+            const nv = docsOf();
+            const pane = findChild(nv, "notes-list-pane");
+            nv.startLink();
+            pane.rebuildNow();
+            const address = findChild(nv, "docs-link-address");
+            const filter = findChild(nv, "note-filter");
+            tryVerify(() => address.activeFocus);
+            verify(!filter.visible);
+            verify(!findChild(nv, "notes-empty").visible);
+            pane.focusFilter();
+            verify(address.activeFocus);
+            address.text = "https://example.invalid/guides";
+            keyClick(Qt.Key_Return);
+            tryVerify(() => filter.visible);
+            compare(rowsOf(nv, "ref").length, 1);
+        } finally {
+            AppController.docsState = keep;
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_ctrl_enter_from_a_snippet_title_saves_code_verbatim() {
+        const keep = AppController.docsState;
+        try {
+            AppController.docsState = "{}";
+            const nv = docsOf();
+            nv.selectDocTab("snippet");
+            nv.runNotesCommand("new");
+            const dlg = findChild(nv, "knowledge-doc-dialog");
+            tryCompare(dlg, "opened", true);
+            const title = findChild(dlg.contentItem, "knowledge-doc-f1");
+            const source = findChild(dlg.contentItem, "knowledge-doc-code");
+            const html = "<b>Save tags literally</b>\n   \t<i>Text</i>  \n";
+            title.text = "HTML";
+            source.text = html;
+            title.forceActiveFocus();
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            tryCompare(dlg, "visible", false);
+            const data = JSON.parse(AppController.docsState);
+            compare(data.snippets.length, 1);
+            compare(data.snippets[0].code, html);
+        } finally {
+            AppController.docsState = keep;
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_docs_drafts_belong_to_profile() {
         const nv = docsOf();
         const original = AppController.activeProfileId;
@@ -256,6 +333,14 @@ TestCase {
             AppController.activeProfileId = other;
             verify(nv.docsDirty, "quitting must still guard parked drafts");
             verify(!nv._pagePending);
+            let confirmed = 0;
+            nv.settleDocs(() => ++confirmed);
+            const guard = findChild(nv, "docs-exit-discard");
+            tryCompare(guard, "opened", true);
+            mouseClick(findChild(guard, "draft-discard"));
+            tryCompare(guard, "visible", false);
+            compare(confirmed, 1);
+            verify(nv.docsDirty, "a later quit guard may still cancel exit");
             nv.startLink();
             compare(address.text, "");
             nv.startPage("", false);
@@ -272,6 +357,30 @@ TestCase {
             AppController.activeProfileId = original;
             if (other) AppController.deleteProfile(other);
         }
+    }
+
+    function test_searching_a_catalogue_leaves_both_the_page_and_link_forms_intact() {
+        const nv = docsOf();
+        const pane = findChild(nv, "notes-list-pane");
+        nv.startPage("", false);
+        const title = findChild(nv, "docs-page-name");
+        const body = findChild(nv, "docs-page-content");
+        title.text = "Unfinished page";
+        body.text = "A paragraph to finish";
+        nv.startLink();
+        const address = findChild(nv, "docs-link-address");
+        address.text = "https://example.invalid/in-progress";
+        const snippet = pane.catalog.find(r => r.kind === "snippet");
+        verify(!!snippet);
+        nv.requestedHit = {profileId:AppController.activeProfileId, kind:"snippet", id:snippet.catalogKey};
+        tryCompare(nv, "docTab", "snippet");
+        verify(!findChild(nv, "docs-page-discard").visible);
+        nv.selectDocTab("ref");
+        compare(address.text, "https://example.invalid/in-progress");
+        nv.selectDocTab("page");
+        verify(nv.pageDirty);
+        compare(title.text, "Unfinished page");
+        compare(body.text, "A paragraph to finish");
     }
 
     function test_page_draft_and_nested_search() {
@@ -318,8 +427,11 @@ TestCase {
             pane.createPageRequested(parent);
             compare(findChild(nv, "docs-page-parent").currentValue, parent);
             title.text = "Child probe";
-            content.text = "embedded_search_probe";
             keyClick(Qt.Key_Return);
+            tryCompare(content, "activeFocus", true);
+            compare(AppController.docPages.rowCount(), count + 1);
+            content.text = "embedded_search_probe";
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
             child = nv.pageId;
             verify(child.length > 0);
             compare(AppController.docPageBody(child), "# Child probe\n\nembedded_search_probe");
@@ -345,7 +457,7 @@ TestCase {
             compare(title.text, "Child probe");
             compare(content.text, "embedded_search_probe");
             title.text = "Renamed";
-            keyClick(Qt.Key_Return);
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
             compare(AppController.docPageBody(child), "# Renamed\n\nembedded_search_probe");
             pane.rebuildNow();
             compare(pane.ancestors(child).length, 0);

@@ -137,12 +137,27 @@ TestCase {
         addTask(ids[0], { title: "a" });
         addTask(ids[1], { title: "b" });
         const b = makeBoard();
+        // A temporary query can fold a hit without changing the saved layout.
+        verify(b._filtering);
+        const prior = b.collapsed[ids[0]];
         b.toggleCollapsed(ids[0]);
         wait(0);
-        verify(b.collapsed[ids[0]] === true);
+        verify(b.isFolded(ids[0]));
+        compare(b.collapsed[ids[0]], prior);
         compare(b._visibleByColumn()[0].ids.length, 0);
         b.toggleCollapsed(ids[0]);
-        verify(!b.collapsed[ids[0]]);
+        verify(!b.isFolded(ids[0]));
+        b.searchText = "";
+        wait(0);
+        verify(!b._filtering);
+        compare(b.collapsed[ids[0]], prior);
+        if (!prior) {
+            b.toggleCollapsed(ids[0]);
+            verify(b.collapsed[ids[0]] === true);
+            compare(b._visibleByColumn()[0].ids.length, 0);
+            b.toggleCollapsed(ids[0]);
+            verify(!b.collapsed[ids[0]]);
+        }
     }
 
     // ── UX-26 / TASKS-32: the card menu opens from the keyboard ──

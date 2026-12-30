@@ -37,12 +37,18 @@ class SingleInstance : public QObject {
   ~SingleInstance() override;
 
   // Takes the lock, or forwards `message` to the process holding it.
-  Result acquire(const QByteArray& message);
+  Result acquire(const QByteArray& message, bool waitForHandlers = false);
 
   // Takes the lock without listening: a command-line run that changes the
   // data while no window is open (APP-173). A process without permission
   // to create the lock must never proceed with a write.
   bool tryLock(bool* unavailable = nullptr);
+  bool ownsLock() const;
+
+  // Keep the directory locked while the window has gone and the desktop is
+  // finishing a confirmed local reset. Neither a CLI command nor a second
+  // launch may get a false "ok" for a request nobody will act on.
+  void declineRequests(QByteArray response);
 
   // Answers a request line (one line of JSON, see cli/CliCore.h) that a `heap`
   // command sent; the reply goes back on the same connection. A line that is
@@ -72,12 +78,14 @@ class SingleInstance : public QObject {
 
  private:
   bool listen();
-  static bool forward(const QString& name, const QByteArray& message);
+  void acceptPending();
 
   QString m_dataDir;
   std::unique_ptr<QLockFile> m_lock;
   QLocalServer* m_server = nullptr;
   RequestHandler m_requestHandler;
+  bool m_waitForHandlers = false;
+  bool m_declining = false;
 };
 
 }  // namespace heap::platform

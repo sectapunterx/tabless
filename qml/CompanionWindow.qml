@@ -25,24 +25,34 @@ ToolWindow {
     signal captured(string title, string body, string taskId)
     signal quickCaptureRequested(string raw)
 
-    function _switchCandidates() {
-        const out = [];
-        const m = AppController.tasks;
-        const rId = m.roleOf("id"), rTitle = m.roleOf("title"),
-              rStatus = m.roleOf("status"), rArch = m.roleOf("archived"),
-              rKey = m.roleOf("externalKey");
-        const curId = root.activeTask ? String(root.activeTask.id || "") : "";
-        for (let i = 0; i < m.rowCount(); i++) {
-            const idx = m.index(i, 0);
-            if (m.data(idx, rArch)) continue;
-            if (AppController.statusCategory(String(m.data(idx, rStatus))) === "done") continue;
-            const id = String(m.data(idx, rId));
-            if (id === curId && root.activeTask.profileId === AppController.activeProfileId) continue;
-            const key = String(m.data(idx, rKey) || "");
-            out.push({ id: id, key: key || id, title: String(m.data(idx, rTitle) || id) });
-            if (out.length >= 8) break;
+    property bool showAllSteps: false
+    property string quickOwner: ""
+    property string quickError: ""
+    readonly property string draftKey: "companion/quick"
+    function storeQuick() {
+        if (!root.quickOwner || root.quickOwner !== AppController.activeProfileId) return;
+        if (!AppController.saveCaptureDraft(root.quickOwner, { text: quickField.text }, root.draftKey))
+            root.quickError = I18n.t("companion.saveFailed");
+    }
+    function loadQuick() {
+        root.quickOwner = "";
+        const owner = AppController.activeProfileId;
+        quickField.text = AppController.captureDraftFor(owner, root.draftKey).text || "";
+        root.quickOwner = owner;
+        root.quickError = "";
+    }
+    Component.onCompleted: root.loadQuick()
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() {
+            switchTaskPopup.close();
+            root.loadQuick();
+            root.showAllSteps = false;
         }
-        return out;
+    }
+    Connections {
+        target: focusState
+        function onTaskIdChanged() { root.showAllSteps = false; }
     }
 
     FocusState {
@@ -60,7 +70,7 @@ ToolWindow {
     function summon() {
         focusState.refresh();
         if (root.visible && root.active) {
-            root.hide();
+            root.dismissTool();
             return;
         }
         root.positionForHost(0.14, 0);
@@ -78,7 +88,7 @@ ToolWindow {
 
     function _submitQuick() {
         const raw = quickField.text.trim();
-        if (raw.length === 0) return;
+        if (raw.length === 0 || root.quickOwner !== AppController.activeProfileId) return;
         const now = new Date();
         const parsed = AppController.captureParse(raw, now, []);
         if (parsed.profileId || parsed.profileAmbiguous || parsed.ticketTaken || AppController.reminderCapture(raw, now, []).found
@@ -89,14 +99,28 @@ ToolWindow {
             return;
         }
         const draft = AppController.quickTaskDraft(raw, now);
-        if (String(draft.title || "").trim().length === 0) return;
+        if (String(draft.title || "").trim().length === 0) {
+            root.quickError = I18n.t("quick.hint.empty");
+            quickField.forceActiveFocus();
+            return;
+        }
         if (AppController.saveCapturedTask(draft, {})) {
             quickField.text = "";
             focusState.refresh();
             root.captured(I18n.t("capture.done").arg(draft.id), draft.title, draft.id);
+        } else {
+            root.quickError = I18n.t("companion.saveFailed");
+            quickField.forceActiveFocus();
         }
     }
 
+    onVisibleChanged: {
+        if (!root.visible) {
+            if (switchTaskPopup.visible) switchTaskPopup.close();
+            if (timerChoice.visible) timerChoice.close();
+            if (root.activeTab === "scratchpad") scratchBinding.flush();
+        }
+    }
     onActiveChanged: {
         if (root.active) { root._wasActive = true; return; }
         if (root._wasActive && root.visible) {
@@ -114,10 +138,11 @@ ToolWindow {
 
         Keys.onPressed: (e) => {
             if (e.key === Qt.Key_Escape) {
-                if (root.activeTab === "scratchpad") scratchBinding.flush();
-                root.hide();
+                if (e.isAutoRepeat) { e.accepted = true; return; }
+                root.dismissTool();
                 e.accepted = true;
-            } else if ((e.modifiers & Qt.ControlModifier) && e.key === Qt.Key_K) {
+            } else if (AppController.keyMatches("palette.open", e.key, e.modifiers, e.text, e.nativeScanCode)
+                       || AppController.keyMatches("palette.open.alt", e.key, e.modifiers, e.text, e.nativeScanCode)) {
                 root.hide();
                 root.openCommandLineRequested();
                 e.accepted = true;
@@ -256,7 +281,8 @@ ToolWindow {
                 Item { Layout.fillWidth: true }
                 PillButton {
                     objectName: "companion-cmd"
-                    text: "Ctrl K"
+                    text: I18n.shortcut("palette.open") || I18n.shortcut("palette.open.alt") || I18n.t("common.search")
+                    actionHint: I18n.t("companion.commandLine")
                     onClicked: { root.hide(); root.openCommandLineRequested(); }
                 }
                 PillButton {
@@ -306,21 +332,20 @@ ToolWindow {
                                 font.pixelSize: Theme.fsXs
                             }
                             PillButton {
-                                visible: !!root.activeTask
+                                visible: !!root.activeTask && root.activeTask.category !== "done"
                                 objectName: "companion-done-btn"
                                 text: I18n.t("taskmenu.done")
+                                actionHint: I18n.t(IntegrationActivity.completionKey(!!(root.activeTask && root.activeTask.tracked), false, false))
                                 onClicked: {
                                     if (!root.activeTask) return;
                                     focusState.act("done");
                                 }
                             }
                             PillButton {
+                                id: switchButton
                                 objectName: "companion-switch-btn"
                                 text: I18n.t("companion.switch")
-                                onClicked: {
-                                    switchTaskPopup.candidates = root._switchCandidates();
-                                    switchTaskPopup.open();
-                                }
+                                onClicked: switchTaskPopup.showAt(switchButton)
                             }
                             PillButton {
                                 visible: !!root.activeTask
@@ -387,25 +412,19 @@ ToolWindow {
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsSm
                         }
-                        // Inline clickable checklist (up to 4 open/recent items)
                         Repeater {
-                            model: root.checklist.slice(0, 4)
+                            model: root.showAllSteps ? root.checklist : root.checklist.slice(0, 4)
                             delegate: Item {
                                 id: ckItem
                                 required property var modelData
                                 Layout.fillWidth: true
-                                implicitHeight: ckRow.implicitHeight + Theme.sp2xs
+                                implicitHeight: Math.max(Theme.px(24), ckRow.implicitHeight + Theme.sp2xs)
                                 RowLayout {
                                     id: ckRow
                                     anchors.left: parent.left; anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
                                     spacing: Theme.spSm
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        text: ckItem.modelData.done ? "☑" : "☐"
-                                        color: ckItem.modelData.done ? Theme.accent : Theme.textMuted
-                                        font.pixelSize: Theme.fsSm
-                                    }
+                                    ChecklistMark { size: Theme.fsSm; done: !!ckItem.modelData.done }
                                     Text {
                                         Layout.fillWidth: true
                                         textFormat: Text.PlainText
@@ -419,12 +438,22 @@ ToolWindow {
                                 }
                                 ClickArea {
                                     label: String(ckItem.modelData.text || "")
+                                    role: Accessible.CheckBox
+                                    checkable: true
+                                    checked: !!ckItem.modelData.done
                                     onActivated: {
                                         if (!root.activeTask) return;
                                         focusState.act("check", ckItem.modelData.id);
                                     }
                                 }
                             }
+                        }
+                        PillButton {
+                            visible: root.checklist.length > 4
+                            small: true
+                            text: root.showAllSteps ? I18n.t("companion.lessSteps")
+                                : I18n.t("week.more").arg(root.checklist.length - 4)
+                            onClicked: root.showAllSteps = !root.showAllSteps
                         }
                     }
                 }
@@ -492,10 +521,11 @@ ToolWindow {
                                 visible: !!root.nextMeeting
                                 text: I18n.t("today.note")
                                 onClicked: {
-                                    if (!root.nextMeeting) return;
-                                    const eid = String(root.nextMeeting.id || "");
-                                    const dt = root.nextMeeting.date || AppController.today;
-                                    const sourceDay = String(root.nextMeeting.sourceDay || "");
+                                    const current = focusState.currentMeeting();
+                                    if (!current) return;
+                                    const eid = String(current.id || "");
+                                    const dt = current.date || AppController.today;
+                                    const sourceDay = String(current.sourceDay || "");
                                     root.hide();
                                     root.openMeetingNoteRequested(eid, dt, sourceDay);
                                 }
@@ -507,9 +537,7 @@ ToolWindow {
                                 solid: Style.fills
                                 text: I18n.t("today.join")
                                 onClicked: {
-                                    if (!root.nextMeeting) return;
-                                    AppController.openExternalLink(String(root.nextMeeting.url));
-                                    root.hide();
+                                    if (focusState.joinMeeting()) root.hide();
                                 }
                             }
                         }
@@ -549,21 +577,36 @@ ToolWindow {
                             Layout.fillWidth: true
                             background: Item {}
                             color: Theme.text
-                            placeholderText: I18n.t("companion.quickInput")
+                            placeholderText: I18n.t("task.add")
                             placeholderTextColor: Theme.textDim
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsMd
                             selectByMouse: true
+                            Accessible.name: I18n.t("task.add")
+                            onTextChanged: {
+                                root.quickError = "";
+                                root.storeQuick();
+                            }
                             onAccepted: root._submitQuick()
                         }
-                        Text {
-                            textFormat: Text.PlainText
-                            text: "↵"
-                            color: Theme.textDim
-                            font.family: Theme.fontMono
-                            font.pixelSize: Theme.fsXs
+                        PillButton {
+                            objectName: "companion-add"
+                            visible: !!quickField.text.trim()
+                            text: I18n.t("common.add")
+                            keyHint: "Enter"
+                            small: true
+                            onClicked: root._submitQuick()
                         }
                     }
+                }
+                Text {
+                    visible: root.quickError.length > 0
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: root.quickError
+                    color: Theme.danger
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Theme.fsSm
                 }
             }
 
@@ -638,76 +681,20 @@ ToolWindow {
         }
     }
 
-    QQC.Popup {
+    WorkItemPicker {
         id: switchTaskPopup
         objectName: "companion-switch-popup"
-        property var candidates: []
-        x: Theme.spLg
-        y: Theme.px(88)
-        width: root.width - 2 * Theme.spLg
-        padding: Theme.spSm
-        modal: false
-        focus: true
-        closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
-        background: Rectangle {
-            radius: Theme.radiusMd
-            color: Theme.bg
-            border.width: 1
-            border.color: Theme.borderStrong
-        }
-        contentItem: ColumnLayout {
-            spacing: Theme.sp2xs
-            Text {
-                visible: switchTaskPopup.candidates.length === 0
-                Layout.fillWidth: true
-                padding: Theme.spSm
-                textFormat: Text.PlainText
-                text: I18n.t("companion.switchEmpty")
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-            }
-            Repeater {
-                model: switchTaskPopup.candidates
-                delegate: Rectangle {
-                    id: swRow
-                    required property var modelData
-                    Layout.fillWidth: true
-                    implicitHeight: Theme.px(28)
-                    radius: Theme.radiusSm
-                    color: swCA.hovered ? Theme.surfaceCardHover : "transparent"
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.spSm; anchors.rightMargin: Theme.spSm
-                        spacing: Theme.spSm
-                        Text {
-                            textFormat: Text.PlainText
-                            text: swRow.modelData.key
-                            color: Theme.textDim
-                            font.family: Theme.fontMono
-                            font.pixelSize: Theme.fsXs
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            textFormat: Text.PlainText
-                            text: swRow.modelData.title
-                            elide: Text.ElideRight
-                            color: Theme.text
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsXs
-                        }
-                    }
-                    ClickArea {
-                        id: swCA
-                        label: swRow.modelData.title
-                        onActivated: {
-                            AppController.startTaskTimer(swRow.modelData.id);
-                            focusState.refresh();
-                            switchTaskPopup.close();
-                        }
-                    }
-                }
-            }
-        }
+        openOnly: true
+        title: I18n.t("today.startTimer")
+        selectedId: root.activeTask && root.activeTask.profileId === AppController.activeProfileId
+            ? root.activeTask.id : ""
+        onPicked: id => timerChoice.start(id, false)
+        onClosed: if (root.visible && !timerChoice.visible) switchButton.forceActiveFocus()
+    }
+    TimerSwitchDialog {
+        id: timerChoice
+        objectName: "companion-switch-timer"
+        onChanged: focusState.refresh()
+        onClosed: if (root.visible) switchButton.forceActiveFocus()
     }
 }

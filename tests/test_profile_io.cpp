@@ -11,6 +11,7 @@
 #include "AppController.h"
 #include "Models.h"
 
+#include "platform/Paths.h"
 #include "profile/ProfileArchive.h"
 
 #include <QApplication>
@@ -18,6 +19,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QSignalSpy>
 #include <QStandardPaths>
@@ -49,6 +51,8 @@ CalEvent makeEvent(const QString& id, const QString& title, const QString& profi
 class ProfileIoTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    ASSERT_TRUE(data_.isValid());
+    heap::paths::setDataDir(data_.path());
     app_ = std::make_unique<AppController>();
   }
 
@@ -83,8 +87,153 @@ class ProfileIoTest : public ::testing::Test {
     app_.reset();
   }
 
+  bool exportTo(const QString& path) {
+    auto* transfer = app_->profileTransfer();
+    QSignalSpy written(transfer, &ProfileTransfer::exported);
+    if(!transfer->exportFile(QUrl::fromLocalFile(path)) || (written.isEmpty() && !written.wait(10000))) {
+      ADD_FAILURE() << "Export did not finish";
+      return false;
+    }
+    return written.first().first().toBool();
+  }
+
+  QTemporaryDir data_;
   std::unique_ptr<AppController> app_;
 };
+
+TEST_F(ProfileIoTest, ExportWorksBeforeTheFirstSave) {
+  const QTemporaryDir out;
+  ASSERT_TRUE(out.isValid());
+  const auto file = out.filePath(QStringLiteral("state.json"));
+  ASSERT_FALSE(QFile::exists(data_.filePath(QStringLiteral("state.json"))));
+  ASSERT_FALSE(QFile::exists(file));
+  ASSERT_TRUE(exportTo(file));
+  EXPECT_FALSE(review(QUrl::fromLocalFile(file)).contains(QStringLiteral("error")));
+  EXPECT_TRUE(exportTo(data_.filePath(QStringLiteral("profile.json"))));
+}
+
+TEST_F(ProfileIoTest, ExportCannotReplaceLocalStateOrFollowALinkToIt) {
+  const auto state = data_.filePath(QStringLiteral("state.json"));
+  EXPECT_FALSE(exportTo(state));
+  ASSERT_FALSE(app_->createProfile(QStringLiteral("Save before export"), QString()).isEmpty());
+  app_->flushSave();
+  QFile stored(state);
+  ASSERT_TRUE(stored.open(QIODevice::ReadOnly));
+  const auto saved = stored.readAll();
+  stored.close();
+  ASSERT_FALSE(saved.isEmpty());
+  EXPECT_FALSE(exportTo(state));
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+  EXPECT_FALSE(exportTo(data_.filePath(QStringLiteral("STATE.JSON"))));
+#endif
+#if defined(Q_OS_UNIX)
+  const QTemporaryDir links;
+  ASSERT_TRUE(links.isValid());
+  const auto alias = links.filePath(QStringLiteral("alias.json"));
+  const auto parent = links.filePath(QStringLiteral("folder"));
+  ASSERT_TRUE(QFile::link(state, alias));
+  ASSERT_TRUE(QFile::link(data_.path(), parent));
+  EXPECT_FALSE(exportTo(alias));
+  EXPECT_FALSE(exportTo(QDir(parent).filePath(QStringLiteral("state.json"))));
+  EXPECT_TRUE(exportTo(QDir(parent).filePath(QStringLiteral("export.json"))));
+#endif
+  ASSERT_TRUE(stored.open(QIODevice::ReadOnly));
+  EXPECT_EQ(stored.readAll(), saved);
+}
+
+TEST_F(ProfileIoTest, RecoveryReopensOneChosenProfileAndItsDraftsWithoutCrossingOwners) {
+  QTemporaryDir other;
+  ASSERT_TRUE(other.isValid());
+  const auto file = QUrl::fromLocalFile(other.filePath("recovery.json"));
+  const auto source = app_->createProfile("Source", "");
+  ASSERT_FALSE(source.isEmpty());
+  Task task;
+  task.id = "RECOVERY-1";
+  task.status = "todo";
+  task.title = "Offline work";
+  app_->tasks()->reset({task});
+  const auto active = app_->createProfile("Active", "");
+  ASSERT_FALSE(active.isEmpty());
+  ASSERT_NE(source, active);
+  const auto before = app_->profiles().size();
+  app_->events()->reset({makeEvent("first", "Source review", source), makeEvent("second", "Active planning", active)});
+  ASSERT_TRUE(
+      app_->saveCaptureDraft(source, {{"text", "offline draft"}, {"previous", QVariantList{QVariantMap{{"text", "older draft"}}}}}));
+  ASSERT_TRUE(app_->saveCaptureDraft(active, {{"text", "other profile draft"}}));
+  QSignalSpy copy(app_.get(), &AppController::storageRecoveryFinished);
+  ASSERT_TRUE(app_->saveStateCopyTo(file));
+  ASSERT_TRUE(copy.wait(5000));
+  ASSERT_TRUE(QFileInfo::exists(file.toLocalFile()));
+  auto* transfer = app_->profileTransfer();
+  const auto preview = review(file);
+  ASSERT_FALSE(preview.contains("error")) << preview.value("error").toString().toStdString();
+  EXPECT_EQ(preview.value("recoveryProfiles").toList().size(), before);
+  EXPECT_EQ(preview.value("recoveryId").toString(), active);
+  EXPECT_EQ(preview.value("recoveryDrafts").toInt(), 1);
+  EXPECT_FALSE(transfer->selectRecoveryProfile("not-in-file"));
+  const auto selectSource = [&]() {
+    QSignalSpy ready(transfer, &ProfileTransfer::reviewed);
+    if(!transfer->selectRecoveryProfile(source) || !ready.wait(5000)) {
+      ADD_FAILURE() << "Profile selection did not finish";
+      return QVariantMap();
+    }
+    return ready.first().first().toMap();
+  };
+  const auto selected = selectSource();
+  ASSERT_FALSE(selected.contains("error"));
+  EXPECT_EQ(selected.value("recoveryId").toString(), source);
+  EXPECT_EQ(selected.value("hash").toString(), preview.value("hash").toString());
+  EXPECT_EQ(selected.value("tasks").toInt(), 1);
+  EXPECT_EQ(selected.value("events").toInt(), 1);
+  EXPECT_EQ(selected.value("recoveryDrafts").toInt(), 2);
+  ASSERT_TRUE(apply(false).isEmpty());
+  const auto restored = app_->activeProfileId();
+  ASSERT_NE(restored, source);
+  ASSERT_NE(restored, active);
+  EXPECT_EQ(app_->profiles().size(), before + 1);
+  ASSERT_EQ(app_->tasks()->rowCount(), 1);
+  EXPECT_EQ(app_->tasks()->items().first().title, task.title);
+  QStringList recovered;
+  for(const auto& note : app_->notes()->items()) {
+    recovered.append(note.body);
+  }
+  EXPECT_TRUE(recovered.contains("offline draft"));
+  EXPECT_TRUE(recovered.contains("older draft"));
+  EXPECT_FALSE(recovered.contains("other profile draft"));
+  QStringList events;
+  for(const auto& item : app_->events()->items()) {
+    if(item.profileId == restored) {
+      events.append(item.title);
+    }
+  }
+  EXPECT_EQ(events, QStringList{"Source review"});
+
+  ASSERT_FALSE(review(file).contains("error"));
+  QFile changed(file.toLocalFile());
+  ASSERT_TRUE(changed.open(QIODevice::Append));
+  ASSERT_EQ(changed.write(" "), 1);
+  changed.close();
+  EXPECT_TRUE(selectSource().contains("error"));
+  EXPECT_FALSE(transfer->apply(false));
+  EXPECT_EQ(app_->profiles().size(), before + 1);
+}
+
+TEST_F(ProfileIoTest, RecoveryDoesNotGuessBetweenRepeatedProfileIdsOrAnUnknownActiveOwner) {
+  const auto url = QUrl::fromLocalFile(data_.filePath("ambiguous.json"));
+  const auto write = [&](const QByteArray& json) {
+    QFile f(url.toLocalFile());
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    ASSERT_EQ(f.write(json), json.size());
+  };
+  write(R"({"kind":"tabless.recovery","activeProfileId":"a","schemaVersion":12,"events":[],
+            "profiles":[{"id":"a","name":"One"},{"id":"a","name":"Two"}]})");
+  EXPECT_TRUE(review(url).contains("error"));
+  EXPECT_FALSE(app_->profileTransfer()->apply(false));
+  write(R"({"kind":"tabless.recovery","activeProfileId":"absent","schemaVersion":12,"events":[],
+            "profiles":[{"id":"a","name":"One"},{"id":"b","name":"Two"}]})");
+  EXPECT_TRUE(review(url).contains("error"));
+  EXPECT_FALSE(app_->profileTransfer()->apply(false));
+}
 
 TEST_F(ProfileIoTest, ExportIncludesProfileEventsAndImportRestoresThem) {
   const QString active = app_->activeProfileId();
@@ -491,12 +640,6 @@ int main(int argc, char** argv) {
   qputenv("XDG_DATA_HOME", scratch.path().toUtf8());
 
   QApplication qapp(argc, argv);
-
-  const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-  if(!appData.isEmpty()) {
-    QFile::remove(appData + QStringLiteral("/state.json"));
-    QDir(appData + QStringLiteral("/backups")).removeRecursively();
-  }
 
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

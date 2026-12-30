@@ -6,13 +6,13 @@ import TodoCpp
 
 // Settings → Help → "All hints as a list" (dogfood 2026-10-22,
 // Hints.dc.html): every one-time hint by its title, new ones first in the
-// text colour, read ones grey. One opened shows its text; "Open the place"
+// text colour, read ones checked. One opened shows its text; a named action
 // goes to the view it lives in, when it has one of its own. Reading it here
 // changes nothing: it stays new or read as it was.
 //
 //   All hints
-//   Here is what waits for you                         new
-//   Moved only in Tabless                              read
+//   Here is what waits for you
+//   Moved only in Tabless                                 ✓
 Popup {
     id: root
     objectName: "hints-list"
@@ -20,12 +20,16 @@ Popup {
 
     parent: Overlay.overlay
     anchors.centerIn: Overlay.overlay
-    width: Math.min(Theme.px(480), (Overlay.overlay ? Overlay.overlay.width : Theme.px(520)) - 2 * Theme.sp2xl)
-    height: Math.min(root.implicitHeight, (Overlay.overlay ? Overlay.overlay.height : Theme.px(640)) - 2 * Theme.sp2xl)
+    readonly property bool roomy: !!Overlay.overlay && Overlay.overlay.height > Theme.px(780)
+        && Overlay.overlay.width > Theme.px(1200)
+    width: Theme.popupWidth(Theme.px(roomy ? 575 : 500), Overlay.overlay)
+    // Keep the search and close targets in place as results disappear.
+    height: Theme.popupHeight(root.current ? root.implicitHeight : Theme.px(root.roomy ? 635 : 492), Overlay.overlay)
     modal: true
     focus: true
     padding: Theme.spXl
-    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    closePolicy: Popup.CloseOnPressOutside
+    Overlay.modal: ModalScrim {}
     background: PopupSurface {}
 
     // The hint opened, or "" for the list.
@@ -41,6 +45,7 @@ Popup {
     }
     onAboutToShow: {
         root.openId = "";
+        filter.clear();
         root._rev++;
     }
     onOpened: Qt.callLater(root._focusFirst)
@@ -51,7 +56,7 @@ Popup {
     function info(id) {
         switch (id) {
         case "reviewFold":
-            return { title: I18n.t("foldhint.title"), body: I18n.t("foldhint.body2").arg("GitLab"), view: "board" };
+            return { title: I18n.t("foldhint.title"), body: I18n.t("foldhint.body2").arg("GitLab").arg(I18n.t("settings.int.review.fold")), view: "board" };
         case "trackerMove":
             return { title: I18n.t("coach.trackerMove.title"), body: I18n.t("coach.trackerMove.bodyNoStatus").arg("Jira"), view: "board" };
         case "trackerText":
@@ -76,7 +81,7 @@ Popup {
             return { title: I18n.t("coach.timeMachine.title"),
                      body: I18n.t("coach.timeMachine.body").arg(root._key("undo") || I18n.t("textmenu.undo")), view: "" };
         case "sprint":
-            return { title: I18n.t("hints.list.sprint"), body: I18n.t("coach.sprint.body").arg(3), view: "week" };
+            return { title: I18n.t("hints.list.sprint"), body: I18n.t("hints.list.sprintBody"), view: "week" };
         case "waitsIntro":
             return { title: I18n.t("coach.waits.title1"),
                      body: I18n.t("coach.waits.body1") + "\n\n" + I18n.t("coach.waits.title2") + ". " + I18n.t("coach.waits.body2")
@@ -111,6 +116,30 @@ Popup {
             if (root.items[i].id === root.openId) return root.items[i];
         return null;
     }
+    // Name the destination from the labels the user will see there. Only
+    // the controller supplies commands, including the disabled-tool route.
+    function destination(item) {
+        if (!item) return "";
+        if (!item.available) return I18n.t("hints.list.settings");
+        const label = {
+            "board": "siderail.board", "week": "sidebar.calendar", "notes": "notes.title",
+            "settings:git": "settings.section.git.title", "quick-capture": "capture.mode.quick",
+            "timeMachine.open": "tools.timeMachine.title", "people.open": "tools.people.title",
+            "standup.draft": "tools.standup.title", "endOfDay.open": "tools.eod.title",
+            "recap.open": "tools.recap.title", "palette.open": "keys.row.commandLine",
+            "log.open": "tools.log.title", "hotkeys.open": "hotkeys.title",
+            "retro.open": "tools.retro.title", "devtools.open": "tools.devtools.title"
+        }[item.hintCommand || item.view];
+        return label ? I18n.t(label) + " →" : I18n.t("hints.list.go");
+    }
+    readonly property var filtered: {
+        const words = filter.text.toLowerCase().replace(/ё/g, "е").trim().split(/\s+/).filter(Boolean);
+        if (!words.length) return root.items;
+        return root.items.filter(item => {
+            const contents = (item.title + " " + item.body).toLowerCase().replace(/ё/g, "е");
+            return words.every(word => contents.includes(word));
+        });
+    }
 
     signal focusRowRequested(int index)
     function _focusRow(index) {
@@ -119,29 +148,46 @@ Popup {
         list.currentIndex = index;
         list.positionViewAtIndex(index, ListView.Contain);
         Qt.callLater(function () {
-            if (root.visible && list.visible && list.currentIndex === index) root.focusRowRequested(index);
+            if (!root.visible || !list.visible || list.currentIndex !== index) return;
+            root.focusRowRequested(index);
+            const row = list.currentItem;
+            if (!row) return;
+            const top = row.y - Theme.inset;
+            const bottom = row.y + row.height + Theme.inset;
+            if (top < list.contentY) list.contentY = top;
+            else if (bottom > list.contentY + list.height) list.contentY = Math.min(top, bottom - list.height);
         });
     }
     function _focusFirst() {
         if (!root.visible) return;
         if (root.openId.length === 0) root._focusRow(0);
-        else backBtn.forceActiveFocus();
+        else backBtn.forceActiveFocus(Qt.TabFocusReason);
     }
     function show(id) {
         root.openId = id;
         Qt.callLater(root._focusFirst);
     }
     function back() {
-        const at = Math.max(0, root.items.findIndex(m => m.id === root.openId));
+        const at = Math.max(0, root.filtered.findIndex(m => m.id === root.openId));
         root.openId = "";
         Qt.callLater(function () { root._focusRow(at); });
+    }
+    function dismissTop() {
+        if (root.current) root.back();
+        else if (filter.text.length) {
+            filter.clear();
+            filter.forceActiveFocus(Qt.TabFocusReason);
+        } else root.close();
+        return true;
     }
     function goTo() {
         const item = root.current;
         if (!item || !root.visible) return;
+        const owner = AppController.activeProfileId;
         root.close();
         if (item.hintCommand) {
             Qt.callLater(function () {
+                if (owner !== AppController.activeProfileId || root.openId !== item.id) return;
                 const now = AppController.coachMarkList().find((m) => m.id === item.id);
                 if (now && now.hintCommand === item.hintCommand)
                     root.actionRequested(now.hintCommand);
@@ -152,32 +198,117 @@ Popup {
     }
 
     contentItem: ColumnLayout {
-        spacing: Theme.spLg
-
-        Text {
-            objectName: "hints-list-title"
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: root.current ? root.current.title : I18n.t("hints.list.title")
-            wrapMode: Text.WordWrap
-            color: Theme.text
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsLg
-            font.weight: Theme.fwTitle
-            Accessible.role: Accessible.Heading
-            Accessible.name: text
+        spacing: Theme.spMd
+        focus: true
+        Keys.onShortcutOverride: event => {
+            if (event.key === Qt.Key_Escape && !filter.inputMethodComposing) event.accepted = true;
+        }
+        Keys.onPressed: event => {
+            if (filter.inputMethodComposing) return;
+            if (event.key === Qt.Key_Escape || (root.current && event.key === Qt.Key_Left)) {
+                if (!event.isAutoRepeat) root.dismissTop();
+            } else if (!root.current && ((event.key === Qt.Key_F && event.modifiers & Qt.ControlModifier)
+                                        || (event.text === "/" && !filter.activeFocus))) {
+                filter.forceActiveFocus(Qt.TabFocusReason);
+                filter.selectAll();
+            } else if (root.current) {
+                let y = details.contentY;
+                const bottom = Math.max(0, details.contentHeight - details.height);
+                if (event.key === Qt.Key_PageDown) y += details.height * .9;
+                else if (event.key === Qt.Key_PageUp) y -= details.height * .9;
+                else if (event.key === Qt.Key_End) y = bottom;
+                else if (event.key === Qt.Key_Home) y = 0;
+                else return;
+                details.contentY = Math.max(0, Math.min(bottom, y));
+            } else return;
+            event.accepted = true;
         }
 
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spMd
+            Text {
+                objectName: "hints-list-title"
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: root.current ? root.current.title : I18n.t("hints.list.title")
+                wrapMode: Text.Wrap
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsLg
+                font.weight: Theme.fwTitle
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+            }
+            IconButton {
+                objectName: "hints-list-close"
+                Layout.preferredWidth: Theme.px(26)
+                Layout.preferredHeight: Theme.px(26)
+                label: I18n.t("common.close")
+                glyph: "×"
+                onActivated: root.close()
+            }
+        }
+
+        DesktopField {
+            id: filter
+            objectName: "hints-list-filter"
+            visible: !root.current
+            Layout.fillWidth: true
+            placeholderText: I18n.t("hints.list.search")
+            Accessible.name: placeholderText
+            font.pixelSize: Theme.fsSm
+            color: Theme.text
+            placeholderTextColor: Theme.textDim
+            rightPadding: clearButton.visible ? clearButton.width + Theme.spMd : Theme.spMd
+            padding: Theme.spMd
+            selectByMouse: true
+            background: FieldFrame {}
+            onTextChanged: {
+                list.currentIndex = 0;
+                list.positionViewAtBeginning();
+            }
+            onAccepted: if (!inputMethodComposing && root.filtered.length > 0) root.show(root.filtered[0].id)
+            Keys.onDownPressed: event => {
+                if (filter.inputMethodComposing) { event.accepted = false; return; }
+                root._focusRow(0);
+            }
+            IconButton {
+                id: clearButton
+                objectName: "hints-list-reset"
+                visible: filter.text.length > 0
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.spXs
+                label: I18n.t("settings.search.clear")
+                glyph: "×"
+                onActivated: root.dismissTop()
+            }
+        }
+        Text {
+            visible: !root.current && !root.filtered.length
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            verticalAlignment: Text.AlignTop
+            textFormat: Text.PlainText
+            text: I18n.t("settings.search.empty")
+            wrapMode: Text.Wrap
+            font.pixelSize: Theme.fsMd
+            color: Theme.textMuted
+        }
         // The list.
         ListView {
             id: list
             objectName: "hints-list-view"
-            visible: root.current === null
+            visible: !root.current && !!root.filtered.length
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.preferredHeight: Math.min(list.contentHeight, Theme.px(420))
+            Layout.preferredHeight: Math.min(list.contentHeight, Theme.px(root.roomy ? 545 : 390))
+            Layout.minimumHeight: 0
             clip: true
-            model: root.items
+            topMargin: Theme.inset
+            bottomMargin: Theme.inset
+            model: root.filtered
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ThinScrollBar {}
             delegate: Rectangle {
@@ -185,7 +316,8 @@ Popup {
                 required property var modelData
                 required property int index
                 objectName: "hints-list-row-" + row.modelData.id
-                width: ListView.view.width
+                x: Theme.inset
+                width: Math.max(0, ListView.view.width - 2 * Theme.inset - Theme.spMd)
                 implicitHeight: rowLine.implicitHeight + 2 * Theme.spSm
                 radius: Theme.radiusSm
                 color: rowCA.hovered || rowCA.keyboardFocused ? Theme.surfaceCardHover : "transparent"
@@ -193,7 +325,7 @@ Popup {
                     target: root
                     function onFocusRowRequested(index) {
                         if (index === row.index) {
-                            rowCA.forceActiveFocus();
+                            rowCA.forceActiveFocus(Qt.TabFocusReason);
                         }
                     }
                 }
@@ -208,24 +340,26 @@ Popup {
                         Layout.fillWidth: true
                         text: row.modelData.title
                         textFormat: Text.PlainText
-                        elide: Text.ElideRight
+                        wrapMode: Text.Wrap
                         color: row.modelData.seen ? Theme.textDim : Theme.text
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsSm
                     }
-                    Text {
+                    Icon {
                         objectName: "hints-list-row-state"
-                        textFormat: Text.PlainText
-                        text: I18n.t(row.modelData.seen ? "hints.list.read" : "hints.list.new")
+                        visible: row.modelData.seen
+                        name: "check"
+                        size: Theme.fsMd
                         color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
+                        Accessible.ignored: true
                     }
                 }
                 ClickArea {
                     id: rowCA
                     objectName: "hints-list-open"
+                    activeFocusOnTab: activeFocus || row.index === list.currentIndex
                     label: row.modelData.title
+                    Accessible.description: I18n.t(row.modelData.seen ? "hints.list.read" : "hints.list.new")
                     showTip: false
                     onActivated: root.show(row.modelData.id)
                     Keys.onPressed: (e) => {
@@ -234,6 +368,10 @@ Popup {
                             e.accepted = true;
                         } else if (e.key === Qt.Key_Up && row.index > 0) {
                             root._focusRow(row.index - 1);
+                            e.accepted = true;
+                        } else if (e.key === Qt.Key_PageDown || e.key === Qt.Key_PageUp) {
+                            const n = Math.max(1, Math.floor(list.height / row.height) - 1);
+                            root._focusRow(Math.max(0, Math.min(list.count - 1, row.index + (e.key === Qt.Key_PageDown ? n : -n))));
                             e.accepted = true;
                         } else if (e.key === Qt.Key_End || e.key === Qt.Key_Home) {
                             root._focusRow(e.key === Qt.Key_End ? list.count - 1 : 0);
@@ -286,7 +424,7 @@ Popup {
                 visible: root.current !== null && (!!root.current.hintCommand || root.current.view.length > 0)
                 small: true
                 primary: true
-                text: I18n.t(root.current && !root.current.available ? "hints.list.settings" : "hints.list.go")
+                text: root.destination(root.current)
                 onClicked: root.goTo()
             }
         }

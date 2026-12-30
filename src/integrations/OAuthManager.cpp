@@ -51,25 +51,71 @@ QByteArray base64Url(const QByteArray& raw) {
   return raw.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
 }
 
-// A static page. Nothing from the request is echoed into it, so there is
-// nothing for a crafted callback URL to inject.
-QByteArray landingPage(const QByteArray& headline, const QByteArray& detail) {
-  return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-         "<title>Tabless</title><style>"
-         "body{background:#0f1419;color:#c8d2dc;font:15px/1.6 system-ui,sans-serif;"
-         "display:flex;align-items:center;justify-content:center;height:100vh;margin:0}"
-         "div{text-align:center}h1{font-size:19px;font-weight:600;margin:0 0 6px}"
-         "p{margin:0;color:#7c8b99;font-size:13px}</style></head>"
-         "<body><div><h1>" +
-         headline + "</h1><p>" + detail + "</p></div></body></html>";
+enum class Landing { Waiting, Returned, Denied, Failed };
+
+// Only local captions and a fresh CSP nonce reach the page. A callback
+// delivers credentials to Tabless. Only the app can confirm the sign-in.
+QByteArray landingText(Landing step, bool ru) {
+  switch(step) {
+    case Landing::Waiting:
+      return ru ? "<h1>Завершаем вход</h1><p>Оставьте вкладку открытой ещё на несколько секунд.</p>"
+                : "<h1>Finishing sign-in</h1><p>Keep this tab open for a few more seconds.</p>";
+    case Landing::Returned:
+      return ru ? "<h1>Вкладку можно закрыть</h1><p>Вернитесь в Tabless, чтобы проверить результат входа.</p>"
+                : "<h1>You can close this tab</h1><p>Return to Tabless to check your sign-in.</p>";
+    case Landing::Denied:
+      return ru ? "<h1>Доступ отклонён</h1><p>Закройте вкладку. Для подключения повторите вход в Tabless.</p>"
+                : "<h1>Access denied</h1><p>Close this tab and retry sign-in from Tabless to connect.</p>";
+    case Landing::Failed:
+      return ru ? "<h1>Не удалось завершить вход</h1><p>Закройте вкладку и повторите вход в Tabless.</p>"
+                : "<h1>Couldn’t complete sign-in</h1><p>Close this tab and start sign-in again in Tabless.</p>";
+  }
+  return {};
+}
+
+QByteArray landingPage(Landing step, bool ru, const QByteArray& nonce = {}) {
+  QByteArray page = "<!doctype html><html lang=\"";
+  page += ru ? "ru" : "en";
+  page +=
+      "\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+      "<title>Tabless</title><style>"
+      "body{background:#141418;color:#efeff5;font:16px/1.5 system-ui,sans-serif;"
+      "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}"
+      "main{max-width:32em;text-align:center;padding:1.5em}h1{font-size:1.4em;font-weight:600;margin:0 0 .4em}"
+      "p{margin:0;color:#c5c5d0}</style></head><body><main role=\"status\" aria-live=\"polite\">";
+  page += landingText(step, ru) + "</main>";
+  if(step == Landing::Waiting && !nonce.isEmpty()) {
+    // Keep the response pages inert until the local receiver confirms this
+    // handoff. A rejected or interrupted POST must never look successful.
+    page += "<template id=\"returned\">" + landingText(Landing::Returned, ru) + "</template>";
+    page += "<template id=\"failed\">" + landingText(Landing::Failed, ru) + "</template>";
+    page += "<script nonce=\"" + nonce +
+            "\">"
+            "(async function(){"
+            "let outcome='failed';"
+            "try{"
+            "const h=new URLSearchParams(location.hash.slice(1));"
+            "const b=new URLSearchParams();b.set('token',h.get('token')||'');"
+            "b.set('state',new URLSearchParams(location.search).get('state')||'');"
+            "history.replaceState(null,'','/');"
+            "if(b.get('token')){"
+            "const reply=await fetch('/token',{method:'POST',redirect:'error',"
+            "headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b.toString()});"
+            "if(reply.ok && await reply.text()==='ok')outcome='returned';"
+            "}"
+            "}catch{}"
+            "document.querySelector('main').replaceChildren(document.getElementById(outcome).content);"
+            "})();</script>";
+  }
+  return page + "</body></html>";
 }
 
 }  // namespace
 
 // ───────────────────────── LoopbackReceiver ─────────────────────────
 
-LoopbackReceiver::LoopbackReceiver(Mode mode, QByteArray expectedState, QObject* parent) :
-    QObject(parent), m_mode(mode), m_state(std::move(expectedState)), m_nonce(OAuthManager::randomToken(16)) {
+LoopbackReceiver::LoopbackReceiver(Mode mode, QByteArray expectedState, QObject* parent, bool ru) :
+    QObject(parent), m_mode(mode), m_state(std::move(expectedState)), m_nonce(OAuthManager::randomToken(16)), m_ru(ru) {
 }
 
 LoopbackReceiver::~LoopbackReceiver() = default;
@@ -204,37 +250,17 @@ void LoopbackReceiver::serveLanding(QTcpSocket* sock, const QUrlQuery& query) {
 
   const QString error = query.queryItemValue(QStringLiteral("error"));
   if(!error.isEmpty()) {
-    const QString description = query.queryItemValue(QStringLiteral("error_description"));
-    reply(sock, 200, "text/html", landingPage("Sign-in cancelled", "You can close this tab and try again in Tabless."));
+    const bool denied = error == QLatin1String("access_denied");
+    reply(sock, 200, "text/html", landingPage(denied ? Landing::Denied : Landing::Failed, m_ru));
     if(!m_done) {
       m_done = true;
-      emit failed(error == QLatin1String("access_denied") ? QStringLiteral("you declined the authorization request")
-                                                          : (description.isEmpty() ? error : description));
+      emit failed(denied ? QStringLiteral("you declined the authorization request") : error);
     }
     return;
   }
 
   if(m_mode == Mode::Fragment) {
-    // The token is in the URL fragment, which the browser never puts on the
-    // wire. Hand back a page that posts it here, then scrubs it from the
-    // address bar. The script is the only one allowed to run (CSP + nonce).
-    const QByteArray body =
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Tabless</title>"
-        "<style>body{background:#0f1419;color:#c8d2dc;font:15px/1.6 system-ui,sans-serif;"
-        "display:flex;align-items:center;justify-content:center;height:100vh;margin:0}"
-        "div{text-align:center}h1{font-size:19px;font-weight:600;margin:0 0 6px}"
-        "p{margin:0;color:#7c8b99;font-size:13px}</style></head>"
-        "<body><div><h1>Finishing sign-in…</h1><p>You can close this tab in a moment.</p></div>"
-        "<script nonce=\"" +
-        m_nonce +
-        "\">(function(){var h=new URLSearchParams(location.hash.slice(1));"
-        "var b=new URLSearchParams();b.set('token',h.get('token')||'');"
-        "b.set('state',new URLSearchParams(location.search).get('state')||'');"
-        "fetch('/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b.toString()})"
-        ".then(function(){history.replaceState(null,'','/');"
-        "document.querySelector('h1').textContent='You can close this tab';"
-        "document.querySelector('p').textContent='Connected to Tabless.';});})();</script>"
-        "</body></html>";
+    const auto body = landingPage(Landing::Waiting, m_ru, m_nonce);
     reply(sock,
           200,
           "text/html",
@@ -246,10 +272,10 @@ void LoopbackReceiver::serveLanding(QTcpSocket* sock, const QUrlQuery& query) {
 
   const QString code = query.queryItemValue(QStringLiteral("code"));
   if(code.isEmpty()) {
-    reply(sock, 400, "text/plain", "missing code");
+    reply(sock, 400, "text/html", landingPage(Landing::Failed, m_ru));
     return;
   }
-  reply(sock, 200, "text/html", landingPage("You can close this tab", "Finishing the sign-in to Tabless."));
+  reply(sock, 200, "text/html", landingPage(Landing::Returned, m_ru));
   if(!m_done) {
     m_done = true;
     emit received(QVariantMap{{QStringLiteral("code"), code}});
@@ -383,7 +409,8 @@ void OAuthManager::armTimeout(int ms, const QString& message) {
 void OAuthManager::startAuthCode(const Params& params) {
   const bool fragment = params.flow == OAuthFlow::ImplicitFragment;
   const QByteArray state = randomToken();
-  m_receiver = new LoopbackReceiver(fragment ? LoopbackReceiver::Mode::Fragment : LoopbackReceiver::Mode::Query, state, this);
+  m_receiver = new LoopbackReceiver(
+      fragment ? LoopbackReceiver::Mode::Fragment : LoopbackReceiver::Mode::Query, state, this, params.language == QLatin1String("ru"));
   if(!m_receiver->listen(params.redirectPort)) {
     report({false, {}, {}, {}, QStringLiteral("redirect port %1 is busy — close the other app and retry").arg(params.redirectPort)});
     return;

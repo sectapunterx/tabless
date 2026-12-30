@@ -46,6 +46,33 @@ TestCase {
         verify(panel.capturing);
     }
 
+    function test_system_activations_are_recorded_only_while_the_chip_has_focus() {
+        const previous = AppController.shortcutFor("view.archive");
+        const registered = AppController.shortcutFor("companion.open");
+        start("view.archive");
+        tryCompare(panel, "recordGlobalKeys", true);
+        AppController.globalShortcutRecorded(registered);
+        compare(panel.conflictId, "companion.open");
+        compare(panel.candidate, registered);
+        compare(AppController.shortcutFor("view.archive"), previous);
+        // A portal activation contains no trustworthy key sequence.
+        AppController.globalShortcutRecorded("");
+        verify(panel.pending && !panel.canReplace);
+        verify(panel.reserved.length > 0);
+        compare(panel.candidate, "");
+        compare(AppController.shortcutFor("view.archive"), previous);
+        field("task.new").forceActiveFocus();
+        tryCompare(panel, "recordGlobalKeys", false);
+        tryCompare(panel, "capturing", false);
+        AppController.globalShortcutRecorded(registered);
+        compare(panel.candidate, "");
+        start("view.archive");
+        tryCompare(panel, "recordGlobalKeys", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(panel, "recordGlobalKeys", false);
+        compare(AppController.shortcutFor("companion.open"), registered);
+    }
+
     function test_editor_starts_idle_and_has_the_right_labels() {
         verify(!panel.capturing);
         compare(panel.capturingId, "");
@@ -172,15 +199,36 @@ TestCase {
         AppController.setShortcut("view.archive", "Ctrl+Shift+Y");
         const reset = findChild(panel, "settings-keys-reset-all");
         verify(reset);
-        reset.triggered("reset");
+        const fold = findChild(panel, "settings-more-click");
+        const wasOpen = reset.visible;
+        if (!wasOpen) {
+            fold.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            tryCompare(reset, "visible", true);
+        }
+        const button = findChild(reset, "settings-keys-reset-all-reset-click");
+        button.forceActiveFocus(Qt.TabFocusReason);
+        verify(button.activeFocus);
+        keyClick(Qt.Key_Return);
         compare(AppController.shortcutFor("view.archive"), "Ctrl+Shift+Y");
         verify(reset.armed);
-        reset.triggered("reset");
+        keyClick(Qt.Key_Return);
         compare(AppController.shortcutFor("view.archive"), "Ctrl+Shift+Y");
+        keyClick(Qt.Key_Escape);
+        verify(!reset.armed);
+        compare(AppController.shortcutFor("view.archive"), "Ctrl+Shift+Y");
+        button.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Space);
+        verify(reset.armed);
         wait(650);
-        reset.triggered("reset");
+        keyClick(Qt.Key_Return);
         verify(AppController.shortcutFor("view.archive") !== "Ctrl+Shift+Y");
         verify(!reset.armed);
+        if (!wasOpen) {
+            fold.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Left);
+            tryCompare(reset, "visible", false);
+        }
     }
 
     function test_the_catalogue_is_complete_and_grouped_in_both_schemes() {
@@ -209,6 +257,20 @@ TestCase {
         compare(KeyRules.groupOf("cal.today"), "calendar");
         compare(KeyRules.groupOf("notes.new"), "notes");
         compare(KeyRules.groupOf("palette.open"), "general");
+    }
+
+    function test_list_and_settings_search_share_modifier_prefixes() {
+        const search = findChild(panel, "settings-keys-search");
+        const catalog = Idx.shortcutItems(AppController.shortcuts);
+        for (const q of ["Ctrl+Shift+", "Shift Ctrl", "⌘⇧", "Shift + Cmd +"]) {
+            verify(!KeyRules.keyQueryMatches(q, ["Ctrl+Shift+Y"]));
+            const hits = Idx.search(catalog, q);
+            verify(hits.some(row => row.id === "shortcuts:key:task.copyLink"), q);
+            verify(!hits.some(row => row.id === "shortcuts:key:palette.open"), q);
+            search.text = q;
+            tryVerify(() => panel.rows.some(row => row.id === "task.copyLink"));
+            verify(!panel.rows.some(row => row.id === "palette.open"));
+        }
     }
 
     function test_alternate_key_search_rebind_and_reset_preserve_primary() {

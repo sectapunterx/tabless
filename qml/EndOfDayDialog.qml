@@ -6,6 +6,7 @@ import QtQuick.Controls
 import TodoCpp
 import "KeyRules.js" as KeyRules
 import "TaskDates.js" as TaskDates
+import "Reschedule.js" as Resched
 
 // The day's summary (APP-190, X-Dlg-Recap "Итог дня"), from the end-of-day
 // check in Settings → Safety net, or from the palette at any time:
@@ -32,7 +33,7 @@ Popup {
     width: Math.min(Theme.px(610), (parent ? parent.width : Theme.px(610)) - 2 * Theme.spLg)
     // Never taller than the window (A1-10, A2-30, A3-4): the leftovers
     // scroll between the facts and the timer line.
-    height: Math.min(implicitHeight, (parent ? parent.height : implicitHeight) - 2 * Theme.sp3xl)
+    height: Theme.popupHeight(implicitHeight, Overlay.overlay)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     property var summary: ({ closed: [], carryOver: [], timers: [] })
@@ -63,14 +64,49 @@ Popup {
     property var carried: ({})
     property var _serials: ({})
 
+    property string owner: ""
+    property string notice: ""
+    function validTarget(id) {
+        if (!root.visible || (root.owner && root.owner !== AppController.activeProfileId)) return false;
+        const index = root.carryRows.findIndex(r => r.id === id);
+        const row = index < 0 ? null : carryRep.itemAt(index) as CarryRow;
+        const t = AppController.taskById(id);
+        const old = row && row.task;
+        const due = task => Resched.valid(task.dueAt) ? task.dueAt.getTime() : null;
+        if (t.id && old && old.status === t.status && old.someday === t.someday && old.title === t.title
+                && due(old) === due(t) && old.dueHasTime === t.dueHasTime
+                && Resched.planStamp(old) === Resched.planStamp(t)
+                && Resched.sameDay(root.summary.date, AppController.today)) return true;
+        const reviewed = root.carryRows.filter(r => root.carried[r.id]);
+        root._read();
+        root._sessionRows = reviewed.concat((root.summary.carryOver || []).filter(r => !root.carried[r.id]));
+        root.notice = I18n.t("eod.changed");
+        root.selectRow(root.carryRows.findIndex(r => !root.carried[r.id]));
+        return false;
+    }
+    function stopTimer(timer) {
+        if (!timer || !root.visible || (root.owner && root.owner !== AppController.activeProfileId)) return;
+        const current = AppController.endOfDaySummary().timers.find(t => t.id === timer.id && t.profileId === timer.profileId);
+        if (!current || !Resched.valid(timer.since) || current.since.getTime() !== timer.since.getTime()) {
+            root.notice = I18n.t("today.timerChanged");
+        } else {
+            AppController.stopTaskTimer(timer.id, timer.profileId);
+            root.notice = "";
+        }
+        root._read();
+    }
     function _read() {
         root.summary = AppController.endOfDaySummary();
         root.trackedSeconds = Number(root.summary.trackedSeconds || 0);
     }
     function carry(id, mode) {
-        if (root.carried[id]) return;
+        if (root.carried[id] || !root.validTarget(id)) return;
+        root.notice = "";
         const before = AppController.undoSerialForToast();
-        if (AppController.carryTasks([id], mode) <= 0) return;
+        if (AppController.carryTasks([id], mode) <= 0) {
+            root.notice = I18n.t(mode === "window" ? "eod.noWindow" : "eod.changed");
+            return;
+        }
         const serial = AppController.undoSerialForToast();
         const c = Object.assign({}, root.carried);
         c[id] = mode;
@@ -83,8 +119,16 @@ Popup {
         root.selectRow(next >= 0 ? next : root.carryRows.findIndex(r => !root.carried[r.id]));
     }
     function undoCarry(id) {
+        if (!root.validTarget(id)) return;
         const serial = root._serials[id];
-        if (!serial || !AppController.undoEntry(serial)) return;
+        if (!serial || !AppController.undoEntry(serial)) {
+            root.notice = I18n.t("eod.undoExpired");
+            const next = Object.assign({}, root._serials);
+            delete next[id];
+            root._serials = next;
+            return;
+        }
+        root.notice = "";
         const c = Object.assign({}, root.carried);
         delete c[id];
         root.carried = c;
@@ -92,6 +136,9 @@ Popup {
         root.selectRow(root.carryRows.findIndex(r => r.id === id));
     }
     function showNow() {
+        if (root.visible) return;
+        root.owner = AppController.activeProfileId;
+        root.notice = "";
         root.carried = {};
         root._serials = {};
         root.cursor = 0;
@@ -131,7 +178,10 @@ Popup {
     }
     function _ours(e) {
         const k = root._keyOf(e);
-        return k.length === 1 && (root._keyModes[k] !== undefined || k === "j" || k === "k");
+        return (k.length === 1 && root._keyModes[k] !== undefined)
+            || e.key === Qt.Key_Up || e.key === Qt.Key_Down
+            || AppController.keyMatches("board.cursorDown", e.key, e.modifiers, e.text, e.nativeScanCode)
+            || AppController.keyMatches("board.cursorUp", e.key, e.modifiers, e.text, e.nativeScanCode);
     }
 
     function factsLine() {
@@ -169,7 +219,11 @@ Popup {
             if (e.key === Qt.Key_Up || AppController.keyMatches("board.cursorUp", e.key, e.modifiers, e.text, e.nativeScanCode)) { root.moveCursor(-1); e.accepted = true; return; }
             const row = root.carryRows[root.cursor];
             if (!row || root.carried[row.id]) return;
-            if (k.length === 1 && root._keyModes[k] !== undefined) { root.carry(row.id, root._keyModes[k]); e.accepted = true; return; }
+            if (k.length === 1 && root._keyModes[k] !== undefined) {
+                if (!e.isAutoRepeat) root.carry(row.id, root._keyModes[k]);
+                e.accepted = true;
+                return;
+            }
             if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
                 root.openTask(row.id);
                 e.accepted = true;
@@ -207,7 +261,7 @@ Popup {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.topMargin: Theme.spXs
-            Layout.preferredHeight: Math.min(count, 3) * Theme.px(26)
+            Layout.preferredHeight: Math.min(count, root.parent && root.parent.height < Theme.px(440) ? 1 : 3) * Theme.px(26)
             visible: count > 0
             model: root.summary.overlaps || []
             clip: true
@@ -245,7 +299,7 @@ Popup {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredHeight: carryCol.implicitHeight
-            Layout.minimumHeight: Math.min(carryCol.implicitHeight, Theme.px(120))
+            Layout.minimumHeight: Math.min(carryCol.implicitHeight, Theme.px(70))
             contentWidth: width
             contentHeight: carryCol.implicitHeight
             clip: true
@@ -260,7 +314,8 @@ Popup {
                 Repeater {
                     id: carryRep
                     model: root.carryRows
-                    delegate: Rectangle {
+                    delegate: CarryRow {}
+                    component CarryRow: Rectangle {
                         id: taskRow
                         required property var modelData
                         required property int index
@@ -280,7 +335,10 @@ Popup {
                         readonly property bool current: !taskRow.reviewed && root.cursor === taskRow.index
                         readonly property string due: TaskDates.cardText(taskRow.task.dueAt, taskRow.task.dueHasTime, AppController.today)
                         readonly property string result: taskRow.reviewed
-                            ? I18n.t("eod.result." + taskRow.mode) + (taskRow.due ? " · " + I18n.t("eod.dueUnchanged") : "")
+                            ? I18n.t("eod.result." + taskRow.mode)
+                                + (taskRow.mode === "window" && Resched.valid(taskRow.task.scheduledAt)
+                                    ? " · " + I18n.fmtDateTime(taskRow.task.scheduledAt, "weekdayDay") : "")
+                                + (taskRow.due ? " · " + I18n.t("eod.dueUnchanged") : "")
                             : ""
                         readonly property string detail: {
                             const status = root._statusOf(taskRow.task);
@@ -326,7 +384,7 @@ Popup {
                                             spacing: Theme.spXs
                                             Text {
                                                 Layout.fillWidth: true
-                                                text: taskRow.modelData.title
+                                                text: taskRow.task.title || taskRow.modelData.title
                                                 textFormat: Text.PlainText
                                                 color: Theme.text
                                                 font.family: Theme.fontUi
@@ -413,9 +471,7 @@ Popup {
                                         solid: modelData === "tomorrow"
                                         text: I18n.t(({ tomorrow: "common.tomorrow", window: "eod.window",
                                                         someday: "editor.someday", clear: "eod.clear" })[modelData])
-                                        ToolTip.visible: hovered
-                                        ToolTip.delay: 500
-                                        ToolTip.text: text + "  " + ["T", "W", "S", "C"][index]
+                                        keyHint: ["T", "W", "S", "C"][index]
                                         onClicked: root.carry(taskRow.modelData.id, modelData)
                                         onActiveFocusChanged: if (activeFocus) root.reveal(this)
                                     }
@@ -433,7 +489,7 @@ Popup {
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: I18n.t(AppController.keymapScheme === "vim" ? "eod.keysHint" : "eod.keysHint.classic")
+            text: I18n.t("eod.navigate")
             color: Theme.textDim
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsXs
@@ -441,34 +497,45 @@ Popup {
         }
 
         // A running timer, as a question with its answer one click away.
-        ColumnLayout {
+        ListView {
+            id: timers
             objectName: "end-of-day-timers"
-            visible: root.timerRows.length > 0
+            visible: count > 0
             Layout.topMargin: Theme.spMd
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
-            spacing: Theme.spXs
-            Repeater {
-                model: root.timerRows
-                delegate: Text {
-                    id: timerLine
-                    required property var modelData
-                    objectName: "end-of-day-timer-" + modelData.id
+            Layout.preferredHeight: Math.min(count, 2) * Theme.px(36)
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ThinScrollBar {}
+            model: root.timerRows
+            delegate: RowLayout {
+                id: timerLine
+                required property int index
+                required property var modelData
+                objectName: "end-of-day-timer-" + modelData.id
+                width: timers.width - Theme.spMd
+                height: Theme.px(36)
+                spacing: Theme.spSm
+                Text {
+                    id: timerFact
                     Layout.fillWidth: true
-                    text: I18n.t("eod.timerRunning").arg([timerLine.modelData.profile, timerLine.modelData.title].filter(Boolean).join(" · "))
+                    text: [timerLine.modelData.profile, timerLine.modelData.title,
+                        I18n.t("eod.since").arg(I18n.fmtTime(timerLine.modelData.since))].filter(Boolean).join(" · ")
                     textFormat: Text.PlainText
-                    color: Theme.textMuted
+                    color: Theme.text
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
-                    wrapMode: Text.Wrap
-                    ClickArea {
-                        objectName: "end-of-day-stop-" + timerLine.modelData.id
-                        label: I18n.t("eod.stopTimer")
-                        onActivated: {
-                            AppController.stopTaskTimer(timerLine.modelData.id, timerLine.modelData.profileId);
-                            root._read();
-                        }
-                    }
+                    elide: Text.ElideRight
+                }
+                PillButton {
+                    objectName: "end-of-day-stop-" + timerLine.modelData.id
+                    small: true
+                    text: I18n.t("eod.stopTimer")
+                    Accessible.name: text + " · " + timerFact.text
+                    actionHint: timerFact.text
+                    onActiveFocusChanged: if (activeFocus) timers.positionViewAtIndex(timerLine.index, ListView.Contain)
+                    onClicked: root.stopTimer(timerLine.modelData)
                 }
             }
         }
@@ -478,9 +545,9 @@ Popup {
             spacing: Theme.spMd
             Text {
                 Layout.fillWidth: true
-                text: root.carryRows.length > 0 ? I18n.t("eod.planOnly") : ""
+                text: root.notice || (root.carryRows.length > 0 ? I18n.t("eod.planOnly") : "")
                 textFormat: Text.PlainText
-                color: Theme.textMuted
+                color: root.notice ? Theme.warning : Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
                 wrapMode: Text.WordWrap

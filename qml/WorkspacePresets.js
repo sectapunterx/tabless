@@ -6,7 +6,7 @@
 var DEFAULT_SECTION_IDS = ["today", "tasks", "notes", "calendar", "docs"];
 
 var ICONS = [
-    "today", "list", "pen", "calendar", "doc",
+    "today", "list", "notebook", "pen", "calendar", "doc",
     "columns", "bolt", "flag", "branch", "timer",
     "clock", "sun", "archive", "person", "search"
 ];
@@ -102,11 +102,11 @@ var WIDGET_CATALOG = [
     { type: "actionButton", category: "actions", icon: "bolt", w: 5, h: 2, titleKey: "ws.widget.actionButton", descKey: "ws.widget.actionButton.desc",
       defaultConfig: { label: "", action: "task.new", target: "", buttonStyle: "primary" } },
     { type: "quickLinks", category: "actions", icon: "link", w: 8, h: 4, titleKey: "ws.widget.quickLinks", descKey: "ws.widget.quickLinks.desc",
-      defaultConfig: { items: [{ label: "Today", target: "view:today" }, { label: "Board", target: "view:board" }, { label: "Notes", target: "view:notes" }] } },
+      defaultConfig: { items: [{ target: "view:today" }, { target: "view:board" }, { target: "view:notes" }] } },
 
     // ── Decor & Layout ──
     { type: "banner", category: "decor", icon: "type-story", w: 12, h: 3, titleKey: "ws.widget.banner", descKey: "ws.widget.banner.desc",
-      defaultConfig: { heading: "Focus", body: "", align: "left" } },
+      defaultConfig: { heading: "", body: "", align: "left" } },
     { type: "imageWidget", category: "decor", icon: "sun", w: 8, h: 6, titleKey: "ws.widget.imageWidget", descKey: "ws.widget.imageWidget.desc",
       defaultConfig: { imageUrl: "", fit: "cover", caption: "", circleFrame: false } },
     { type: "divider", category: "decor", icon: "columns", w: 12, h: 1, titleKey: "ws.widget.divider", descKey: "ws.widget.divider.desc",
@@ -286,6 +286,15 @@ function normalizeWidget(raw, idx, gridCols) {
         for (const k in raw.config) cfg[k] = raw.config[k];
     }
     if (cat.type === "imageWidget") cfg.imageUrl = managedImage(cfg.imageUrl);
+    // Older builds stored the three English labels with the initial set.
+    // Match the exact shipped set only. A single Today, a reordered set or
+    // a name explicitly typed in the inspector is the user's text.
+    if (cat.type === "quickLinks" && cfg.items && cfg.items.length === 3
+            && ["Today", "Board", "Notes"].every((name, i) => {
+                const item = cfg.items[i];
+                return item && item.label === name && item.target === "view:" + name.toLowerCase()
+                    && Object.keys(item).length === 2;
+            })) cfg.items = cloneObj(cat.defaultConfig.items);
     const style = normalizeStyle(raw && raw.style, cfg);
     return {
         id: id,
@@ -306,6 +315,18 @@ function sequence(value, fallback) {
     if (!value || typeof value !== "object" || !Number.isInteger(value.length) || value.length < 0)
         return fallback;
     return Array.prototype.slice.call(value);
+}
+
+// Older mini-boards may omit the field. An explicit [] is a deliberate
+// empty board, and a missing status must remain addressable in settings.
+function boardColumns(value) {
+    const ids = sequence(value, catalogEntry("miniBoard").defaultConfig.statuses);
+    const unique = new Set();
+    return ids.filter(id => {
+        if (typeof id !== "string" || !id.length || unique.has(id)) return false;
+        unique.add(id);
+        return true;
+    });
 }
 
 // The C++ URL policy still checks the complete address before launch.
@@ -540,18 +561,36 @@ function todayConvertedWidgets() {
     ];
 }
 
-function buildPreset(presetId, ru) {
-    const cfg = defaultConfig();
+// A settings rewrite can sort object keys without changing a single option.
+function sameLayout(a, b) {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== "object" || typeof b !== "object"
+            || Array.isArray(a) !== Array.isArray(b)) return false;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(key => sameLayout(a[key], b[key]));
+}
+
+// Apply only the built-in options described by each choice. Never replace
+// a personal screen, an intentionally blank canvas, or an assigned icon.
+function applyPresetDraft(presetId, cfg) {
+    if (presetId === "default") {
+        const defaults = defaultConfig();
+        cfg.shell.cornerStyle = defaults.shell.cornerStyle;
+        cfg.shell.surfaceStyle = defaults.shell.surfaceStyle;
+        cfg.sidebar.sections = DEFAULT_SECTION_IDS.map(id =>
+            Object.assign({}, cfg.sidebar.sections.find(s => s.id === id), {visible:true}));
+        cfg.sidebar.blocks = defaults.sidebar.blocks;
+        cfg.today.layout = defaults.today.layout;
+        cfg.today.widgets = defaults.today.widgets;
+        cfg.today.showTimeline = defaults.today.showTimeline;
+        cfg.tasks = defaults.tasks;
+        return cfg;
+    }
     if (presetId === "zen") {
         cfg.shell.cornerStyle = "soft";
         cfg.shell.surfaceStyle = "minimal";
-        cfg.sidebar.sections = [
-            { id: "today",    visible: true,  label: "", icon: "" },
-            { id: "notes",    visible: true,  label: "", icon: "" },
-            { id: "tasks",    visible: true,  label: "", icon: "" },
-            { id: "calendar", visible: false, label: "", icon: "" },
-            { id: "docs",     visible: false, label: "", icon: "" }
-        ];
+        for (const section of cfg.sidebar.sections)
+            section.visible = ["today","notes","tasks"].includes(section.id);
         cfg.sidebar.blocks = { newTask: true, timer: true, views: false, waits: false, pings: false };
         cfg.today.layout = "split";
         cfg.today.widgets = [
@@ -595,16 +634,6 @@ function buildPreset(presetId, ru) {
             { id: "undated",    visible: false },
             { id: "scratchpad", visible: false }
         ];
-        return cfg;
-    }
-    if (presetId === "dashboard") {
-        cfg.customPages = [{
-            id: "focus-desk",
-            title: ru ? "Рабочий пульт" : "Focus Desk",
-            icon: "bolt",
-            gridCols: 24,
-            widgets: dashboardStarterWidgets(ru)
-        }];
         return cfg;
     }
     return cfg;

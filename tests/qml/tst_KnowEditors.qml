@@ -6,6 +6,7 @@
 // any width and the header names the open note. KNOW-8: the links pane shows
 // who links here, and a link to an existing note is not "broken".
 import QtQuick
+import QtQuick.Controls
 import QtTest
 import TodoCpp
 
@@ -21,6 +22,8 @@ TestCase {
 
     property var seeded: []
     property var pages: []
+    SignalSpy { id: recovered; target: AppController; signalName: "quickNoteSaved" }
+    SignalSpy { id: knowledgeMatch; target: AppController; signalName: "openKnowledgeMatchRequested" }
 
     // Ctrl+Z past a block's history is the app's undo: with the deletes of
     // an earlier cleanup still on it, it brought those notes back.
@@ -49,6 +52,72 @@ TestCase {
         if (body !== undefined) AppController.setNoteBody(id, body);
         tc.seeded.push(id);
         return id;
+    }
+
+    function recoveredNote(text) {
+        compare(recovered.count, 1);
+        const [message, owner, id, line] = recovered.signalArguments[0];
+        tc.seeded.push(id);
+        compare(owner, AppController.activeProfileId);
+        compare(line, -1);
+        const notes = AppController.notes;
+        const row = notes.indexOfId(id);
+        verify(row >= 0);
+        verify(notes.data(notes.index(row, 0), notes.roleOf("pinned")));
+        verify(message.includes(notes.data(notes.index(row, 0), notes.roleOf("title"))));
+        compare(AppController.noteBody(id), text);
+        return id;
+    }
+
+    function test_concurrent_note_change_recovers_exact_unsaved_text_without_navigation() {
+        const n = note("Competing drafts", "# Draft\n\nOriginal");
+        const nv = makeNotes();
+        nv.viewMode = "edit";
+        const ed = findChild(nv, "notesEditor");
+        const mine = "# Draft\n\n    A local edit  \n";
+        const theirs = "# Draft\n\nExternal change";
+        recovered.clear();
+        ed.text = mine;
+        AppController.setNoteBody(n, theirs);
+        const copy = recoveredNote(mine);
+        compare(AppController.activeNoteId, n);
+        compare(ed.text, theirs);
+        nv._flushPending();
+        compare(recovered.count, 1);
+        compare(AppController.noteBody(n), theirs);
+        compare(AppController.noteBody(copy), mine);
+        // The same version arriving through another editor needs no copy.
+        ed.text = mine;
+        AppController.setNoteBody(n, mine);
+        nv._flushPending();
+        compare(recovered.count, 1);
+    }
+
+    function test_concurrent_page_change_recovers_even_before_block_commit() {
+        const n = note("Background note", "unchanged");
+        const p = AppController.newDocPage("Local page");
+        tc.pages.push(p);
+        const nv = liveNotes(n);
+        nv.openPage(p);
+        const live = findChild(findChild(nv, "knowledge-page"), "docpage-live");
+        const before = AppController.docPageBody(p);
+        recovered.clear();
+        live.editLine(0, false);
+        verify(live.editor.activeFocus);
+        typeStr(" FAST");
+        compare(live.editor.text, "# Local page FAST");
+        const theirs = "# Local page\n\nSomeone else edited the page";
+        AppController.setDocPageBody(p, theirs);
+        recoveredNote(before.replace("Local page", "Local page FAST"));
+        compare(AppController.activeNoteId, n);
+        compare(AppController.noteBody(n), "unchanged");
+        compare(nv.pageId, p);
+        nv._flushPending();
+        compare(recovered.count, 1);
+        compare(AppController.docPageBody(p), theirs);
+        compare(live.rawText, theirs);
+        compare(AppController.preserveEditorDraft("absent-profile", "Other", "Denied"), "");
+        compare(recovered.count, 1);
     }
 
     function test_ctrl_b_wraps_the_selection_in_notes() {
@@ -487,6 +556,73 @@ TestCase {
         compare(AppController.noteBody(n), "# Autocomplete probe\n\npara [[Autocomplete target]] ");
     }
 
+    function test_wiki_completion_fits_a_short_editor_and_leaves_existing_links_alone() {
+        for (let i = 0; i < 9; i++) note("ProbeFolder " + i);
+        const n = note("Link entry", "# Link entry\n\nSee [[ProbeFolder 2]]");
+        const nv = makeNotes(670);
+        nv.height = 274;
+        nv._switchNoteMode("edit");
+        try {
+            const ed = findChild(nv, "notesEditor");
+            tryCompare(ed, "activeFocus", true);
+            ed.cursorPosition = ed.text.indexOf("ProbeFolder") + 5;
+            compare(nv.acMatches.length, 0);
+            ed.cursorPosition = ed.length;
+            typeStr(" [[ProbeFolder");
+            const popup = findChild(nv, "note-completions");
+            const list = findChild(popup, "note-completions-list");
+            tryCompare(popup, "opened", true);
+            tryCompare(list, "count", 8);
+            const rect = ed.cursorRectangle;
+            const y = ed.mapToItem(nv, rect.x, rect.y).y;
+            verify(popup.y + popup.height <= y + 1 || popup.y >= y + rect.height - 1);
+            for (let i = 0; i < 7; i++) keyClick(Qt.Key_Down);
+            tryCompare(list, "currentIndex", 7);
+            tryVerify(() => list.currentItem && list.currentItem.y + list.currentItem.height <= list.contentY + list.height + 1);
+            const picked = nv.acMatches[7].label;
+            keyClick(Qt.Key_Return);
+            tryCompare(popup, "visible", false);
+            verify(ed.text.endsWith("[[" + picked + "]] "));
+            typeStr("[[Probe");
+            tryCompare(popup, "opened", true);
+            verify(nv.handleBack());
+            tryCompare(popup, "visible", false);
+            nv._flushPending();
+            verify(AppController.noteBody(n).endsWith("[[Probe"));
+        } finally {
+            nv._switchNoteMode("live");
+        }
+    }
+
+    function test_wiki_completion_does_not_offer_the_previous_runbook_in_a_large_log() {
+        const n = note("Background runbook", "# Internal escalation path\n\nOwner");
+        const nv = makeNotes();
+        try {
+            nv._switchNoteMode("split");
+            tryVerify(() => nv._headingEntries().some(x => x.kind === "heading" && x.label === "Internal escalation path"));
+            nv._switchNoteMode("edit");
+            const log = "2026-03-19T13:42:00.394Z INFO status=200 elapsed=248ms\n".repeat(3700);
+            const active = note("Import log", log);
+            tryCompare(nv, "_loadedNoteId", active);
+            const choices = nv._headingEntries();
+            verify(!choices.some(x => x.kind === "heading" && x.label === "Internal escalation path"));
+            verify(choices.some(x => x.kind === "note" && x.id === n));
+            const ed = findChild(nv, "notesEditor");
+            ed.forceActiveFocus();
+            ed.cursorPosition = ed.length;
+            ed.insert(ed.length, "[[Background run");
+            ed.cursorPosition = ed.length;
+            tryVerify(() => nv.acMatches.some(x => x.id === n));
+            nv.acSelected = nv.acMatches.findIndex(x => x.id === n);
+            AppController.deleteNote(n);
+            tc.seeded.splice(tc.seeded.indexOf(n), 1);
+            nv._commitAutocomplete();
+            compare(ed.text, log + "[[Background run");
+        } finally {
+            nv._switchNoteMode("live");
+        }
+    }
+
     // IDIOT-KNOW-3/13: the rename dialog says why and stays open.
     function test_rename_dialog_refuses_taken_and_empty_names() {
         note("Taken name", "# Taken name\n\n");
@@ -593,6 +729,156 @@ TestCase {
         keyClick(Qt.Key_Return);
         tryCompare(hits, "length", 2);
         compare(hits[1], hits[0]);
+    }
+
+    function test_editor_link_actions_use_the_current_document_in_every_source_mode() {
+        const file = "0123456789abcdef0123456789abcdef.log";
+        const n = note("Link source", "# Link source\n\n[Gateway](https://docs.example.invalid/payments)\n\n[[Destination]]"
+            + "\n\n[Trace](attachments/" + file + "#L5C4)");
+        const target = note("Destination", "# Destination\n\nBody");
+        AppController.activeNoteId = n;
+        const nv = makeNotes();
+        const ed = findChild(nv, "notesEditor");
+        let menu;
+        function openOn(word) {
+            tryCompare(ed, "visible", true);
+            ed.forceActiveFocus();
+            const pos = ed.text.indexOf(word) + 2;
+            verify(pos >= 2, word);
+            ed.cursorPosition = pos;
+            waitForRendering(ed);
+            const r = ed.positionToRectangle(pos);
+            mouseClick(ed, r.x + 1, r.y + r.height / 2, Qt.RightButton);
+            menu = ed.ContextMenu.menu;
+            tryVerify(() => menu.opened, 1500, nv.viewMode + " right click on " + word);
+        }
+        function row(name) {
+            for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).objectName === name) return menu.itemAt(i);
+            return null;
+        }
+        for (const mode of ["rich", "edit", "split"]) {
+            nv._switchNoteMode(mode);
+            openOn("Gateway");
+            verify(row("text-edit-open-link").visible);
+            verify(row("text-edit-copy-link").visible);
+            compare(menu._address, "https://docs.example.invalid/payments");
+            keyClick(Qt.Key_Escape);
+            tryCompare(menu, "visible", false);
+        }
+        openOn("Trace");
+        compare(menu._target, "attachments/" + file + "#L5C4");
+        compare(menu._attachment, file);
+        verify(row("text-edit-open-link").visible);
+        verify(row("text-edit-reveal").visible);
+        verify(row("text-edit-copy-path").visible);
+        verify(!row("text-edit-copy-link").visible);
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
+        openOn("Destination");
+        compare(menu._address, AppController.noteDeepLink(target));
+        const open = row("text-edit-open-link");
+        const insert = row("text-edit-task-link");
+        const other = note("Replacement", "# Replacement");
+        tryCompare(menu, "visible", false);
+        open.triggered();
+        insert.triggered();
+        compare(AppController.activeNoteId, other);
+        compare(ed.text, "# Replacement");
+        compare(AppController.noteBody(other), "# Replacement");
+        nv._switchNoteMode("live");
+    }
+
+    function test_doc_link_names_the_profile_even_with_the_same_page_id_elsewhere() {
+        const page = AppController.newDocPage("Reference line");
+        tc.pages.push(page);
+        AppController.setDocPageBody(page, "Original\nSecond line");
+        const home = AppController.activeProfileId;
+        const link = AppController.docPageDeepLink(page, 1);
+        AppController.importProfileFromJson(JSON.stringify({profile:{
+            id:"docs-owner-" + Date.now(), name:"Other team",
+            statuses:[{id:"todo",name:"To do",color:"#666666"}],
+            docPages:[{id:page, title:"Same page id", body:"Another profile"}]}}), true);
+        const other = AppController.activeProfileId;
+        verify(other !== home);
+        try {
+            compare(AppController.docPageBody(page), "Another profile");
+            knowledgeMatch.clear();
+            verify(AppController.handleDeepLink(link));
+            compare(knowledgeMatch.count, 1);
+            const hit = knowledgeMatch.signalArguments[0][0];
+            compare(hit.id, page);
+            compare(hit.kind, "docPage");
+            compare(hit.line, 1);
+            compare(hit.profileId, home);
+            compare(AppController.activeProfileId, other);
+            verify(AppController.handleDeepLink(link.split("?")[0]));
+            compare(knowledgeMatch.count, 1, "an ambiguous address never chooses the first page");
+            verify(AppController.handleDeepLink(AppController.docPageDeepLink(page)));
+            compare(knowledgeMatch.count, 2);
+            compare(knowledgeMatch.signalArguments[1][0].profileId, other);
+        } finally {
+            AppController.activeProfileId = home;
+            AppController.deleteProfile(other);
+        }
+    }
+
+    function test_rendered_anchor_uses_actual_characters_and_allows_the_last_link() {
+        const page = AppController.newDocPage("References");
+        tc.pages.push(page);
+        const many = [];
+        for (let i = 0; i < 61; ++i) many.push("[Guide](https://references.example.invalid/" + i + ")");
+        AppController.setDocPageBody(page, "Guide and " + many.join(" "));
+        const nv = makeNotes();
+        nv.mode = "docs";
+        nv.openPage(page);
+        const live = findChild(nv, "docpage-live");
+        function links(node, out) {
+            if (node.objectName === "mdLinkStop") out.push(node);
+            for (const child of node.children || []) links(child, out);
+            return out;
+        }
+        tryVerify(() => links(live, []).length >= many.length);
+        const stops = links(live, []);
+        const last = stops.find(stop => stop.parent.mdHref.endsWith("/60"));
+        const first = stops.find(stop => stop.parent.mdHref.endsWith("/0"));
+        const paragraph = findChild(live, "mdParagraph");
+        verify(first && last && paragraph);
+        verify(first.parent.x >= paragraph.positionToRectangle(9).x, "ordinary text with the same label is not a link");
+        last.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_F10, Qt.ShiftModifier);
+        const menu = findChild(live, "md-link-menu");
+        verify(!!menu);
+        tryCompare(menu, "opened", true);
+        compare(menu._address, "https://references.example.invalid/60");
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
+        compare(AppController.docPageBody(page), "Guide and " + many.join(" "));
+    }
+
+    function test_page_menu_does_not_close_the_block_under_the_caret() {
+        const page = AppController.newDocPage("Reference line");
+        tc.pages.push(page);
+        const body = "# Header\n\nGo to [Gateway](https://docs.example.invalid/guide)";
+        AppController.setDocPageBody(page, body);
+        const nv = makeNotes();
+        nv.mode = "docs";
+        nv.openPage(page);
+        const block = findChild(nv, "docpage-live");
+        block.editLine(2, false);
+        const ed = block.editor;
+        tryCompare(ed, "activeFocus", true);
+        ed.cursorPosition = ed.text.indexOf("Gateway") + 2;
+        const menu = ed.ContextMenu.menu;
+        menu.open();
+        tryCompare(menu, "opened", true);
+        verify(block.editing);
+        compare(menu._address, "https://docs.example.invalid/guide");
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
+        tryCompare(ed, "activeFocus", true);
+        compare(block.sourceLine(), 2);
+        verify(AppController.docPageDeepLink(page, block.sourceLine()).includes("line=3"));
+        compare(AppController.docPageBody(page), body);
     }
 
     // PERSONA-25: the "+" names its key in the tooltip.

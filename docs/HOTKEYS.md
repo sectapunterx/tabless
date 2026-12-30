@@ -30,7 +30,7 @@ as `F2`, a shortcut such as `Ctrl+K` or a sequence such as `g b`.
 During recording, `Backspace` lets you start over and `Delete` removes the
 binding. Reserved keys and conflicting sequence prefixes show the reason
 they cannot be used. You can reset one action or confirm **Reset all**.
-Menus, shortcut hints and the command line use the same assignments.
+Menus, shortcut hints and **Search and commands** use the same assignments.
 
 ## Classic keymap
 
@@ -69,7 +69,7 @@ Menus, shortcut hints and the command line use the same assignments.
 | Back / forward | `Alt+Left` / `Alt+Right` |
 | Week recap | `Alt+R` |
 | Period retrospective & Brag Doc | `Alt+Y` |
-| Command line on its commands | `F1` |
+| Show all commands | `F1` |
 | Redo | `Ctrl+Y` or `Ctrl+Shift+Z` |
 
 Everything else (`Ctrl+K`, `Ctrl+N`, `Ctrl+1`…`Ctrl+9` — Today, Tasks, Notes, Calendar, Docs, then My views — `/`, `?`, `[` / `]`,
@@ -99,7 +99,7 @@ Everything else (`Ctrl+K`, `Ctrl+N`, `Ctrl+1`…`Ctrl+9` — Today, Tasks, Notes
 
 Keys go to the innermost thing that holds the keyboard:
 
-- `Esc` closes a menu, dialog, the task document or the command line first; a
+- `Esc` closes a menu, dialog, the task document or **Search and commands** first. A
   selection and the board cursor are let go of last. In the filter line `Esc`
   clears the text, and a second `Esc` (or `Enter`) hands the keyboard back to
   the view.
@@ -108,7 +108,7 @@ Keys go to the innermost thing that holds the keyboard:
   a control outside the view that you reached with `Tab` has it — press `Esc`
   there to give the keyboard back to the view.
 - The global shortcuts stand down behind a modal — the task or event editor,
-  the command line, a capture popup, the welcome tour, a confirmation.
+  **Search and commands**, a capture popup, the welcome tour, a confirmation.
 
 ## Global
 
@@ -119,8 +119,8 @@ binding in **Settings → Keys**. Other commands in this table work inside Table
 
 | Action | Default |
 |--------|---------|
-| Command line | `Ctrl+K` or `Ctrl+P` |
-| Command line on its commands | `:` |
+| Search and commands | `Ctrl+K` or `Ctrl+P` |
+| Show all commands | `:` |
 | Section filter | `/`, `Ctrl+F` or `Ctrl+L` |
 | New task (in Notes: a new note) | `Ctrl+N` |
 | Quick-capture task | `Ctrl+Shift+Space` |
@@ -175,7 +175,7 @@ To change one of the five built-in screens, open it in edit mode and choose **Us
 The archive has no key of its own (it is the `is:archived` filter) and can be
 given one.
 
-## Command line
+## Search and commands
 
 `Ctrl+K` opens it, `Ctrl+K` again closes it. What you type is read in the
 language quick capture speaks: `p0` … `p3` priority, `until fri` / `до пт`
@@ -220,7 +220,7 @@ Use `Enter` on a match to open its profile and jump to the source. A title
 match opens the document. The counter covers every matching document or task
 section. Each page contains up to 20 results.
 
-Pasting an error into the regular command line can also show three suggested
+Pasting an error into **Search and commands** can also show three suggested
 matches. Choose **Show all matches in error memory** to page through the rest.
 For log streams and the shell equivalent see [Terminal](CLI.md).
 
@@ -302,7 +302,7 @@ one that repeats, or a read-only one from a calendar by link, it opens the
 meeting's menu in the week and says why, and what to press instead, on
 Today and in the month.
 
-To go to a date, type it in the command line: `:` then the date.
+To go to a date, type it in **Search and commands**: `:` then the date.
 
 The Calendar is its own place in the sidebar (`Ctrl+4`). Its ‹ Today › buttons
 and the Day / Week / Month tabs show their key only under the pointer or with
@@ -451,7 +451,7 @@ what was done to notes and pages; a change made on another screen is
 ## Notes and doc page editor
 
 With the cursor in a Markdown editor, `Ctrl+K` inserts a link. Use `Ctrl+P`
-to open the command line while editing a note or Docs page. With text
+to open **Search and commands** while editing a note or Docs page. With text
 selected, the formatting keys wrap the selection, and `Tab`, `Shift+Tab` and
 the heading key act on every selected line. `Ctrl+Z` with nothing left to undo
 in the text undoes the last app action (a deleted note or page, an import).
@@ -513,7 +513,7 @@ table to preserve line breaks and other sheets. For a large workbook you can
 also choose **Attach the original without converting**.
 
 In a table of the notes editor (rebindable in Settings → Keys; also in the
-right-click menu, the command line, and the `/` menu in an empty cell or on
+right-click menu, **Search and commands**, and the `/` menu in an empty cell or on
 the line under a table):
 
 | Action | Shortcut |

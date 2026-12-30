@@ -67,8 +67,30 @@ const QRegularExpression& footnoteDefRx() {
 }
 
 void detectFootnoteDefinitions(const MdSourceMap& src, QVector<Reserved>* out) {
-  for(int line = 0; line < src.lineCount(); ++line) {
-    const auto match = footnoteDefRx().match(src.lineText(line));
+  // The pre-pass runs before md4c sees fenced source. A Markdown sample
+  // inside a log must stay literal, even if it contains a valid definition.
+  static const QRegularExpression fenceRx(QStringLiteral("^ {0,3}(`{3,}|~{3,})(.*)$"));
+  QString fence;
+  const int begin = out->isEmpty() ? 0 : out->constLast().lastLine + 1;
+  for(int line = begin; line < src.lineCount(); ++line) {
+    const QString text = src.lineText(line);
+    const auto delimiter = fenceRx.match(text);
+    if(delimiter.hasMatch()) {
+      const auto run = delimiter.captured(1);
+      const auto suffix = delimiter.capturedView(2);
+      if(fence.isEmpty()) {
+        if(run.front() != u'`' || !suffix.contains(u'`')) {
+          fence = run;
+        }
+      } else if(run.startsWith(fence) && suffix.trimmed().isEmpty()) {
+        fence.clear();
+      }
+      continue;
+    }
+    if(!fence.isEmpty()) {
+      continue;
+    }
+    const auto match = footnoteDefRx().match(text);
     if(!match.hasMatch()) {
       continue;
     }
@@ -82,6 +104,10 @@ void detectFootnoteDefinitions(const MdSourceMap& src, QVector<Reserved>* out) {
     int next = line + 1;
     while(next < src.lineCount()) {
       if(!src.isBlankLine(next)) {
+        const QString continuation = src.lineText(next);
+        if(footnoteDefRx().match(continuation).hasMatch() || fenceRx.match(continuation).hasMatch()) {
+          break;
+        }
         reserved.lastLine = next;
         ++next;
         continue;
@@ -840,7 +866,9 @@ MdAst Builder::run() {
       m_reserved.append(reserved);
     }
   }
-  if(m_options.footnotes) {
+  // Logs and most notes have no definitions. Avoid a line-by-line pass
+  // over their text and fenced samples unless there is a possible marker.
+  if(m_options.footnotes && buffer.contains("[^")) {
     detectFootnoteDefinitions(m_src, &m_reserved);
   }
 
@@ -937,20 +965,25 @@ void Builder::fillFootnoteBodies() {
       continue;
     }
 
-    // Re-read the definition from the original source and blank only its
-    // "[^id]:" marker. Same length, so every offset the sub-parse reports can
-    // be shifted straight back into this document's coordinates.
-    const int startByte = m_src.lineStartByte(span.firstLine);
-    QString body = m_src.textForBytes(startByte, m_src.lineEndByte(span.lastLine));
-    const int markerEnd = body.indexOf(QLatin1Char(':'));
-    if(markerEnd < 0) {
+    // Replacing "[^id]:" with spaces produces an indented code block and
+    // swallows every link in the footnote. Parse just the body and translate
+    // its byte offsets back to the original source, including non-ASCII ids.
+    const auto marker = footnoteDefRx().match(m_src.lineText(span.firstLine));
+    if(!marker.hasMatch()) {
       continue;
     }
-    for(int i = 0; i <= markerEnd; ++i) {
-      body[i] = QLatin1Char(' ');
+    const int first = m_src.lineStartByte(span.firstLine);
+    int startByte = m_src.utf16ToByte(m_src.byteToUtf16(first) + static_cast<int>(marker.capturedEnd()));
+    const int endByte = m_src.lineEndByte(span.lastLine);
+    while(startByte < endByte) {
+      const char c = m_src.data()[startByte];
+      if(c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+        break;
+      }
+      ++startByte;
     }
 
-    const MdSourceMap sub(body);
+    const MdSourceMap sub(m_src.textForBytes(startByte, endByte));
     MdParseOptions options;
     options.frontmatter = false;
     options.footnotes = false;

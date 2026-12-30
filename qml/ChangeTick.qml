@@ -31,8 +31,8 @@ QtObject {
             if (tick._pending) {
                 tick._pending = false;
                 if (tick.active) {
-                    tick.rev++;
                     tick._settle.restart();
+                    tick.rev++;
                 } else {
                     tick._dirtyWhileInactive = true;
                 }
@@ -49,7 +49,7 @@ QtObject {
             tick._pending = true;
             return;
         }
-        tick.rev++;
         tick._settle.start();
+        tick.rev++;
     }
 }

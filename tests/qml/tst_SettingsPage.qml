@@ -6,6 +6,7 @@
 import QtQuick
 import QtTest
 import TodoCpp
+import "../../qml/SettingsIndex.js" as Idx
 
 TestCase {
     id: tc
@@ -43,10 +44,476 @@ TestCase {
         return sv;
     }
     function block(sv, id) { return findChild(sv, "settings-block-" + id); }
+    Component { id: panelSettings; SettingsView { width: 336; height: 510 } }
     function scroller(sv) {
         let fl = block(sv, "appearance").parent;
         while (fl && fl.contentY === undefined) fl = fl.parent;
         return fl;
+    }
+
+    function test_short_window_keeps_tab_and_backtab_on_screen() {
+        const sv = createTemporaryQmlObject('import TodoCpp; SettingsView { width: 802; height: 480 }', host);
+        const body = scroller(sv);
+        const nav = findChild(sv, "settings-nav-scroll");
+        const first = findChild(sv, "settings-nav-general");
+        const fold = findChild(block(sv, "general"), "settings-more-click");
+        waitForRendering(sv);
+        function inView(item, area) {
+            const pos = item.mapToItem(area, 0, 0);
+            return pos.y >= -1 && pos.y + item.height <= area.height + 1
+                && pos.x >= -1 && pos.x + item.width <= area.width + 1;
+        }
+        first.forceActiveFocus(Qt.TabFocusReason);
+        for (let i = 0; i < 40 && !fold.activeFocus; ++i) {
+            keyClick(Qt.Key_Tab);
+            const f = sv.Window.activeFocusItem;
+            verify(f && sv._isInside(f, body), "focus left the page before its last control");
+            tryVerify(() => inView(f, body), 500, "down " + f.objectName);
+        }
+        verify(fold.activeFocus && body.contentY > 0);
+        for (let i = 0; i < 40 && !first.activeFocus; ++i) {
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier);
+            const f = sv.Window.activeFocusItem;
+            if (first.activeFocus) break;
+            verify(f && sv._isInside(f, body));
+            tryVerify(() => inView(f, body), 500, "up " + f.objectName);
+        }
+        verify(first.activeFocus);
+        for (let i = 0; i < sv.navSections.length; ++i) {
+            if (i) keyClick(Qt.Key_Down);
+            const row = findChild(sv, "settings-nav-" + sv.navSections[i].id);
+            tryVerify(() => row.activeFocus && inView(row, nav), 800, row.objectName);
+        }
+        verify(nav.contentY > 0);
+        sv.focusSearch();
+        sv.searchText = "e";
+        keyClick(Qt.Key_Down);
+        tryCompare(nav, "contentY", 0);
+        verify(findChild(sv, "settings-nav-all-click").activeFocus);
+    }
+
+    function test_small_window_uses_one_tracker_form_below_the_list() {
+        const sv = createTemporaryQmlObject('import TodoCpp; SettingsView { width: 767; height: 520 }', host);
+        sv.pickedTracker = "gitlab";
+        sv.openSection("integrations");
+        const list = findChild(sv, "int-list");
+        const card = findChild(sv, "int-card-gitlab");
+        const body = scroller(sv);
+        tryVerify(() => list.columns > 1 && card.width >= list.width - 1);
+        verify(card.mapToItem(list, 0, 0).y >= list.height - 1);
+        const field = findChild(card, "int-field-gitlab-host-field");
+        verify(!!field);
+        const name = "https://gitlab.example.test/pending";
+        field.text = name;
+        // The layout breakpoint belongs to the available form width and
+        // the user's scale. 1000 logical pixels can still be a small form.
+        sv.width = Theme.px(1240);
+        tryVerify(() => list.columns === 1 && card.mapToItem(list, 0, 0).x >= list.width - 1);
+        verify(card.mapToItem(body, card.width, 0).x <= body.width + 1);
+        compare(findChild(sv, "int-field-gitlab-host-field"), field);
+        compare(field.text, name);
+    }
+
+    function test_minimum_width_keeps_search_and_all_sections_reachable() {
+        setScale(1.5);
+        const sv = createTemporaryObject(panelSettings, host);
+        const toggle = findChild(sv, "settings-sections-toggle");
+        const nav = findChild(sv, "settings-nav-scroll");
+        const body = scroller(sv);
+        verify(sv.singlePane && toggle.visible && !nav.visible && body.visible);
+        toggle.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        tryVerify(() => nav.visible && findChild(sv, "settings-nav-general").activeFocus);
+        keyClick(Qt.Key_Down);
+        verify(findChild(sv, "settings-nav-appearance").activeFocus);
+        keyClick(Qt.Key_Escape);
+        verify(!nav.visible && toggle.activeFocus && body.visible);
+        compare(sv.activeSection, "general");
+        mouseClick(toggle);
+        tryVerify(() => nav.visible);
+        mouseClick(findChild(sv, "settings-nav-calendar"));
+        tryVerify(() => !nav.visible && body.visible && sv.activeSection === "calendar");
+        sv.focusSearch();
+        sv.searchText = "GitLab CI";
+        const results = findChild(sv, "settings-result-list");
+        keyClick(Qt.Key_Down);
+        tryVerify(() => results.activeFocus && results.visible);
+        keyClick(Qt.Key_Return);
+        tryVerify(() => !sv._reveal && sv.pickedTracker === "gitlab"
+            && findChild(sv, "int-field-gitlab-host-field").activeFocus);
+        verify(sv.handleBack());
+        verify(results.visible && results.activeFocus);
+        verify(sv.handleBack());
+        verify(findChild(sv, "settings-search").activeFocus);
+        sv.width = 1000;
+        tryVerify(() => !toggle.visible && body.visible && nav.visible);
+    }
+
+    function test_tracker_header_roles_and_result_title_survive_large_text() {
+        setScale(1.5);
+        const sv = createTemporaryObject(panelSettings, host);
+        const account = "dev.engineering-platform-team@company.example.test";
+        const integrations = {};
+        for (const p of sv.visibleProviders) {
+            if (p.archiveOnly) continue;
+            integrations[p.id] = {account, connected:true, autoSync:false, enabled:false};
+            if (p.reviewEnabledKey) integrations[p.id][p.reviewEnabledKey] = true;
+        }
+        sv.settings = Object.assign({}, sv.settings, {integrations});
+        sv.pickedTracker = "github";
+        sv.openSection("integrations");
+        const before = AppController.appSettingsJson;
+        function fits(item, parent) {
+            if (!item || !item.visible || item.width <= 0 || item.height <= 0) return false;
+            const pt = item.mapToItem(parent, 0, 0);
+            return pt.x >= -1 && pt.x + item.width <= parent.width + 1;
+        }
+        for (const [width, id, key] of [[336, "github", "prRoles"], [618, "gitlab", "roles"], [768, "github", "prRoles"]]) {
+            sv.searchText = "";
+            sv.width = width;
+            sv.pickedTracker = id;
+            const form = findChild(sv, "int-card-" + id);
+            const state = findChild(form, "int-card-state");
+            tryVerify(() => fits(state, sv) && state.lineCount > 0 && state.lineCount <= 6, 2500, id);
+            if (!sv.singlePane) tryVerify(() => !findChild(sv, "settings-nav-title-integrations").truncated);
+            for (const prefix of ["int-enable-", "int-disconnect-", "int-sync-", "int-profile-choice-"]) {
+                const item = findChild(form, prefix + id + (prefix === "int-profile-choice-" ? "-value" : ""));
+                tryVerify(() => fits(item, form) && fits(item, sv), 1500, prefix + id);
+            }
+            sv.focusSearch();
+            sv.searchText = I18n.t("settings.int.review." + key);
+            const entry = sv.resultRows[0];
+            compare(entry.provider, id);
+            const title = () => findChild(sv, "settings-result-title-" + entry.id);
+            tryVerify(() => fits(title(), sv) && !title().truncated && title().text.toLowerCase().includes(id));
+            keyClick(Qt.Key_Return);
+            tryVerify(() => !sv._reveal && findChild(form, "int-review-role-" + id + "-author-click").activeFocus);
+            const roleRow = findChild(form, "int-review-roles-" + id);
+            for (const role of ["author", "assignee", "reviewer"]) {
+                const chip = findChild(roleRow, "int-review-role-" + id + "-" + role);
+                verify(fits(chip, roleRow), role);
+                const pos = chip.mapToItem(sv, 0, 0);
+                verify(pos.y >= -1 && pos.y + chip.height <= sv.height + 1, role);
+            }
+        }
+        compare(AppController.appSettingsJson, before);
+    }
+
+    function test_zoom_and_language_updates_reflow_visible_controls_at_minimum_width() {
+        const language = AppController.language;
+        const sv = createTemporaryObject(panelSettings, host);
+        const body = scroller(sv);
+        function fits(name) {
+            const item = findChild(sv, name);
+            if (!item || !item.visible || item.width < 1) return false;
+            const pt = item.mapToItem(body, 0, 0);
+            return pt.x >= -1 && pt.x + item.width <= body.width + 1;
+        }
+        try {
+            for (const [scale, lang] of [[1, "ru"], [1.5, "en"], [1.5, "ru"]]) {
+                AppController.language = lang;
+                setScale(scale);
+                for (const [section, checks] of [
+                    ["general", ["settings-general-theme-system"]],
+                    ["tasks", ["settings-column-stage", "settings-column-menu"]],
+                    ["calendar", ["settings-workday-6", "settings-workday-7"]],
+                    ["data", ["settings-backups-restore-click", "settings-sync-now-sync-click"]],
+                    ["help", ["settings-help-hints-mode-off"]]
+                ]) {
+                    sv.openSection(section);
+                    for (const name of checks) tryVerify(() => fits(name), 1500, name + " " + lang + " " + scale);
+                    if (section === "tasks") {
+                        const stage = findChild(sv, "settings-column-stage");
+                        tryVerify(() => stage.width > Theme.px(100)
+                            && stage.options[stage.currentIndex].value === stage.value);
+                    }
+                }
+            }
+        } finally {
+            AppController.language = language;
+        }
+    }
+
+    function test_column_editing_and_deletion_use_the_board_workflow() {
+        const sv = createTemporaryQmlObject('import TodoCpp; SettingsView { width: 720; height: 520 }', host);
+        let asked = null;
+        sv.settingsBus = { requestDeleteColumn: (id, name) => asked = { id, name } };
+        sv.openSection("tasks");
+        const status = AppController.statuses[0];
+        const row = findChild(sv, "settings-column-" + status.id);
+        verify(row && row.visible);
+        waitForRendering(sv);
+        const stage = findChild(row, "settings-column-stage");
+        const more = findChild(row, "settings-column-menu");
+        verify(stage.mapToItem(row, 0, 0).x >= 0);
+        verify(more.mapToItem(row, more.width, 0).x <= row.width + 1);
+        row.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_F2);
+        const editor = findChild(row, "settings-column-rename-field");
+        tryVerify(() => editor.visible && editor.activeFocus);
+        editor.text = "Not saved";
+        verify(sv.handleBack());
+        tryVerify(() => !editor.visible && row.activeFocus);
+        compare(AppController.statuses[0].name, status.name);
+        const action = findChild(row, "settings-column-wip");
+        action.activated();
+        const limit = findChild(row, "settings-column-wip-field");
+        tryVerify(() => limit.visible && limit.activeFocus);
+        limit.text = "";
+        verify(limit.acceptableInput);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !limit.visible && action.activeFocus);
+        const initial = AppController.statuses.length;
+        verify(initial > 1);
+        row.requestDelete();
+        compare(asked.id, status.id);
+        compare(asked.name, status.name);
+        compare(AppController.statuses.length, initial);
+    }
+
+    function test_suggested_stage_note_preserves_literal_column_names() {
+        const sv = make();
+        sv.openSection("tasks");
+        const note = findChild(sv, "settings-columns-guessed");
+        const original = AppController.statuses[0];
+        const title = "Ops <b> & %2";
+        try {
+            AppController.renameStatus(original.id, title);
+            // Simulate an upgrade that inferred the first column's stage.
+            let page = note.parent;
+            while (page && page.guessed === undefined) page = page.parent;
+            verify(!!page);
+            page.guessed = [original.id];
+            tryVerify(() => note.visible);
+            verify(note.text.includes("Ops &lt;b&gt; &amp; %2"), note.text);
+            compare(note.text.split('<a href="check">').length, 2);
+            note.linkActivated("check");
+            tryVerify(() => findChild(sv, "settings-column-" + original.id).activeFocus);
+        } finally {
+            AppController.renameStatus(original.id, original.name);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_column_draft_survives_navigation_and_does_not_follow_the_other_profile() {
+        const owner = AppController.activeProfileId;
+        const sv = make();
+        const status = AppController.statuses[0];
+        const row = () => findChild(sv, "settings-column-" + status.id);
+        const editor = () => row() ? findChild(row(), "settings-column-rename-field") : null;
+        sv.openSection("tasks");
+        row().forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_F2);
+        tryVerify(() => editor().activeFocus);
+        keyClick(Qt.Key_Q);
+        keyClick(Qt.Key_Z);
+        const typed = editor().text;
+        verify(typed.length === 2);
+        sv.openSection("general");
+        sv.openSection("tasks");
+        tryVerify(() => editor().visible && editor().text === typed);
+
+        const other = AppController.createProfile("Temporary columns " + Date.now(), "");
+        verify(other && other !== owner);
+        try {
+            tryCompare(AppController, "activeProfileId", other);
+            verify(!editor() || !editor().visible);
+            AppController.activeProfileId = owner;
+            tryVerify(() => !!editor() && editor().visible && editor().text === typed);
+            editor().forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !editor().visible);
+            compare(AppController.statuses[0].name, status.name);
+        } finally {
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(other);
+        }
+    }
+
+    function test_palette_targets_theme_and_available_providers_by_intent() {
+        const sv = make();
+        sv.searchText = "theme";
+        const index = sv.searchIndex;
+        for (const q of ["тема", "тёмная тема", "темная тема", "светлая тема", "light theme", "dark theme"]) {
+            const destinations = Idx.destinations(index, q);
+            verify(destinations.length > 0 && destinations[0].exact, q);
+            compare(destinations[0].item.key, "settings.appearance.theme", q);
+        }
+        for (const q of ["писать в Jira", "Jira permissions"]) {
+            const destinations = Idx.destinations(index, q);
+            verify(destinations.length > 0 && destinations[0].exact, q);
+            compare(destinations[0].item.key, "settings.trk.group.access");
+            compare(destinations[0].item.provider, "jira");
+        }
+        for (const provider of sv.visibleProviders) {
+            for (const q of ["подключить " + provider.name, "connect " + provider.name]) {
+                const destinations = Idx.destinations(index, q);
+                if (provider.archiveOnly) {
+                    verify(!destinations.some(d => d.item.provider === provider.id));
+                    continue;
+                }
+                verify(destinations.length > 0 && destinations[0].exact, q);
+                compare(destinations[0].item.provider, provider.id);
+                compare(destinations[0].item.objectName, "int-card-" + provider.id);
+            }
+        }
+    }
+
+    function test_provider_names_in_search_and_palette_pick_the_same_control() {
+        const sv = make();
+        const integrations = {
+            jira: {connected: true, seenStatuses: ["In Progress"]},
+            gitlab: {connected: true, projectStatuses: {core: [{name:"QA"}]}},
+            github: {connected: true}, redmine: {connected: false, statusMap: {Test: "todo"}}
+        };
+        sv.settings = Object.assign({}, sv.settings, {integrations});
+        sv.pickedTracker = "redmine";
+        const saved = AppController.appSettingsJson;
+        const before = JSON.stringify(sv.settings);
+        for (const [q, id, key, target] of [
+            ["GitLab CI", "gitlab", "settings.trk.ci", "int-ci-gitlab"],
+            ["CI GitHub", "github", "settings.trk.ci", "int-ci-github"],
+            ["смена статуса jira", "jira", "settings.integrations.writeStatus", "int-write-status-jira"],
+            ["Jira comments", "jira", "settings.trk.writeComments", "int-write-comments-jira"],
+            ["перезапуск CI GitLab", "gitlab", "settings.trk.writeCi", "int-write-ci-gitlab"]
+        ]) {
+            sv.searchText = q;
+            const hit = sv.resultRows[0];
+            const destination = Idx.destinations(sv.searchIndex, q)[0];
+            verify(hit && destination && destination.exact, q);
+            compare(hit.key, key, q);
+            compare(hit.provider, id, q);
+            compare(destination.item.provider, id, q);
+            compare(destination.item.addressedTitle, hit.addressedTitle, q);
+            verify(hit.addressedTitle.toLowerCase().includes(id), q);
+            verify(sv.revealItem(destination.item), q);
+            tryVerify(() => !sv._reveal && isInside(sv.Window.activeFocusItem, findChild(sv, target)), 3000, q);
+            compare(sv.pickedTracker, id);
+            compare(findChild(sv, target).searchMark, 1, q);
+        }
+        compare(Idx.statusProviders(integrations), "gitlab jira");
+        compare(Idx.destinations(sv.searchIndex, "статусы Jira")[0].item.objectName, "status-map-jira");
+        compare(Idx.destinations(sv.searchIndex, "GitLab status mapping")[0].item.objectName, "status-map-gitlab");
+        verify(!sv.searchIndex.some(e => e.objectName === "status-map-redmine"
+            || e.objectName === "status-map-github"));
+        compare(JSON.stringify(sv.settings), before);
+        compare(AppController.appSettingsJson, saved);
+    }
+
+    function test_disabled_settings_reveal_their_switch_without_enabling_it() {
+        const sv = make();
+        sv.settings = sv._mergeDefaults({integrations: {github: {connected: true}}});
+        const before = JSON.stringify(sv.settings);
+        const saved = AppController.appSettingsJson;
+        for (const [key, target] of [
+            ["settings.sound.volume", "settings-sound-enabled"],
+            ["settings.notif.taskBlockLead", "settings-task-block-reminders"],
+            ["settings.cal.lunchEnd", "settings-lunch"],
+            ["settings.net.proxyHost", "settings-net-proxy-mode"],
+            ["settings.sync.files", "settings-sync-remote"],
+            ["settings.int.review.prRoles", "int-review-pull-github"]
+        ]) {
+            sv.focusSearch();
+            sv.searchText = I18n.t(key);
+            compare(sv.resultRows[0].key, key);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => !sv._reveal && isInside(sv.Window.activeFocusItem, findChild(sv, target)), 3000, key);
+            const row = findChild(sv, target);
+            verify(row.visible && row.enabled, key);
+            compare(row.searchMark, 1, key);
+            keyClick(Qt.Key_Escape);
+            verify(sv.showResults, key);
+        }
+        compare(JSON.stringify(sv.settings), before);
+        compare(AppController.appSettingsJson, saved);
+    }
+
+    function test_enabled_child_in_a_fold_takes_precedence_over_the_switch() {
+        const sv = make();
+        const saved = AppController.appSettingsJson;
+        sv.settings = sv._mergeDefaults({sound:{enabled:true, meetingChimes:false}});
+        for (const [key, target] of [
+            ["settings.sound.volume", "settings-sound-volume"],
+            ["settings.sound.meetingMinutes", "settings-sound-meeting"]
+        ]) {
+            verify(sv.revealItem({section:"notifications", key}));
+            tryVerify(() => !sv._reveal && isInside(sv.Window.activeFocusItem, findChild(sv, target)), 3000, key);
+        }
+        compare(AppController.appSettingsJson, saved);
+    }
+
+    function test_search_phrases_in_both_languages() {
+        const lang = AppController.language;
+        const sv = make();
+        try {
+            for (const locale of ["ru", "en"]) {
+                AppController.language = locale;
+                for (const [q, key] of [
+                    ["автоплан", "settings.cal.autoFocus"], ["блок времени", "settings.cal.autoFocus"],
+                    ["расписание", "settings.cal.autoFocus"], ["при старте", "settings.system.startAtLogin"],
+                    ["горячая клавиша", "settings.keys.scheme"], ["quick capture", "shortcuts:key:quick-capture"],
+                    ["погружение", "settings.safety.immersion"], ["focus settings", "settings.safety.immersion"],
+                    ["помидор", "settings.safety.immersion"], ["pomodoro", "settings.safety.immersion"],
+                    ["режим фокуса", "settings.safety.immersion"], ["клавиша погружения", "shortcuts:key:focus.immersion"],
+                    ["meetings in focus", "settings.safety.immersionPassMeetings"],
+                    ["напоминание", "settings.notif.desktopNotif"], ["reminder", "settings.notif.desktopNotif"],
+                    ["резервное   копирование", "settings.data.backups"], ["backup", "settings.data.backups"],
+                    ["обновить приложение", "settings.about.updates"], ["обновлять задачи", "settings.trk.live"],
+                    ["синхронизировать данные", "settings.sync.group"], ["писать в jira", "settings.trk.group.access"]
+                ]) {
+                    sv.searchText = q;
+                    const hit = sv.resultRows[0];
+                    verify(!!hit, locale + " " + q);
+                    compare(hit.key || hit.id, key, locale + " " + q);
+                }
+                compare(sv.resultRows[0].provider, "jira");
+                verify(!sv.searchIndex.some(it => /%[1-9]/.test(it.hint || "")), "raw formatting token in search results");
+                sv.searchText = "настроить холодильник";
+                verify(!sv.resultRows.length);
+            }
+        } finally {
+            AppController.language = lang;
+        }
+    }
+
+    function test_nested_key_filter_and_recording_return_one_level_at_a_time() {
+        const sv = make();
+        sv.openSection("shortcuts");
+        const filter = findChild(sv, "settings-keys-search");
+        filter.forceActiveFocus();
+        filter.text = "zz-no-key";
+        tryVerify(() => findChild(sv, "settings-keys-empty").visible);
+        keyClick(Qt.Key_Escape);
+        compare(filter.text, "");
+        verify(filter.activeFocus);
+        filter.text = "zz-no-key";
+        sv.focusSearch();
+        sv.searchText = "quick capture";
+        keyClick(Qt.Key_Return);
+        const row = findChild(sv, "settings-key-quick-capture");
+        tryVerify(() => !!row && sv._isInside(sv.Window.activeFocusItem, row), 3000);
+        compare(filter.text, "");
+        verify(sv.handleBack());
+        verify(sv.showResults);
+        verify(sv.handleBack());
+        compare(sv.searchText, "");
+        verify(findChild(sv, "settings-search").activeFocus);
+        verify(!sv.handleBack());
+    }
+
+    function test_escape_discards_the_pending_field_before_navigation() {
+        const sv = make();
+        sv.openSection("tasks");
+        const row = sv._findSettingItem({section: "tasks", key: "settings.tasks.idPrefix"});
+        const old = row.value;
+        row.control.forceActiveFocus();
+        row.control.text = "NEW";
+        keyClick(Qt.Key_Escape);
+        compare(row.value, old);
+        compare(row.control.text, old);
+        verify(row.control.activeFocus);
+        keyClick(Qt.Key_Escape);
+        verify(findChild(sv, "settings-nav-tasks").activeFocus);
     }
 
     function test_every_section_is_on_one_page_general_first() {
@@ -106,6 +573,125 @@ TestCase {
         verify(sv._openFirstMatch());
         tryVerify(() => block(sv, "network").visible, 2000, "search did not find the company CA row");
         sv.searchText = "";
+    }
+
+    function test_invalid_fields_keep_their_drafts_and_lunch_saves_as_one_range() {
+        const sv = make();
+        sv.openSection("calendar");
+        sv.setGroup("calendar", {lunchOn: true, lunchStart: "13:00", lunchEnd: "14:00"});
+        const start = findChild(sv, "settings-lunch-start-field");
+        const end = findChild(sv, "settings-lunch-end-field");
+        start.forceActiveFocus(Qt.TabFocusReason);
+        start.text = "15:30";
+        end.forceActiveFocus(Qt.TabFocusReason);
+        compare(start.text, "15:30");
+        compare(sv.settings.calendar.lunchStart, "13:00");
+        verify(findChild(sv, "settings-lunch-end").invalid);
+        end.text = "16:00";
+        keyClick(Qt.Key_Return);
+        compare(sv.settings.calendar.lunchStart, "15:30");
+        compare(sv.settings.calendar.lunchEnd, "16:00");
+        end.text = "9:3";
+        start.forceActiveFocus(Qt.TabFocusReason);
+        compare(end.text, "9:3");
+        compare(sv.settings.calendar.lunchEnd, "16:00");
+        end.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Escape);
+        compare(end.text, "16:00");
+
+        sv.openSection("notifications");
+        sv.setGroup("sound", {enabled: true, meetingChimes: true, meetingChimeMinutes: [15, 5]});
+        const chimes = findChild(sv, "settings-sound-meeting-minutes");
+        const field = findChild(sv, "settings-sound-meeting-minutes-field");
+        field.text = "20, 200";
+        chimes.commitPending();
+        verify(chimes.invalid && chimes.status.length > 0);
+        compare(chimes.currentText(), "20, 200");
+        compare(JSON.stringify(sv.settings.sound.meetingChimeMinutes), "[15,5]");
+        field.text = "5, 15";
+        chimes.commitPending();
+        compare(chimes.currentText(), "15, 5");
+        sv.openSection("appearance");
+        sv.set("notes", "textWidth", 700);
+        findChild(sv, "settings-notes-text-width-field").text = "";
+        findChild(sv, "settings-notes-text-width").commitPending();
+        compare(sv.settings.notes.textWidth, undefined);
+    }
+
+    function test_quiet_hours_cancel_reverts_both_fields_and_enter_commits_both() {
+        const sv = make();
+        sv.openSection("notifications");
+        sv.setGroup("notifications", {quietHours: true, quietFrom: "19:00", quietTo: "09:00"});
+        const trigger = findChild(sv, "settings-quiet-hours-value");
+        const popup = findChild(sv, "settings-quiet-popup");
+        trigger.picked("on");
+        tryCompare(popup, "opened", true);
+        const start = findChild(popup.contentItem, "settings-quiet-from");
+        const end = findChild(popup.contentItem, "settings-quiet-to");
+        tryVerify(() => start.activeFocus);
+        start.text = "9:00";
+        end.forceActiveFocus(Qt.TabFocusReason);
+        verify(!popup.valid);
+        end.text = "8:00";
+        keyClick(Qt.Key_Escape);
+        tryCompare(popup, "visible", false);
+        compare(sv.settings.notifications.quietFrom, "19:00");
+        compare(sv.settings.notifications.quietTo, "09:00");
+        trigger.picked("on");
+        tryCompare(popup, "opened", true);
+        compare(start.text, "19:00");
+        compare(end.text, "09:00");
+        start.text = "21:30";
+        end.text = "8:00";
+        end.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        tryCompare(popup, "visible", false);
+        compare(sv.settings.notifications.quietFrom, "21:30");
+        compare(sv.settings.notifications.quietTo, "08:00");
+    }
+
+    function test_network_confirmation_belongs_to_the_certificate_being_reviewed() {
+        const sv = make();
+        sv.openSection("network");
+        const net = findChild(sv, "settings-network-root");
+        verify(net && net.visible);
+        compare(net.localCertificatePath("file:///C:/A%20B%23%25.pem"), "C:/A B#%.pem");
+        compare(net.localCertificatePath("file:///tmp/Cert%20Name.pem"), "/tmp/Cert Name.pem");
+        compare(net.localCertificatePath("file://server/path"), "//server/path");
+        compare(net.localCertificatePath("https://example.invalid/cert.pem"), "");
+        compare(net.localCertificatePath("file:///tmp/%XY"), "");
+
+        const before = AppController.appSettingsJson;
+        const digest = Array(16).fill("FA:CE").join(":");
+        const seen = { host: "corp.invalid", sha256: "synthetic-a", fingerprint: digest,
+                       errors: ["Untrusted"], issuer: "Synthetic CA" };
+        net.untrusted = [seen];
+        const row = findChild(net, "settings-net-untrusted-corp.invalid");
+        verify(row && row.visible && row.status.includes(seen.fingerprint));
+        row.triggered("trust");
+        const dialog = findChild(net, "settings-net-confirm");
+        tryCompare(dialog, "opened", true);
+        verify(dialog.current && dialog.fact.includes(seen.issuer) && dialog.fact.includes(seen.fingerprint));
+        verify(dialog.width >= Math.min(dialog.digestWidth.advanceWidth, sv.Window.window.width - 2 * Theme.spSm));
+        tryVerify(() => findChild(dialog.contentItem, "settings-net-cancel").activeFocus);
+        net.untrusted = [Object.assign({}, seen, { sha256: "synthetic-b", fingerprint: "FA:AD" })];
+        tryCompare(dialog, "visible", false);
+        verify(!dialog.current);
+        compare(AppController.appSettingsJson, before);
+
+        // Only populate the page's view model. Exercise cancellation without
+        // reading a real secret or sending the confirmation to the controller.
+        net.status = Object.assign({}, net.status, { hasProxyPassword: true });
+        const forget = findChild(net, "settings-net-forget-proxy");
+        verify(forget && forget.visible);
+        forget.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        tryCompare(dialog, "opened", true);
+        compare(dialog.passwordKey, "proxyPassword");
+        verify(!dialog.cert);
+        keyClick(Qt.Key_Escape);
+        tryCompare(dialog, "visible", false);
+        compare(AppController.appSettingsJson, before);
     }
 
     function test_nav_switches_the_page_from_its_top() {
@@ -428,8 +1014,28 @@ TestCase {
         verify(findChild(list.contentItem, "hints-list-body").text.indexOf(I18n.t("coach.waits.body1")) === 0);
         verify(findChild(list.contentItem, "hints-list-go").visible);
         compare(list.current.hintCommand, "people.open");
+        verify(findChild(list.contentItem, "hints-list-go").text.includes(I18n.t("tools.people.title")));
         findChild(list.contentItem, "hints-list-back").clicked();
         compare(list.openId, "");
+        const filter = findChild(list.contentItem, "hints-list-filter");
+        filter.forceActiveFocus(Qt.TabFocusReason);
+        const searchHeight = list.height;
+        filter.text = "zzzzzz-no-coach";
+        tryCompare(lv, "count", 0);
+        compare(list.height, searchHeight);
+        keyClick(Qt.Key_Return);
+        verify(!list.openId && filter.activeFocus);
+        filter.text = I18n.t("coach.waits.title1");
+        tryVerify(() => lv.count > 0);
+        keyClick(Qt.Key_Return);
+        tryCompare(list, "openId", "waitsIntro");
+        tryCompare(findChild(list.contentItem, "hints-list-back"), "activeFocus", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(list, "openId", "");
+        compare(filter.text, I18n.t("coach.waits.title1"));
+        tryVerify(() => lv.currentItem !== null && findChild(lv.currentItem, "hints-list-open").activeFocus);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => filter.text === "" && filter.activeFocus && list.opened);
         list.show("ciRed");
         verify(findChild(list.contentItem, "hints-list-go").visible, "the board is a place to go");
         const actions = [];

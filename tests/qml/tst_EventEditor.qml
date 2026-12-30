@@ -26,6 +26,35 @@ TestCase {
 
     // The popup instantiates against the live singletons; defaults hold and
     // pickedDate starts out bound to AppController.selectedDate.
+    function test_when_time_focus_shows_real_text() {
+        const ed = make('import TodoCpp; EventEditor { width: 470; height: 480 }');
+        const base = new Date(2032, 0, 7);
+        const day = new Date(2032, 0, 8);
+        const event = AppController.newEventDraft(10, base);
+        event.title = "Разбор CI и план дежурств — интерфейс корпоративного приложения";
+        event.end = 10.25;
+        event.rrule = "FREQ=DAILY;COUNT=4";
+        AppController.saveEvent(event);
+        try {
+            const occ = AppController.eventOccurrences(day, day).find(o => o.id === event.id);
+            ed.showForOccurrence(occ, "when");
+            const when = findChild(ed, "event-when");
+            const title = findChild(ed, "event-title");
+            tryVerify(() => when.activeFocus && title.lineCount > 1);
+            verify(when.text.length > 0);
+            compare(when.text, ed.whenLabel());
+            compare(when.selectedText, ed.whenLabel());
+            title.forceActiveFocus();
+            keyClick(Qt.Key_Return);
+            tryVerify(() => when.activeFocus);
+            compare(when.selectedText, ed.whenLabel());
+        } finally {
+            ed.close();
+            AppController.clearPendingUndo();
+            AppController.deleteEvent(event.id);
+        }
+    }
+
     function test_smoke_load() {
         const ed = make('import TodoCpp; EventEditor { }');
         compare(ed.eventId, "");
@@ -318,6 +347,10 @@ TestCase {
             compare(EventRule.describe("FREQ=WEEKLY;INTERVAL=2", fri, I18n), "раз в 2 недели");
         }
         compare(EventRule.describe("", fri, I18n), I18n.t("event.repeat.none"));
+        compare(EventRule.describe("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO", fri, I18n),
+                I18n.count(2, "event.repeat.everyNWeeks") + " · " + I18n.dayName(1).toLowerCase());
+        for (const raw of ["FREQ=MONTHLY;BYDAY=-1FR", "FREQ=MONTHLY;BYMONTHDAY=-1", "FREQ=YEARLY;INTERVAL=2"])
+            compare(EventRule.describe(raw, fri, I18n), raw);
         // F1-new-15: a month rule on a day names the day.
         compare(EventRule.describe("FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=15", fri, I18n),
                 I18n.count(2, "event.repeat.everyNMonths") + " · " + I18n.t("repeat.monthDay").arg("15"));
@@ -358,6 +391,100 @@ TestCase {
     }
 
     // A new meeting comes from one line, with chips for what was read.
+    function test_interrupted_meeting_retains_the_original_slot_and_profile_until_commit() {
+        const owner = AppController.activeProfileId;
+        const cap = make('import TodoCpp; EventCapture { }');
+        const before = AppController.captureDraftFor(owner, cap._draftKey);
+        const taskDraft = AppController.captureDraftFor(owner);
+        const other = AppController.createProfile("Meeting interruption", "");
+        const day = new Date();
+        day.setDate(day.getDate() + 445);
+        day.setHours(0, 0, 0, 0);
+        const input = findChild(cap.contentItem, "event-capture-input");
+        let made = "";
+        cap.created.connect(id => made = id);
+        try {
+            AppController.activeProfileId = owner;
+            AppController.saveCaptureDraft(owner, {}, cap._draftKey);
+            const count = AppController.events.rowCount();
+            cap.openAt({date:day, start:14.5, end:15.25});
+            tryCompare(input, "activeFocus", true);
+            input.text = "Review deployment";
+            keyClick(Qt.Key_Escape);
+            tryCompare(cap, "visible", false);
+            compare(AppController.events.rowCount(), count);
+            cap.openAt(null);
+            tryCompare(input, "activeFocus", true);
+            compare(input.text, "Review deployment");
+            compare(cap.parsed.start, 14.5);
+            compare(cap.parsed.end, 15.25);
+            compare(Qt.formatDate(cap.parsed.date, "yyyy-MM-dd"), Qt.formatDate(day, "yyyy-MM-dd"));
+            input.text += " again";
+            mouseClick(tc, 4, 4);
+            tryCompare(cap, "visible", false);
+            cap.openAt(null);
+            compare(input.text, "Review deployment again");
+            input.text += " now";
+            AppController.activeProfileId = other;
+            tryCompare(cap, "visible", false);
+            cap.openAt(null);
+            tryCompare(cap, "opened", true);
+            compare(input.text, "");
+            cap.close();
+            AppController.activeProfileId = owner;
+            compare(AppController.events.rowCount(), count);
+            cap.openAt(null);
+            tryCompare(input, "activeFocus", true);
+            compare(input.text, "Review deployment again now");
+            input.text = "Review deployment";
+            keyClick(Qt.Key_Return);
+            tryVerify(() => !!made);
+            compare(AppController.eventById(made).title, "Review deployment");
+            compare(AppController.events.rowCount(), count + 1);
+            verify(!AppController.captureDraftFor(owner, cap._draftKey).text);
+            compare(AppController.captureDraftFor(owner), taskDraft);
+        } finally {
+            cap.close();
+            AppController.activeProfileId = owner;
+            if (made) AppController.deleteEvent(made);
+            if (other) AppController.deleteProfile(other);
+            AppController.saveCaptureDraft(owner, before, cap._draftKey);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_expired_meeting_draft_waits_for_a_new_time() {
+        const cap = make('import TodoCpp; EventCapture { }');
+        const owner = AppController.activeProfileId;
+        const before = AppController.captureDraftFor(owner, cap._draftKey);
+        const input = findChild(cap.contentItem, "event-capture-input");
+        const count = AppController.events.rowCount();
+        let made = "";
+        cap.created.connect(id => made = id);
+        try {
+            AppController.saveCaptureDraft(owner, {text:"Design review", date:"2020-03-05", start:10, end:11}, cap._draftKey);
+            cap.openAt(null);
+            tryCompare(input, "activeFocus", true);
+            keyClick(Qt.Key_Return);
+            verify(cap.opened && cap._error);
+            compare(AppController.events.rowCount(), count);
+            compare(input.text, "Design review");
+            cap.close();
+            const next = new Date();
+            next.setDate(next.getDate() + 2);
+            cap.openAt({date:next, start:10, end:11});
+            tryCompare(input, "activeFocus", true);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => !!made);
+            compare(AppController.events.rowCount(), count + 1);
+        } finally {
+            cap.close();
+            if (made) AppController.deleteEvent(made);
+            AppController.saveCaptureDraft(owner, before, cap._draftKey);
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_one_line_input_makes_the_meeting() {
         const cap = make('import TodoCpp; EventCapture { }');
         const day = new Date();
@@ -390,9 +517,9 @@ TestCase {
         tryVerify(() => cap.opened);
         const row = findChild(cap.contentItem, "event-capture-keys-hint");
         verify(row !== null && row.visible, "no key hint row");
-        const texts = [];
-        for (const c of row.children) if (c.text !== undefined) texts.push(c.text);
-        compare(texts.join(" · "), I18n.t("event.capture.hints"));
+        compare(row.text, I18n.t("event.capture.hints"));
+        compare(findChild(cap.contentItem, "event-capture-save").keyHint, AppController.keyText("Enter"));
+        compare(findChild(cap.contentItem, "event-capture-edit").keyHint, AppController.keyText("Ctrl+Enter"));
         verify(row.height > 0);
         cap.close();
     }

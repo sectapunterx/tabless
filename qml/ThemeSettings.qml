@@ -1,7 +1,7 @@
 // Settings → Appearance → Theme: pick a theme for each slot, make your own,
 // and edit every colour token of it.
 //
-// Two slots, dark and light; AppController.theme (Ctrl+Shift+T) says which is
+// Two slots, dark and light; AppController.theme says which is
 // showing, settings.appearance.darkPreset / lightPreset say what sits in
 // each. Built-in themes are read-only: editing a token of one makes a copy
 // and edits that, so a built-in can always be gone back to.
@@ -25,6 +25,7 @@ ColumnLayout {
     signal setKey(string key, var value)
 
     spacing: Theme.spXl
+    Layout.minimumWidth: 0
     Layout.fillWidth: true
 
     readonly property var customs: Presets.list(appearance.customThemes)
@@ -42,14 +43,42 @@ ColumnLayout {
         return mine.concat(other);
     }
 
-    property string filter: ""
+    readonly property string filter: tokenFilterField.text.trim().toLowerCase().replace(/ё/g, "е")
+    readonly property var matchingTokens: {
+        if (!filter.length) return Presets.TOKENS;
+        const terms = filter.split(/\s+/);
+        return Presets.TOKENS.filter(t => {
+            const key = "theme.token." + t.key;
+            const haystack = (t.key + " " + I18n.tLang("ru", key) + " " + I18n.tLang("en", key)).toLowerCase().replace(/ё/g, "е");
+            return terms.every(s => haystack.indexOf(s) >= 0);
+        });
+    }
     property string importError: ""
     property bool copied: false
     // Whether the colour editor is unfolded. Not saved: it opens folded.
     property bool colorsOpen: false
-    onCurrentIdChanged: if (delBtn) delBtn.armed = false
+    onCurrentIdChanged: {
+        if (delBtn) delBtn.armed = false;
+        if (picker && picker.opened && picker.sourceId !== currentId) picker.close();
+        copied = false;
+    }
 
-    function pick(id) { setKey(slotKey, id); }
+    function pick(id) {
+        if (nameField.activeFocus) nameField.finish();
+        setKey(slotKey, id);
+    }
+
+    function cancelSettingsEdit() {
+        if (!colorsOpen) return false;
+        if (tokenFilterField.text.length) {
+            tokenFilterField.clear();
+            tokenFilterField.forceActiveFocus(Qt.TabFocusReason);
+        } else {
+            colorsOpen = false;
+            colorsMA.forceActiveFocus(Qt.TabFocusReason);
+        }
+        return true;
+    }
 
     function _saveCustoms(list) { setKey("customThemes", list); }
 
@@ -93,7 +122,8 @@ ColumnLayout {
     }
 
     function setToken(key, hex) {
-        if (!Presets.isHex(hex)) return;
+        if (!Presets.isHex(hex) || !Presets.isToken(key)
+            || String(current.colors[key]).toLowerCase() === hex.toLowerCase()) return;
         if (currentIsBuiltin) {
             const t = current;
             const colors = Object.assign({}, t.colors);
@@ -119,8 +149,9 @@ ColumnLayout {
 
     function rename(name) {
         const n = String(name || "").trim();
-        if (!n.length || currentIsBuiltin) return;
-        _updateCustom(currentId, (t) => { t.name = n.slice(0, 60); });
+        if (!n.length || currentIsBuiltin || n === current.name) return;
+        const unique = Presets.uniqueName(n.slice(0, 60), customs.filter(t => t.id !== currentId));
+        _updateCustom(currentId, (t) => { t.name = unique; });
     }
 
     function setBase(base) {
@@ -173,7 +204,11 @@ ColumnLayout {
         importError = "";
         // Tokens the file does not name come from the built-in of its base.
         const base = Presets.resolve(v.base === "light" ? Presets.DEFAULT_LIGHT : Presets.DEFAULT_DARK, [], v.base);
-        const colors = Object.assign({}, base.colors, v.colors);
+        const colors = Object.assign({}, v.colors);
+        // Only required tokens inherit defaults. If an optional surface
+        // is absent it is derived from the imported theme's other colours.
+        for (const token of Presets.TOKENS)
+            if (colors[token.key] === undefined) colors[token.key] = base.colors[token.key];
         _add(v.name.length ? v.name : I18n.t("settings.theme.imported"), v.base, colors, "");
         return true;
     }
@@ -191,9 +226,15 @@ ColumnLayout {
         wrapMode: Text.WordWrap
     }
 
+    component ThemeTile: Rectangle {
+        required property int index
+        required property var modelData
+        required property Item button
+        readonly property bool selected: modelData.id === ts.currentId
+    }
     function focusSelected() {
         for (let i = 0; i < cards.count; i++) {
-            const c = cards.itemAt(i);
+            const c = cards.itemAt(i) as ThemeTile;
             if (c && c.selected) {
                 c.button.forceActiveFocus(Qt.TabFocusReason);
                 break;
@@ -213,17 +254,15 @@ ColumnLayout {
         Layout.fillWidth: true
         columnSpacing: Theme.spMd
         rowSpacing: Theme.spMd
-        columns: Math.max(1, Math.min(3, Math.floor((width + columnSpacing) / (Theme.px(144) + columnSpacing))))
+        columns: Math.max(1, Math.min(width >= Theme.px(800) ? 4 : 3,
+            Math.floor((width + columnSpacing) / (Theme.px(144) + columnSpacing))))
         Repeater {
             id: cards
             model: ts.themes
-            delegate: Rectangle {
+            delegate: ThemeTile {
                 id: card
-                required property int index
-                required property var modelData
                 readonly property var t: Presets.resolve(card.modelData.id, ts.customs, ts.slot)
-                readonly property bool selected: card.modelData.id === ts.currentId
-                readonly property alias button: cardMA
+                button: cardMA
                 objectName: "theme-card-" + modelData.id
                 Layout.fillWidth: true
                 Layout.preferredWidth: 160
@@ -347,60 +386,113 @@ ColumnLayout {
     }
 
     // ── Actions on the selected theme ───────────────────────────────
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: Theme.spMd
+        columns: width < Theme.px(650) ? 1 : 2
+        columnSpacing: Theme.spMd
+        rowSpacing: Theme.spMd
 
         TextField {
             id: nameField
             ContextMenu.menu: TextEditMenu { editor: nameField }
             objectName: "theme-name"
-            Layout.preferredWidth: 170
+            Layout.preferredWidth: Theme.px(170)
             Layout.fillWidth: true
             visible: !ts.currentIsBuiltin
             text: ts.nameOf(ts.current)
-            color: Theme.text
+            Accessible.name: I18n.t("settings.theme.name")
+            placeholderText: Accessible.name
+            placeholderTextColor: Theme.textDim
+            color: text.trim().length ? Theme.text : Theme.danger
+            property string editingId: ""
+            function reset() { text = Qt.binding(() => ts.nameOf(ts.current)); }
+            function cancelSettingsEdit() {
+                if (text === ts.nameOf(ts.current)) return false;
+                reset();
+                return true;
+            }
+            function finish() {
+                if (editingId === ts.currentId) ts.rename(text);
+                reset();
+            }
             font.pixelSize: Theme.fsMd
             selectByMouse: true
-            background: FieldFrame {}
-            onAccepted: ts.rename(text)
-            onActiveFocusChanged: if (!activeFocus && text !== ts.current.name) ts.rename(text)
-        }
-        PillButton {
-            objectName: "theme-duplicate"
-            text: I18n.t("settings.theme.duplicate")
-            onClicked: ts.duplicate(ts.currentId)
-        }
-        PillButton {
-            objectName: "theme-export"
-            text: ts.copied ? I18n.t("settings.theme.copied") : I18n.t("settings.theme.export")
-            onClicked: ts.exportCurrent()
-        }
-        PillButton {
-            id: delBtn
-            objectName: "theme-delete"
-            property bool armed: false
-            property real armedAt: 0
-            visible: !ts.currentIsBuiltin
-            danger: true
-            text: armed ? I18n.t("settings.theme.deleteConfirm") : I18n.t("common.delete")
-            onClicked: {
-                if (!armed) { armed = true; armedAt = Date.now(); disarm.restart(); return; }
-                if (ArmGuard.tooSoon(armedAt)) return;  // a double-click (IDIOT-SHELL-5)
-                armed = false;
-                ts.remove(ts.currentId);
+            background: FieldFrame { border.color: !nameField.text.trim().length ? Theme.danger : (focused ? Theme.focusRing : Theme.fieldBorder) }
+            onAccepted: finish()
+            onActiveFocusChanged: {
+                if (activeFocus) editingId = ts.currentId;
+                else finish();
             }
-            Timer { id: disarm; interval: 3000; onTriggered: delBtn.armed = false }
         }
-        Item { Layout.fillWidth: true }
+        Flow {
+            Layout.fillWidth: true
+            Layout.preferredWidth: Theme.px(458)
+            spacing: Theme.spMd
+            PillButton {
+                objectName: "theme-duplicate"
+                text: I18n.t("settings.theme.duplicate")
+                onClicked: {
+                    if (nameField.activeFocus) nameField.finish();
+                    ts.duplicate(ts.currentId);
+                    nameField.forceActiveFocus(Qt.TabFocusReason);
+                    nameField.selectAll();
+                }
+            }
+            PillButton {
+                objectName: "theme-export"
+                text: ts.copied ? I18n.t("settings.theme.copied") : I18n.t("settings.theme.export")
+                onClicked: {
+                    if (nameField.activeFocus) nameField.finish();
+                    ts.exportCurrent();
+                }
+            }
+            PillButton {
+                id: delBtn
+                objectName: "theme-delete"
+                property bool armed: false
+                property real armedAt: 0
+                visible: !ts.currentIsBuiltin
+                danger: true
+                text: armed ? I18n.t("settings.theme.deleteConfirm") : I18n.t("common.delete")
+                function cancelSettingsEdit() {
+                    if (!armed) return false;
+                    armed = false;
+                    disarm.stop();
+                    return true;
+                }
+                onActiveFocusChanged: if (!activeFocus) cancelSettingsEdit()
+                onClicked: {
+                    if (!armed) {
+                        forceActiveFocus(Qt.TabFocusReason);
+                        armed = true;
+                        armedAt = Date.now();
+                        disarm.restart();
+                        return;
+                    }
+                    if (ArmGuard.tooSoon(armedAt)) return;
+                    cancelSettingsEdit();
+                    ts.remove(ts.currentId);
+                    Qt.callLater(ts.focusSelected);
+                }
+                Timer { id: disarm; interval: 3000; onTriggered: delBtn.armed = false }
+            }
+        }
     }
 
     // Base of a custom theme: which built-in fills tokens it lacks and how
     // high contrast pushes it.
-    RowLayout {
+    GridLayout {
+        id: baseRow
         visible: !ts.currentIsBuiltin
-        spacing: Theme.spMd
-        Text { text: I18n.t("settings.theme.base"); color: Theme.textMuted; font.pixelSize: Theme.fsSm }
+        columns: ts.width < Theme.px(232) ? 2 : 3
+        columnSpacing: Theme.spMd
+        rowSpacing: Theme.spXs
+        Text {
+            Layout.columnSpan: baseRow.columns === 2 ? 2 : 1
+            text: I18n.t("settings.theme.base")
+            color: Theme.textMuted
+            font.pixelSize: Theme.fsSm
+        }
         Repeater {
             model: ["dark", "light"]
             PillButton {
@@ -416,13 +508,16 @@ ColumnLayout {
     ColumnLayout {
         Layout.fillWidth: true
         spacing: Theme.spXs
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
-            spacing: Theme.spMd
+            columns: width < Theme.px(300) ? 1 : 2
+            rowSpacing: Theme.spMd
+            columnSpacing: Theme.spMd
             TextField {
                 id: importField
                 ContextMenu.menu: TextEditMenu { editor: importField }
                 objectName: "theme-import-field"
+                Accessible.name: placeholderText
                 Layout.fillWidth: true
                 placeholderText: I18n.t("settings.theme.importPh")
                 placeholderTextColor: Theme.textDim
@@ -431,17 +526,29 @@ ColumnLayout {
                 font.pixelSize: Theme.fsSm
                 selectByMouse: true
                 background: FieldFrame { border.color: ts.importError.length ? Theme.danger : (focused ? Theme.focusRing : Theme.fieldBorder) }
-                onAccepted: if (ts.importText(text)) text = ""
+                onTextEdited: ts.importError = ""
+                function cancelSettingsEdit() {
+                    if (!text.length && !ts.importError.length) return false;
+                    ts.importError = "";
+                    clear();
+                    return true;
+                }
+                onAccepted: if (ts.importText(text)) clear()
             }
             PillButton {
                 objectName: "theme-import"
                 text: I18n.t("settings.theme.import")
                 enabled: importField.text.length > 0
-                onClicked: if (ts.importText(importField.text)) importField.text = ""
+                onClicked: {
+                    if (ts.importText(importField.text)) importField.clear();
+                    else importField.forceActiveFocus(Qt.TabFocusReason);
+                }
             }
         }
         Text {
             visible: ts.importError.length > 0
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: ts.importError
             color: Theme.danger
@@ -467,11 +574,10 @@ ColumnLayout {
             anchors.fill: parent
             anchors.leftMargin: Theme.spLg; anchors.rightMargin: Theme.spLg
             spacing: Theme.spMd
-            Text {
-                textFormat: Text.PlainText
-                text: ts.colorsOpen ? "▾" : "▸"
+            Icon {
+                name: ts.colorsOpen ? "chevron-down" : "chevron-right"
                 color: Theme.textDim
-                font.pixelSize: Theme.fsMd
+                size: Theme.iconSize
             }
             Text {
                 textFormat: Text.PlainText
@@ -485,7 +591,7 @@ ColumnLayout {
                 text: I18n.t("settings.theme.colorsHint").arg(Presets.TOKENS.length)
                 color: Theme.textDim
                 font.pixelSize: Theme.fsXs
-                elide: Text.ElideRight
+                wrapMode: Text.Wrap
             }
         }
         ClickArea {
@@ -496,25 +602,43 @@ ColumnLayout {
             role: Accessible.CheckBox
             checkable: true
             checked: ts.colorsOpen
-            onActivated: ts.colorsOpen = !ts.colorsOpen
+            function setExpanded(expand) {
+                ts.colorsOpen = expand;
+                (expand ? tokenFilterField : colorsMA).forceActiveFocus(Qt.TabFocusReason);
+            }
+            Keys.onLeftPressed: setExpanded(false)
+            Keys.onRightPressed: setExpanded(true)
+            onActivated: setExpanded(!ts.colorsOpen)
         }
     }
     TextField {
         id: tokenFilterField
         ContextMenu.menu: TextEditMenu { editor: tokenFilterField }
         objectName: "theme-token-filter"
+        readonly property int settingsPreviewHeight: Theme.px(165)
         visible: ts.colorsOpen
-        Layout.preferredWidth: 220
+        Layout.minimumWidth: 0
+        Layout.fillWidth: true
+        Layout.maximumWidth: Theme.px(280)
+        Accessible.name: placeholderText
         placeholderText: I18n.t("settings.theme.filter")
         placeholderTextColor: Theme.textDim
         color: Theme.text
         font.pixelSize: Theme.fsSm
         selectByMouse: true
         background: FieldFrame {}
-        onTextChanged: ts.filter = text.toLowerCase()
     }
     Text {
-        visible: ts.colorsOpen && ts.currentIsBuiltin
+        visible: ts.colorsOpen && !ts.matchingTokens.length
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        text: I18n.t("settings.theme.noMatches")
+        color: Theme.textMuted
+        font.pixelSize: Theme.fsMd
+        wrapMode: Text.Wrap
+    }
+    Text {
+        visible: ts.colorsOpen && ts.currentIsBuiltin && ts.matchingTokens.length > 0
         textFormat: Text.PlainText
         text: I18n.t("settings.theme.builtinHint")
         color: Theme.textDim
@@ -528,17 +652,15 @@ ColumnLayout {
         delegate: ColumnLayout {
             id: grp
             required property string modelData
-            readonly property var tokens: Presets.TOKENS.filter((t) => {
-                if (t.group !== modelData) return false;
-                if (!ts.filter.length) return true;
-                return t.key.toLowerCase().indexOf(ts.filter) >= 0
-                    || I18n.t("theme.token." + t.key).toLowerCase().indexOf(ts.filter) >= 0;
-            })
+            readonly property var tokens: ts.matchingTokens.filter(t => t.group === grp.modelData)
             visible: ts.colorsOpen && grp.tokens.length > 0
             Layout.fillWidth: true
             spacing: Theme.spXs
 
             Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 text: I18n.t("theme.group." + grp.modelData)
                 color: Theme.textDim
@@ -551,15 +673,17 @@ ColumnLayout {
                 // Sized off the section, not the grid: the grid's own width
                 // follows its cells, so deriving the cells from it collapses
                 // to one column.
-                columns: Math.max(1, Math.floor(ts.width / 280))
+                columns: Math.max(1, Math.floor(ts.width / Theme.px(286)))
                 // Equal cells, so the swatches line up from group to group.
                 readonly property real cellW: Math.floor((ts.width - columnSpacing * (columns - 1)) / columns)
                 columnSpacing: Theme.spXl
                 rowSpacing: Theme.spXs
                 Repeater {
                     model: grp.tokens
-                    delegate: RowLayout {
+                    delegate: GridLayout {
                         id: tokRow
+                        readonly property bool stacked: grid.cellW < Theme.px(236)
+                        columns: stacked ? 3 : 4
                         required property var modelData
                         readonly property string key: modelData.key
                         readonly property string value: String(ts.current.colors[key] || "")
@@ -568,37 +692,54 @@ ColumnLayout {
                         objectName: "theme-token-" + key
                         Layout.preferredWidth: grid.cellW
                         Layout.maximumWidth: grid.cellW
-                        spacing: Theme.spMd
+                        Layout.minimumWidth: 0
+                        columnSpacing: Theme.spMd
+                        rowSpacing: Theme.spXs
 
                         Rectangle {
                             id: sw
+                            Layout.row: tokRow.stacked ? 1 : 0
+                            Layout.column: 0
                             objectName: "theme-swatch-" + tokRow.key
-                            Layout.preferredWidth: 26; Layout.preferredHeight: 22
+                            Layout.preferredWidth: Theme.px(26); Layout.preferredHeight: Theme.px(24)
                             radius: Theme.radiusSm
                             color: tokRow.value
                             border.color: Theme.borderStrong; border.width: 1
                             ClickArea {
+                                id: swatchButton
                                 objectName: "theme-swatch-area-" + tokRow.key
                                 label: I18n.t("settings.theme.pickColor").arg(I18n.t("theme.token." + tokRow.key))
                                 onActivated: {
+                                    picker.sourceId = ts.currentId;
+                                    picker.sourceSlot = ts.slot;
                                     picker.token = tokRow.key;
-                                    picker.openFor(tokRow.value, sw);
+                                    picker.openFor(tokRow.value, swatchButton);
                                 }
                             }
                         }
                         Text {
+                            objectName: "theme-label-" + tokRow.key
+                            Layout.row: 0
+                            Layout.column: tokRow.stacked ? 0 : 1
+                            Layout.columnSpan: tokRow.stacked ? 3 : 1
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             textFormat: Text.PlainText
                             text: I18n.t("theme.token." + tokRow.key)
                             color: Theme.text
                             font.pixelSize: Theme.fsSm
-                            elide: Text.ElideRight
+                            wrapMode: Text.Wrap
                         }
                         TextField {
                             id: tokenHexField
+                            Layout.row: tokRow.stacked ? 1 : 0
+                            Layout.column: tokRow.stacked ? 1 : 2
+                            Layout.fillWidth: tokRow.stacked
+                            Layout.minimumWidth: 0
                             ContextMenu.menu: TextEditMenu { editor: tokenHexField }
                             objectName: "theme-hex-" + tokRow.key
-                            Layout.preferredWidth: 92
+                            Layout.preferredWidth: Theme.px(92)
+                            Accessible.name: I18n.t("theme.token." + tokRow.key) + " · " + I18n.t("settings.theme.hex")
                             text: tokRow.value
                             font.family: Theme.fontMono
                             font.pixelSize: Theme.fsSm
@@ -606,21 +747,38 @@ ColumnLayout {
                             selectByMouse: true
                             validator: RegularExpressionValidator { regularExpression: /#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})/ }
                             background: FieldFrame { radius: Theme.radiusSm }
-                            onAccepted: ts.setToken(tokRow.key, text.toLowerCase())
-                            onActiveFocusChanged: {
-                                if (!activeFocus && acceptableInput && text.toLowerCase() !== tokRow.value.toLowerCase())
+                            property string editingId: ""
+                            function reset() { text = Qt.binding(() => tokRow.value); }
+                            function cancelSettingsEdit() {
+                                if (text === tokRow.value) return false;
+                                reset();
+                                return true;
+                            }
+                            function finish() {
+                                if (acceptableInput && (!editingId || editingId === ts.currentId))
                                     ts.setToken(tokRow.key, text.toLowerCase());
+                                editingId = ts.currentId;
+                                reset();
+                            }
+                            onAccepted: finish()
+                            onActiveFocusChanged: {
+                                if (activeFocus) editingId = ts.currentId;
+                                else finish();
                             }
                         }
                         Text {
                             objectName: "theme-reset-" + tokRow.key
+                            Layout.row: tokRow.stacked ? 1 : 0
+                            Layout.column: tokRow.stacked ? 2 : 3
+                            Layout.preferredHeight: Theme.px(24)
+                            verticalAlignment: Text.AlignVCenter
                             textFormat: Text.PlainText
                             text: "↺"
                             opacity: tokRow.changed ? 1 : 0
                             color: resetMA.hovered ? Theme.accentStrong : Theme.textMuted
                             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                             font.pixelSize: Theme.fsMd
-                            Layout.preferredWidth: 14
+                            Layout.preferredWidth: Theme.px(20)
                             ClickArea {
                                 id: resetMA
                                 objectName: "theme-reset-area-" + tokRow.key
@@ -637,9 +795,14 @@ ColumnLayout {
 
     ColorPickerPopup {
         id: picker
+        objectName: "theme-picker"
+        property string sourceId: ""
+        property string sourceSlot: ""
         property string token: ""
         parent: Overlay.overlay
-        // The first drag on a built-in makes the copy; the rest land on it.
-        onPicked: (hex) => ts.setToken(token, hex)
+        onPicked: (hex) => {
+            if (sourceId === ts.currentId && sourceSlot === ts.slot
+                && picker.original === String(ts.current.colors[token]).toLowerCase()) ts.setToken(token, hex);
+        }
     }
 }

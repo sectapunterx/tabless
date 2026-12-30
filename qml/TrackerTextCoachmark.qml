@@ -19,7 +19,8 @@ CoachMark {
 
     anchor: root.step === 1 || !root.notesAnchor ? root.headAnchor : root.notesAnchor
     title: root.step === 1 ? I18n.t("coach.trackerText.title").arg(root._tracker) : I18n.t("coach.trackerText.title2")
-    body: I18n.t(root.step === 1 ? "coach.trackerText.body" : "coach.trackerText.body2")
+    body: root.step === 2 ? I18n.t("coach.trackerText.body2")
+        : I18n.t(root._tracker.toLowerCase() === "jira" ? "coach.trackerText.body" : "coach.trackerText.read")
     primaryText: I18n.t(root.step === 1 ? "coach.next" : "coach.gotIt")
     secondaryText: I18n.t(root.step === 1 ? "coach.skip" : "coach.back")
     onPrimaryClicked: {

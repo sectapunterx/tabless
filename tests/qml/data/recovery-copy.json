@@ -1,0 +1,23 @@
+{
+  "kind": "tabless.recovery",
+  "schemaVersion": 12,
+  "exportedAt": "2026-03-01T10:00:00Z",
+  "activeProfileId": "alpha",
+  "profiles": [
+    {
+      "id": "alpha",
+      "name": "Development",
+      "tasks": [{"id":"T-1", "title":"One", "status":"todo"}]
+    },
+    {
+      "id": "beta",
+      "name": "Development",
+      "recoveryDrafts": ["Write the regression test"],
+      "tasks": [
+        {"id":"T-1", "title":"Two", "status":"todo"},
+        {"id":"T-2", "title":"Three", "status":"todo"}
+      ]
+    }
+  ],
+  "events": []
+}

@@ -647,28 +647,84 @@ TEST_F(IntAudit, SyncStateFollowsTheRuntimePush) {
 
 // ── INT-7: provider reasons in the UI language ──
 
-TEST(IntegrationI18n, KnownReasonsAreTranslated_UnknownOnesPassThrough) {
+TEST(IntegrationI18n, KnownReasonsPreserveTheActionAndUseTheCurrentSettingsName) {
   using heap::integrations::translateProviderReason;
   const QString jira = QStringLiteral("this issue has no transition to a status mapped to 'blocked' — map one in Settings → Integrations");
-  EXPECT_EQ(translateProviderReason(jira, false), jira);
+  EXPECT_TRUE(translateProviderReason(jira, false).contains(QStringLiteral("Settings → Trackers")));
   const QString ru = translateProviderReason(jira, true);
   EXPECT_NE(ru, jira);
   EXPECT_TRUE(ru.contains(QStringLiteral("«blocked»")));
-  EXPECT_EQ(translateProviderReason(QStringLiteral("not configured"), true), QStringLiteral("не настроено"));
+  EXPECT_TRUE(translateProviderReason(QStringLiteral("not configured"), true).contains(QStringLiteral("Настройки → Трекеры")));
   EXPECT_EQ(translateProviderReason(QStringLiteral("HTTP 401 — the browser session is no longer valid; sign in again"), true),
-            QStringLiteral("HTTP 401 — сессия браузера больше не действительна — войдите снова"));
+            QStringLiteral("HTTP 401 · Сеанс в браузере завершён. Войдите заново."));
   // ReplyError's own hints (design audit DES-14), after the status prefix or
   // joined to the tracker's bare reason.
   EXPECT_EQ(translateProviderReason(QStringLiteral("HTTP 401 — unauthorized — check the token"), true),
-            QStringLiteral("HTTP 401 — нет авторизации — проверьте токен"));
+            QStringLiteral("HTTP 401 · Токен отклонён. Проверьте токен и данные для входа."));
   EXPECT_EQ(translateProviderReason(
                 QStringLiteral("HTTP 404 — Not Found: the repo or project does not exist, or this token has no access to it"), true),
-            QStringLiteral("HTTP 404 — Not Found: репозиторий или проект не существует, либо у токена нет к нему доступа"));
-  EXPECT_EQ(translateProviderReason(QStringLiteral("token refresh failed"), true), QStringLiteral("не удалось обновить токен"));
-  // A tracker's own words are not guessed at.
-  EXPECT_EQ(translateProviderReason(QStringLiteral("HTTP 422 — Validation Failed"), true), QStringLiteral("HTTP 422 — Validation Failed"));
-  EXPECT_EQ(translateProviderReason(QStringLiteral("repo is not configured properly"), true),
-            QStringLiteral("repo is not configured properly"));
+            QStringLiteral("HTTP 404 · Проверьте проект или репозиторий и права токена."));
+  EXPECT_TRUE(translateProviderReason(QStringLiteral("token refresh failed"), true).contains(QStringLiteral("Не удалось обновить токен")));
+  EXPECT_TRUE(translateProviderReason(QStringLiteral("HTTP 422 — Validation Failed"), true).contains(QStringLiteral("обязательные поля")));
+  EXPECT_TRUE(translateProviderReason({}, true).isEmpty());
+}
+
+TEST(IntegrationI18n, ProviderBodiesAndNetworkErrorsNeverReachUserVisibleMessages) {
+  using heap::integrations::translateProviderReason;
+  const QString secret = QStringLiteral("https://private:secret@internal.invalid/a?token=redacted-value");
+  for(const bool ru : {false, true}) {
+    for(const auto& failure :
+        {secret,
+         QStringLiteral("HTTP 422 — JQL: ") + secret,
+         QStringLiteral("HTTP 403 — ") + secret,
+         QStringLiteral("GitHub: merge requests — HTTP 500 — ") + secret,
+         QStringLiteral("Jira: only 2 page(s) — SSL failure at ") + secret,
+         QStringLiteral("HTTP 404 — ") + secret + QStringLiteral(": the repo or project does not exist, or this token has no access to it"),
+         QStringLiteral("review.") + secret,
+         QStringLiteral("Bearer redacted-value")}) {
+      const auto shown = translateProviderReason(failure, ru);
+      EXPECT_FALSE(shown.isEmpty());
+      EXPECT_FALSE(shown.contains(QStringLiteral("secret")));
+      EXPECT_FALSE(shown.contains(QStringLiteral("internal.invalid")));
+      EXPECT_FALSE(shown.contains(QStringLiteral("redacted-value")));
+      EXPECT_FALSE(shown.contains(QStringLiteral("https://")));
+      EXPECT_FALSE(shown.contains(QStringLiteral("review.")));
+    }
+    const auto jql = translateProviderReason(QStringLiteral("HTTP 400 — invalid JQL: ") + secret, ru);
+    EXPECT_TRUE(jql.contains(QStringLiteral("JQL")));
+    EXPECT_TRUE(jql.contains(QStringLiteral("HTTP 400")));
+    const auto partial = translateProviderReason(QStringLiteral("Jira: only 2 page(s) — stopped at the 25-page limit"), ru);
+    EXPECT_TRUE(partial.contains(QStringLiteral("2")));
+    EXPECT_TRUE(partial.contains(QStringLiteral("25")));
+    EXPECT_TRUE(partial.contains(ru ? QStringLiteral("фильтр") : QStringLiteral("filter")));
+    const auto ci = translateProviderReason(QStringLiteral("GitHub: merge requests — HTTP 403 — API rate limit exceeded"), ru);
+    EXPECT_TRUE(ci.contains(ru ? QStringLiteral("ревью") : QStringLiteral("Reviews")));
+    EXPECT_TRUE(ci.contains(ru ? QStringLiteral("Слишком много запросов") : QStringLiteral("Too many requests")));
+  }
+}
+
+TEST(IntegrationI18n, JiraCloudAndSelfHostedKeepDistinctSafeSignInInstructions) {
+  using heap::integrations::translateProviderReason;
+  const QString rejected = QStringLiteral("HTTP 401 — private information · ");
+  const auto server =
+      rejected +
+      QStringLiteral(
+          "use a Personal Access Token from Jira → your avatar → Profile → Personal Access Tokens, and leave the email field empty");
+  const auto cloud = rejected + QStringLiteral("use an API token from id.atlassian.com, with the email of that same Atlassian account");
+  const auto unknown =
+      cloud + QStringLiteral("; if this is Jira Server or Data Center, clear the email field and use a Personal Access Token");
+  for(const bool ru : {false, true}) {
+    const auto onPrem = translateProviderReason(server, ru);
+    EXPECT_TRUE(onPrem.contains(ru ? QStringLiteral("пустым") : QStringLiteral("blank")));
+    EXPECT_FALSE(onPrem.contains(QStringLiteral("private information")));
+    const auto hosted = translateProviderReason(cloud, ru);
+    EXPECT_TRUE(hosted.contains(QStringLiteral("Atlassian")));
+    EXPECT_FALSE(hosted.contains(QStringLiteral("private information")));
+    const auto both = translateProviderReason(unknown, ru);
+    EXPECT_TRUE(both.contains(QStringLiteral("Jira Cloud")));
+    EXPECT_TRUE(both.contains(QStringLiteral("Data Center")));
+    EXPECT_FALSE(both.contains(QStringLiteral("private information")));
+  }
 }
 
 TEST_F(IntAudit, IntegrationToasts_HaveRussian) {

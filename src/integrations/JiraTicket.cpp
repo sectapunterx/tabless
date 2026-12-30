@@ -172,21 +172,34 @@ void JiraProvider::lookupTicket(const QJsonObject& input, const TicketResult& do
     ensureDeployment([this, title, project, done]() {
       const auto root = m_deployment == JiraDeployment::Server ? QStringLiteral("/search") : QStringLiteral("/search/jql");
       const auto jql = QStringLiteral("project = ") + project + QStringLiteral(" ORDER BY created DESC");
-      const auto path = root + QStringLiteral("?maxResults=100&fields=summary&jql=") + QString::fromLatin1(QUrl::toPercentEncoding(jql));
-      send("GET", path, {}, [title, done](const ApiResult& reply) {
+      const auto path =
+          root + QStringLiteral("?maxResults=100&fields=summary,created,creator&jql=") + QString::fromLatin1(QUrl::toPercentEncoding(jql));
+      send("GET", path, {}, [title, project, done](const ApiResult& reply) {
         const auto list = QJsonDocument::fromJson(reply.body).object().value(QStringLiteral("issues"));
         if(!reply.ok || !list.isArray()) {
           done({}, {}, reply.ok ? tickets::changed() : reply.error);
           return;
         }
+        QJsonArray matches;
         for(const auto& item : list.toArray()) {
           const auto issue = item.toObject();
-          if(tickets::text(issue.value(QStringLiteral("fields")).toObject(), "summary") == title) {
-            done({}, tickets::text(issue, "key"), {});
+          const auto fields = issue.value(QStringLiteral("fields")).toObject();
+          if(tickets::text(fields, "summary") != title) {
+            continue;
+          }
+          const auto candidate = tickets::text(issue, "key");
+          if(!tickets::jiraKey(project, candidate)) {
+            done({}, {}, tickets::changed());
             return;
           }
+          matches.append(
+              QJsonObject{{QStringLiteral("key"), candidate},
+                          {QStringLiteral("created"), tickets::text(fields, "created")},
+                          {QStringLiteral("author"), tickets::text(fields.value(QStringLiteral("creator")).toObject(), "displayName")}});
         }
-        done({}, {}, QStringLiteral("ticketForm.notFound"));
+        ExternalTask result;
+        result.details.insert(QStringLiteral("candidates"), matches);
+        done(result, {}, matches.isEmpty() ? QStringLiteral("ticketForm.notFound") : QString());
       });
     });
     return;

@@ -12,6 +12,7 @@
 #include "git/RepoDiscovery.h"
 #include "integrations/Sprints.h"
 #include "local/Checklist.h"
+#include "local/DisplayDates.h"
 #include "local/Effective.h"
 #include "local/Sessions.h"
 #include "notes/NoteId.h"
@@ -122,6 +123,7 @@ QVariantMap AppController::companionData() const {
                                       {"title", t.title},
                                       {"status", t.status},
                                       {"category", category},
+                                      {"tracked", !t.externalProvider.isEmpty()},
                                       {"branch", t.branch},
                                       {"isTiming", t.timerStartedAt.isValid()},
                                       {"startedAt", t.timerStartedAt},
@@ -312,6 +314,24 @@ QString AppController::storeTextNote(const QString& title, const QString& text, 
   return n.id;
 }
 
+// A debounced note or Docs edit met a different version of its source.
+// Creating the copy must never navigate, flush an editor again, publish to
+// a Vault, or redirect the next quick note to the recovery copy.
+QString AppController::preserveEditorDraft(const QString& profileId, const QString& title, const QString& text) {
+  if(profileId.isEmpty() || profileId != m_activeProfileId) {
+    return {};
+  }
+  const QString caption = tr_("task.recoveredEdit").arg(title.isEmpty() ? tr_("notes.untitled") : title);
+  const QString id = storeTextNote(caption, text, false);
+  const int row = m_notes.indexOfId(id);
+  if(row < 0) {
+    return {};
+  }
+  const auto message = tr_("notes.recoveredEdit").arg(m_notes.items().at(row).title);
+  emit quickNoteSaved(message, profileId, id, -1);
+  return id;
+}
+
 QString AppController::scratchpadNoteId() {
   const auto id = scratchpadDocument().value("noteId").toString();
   return id.isEmpty() ? createScratchpadNote({}, false) : id;
@@ -452,6 +472,10 @@ QString AppController::taskDeepLink(const QString& taskId) const {
 
 QString AppController::noteDeepLink(const QString& noteId, int line) const {
   return heap::platform::noteDeepLink(noteId, m_activeProfileId, line);
+}
+
+QString AppController::docPageDeepLink(const QString& pageId, int line) const {
+  return heap::platform::docPageDeepLink(pageId, m_activeProfileId, line);
 }
 
 bool AppController::handleDeepLink(const QString& rawUri) {
@@ -630,8 +654,7 @@ QVariantMap AppController::widgetTaskPage(const QVariantMap& options, int offset
       if(priority == "P0" || priority == "P1") {
         ++urgent;
       }
-      const auto due = heap::local::effectiveDueAt(t);
-      if(due.isValid() && (due.date() < today || (heap::local::effectiveDueHasTime(t) && due < now))) {
+      if(heap::local::overdueOn(t, today, complete)) {
         ++overdue;
       }
       if(!t.branch.trimmed().isEmpty()) {
@@ -679,7 +702,7 @@ QVariantMap AppController::widgetTaskPage(const QVariantMap& options, int offset
       continue;
     }
     if(type == "deadlines") {
-      const auto due = heap::local::effectiveDueAt(t);
+      const auto due = heap::local::displayDueAt(t);
       if(!due.isValid() || due.date() > today || statusCategory(t.status) == "done") {
         continue;
       }
@@ -704,8 +727,8 @@ QVariantMap AppController::widgetTaskPage(const QVariantMap& options, int offset
         return !pa.isEmpty() && (pb.isEmpty() || pa < pb);
       }
     } else if(order == "due") {
-      const auto da = heap::local::effectiveDueAt(*a);
-      const auto db = heap::local::effectiveDueAt(*b);
+      const auto da = heap::local::displayDueAt(*a);
+      const auto db = heap::local::displayDueAt(*b);
       if(da != db) {
         return da.isValid() && (!db.isValid() || da < db);
       }
@@ -722,7 +745,7 @@ QVariantMap AppController::widgetTaskPage(const QVariantMap& options, int offset
     const auto progress = heap::local::checklist::progress(t.local.checklist);
     const int next = heap::local::checklist::nextStep(t.local.checklist);
     const auto key = displayTicketKey(t);
-    const auto due = heap::local::effectiveDueAt(t);
+    const auto due = heap::local::displayDueAt(t);
     rows.append(QVariantMap{{"id", t.id},
                             {"key", key.isEmpty() ? t.id : key},
                             {"title", t.title},
@@ -732,7 +755,7 @@ QVariantMap AppController::widgetTaskPage(const QVariantMap& options, int offset
                             {"branch", t.branch},
                             {"dueAt", due.isValid() ? QVariant(due) : QVariant()},
                             {"dueHasTime", heap::local::effectiveDueHasTime(t)},
-                            {"scheduledAt", t.scheduledAt},
+                            {"scheduledAt", heap::local::displayScheduledAt(t)},
                             {"scheduledHasTime", t.scheduledHasTime},
                             {"isTiming", t.timerStartedAt.isValid()},
                             {"checklistDone", progress.done},

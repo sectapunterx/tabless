@@ -2,6 +2,7 @@
 // the checklist from the keyboard, its two tick marks, links by search, the
 // comment draft, my tags with completion, and the card's small marks.
 import QtQuick
+import QtQuick.Controls as QQC
 import QtTest
 import TodoCpp
 
@@ -180,6 +181,136 @@ TestCase {
         compare(field.text, "");
         field.accepted();
         compare(AppController.taskRelations(second).length, 0);
+        doc.openOther(first);
+        doc.startLink("related");
+        tryCompare(field, "activeFocus", true);
+        compare(field.text, "https://gitlab.example/a/-/merge_requests/17");
+        verify(doc.handleInputBack());
+        verify(doc.opened);
+        verify(!doc.handleInputBack());
+        doc.startLink("blocks");
+        compare(field.text, "");
+        doc.startLink("related");
+        compare(field.text, "https://gitlab.example/a/-/merge_requests/17");
+        field.accepted();
+        compare(AppController.taskRelations(first).length, 1);
+        doc.startLink("related");
+        compare(field.text, "");
+    }
+
+    function test_pending_link_survives_title_edit_and_an_imported_id_collision() {
+        const id = mkTask("Shared number in different boards");
+        const home = AppController.activeProfileId;
+        const doc = make();
+        doc.open(id);
+        doc.startLink("related");
+        const input = findChild(doc, "task-doc-link-field");
+        tryCompare(input, "activeFocus", true);
+        input.text = "https://gitlab.example/first/-/merge_requests/17";
+        const renamed = AppController.taskById(id);
+        renamed._originalId = id;
+        renamed.title = "Renamed during editing";
+        verify(AppController.saveTask(renamed));
+        compare(AppController.importProfileFromJson(JSON.stringify({profile:{
+            id:"ticket-address-" + Date.now(), name:"Other team",
+            statuses:[{id:"todo",name:"To do",color:"#666666"}],
+            tasks:[{id:id, title:"Same local id", status:"todo", priority:"P2"}]}}), true), "");
+        const other = AppController.activeProfileId;
+        verify(other !== home);
+        try {
+            tryCompare(input, "text", "");
+            tryCompare(input, "activeFocus", false);
+            // A collision during import can reissue the local id. Use the
+            // task actually installed in the new team, as the board does.
+            const tasks = AppController.tasks;
+            compare(tasks.rowCount(), 1);
+            const otherId = tasks.data(tasks.index(0, 0), tasks.roleOf("id"));
+            compare(AppController.taskById(otherId).title, "Same local id");
+            doc.close();
+            doc.open(otherId);
+            doc.startLink("related");
+            tryCompare(input, "activeFocus", true);
+            compare(input.text, "");
+            input.text = "https://gitlab.example/second/-/merge_requests/17";
+            AppController.activeProfileId = home;
+            tryVerify(() => !input.activeFocus);
+            doc.close();
+            doc.open(id);
+            doc.startLink("related");
+            tryCompare(input, "activeFocus", true);
+            compare(input.text, "https://gitlab.example/first/-/merge_requests/17");
+            keyClick(Qt.Key_Return);
+            tryCompare(AppController.taskRelations(id), "length", 1);
+            doc.close();
+            AppController.activeProfileId = other;
+            compare(AppController.taskRelations(otherId).length, 0);
+            doc.open(otherId);
+            doc.startLink("related");
+            tryCompare(input, "activeFocus", true);
+            compare(input.text, "https://gitlab.example/second/-/merge_requests/17");
+        } finally {
+            doc.close();
+            AppController.activeProfileId = home;
+            AppController.deleteProfile(other);
+        }
+    }
+
+    function test_plan_escape_and_back_keep_the_step_without_creating_a_second_one() {
+        const id = mkTask("nested plan");
+        AppController.setTaskChecklistText(id, "- first\n-- second");
+        const doc = make();
+        doc.open(id);
+        tryVerify(() => !!itemRow(doc, 1));
+        doc.startPlan();
+        const add = findChild(doc, "cl-add");
+        tryCompare(add, "activeFocus", true);
+        add.text = "not ready yet";
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => doc.opened && !add.activeFocus);
+        compare(AppController.taskInput(id, "step").value, "not ready yet");
+        compare(AppController.taskChecklist(id).length, 2);
+        verify(!doc.handleInputBack());
+        itemRow(doc, 1).forceActiveFocus();
+        keyClick(Qt.Key_F2);
+        let edit = findChild(itemRow(doc, 1), "cl-edit");
+        tryCompare(edit, "activeFocus", true);
+        edit.text = "edited second";
+        verify(doc.handleInputBack());
+        compare(AppController.taskChecklist(id)[1].text, "second");
+        tryVerify(() => itemRow(doc, 1) && itemRow(doc, 1).activeFocus);
+        keyClick(Qt.Key_F2);
+        edit = findChild(itemRow(doc, 1), "cl-edit");
+        tryCompare(edit, "activeFocus", true);
+        compare(edit.text, "edited second");
+        keyClick(Qt.Key_Backtab, Qt.ShiftModifier);
+        tryVerify(() => AppController.taskChecklist(id)[1].level === 1);
+        compare(AppController.taskChecklist(id)[1].text, "edited second");
+        compare(AppController.taskInput(id, "step").value, "not ready yet");
+    }
+
+    function test_link_form_is_separate_from_capture_and_keeps_credentials_out_of_settings() {
+        const id = mkTask("link memory only");
+        const doc = make();
+        doc.open(id);
+        const links = findChild(doc, "task-doc-links");
+        doc.startLink("related");
+        const field = findChild(doc, "task-doc-link-field");
+        tryCompare(field, "activeFocus", true);
+        const owner = AppController.activeProfileId;
+        const before = AppController.captureDraftFor(owner).text;
+        const line = "https://example.invalid/tickets/28?token=test-only";
+        const key = links._form.key;
+        field.text = line;
+        keyClick(Qt.Key_Escape);
+        verify(doc.opened);
+        compare(AppController.captureDraftFor(owner, key).text, undefined);
+        compare(AppController.captureDraftFor(owner).text, before);
+        doc.startLink("related");
+        tryCompare(field, "activeFocus", true);
+        compare(field.text, line);
+        findChild(doc, "task-doc-link-cancel").clicked();
+        doc.startLink("related");
+        compare(field.text, "");
     }
 
     function test_link_by_search() {
@@ -234,6 +365,213 @@ TestCase {
         tryVerify(() => AppController.taskById(b).localTags.length === 1, 1000);
         compare(AppController.taskById(b).localTags[0].id, "after-release");
         compare(AppController.compileSearch("#after-release").ids.length, 2);
+    }
+
+    function test_tag_completion_respects_commas_and_keeps_other_changes() {
+        const seed = mkTask("catalogue");
+        const id = mkTask("tag changes");
+        AppController.setTaskLocalTags(seed, ["after-release"]);
+        AppController.setTaskLocalTags(id, ["before", "keep"]);
+        const doc = make();
+        doc.open(id);
+        doc._tagsEditing = true;
+        const editor = findChild(doc, "task-doc-tags-editor");
+        editor.open();
+        const field = findChild(doc, "task-doc-tags-field");
+        tryCompare(field, "activeFocus", true);
+        field.text = "#before,#aft,#keep";
+        field.cursorPosition = field.text.indexOf(",#keep");
+        keyClick(Qt.Key_Down);
+        keyClick(Qt.Key_Enter);
+        compare(field.text, "#before,#after-release,#keep");
+        verify(field.canUndo);
+        keyClick(Qt.Key_Escape);
+        tryCompare(editor, "visible", false);
+        verify(doc.opened);
+        AppController.setTaskLocalTags(id, ["keep", "concurrent"]);
+        doc._tagsEditing = true;
+        editor.open();
+        tryCompare(field, "activeFocus", true);
+        compare(field.text, "#before,#after-release,#keep");
+        keyClick(Qt.Key_Return);
+        const tags = AppController.taskById(id).localTags.map(t => t.id);
+        compare(tags, ["after-release", "keep", "concurrent"]);
+        doc._tagsEditing = true;
+        editor.open();
+        tryCompare(field, "activeFocus", true);
+        const names = field.text;
+        keyClick(Qt.Key_Tab);
+        compare(field.text, names);
+        verify(!field.activeFocus);
+    }
+
+    function test_profile_wide_tag_removal_needs_confirmation_and_is_not_resurrected() {
+        const first = mkTask("profile tags one");
+        const second = mkTask("profile tags two");
+        const tag = "test-draft-" + Date.now();
+        AppController.setTaskLocalTags(first, [tag]);
+        AppController.setTaskLocalTags(second, [tag]);
+        const doc = make();
+        doc.open(first);
+        doc._tagsEditing = true;
+        const editor = findChild(doc, "task-doc-tags-editor");
+        editor.open();
+        const entry = editor.catalog.find(t => t.id === tag);
+        editor.askChange(entry, null);
+        const confirm = findChild(editor, "task-doc-tag-confirm");
+        tryCompare(confirm, "opened", true);
+        compare(confirm.count, 2);
+        keyClick(Qt.Key_Escape);
+        tryCompare(confirm, "visible", false);
+        compare(AppController.taskById(second).localTags.length, 1);
+        editor.askChange(entry, null);
+        tryCompare(confirm, "opened", true);
+        findChild(confirm, "task-doc-tag-confirm-action").clicked();
+        tryCompare(confirm, "visible", false);
+        editor.commit();
+        compare(AppController.taskById(first).localTags.length, 0);
+        compare(AppController.taskById(second).localTags.length, 0);
+    }
+
+    function test_time_input_survives_refresh_and_changed_session_is_kept_separate() {
+        const id = mkTask("session conflict");
+        const other = mkTask("another session");
+        const journal = createTemporaryQmlObject('import TodoCpp; TaskSessions { width: 285 }', host);
+        verify(AppController.addTaskSession(id, new Date(2026, 9, 8, 8, 0, 5), new Date(2026, 9, 8, 9, 0, 23)));
+        journal.taskId = id;
+        const key = journal.sessions[0].id;
+        journal.beginEdit(key);
+        const field = findChild(journal, "task-doc-session-edit");
+        tryCompare(field, "activeFocus", true);
+        journal.submit();
+        compare(AppController.taskSessions(id)[0].seconds, 3618);
+        journal.beginEdit(key);
+        field.text = "2026-10-08 10:00–10:37";
+        journal.rev++;
+        compare(field.text, "2026-10-08 10:00–10:37");
+        verify(field.activeFocus);
+        verify(AppController.updateTaskSession(id, key, new Date(2026, 9, 8, 8, 15), new Date(2026, 9, 8, 9, 0)));
+        journal.rev++;
+        verify(journal._changed);
+        keyClick(Qt.Key_Return);
+        compare(AppController.taskSessions(id).length, 1);
+        compare(AppController.taskSessions(id)[0].seconds, 2700);
+        keyClick(Qt.Key_Escape);
+        verify(!journal._editId);
+        journal.taskId = other;
+        journal.beginEdit("new");
+        compare(field.text, "");
+        journal.taskId = id;
+        journal.beginEdit(key);
+        compare(field.text, "2026-10-08 10:00–10:37");
+        verify(journal._changed);
+        findChild(journal, "task-session-submit").clicked();
+        compare(AppController.taskSessions(id).length, 2);
+        compare(AppController.taskSessions(id)[0].seconds, 2220);
+        journal.beginEdit(key);
+        verify(!journal._changed);
+        verify(field.text !== "2026-10-08 10:00–10:37");
+    }
+
+    function test_worklog_settings_open_the_missing_permission_without_enabling_it() {
+        const dialog = createTemporaryQmlObject("import TodoCpp; WorklogDialog {}", host);
+        const settings = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "trackerSettingsRequested" }', host);
+        settings.target = AppController;
+        const row = {id:"session", start:new Date(2026, 9, 8, 8, 0), end:new Date(2026, 9, 8, 9, 0), seconds:3600};
+        const source = {issue:"TEAM-2", title:"Example", address:"first", active:true, write:false};
+        compare(dialog.localInterval(row.start, row.end), I18n.fmtDateTime(row.start, "dayMonthYear") + "–" + I18n.fmtTime(row.end));
+        const overnight = new Date(2026, 9, 9, 0, 0, 42);
+        const label = dialog.localInterval(row.start, overnight);
+        verify(label.includes(I18n.fmtDate(overnight, "dayMonthYear")) && label.includes(":42"), label);
+        const id = mkTask("local session only");
+        const saved = AppController.appSettingsJson;
+        for (const [active, block, target] of [
+            [true, "worklog.off", "int-write-worklog-jira"],
+            [true, "worklog.paused", "int-connection-jira"],
+            [false, "", "int-connection-jira"]
+        ]) {
+            settings.clear();
+            dialog.show(id, row, [Object.assign({}, source, {active:active, writeBlock:block})]);
+            tryCompare(dialog, "opened", true);
+            const button = findChild(dialog, "worklog-settings");
+            verify(button.visible && !dialog.canSend);
+            if (block) compare(dialog.feedback, I18n.t(block));
+            waitForRendering(dialog.contentItem);
+            mouseClick(button);
+            tryCompare(dialog, "visible", false);
+            compare(settings.count, 1);
+            compare(settings.signalArguments[0][0], "jira");
+            compare(settings.signalArguments[0][1], target);
+            compare(AppController.appSettingsJson, saved);
+        }
+        dialog.show(id, row, [Object.assign({}, source, {writeBlock:"worklog.readOnly"})]);
+        tryCompare(dialog, "opened", true);
+        verify(!findChild(dialog, "worklog-settings").visible && !dialog.canSend);
+        compare(dialog.feedback, I18n.t("worklog.readOnly"));
+        keyClick(Qt.Key_Escape);
+        tryCompare(dialog, "visible", false);
+    }
+
+    function test_worklog_requires_explicit_target_and_ignores_late_results_after_close() {
+        const id = mkTask("choose worklog source");
+        const dialog = createTemporaryQmlObject("import TodoCpp; WorklogDialog {}", host);
+        const row = {id:"session", start:new Date(2026, 9, 8, 8, 0), end:new Date(2026, 9, 8, 9, 0), seconds:3600};
+        const a = {issue:"TEAM-2", title:"First project", url:"https://first.example.invalid/browse/TEAM-2",
+                   address:"first", active:false, write:false};
+        const b = {issue:"TEAM-2", title:"Second project", url:"https://second.example.invalid/browse/TEAM-2",
+                   address:"second", active:false, write:false};
+        dialog.show(id, row, [a, b]);
+        tryCompare(dialog, "opened", true);
+        const options = findChild(dialog, "worklog-source");
+        compare(options.currentIndex, -1);
+        verify(options.textAt(1).includes("second.example.invalid"));
+        verify(!dialog.source.address && !dialog.canSend);
+        options.activated(1);
+        compare(dialog.source.address, "second");
+        verify(!dialog.canSend && findChild(dialog, "worklog-settings").visible);
+        dialog.busy = true;
+        AppController.worklogResult(id, row.id, "first", {consent:"stale"}, "wrong destination");
+        verify(!dialog.preview.consent);
+        keyClick(Qt.Key_Escape);
+        tryCompare(dialog, "visible", false);
+        AppController.worklogResult(id, row.id, "second", {consent:"late"}, "late arrival");
+        verify(!dialog.preview.consent && !dialog.canSend && !dialog.owner);
+        verify(!dialog.session.id && !dialog.source.address);
+    }
+
+    SignalSpy { id: repeated; target: AppController; signalName: "openTaskRequested" }
+    function test_repeat_keeps_a_long_title_and_rechecks_selected_content() {
+        const id = mkTask("repeat title");
+        const menu = createTemporaryQmlObject("import TodoCpp; TaskMenuHost {}", host);
+        menu.taskId = id;
+        repeated.clear();
+        const overlay = tc.QQC.Overlay.overlay;
+        const titleInput = () => findChild(overlay, "repeat-task-title");
+        menu.repeatPlan();
+        tryVerify(() => !!titleInput() && titleInput().activeFocus);
+        const title = "Review ".repeat(100) + "🔍 End";
+        let field = titleInput();
+        field.text = title;
+        compare(field.text, title);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !titleInput());
+        menu.repeatPlan();
+        tryVerify(() => !!titleInput() && titleInput().activeFocus);
+        field = titleInput();
+        compare(field.text, title);
+        const source = AppController.taskById(id);
+        source.title = "Renamed by another window";
+        verify(AppController.saveTask(source));
+        keyClick(Qt.Key_Return);
+        compare(repeated.count, 0);
+        verify(findChild(overlay, "repeat-task-problem").visible);
+        compare(field.text, title);
+        keyClick(Qt.Key_Return);
+        tryCompare(repeated, "count", 1);
+        const copy = repeated.signalArguments[0][0];
+        tc.made.push(copy);
+        compare(AppController.taskById(copy).title, title);
+        compare(AppController.taskById(id).title, source.title);
     }
 
     function test_empty_journal_allows_a_year_boundary_and_rejects_normalised_clock_errors() {
@@ -294,4 +632,33 @@ TestCase {
         card.task = { checklist: { next: "", done: 3, total: 3 }, local: {} };
         verify(!card.hasContent, "all done and nothing local still drew");
     }
+
+    function test_long_local_labels_and_keyboard_step_fit_a_narrow_card() {
+        const id = mkTask("Small design review");
+        const doc = make();
+        doc.open(id);
+        doc.startPlan();
+        const input = findChild(doc, "cl-add");
+        tryCompare(input, "activeFocus", true);
+        input.text = "Check retry status";
+        keyClick(Qt.Key_Return);
+        tryCompare(AppController.taskChecklist(id), "length", 1);
+        const step = AppController.taskChecklist(id)[0];
+        doc.close();
+        const card = createTemporaryQmlObject('import TodoCpp; TaskCardLocal { width: 168 }', host);
+        card.task = { id: id, checklist: { next: step.text, nextId: step.id },
+            local: { tags: [{id:"review-with-a-very-long-identifier-and-no-break-points"}] } };
+        waitForRendering(card);
+        const tag = findChild(card, "tc-local-tag-caption");
+        tryCompare(tag, "truncated", true);
+        verify(tag.mapToItem(card, tag.width, 0).x <= card.width + 1);
+        const action = findChild(card, "tc-next-step-action");
+        action.forceActiveFocus(Qt.TabFocusReason);
+        tryCompare(action, "activeFocus", true);
+        keyClick(Qt.Key_Space);
+        tryVerify(() => AppController.taskChecklist(id)[0].done);
+        AppController.undo();
+        tryVerify(() => !AppController.taskChecklist(id)[0].done);
+    }
+
 }

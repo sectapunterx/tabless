@@ -24,10 +24,19 @@ Item {
         const entry = { kind, id, fields, address, account, owner: controller.activeProfileId };
         pending = pending.filter(item => item.id !== id).concat([entry]);
         if (!current) next();
+        else checkCurrent();
     }
 
     function valid(entry: var) : bool {
         return entry.owner === controller.activeProfileId && entry.address === controller.trackerStatusKey(entry.id);
+    }
+
+    function checkCurrent() : void {
+        if (!current || !dialog || valid(current)) return;
+        // A form can contain text the user still needs. Leave it available
+        // for inspection, with submission disabled, until it is dismissed.
+        if (current.kind === "jira") (dialog as JiraTransitionDialog).invalidate();
+        else dialog.close();
     }
 
     function next() : void {
@@ -64,9 +73,13 @@ Item {
             queue.pending = [];
             if (queue.dialog) queue.dialog.close();
         }
+        function onMrRevisionChanged() {
+            if (queue.pending.length) queue.pending = queue.pending.filter(entry => queue.valid(entry));
+            queue.checkCurrent();
+        }
         function onTrackerWriteAsk(taskId: string, key: string, title: string, tracker: string,
                                    providerId: string, from: string, to: string) {
-            queue.enqueue("status", taskId, { key, title, tracker, providerId, from, to }, "");
+            queue.enqueue("status", taskId, { key, title, tracker, from, to }, "");
         }
         function onJiraTransitionReady(taskId: string, address: string, form: var) {
             queue.enqueue("jira", taskId, form, address);
@@ -91,7 +104,7 @@ Item {
             else if (entry.kind === "outside")
                 (host.item as TrackerPushConfirmDialog).ask(entry.id, f.key, f.title, f.tracker, f.remoteStatus, f.target);
             else
-                (host.item as TrackerWriteAskDialog).ask(entry.id, f.key, f.title, f.tracker, f.providerId, f.from, f.to);
+                (host.item as TrackerWriteAskDialog).ask(entry.id, f.key, f.title, f.tracker, f.from, f.to);
         }
     }
 
@@ -105,6 +118,7 @@ Item {
     Component {
         id: status
         TrackerWriteAskDialog {
+            controller: queue.controller
             account: queue.current ? queue.current.account : ""
             onClosed: Qt.callLater(queue.advance)
             Remaining {}
@@ -113,6 +127,7 @@ Item {
     Component {
         id: outside
         TrackerPushConfirmDialog {
+            controller: queue.controller
             account: queue.current ? queue.current.account : ""
             onClosed: Qt.callLater(queue.advance)
             Remaining {}
@@ -121,6 +136,7 @@ Item {
     Component {
         id: workflow
         JiraTransitionDialog {
+            controller: queue.controller
             account: queue.current ? queue.current.account : ""
             onClosed: Qt.callLater(queue.advance)
             batchVisible: queue.remaining > 0

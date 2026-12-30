@@ -1,5 +1,7 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import "DesktopKeys.js" as DesktopKeys
+import "MarkdownSource.js" as Source
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
@@ -25,6 +27,11 @@ Item {
     // "edit", "split" or "live" (drawn, the block under the caret edited
     // in place — how Knowledge shows a page, DG-070).
     property string mode: "split"
+    function linkAtPosition(pos) { return mdEditor.linkAtPosition(pos); }
+    function openMarkdownTarget(link) { preview._handleLink(link, 0); }
+    function sourceLine() {
+        return root.mode === "live" ? live.sourceLine() : mdEditor.lineAtPosition(area.selectionStart);
+    }
 
     // Links to stored files into the page (a drop on Knowledge, KNOW-7).
     function insertRefs(refs) {
@@ -70,34 +77,90 @@ Item {
     // and writing the old text there is how "+" used to overwrite a new page
     // with the previous one's unsaved draft — and lose it from the old page.
     property string _loadedId: ""
+    property string _loadedOwner: ""
+    property string _loadedTitle: ""
+    property string _loadedBody: ""
+    property string _loadedText: ""
+    property bool _writing: false
+    property var _pageCarets: new Map()
 
     function load() {
         root._loading = true;
+        saveTimer.stop();
+        const moved = root._loadedId !== root.pageId || root._loadedOwner !== AppController.activeProfileId;
+        const version = live._loadVersion;
+        if (moved) previewDoc.allowRemoteImages = false;
+        if (moved && root._loadedId && root._loadedOwner && root.mode === "live") {
+            const mark = live.caretMark();
+            if (mark) root._pageCarets.set(JSON.stringify([root._loadedOwner, root._loadedId]), mark);
+        }
         root._loadedId = root.pageId;
+        root._loadedOwner = AppController.activeProfileId;
+        const pages = AppController.docPages;
+        const row = pages.indexOfId(root.pageId);
+        root._loadedTitle = row < 0 ? "" : String(pages.data(pages.index(row, 0), pages.roleOf("title")) || "");
         const body = root.pageId.length > 0 ? AppController.docPageBody(root.pageId) : "";
         // The drawn page is switched with load(): a page whose text equals
         // the last one's kept that one's open block and undo (IDIOT-DOC-1).
         live.load(body);
         area.text = body;
+        if (area.canUndo || area.canRedo) previewDoc.clearEditorHistory(area.textDocument);
         live.text = Qt.binding(() => area.text);
+        if (moved && live._loadVersion === version) live.reload();
+        if (moved && root._loadedId && root.mode === "live")
+            live.restoreCaret(root._pageCarets.get(JSON.stringify([root._loadedOwner, root._loadedId])));
+        root._loadedBody = body;
+        root._loadedText = area.text;
         root._loading = false;
         root._dirty = false;
     }
 
     // What is saved: the drawn page keeps the text as it was written (line
     // endings, no-break spaces); the text field normalises it (KNOW-5).
-    function _body() { return root.mode === "live" ? live.rawText : area.text; }
+    function _body() {
+        return root.mode === "live" ? live.rawText : Source.withEdit(root._loadedBody, root._loadedText, area.text);
+    }
 
     // Write now rather than in 250 ms. Called before anything that changes
     // which document is open, and on destruction. The block open in the drawn
     // page goes in first: its text reaches the field only on a 400 ms pause,
     // and a page switched sooner lost it (IDIOT-KNOW-1).
     function flush() {
+        if (root._writing || root._loading) return;
         if (live) live.flush();
         saveTimer.stop();
-        if (!root._dirty || root._loadedId.length === 0) return;
-        AppController.setDocPageBody(root._loadedId, root._body());
-        root._dirty = false;
+        if (!root._dirty || !root._loadedId || root._loadedOwner !== AppController.activeProfileId) return;
+        const mine = root._body();
+        const current = AppController.docPageBody(root._loadedId);
+        const changed = current !== root._loadedBody || AppController.docPages.indexOfId(root._loadedId) < 0;
+        root._writing = true;
+        try {
+            if (changed) {
+                if (mine !== current && mine !== root._loadedBody)
+                    AppController.preserveEditorDraft(root._loadedOwner, root._loadedTitle, mine);
+            } else {
+                AppController.setDocPageBody(root._loadedId, mine);
+                root._loadedBody = mine;
+                root._loadedText = area.text;
+            }
+            root._dirty = false;
+        } finally { root._writing = false; }
+        if (changed && root._loadedId === root.pageId) root.load();
+    }
+
+    // A dataChanged may precede the live block's own 400 ms commit.
+    // Collect it first and compare against the body this editor loaded.
+    function refreshSource() {
+        if (root._loading || root._writing || !root.pageId) return;
+        if (root._loadedOwner !== AppController.activeProfileId || root._loadedId !== root.pageId) {
+            root.load();
+            return;
+        }
+        if (AppController.docPageBody(root.pageId) === root._loadedBody && AppController.docPages.indexOfId(root.pageId) >= 0)
+            return;
+        if (root.mode === "live") live.flush();
+        if (root._dirty) root.flush();
+        else root.load();
     }
 
     // Every way the open page changes — a click, "+", a new subpage, a delete —
@@ -105,8 +168,6 @@ Item {
     // remembering to do it first.
     onPageIdChanged: {
         root.flush();
-        // Remote images were allowed for the page they were allowed on only.
-        previewDoc.allowRemoteImages = false;
         root.load();
     }
     Component.onCompleted: root.load()
@@ -134,23 +195,17 @@ Item {
         target: AppController.docPages
         function onDataChanged() {
             root._titleRev++;
-            if (root._dirty || root.pageId.length === 0) return;
-            const fresh = AppController.docPageBody(root.pageId);
-            if (fresh !== root._body()) root.load();
+            root.refreshSource();
         }
         function onRowsInserted() { root._titleRev++ }
         function onRowsRemoved() { root._titleRev++ }
-        function onModelReset() { root._titleRev++; root.load() }
+        function onModelReset() { root._titleRev++; root.refreshSource() }
     }
 
     Timer {
         id: saveTimer
         interval: 250
-        onTriggered: {
-            if (root._loadedId.length === 0) return;
-            AppController.setDocPageBody(root._loadedId, root._body());
-            root._dirty = false;
-        }
+        onTriggered: root.flush()
     }
 
     Rectangle { anchors.fill: parent; color: Theme.bg }
@@ -173,7 +228,7 @@ Item {
         Rectangle {
             visible: !root.bare
             Layout.fillWidth: true
-            Layout.preferredHeight: 38
+            Layout.preferredHeight: Theme.px(38)
             color: Theme.panel
             Rectangle {
                 anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
@@ -206,9 +261,11 @@ Item {
                     // Words, not characters: the number anybody writing a
                     // document actually wants.
                     textFormat: Text.PlainText
-                    text: I18n.t("docs.words").arg(area.text.trim().length === 0
-                                                   ? 0
-                                                   : area.text.trim().split(/\s+/).length)
+                    text: {
+                        if (!visible || root.bare) return "";
+                        const saved = root._loadedText.trim();
+                        return I18n.t("docs.words").arg(saved ? saved.split(/\s+/).length : 0);
+                    }
                     color: Theme.textDim
                     font.family: Theme.fontUi
                     font.features: Theme.tabularNums
@@ -220,17 +277,19 @@ Item {
                         id: modeChip
                         required property var modelData
                         objectName: "docpage-mode-" + modelData
-                        implicitWidth: 44; implicitHeight: 22
+                        implicitWidth: Math.max(Theme.px(44), modeLabel.implicitWidth + 2 * Theme.spSm)
+                        implicitHeight: Theme.px(24)
                         radius: Theme.radiusSm
                         color: root.mode === modelData ? Theme.withAlpha(Theme.accent, 0.18)
                              : modeMA.hovered ? Theme.panel3 : "transparent"
                         border.color: root.mode === modelData ? Theme.accent : Theme.border
                         border.width: 1
                         Text {
+                            id: modeLabel
                             anchors.centerIn: parent
                             textFormat: Text.PlainText
-                            text: I18n.t("docs.mode." + modelData)
-                            color: root.mode === modelData ? Theme.text : Theme.textDim
+                            text: I18n.t("docs.mode." + modeChip.modelData)
+                            color: root.mode === modeChip.modelData ? Theme.text : Theme.textDim
                             font.pixelSize: Theme.fsXs
                         }
                         ClickArea {
@@ -269,6 +328,8 @@ Item {
                     id: area
                     QQC.ContextMenu.menu: TextEditMenu {
                         editor: area
+                        markdown: root
+                        markdownDocument: root._loadedId
                         onAboutToShow: attachmentId = DesktopKeys.attachmentAt(area)
                     }
                     PointHandler {
@@ -279,6 +340,7 @@ Item {
                         }
                     }
                     objectName: "docpage-text"
+                    textFormat: TextEdit.PlainText
                     wrapMode: TextEdit.Wrap
                     selectByMouse: true
                     color: Theme.text
@@ -296,10 +358,12 @@ Item {
                     // continuation, Tab, the formatting keys — and Ctrl+K is a
                     // link here, not the command palette.
                     Keys.onShortcutOverride: (event) => {
-                        if (mdEditor.claimsShortcut(event.key, event.modifiers)) event.accepted = true;
+                        if (!area.inputMethodComposing && mdEditor.claimsShortcut(event.key, event.modifiers)) event.accepted = true;
                     }
                     Keys.onPressed: (event) => {
-                        if (DesktopKeys.atEdge(area, event)) return;
+                        if (area.inputMethodComposing) return;
+                        if (DesktopKeys.pageByKey(pageScroll.contentItem as Flickable, event, area)
+                                || DesktopKeys.atEdge(area, event)) return;
                         // Nothing left to undo in the text: the key belongs to
                         // the app's undo (a deleted page, a move).
                         if (event.matches(StandardKey.Undo) && !area.canUndo && AppController.hasPendingUndo) {
@@ -361,6 +425,7 @@ Item {
             MdView {
                 id: preview
                 objectName: "docpage-preview"
+                linkDocument: root._loadedId
                 visible: root.mode === "split"
                 Layout.fillWidth: true
                 Layout.fillHeight: true

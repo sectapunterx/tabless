@@ -33,15 +33,15 @@ function ordered(ticketImages, order) {
     const ticket = ticketImages || [];
     const srcs = order || [];
     if (srcs.length === 0) return ticket.slice();
-    const rank = (img) => {
-        for (let i = 0; i < srcs.length; i++) {
-            const att = attIdOf(srcs[i]);
-            if (att.length > 0 ? String(img.attId || "") === att
-                               : standInName(srcs[i]).toLowerCase() === String(img.name || "").toLowerCase())
-                return i;
-        }
-        return srcs.length;
-    };
+    const ids = new Map(), names = new Map();
+    for (let i = 0; i < srcs.length; ++i) {
+        const id = attIdOf(srcs[i]);
+        const name = id ? "" : standInName(srcs[i]).toLowerCase();
+        if (id && !ids.has(id)) ids.set(id, i);
+        if (name && !names.has(name)) names.set(name, i);
+    }
+    const rank = img => Math.min(ids.get(String(img.attId || "")) ?? srcs.length,
+                                 names.get(String(img.name || "").toLowerCase()) ?? srcs.length);
     return ticket.map((img, i) => ({ img: img, r: rank(img), i: i }))
                  .sort((a, b) => a.r - b.r || a.i - b.i)
                  .map((x) => x.img);
@@ -52,26 +52,29 @@ function ordered(ticketImages, order) {
 // (empty for a text that is not a ticket's); `docImages` the text's own
 // pictures, [{src, alt}], in order; `order` (optional) the ticket's
 // pictures as its texts show them (see ordered()). No items when nothing
-// can be opened.
+// can be opened. For a stand-in naming several different files, return
+// their indices so the viewer asks which one before loading anything.
 function build(src, taskId, ticketImages, docImages, order) {
     const att = attIdOf(src);
     const name = standInName(src);
     const ticket = ordered(ticketImages, order);
     if (String(taskId || "").length > 0 && ticket.length > 0) {
-        let at = -1;
-        for (let i = 0; i < ticket.length && at < 0; i++) {
-            if (att.length > 0 ? ticket[i].attId === att : ticket[i].name === name) at = i;
+        const direct = att ? ticket.findIndex(img => img.attId === att) : -1;
+        const exact = [], folded = [];
+        if (name) {
+            const lower = name.toLowerCase();
+            for (let i = 0; i < ticket.length; ++i) {
+                if (ticket[i].name === name) exact.push(i);
+                else if (String(ticket[i].name || "").toLowerCase() === lower) folded.push(i);
+            }
         }
-        if (at < 0 && name.length > 0) {
-            for (let i = 0; i < ticket.length && at < 0; i++)
-                if (String(ticket[i].name).toLowerCase() === name.toLowerCase()) at = i;
-        }
-        if (at >= 0) {
+        const matches = exact.length ? exact : folded;
+        if (direct >= 0 || matches.length > 0) {
             const items = [];
             for (let i = 0; i < ticket.length; i++)
                 items.push({ attId: String(ticket[i].attId || ""), name: String(ticket[i].name || ""),
                              taskId: String(taskId), attachmentId: String(ticket[i].attachmentId || "") });
-            return { items: items, index: at };
+            return { items, index: direct >= 0 ? direct : matches.length === 1 ? matches[0] : matches };
         }
     }
     if (att.length === 0) return { items: [], index: 0 };

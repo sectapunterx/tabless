@@ -68,15 +68,31 @@ TEST(TaskListGroups, WhenWinsOverTheDeadline) {
 }
 
 TEST(TaskListGroups, OverdueOnlyWhenOpenAndOnlyWhenThere) {
-  Item late = task("A", kToday.addDays(-2));
+  Item late = task("A", {}, kToday.addDays(-2));
   EXPECT_EQ(heap::tasklist::dateGroupOf(late, kToday), "overdue");
   late.done = true;
   EXPECT_EQ(heap::tasklist::dateGroupOf(late, kToday), "past");
 
   const QVector<Item> none = {task("B", kToday)};
   EXPECT_EQ(keys(heap::tasklist::group(none, "date", kToday)), QStringList({"today"}));
-  const QVector<Item> some = {task("B", kToday), task("C", kToday.addDays(-1))};
+  const QVector<Item> some = {task("B", kToday), task("C", {}, kToday.addDays(-1))};
   EXPECT_EQ(keys(heap::tasklist::group(some, "date", kToday)).first(), "overdue");
+}
+
+TEST(TaskListGroups, AnEarlierPlanIsNotADeadline) {
+  const QDate yesterday = kToday.addDays(-1);
+  EXPECT_EQ(heap::tasklist::dateGroupOf(task("Plan", yesterday), kToday), "past");
+  EXPECT_EQ(heap::tasklist::dateGroupOf(task("Today", yesterday, kToday), kToday), "past");
+  EXPECT_EQ(heap::tasklist::dateGroupOf(task("Later", yesterday, kToday.addDays(1)), kToday), "past");
+}
+
+TEST(TaskListGroups, MissedDeadlinesStayVisibleAndSortByDueDateAfterReplanning) {
+  const QVector<Item> items = {
+      task("Recent", kToday, kToday.addDays(-1)), task("Older", kToday.addDays(1), kToday.addDays(-4)), task("Plan", kToday.addDays(-2))};
+  const auto groups = heap::tasklist::group(items, "date", kToday);
+  ASSERT_EQ(keys(groups), QStringList({"overdue", "past"}));
+  EXPECT_EQ(ids(items, groups.first()), QStringList({"Older", "Recent"}));
+  EXPECT_EQ(ids(items, groups.last()), QStringList({"Plan"}));
 }
 
 TEST(TaskListGroups, SortsByDateThenPriority) {

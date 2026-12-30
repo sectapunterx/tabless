@@ -4,6 +4,7 @@
 #include "integrations/SmartChecklist.h"
 #include "integrations/SyncState.h"
 #include "local/Checklist.h"
+#include "local/DisplayDates.h"
 #include "local/Effective.h"
 #include "local/Sessions.h"
 
@@ -229,14 +230,15 @@ QVariantMap checklistOf(const Task& t) {
 QVariantMap localMarksOf(const Task& t) {
   const TaskLocal& l = t.local;
   const bool draft = heap::local::hasDraft(l);
-  if(l.notes.trimmed().isEmpty() && !draft && l.tags.isEmpty() && l.myPriority.isEmpty() && !l.myDueAt.isValid() && l.related.isEmpty()) {
+  if(!l.reminder && l.notes.trimmed().isEmpty() && !draft && l.tags.isEmpty() && l.myPriority.isEmpty() && !l.myDueAt.isValid() &&
+     l.related.isEmpty()) {
     return {};
   }
   QVariantList tags;
   for(const LocalTag& tag : l.tags) {
     tags.append(QVariantMap{{QStringLiteral("id"), tag.id}, {QStringLiteral("color"), tag.color}});
   }
-  return {
+  QVariantMap marks{
       {QStringLiteral("notes"), !l.notes.trimmed().isEmpty()},
       {QStringLiteral("draft"), draft},
       {QStringLiteral("tags"), tags},
@@ -247,6 +249,11 @@ QVariantMap localMarksOf(const Task& t) {
        (!l.myPriority.isEmpty() && l.myPriorityBase != t.priority) || (l.myDueAt.isValid() && l.myDueBase != t.dueAt)},
       {QStringLiteral("related"), static_cast<int>(l.related.size())},
   };
+  if(l.reminder) {
+    marks[QStringLiteral("reminder")] = true;
+    marks[QStringLiteral("remindAt")] = heap::local::displayReminderAt(t);
+  }
+  return marks;
 }
 
 }  // namespace
@@ -415,7 +422,7 @@ QVariant TaskModel::data(const QModelIndex& idx, int role) const {
     case DeadlineRole:
       // Kept a QDate: every calendar/timeline view does whole-day arithmetic on
       // it. The clock component lives on DueAtRole / ScheduledAtRole.
-      return heap::local::effectiveDueAt(t).isValid() ? heap::local::effectiveDueAt(t).date() : QDate();
+      return heap::local::displayDueAt(t).date();
     case BranchRole:
       return t.branch;
     case StatusChangedAtRole:
@@ -447,9 +454,9 @@ QVariant TaskModel::data(const QModelIndex& idx, int role) const {
     case RecurrenceRole:
       return t.recurrence;
     case ScheduledAtRole:
-      return t.scheduledAt;
+      return heap::local::displayScheduledAt(t);
     case DueAtRole:
-      return heap::local::effectiveDueAt(t);
+      return heap::local::displayDueAt(t);
     case HasTimeRole:
     case DueHasTimeRole:
       return heap::local::effectiveDueHasTime(t);
@@ -794,6 +801,33 @@ void TaskModel::upsert(const Task& t) {
     if(m_observer) {
       m_observer(nullptr, t);
     }
+  }
+}
+
+void TaskModel::setMessageDrafts(const QString& id, const TaskLocal& local) {
+  const int row = indexOfId(id);
+  if(row < 0) {
+    return;
+  }
+  auto& update = m_items[row].local;
+  if(update.commentDraft == local.commentDraft && update.reviewDrafts == local.reviewDrafts) {
+    return;
+  }
+  const Task before = m_observer ? m_items[row] : Task();
+  const bool marked = heap::local::hasDraft(update);
+  update.commentDraft = local.commentDraft;
+  update.reviewDrafts = local.reviewDrafts;
+  if(row < m_searchCache.size()) {
+    m_searchCache[row].clear();
+  }
+  QList<int> roles{SearchTextRole};
+  if(marked != heap::local::hasDraft(update)) {
+    roles.append(LocalRole);
+  }
+  const QModelIndex mi = index(row, 0);
+  emit dataChanged(mi, mi, roles);
+  if(m_observer) {
+    m_observer(&before, m_items[row]);
   }
 }
 

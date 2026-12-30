@@ -29,6 +29,7 @@ class FakeHttpServer {
     int status = 200;  // 0 closes the connection after the request, without an HTTP response.
     QByteArray body = "{}";
     QList<QPair<QByteArray, QByteArray>> headers;  // extra response headers (e.g. Mattermost's "Token")
+    bool omitLength = false;                       // rely on Connection: close to delimit a streamed response
   };
 
   // One request as the server received it. Header names are lower-cased.
@@ -91,6 +92,10 @@ class FakeHttpServer {
   const QList<Request>& requests() const {
     return m_requests;
   }
+
+  // Observe the actual wire boundary, after a request arrives and
+  // before the simulated tracker acknowledges it.
+  std::function<void(const Request&)> onRequest;
 
   // The most recent request for a route, or an empty Request when it never came.
   Request lastRequest(const QByteArray& key) const {
@@ -189,6 +194,9 @@ class FakeHttpServer {
     req.body = raw.mid(headerEnd + 4);
     m_seen.append(req.key());
     m_requests.append(req);
+    if(onRequest) {
+      onRequest(req);
+    }
 
     const Response r = responseFor(req);
     if(r.status == 0) {
@@ -200,7 +208,9 @@ class FakeHttpServer {
     for(const auto& h : r.headers) {
       out += h.first + ": " + h.second + "\r\n";
     }
-    out += "Content-Length: " + QByteArray::number(r.body.size()) + "\r\n";
+    if(!r.omitLength) {
+      out += "Content-Length: " + QByteArray::number(r.body.size()) + "\r\n";
+    }
     out += "Connection: close\r\n\r\n";
     out += r.body;
     sock->write(out);

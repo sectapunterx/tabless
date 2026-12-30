@@ -23,6 +23,13 @@ function describe(rule, startDay, i18n) {
     var p = parts(rule);
     var n = p.INTERVAL ? parseInt(p.INTERVAL) : 1;
     var days = p.BYDAY ? p.BYDAY.split(",") : [];
+    // Keep an imported rule exact when no translated phrase conveys
+    // its constraints (e.g. the last Friday or every second year).
+    if (Object.keys(p).some(k => !["FREQ", "INTERVAL", "BYDAY", "BYMONTHDAY", "COUNT", "UNTIL"].includes(k))
+            || (p.BYDAY && (p.FREQ !== "WEEKLY" || days.some(d => DAYS.indexOf(d) < 0)))
+            || (p.BYMONTHDAY && (p.FREQ !== "MONTHLY" || !/^\d+$/.test(p.BYMONTHDAY)))
+            || (p.FREQ === "YEARLY" && n !== 1))
+        return String(rule);
     var out = "";
     if (p.FREQ === "DAILY") out = n > 1 ? i18n.count(n, "event.repeat.everyNDays") : i18n.t("event.repeat.daily");
     else if (p.FREQ === "WEEKLY") {
@@ -30,10 +37,9 @@ function describe(rule, startDay, i18n) {
         else {
             if (days.length === 0 && startDay && startDay.getDay) days = [DAYS[(startDay.getDay() + 6) % 7]];
             var names = days.map(function (d) { return i18n.t("event.repeat.on." + d); }).join(", ");
-            // "раз в 2 недели · пн, ср": the days of an interval said too,
-            // once there is more than one (B7).
+            // Explicit weekdays matter even if a single day differs from DTSTART.
             var short = days.map(function (d) { return i18n.dayName((DAYS.indexOf(d) + 1) % 7).toLowerCase(); }).join(", ");
-            out = n > 1 ? i18n.count(n, "event.repeat.everyNWeeks") + (p.BYDAY && days.length > 1 ? " · " + short : "")
+            out = n > 1 ? i18n.count(n, "event.repeat.everyNWeeks") + (p.BYDAY ? " · " + short : "")
                         : i18n.t("event.repeat.weeklyOn").arg(names);
         }
     } else if (p.FREQ === "MONTHLY") {

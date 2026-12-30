@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
+import "MarkdownSource.js" as Source
 import TodoCpp
 
 // Ctrl+Tab in Notes (dogfood 2026-10-20): the notes opened last, as a
@@ -15,12 +16,14 @@ Popup {
 
     // [{ id, title, folder, fresh }], the open note first.
     property var entries: []
+    readonly property var _hints: root.opened && root._drawn ? Source.noteHints(root.entries, AppController.notes) : ({})
     property int index: 0
     // The modifiers of the key that opened it: letting go of all of them
     // opens the marked note. None (a bare key bound): it opens at once.
     property int holdModifiers: Qt.ControlModifier
     property bool _drawn: false
     property Item _returnFocus: null
+    property string _owner: ""
 
     signal chosen(string noteId)
 
@@ -28,6 +31,7 @@ Popup {
     function start(direction: int, holdMods: int): bool {
         const list = AppController.recentNotes(12);
         if (list.length < 2) return false;
+        root._owner = AppController.activeProfileId;
         root.entries = list;
         root.holdModifiers = holdMods;
         root.index = direction < 0 ? list.length - 1 : 1;
@@ -50,7 +54,8 @@ Popup {
         const e = root.entries[root.index];
         root._returnFocus = null;
         root.close();
-        if (e) root.chosen(e.id);
+        if (e && root._owner === AppController.activeProfileId && AppController.notes.indexOfId(e.id) >= 0)
+            root.chosen(e.id);
     }
     function cancel() {
         if (!root.opened) return;
@@ -63,6 +68,16 @@ Popup {
         return (key === Qt.Key_Control && (root.holdModifiers & Qt.ControlModifier))
             || (key === Qt.Key_Alt && (root.holdModifiers & Qt.AltModifier))
             || (key === Qt.Key_Meta && (root.holdModifiers & Qt.MetaModifier));
+    }
+
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() {
+            if (root._owner === AppController.activeProfileId) return;
+            root._returnFocus = null;
+            root.close();
+            root.entries = [];
+        }
     }
 
     Timer {
@@ -78,9 +93,9 @@ Popup {
     onClosed: drawTimer.stop()
     opacity: root._drawn ? 1 : 0
     padding: Theme.spXs
-    width: Math.min(Theme.px(420), (root.parent ? root.parent.width : Theme.px(420)) - 2 * Theme.spLg)
+    width: Theme.popupWidth(Theme.px(420), root.parent)
     x: root.parent ? Math.round((root.parent.width - root.width) / 2) : 0
-    y: Theme.px(72)
+    y: root.parent ? Math.min(Theme.px(72), Math.max(Theme.spSm, (root.parent.height - height) / 2)) : Theme.spSm
 
     background: PopupSurface {}
 
@@ -94,6 +109,11 @@ Popup {
         Keys.onShortcutOverride: (event) => { event.accepted = true; }
         Keys.onPressed: (event) => {
             event.accepted = true;
+            // The opening shortcut is disabled while this popup has focus.
+            // Its next press still advances, even with a custom keymap.
+            const matches = id => AppController.keyMatches(id, event.key, event.modifiers, event.text, event.nativeScanCode);
+            if (matches("notes.recentBack")) { root.step(-1); return; }
+            if (matches("notes.recent")) { root.step(1); return; }
             const back = event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier) !== 0;
             switch (event.key) {
             case Qt.Key_Tab:
@@ -131,6 +151,7 @@ Popup {
         }
 
         Text {
+            id: headline
             width: content.width
             leftPadding: Theme.spSm
             topPadding: Theme.spXs
@@ -140,7 +161,18 @@ Popup {
             color: Theme.textDim
             font.pixelSize: Theme.fsXs
         }
-        Repeater {
+        ListView {
+            id: recent
+            objectName: "note-switcher-list"
+            width: content.width
+            height: Math.min(Theme.px(30) * count, Math.max(Theme.px(30),
+                (root.parent ? root.parent.height : Theme.px(460)) - headline.height - 2 * (root.padding + Theme.spSm)))
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            keyNavigationEnabled: false
+            currentIndex: root.index
+            highlightMoveDuration: 0
+            ScrollBar.vertical: ThinScrollBar { cue: true }
             model: root.entries
             delegate: Rectangle {
                 id: row
@@ -148,7 +180,7 @@ Popup {
                 required property int index
                 readonly property bool marked: row.index === root.index
                 objectName: "note-switcher-row"
-                width: content.width
+                width: recent.width
                 height: Theme.px(30)
                 radius: Theme.radiusSm
                 color: row.marked ? Theme.rowHighlight : "transparent"
@@ -181,7 +213,9 @@ Popup {
                     anchors.rightMargin: Theme.spSm
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: row.modelData.folder
+                    text: root._hints[row.modelData.id] || row.modelData.folder
+                    width: Math.min(implicitWidth, row.width * 0.4)
+                    elide: Text.ElideMiddle
                     color: Theme.textDim
                     font.pixelSize: Theme.fsXs
                 }

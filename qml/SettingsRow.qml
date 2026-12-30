@@ -76,7 +76,7 @@ Item {
     // a search is on and the row does not match, so it steps back; 0 — no
     // search. SettingsView writes it.
     property int searchMark: 0
-    opacity: searchMark < 0 ? 0.45 : 1
+    opacity: searchMark < 0 && !activeFocus ? 0.92 : 1
     Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
 
     function pulseArrival() { arrivalSpot.trigger(); }
@@ -91,7 +91,12 @@ Item {
     onControlChanged: if (row.control) row.control.parent = row
     Component.onCompleted: if (row.control) row.control.parent = row
 
-    readonly property bool hasTip: row.hint.length > 0
+    // A short explanation fits under the label on a large display. Keep
+    // longer help on demand, and always give a live status precedence.
+    readonly property bool inlineHint: width >= Theme.px(710) && Window.height >= Theme.px(760)
+        && row.hint.length > 0 && row.hint.length <= 78 && !row.status.length && !row.tipOpen
+    readonly property bool hasTip: row.hint.length > 0 && !row.inlineHint
+    readonly property string explanation: row.hint.charAt(0).toUpperCase() + row.hint.slice(1)
     function toggleTip() { if (row.hasTip) row.tipOpen = !row.tipOpen; }
     // F1 from anywhere on the row (its control has the keyboard); Esc
     // closes an open tip before it does anything else.
@@ -108,7 +113,15 @@ Item {
     TapHandler {
         enabled: row.clickable
         // Only the row itself: a press on its open tip reads, not toggles.
-        onTapped: (eventPoint) => { if (eventPoint.position.y <= head.y + head.height + row.vpad) row.clicked(); }
+        onTapped: eventPoint => {
+            if (eventPoint.position.y > head.y + head.height + row.vpad) return;
+            if (tipButton.visible) {
+                const p = row.mapToItem(tipButton, eventPoint.position.x, eventPoint.position.y);
+                const margin = Math.max(0, (Theme.px(24) - tipButton.width) / 2);
+                if (p.x >= -margin && p.x <= tipButton.width + margin && p.y >= -margin && p.y <= tipButton.height + margin) return;
+            }
+            row.clicked();
+        }
     }
     HoverHandler {
         enabled: row.clickable
@@ -116,7 +129,7 @@ Item {
     }
     readonly property bool stacked: width > 0 && width < stackBelow
     readonly property bool hasLabel: label.length > 0 || hint.length > 0 || status.length > 0
-    readonly property int vpad: Theme.px(12)
+    readonly property int vpad: Theme.px(Window.height > 0 && Window.height < Theme.px(625) ? 8 : 12)
     // Every one-line row is the same height whatever its control (a switch,
     // a slider, a 30px segmented control), so a group reads as an even list.
     readonly property int minContent: Theme.px(22)
@@ -230,7 +243,7 @@ Item {
                         color: Theme.text
                         font.pixelSize: Theme.fsMd
                         font.weight: Theme.fwBody
-                        wrapMode: width > 0 && width < natural - 1 ? Text.WordWrap : Text.NoWrap
+                        wrapMode: width > 0 && width < natural - 1 ? Text.Wrap : Text.NoWrap
                     }
                     // The "?" that holds the explanation; built only on a row
                     // that has one (Keys alone lists ~150 rows).
@@ -273,14 +286,14 @@ Item {
                 }
                 Text {
                     objectName: "settings-row-status"
-                    visible: row.status.length > 0
+                    visible: row.status.length > 0 || row.inlineHint
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
-                    text: row.status
+                    text: row.inlineHint ? row.explanation : row.status
                     color: row.hintColor
                     font.pixelSize: Theme.fsSm
                     lineHeight: 1.15
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                 }
             }
 
@@ -322,11 +335,11 @@ Item {
                 width: Math.min(implicitWidth, row.width - 2 * Theme.spLg)
                 // A sentence, though a hint may start lower-case.
                 textFormat: Text.PlainText
-                text: row.hint.charAt(0).toUpperCase() + row.hint.slice(1)
+                text: row.explanation
                 color: Theme.textMuted
                 font.pixelSize: Theme.fsSm
                 lineHeight: 1.15
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
             }
         }
     }

@@ -37,6 +37,38 @@ function atEdge(field, event) {
     return true;
 }
 
+function scrollToY(flick, targetY) {
+    if (flick.moving) flick.cancelFlick();
+    flick.contentY = Math.max(flick.originY, Math.min(flick.originY + flick.contentHeight - flick.height, targetY));
+}
+
+// In a Flickable the TextArea can be as tall as the whole document. Page
+// through the viewport instead, leaving one visual row of context. Preserve
+// Shift's anchor across reversals and leave Ctrl+PgUp/PgDn to the note list.
+function pageByKey(flick, event, field) {
+    const up = event.key === Qt.Key_PageUp;
+    if ((!up && event.key !== Qt.Key_PageDown) || !flick || flick.height < 1 || field.inputMethodComposing) return false;
+    const mods = event.modifiers & ~Qt.KeypadModifier;
+    if (mods !== Qt.NoModifier && mods !== Qt.ShiftModifier) return false;
+    const caret = field.cursorRectangle;
+    const line = Math.max(1, caret.height);
+    const y = Math.max(0, Math.min(flick.height - line, field.mapToItem(flick, 0, caret.y).y));
+    const delta = (up ? -1 : 1) * Math.max(line, flick.height - line);
+    const hit = field.mapFromItem(flick, 0, y + delta + line / 2).y;
+    const next = hit < 0 ? 0 : hit >= field.height ? field.length
+               : Math.max(0, Math.min(field.length, field.positionAt(caret.x, hit)));
+    if (mods === Qt.ShiftModifier) {
+        const anchor = field.cursorPosition === field.selectionStart ? field.selectionEnd : field.selectionStart;
+        field.select(anchor, next);
+    } else {
+        field.deselect();
+        field.cursorPosition = next;
+    }
+    scrollToY(flick, flick.contentY + field.mapToItem(flick, 0, field.positionToRectangle(next).y).y - y);
+    event.accepted = true;
+    return true;
+}
+
 // Only inspect the line around the caret when the context menu opens.
 // The controller separately checks that the id exists in the attachment store.
 function attachmentAt(field) {
@@ -49,4 +81,33 @@ function attachmentAt(field) {
         if (hit.index <= pos - start && pos - start <= links.lastIndex) return hit[1];
     }
     return "";
+}
+
+// Move only the nearest overflowing form into view after keyboard focus
+// changes. Editors can be taller than a page. For those, reveal the
+// insertion point, respecting a scrollable editor's own viewport.
+function revealField(flick, field, padding) {
+    if (!flick || !field || !field.visible || flick.height < 1 || flick.contentHeight <= flick.height) return;
+    let item = field;
+    let inner = field;
+    while (item && item !== flick.contentItem) {
+        if (item !== field && item.contentY !== undefined && item.contentHeight !== undefined)
+            inner = item;
+        item = item.parent;
+    }
+    if (!item) return;
+    const edge = Math.min(flick.height / 4, padding || 0);
+    let start = inner.mapToItem(item, 0, 0).y;
+    let extent = inner.height;
+    if (extent > flick.height - 2 * edge) {
+        if (field.cursorRectangle) {
+            start = field.mapToItem(item, 0, field.cursorRectangle.y).y;
+            extent = field.cursorRectangle.height;
+        } else extent = Math.min(extent, flick.height - 2 * edge);
+    }
+    const end = start + extent + edge;
+    const target = start - edge < flick.contentY ? start - edge
+                 : end > flick.contentY + flick.height ? end - flick.height : flick.contentY;
+    const y = Math.max(flick.originY, Math.min(flick.originY + flick.contentHeight - flick.height, target));
+    if (Math.abs(flick.contentY - y) > 0.5) flick.contentY = y;
 }

@@ -137,6 +137,64 @@ TestCase {
         compare(AppController.noteBody(id), "# Chord probe\n\nbody line", "nothing typed into the note");
     }
 
+    function test_follow_note_page_task_then_back_and_forward_without_losing_a_pending_edit() {
+        const owner = AppController.activeProfileId;
+        const task = AppController.newTaskDraft("todo");
+        task._isNew = true;
+        task.title = "Retry the same request";
+        verify(AppController.saveTask(task));
+        const page = AppController.newDocPage("Gateway contract");
+        try {
+            const pageBody = "# Gateway contract\n\n[Retry](" + AppController.taskDeepLink(task.id) + ")\n\nDraft";
+            AppController.setDocPageBody(page, pageBody);
+            const address = AppController.docPageDeepLink(page);
+            verify(address.startsWith("tabless://doc/"));
+            verify(address.includes("profile=" + encodeURIComponent(owner)));
+            const source = "# Still investigating\n\n[Contract](" + address + ")\n\nCheck trace";
+            const from = note("Still investigating", source);
+            openNote(from);
+            function follow(name) {
+                const root = byName(name);
+                verify(root && root.visible);
+                tryVerify(() => !!byName("mdLinkStop", root));
+                const stop = byName("mdLinkStop", root);
+                stop.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+            }
+            follow("notes-live");
+            tryCompare(AppController, "currentView", "docs");
+            tryCompare(AppController, "activeDocPageId", page);
+            tryVerify(() => !!byName("docs-page-link") && byName("docs-page-link").visible);
+            const blocks = byName("docpage-live");
+            tryVerify(() => !!byName("mdLinkStop", blocks));
+            blocks.editLine(4, false);
+            tryCompare(blocks.editor, "activeFocus", true);
+            blocks.editor.insert(blocks.editor.length, " corrected");
+            follow("docpage-live");
+            const ticket = findChild(tc.win, "task-doc");
+            tryCompare(ticket, "opened", true);
+            compare(ticket.taskId, task.id);
+            tc.win.mouseNav(-1);
+            tryCompare(ticket, "visible", false);
+            compare(AppController.currentView, "docs");
+            compare(AppController.activeDocPageId, page);
+            tc.win.mouseNav(-1);
+            tryCompare(AppController, "currentView", "notes");
+            compare(AppController.activeNoteId, from);
+            compare(AppController.noteBody(from), source);
+            compare(AppController.docPageBody(page), pageBody + " corrected");
+            tc.win.mouseNav(1);
+            tryCompare(AppController, "currentView", "docs");
+            compare(AppController.activeDocPageId, page);
+        } finally {
+            const doc = findChild(tc.win, "task-doc");
+            if (doc && doc.visible) doc.close();
+            AppController.currentView = "board";
+            AppController.deleteDocPage(page);
+            AppController.deleteTask(task.id);
+        }
+    }
+
     function test_a_letter_that_is_no_key_still_writes() {
         const id = note("Type probe", "# Type probe\n\nfirst");
         openNote(id);
@@ -163,6 +221,51 @@ TestCase {
         verify(inside("note-list") && !tc.win._typing, "Esc 3 stays on the list, " + focusName());
         keyClick(Qt.Key_Escape); wait(100);
         verify(inside("note-list") && !tc.win._typing, "Esc 4 stays on the list, " + focusName());
+    }
+
+    function test_docs_cursor_menu_preserves_the_highlight_and_f2_edits_a_snippet() {
+        const old = AppController.docsState;
+        const a = AppController.newDocPage("Payments service");
+        const b = AppController.newDocPage("Refund workflow");
+        try {
+            AppController.docsState = JSON.stringify({ snippets: [{title: "Local cmd", lang: "sh", code: "make check"}] });
+            AppController.currentView = "docs";
+            tryVerify(() => !!tc.win.activeViewItem() && tc.win.activeViewItem().docs === true);
+            const nv = tc.win.activeViewItem();
+            nv.openPage(a);
+            const pane = findChild(nv, "notes-list-pane");
+            const list = findChild(pane, "note-list");
+            pane.rebuildNow();
+            pane.focusList();
+            tryCompare(list, "activeFocus", true);
+            const destination = pane.displayRows.findIndex(r => r.id === b);
+            verify(destination >= 0);
+            keyClick(destination > list.currentIndex ? Qt.Key_Down : Qt.Key_Up);
+            const target = pane.listTarget();
+            verify(!!target && target.id !== a);
+            compare(nv.pageId, a);
+            nv.openCursorMenu();
+            tryVerify(() => tc.win._focusInPopup);
+            compare(pane.listTarget().id, target.id);
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !tc.win._focusInPopup);
+            nv.selectDocTab("snippet");
+            pane.rebuildNow();
+            pane.focusList();
+            tryCompare(list, "activeFocus", true);
+            compare(nv.pageId, "");
+            keyClick(Qt.Key_F2);
+            const form = findChild(pane, "knowledge-doc-dialog");
+            tryCompare(form, "opened", true);
+            compare(form.at.title, "Local cmd");
+            keyClick(Qt.Key_Escape);
+            tryCompare(form, "visible", false);
+        } finally {
+            AppController.currentView = "board";
+            AppController.deleteDocPage(a);
+            AppController.deleteDocPage(b);
+            AppController.docsState = old;
+        }
     }
 
     function test_u_brings_back_a_note_deleted_from_the_list() {

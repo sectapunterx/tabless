@@ -22,6 +22,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import TodoCpp
+import "Reschedule.js" as Resched
 
 Popup {
     PopupArrival { popup: pop; dialog: false }
@@ -55,6 +56,8 @@ Popup {
     property bool requireTime: false
     // The chosen hour, -1 = no time ("без времени").
     property int hour: -1
+    property int minute: 0
+    property var excludedTaskIds: []
     signal pickedAt(date value, bool timed)
     property bool _inTimes: false
 
@@ -67,7 +70,18 @@ Popup {
         return true;
     }
     // Moves the highlighted day and keeps the grid on its month.
+    property int _stickyDay: 0
+    function _clamp(d) {
+        if (Resched.valid(pop.minimumDate) && Resched.dayOf(d) < Resched.dayOf(pop.minimumDate))
+            return Resched.dayOf(pop.minimumDate);
+        if (Resched.valid(pop.maximumDate) && Resched.dayOf(d) > Resched.dayOf(pop.maximumDate))
+            return Resched.dayOf(pop.maximumDate);
+        return d;
+    }
     function _moveTo(d) {
+        d = pop._clamp(d);
+        pop._stickyDay = 0;
+        if (!dateEntry.activeFocus) dateEntry.clear();
         if (!pop._inRange(d)) return;
         pop.selected = d;
         pop._month = d.getMonth();
@@ -77,15 +91,20 @@ Popup {
         const s0 = pop.selected;
         pop._moveTo(new Date(s0.getFullYear(), s0.getMonth(), s0.getDate() + n));
     }
+    function _pagedDate(n) {
+        return pop._clamp(Resched.monthStep(new Date(pop._year, pop._month, 1), n,
+            pop._stickyDay || pop.selected.getDate()));
+    }
     function _moveMonths(n) {
-        const s0 = pop.selected;
-        const last = new Date(s0.getFullYear(), s0.getMonth() + n + 1, 0).getDate();
-        pop._moveTo(new Date(s0.getFullYear(), s0.getMonth() + n, Math.min(s0.getDate(), last)));
+        const wanted = pop._stickyDay || pop.selected.getDate();
+        pop._moveTo(pop._pagedDate(n));
+        pop._stickyDay = wanted;
     }
     function _pick(d) {
         if (!pop._inRange(d)) return;
         if (pop.withTimes) {
-            const day = new Date(d.getFullYear(), d.getMonth(), d.getDate(), pop.hour >= 0 ? pop.hour : 0, 0, 0);
+            const day = new Date(d.getFullYear(), d.getMonth(), d.getDate(),
+                pop.hour >= 0 ? pop.hour : 0, pop.hour >= 0 ? pop.minute : 0, 0);
             pop.pickedAt(day, pop.hour >= 0);
         } else {
             pop.picked(d);
@@ -94,6 +113,7 @@ Popup {
     }
     function _pickHour(h) {
         pop.hour = h;
+        pop.minute = 0;
         pop._pick(pop.selected);
     }
 
@@ -122,25 +142,18 @@ Popup {
         return a && b && a.getFullYear() === b.getFullYear()
             && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
     }
-    function _step(delta) {
-        let m = _month + delta, y = _year;
-        if (m < 0) { m = 11; y--; } else if (m > 11) { m = 0; y++; }
-        _month = m; _year = y;
-    }
+    function _step(delta) { pop._moveMonths(delta); }
 
     // The hours of the chosen day: the work day, each { hour, busy }.
     readonly property var _hours: pop.withTimes && pop.opened ? pop.hoursOf(pop.selected) : []
     function hoursOf(d) {
-        const day = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-        const occ = AppController.eventOccurrences(day, day);
+        const occupied = Resched.busyBlocks(AppController, d, pop.excludedTaskIds);
         const a = Math.max(0, AppController.workdayStart);
         const b = Math.max(a + 1, Math.min(24, AppController.workdayEnd));
         const out = [];
         for (let h = a; h < b; h++) {
-            let busy = false;
-            for (let i = 0; i < occ.length; i++)
-                if (!occ[i].allDay && occ[i].start < h + 1 && occ[i].end > h) busy = true;
-            out.push({ hour: h, busy: busy });
+            const conflict = Resched.firstConflict(occupied, h, h + 1);
+            out.push({ hour: h, busy: !!conflict, conflict: conflict ? conflict.title : "" });
         }
         return out;
     }
@@ -149,18 +162,22 @@ Popup {
         if (hs.length === 0) return;
         // -1 ("без времени") sits after the last hour.
         let i = pop.hour < 0 ? hs.length : hs.findIndex(x => x.hour === pop.hour);
-        if (i < 0) i = 0;
+        if (i < 0) i = pop.hour < hs[0].hour ? -1 : hs.length;
         i = Math.max(0, Math.min(pop.requireTime ? hs.length - 1 : hs.length, i + n));
         pop.hour = i === hs.length ? -1 : hs[i].hour;
+        pop.minute = 0;
     }
 
     // Open the popup, seeding the grid from `d` (a JS Date; null → today) and
     // anchoring it under `anchor` when given. `timed`: `d` carries an hour.
     function openAt(d, anchor, timed) {
-        selected = (d && !isNaN(d.getTime())) ? d : new Date();
+        const seed = Resched.valid(d) ? d : new Date();
+        selected = pop._clamp(seed);
         _month = selected.getMonth();
         _year = selected.getFullYear();
-        hour = timed === true ? selected.getHours() : requireTime ? AppController.workdayStart : -1;
+        hour = timed === true ? seed.getHours() : requireTime ? AppController.workdayStart : -1;
+        minute = timed === true ? seed.getMinutes() : 0;
+        _stickyDay = 0;
         _inTimes = false;
         dateEntry.clear();
         if (anchor !== undefined && anchor !== null)
@@ -172,11 +189,24 @@ Popup {
     modal: true
     dim: false
     focus: true
-    padding: Theme.spLg
+    margins: Theme.spSm
+    padding: pop._tight ? Theme.spSm : Theme.spLg
+    readonly property real _availableWidth: Theme.popupWidth(Theme.px(560), Overlay.overlay)
+    readonly property real _availableHeight: Theme.popupHeight(Theme.px(415), Overlay.overlay)
+    readonly property bool _tight: _availableWidth < Theme.px(withTimes ? 505 : 335) || _availableHeight < Theme.px(385)
+    readonly property real _timesWidth: Math.min(Theme.px(150), _availableWidth * 0.33)
+    readonly property real _cellWidth: Math.max(Theme.px(23), Math.min(Theme.px(40),
+        Math.floor((_availableWidth - (withTimes ? 4 * padding + 1 + _timesWidth : 2 * padding)) / 7)))
+    readonly property real _cellHeight: Math.max(Theme.px(23), Math.min(Theme.px(32),
+        Math.floor((_availableHeight - 2 * padding - Theme.px((withTimes ? 67 : 112) + (allowTyping ? 49 : 0))) / 6)))
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { if (pop.visible) pop.close(); }
+    }
     background: PopupSurface {}
 
     contentItem: RowLayout {
-        spacing: Theme.spLg
+        spacing: pop.padding
 
         ColumnLayout {
             spacing: Theme.spSm
@@ -240,7 +270,6 @@ Popup {
                     case Qt.Key_Backtab:
                         if (!pop.withTimes) return;
                         pop._inTimes = true;
-                        if (pop.hour < 0 && pop._hours.length > 0) pop.hour = pop._hours[0].hour;
                         break;
                     case Qt.Key_Return:
                     case Qt.Key_Enter: pop._pick(pop.selected); break;
@@ -263,11 +292,10 @@ Popup {
                 Layout.fillWidth: true
                 visible: pop.allowTyping
                 selectByMouse: true
-                maximumLength: 10
                 placeholderText: I18n.t("calendar.typeDate")
                 Accessible.name: placeholderText
                 background: FieldFrame {}
-                color: text.length === 10 && !pop.typedDate(text) ? Theme.danger : Theme.text
+                color: text.trim().length >= 10 && !pop.typedDate(text) ? Theme.danger : Theme.text
                 onTextChanged: {
                     const day = pop.typedDate(text);
                     if (day) pop._moveTo(day);
@@ -294,6 +322,7 @@ Popup {
                         const m = I18n.monthName(pop._month);
                         return m.charAt(0).toUpperCase() + m.slice(1) + " " + pop._year;
                     }
+                    elide: Text.ElideRight
                     color: Theme.text
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsMd
@@ -307,6 +336,7 @@ Popup {
                         required property var modelData
                         implicitWidth: Theme.chipH; implicitHeight: Theme.chipH
                         radius: Theme.radiusMd
+                        opacity: navMA.enabled ? 1 : 0.4
                         color: navMA.hovered ? Theme.panel3 : "transparent"
                         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                         Icon { anchors.centerIn: parent; name: navBtn.modelData.icon; color: Theme.textMuted }
@@ -315,7 +345,8 @@ Popup {
                             objectName: "date-picker-" + navBtn.modelData.id
                             label: I18n.t("month." + navBtn.modelData.id)
                             tip: I18n.t("month." + navBtn.modelData.id) + "  " + navBtn.modelData.key
-                            onActivated: pop._step(navBtn.modelData.step)
+                            enabled: !pop._sameDay(pop.selected, pop._pagedDate(navBtn.modelData.step))
+                            onActivated: { pop._step(navBtn.modelData.step); keyCatcher.forceActiveFocus(); }
                         }
                     }
                 }
@@ -326,7 +357,7 @@ Popup {
                     model: 7
                     delegate: Text {
                         required property int index
-                        width: Theme.px(40)
+                        width: pop._cellWidth
                         horizontalAlignment: Text.AlignHCenter
                         textFormat: Text.PlainText
                         text: I18n.dayName((pop._firstDow + index) % 7)
@@ -352,7 +383,7 @@ Popup {
                         readonly property bool isSel: pop._sameDay(cell.date, pop.selected)
                         readonly property bool isToday: pop._sameDay(cell.date, new Date())
                         readonly property bool allowed: pop._inRange(cell.date)
-                        width: Theme.px(40); height: Theme.px(32)
+                        width: pop._cellWidth; height: pop._cellHeight
                         opacity: !cell.allowed ? 0.18 : 1
                         Rectangle {
                             anchors.fill: parent
@@ -445,14 +476,15 @@ Popup {
             visible: pop.withTimes
             objectName: "date-picker-hours"
             Layout.alignment: Qt.AlignTop
-            Layout.preferredWidth: Theme.px(150)
+            Layout.preferredWidth: pop._timesWidth
             Layout.preferredHeight: grid.height + Theme.chipH * 2
             spacing: Theme.spXs
             Text {
                 objectName: "date-picker-hours-title"
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
-                text: I18n.fmtDate(pop.selected, "weekdayDay") + " · " + I18n.t("datePicker.free")
+                text: I18n.fmtDate(pop.selected, "weekdayDay") + (pop.hour < 0 ? ""
+                    : " · " + I18n.fmtTime(new Date(2000, 0, 1, pop.hour, pop.minute)))
                 color: Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsXs
@@ -463,6 +495,7 @@ Popup {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                 model: pop._hours
                 currentIndex: pop._hours.findIndex(x => x.hour === pop.hour)
                 onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
@@ -504,6 +537,8 @@ Popup {
                     ClickArea {
                         id: slotMA
                         label: AppController.eventHourLabel(slot.modelData.hour)
+                            + (slot.modelData.busy ? " · " + I18n.t("datePicker.busy") : "")
+                        tip: slot.modelData.conflict || ""
                         onActivated: pop._pickHour(slot.modelData.hour)
                     }
                 }

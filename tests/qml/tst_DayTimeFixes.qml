@@ -60,6 +60,203 @@ TestCase {
         return createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', view || host);
     }
 
+    function test_schedule_keeps_minutes_and_rejects_stale_or_invalid_input() {
+        const when = tc.probeDay();
+        when.setHours(14, 37);
+        const id = tc.addTask("Move me", { scheduledAt: when, scheduledHasTime: true });
+        const pop = createTemporaryQmlObject('import TodoCpp; SchedulePopup { }', host);
+        let picked = "";
+        pop.pickDateRequested.connect((d, timed) => picked = timed ? Qt.formatTime(d, "hh:mm") : "untimed");
+        pop.openFor([id], "scheduled");
+        tryCompare(pop, "opened", true);
+        pop.pickDate();
+        compare(picked, "14:37");
+        verify(!pop.applyDate(new Date(NaN), false));
+        compare(AppController.taskById(id).scheduledAt.getMinutes(), 37);
+        const changed = new Date(when.getTime() + 60000);
+        verify(AppController.rescheduleTask(id, "scheduled", changed, true));
+        verify(!pop.applyDate(when, true));
+        compare(AppController.taskById(id).scheduledAt.getMinutes(), 38);
+        verify(pop._stale);
+        pop.close();
+    }
+
+    function test_edit_keeps_relative_alert_and_a_concurrent_alarm_change() {
+        const plan = tc.probeDay();
+        plan.setHours(16, 45);
+        const id = tc.addTask("Review before release", {scheduledAt: plan, scheduledHasTime: true});
+        verify(AppController.setTaskReminder(id, "15 min before"));
+        const edit = Object.assign({}, AppController.taskById(id), {_originalId: id, priority: "P0"});
+        verify(AppController.saveTask(edit));
+        const task = AppController.taskById(id);
+        compare(task.remindLead, 15);
+        compare(task.remindFireAt.getTime(), plan.getTime() - 15 * 60000);
+        verify(!task.reminder);
+        const stale = Object.assign({}, task, {_originalId: id, priority: "P1"});
+        verify(AppController.setTaskReminder(id, "tomorrow 11:15"));
+        const alarm = AppController.taskById(id).remindAt;
+        verify(AppController.saveTask(stale));
+        compare(AppController.taskById(id).remindAt.getTime(), alarm.getTime());
+        stale.remindAt = plan;
+        verify(!AppController.saveTask(stale));
+        compare(AppController.taskById(id).remindAt.getTime(), alarm.getTime());
+    }
+
+    function test_rescheduling_a_reminder_never_moves_its_plan_or_deadline() {
+        const original = tc.probeDay();
+        original.setHours(14, 37);
+        const plan = new Date(original.getTime() + 3600000);
+        const due = new Date(plan.getTime() + 3600000);
+        const id = tc.addTask("Review pipeline", {reminder: true, remindAt: original,
+            scheduledAt: plan, scheduledHasTime: true, dueAt: due, dueHasTime: true});
+        const ordinary = tc.addTask("Release", {remindAt: original});
+        const pop = createTemporaryQmlObject('import TodoCpp; SchedulePopup { }', host);
+        let picked = "";
+        pop.pickDateRequested.connect((d, timed) => picked = timed ? Qt.formatTime(d, "hh:mm") : "untimed");
+        pop.openFor([id], "scheduled");
+        tryCompare(pop, "opened", true);
+        verify(!!pop.reminder);
+        pop.pickDate();
+        compare(picked, "14:37");
+        const input = findChild(pop.contentItem, "schedule-input");
+        input.text = "tomorrow";
+        verify(!pop.apply());
+        verify(!pop.applyDate(new Date(Date.now() - 60000), true));
+        verify(pop.visible);
+        compare(AppController.taskById(id).remindAt.getTime(), original.getTime());
+        input.text = "tomorrow 16:20";
+        verify(pop.parsed.timed);
+        const at = pop.parsed.when;
+        verify(pop.resultText().includes(I18n.fmtTime(at)));
+        compare(pop._clashWith, "");
+        verify(pop.apply());
+        const changed = AppController.taskById(id);
+        compare(changed.remindAt.getTime(), at.getTime());
+        compare(changed.scheduledAt.getTime(), plan.getTime());
+        compare(changed.dueAt.getTime(), due.getTime());
+        AppController.undo();
+        compare(AppController.taskById(id).remindAt.getTime(), original.getTime());
+        pop.openFor([id], "scheduled");
+        verify(AppController.setTaskReminder(id, "tomorrow 11:15"));
+        input.text = "no";
+        verify(!pop.apply());
+        verify(pop._stale);
+        compare(AppController.taskById(id).remindAt.getMinutes(), 15);
+        pop.close();
+        pop.openFor([id], "scheduled");
+        input.text = "no";
+        verify(pop.apply());
+        const cleared = AppController.taskById(id);
+        verify(cleared.reminder && (!cleared.remindAt || isNaN(cleared.remindAt.getTime())));
+        compare(cleared.scheduledAt.getTime(), plan.getTime());
+        pop.openFor([id], "scheduled");
+        verify(pop.applyDate(original, true));
+        compare(AppController.taskById(id).remindAt.getTime(), original.getTime());
+        pop.openFor([id], "due");
+        verify(!pop.reminder);
+        verify(pop.applyDate(at, true));
+        compare(AppController.taskById(id).dueAt.getTime(), at.getTime());
+        compare(AppController.taskById(id).remindAt.getTime(), original.getTime());
+        pop.openFor([id], "plan");
+        verify(!pop.reminder);
+        compare(pop.field, "scheduled");
+        verify(pop.applyDate(due, true));
+        compare(AppController.taskById(id).scheduledAt.getTime(), due.getTime());
+        compare(AppController.taskById(id).remindAt.getTime(), original.getTime());
+        pop.openFor([ordinary], "scheduled");
+        verify(!pop.reminder);
+        verify(pop.applyDate(plan, true));
+        compare(AppController.taskById(ordinary).scheduledAt.getTime(), plan.getTime());
+        compare(AppController.taskById(ordinary).remindAt.getTime(), original.getTime());
+        pop.openFor([id, ordinary], "scheduled");
+        verify(!pop.reminder && pop.multiple);
+        pop.close();
+    }
+
+    function test_sequence_shows_each_start_and_conflicts_uses_one_undo_and_shares_deadlines() {
+        const day = tc.probeDay();
+        day.setHours(10, 0, 0, 0);
+        const first = tc.addTask("Review changes", {estimateMinutes: 45});
+        const second = tc.addTask("Publish release", {estimateMinutes: 30});
+        const meeting = tc.addEvent("Design review", day, 11, 12);
+        const pop = createTemporaryQmlObject('import TodoCpp; SchedulePopup { }', host);
+        pop.openFor([first, second, first], "scheduled");
+        tryCompare(pop, "opened", true);
+        verify(pop.applyDate(day, true));
+        compare(pop.sequence.length, 2);
+        compare(pop.sequence[1].offset, 45);
+        compare(pop._minutes, 75);
+        verify(pop._clashWith.includes("Design review"));
+        verify(!AppController.taskById(first).scheduledHasTime, "preview before changing anything");
+        const confirm = findChild(pop.contentItem, "schedule-confirm");
+        tryCompare(confirm, "visible", true);
+        // The free-time suggestion and plan list both move the button.
+        // Hit its visible position after Flow and ColumnLayout have settled.
+        waitForPolish(pop.contentItem);
+        waitForRendering(confirm);
+        verify(confirm.enabled);
+        let activated = false;
+        confirm.clicked.connect(() => activated = true);
+        mouseClick(confirm, confirm.width / 2, confirm.height / 2);
+        verify(activated, "the mouse reached the final button position");
+        verify(!pop._stale, "the preview still belongs to this task set");
+        tryCompare(pop, "visible", false);
+        compare(AppController.taskById(first).scheduledAt.getTime(), day.getTime());
+        compare(AppController.taskById(second).scheduledAt.getTime(), day.getTime() + 45 * 60000);
+        compare(AppController.taskById(second).estimateMinutes, 30);
+        compare(AppController.eventById(meeting).start, 11);
+        AppController.undo();
+        tryVerify(() => !AppController.taskById(first).scheduledHasTime);
+        verify(!AppController.taskById(second).scheduledHasTime);
+        for (const field of ["due", "scheduled"]) {
+            pop.openFor([first, second], field);
+            tryCompare(pop, "opened", true);
+            verify(pop.applyDate(day, field === "due"));
+            const input = findChild(pop.contentItem, "schedule-input");
+            compare(input.text, Qt.formatDate(day, "yyyy-MM-dd") + (field === "due" ? " 10:00" : ""));
+            const parsed = pop.read(input.text);
+            compare(parsed.state, "ok");
+            compare(parsed.timed, field === "due");
+            if (parsed.timed) compare(parsed.when.getTime(), day.getTime());
+            keyClick(Qt.Key_Return);
+            tryCompare(pop, "visible", false);
+            for (const id of [first, second]) {
+                const task = AppController.taskById(id);
+                compare(task[field + "At"].getDate(), day.getDate());
+                compare(task[field + "HasTime"], field === "due");
+                if (field === "due") compare(task.dueAt.getTime(), day.getTime());
+            }
+        }
+    }
+
+    function test_busy_view_includes_other_tasks_but_ignores_the_moving_task() {
+        const day = tc.probeDay();
+        day.setHours(10, 0);
+        const id = tc.addTask("Moving", { scheduledAt: day, scheduledHasTime: true, estimateMinutes: 45 });
+        const other = new Date(day);
+        other.setHours(11, 0);
+        tc.addTask("Reserved", { scheduledAt: other, scheduledHasTime: true, estimateMinutes: 30 });
+        const picker = createTemporaryQmlObject('import TodoCpp; DatePickerPopup { withTimes: true }', host);
+        picker.excludedTaskIds = [id];
+        const hours = picker.hoursOf(day);
+        verify(!hours.find(x => x.hour === 10).busy);
+        verify(hours.find(x => x.hour === 11).busy);
+        const pop = createTemporaryQmlObject('import TodoCpp; SchedulePopup { }', host);
+        pop.openFor([id], "scheduled");
+        tryCompare(pop, "opened", true);
+        compare(pop._clash(day, 45), "");
+        compare(pop._clash(other, 30), "Reserved");
+        const free = pop.nearestFree(other, 30);
+        verify(free && free.getTime() >= other.getTime() + 30 * 60000);
+        const late = new Date(other.getTime());
+        late.setHours(16, 21);
+        const next = pop.nearestFree(other, 30, late);
+        verify(!next || next.getTime() >= late.getTime());
+        late.setDate(late.getDate() + 1);
+        compare(pop.nearestFree(other, 30, late), null);
+        pop.close();
+    }
+
     // A1-6, A5-11: the way back names the key bound now, never the timer's T.
     function test_back_to_today_names_the_real_key() {
         const day = tc.probeDay();
@@ -245,9 +442,40 @@ TestCase {
         verify(facts !== I18n.t("today.nothing") || (AppController.endOfDaySummary().closed || []).length === 0, facts);
     }
 
-    // A1-2: the undated link is reached by the cursor, past the last row.
+    // The first task is a normal cursor target. Only the explicit board
+    // action switches views. Enter on the title opens the task in place.
+    function test_first_undated_task_opens_here_or_on_the_board() {
+        AppController.selectedDate = AppController.today;
+        const id = tc.addTask("first undated", {});
+        const v = tc.today();
+        const here = [];
+        const board = [];
+        v.taskClicked.connect(key => here.push(key));
+        v.taskBoardRequested.connect(key => board.push(key));
+        const title = findChild(v, "today-empty-open");
+        const button = findChild(v, "today-first-board");
+        tryVerify(() => title.visible && button.visible);
+        v.moveCursor(0, 0);
+        compare(v.cursorTaskId, id);
+        v.openCursor();
+        compare(here.length, 1);
+        compare(here[0], id);
+        title.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        compare(here.length, 2);
+        compare(here[1], id);
+        compare(board.length, 0);
+        button.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        compare(board.length, 1);
+        compare(board[0], id);
+        compare(here.length, 2);
+    }
+
+    // A1-2: when several tasks need dates, reach the list past the last row.
     function test_the_cursor_reaches_the_undated_link() {
         tc.addTask("undated probe", {});
+        tc.addTask("another undated task", {});
         const v = tc.today();
         const items = v._items();
         compare(items[items.length - 1].kind, "undated");
@@ -325,12 +553,117 @@ TestCase {
         const far = tc.probeDay();   // nothing closed that week
         const d = r.startDay(far, false);
         compare(Math.round((far - d) / 86400000), 7);
-        verify(findChild(r, "weekly-recap-prev") !== null);
-        verify(findChild(r, "recap-keys") !== null);
+        const prev = findChild(r, "weekly-recap-prev");
+        const next = findChild(r, "weekly-recap-next");
+        verify(prev && prev.actionHint.includes("["));
+        verify(next && next.actionHint.includes("]"));
+        r.open();
+        tryCompare(r, "opened", true);
+        const start = new Date(r.weekDay);
+        keyClick(Qt.Key_BracketLeft);
+        tryVerify(() => Math.round((start - r.weekDay) / 86400000) === 7);
+        keyClick(Qt.Key_BracketRight);
+        tryVerify(() => r.weekKey(r.weekDay) === r.weekKey(start));
+        r.close();
     }
 
     // A1-7, A2-12, A6-10, EYES-1, A6-9: four overlapping things in a narrow
     // day do not cascade into slivers; what does not fit is "+N".
+    function test_quarter_hour_titles_share_the_grid_with_reminders_but_not_the_lane() {
+        failOnWarning(/Binding loop detected/);
+        const day = tc.probeDay();
+        const at = new Date(day); at.setHours(14, 0);
+        const task = tc.addTask("Short task", { scheduledAt: at, scheduledHasTime: true, estimateMinutes: 15 });
+        const bell = tc.addTask("Check alerts", { reminder: true, remindAt: at });
+        const meeting = tc.addEvent("Check-in", day, 14.25, 14.5);
+        AppController.selectedDate = day;
+        const grid = createTemporaryQmlObject('import TodoCpp; WeekView { width: 750; height: 465; chrome: false; zoom: "day" }', host);
+        tryVerify(() => grid.flatBlocks.some(b => b.id === task)
+                      && grid.flatReminders.some(r => r.id === bell)
+                      && grid.flatEvents.some(e => e.id === meeting));
+        const block = grid.flatBlocks.find(b => b.id === task);
+        const alarm = grid.flatReminders.find(r => r.id === bell);
+        const event = grid.flatEvents.find(e => e.id === meeting);
+        compare(block.end - block.start, 0.25, "display height never extends work time");
+        const item = findChild(grid, "week-taskblock-" + task);
+        const title = findChild(item, "week-taskblock-title");
+        verify(item.height >= title.implicitHeight, "complete line");
+        verify(item.height - 2 * item.grip >= Theme.px(12), "can open, not only resize");
+        verify(grid.overlaps[block.key].col !== grid.overlaps[event.key].col);
+        verify(grid.overlaps[block.key].col !== grid.overlaps[alarm.key].col);
+        const index = grid._dayItems(0).findIndex(i => i.id === bell);
+        verify(index >= 0);
+        grid._place(0, index);
+        let opened = "";
+        grid.taskClicked.connect(id => opened = id);
+        grid.openCursor();
+        compare(opened, bell);
+        verify(!grid.resizeCursor(1));
+        compare(grid.cursorTaskId, "");
+    }
+
+    function test_day_overflow_opens_the_remaining_tasks_without_reselecting_the_same_day() {
+        const day = tc.probeDay();
+        for (let i = 0; i < 7; ++i)
+            tc.addTask("Deadline " + i + " for a long project name", { dueAt: day, dueHasTime: false, scheduledAt: null });
+        AppController.selectedDate = day;
+        const grid = createTemporaryQmlObject('import TodoCpp; WeekView { width: 550; height: 370; chrome: false; zoom: "day" }', host);
+        tryVerify(() => grid.days.length && grid.days[0].tasks.length === 7);
+        const more = findChild(grid, "week-due-more-0");
+        const menu = findChild(grid, "week-more-menu");
+        verify(more && menu);
+        tryVerify(() => more.visible && more.width > 0);
+        const pos = more.mapToItem(grid, more.width, more.height);
+        verify(pos.x <= grid.width + 1 && pos.y < grid.height);
+        mouseClick(more);
+        tryCompare(menu, "opened", true);
+        compare(menu.rows.length, 7 - grid.visibleChipCount);
+        compare(menu.rows[0].id, grid.days[0].tasks[grid.visibleChipCount].id);
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
+    }
+
+    function test_month_reminder_has_own_cursor_and_does_not_move_the_plan() {
+        const at = tc.probeDay();
+        at.setHours(14, 30);
+        const id = tc.addTask("Check alerts", { reminder: true, remindAt: at, dueAt: at, dueHasTime: true });
+        AppController.selectedDate = at;
+        const grid = createTemporaryQmlObject('import TodoCpp; MonthView { width: 900; height: 660 }', host);
+        const rows = grid._cellItems(grid._selCell);
+        const index = rows.findIndex(it => it.kind === "reminder" && it.id === id);
+        verify(index >= 0);
+        grid._placeIdx(index);
+        compare(grid.cursorTaskId, "");
+        verify(!grid.moveKeyTaskByDays(1));
+        verify(!grid.moveKeyTaskByTime(1));
+        let opened = "";
+        grid.taskClicked.connect(taskId => opened = taskId);
+        grid.openCursor();
+        compare(opened, id);
+        compare(AppController.taskById(id).dueAt.getTime(), at.getTime());
+    }
+
+    function test_only_all_day_events_keep_a_scrollable_grid_and_a_keyboard_target() {
+        const day = tc.probeDay();
+        for (let i = 0; i < 10; ++i)
+            tc.addEvent("Day " + i, day, 0, 24, {allDay:true});
+        AppController.selectedDate = day;
+        const grid = createTemporaryQmlObject('import TodoCpp; WeekView { width: 650; height: 390; chrome: false; zoom: "day" }', host);
+        const strip = findChild(grid, "allday-strip");
+        tryVerify(() => strip.visible && grid.strip.rows >= 10);
+        verify(!grid.weekEmpty);
+        verify(strip.height < grid.height / 3);
+        verify(strip.contentHeight > strip.height);
+        const list = grid._dayItems(0);
+        grid._place(0, list.length - 1);
+        verify(strip.contentY > 0);
+        let shown = "";
+        grid.eventClicked.connect((id, occ) => shown = id);
+        grid.openCursor();
+        compare(shown, list[list.length - 1].id);
+        verify(!grid.resizeCursor(-1));
+    }
+
     function test_week_folds_lanes_that_do_not_fit() {
         const day = tc.probeDay();
         tc.addEvent("Standup", day, 9, 9.5);

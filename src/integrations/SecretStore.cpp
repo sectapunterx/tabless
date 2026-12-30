@@ -1,6 +1,7 @@
 #include "integrations/SecretStore.h"
 #include "platform/Brand.h"
 #include "platform/Paths.h"
+#include "storage/LocalReset.h"
 
 #include <QDebug>
 #include <QFile>
@@ -103,6 +104,25 @@ SecretStore::SecretStore(QObject* parent) : SecretStore(systemBackend(), parent)
 }
 
 SecretStore::SecretStore(std::unique_ptr<CredentialBackend> backend, QObject* parent) : QObject(parent), m_backend(std::move(backend)) {
+  m_service = kService;
+  const QFileInfo stamp(QDir(heap::paths::dataDir()).filePath(QString::fromLatin1(heap::storage::kCredentialScopeFile)));
+  if(stamp.exists() || stamp.isSymLink() || stamp.isJunction()) {
+    // Only an explicitly reset installation has a fresh local identity.
+    // Its primary account must not inherit any earlier primary credential.
+    QFile file(stamp.absoluteFilePath());
+    const auto id = stamp.isFile() && !stamp.isSymLink() && !stamp.isJunction() && !stamp.isAlias() && !stamp.isShortcut() &&
+                            file.open(QIODevice::ReadOnly)
+                        ? file.read(37)
+                        : QByteArray();
+    const auto parsed = QUuid::fromString(QString::fromLatin1(id));
+    if(parsed.isNull() || parsed.toString(QUuid::WithoutBraces).toLatin1() != id) {
+      // A damaged stamp is not permission to load the pre-reset identity.
+      m_backend.reset();
+      return;
+    }
+    m_service += QLatin1Char('.') + QString::fromLatin1(id);
+    return;
+  }
   QFile file(fallbackPath());
   if(!file.open(QIODevice::ReadOnly)) {
     return;
@@ -225,7 +245,7 @@ void SecretStore::store(const QString& key) {
     finishWrite(key, revision, QStringLiteral("Credential too large for the keychain"));
     return;
   }
-  const auto previous = m_chunks.value(kService + QLatin1Char('/') + key);
+  const auto previous = m_chunks.value(m_service + QLatin1Char('/') + key);
   const bool split = parts.size() > 1 || value.startsWith(kChunkMarker);
   const QString generation = split ? QUuid::createUuid().toString(QUuid::Id128) : QString();
   const QString prefix = key + QLatin1Char('#') + generation;
@@ -233,24 +253,24 @@ void SecretStore::store(const QString& key) {
   const QString marker = split ? kChunkMarker + QString::number(count) + QLatin1Char(':') + generation : value;
   const auto publish = [this, key, revision, previous, count, prefix, marker, value]() {
     if(m_revision.value(key) != revision) {
-      removeChunks(kService, prefix, count);
+      removeChunks(m_service, prefix, count);
       finishWrite(key, revision, {});
       return;
     }
-    m_backend->write(kService, key, marker, [this, key, revision, previous, count, prefix, value](const QString& error) {
+    m_backend->write(m_service, key, marker, [this, key, revision, previous, count, prefix, value](const QString& error) {
       if(!error.isEmpty()) {
-        removeChunks(kService, prefix, count);
+        removeChunks(m_service, prefix, count);
         finishWrite(key, revision, error);
         return;
       }
       // Never retire the previous file entry (or generation) before the
       // complete credential can be read back through the normal read path.
-      readValue(kService, key, [this, key, revision, previous, value](const QString& result, const QString& readError) {
+      readValue(m_service, key, [this, key, revision, previous, value](const QString& result, const QString& readError) {
         if(!readError.isEmpty() || result != value) {
           finishWrite(key, revision, readError.isEmpty() ? QStringLiteral("Keychain verification failed") : readError);
           return;
         }
-        removeChunks(kService, previous.first, previous.second);
+        removeChunks(m_service, previous.first, previous.second);
         finishWrite(key, revision, {});
       });
     });
@@ -263,7 +283,7 @@ void SecretStore::store(const QString& key) {
   auto failed = std::make_shared<QString>();
   for(int i = 0; i < count; ++i) {
     m_backend->write(
-        kService, chunkKey(prefix, i), parts.at(i), [this, key, revision, prefix, count, left, failed, publish](const QString& error) {
+        m_service, chunkKey(prefix, i), parts.at(i), [this, key, revision, prefix, count, left, failed, publish](const QString& error) {
           if(!error.isEmpty()) {
             *failed = error;
           }
@@ -271,7 +291,7 @@ void SecretStore::store(const QString& key) {
             if(failed->isEmpty()) {
               publish();
             } else {
-              removeChunks(kService, prefix, count);
+              removeChunks(m_service, prefix, count);
               finishWrite(key, revision, *failed);
             }
           }
@@ -282,9 +302,11 @@ void SecretStore::store(const QString& key) {
 void SecretStore::forget(const QString& key, quint64 revision) {
   // An older installation's token must not silently return at the next
   // launch after an explicit sign-out. Remove only this field in each store.
-  QStringList services{kService};
-  for(const auto& legacy : heap::brand::kLegacy) {
-    services.append(QLatin1String(legacy.keychainService));
+  QStringList services{m_service};
+  if(m_service == kService) {
+    for(const auto& legacy : heap::brand::kLegacy) {
+      services.append(QLatin1String(legacy.keychainService));
+    }
   }
   auto left = std::make_shared<int>(static_cast<int>(services.size()));
   auto failed = std::make_shared<QString>();
@@ -350,9 +372,9 @@ void SecretStore::readValue(const QString& service, const QString& key, const Re
 
 void SecretStore::readChain(int legacyIndex, const QString& key, const Read& done) {
   const auto& legacy = heap::brand::kLegacy;
-  const QString service = legacyIndex < 0 ? kService : QString::fromLatin1(legacy.at(static_cast<size_t>(legacyIndex)).keychainService);
+  const QString service = legacyIndex < 0 ? m_service : QString::fromLatin1(legacy.at(static_cast<size_t>(legacyIndex)).keychainService);
   readValue(service, key, [this, key, legacyIndex, done](const QString& value, const QString& error) {
-    if(!value.isEmpty() || !error.isEmpty() || legacyIndex + 1 == static_cast<int>(heap::brand::kLegacy.size())) {
+    if(m_service != kService || !value.isEmpty() || !error.isEmpty() || legacyIndex + 1 == static_cast<int>(heap::brand::kLegacy.size())) {
       if(legacyIndex >= 0 && !value.isEmpty() && !m_revision.contains(key)) {
         setValue(providerOf(key), key.section(QLatin1Char('/'), 1), value);
       }
@@ -371,9 +393,13 @@ void SecretStore::load(const QVector<QPair<QString, QString>>& keys, const std::
     return;
   }
   auto remaining = std::make_shared<qsizetype>(keys.size());
-  const auto finishOne = [remaining, done]() {
-    if(--(*remaining) == 0 && done) {
-      done();
+  ++m_loading;
+  const auto finishOne = [this, remaining, done]() {
+    if(--(*remaining) == 0) {
+      --m_loading;
+      if(done) {
+        done();
+      }
     }
   };
   for(const auto& item : keys) {

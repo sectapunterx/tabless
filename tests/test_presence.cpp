@@ -11,6 +11,7 @@
 #include "notify/NotificationCenter.h"
 #include "notify/NotifyPayload.h"
 #include "platform/Autostart.h"
+#include "platform/GlobalHotkey.h"
 #include "platform/Paths.h"
 
 #include <QApplication>
@@ -200,6 +201,30 @@ int refired(const QSignalSpy& spy, const QString& routeId) {
 
 }  // namespace
 
+TEST(ReminderButtons, DistinguishesAWorkdayFromTomorrowAndNamesTheDateAcrossMidnight) {
+  dropSavedSnoozes();
+  AppController c;
+  const auto original = c.language();
+  c.setAppSettingsJson(QStringLiteral("{}"));
+  for(const auto& language : {QStringLiteral("ru"), QStringLiteral("en")}) {
+    c.setLanguage(language);
+    const bool ru = language == QLatin1String("ru");
+    EXPECT_EQ(c.tr_("notify.action.tomorrow"), ru ? QStringLiteral("В следующий рабочий день") : QStringLiteral("Next workday"));
+    EXPECT_EQ(c.tr_("notify.action.completeReminder"), ru ? QStringLiteral("Завершить напоминание") : QStringLiteral("Complete reminder"));
+    EXPECT_NE(c.tr_("notify.action.done"), c.tr_("notify.action.completeReminder"));
+    QSignalSpy spy(&c, &AppController::toast);
+    const auto late = QDateTime(QDate(2026, 10, 9), QTime(23, 55));
+    c.snoozeReminderAt(QStringLiteral("test:heap"), 15, late);
+    ASSERT_EQ(spy.size(), 1);
+    EXPECT_EQ(spy.first().first().toString(),
+              c.tr_("notify.snoozedUntil").arg(c.dateTimeLabel(late.addSecs(900), QStringLiteral("dayMonth"))));
+    ASSERT_EQ(c.pendingSnoozes().size(), 1);
+    EXPECT_EQ(c.pendingSnoozes().first().fireAt, late.addSecs(900));
+  }
+  c.setLanguage(original);
+  dropSavedSnoozes();
+}
+
 TEST(ReminderButtons, SnoozeBringsTheSameReminderBackLater) {
   dropSavedSnoozes();
   AppController c;
@@ -387,7 +412,114 @@ QString status(const QVariantMap& task) {
   return task.value(QStringLiteral("status")).toString();
 }
 
+QVariantMap trayItem(AppController& c, const QString& id) {
+  for(const auto& item : c.trayMenuItems()) {
+    const auto row = item.toMap();
+    if(row.value("id").toString() == id) {
+      return row;
+    }
+  }
+  return {};
+}
+
 }  // namespace
+
+TEST(Presence, RecordingGlobalShortcutsInterceptsOnlyTheKeyboardActivation) {
+  AppController c;
+  auto* keyboard = c.findChild<heap::platform::GlobalHotkey*>();
+  auto* tray = c.findChild<heap::notify::NotificationCenter*>();
+  ASSERT_NE(keyboard, nullptr);
+  ASSERT_NE(tray, nullptr);
+  ASSERT_EQ(c.globalHotkeyBackend(), QStringLiteral("none"));
+  QSignalSpy opened(&c, &AppController::quickCaptureRequested);
+  QSignalSpy recorded(&c, &AppController::globalShortcutRecorded);
+  c.setRecordingGlobalShortcuts(true);
+  int id = 0;
+  for(const char* action : {"quick-capture", "quick-capture-notes", "companion.open", "devtools.open"}) {
+    emit keyboard->activated(++id);
+    ASSERT_EQ(recorded.count(), 1);
+    EXPECT_EQ(recorded.takeFirst().at(0).toString(), c.shortcutFor(QString::fromLatin1(action)));
+  }
+  emit keyboard->activated(999);
+  EXPECT_EQ(recorded.count(), 0);
+  EXPECT_EQ(opened.count(), 0);
+  emit tray->trayItemTriggered(trayItem(c, QStringLiteral("capture")).value("action").toString());
+  EXPECT_EQ(opened.count(), 1);
+  EXPECT_EQ(recorded.count(), 0);
+  c.setRecordingGlobalShortcuts(false);
+  emit keyboard->activated(1);
+  EXPECT_EQ(opened.count(), 2);
+  EXPECT_EQ(recorded.count(), 0);
+}
+
+TEST(Presence, TrayOnlyAdvertisesRegisteredKeysAndKeepsTheTimerItShowed) {
+  AppController c;
+  const TwoProfiles profiles(c);
+  auto* tray = c.findChild<heap::notify::NotificationCenter*>();
+  ASSERT_NE(tray, nullptr);
+  EXPECT_EQ(c.globalHotkeyBackend(), QStringLiteral("none"));
+  const auto capture = trayItem(c, QStringLiteral("capture"));
+  EXPECT_TRUE(capture.value("hint").toString().isEmpty());
+  QSignalSpy opened(&c, &AppController::quickCaptureRequested);
+  emit tray->trayItemTriggered(capture.value("action").toString());
+  EXPECT_EQ(opened.count(), 1);
+
+  auto task = TwoProfiles::task("DUP-777", QStringLiteral("A & B\n\tlong title for the tray"));
+  task.timerStartedAt = QDateTime::currentDateTime().addSecs(-90);
+  c.tasks()->upsert(task);
+  const auto first = trayItem(c, QStringLiteral("stopTimer"));
+  ASSERT_FALSE(first.isEmpty());
+  EXPECT_FALSE(first.value("hint").toString().contains(QLatin1Char('\n')));
+  task.timerStartedAt = task.timerStartedAt.addSecs(10);
+  c.tasks()->upsert(task);
+  const auto second = trayItem(c, QStringLiteral("stopTimer"));
+  ASSERT_NE(first.value("action"), second.value("action"));
+  emit tray->trayItemTriggered(first.value("action").toString());
+  EXPECT_EQ(c.runningTimer().value("startedAt").toDateTime(), task.timerStartedAt);
+  emit tray->trayItemTriggered(second.value("action").toString());
+  EXPECT_TRUE(c.runningTimer().isEmpty());
+}
+
+TEST(Presence, TrayMeetingOpensItsDateAndRefusesAnIdenticalIdAfterSwitchingProfiles) {
+  AppController c;
+  const TwoProfiles profiles(c);
+  auto* tray = c.findChild<heap::notify::NotificationCenter*>();
+  ASSERT_NE(tray, nullptr);
+  CalEvent event;
+  event.id = QStringLiteral("sync:duplicate");
+  event.title = QStringLiteral("R&D\n\tstandup");
+  event.type = QStringLiteral("sync");
+  event.date = QDate::currentDate();
+  event.end = 24;
+  c.events()->upsert(event);
+  const auto meeting = trayItem(c, QStringLiteral("next"));
+  ASSERT_TRUE(meeting.value("enabled").toBool());
+  EXPECT_TRUE(meeting.value("text").toString().contains(QStringLiteral("R&D standup")));
+  QSignalSpy opened(&c, &AppController::openEventRequested);
+  emit tray->trayItemTriggered(meeting.value("action").toString());
+  ASSERT_EQ(opened.count(), 1);
+  EXPECT_EQ(opened.at(0).at(0).toString(), event.id);
+  EXPECT_EQ(opened.at(0).at(1).toDate(), event.date);
+  EXPECT_EQ(opened.at(0).at(2).toDate(), event.date);
+  c.setActiveProfileId(profiles.b);
+  c.events()->upsert(event);
+  emit tray->trayItemTriggered(meeting.value("action").toString());
+  EXPECT_EQ(opened.count(), 1);
+}
+
+TEST(Presence, ExpiredTrayQuietHoursCannotTurnThemselvesBackOn) {
+  AppController c;
+  c.setAppSettingsJson(QStringLiteral("{}"));
+  auto* tray = c.findChild<heap::notify::NotificationCenter*>();
+  ASSERT_NE(tray, nullptr);
+  const auto enable = trayItem(c, QStringLiteral("dnd")).value("action").toString();
+  emit tray->trayItemTriggered(enable);
+  const auto disable = trayItem(c, QStringLiteral("dnd")).value("action").toString();
+  ASSERT_NE(enable, disable);
+  c.doNotDisturbFor(0, QDateTime::currentDateTime());
+  emit tray->trayItemTriggered(disable);
+  EXPECT_EQ(trayItem(c, QStringLiteral("dnd")).value("action").toString(), enable);
+}
 
 // The id of a task reminder names the profile; Done closes that profile's
 // task, not the active profile's namesake (PRES-2).
@@ -413,6 +545,109 @@ TEST(ReminderProfiles, DoneLeavesTheActiveProfileAlone) {
   EXPECT_EQ(c.activeProfileId(), p.a);
   EXPECT_EQ(status(p.in(p.b, QStringLiteral("ONLYB-1"))), QStringLiteral("done"));
   EXPECT_EQ(status(p.in(p.a, QStringLiteral("ONLYA-1"))), QStringLiteral("todo"));
+}
+
+TEST(ReminderProfiles, CompletionKeepsForegroundSelectionNotesAndUndoWhileFinishingTheRightSeries) {
+  dropSavedSnoozes();
+  AppController c;
+  const TwoProfiles p(c);
+  const auto id = QStringLiteral("DUP-777");
+  c.setActiveProfileId(p.b);
+  auto recurring = TwoProfiles::task(id, QStringLiteral("Recurring"));
+  recurring.status = QStringLiteral("prog");
+  recurring.recurrence = QStringLiteral("every:day");
+  recurring.scheduledAt = QDateTime(QDate::currentDate(), QTime(13, 30));
+  recurring.scheduledHasTime = true;
+  recurring.timerStartedAt = QDateTime::currentDateTime().addSecs(-60);
+  c.tasks()->reset({recurring});
+  const auto note = c.newNote(QStringLiteral("Release"));
+  const auto before = QStringLiteral("- [ ] Check [[DUP-777]]");
+  c.setNoteBody(note, before);
+
+  c.setActiveProfileId(p.a);
+  const auto mine = c.newNote(QStringLiteral("My work"));
+  c.setNoteBody(mine, before);
+  auto reserved = TwoProfiles::task(QStringLiteral("DUP-777-r1"), QStringLiteral("Keep"));
+  c.tasks()->upsert(reserved);
+  c.setTaskLocalNotes(id, QStringLiteral("Keep my undo"));
+  c.toggleTaskSelection(id);
+  const auto serial = c.pendingUndoSerial();
+  const auto selected = c.selectedTaskIds();
+  QSignalSpy switches(&c, &AppController::activeProfileChanged);
+  QSignalSpy reset(c.tasks(), &QAbstractItemModel::modelReset);
+  QSignalSpy leaves(&c, &AppController::aboutToChangeActiveNote);
+  QSignalSpy notices(&c, &AppController::toast);
+
+  ASSERT_TRUE(c.handleNotificationUri(TwoProfiles::uri(heap::notify::taskRef(p.b, id), QStringLiteral("done"))));
+  EXPECT_EQ(switches.count(), 0);
+  EXPECT_EQ(reset.count(), 0);
+  EXPECT_EQ(leaves.count(), 0);
+  EXPECT_EQ(c.activeProfileId(), p.a);
+  EXPECT_EQ(c.activeNoteId(), mine);
+  EXPECT_EQ(c.noteBody(mine), before);
+  EXPECT_EQ(c.pendingUndoSerial(), serial);
+  EXPECT_EQ(c.selectedTaskIds(), selected);
+  EXPECT_EQ(status(c.taskById(id)), QStringLiteral("todo"));
+  ASSERT_FALSE(notices.isEmpty());
+  EXPECT_TRUE(notices.last().first().toString().contains(QStringLiteral("Recurring")));
+  EXPECT_TRUE(c.completeTaskInProfile(p.b, id).value("alreadyDone").toBool());
+  EXPECT_FALSE(c.completeTaskInProfile(QStringLiteral("absent"), id).value("error").toString().isEmpty());
+
+  c.setActiveProfileId(p.b);
+  ASSERT_EQ(c.tasks()->items().size(), 2);
+  const auto completed = c.tasks()->items().first();
+  EXPECT_EQ(completed.local.doneFrom, QStringLiteral("prog"));
+  EXPECT_EQ(completed.status, QStringLiteral("done"));
+  EXPECT_FALSE(completed.timerStartedAt.isValid());
+  EXPECT_GE(completed.trackedSeconds, 60);
+  EXPECT_EQ(completed.local.nextOccurrenceId, QStringLiteral("DUP-777-r2"));
+  EXPECT_EQ(c.tasks()->items().last().scheduledAt.date(), QDate::currentDate().addDays(1));
+  EXPECT_EQ(c.noteBody(note), QStringLiteral("- [x] Check [[DUP-777]]"));
+  ASSERT_TRUE(c.hasPendingUndo());
+  c.undo();
+  ASSERT_EQ(c.tasks()->items().size(), 1);
+  EXPECT_EQ(c.tasks()->items().first().status, QStringLiteral("prog"));
+  EXPECT_EQ(c.noteBody(note), before);
+  c.redo();
+  EXPECT_EQ(c.tasks()->items().size(), 2);
+  EXPECT_EQ(c.noteBody(note), QStringLiteral("- [x] Check [[DUP-777]]"));
+}
+
+TEST(ReminderProfiles, NextWorkdayMovesOnlyAStandaloneReminderInItsOwnProfile) {
+  dropSavedSnoozes();
+  AppController c;
+  const TwoProfiles p(c);
+  const auto id = QStringLiteral("DUP-777");
+  c.setActiveProfileId(p.b);
+  auto alarm = TwoProfiles::task(id, QStringLiteral("My reminder"));
+  alarm.local.reminder = true;
+  alarm.local.remindAt = QDateTime::currentDateTime().addSecs(-120);
+  c.tasks()->reset({alarm});
+  c.setActiveProfileId(p.a);
+  c.toggleTaskSelection(id);
+  const auto owner = heap::notify::taskRef(p.b, id);
+  const auto route = heap::notify::routingId(QStringLiteral("selfRemind"), owner);
+  const auto next = QString::fromLatin1(heap::notify::kTomorrow);
+  const auto selected = c.selectedTaskIds();
+  const auto buttons = c.reminderOptions(route);
+  ASSERT_EQ(buttons.size(), 3);
+  EXPECT_EQ(buttons.front().toMap().value("label").toString(), c.tr_("notify.action.completeReminder"));
+  EXPECT_EQ(buttons.back().toMap().value("label").toString(), c.tr_("notify.action.tomorrow"));
+  QSignalSpy switches(&c, &AppController::activeProfileChanged);
+  QSignalSpy leaves(&c, &AppController::aboutToChangeActiveNote);
+  c.reminderAction(route, next);
+  EXPECT_EQ(switches.count(), 0);
+  EXPECT_EQ(leaves.count(), 0);
+  EXPECT_EQ(c.selectedTaskIds(), selected);
+  const auto row = c.tasks()->indexOfId(id);
+  ASSERT_GE(row, 0);
+  EXPECT_FALSE(c.tasks()->items().at(row).local.remindAt.isValid());
+  c.setActiveProfileId(p.b);
+  const auto when = c.tasks()->items().first().local.remindAt;
+  EXPECT_GT(when.date(), QDate::currentDate());
+  EXPECT_FALSE(c.tasks()->items().first().scheduledAt.isValid());
+  c.undo();
+  EXPECT_EQ(c.tasks()->items().first().local.remindAt, alarm.local.remindAt);
 }
 
 // Open asks the window to go to the task's profile; the window does that once

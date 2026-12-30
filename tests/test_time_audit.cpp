@@ -1726,7 +1726,71 @@ TEST_F(TimeAudit, SchedulingKeepsADateOnlyDeadlineDateOnly) {
   EXPECT_FALSE(app_->tasks()->items().first().dueHasTime) << "the deadline must not become 00:00";
 }
 
+TEST_F(TimeAudit, AColumnAloneDoesNotReserveTime) {
+  ASSERT_TRUE(app_->automaticFocusOffer("prog", 30).isEmpty());
+  app_->tasks()->reset({task("T-1", "todo")});
+  app_->moveTask("T-1", "prog");
+  auto d = app_->newTaskDraft("prog");
+  d["id"] = "T-2";
+  d["title"] = "Fix an input bug";
+  ASSERT_TRUE(app_->saveTask(d));
+  EXPECT_FALSE(app_->taskById("T-1").value("scheduledAt").toDateTime().isValid());
+  EXPECT_FALSE(app_->taskById("T-2").value("scheduledAt").toDateTime().isValid());
+  EXPECT_TRUE(app_->events()->items().isEmpty());
+}
+
+TEST_F(TimeAudit, AutoFocusOnlyReservesTheIntervalIReviewed) {
+  app_->setWorkdayStart(9);
+  app_->setWorkdayEnd(18);
+  app_->setAppSettingsJson(settingsJson(quietNotif(), {{"autoFocusBlock", true}, {"focusBlockDuration", 70}}));
+  EXPECT_TRUE(app_->automaticFocusOffer("todo", 0).isEmpty());
+  EXPECT_EQ(app_->automaticFocusOffer("prog", 0).value("minutes").toInt(), 70);
+  const auto offered = app_->automaticFocusOffer("prog", 25);
+  const auto at = offered.value("start").toDateTime();
+  ASSERT_TRUE(at.isValid());
+  EXPECT_EQ(at.addSecs(25 * 60), offered.value("end").toDateTime());
+  auto d = app_->newTaskDraft("prog");
+  d["id"] = "T-2";
+  d["title"] = "Compile benchmark";
+  d["estimateMinutes"] = 25;
+  d["_focusOffer"] = offered;
+  ASSERT_TRUE(app_->saveTask(d));
+  EXPECT_EQ(app_->taskById("T-2").value("scheduledAt").toDateTime(), at);
+  EXPECT_EQ(focusBlocks(app_.get(), "T-2"), 1);
+  // A second capture with the same preview may not silently take a later interval.
+  d["id"] = "T-3";
+  EXPECT_FALSE(app_->saveTask(d));
+  EXPECT_TRUE(app_->taskById("T-3").isEmpty());
+  d["_focusOffer"] = QVariantMap{};
+  ASSERT_TRUE(app_->saveTask(d));
+  EXPECT_EQ(focusBlocks(app_.get(), "T-3"), 0);
+  EXPECT_FALSE(app_->taskById("T-3").value("scheduledAt").toDateTime().isValid());
+  app_->undo();
+  EXPECT_TRUE(app_->taskById("T-3").isEmpty());
+  EXPECT_EQ(focusBlocks(app_.get(), "T-2"), 1);
+  app_->undo();
+  EXPECT_TRUE(app_->taskById("T-2").isEmpty());
+  EXPECT_TRUE(app_->events()->items().isEmpty());
+}
+
+TEST_F(TimeAudit, AutoFocusRespectsDateOnlyPlansAndPastSchedules) {
+  app_->setAppSettingsJson(settingsJson(quietNotif(), {{"autoFocusBlock", true}}));
+  Task tomorrow = task("T-1", "todo");
+  tomorrow.scheduledAt = QDateTime(QDate::currentDate().addDays(1), QTime(0, 0));
+  tomorrow.scheduledHasTime = false;
+  Task late = task("T-2", "todo");
+  late.scheduledAt = QDateTime::currentDateTime().addDays(-1);
+  late.scheduledHasTime = true;
+  app_->tasks()->reset({tomorrow, late});
+  for(const auto& item : {tomorrow, late}) {
+    app_->moveTask(item.id, "prog");
+    EXPECT_EQ(app_->taskById(item.id).value("scheduledAt").toDateTime(), item.scheduledAt);
+    EXPECT_EQ(focusBlocks(app_.get(), item.id), 0);
+  }
+}
+
 TEST_F(TimeAudit, LeavingInProgressGivesTheBlockBack) {
+  app_->setAppSettingsJson(settingsJson(quietNotif(), {{"autoFocusBlock", true}}));
   app_->tasks()->reset({task(QStringLiteral("T-1"), QStringLiteral("todo"))});
   app_->moveTask(QStringLiteral("T-1"), QStringLiteral("prog"));
   const int blocks = focusBlocks(app_.get(), QStringLiteral("T-1"));
@@ -1739,6 +1803,7 @@ TEST_F(TimeAudit, LeavingInProgressGivesTheBlockBack) {
 }
 
 TEST_F(TimeAudit, ADoingColumnBooksABlockLikeInProgress) {
+  app_->setAppSettingsJson(settingsJson(quietNotif(), {{"autoFocusBlock", true}}));
   // Through the same call the board uses for a new column.
   app_->addStatus(QStringLiteral("Doing"), QStringLiteral("#888888"));
   QString doingId;

@@ -364,6 +364,14 @@ TestCase {
         tryCompare(list, "editingIndex", -1);
         verify(!d.trackerConfirmation.visible);
         compare(callsOf("text").length, 0);
+        list.startEdit(1);
+        tryCompare(byName("smart-cl-edit-1", d), "text", "edit of the second item");
+        verify(d.handleInputBack());
+        compare(list.editingIndex, -1);
+        verify(!d.handleInputBack());
+        list.startEdit(2);
+        tryCompare(byName("smart-cl-edit-2", d), "text", "First item");
+        keyClick(Qt.Key_Escape);
         list.startAdd();
         const add = byName("smart-cl-add-field", d);
         tryVerify(() => add.activeFocus);
@@ -377,6 +385,140 @@ TestCase {
         compare(add.text, "");
         verify(!d.trackerConfirmation.visible);
         compare(callsOf("add").length, 0);
+        d.openOther(id);
+        list.startAdd();
+        tryCompare(add, "text", "only belongs to the first ticket");
+        compare(callsOf("add").length, 0);
+        d.destroy();
+    }
+
+    function test_checklist_keeps_newer_draft_when_the_older_request_finishes() {
+        const id = ticket("checkreply");
+        api.can = true;
+        api.writeOn = true;
+        const d = mkDoc(id);
+        const list = byName("task-doc-smart-checklist", d);
+        const field = byName("smart-cl-add-field", d);
+        list.startAdd();
+        tryCompare(field, "activeFocus", true);
+        field.text = "reviewed line";
+        keyClick(Qt.Key_Enter);
+        confirm(d, "checklist", "add");
+        compare(callsOf("add")[0].text, "reviewed line");
+        list.startAdd();
+        tryCompare(field, "activeFocus", true);
+        field.text = "new text while waiting";
+        api.trackerEditFinished(id, "checklist", "ok", "", {});
+        compare(field.text, "new text while waiting");
+        keyClick(Qt.Key_Escape);
+        verify(!list.adding && d.opened);
+        list.startAdd();
+        tryCompare(field, "activeFocus", true);
+        compare(field.text, "new text while waiting");
+        keyClick(Qt.Key_Return);
+        tryCompare(d.trackerConfirmation, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(d.trackerConfirmation, "visible", false);
+        list.startAdd();
+        tryCompare(field, "activeFocus", true);
+        compare(field.text, "new text while waiting");
+        keyClick(Qt.Key_Return);
+        confirm(d, "checklist", "add", 1);
+        api.trackerEditFinished(id, "checklist", "ok", "", {});
+        list.startAdd();
+        compare(field.text, "");
+        compare(callsOf("add").length, 2);
+        d.destroy();
+    }
+
+    function test_checklist_duplicate_rows_recover_separately_and_never_target_a_different_row() {
+        const id = ticket("checkduplicate");
+        api.can = true;
+        api.writeOn = true;
+        const d = mkDoc(id);
+        const list = byName("task-doc-smart-checklist", d);
+        list.items = [{text:"Same",state:"todo"},{text:"Same",state:"todo"}];
+        for (let i = 0; i < 2; ++i) {
+            list.startEdit(i);
+            const field = byName("smart-cl-edit-" + i, d);
+            tryCompare(field, "activeFocus", true);
+            compare(field.text, "Same");
+            field.text = "draft " + i;
+            keyClick(Qt.Key_Escape);
+        }
+        list.startAdd();
+        const add = byName("smart-cl-add-field", d);
+        tryCompare(add, "activeFocus", true);
+        add.text = "additional draft";
+        keyClick(Qt.Key_Escape);
+        list.items = [{text:"Same",state:"todo"}];
+        tryVerify(() => list.detached.length === 2);
+        list.startEdit(0);
+        const only = byName("smart-cl-edit-0", d);
+        tryCompare(only, "activeFocus", true);
+        compare(only.text, "Same");
+        keyClick(Qt.Key_Escape);
+        list.items = [];
+        tryVerify(() => list.visible && shown("smart-cl-recovered", d));
+        byName("smart-cl-as-new", d).clicked();
+        tryCompare(add, "activeFocus", true);
+        compare(add.text, "draft 0");
+        keyClick(Qt.Key_Return);
+        confirm(d, "checklist", "add");
+        api.trackerEditFinished(id, "checklist", "ok", "", {});
+        tryVerify(() => list.detached.length === 1);
+        compare(list.detached[0].text, "draft 1");
+        byName("smart-cl-drop", d).clicked();
+        tryVerify(() => list.detached.length === 0);
+        list.startAdd();
+        tryCompare(add, "activeFocus", true);
+        compare(add.text, "additional draft");
+        compare(callsOf("text").length, 0);
+        compare(callsOf("add").length, 1);
+        compare(callsOf("add")[0].text, "draft 0");
+        d.destroy();
+    }
+
+    function test_checklist_unfinished_link_finds_the_first_open_item_in_read_only_mode() {
+        const id = ticket("checkreadonly");
+        api.can = false;
+        api.writeOn = false;
+        const doc = mkDoc(id);
+        const list = byName("task-doc-smart-checklist", doc);
+        verify(!list.editable);
+        compare(AppController.unfinishedSteps(id), 2);
+        doc.showUnfinished();
+        tryCompare(byName("smart-cl-item-1", doc), "activeFocus", true);
+        keyClick(Qt.Key_Down);
+        tryCompare(byName("smart-cl-item-2", doc), "activeFocus", true);
+        compare(list.editingIndex, -1);
+        doc.destroy();
+    }
+
+    function test_checklist_preserves_focus_when_the_controller_republishes_the_same_rows() {
+        const id = ticket("checkrows");
+        api.can = true;
+        api.writeOn = true;
+        const d = mkDoc(id);
+        const list = byName("task-doc-smart-checklist", d);
+        list.startEdit(2);
+        const field = byName("smart-cl-edit-2", d);
+        tryCompare(field, "activeFocus", true);
+        field.text = "middle of the field";
+        field.cursorPosition = 7;
+        list.items = JSON.parse(JSON.stringify(list.items));
+        compare(field, byName("smart-cl-edit-2", d));
+        verify(field.activeFocus);
+        compare(field.cursorPosition, 7);
+        compare(field.text, "middle of the field");
+        api.writeOn = false;
+        tryCompare(list, "editingIndex", -1);
+        api.writeOn = true;
+        tryCompare(list, "editable", true);
+        list.startEdit(2);
+        tryCompare(field, "activeFocus", true);
+        compare(field.text, "middle of the field");
+        compare(callsOf("text").length, 0);
         d.destroy();
     }
 
@@ -458,6 +600,46 @@ TestCase {
         // Not saved as a local title meanwhile: the controller shows it.
         wait(800);
         compare(AppController.taskById(id).title, "edit title");
+        d.destroy();
+    }
+
+    function test_discarded_field_can_be_restored_without_posting() {
+        const id = ticket("recover");
+        api.can = true;
+        api.writeOn = true;
+        const d = mkDoc(id);
+        const title = byName("task-doc-title", d);
+        const saved = byName("task-doc-saved", d);
+        const first = title.text;
+        title.forceActiveFocus();
+        title.cursorPosition = title.length;
+        keyClick(Qt.Key_X);
+        // Cancel before the delayed save. The action must never undo a
+        // different edit, announce remote success or publish the text.
+        compare(byName("task-doc-title-send", d).text, I18n.t("taskdoc.edit.review"));
+        compare(saved.text, I18n.t("taskdoc.saving"));
+        keyClick(Qt.Key_Escape);
+        compare(title.text, first);
+        const serial = AppController.pendingUndoSerial;
+        verify(serial > 0);
+        verify(AppController.undoEntry(serial));
+        tryCompare(title, "text", first + "x");
+        compare(saved.text, I18n.t("taskdoc.fieldDraft"));
+        compare(AppController.taskById(id).title, first);
+        AppController.redoEntry(serial);
+        tryCompare(title, "text", first);
+        verify(d.startDescEdit());
+        const ed = byName("task-doc-desc-editor-body", d);
+        tryVerify(() => ed.editor.activeFocus);
+        ed.editor.cursorPosition = ed.editor.length;
+        keyClick(Qt.Key_Z);
+        keyClick(Qt.Key_Escape);
+        tryCompare(d, "descEditing", false);
+        verify(AppController.undoEntry(AppController.pendingUndoSerial));
+        tryCompare(d, "_hasDescDraft", true);
+        verify(d.startDescEdit());
+        compare(ed.source.text, "Source **text** of the ticketz");
+        compare(callsOf("description").length + callsOf("field").length, 0);
         d.destroy();
     }
 
@@ -596,6 +778,61 @@ TestCase {
         d.destroy();
     }
 
+    function test_assignee_does_not_unassign_or_select_an_old_answer_while_searching() {
+        const id = ticket("pick");
+        const picker = createTemporaryQmlObject("import TodoCpp; TrackerAssigneePicker {}", host);
+        const anchor = createTemporaryQmlObject("import QtQuick; Item { width:80; height:32; x:1280; y:862 }", host);
+        picker.api = api;
+        picker.taskId = id;
+        picker.current = "Sam";
+        const picks = [];
+        picker.picked.connect(who => picks.push(who));
+        picker.openAt(anchor);
+        tryCompare(picker, "opened", true);
+        const field = findChild(picker, "tracker-assignee-field");
+        tryCompare(field, "activeFocus", true);
+        compare(picker.rows.length, 1);
+        verify(picker.rows[0].unassign);
+        field.text = "an";
+        keyClick(Qt.Key_Return);
+        compare(picker.rows.length, 0);
+        compare(picks.length, 0);
+        compare(callsOf("search").length, 1);
+        field.text = "ann";
+        api.trackerAssigneesFound(id, "an", [{id:"old",name:"Anna"}], "");
+        compare(picker.rows.length, 0);
+        keyClick(Qt.Key_Return);
+        const list = [];
+        for (let n = 0; n < 36; ++n)
+            list.push({id:"work-" + n, name:"Anna Summers", email:"shared@example.invalid"});
+        api.trackerAssigneesFound(id, "ann", list, "");
+        compare(picker.rows.length, 36);
+        const results = findChild(picker, "tracker-assignee-results");
+        tryVerify(() => results.contentHeight > results.height && results.height > 0);
+        tryVerify(() => !!results.itemAtIndex(0));
+        verify(results.itemAtIndex(0).identity.includes("work-0"));
+        const point = results.mapToItem(host, 0, 0);
+        verify(point.y >= 0 && point.y + results.height <= host.height);
+        const boundary = results.indexAt(1, results.contentY + results.height - 1);
+        verify(boundary > 0);
+        keyClick(Qt.Key_PageDown);
+        tryVerify(() => results.contentY > 0 && picker.currentIndex > 0);
+        compare(picker.currentIndex, boundary);
+        const chosen = picker.currentIndex;
+        keyClick(Qt.Key_Return);
+        tryCompare(picker, "visible", false);
+        compare(picks.length, 1);
+        compare(picks[0].id, "work-" + chosen);
+        picker.openAt(anchor);
+        tryCompare(picker, "opened", true);
+        field.text = "anna";
+        keyClick(Qt.Key_Escape);
+        tryCompare(picker, "visible", false);
+        wait(400);
+        compare(callsOf("search").length, 2);
+        compare(picks.length, 1);
+    }
+
     function test_conflict_panel_buttons() {
         const id = ticket("conflict");
         api.can = true;
@@ -622,6 +859,15 @@ TestCase {
         tryVerify(() => panel.visible);
         waitForRendering(d);
         mouseClick(byName("tracker-edit-conflict-take", panel));
+        const version = findChild(panel, "tracker-edit-compare");
+        tryCompare(version, "opened", true);
+        keyClick(Qt.Key_Return);
+        tryCompare(version, "visible", false);
+        verify(panel.visible);
+        compare(callsOf("discard").length, 0);
+        byName("tracker-edit-conflict-take", panel).clicked();
+        tryCompare(version, "opened", true);
+        findChild(version, "tracker-edit-confirm-take").clicked();
         tryVerify(() => !panel.visible);
         compare(callsOf("discard").length, 1);
         compare(callsOf("discard")[0].field, "title");
@@ -643,5 +889,30 @@ TestCase {
         api.trackerEditFinished("someone-else", "title", "conflict", "x", { mine: "A", theirs: "B" });
         verify(!panel.visible);
         d.destroy();
+    }
+
+    function test_conflict_shows_both_complete_versions_and_rejects_replaced_text() {
+        const panel = createTemporaryQmlObject("import TodoCpp; TrackerEditConflict { width:300 }", host);
+        panel.mine = "long body line\n".repeat(75) + "LAST LOCAL";
+        panel.theirs = "tracker\n".repeat(85) + "LAST REMOTE";
+        panel.trackerName = "Jira";
+        panel.fieldLabel = "Description";
+        let accepted = false;
+        panel.takeTheirs.connect(() => { accepted = true; });
+        const view = findChild(panel, "tracker-edit-full");
+        const version = findChild(panel, "tracker-edit-compare");
+        tryCompare(view, "visible", true);
+        verify(panel.narrow);
+        view.clicked();
+        tryCompare(version, "opened", true);
+        verify(version.fact.includes("LAST LOCAL") && version.fact.includes("LAST REMOTE"));
+        verify(!findChild(version, "tracker-edit-confirm-take").visible);
+        keyClick(Qt.Key_Escape);
+        tryCompare(version, "visible", false);
+        findChild(panel, "tracker-edit-conflict-take").clicked();
+        tryCompare(version, "opened", true);
+        panel.theirs = "Newer";
+        tryCompare(version, "visible", false);
+        verify(!accepted);
     }
 }

@@ -19,10 +19,11 @@ Rectangle {
     radius: Theme.radiusMd
     color: Theme.panel2
     readonly property bool keyboardFocus: focused && AppController.keyboardNavigation
-    border.color: keyboardFocus ? Theme.focusRing : Theme.fieldBorder
+    border.color: focused ? Theme.focusRing : Theme.fieldBorder
     border.width: keyboardFocus ? 2 : 1
 
     FocusRing {
+        haloInside: true
         anchors.margins: 0
         radius: frame.radius
         visible: frame.keyboardFocus && Qt.colorEqual(frame.border.color, Theme.focusRing)

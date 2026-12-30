@@ -343,7 +343,8 @@ TestCase {
         // after count is known: on the Windows CI runner itemAtIndex was null.
         tryVerify(() => lv.itemAtIndex(0) !== null && lv.itemAtIndex(1) !== null);
         const row = lv.itemAtIndex(1);
-        compare(row.height, 28);
+        compare(row.height, Theme.px(28), "the menu row must follow the interface scale");
+        verify(row.height >= row.contentItem.implicitHeight);
         verify(row.current, "the current choice is not marked");
         verify(!lv.itemAtIndex(0).current);
         compare(box.popup.background.radius, Theme.radiusLg);

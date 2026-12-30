@@ -108,6 +108,8 @@ Rectangle {
                 Accessible.role: Accessible.CheckBox
                 Accessible.name: modelData
                 Accessible.checked: active
+                Accessible.onPressAction: root.togglePriority(modelData)
+                Keys.onEnterPressed: root.togglePriority(modelData)
                 Keys.onSpacePressed: root.togglePriority(modelData)
                 Keys.onReturnPressed: root.togglePriority(modelData)
                 FocusRing {}
@@ -118,13 +120,13 @@ Rectangle {
                     Text {
                         objectName: "priority-mark"
                         textFormat: Text.PlainText
-                        text: Theme.priorityMark(modelData)
-                        color: Theme.priorityColor(modelData)
+                        text: Theme.priorityMark(priChip.modelData)
+                        color: Theme.priorityColor(priChip.modelData)
                         font.pixelSize: Theme.fsXs
                     }
                     Text {
                         textFormat: Text.PlainText
-                        text: modelData
+                        text: priChip.modelData
                         color: priChip.active ? Theme.accentStrong : Theme.textMuted
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsMd
@@ -135,7 +137,7 @@ Rectangle {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.togglePriority(modelData)
+                    onClicked: root.togglePriority(priChip.modelData)
                 }
             }
         }

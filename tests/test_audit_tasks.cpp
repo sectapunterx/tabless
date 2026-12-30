@@ -14,6 +14,7 @@
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTimeZone>
 
 #include <gtest/gtest.h>
 
@@ -433,6 +434,56 @@ TEST_F(AuditTasksTest, PreviewAndCompletionAgreeWhenWorkPrecedesAPersonalDeadlin
   EXPECT_EQ(app_->calendarRepeats(plan.addDays(7), due.addDays(7)).size(), 2);
 }
 
+TEST_F(AuditTasksTest, AWeeklyPreviewCombinesThePlanAndDeadlineOnlyWhenTheyShareALocalDay) {
+  const QDate origin = QDate::currentDate().addDays(3);
+  const QDate next = origin.addDays(7);
+  Task t = makeTask("R-ZONE", "todo");
+  t.recurrence = "every:week";
+  t.scheduledAt = QDateTime(origin, QTime(12, 15));
+  t.scheduledHasTime = true;
+  t.dueHasTime = true;
+  for(const int offset : {-12, 14}) {
+    t.dueAt = QDateTime(origin, offset < 0 ? QTime(23, 30) : QTime(0, 30), QTimeZone(offset * 3600));
+    app_->tasks()->reset({t});
+    const auto due = t.dueAt.addDays(7).toLocalTime();
+    const auto limits = app_->calendarRepeats(due.date(), due.date(), {{"timed", false}});
+    ASSERT_EQ(limits.size(), 1);
+    const auto limit = limits.first().toMap();
+    EXPECT_EQ(limit.value("repeatKind").toString(), "due");
+    EXPECT_DOUBLE_EQ(limit.value("hour").toDouble(), due.time().hour() + due.time().minute() / 60.0);
+    const auto all = app_->calendarRepeats(next.addDays(-2), next.addDays(2));
+    ASSERT_EQ(all.size(), next == due.date() ? 1 : 2);
+    EXPECT_EQ(all.first().toMap().value("repeatKind").toString(), next == due.date() ? "both" : "plan");
+  }
+}
+
+TEST_F(AuditTasksTest, ARecurringAlarmKeepsItsOwnLocalClockBesideAnExplicitPlanAndDeadline) {
+  const QDate origin = QDate::currentDate().addDays(3);
+  Task t = makeTask("R-8", "todo");
+  t.recurrence = "every:week";
+  t.local.reminder = true;
+  for(const int offset : {-12, 14}) {
+    t.local.remindAt = QDateTime(origin, offset < 0 ? QTime(23, 30) : QTime(0, 30), QTimeZone(offset * 3600));
+    t.scheduledAt = t.dueAt = {};
+    for(const bool extra : {false, true}) {
+      if(extra) {
+        t.scheduledAt = QDateTime(origin, QTime(12, 15));
+        t.dueAt = t.scheduledAt.addSecs(3600);
+        t.scheduledHasTime = t.dueHasTime = true;
+      }
+      app_->tasks()->reset({t});
+      const auto at = t.local.remindAt.addDays(7).toLocalTime();
+      const auto alerts = app_->calendarRepeats(at.date(), at.date(), {{"timed", false}, {"deadlines", false}});
+      ASSERT_EQ(alerts.size(), 1);
+      EXPECT_EQ(alerts.first().toMap().value("repeatKind").toString(), "reminder");
+      EXPECT_DOUBLE_EQ(alerts.first().toMap().value("hour").toDouble(), at.time().hour() + at.time().minute() / 60.0);
+      EXPECT_EQ(app_->taskById(t.id).value("recurrenceAnchor").toDateTime().date(), origin);
+      const auto all = app_->calendarRepeats(origin.addDays(5), origin.addDays(9));
+      EXPECT_EQ(all.size(), extra ? 2 : 1);
+    }
+  }
+}
+
 TEST_F(AuditTasksTest, ASharedDayIsOneForecastAndAStandaloneReminderUsesItsOwnClock) {
   const QDate today = QDate::currentDate();
   Task t = makeTask(QStringLiteral("R-6"), QStringLiteral("todo"));
@@ -533,6 +584,19 @@ TEST_F(AuditTasksTest, ARescheduledRenamedSuccessorIsNotSpawnedAgain) {
   app_->moveTask(t.id, QStringLiteral("prog"));
   app_->moveTask(t.id, QStringLiteral("done"));
   EXPECT_EQ(app_->tasks()->rowCount(), 2);
+}
+
+TEST_F(AuditTasksTest, RepeatingALongTitlePreservesItAndEmitsOneActionableReceipt) {
+  Task source = makeTask(QStringLiteral("LONG-91"), QStringLiteral("done"));
+  source.title = QString(530, QLatin1Char('A')) + QStringLiteral(" — итог");
+  app_->tasks()->reset({source});
+  QSignalSpy plain(app_.get(), &AppController::toast);
+  QSignalSpy actions(app_.get(), &AppController::undoableToast);
+  const auto id = app_->repeatPersonalTask(app_->activeProfileId(), source.id, source.title, {});
+  ASSERT_TRUE(has(id));
+  EXPECT_EQ(task(id).title, source.title);
+  EXPECT_EQ(plain.count(), 0);
+  EXPECT_EQ(actions.count(), 1);
 }
 
 TEST_F(AuditTasksTest, ManualRepeatOnlyCopiesReviewedFieldsAndUndoesAsOneAction) {

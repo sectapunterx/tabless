@@ -1,6 +1,8 @@
 import QtQuick
 import QtQuick.Window
+import QtQuick.Controls
 import TodoCpp
+import "PopupStack.js" as PopupStack
 
 // The global capture hotkeys fired while heap is not the focused window. The
 // capture popups come up in a small window of their own, over whatever the
@@ -8,6 +10,7 @@ import TodoCpp
 // tray or behind other apps. Esc, a save or clicking away puts it away again.
 ToolWindow {
     id: cap
+    handlesBackButton: true
     objectName: "capture-window"
     preferredWidth: Theme.px(680)
     preferredHeight: Theme.px(520)
@@ -19,7 +22,7 @@ ToolWindow {
     signal openTaskRequested(string id)
     signal switchToFullRequested(string text, string statusId, string pickedProfileId, var options)
 
-    readonly property bool busy: task.opened || note.opened
+    readonly property bool busy: task.visible || note.visible
     property bool _wasActive: false
 
     // `mode` is "task" or "note". A second press while it is up switches to the
@@ -28,7 +31,7 @@ ToolWindow {
     function summon(mode) {
         const want = mode === "note" ? note : task;
         const other = mode === "note" ? task : note;
-        if (other.opened) other.close();
+        if (other.visible) other.close();
         if (!cap.visible) {
             cap.positionForHost(0.18, 0);
             cap._wasActive = false;
@@ -36,25 +39,41 @@ ToolWindow {
         }
         cap.raise();
         cap.requestActivate();
-        if (!want.opened) want.open();
+        if (!want.visible) want.open();
     }
 
     function _maybeHide() {
         if (!cap.busy) cap.hide();
     }
 
-    // Clicking away counts as dismissing it — the task popup's
-    // CloseOnPressOutside, for a click that lands outside the window. A note
-    // with text in it stays: it has no undo, so it waits for Esc or
-    // Ctrl+Enter (Enter is a new line in both popups, APP-209).
+    // Both popups persist before hiding. Leaving one alive while the main
+    // window resumes its draft lets the older copy overwrite the newer one.
+    function dismissCapture() {
+        if (task.visible) task.close();
+        if (note.visible) note.close();
+    }
+    onToolDismissing: cap.dismissCapture()
     onActiveChanged: {
         if (cap.active) {
             cap._wasActive = true;
             return;
         }
         if (!cap._wasActive || !cap.visible) return;
-        if (task.opened) task.close();
-        if (note.opened && !note.hasText) note.close();
+        cap.dismissCapture();
+    }
+
+    // The main router belongs to Main's QQuickWindow. A standalone capture
+    // owns its own Back key, including any menu or picker over the editor.
+    KeyRouter {
+        id: captureKeys
+        objectName: "capture-keys"
+        window: cap
+        enabled: cap.visible && cap.busy
+        onNavButton: direction => {
+            if (direction > 0) return;
+            if (PopupStack.isTopmost(note, cap.Overlay.overlay)) note.dismissTop();
+            else captureKeys.sendEscape();
+        }
     }
 
     QuickCapturePopup {

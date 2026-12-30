@@ -11,6 +11,7 @@ Popup {
     objectName: "work-item-picker"
     property bool notes: false
     property bool openOnly: false
+    property string taskQuery: ""
     property bool unscheduled: false
     property string sprintKey: ""
     property var day
@@ -26,14 +27,15 @@ Popup {
     property string _profileId: ""
     property var _notes: []
     property string _filter: ""
-    property int _limit: 50
+    readonly property int pageSize: 50
+    property int _limit: pageSize
     property int _rev: 0
     signal picked(string id)
     property Item origin
     parent: Overlay.overlay
     margins: Theme.spSm
-    width: Theme.popupWidth(416, Overlay.overlay)
-    height: Math.max(100, Math.min(Theme.px(400), (Overlay.overlay ? Overlay.overlay.height : Theme.px(400)) - 2 * Theme.spMd))
+    width: Theme.popupWidth(Theme.px(416), Overlay.overlay)
+    height: Theme.popupHeight(Theme.px(400), Overlay.overlay)
     padding: Theme.spSm
     focus: true
     modal: true
@@ -48,14 +50,27 @@ Popup {
         search.clear();
         debounce.stop();
         _filter = "";
-        _limit = 50;
+        _limit = pageSize;
         _notes = notes ? AppController.recentNotes(0) : [];
+        reposition();
+        open();
+    }
+    Connections {
+        target: picker.parent
+        enabled: picker.visible
+        function onWidthChanged() { Qt.callLater(picker.reposition); }
+        function onHeightChanged() { Qt.callLater(picker.reposition); }
+    }
+    onWidthChanged: if (visible) Qt.callLater(picker.reposition)
+    onHeightChanged: if (visible) Qt.callLater(picker.reposition)
+    function reposition() {
+        const anchor = origin;
+        if (!anchor || !parent || anchor.Window.window !== parent.Window.window) return;
         const p = anchor.mapToItem(parent, 0, 0);
         const below = p.y + anchor.height + Theme.spXs;
         x = Math.max(margins, Math.min(p.x, parent.width - width - margins));
         y = Math.max(margins, Math.min(parent.height - height - margins,
                  below + height <= parent.height - margins || p.y < height ? below : p.y - height - Theme.spXs));
-        open();
     }
     function refresh() {
         if (!visible) return;
@@ -67,10 +82,9 @@ Popup {
         debounce.stop();
         const q = search.text.trim();
         if (q !== _filter) {
-            _limit = 50;
+            _limit = pageSize;
             _filter = q;
-            list.currentIndex = list.count ? 0 : -1;
-            list.positionViewAtBeginning();
+            restoreCursor();
         }
     }
     function move(step) {
@@ -84,7 +98,7 @@ Popup {
     function expand() {
         const previous = list.currentIndex;
         const top = list.contentY;
-        _limit += 50;
+        _limit += pageSize;
         list.currentIndex = previous;
         list.contentY = top;
     }
@@ -92,6 +106,13 @@ Popup {
         if (!visible || index < 0 || !result.rows || index >= result.rows.length) return;
         const id = String(result.rows[index].id || "");
         if (!id || _profileId !== AppController.activeProfileId) { close(); return; }
+        // A mouse click can beat the debounce. Recheck that exact row
+        // against the new filter before delivering the selection.
+        if (search.text.trim() !== _filter) {
+            filterNow();
+            index = result.rows.findIndex(row => row.id === id);
+            if (index < 0) return;
+        }
         if (slot) {
             const pickedSlot = result.rows[index];
             close();
@@ -108,10 +129,13 @@ Popup {
     }
     onOpened: {
         search.forceActiveFocus(Qt.TabFocusReason);
-        let index = 0;
-        if (selectedId) index = Math.max(0, Array.prototype.findIndex.call(result.rows, row => row.id === selectedId));
-        list.currentIndex = list.count ? index : -1;
-        if (list.currentIndex >= 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain);
+        restoreCursor();
+    }
+    function restoreCursor() {
+        const index = selectedId && !_filter ? result.rows.findIndex(row => row.id === selectedId) : -1;
+        list.currentIndex = list.count ? Math.max(0, index) : -1;
+        if (list.currentIndex > 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain);
+        else list.positionViewAtBeginning();
     }
     onClosed: {
         debounce.stop();
@@ -128,18 +152,30 @@ Popup {
     readonly property var request: ({
         type: unscheduled ? "unscheduled" : "taskPicker",
         day: day || AppController.today,
-        query: openOnly || unscheduled ? "is:open" : "",
+        query: taskQuery || (openOnly || unscheduled ? "is:open" : ""),
         sprintKey: sprintKey,
         contains: _filter,
         sortBy: unscheduled ? "priority" : "manual"
     })
+    // Make an existing selection reachable even when it falls beyond
+    // the first page. Keep it in the same place when the page grows.
+    function withSelection(page) {
+        if (!selectedId || _filter || !page.rows) return page;
+        const i = page.rows.findIndex(r => r.id === selectedId);
+        if (i >= 0 && i < pageSize || i < 0 && !page.more) return page;
+        const row = i >= 0 ? page.rows[i] : notes ? _notes.find(n => n.id === selectedId)
+            : AppController.widgetTaskPage(Object.assign({}, request, { taskId: selectedId }), 0, 1).rows[0];
+        if (!row) return page;
+        const rows = [row].concat(page.rows.filter(r => r.id !== selectedId)).slice(0, _limit);
+        return Object.assign({}, page, { rows: rows });
+    }
     readonly property var result: {
         if (!visible || _rev < 0) return {rows: [], total: 0};
         if (slot) return AppController.todaySlotChoices(slot.day, slot.start, slot.end, slot.all, _limit, _filter);
-        if (!notes) return AppController.widgetTaskPage(request, 0, _limit);
+        if (!notes) return withSelection(AppController.widgetTaskPage(request, 0, _limit));
         const needle = _filter.toLocaleLowerCase();
         const matches = needle ? _notes.filter(n => [n.title,n.folder,n.id].join(" ").toLocaleLowerCase().includes(needle)) : _notes;
-        return { rows: matches.slice(0, _limit), total: matches.length, more: matches.length > _limit };
+        return withSelection({ rows: matches.slice(0, _limit), total: matches.length, more: matches.length > _limit });
     }
     Timer { id: debounce; interval: 90; onTriggered: picker.filterNow() }
     contentItem: ColumnLayout {
@@ -169,13 +205,18 @@ Popup {
             font.pixelSize: Theme.fsMd
             background: FieldFrame {}
             onTextChanged: debounce.restart()
-            Keys.onEscapePressed: if (text.length) clear(); else picker.close()
-            Keys.onDownPressed: picker.move(1)
-            Keys.onUpPressed: picker.move(-1)
+            Keys.onEscapePressed: e => {
+                e.accepted = !inputMethodComposing;
+                if (!e.accepted || e.isAutoRepeat) return;
+                if (!text.length) picker.close();
+                else { clear(); picker.filterNow(); }
+            }
+            Keys.onDownPressed: e => { e.accepted = !inputMethodComposing; if (e.accepted) picker.move(1); }
+            Keys.onUpPressed: e => { e.accepted = !inputMethodComposing; if (e.accepted) picker.move(-1); }
             Keys.onPressed: (event) => {
                 if (inputMethodComposing) return;
                 if (event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp) {
-                    picker.move((event.key === Qt.Key_PageDown ? 1 : -1) * Math.max(1, Math.floor(list.height / Theme.px(40))));
+                    picker.move((event.key === Qt.Key_PageDown ? 1 : -1) * list.pageStep());
                     event.accepted = true;
                 } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                     event.accepted = true;
@@ -186,15 +227,12 @@ Popup {
                 }
             }
         }
-        ListView {
+        ChoiceList {
             id: list
             objectName: "work-item-choices"
             Layout.fillHeight: true
             Layout.fillWidth: true
-            clip: true
             model: picker.result.rows
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {}
             delegate: Rectangle {
                 id: row
                 required property int index
@@ -203,6 +241,15 @@ Popup {
                 height: Theme.px(40)
                 radius: Theme.radiusSm
                 color: ListView.isCurrentItem ? Theme.accentSoft : hit.hovered ? Theme.surfaceCardHover : "transparent"
+                Rectangle {
+                    visible: row.ListView.isCurrentItem
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.px(3)
+                    height: parent.height - 2 * Theme.spXs
+                    radius: Theme.radiusXs
+                    color: Theme.focusRing
+                }
                 RowLayout {
                     anchors.fill: parent
                     anchors.margins: Theme.spSm
@@ -231,6 +278,7 @@ Popup {
                     id: hit
                     activeFocusOnTab: false
                     role: Accessible.ListItem
+                    Accessible.selected: row.ListView.isCurrentItem
                     label: (key.text + " " + name.text).trim()
                     showTip: name.truncated || key.truncated
                     onActivated: picker.selectAt(row.index)
@@ -239,7 +287,7 @@ Popup {
             Text {
                 anchors.centerIn: parent
                 width: parent.width - 2 * Theme.spMd
-                text: I18n.t(picker.unscheduled && !picker._filter ? "today.free.empty" : "settings.search.empty")
+                text: picker.result.error || I18n.t(picker.unscheduled && !picker._filter ? "today.free.empty" : "settings.search.empty")
                 wrapMode: Text.Wrap
                 horizontalAlignment: Text.AlignHCenter
                 color: Theme.textDim

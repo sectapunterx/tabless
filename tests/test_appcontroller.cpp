@@ -2248,6 +2248,65 @@ TEST_F(AppControllerTest, TemplateCreatesPrefilledChecklistTask) {
   EXPECT_TRUE(found);
 }
 
+TEST_F(AppControllerTest, TaskTemplateNamesStayStableAndOnlyNewContentFollowsTheLanguage) {
+  auto sameName = app_->newTaskDraft({});
+  sameName["title"] = QStringLiteral("Bug report");
+  sameName["desc"] = QStringLiteral("My checklist\n- [ ] Keep this");
+  ASSERT_TRUE(app_->saveTask(sameName));
+  const auto originalId = sameName.value("id").toString();
+  const int count = app_->tasks()->rowCount();
+  const QVariantList english = app_->taskTemplates();
+  ASSERT_EQ(english.size(), 3);
+
+  app_->setLanguage(QStringLiteral("ru"));
+  const auto russian = app_->taskTemplates();
+  ASSERT_EQ(english.size(), russian.size());
+  QHash<QString, QVariantMap> commands;
+  for(const auto& entry : app_->commandPaletteEntries()) {
+    const auto row = entry.toMap();
+    if(row.value("kind").toString() == "template") {
+      commands.insert(row.value("templateName").toString(), row);
+    }
+  }
+  ASSERT_EQ(commands.size(), english.size());
+  QSignalSpy opened(app_.get(), &AppController::openTaskRequested);
+  QSignalSpy messages(app_.get(), &AppController::undoableToast);
+  QStringList created;
+  for(qsizetype i = 0; i < russian.size(); ++i) {
+    const auto en = english.at(i).toMap();
+    const auto ru = russian.at(i).toMap();
+    const auto name = en.value("name").toString();
+    const auto label = ru.value("label").toString();
+    EXPECT_EQ(ru.value("name").toString(), name);
+    EXPECT_NE(label, name);
+    EXPECT_TRUE(commands.value(name).value("label").toString().contains(label));
+    EXPECT_TRUE(commands.value(name).value("keywords").toString().contains(name));
+    EXPECT_NE(ru.value("desc"), en.value("desc"));
+    EXPECT_TRUE(ru.value("desc").toString().contains(QStringLiteral("- [ ]")));
+    app_->createTaskFromTemplate(name);
+    ASSERT_EQ(opened.count(), 1);
+    ASSERT_EQ(messages.count(), 1);
+    EXPECT_TRUE(messages.takeFirst().first().toString().contains(label));
+    const auto id = opened.takeFirst().first().toString();
+    created.append(id);
+    EXPECT_EQ(app_->taskById(id).value("title"), ru.value("title"));
+    EXPECT_EQ(app_->taskById(id).value("desc"), ru.value("desc"));
+  }
+  // A display string is not an identifier, even if a user named a task after a template.
+  app_->createTaskFromTemplate(QStringLiteral("Баг-репорт"));
+  EXPECT_EQ(app_->tasks()->rowCount(), count + 3);
+  app_->setLanguage(QStringLiteral("en"));
+  for(qsizetype i = 0; i < created.size(); ++i) {
+    const auto saved = app_->taskById(created.at(i));
+    EXPECT_EQ(saved.value("desc"), russian.at(i).toMap().value("desc"));
+    EXPECT_EQ(saved.value("title"), russian.at(i).toMap().value("title"));
+  }
+  app_->createTaskFromTemplate(QStringLiteral("Bug report"));
+  ASSERT_EQ(opened.count(), 1);
+  EXPECT_TRUE(app_->taskById(opened.first().first().toString()).value("desc").toString().contains("Steps to reproduce"));
+  EXPECT_EQ(app_->taskById(originalId).value("desc"), sameName.value("desc"));
+}
+
 // ─── Git focus: prefix change re-matches the current branch ───────────
 
 TEST_F(AppControllerTest, GitPrefixChangeRematchesFocusedBranch) {
@@ -3336,7 +3395,7 @@ TEST_F(AppControllerTest, ThreePmSurvivesCaptureEditSaveReloadAndExport) {
 // ─── Open in tracker (HEAP-117) ───
 // The URL is tracker-supplied, and a Jira session that never learned its site
 // yields a bare "/browse/KEY". Only a web address may reach the browser.
-// openTaskExternal itself is never called from a test — it would open one.
+// Test mode records the destination without launching another application.
 TEST_F(AppControllerTest, ExternalUrlForAcceptsOnlyHttpUrls) {
   Task https;
   https.id = QStringLiteral("gh-1");
@@ -3359,6 +3418,12 @@ TEST_F(AppControllerTest, ExternalUrlForAcceptsOnlyHttpUrls) {
 
   app_->tasks()->reset({https, relative, scripted, file, local});
   EXPECT_EQ(app_->externalUrlFor(QStringLiteral("gh-1")).toString(), https.externalUrl);
+  ASSERT_TRUE(QStandardPaths::isTestModeEnabled());
+  EXPECT_TRUE(app_->openTaskExternal(https.id));
+  EXPECT_FALSE(app_->openTaskExternal(relative.id));
+  EXPECT_FALSE(app_->openTaskExternal(scripted.id));
+  EXPECT_FALSE(app_->openTaskExternal(file.id));
+  EXPECT_EQ(app_->lastOpenedExternalLinkForTest(), https.externalUrl);
   EXPECT_TRUE(app_->externalUrlFor(QStringLiteral("jira-1")).isEmpty());
   EXPECT_TRUE(app_->externalUrlFor(QStringLiteral("evil-1")).isEmpty());
   EXPECT_TRUE(app_->externalUrlFor(QStringLiteral("evil-2")).isEmpty());
@@ -3392,6 +3457,14 @@ TEST_F(AppControllerTest, ProviderBadgesCoverEveryProviderInTheCatalog) {
     const QString id = v.toMap().value(QStringLiteral("id")).toString();
     ASSERT_TRUE(badges.contains(id)) << "no badge for " << id.toStdString();
     const QVariantMap badge = badges.value(id).toMap();
+    const bool nativeWrites = id == QLatin1String("jira") || id == QLatin1String("github") || id == QLatin1String("gitlab");
+    for(const auto& action : {QStringLiteral("writesComments"), QStringLiteral("createsTickets"), QStringLiteral("readsComments")}) {
+      ASSERT_TRUE(badge.contains(action));
+      EXPECT_EQ(badge.value(action), v.toMap().value(action));
+      const bool read = action == QLatin1String("readsComments");
+      const bool additional = id == QLatin1String("gitea") || id == QLatin1String("forgejo");
+      EXPECT_EQ(badge.value(action).toBool(), nativeWrites || (read && additional)) << id.toStdString();
+    }
     EXPECT_FALSE(badge.value(QStringLiteral("name")).toString().isEmpty());
     EXPECT_FALSE(badge.value(QStringLiteral("icon")).toString().isEmpty());
     EXPECT_FALSE(badge.value(QStringLiteral("color")).toString().isEmpty());
@@ -3607,7 +3680,11 @@ TEST_F(AppControllerTest, AQuietResyncReportsNoChangeAndWritesNothing) {
   ASSERT_TRUE(heap::testing::waitUntil([&outcomes]() {
     return !outcomes.isEmpty();
   }));
-  EXPECT_TRUE(outcomes.last().contains(QStringLiteral("1 new"))) << outcomes.last().toStdString();
+  // A single arrival shows its title. The session log retains the count.
+  EXPECT_TRUE(outcomes.last().contains(QStringLiteral("#5 t"))) << outcomes.last().toStdString();
+  const auto entries = app_->eventLog();
+  ASSERT_FALSE(entries.isEmpty());
+  EXPECT_TRUE(entries.first().toMap().value(QStringLiteral("message")).toString().contains(QStringLiteral("New tasks (1)")));
   EXPECT_EQ(app_->tasks()->rowCount(), 1);
 
   outcomes.clear();
@@ -3626,8 +3703,10 @@ TEST_F(AppControllerTest, AQuietResyncReportsNoChangeAndWritesNothing) {
 // because its base URL is configurable — github's is hard-coded.
 TEST_F(AppControllerTest, TicketCommentsAreFetchedForTheIssuesOwnRepoAndCachedReadOnly) {
   heap::testing::FakeHttpServer gitea;
-  gitea.route("GET /api/v1/repos/acme/api/issues/5/comments",
-              {200, R"([{"user":{"login":"ada"},"body":"first","created_at":"2026-01-02T03:04:05Z"}])", {}});
+  const QByteArray complete = QByteArray("first ") + QByteArray(12995, 'x') + " last line";
+  gitea.route(
+      "GET /api/v1/repos/acme/api/issues/5/comments",
+      {200, QByteArray(R"([{"user":{"login":"ada"},"body":")") + complete + QByteArray(R"(","created_at":"2026-01-02T03:04:05Z"}])"), {}});
 
   app_->setIntegrationSecret(QStringLiteral("gitea"), QStringLiteral("token"), QStringLiteral("tok"));
   writeIntegrationConfig(QStringLiteral("gitea"),
@@ -3668,7 +3747,7 @@ TEST_F(AppControllerTest, TicketCommentsAreFetchedForTheIssuesOwnRepoAndCachedRe
   EXPECT_TRUE(error.isEmpty()) << error.toStdString();
   ASSERT_EQ(got.size(), 1);
   EXPECT_EQ(got.at(0).toMap().value(QStringLiteral("author")).toString(), QStringLiteral("ada"));
-  EXPECT_EQ(got.at(0).toMap().value(QStringLiteral("body")).toString(), QStringLiteral("first"));
+  EXPECT_EQ(got.at(0).toMap().value(QStringLiteral("body")).toString(), QString::fromUtf8(complete));
   // The request went to the issue's repo, not the configured one.
   EXPECT_TRUE(gitea.seen().contains("GET /api/v1/repos/acme/api/issues/5/comments")) << "asked the wrong repo for comments";
   // Read-only towards the tracker: only GETs went out.
@@ -3680,7 +3759,7 @@ TEST_F(AppControllerTest, TicketCommentsAreFetchedForTheIssuesOwnRepoAndCachedRe
   const QVariantMap cached = app_->ticketComments(QStringLiteral("gitea-api-5"));
   ASSERT_EQ(cached.value(QStringLiteral("comments")).toList().size(), 1);
   EXPECT_EQ(cached.value(QStringLiteral("comments")).toList().at(0).toMap().value(QStringLiteral("body")).toString(),
-            QStringLiteral("first"));
+            QString::fromUtf8(complete));
   EXPECT_FALSE(app_->ticketCommentsStale(QStringLiteral("gitea-api-5")));
   Task expected = before;
   expected.externalMeta.commentCount = 1;
@@ -4135,6 +4214,42 @@ TEST_F(AppControllerTest, ClearingAMappingGoesBackToTheGuess) {
   EXPECT_EQ(rows.at(0).toMap().value(QStringLiteral("column")).toString(), QStringLiteral("todo"));
 }
 
+TEST_F(AppControllerTest, StatusMappingMatchesTrackerSpellingAndResetsAllVariantsOnlyOnRequest) {
+  const QString provider = QStringLiteral("gitea");
+  const QString status = QStringLiteral("Проверка релиза");
+  const auto original = QJsonObject{{status.toUpper(), "review"}, {"Merge queue", "blocked"}};
+  writeIntegrationConfig(provider, QJsonObject{{"seenStatuses", QJsonArray{status}}, {"statusMap", original}});
+  const auto mapping = [&] {
+    return readIntegrationConfig(provider).value("statusMap").toObject();
+  };
+  const auto row = [&]() -> QVariantMap {
+    const auto rows = app_->statusMappingFor(provider);
+    for(const auto& item : rows) {
+      if(item.toMap().value("status").toString() == status) {
+        return item.toMap();
+      }
+    }
+    return {};
+  };
+  EXPECT_TRUE(row().value("overridden").toBool());
+  EXPECT_EQ(row().value("column").toString(), "review");
+  app_->setStatusMapping(provider, status, "deleted-column");
+  EXPECT_EQ(mapping(), original);
+
+  auto legacy = original;
+  legacy.insert(status.toLower() + " ", "backlog");
+  writeIntegrationConfig(provider, QJsonObject{{"seenStatuses", QJsonArray{status}}, {"statusMap", legacy}});
+  EXPECT_TRUE(row().value("overridden").toBool());
+  EXPECT_EQ(mapping(), legacy);
+  app_->setStatusMapping(provider, status, "prog");
+  EXPECT_EQ(row().value("column").toString(), "prog");
+  EXPECT_EQ(mapping().size(), 2);
+  app_->setStatusMapping(provider, status.toLower(), {});
+  EXPECT_FALSE(row().value("overridden").toBool());
+  EXPECT_EQ(mapping().size(), 1);
+  EXPECT_EQ(mapping().value("Merge queue").toString(), "blocked");
+}
+
 TEST_F(AppControllerTest, AStatusMappedByHandIsOfferedBeforeItIsEverSeen) {
   // The mapping outlives the status disappearing upstream, and a row the user
   // has decided on must not vanish from the list that shows the decision.
@@ -4420,6 +4535,130 @@ TEST_F(AppControllerTest, ACommentAuthorIsFoundByLoginThenEmailThenName) {
   app_->openPersonCard(id);
   EXPECT_EQ(opened, id);
   app_->deletePerson(id);
+}
+
+TEST_F(AppControllerTest, TrackerAuthorsPreferUniqueAddressesAndNeverGuessFromTheFirstName) {
+  const auto original = app_->people()->items();
+  const auto restore = qScopeGuard([&]() {
+    app_->people()->reset(original);
+  });
+  app_->people()->reset({});
+  auto add = [&](const QString& id, const QString& name, const QString& login, const QString& email) {
+    auto person = app_->newPersonDraft();
+    person["id"] = id;
+    person["name"] = name;
+    person["login"] = login;
+    person["email"] = email;
+    return app_->savePerson(person);
+  };
+  ASSERT_TRUE(add("internal", "Anna Lee", "anna", "anna@internal.example"));
+  EXPECT_TRUE(app_->personIdForAuthor("other", "x@other.example", "Anna Lee").isEmpty());
+  EXPECT_TRUE(app_->personIdForAuthor("anna", "x@other.example", "Anna Lee").isEmpty());
+  EXPECT_TRUE(app_->personIdForAuthor("a.lee", {}, "Anna Lee").isEmpty());
+  EXPECT_TRUE(app_->personIdForAuthor({}, {}, "Anna").isEmpty());
+  EXPECT_EQ(app_->personIdForAuthor({}, {}, "  Anna  Lee "), "internal");
+  ASSERT_TRUE(add("partner", "Anna Lee", "ANNA", "anna@partner.example"));
+  EXPECT_TRUE(app_->personIdForAuthor("anna", {}, {}).isEmpty());
+  EXPECT_TRUE(app_->personIdForAuthor({}, {}, "Anna Lee").isEmpty());
+  EXPECT_EQ(app_->personIdForAuthor("anna", " ANNA@partner.example ", "Anna Lee"), "partner");
+  ASSERT_TRUE(add("duplicate", "Another Anna", "ann", "anna@partner.example"));
+  EXPECT_TRUE(app_->personIdForAuthor("anna", "anna@partner.example", "Anna Lee").isEmpty());
+  ASSERT_TRUE(add("alex", "Alex", {}, {}));
+  EXPECT_TRUE(app_->personIdForAuthor("alex", {}, "Alex").isEmpty());
+  EXPECT_TRUE(app_->personIdForAuthor("alex", "alex@partner.example", "Alex").isEmpty());
+  EXPECT_EQ(app_->personIdForAuthor({}, {}, "Alex"), "alex");
+}
+
+TEST_F(AppControllerTest, TrackerAuthorsReuseOnlyTheirOwnProfileSiteAndConnection) {
+  const auto home = app_->activeProfileId();
+  const auto original = app_->people()->items();
+  QString another;
+  const auto restore = qScopeGuard([&]() {
+    app_->setActiveProfileId(home);
+    if(!another.isEmpty() && another != home) {
+      app_->deleteProfile(another);
+    }
+    app_->people()->reset(original);
+  });
+  app_->people()->reset({});
+  auto first = mkTask("local-A", "First");
+  first.externalProvider = "jira";
+  first.externalMeta.scope = "a1b2c3";
+  first.externalId = "PAY-1";
+  first.externalUrl = "https://work.example/internal/browse/PAY-1";
+  auto second = first;
+  second.id = "local-B";
+  second.externalMeta.scope = "updated-filter";
+  second.externalId = "PAY-2";
+  second.externalUrl = "https://work.example/internal/browse/PAY-2";
+  auto other = first;
+  other.id = "other";
+  other.externalUrl = "https://work.example/partner/browse/PAY-1";
+  auto account = first;
+  account.id = "another-slot";
+  account.externalMeta.scope = "e7603acb-6e5f-4ae3-827e-5d13239dd333:a1b2c3";
+  auto git = first;
+  git.id = "gitlab";
+  git.externalProvider = "gitlab";
+  git.externalMeta.project = "pay/checkout";
+  git.externalUrl = "https://work.example/git-a/pay/checkout/-/issues/1";
+  auto partnerGit = git;
+  partnerGit.id = "partner-gitlab";
+  partnerGit.externalUrl = "https://work.example/git-b/pay/checkout/-/issues/1";
+  auto sameGit = git;
+  sameGit.id = "dev-gitlab";
+  sameGit.externalMeta.project = "dev/tools";
+  sameGit.externalUrl = "https://work.example/git-a/dev/tools/-/merge_requests/32";
+  app_->tasks()->reset({first, second, other, account, git, partnerGit, sameGit});
+  const auto options = [&](const QString& task) {
+    return app_->trackerAuthorOptions(task, "anna", {}, "Anna Lee");
+  };
+  const auto scope = options(first.id).value("scope").toString();
+  ASSERT_FALSE(scope.isEmpty());
+  EXPECT_EQ(scope, options(second.id).value("scope").toString());
+  EXPECT_NE(scope, options(other.id).value("scope").toString());
+  EXPECT_NE(scope, options(account.id).value("scope").toString());
+  const auto gitScope = options(git.id).value("scope").toString();
+  ASSERT_FALSE(gitScope.isEmpty());
+  EXPECT_NE(gitScope, options(partnerGit.id).value("scope").toString());
+  EXPECT_EQ(gitScope, options(sameGit.id).value("scope").toString());
+  auto draft = app_->newPersonDraft();
+  draft["id"] = "work-anna";
+  draft["name"] = "Anna Lee";
+  draft["login"] = "anna";
+  draft["email"] = "anna@work.example";
+  draft["_trackerAuthorScope"] = scope;
+  ASSERT_TRUE(app_->savePerson(draft));
+  EXPECT_EQ(app_->personIdForAuthor("Anna", {}, "Anna Lee", second.id), "work-anna");
+  EXPECT_EQ(app_->personIdForAuthor("Anna", "anna@work.example", {}, second.id), "work-anna");
+  EXPECT_TRUE(app_->personIdForAuthor("Anna", {}, "Anna Lee", other.id).isEmpty());
+  EXPECT_TRUE(app_->personIdForAuthor("Anna", "anna@work.example", {}, account.id).isEmpty());
+  EXPECT_TRUE(options(other.id).value("choices").toList().isEmpty());
+  EXPECT_TRUE(options(account.id).value("choices").toList().isEmpty());
+  auto partner = draft;
+  partner["id"] = "partner-anna";
+  partner["email"] = "anna@partner.example";
+  partner["_trackerAuthorScope"] = options(other.id).value("scope");
+  ASSERT_TRUE(app_->savePerson(partner));
+  EXPECT_EQ(app_->personIdForAuthor("Anna", {}, "Anna Lee", other.id), "partner-anna");
+  EXPECT_EQ(app_->personIdForAuthor("Anna", {}, "Anna Lee", first.id), "work-anna");
+  EXPECT_TRUE(app_->personIdForAuthor("Anna", "anna@work.example", {}, other.id).isEmpty());
+  auto legacy = app_->newPersonDraft();
+  legacy["id"] = "directory-anna";
+  legacy["name"] = "Anna Lee";
+  ASSERT_TRUE(app_->savePerson(legacy));
+  EXPECT_TRUE(app_->personIdForAuthor("Anna", {}, "Anna Lee", account.id).isEmpty());
+  ASSERT_EQ(options(account.id).value("choices").toList().size(), 1);
+  EXPECT_EQ(options(account.id).value("choices").toList().front().toMap().value("id").toString(), "directory-anna");
+  EXPECT_TRUE(app_->personIdForAuthor({}, {}, "Anna Lee", first.id).isEmpty());
+  another = app_->createProfile("Another test account");
+  ASSERT_FALSE(another.isEmpty());
+  ASSERT_NE(home, another);
+  app_->setActiveProfileId(another);
+  app_->tasks()->reset({first});
+  EXPECT_NE(scope, options(first.id).value("scope").toString());
+  EXPECT_TRUE(app_->personIdForAuthor("Anna", {}, "Anna Lee", first.id).isEmpty());
+  EXPECT_FALSE(app_->savePerson(draft));
 }
 
 // Dogfood 2026-10-23: a comment shows its author's login and picture. The
@@ -5482,7 +5721,7 @@ TEST_F(AppControllerTest, StartingASecondTimerSaysTheFirstOneStopped) {
   app_->startTaskTimer(QStringLiteral("FE-3"));
   ASSERT_EQ(undoable.count(), 1);
   EXPECT_TRUE(undoable.first().first().toString().contains(QStringLiteral("FE-26")));
-  EXPECT_TRUE(undoable.first().first().toString().contains(QStringLiteral("stopped")));
+  EXPECT_TRUE(undoable.first().first().toString().contains(QStringLiteral("Stopped the timer")));
 }
 
 TEST_F(AppControllerTest, DoneOnARecurringTaskIsOneToastWithTheNextDay) {
@@ -5497,7 +5736,7 @@ TEST_F(AppControllerTest, DoneOnARecurringTaskIsOneToastWithTheNextDay) {
   app_->toggleDone({QStringLiteral("DBA-21")});
   ASSERT_EQ(undoable.count(), 1);
   const QString msg = undoable.first().first().toString();
-  EXPECT_TRUE(msg.contains(QStringLiteral("Done: DBA-21"))) << msg.toStdString();
+  EXPECT_TRUE(msg.contains(QStringLiteral("DBA-21 completed"))) << msg.toStdString();
   EXPECT_TRUE(msg.contains(QStringLiteral("next one tomorrow"))) << msg.toStdString();
   EXPECT_FALSE(msg.contains(QStringLiteral("-r1"))) << msg.toStdString();
   EXPECT_FALSE(msg.contains(QDate::currentDate().addDays(1).toString(Qt::ISODate))) << msg.toStdString();
@@ -5512,7 +5751,11 @@ TEST_F(AppControllerTest, ArchivingNamesTheKeyForDone) {
   QSignalSpy undoable(app_.get(), &AppController::undoableToast);
   app_->setArchived(QStringLiteral("MOB-3"), true);
   ASSERT_EQ(undoable.count(), 1);
-  EXPECT_TRUE(undoable.first().first().toString().contains(QStringLiteral("done is"))) << undoable.first().first().toString().toStdString();
+  const auto shortcut = app_->shortcutText(QStringLiteral("task.done"));
+  ASSERT_FALSE(shortcut.isEmpty());
+  const auto feedback = undoable.first().first().toString();
+  EXPECT_TRUE(feedback.contains(QStringLiteral("Archived task MOB-3"))) << feedback.toStdString();
+  EXPECT_TRUE(feedback.contains(shortcut + QStringLiteral(" completes the selected task"))) << feedback.toStdString();
 }
 
 TEST_F(AppControllerTest, ACommonKeyAsksBeforeItIsTaken) {
@@ -5557,7 +5800,7 @@ TEST_F(AppControllerTest, CarryOverdueByDeadlineSaysSo) {
   toasts.clear();
   EXPECT_EQ(app_->carryTasksAt({QStringLiteral("T-1"), QStringLiteral("T-2")}, QStringLiteral("clear"), now), 0);
   ASSERT_EQ(toasts.size(), 1) << "nothing changed is said, not silent";
-  EXPECT_TRUE(toasts.first().contains(QStringLiteral("deadline")));
+  EXPECT_TRUE(toasts.first().contains(QStringLiteral("due dates only")));
 
   toasts.clear();
   EXPECT_EQ(app_->carryTasksAt({QStringLiteral("T-1"), QStringLiteral("T-2")}, QStringLiteral("clearDue"), now), 1);

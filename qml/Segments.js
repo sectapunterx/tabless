@@ -16,7 +16,7 @@
 // whatever time the model, a drag or a `new Date()` left on them, and two
 // events on the same day must compare equal regardless.
 function _midnight(d) {
-    if (!d || !d.getFullYear) return null;
+    if (!d || typeof d.getTime !== "function" || !Number.isFinite(d.getTime())) return null;
     return new Date(d.getFullYear(), d.getMonth(), d.getDate());
 }
 
@@ -30,7 +30,7 @@ function _days(a, b) {
 }
 
 function sameDay(a, b) {
-    return _days(a, b) === 0;
+    return !!_midnight(a) && !!_midnight(b) && _days(a, b) === 0;
 }
 
 // The last day an event covers. A single-day event reports its own day, so
@@ -132,33 +132,25 @@ function stripOn(events, day) {
 // caller's problem and it cannot know it before laying the bars out.
 function stripRows(events, days) {
     if (!days || days.length === 0) return { rows: {}, count: 0 };
-    // stripOn() answers for one day; the strip needs the union across the
-    // range, in the same order, so a bar keeps its row as the week scrolls.
-    const seen = {};
-    const all = [];
-    for (let d = 0; d < days.length; d++) {
-        const onDay = stripOn(events, days[d]);
-        for (let i = 0; i < onDay.length; i++) {
-            if (!seen[onDay[i].id]) { seen[onDay[i].id] = true; all.push(onDay[i]); }
-        }
+    // The last occupied day in a row is sufficient only if bars are
+    // visited in chronological order. A long trip starting on Wednesday
+    // must leave the preceding Monday and Tuesday free in the same row.
+    const seen = new Set(), all = [];
+    for (const ev of events) {
+        if (!ev || !isStrip(ev) || seen.has(ev.id)) continue;
+        const extent = barExtent(ev, days);
+        if (!extent) continue;
+        seen.add(ev.id);
+        all.push({id: ev.id, from: extent.from, to: extent.from + extent.span - 1});
     }
-    all.sort(function (a, b) {
-        return (dayCount(b) - dayCount(a))
-            || (_days(b.date, a.date))
-            || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-    });
-
-    const rows = {};
-    const rowEnds = [];   // the last day index occupied in each row
-    for (let i = 0; i < all.length; i++) {
-        const ev = all[i];
-        const from = _days(days[0], ev.date);
-        const to = _days(days[0], lastDay(ev));
-        let placed = false;
-        for (let r = 0; r < rowEnds.length; r++) {
-            if (from > rowEnds[r]) { rowEnds[r] = to; rows[ev.id] = r; placed = true; break; }
-        }
-        if (!placed) { rows[ev.id] = rowEnds.length; rowEnds.push(to); }
+    all.sort((a, b) => a.from - b.from || b.to - a.to
+        || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const rows = Object.create(null), rowEnds = [];
+    for (const bar of all) {
+        let row = 0;
+        while (row < rowEnds.length && rowEnds[row] >= bar.from) row++;
+        rowEnds[row] = bar.to;
+        rows[bar.id] = row;
     }
     return { rows: rows, count: rowEnds.length };
 }
@@ -166,7 +158,7 @@ function stripRows(events, days) {
 // Where a bar starts and how far it runs, in day indices clipped to the range
 // on screen — a trip that began last week still shows its tail this week.
 function barExtent(ev, days) {
-    if (!days || days.length === 0) return null;
+    if (!ev || !_midnight(ev.date) || !days || !days.length || !_midnight(days[0])) return null;
     const from = Math.max(0, _days(days[0], ev.date));
     const to = Math.min(days.length - 1, _days(days[0], lastDay(ev)));
     if (to < from) return null;

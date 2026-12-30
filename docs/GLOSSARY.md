@@ -14,7 +14,7 @@ For a walkthrough, see [Your first day in Tabless](TUTORIAL.md).
 | Board / List | Доска / Список | Two ways to see Tasks, in columns or rows. |
 | Column stage | Этап колонки | What a column means to Tabless. For example, a column called “Shipped” can count as done. |
 | Calendar | Календарь | Day, week and month views of scheduled work and events. |
-| Command line | Командная строка | In-app search for items and commands. Press `Ctrl+K` or `Ctrl+P` with the default Windows or Linux bindings. |
+| Search and commands | Поиск и команды | In-app search for items and commands. Press `Ctrl+K` or `Ctrl+P` with the default Windows or Linux bindings. |
 | Save as view | Сохранить как вид | Give the current task query a name so you can run it again. |
 | My views | Мои виды | Saved views in the sidebar. Results change as tasks change. |
 | People to talk to | С кем поговорить | Questions and follow-ups grouped by person. |
@@ -43,7 +43,9 @@ For a walkthrough, see [Your first day in Tabless](TUTORIAL.md).
 | Keys → Keymap | Клавиши → Раскладка клавиш | Choose **Classic** (Классическая, the default) or **Vim** in Settings. |
 | Appearance | Внешний вид | Theme, colours, density and interface scale. |
 | Workspace Studio | Конструктор рабочего пространства | Arrange sections and widgets. |
-| only here | только здесь | The change applies in Tabless. The connected tracker keeps its current value. |
+| Complete in Tabless | Завершить в Tabless | Move the task to your completed column. A tracker transition requires separate permission and confirmation. |
+| Reopen in Tabless | Возобновить в Tabless | Return a task to its previous open column, when available. |
+| Save draft | Сохранить черновик | Keep the text in Tabless until you confirm sending it. |
 | Backups | Резервные копии | Saved copies of app data for recovery. |
 | Time machine | Машина времени | Browse available snapshots and recover earlier data. |
 

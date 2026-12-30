@@ -140,6 +140,22 @@ TestCase {
         AppController.clearPendingUndo();
     }
 
+    function test_cursor_palette_is_one_stop_even_for_a_custom_value() {
+        const row = createTemporaryQmlObject('import TodoCpp; CursorColorRow { width: 310; value: "#012345"; onSelected: color => value = color }', host);
+        const accent = findChild(row, "cursor-color-accent-click");
+        const first = findChild(row, "cursor-color-1-click");
+        verify(accent.activeFocusOnTab);
+        verify(!first.activeFocusOnTab);
+        accent.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Right);
+        tryVerify(() => first.activeFocus && first.checked);
+        verify(!accent.activeFocusOnTab);
+        compare(row.value, Theme.swatches[0]);
+        keyClick(Qt.Key_Left);
+        tryVerify(() => accent.activeFocus && accent.checked);
+        compare(row.value, "");
+    }
+
     function test_settings_row_writes_the_pick() {
         const sv = createTemporaryQmlObject('import TodoCpp; SettingsView { anchors.fill: parent }', host);
         verify(sv.openSection("appearance"));
@@ -153,7 +169,19 @@ TestCase {
         verify(find(row, (it) => it.objectName === "cursor-color-10") !== null);
         verify(accentDot.picked);
 
+        // Ink and Graphite adapt to the theme. They are neither the theme
+        // accent nor a saved hex swatch. Leave the first dot reachable.
+        const tones = findChild(sv, "settings-accent");
+        const reset = findChild(row, "cursor-color-accent-click");
+        for (const tone of ["ink", "graphite"]) {
+            tones.selected(tone);
+            compare(Theme.accentTone, tone);
+            compare(row.selectedIndex, -1);
+            verify(!accentDot.picked && reset.activeFocusOnTab);
+        }
+
         row.selected(Theme.swatches[2]);
+        compare(Theme.accentTone, "custom");
         compare(Theme.cursorColorPick, Theme.swatches[2].toLowerCase());
         tryVerify(() => third.picked && !accentDot.picked, 1000);
         compare(JSON.parse(AppController.appSettingsJson).appearance.cursorColor, Theme.swatches[2]);

@@ -27,6 +27,24 @@ TestCase {
         compare(t.rev, 1, "a lone change rebuilt twice");
     }
 
+    function test_a_synchronous_listener_folds_into_the_same_burst() {
+        const t = make('import TodoCpp; ChangeTick {}');
+        t.revChanged.connect(() => { if (t.rev === 1) t.bump(); });
+        t.bump();
+        compare(t.rev, 1);
+        tryCompare(t, "rev", 2);
+    }
+
+    function test_hidden_updates_refresh_once_when_the_view_returns() {
+        const t = make('import TodoCpp; ChangeTick { active: false }');
+        for (let i = 0; i < 40; ++i) t.bump();
+        compare(t.rev, 0);
+        t.active = true;
+        compare(t.rev, 1);
+        wait(30);
+        compare(t.rev, 1);
+    }
+
     function test_a_burst_rebuilds_twice_not_per_change() {
         const t = make('import TodoCpp; ChangeTick {}');
         for (let i = 0; i < 40; i++) t.bump();

@@ -17,23 +17,38 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: 0
-    // X-Oth-Capture: 600 px, hints only, no buttons (DG-130).
+    // Both the in-app and standalone window use the same keyboard and mouse actions.
     margins: Theme.spSm
-    width: Theme.popupWidth(Theme.px(600), Overlay.overlay)
+    // A plus in a column is a local action. The application shortcut and
+    // standalone window still use the centred, unrestricted editor.
+    property Item columnAnchor: null
+    readonly property bool inColumn: !!columnAnchor && !standalone
+    readonly property int gutter: root.inColumn ? Theme.spLg : Theme.inset
+    dim: root.modal && !root.inColumn
+    readonly property point anchorAt: {
+        const col = root.columnAnchor, owner = root.parent;
+        if (!col || !owner || !owner.width || !owner.height) return Qt.point(0, 0);
+        const point = col.mapToItem(owner, 0, 0);
+        return Qt.point(Math.round(Math.min(Math.max(root.margins, point.x), owner.width - width - root.margins)),
+                        Math.round(Math.min(Math.max(root.margins, point.y), owner.height - height - root.margins)));
+    }
+    width: Theme.popupWidth(root.inColumn ? Math.max(Theme.px(352), Math.min(Theme.px(460), columnAnchor.width)) : Theme.px(600), Overlay.overlay)
+    height: Theme.popupHeight(implicitHeight, Overlay.overlay)
+    readonly property bool _compact: width < Theme.px(500) || (!!Overlay.overlay && Overlay.overlay.height < Theme.px(540))
     // Standalone: hosted by CaptureWindow, a small window of its own that the
     // global hotkey brings up without the main window. The popup sits at the
     // top of that window so the mention dropdown has room below it.
     property bool standalone: false
-    anchors.centerIn: root.standalone ? undefined : Overlay.overlay
-    x: root.standalone ? Math.round((root.parent.width - root.width) / 2) : 0
-    y: root.standalone ? Theme.sp2xl : 0
+    anchors.centerIn: (root.standalone || root.inColumn) ? undefined : Overlay.overlay
+    x: root.inColumn ? root.anchorAt.x : root.standalone ? Math.round((root.parent.width - root.width) / 2) : 0
+    y: root.inColumn ? root.anchorAt.y : root.standalone ? Math.min(Theme.sp2xl, Math.max(Theme.spSm, (root.parent.height - height) / 2)) : 0
 
     Overlay.modal: ModalScrim {}
 
     // What was just created, for the confirmation the owner shows: a toast in
     // the app, an OS notification when captured from outside it. `taskId` is
     // the task behind it, if any, so clicking the notification can open it.
-    signal captured(string title, string body, string taskId)
+    signal captured(string title, string body, string taskId, string personId, bool simpleTask)
     // The "seen this before" hint under the field was clicked (APP-159).
     signal seenBeforeActivated(var hit)
     // Tab: the task document with what was typed (APP-266). Only in the app;
@@ -51,6 +66,19 @@ Popup {
     // Recognised phrases taken back with a chip's ×: words again, for this
     // input only.
     property var _rejected: []
+    property bool _literal: false
+    readonly property bool _hasReading: root._literal || root._askLines || remind.active || root._asPing
+        || !!root._parsed.ticketKey || !!root._parsed.profileAmbiguous || !!root._parsed.recurrence
+        || (root._parsed.marks || []).length > 0
+        || (!!root._parsed.desc && inputField.text.indexOf("//") >= 0)
+    function _toggleLiteral() {
+        root._literal = !root._literal;
+        at.dismiss();
+        root._hint = "";
+        root._refreshPreview();
+        if (root._askLines) root._prepareBatch();
+        inputField.forceActiveFocus();
+    }
     // The column the task goes to (APP-266 chip "Column").
     readonly property string _status: workflow.selected
     TaskColumns {
@@ -63,17 +91,27 @@ Popup {
     // leaves the app where it was (F1-new-7).
     property string _pickedProfileId: ""
     property string _openStatus: ""
+    property var _beside: null
+    readonly property bool inserting: !!root._beside && root._beside.status === root._status
+        && root._beside.profile === root._targetId && !root._askLines && !root._asPing
+    function openBeside(task, below, manual) {
+        const beside = manual ? {profile: AppController.activeProfileId, status: task.status,
+            id: task.id, below: below} : null;
+        root._openPrefill("", task.status, "", {beside: beside}, null);
+    }
+    function _locate(draft) {
+        draft.status = root._status;
+        if (root.inserting) draft._beside = root._beside;
+    }
     property string _overridePriority: ""
     // "+" on a column: the input, already pointed at that column.
-    function openIn(statusId) {
-        root._openStatus = statusId || "";
-        root.open();
+    function openIn(statusId, anchor) {
+        root._openPrefill("", statusId, "", null, anchor);
     }
     // Several lines came in one paste: asked once, "N tasks or one?".
     property bool _pastedLines: false
     property bool _askLines: false
     property int _prevNewlines: 0
-    property var _meta: ({title: "", desc: "", handles: [], ticketKey: "", priority: "", labels: []})
     property string _title: ""
     // Ctrl+Enter adds and stays open for the next item; this is what the
     // last one became, shown in place of a toast the popup would cover.
@@ -83,11 +121,20 @@ Popup {
     property string _hint: ""
     property string _origin: ""
     property bool _submitting: false
-    property bool _pinnedDraft: false
+    // The palette can hand us a new line while another one is parked.
+    // Keep the older drafts in the same profile and resume them in order.
+    property var _previousDrafts: []
     property var widgetRequest: null
     property var _otherDrafts: []
     property var _openOptions: null
     property var _batchRows: []
+    readonly property string _commonDestination: {
+        const rows = root._batchRows;
+        if (!root._askLines || !rows.length || !rows[0].valid) return "";
+        const first = rows[0];
+        return rows.every(row => row.valid && row.kind === first.kind && row.profileId === first.profileId
+                          && row.column === first.column) ? first.destination : "";
+    }
     property date _batchAt: new Date()
     readonly property int _batchCursor: {
         if (!root._askLines) return -1;
@@ -97,18 +144,21 @@ Popup {
         return lines.slice(0, line).filter(s => s.trim().length > 0).length;
     }
     property string _contactMode: ""
-    property string savedPersonId: ""
     readonly property string _targetId: String(root._parsed.profileId || root._pickedProfileId || root._origin || AppController.activeProfileId)
-    readonly property bool _canPing: root._meta.handles.length > 0 && !root._parsed.recurrence && !meetingBox.checked
+    readonly property bool _canPing: (root._parsed.handles || []).length > 0 && !root._parsed.recurrence && !meetingBox.checked
         && root._classifyKind(root._parsed.cleanInput || "") === "contact" && !root._preview.due
     readonly property bool _asPing: root._canPing && (root._contactMode === "contact"
         || (!root._contactMode && !root._preview.ok && !remind.active && !remind.dismissed))
+    // Opening the task with Tab is also a save. It must not turn a
+    // contact, a meeting or lines awaiting review into a plain task.
+    readonly property bool _tabTask: !root.standalone && !root._askLines && !remind.info.found && !root._asPing
+        && !meetingBox.checked && !(root._pastedLines && root._lineCount() > 1)
     function _draftOptions() {
-        return {text: inputField.text, picked: root._pickedProfileId, status: root._status, rejected: root._rejected,
-                dismissed: remind.dismissed, choice: remind.choosing ? remind.choiceKey() : "",
+        return {text: inputField.text, picked: root._pickedProfileId, status: root._status, rejected: root._rejected, literal: root._literal,
+                skipFocus: focusOffer.skipped, dismissed: remind.dismissed, choice: remind.choosing ? remind.choiceKey() : "",
                 meeting: meetingBox.checked, priority: root._overridePriority, pasted: root._pastedLines,
                 bookings: root._askLines ? root._batchRows.map(row => ({profileId: row.profileId, book: row.book})) : [],
-                branch: root.linkBranch ? root._branch : "", contact: root._contactMode};
+                branch: root.linkBranch ? root._branch : "", contact: root._contactMode, beside: root._beside};
     }
     function _persist() {
         if (!root._origin || root._submitting) return;
@@ -117,9 +167,18 @@ Popup {
             options.review = true;
             if (Workspace.saveWidgetReview(root.widgetRequest, options))
                 root.widgetRequest.text = options.text;
-        } else if (!root._pinnedDraft) {
-            AppController.saveCaptureDraft(root._origin, root._draftOptions());
+        } else root._saveDraft(root._draftOptions());
+    }
+    function _saveDraft(current) {
+        const previous = root._previousDrafts;
+        if (previous.length) {
+            if (current.text && current.text.trim()) current.previous = previous;
+            else {
+                current = Object.assign({}, previous[0]);
+                if (previous.length > 1) current.previous = previous.slice(1);
+            }
         }
+        AppController.saveCaptureDraft(root._origin, current);
     }
     function _refused(message) {
         root._hint = message || I18n.t("editor.err.refused");
@@ -180,7 +239,7 @@ Popup {
     }
     // A title longer than this keeps its first part; the rest becomes the
     // description (IDIOT-SHELL-16).
-    readonly property int maxTitleLength: 200
+    readonly property int maxTitleLength: root._parsed.titleLimit || 0
 
     // A name alone is not an address. Preserve unresolved and ambiguous
     // handles literally, including in meeting attendees.
@@ -212,11 +271,11 @@ Popup {
     }
 
     function _refreshPreview(reference) {
+        previewTimer.stop();
         const raw = inputField.text;
         const now = reference || new Date();
-        let p = AppController.captureParse(raw, now, root._rejected, root._pickedProfileId || root._origin);
+        let p = AppController.captureParse(raw, now, root._rejected, root._pickedProfileId || root._origin, root._literal);
         root._checkUrlMatch((p.profileId || root._pickedProfileId || root._origin) === AppController.activeProfileId ? raw : "");
-        _meta = AppController.extractTaskMeta(p.cleanInput || "", !!p.ticketTaken);
         // "напомни мне …" (dogfood 2026-10-22): read now, its phrase marked.
         remind.refresh(now);
         if (remind.active) {
@@ -310,27 +369,26 @@ Popup {
         }
         if (draft.recurrence)
             lines.push(I18n.t("quick.done.repeat").arg(root._recurLabel(draft.recurrence)));
-        if (root._meta.priority)
+        if (root._parsed.priority || root._overridePriority)
             lines.push(I18n.t("quick.done.priority").arg(draft.priority));
         if (draft.labels && draft.labels.length > 0)
             lines.push(I18n.t("quick.done.labels").arg(draft.labels.join(", ")));
-        if (root._meta.ticketKey && draft.id === root._meta.ticketKey)
+        if (root._parsed.ticketKey && draft.id === root._parsed.ticketKey)
             lines.push(I18n.t("quick.done.ticket").arg(draft.id));
         if (draft.desc) lines.push(I18n.t("quick.done.note").arg(draft.desc));
         if (kind === "meeting")
             lines.push(I18n.t("quick.done.alsoTask").arg(root._statusName(draft.status)));
-        return { title: title, body: lines.join("\n"), taskId: draft.id };
+        return { title: title, body: lines.join("\n"), taskId: draft.id, simpleTask: kind === "task" };
     }
 
     function _finish(summary) {
         const owner = root._origin;
         if (summary && !summary.batch) summary.title = root._targetName + " · " + summary.title;
-        if (root.widgetRequest) {
+        const fromWidget = !!root.widgetRequest;
+        if (fromWidget) {
             Workspace.finishWidgetCapture(root.widgetRequest);
             root.widgetRequest = null;
-        } else if (!root._pinnedDraft) {
-            AppController.saveCaptureDraft(root._origin, {});
-        }
+        } else root._saveDraft({});
         inputField.clear();
         root._origin = AppController.activeProfileId;
         root._rejected = [];
@@ -346,8 +404,10 @@ Popup {
         if (root.keepOpen) {
             // Adding in a different profile must not overwrite that
             // profile's parked capture when the next line closes.
-            if (owner === AppController.activeProfileId && !root._pinnedDraft)
+            if (owner === AppController.activeProfileId && !fromWidget && (root.inColumn || !root._previousDrafts.length))
                 root._openStatus = root._status;
+            if (root.inserting && summary && summary.taskId)
+                root._openOptions = {beside: Object.assign({}, root._beside, root._beside.below ? {id: summary.taskId} : {})};
             root._loadInput();
             root._lastAdded = summary ? summary.title + " — " + String(summary.body || "").split("\n")[0] : "";
             inputField.forceActiveFocus();
@@ -355,9 +415,7 @@ Popup {
             root.close();
         }
         if (summary) {
-            root.savedPersonId = summary.personId || "";
-            root.captured(summary.title, summary.body, summary.taskId || "");
-            root.savedPersonId = "";
+            root.captured(summary.title, summary.body, summary.taskId || "", summary.personId || "", !!summary.simpleTask);
         }
     }
 
@@ -370,12 +428,12 @@ Popup {
     }
 
     function _submit() {
-        if (root._submitting) return;
+        if (root._submitting || inputField.inputMethodComposing || !root.visible) return;
         root._submitting = true;
         try { root._saveCurrent(); } finally { root._submitting = false; }
     }
     function _saveCurrent() {
-        // Recompute from the CURRENT text before reading anything. _meta/_title/
+        // Recompute from the CURRENT text before reading anything. _title/
         // _preview are otherwise only refreshed on an 80ms debounce, so hitting
         // Enter right after typing (or after the mention popup rewrote the field)
         // submits stale values: the "// comment" tail is dropped, and the parsed
@@ -415,7 +473,7 @@ Popup {
         }
         if (_title.length === 0) {
             // Say why nothing happened: a date alone is not a task.
-            root._hint = (_preview && _preview.ok) ? I18n.t("quick.hint.onlyDate") : "";
+            root._hint = I18n.t(root._preview.ok ? "quick.hint.onlyDate" : "capture.needsTitle");
             return;
         }
 
@@ -423,7 +481,7 @@ Popup {
         if (root._asPing) {
             const row = {raw: inputField.text, profileId: root._targetId, valid: true, kind: "contact", rejected: root._rejected,
                          asReminder: remind.active, choice: remind.choiceKey()};
-            const who = root._resolvePeopleNames(root._meta.handles).join(", ");
+            const who = root._resolvePeopleNames(root._parsed.handles).join(", ");
             const result = AppController.saveCaptureBatch([row], remind.reference, root._status, I18n.t("capture.undo.many"));
             if (!result.saved) return root._refused();
             const person = result.items[0];
@@ -438,8 +496,8 @@ Popup {
         // Title, "// description", priority, #labels, the parsed date (clock
         // time included, HEAP-115) and recurrence (HEAP-77): built in C++, the
         // same draft `heap add` saves from the command line (APP-173).
-        const draft = root._capTitle(AppController.quickTaskDraft(inputField.text, remind.reference, root._rejected));
-        draft.status = root._status;
+        const draft = AppController.quickTaskDraft(inputField.text, remind.reference, root._rejected, root._literal);
+        root._locate(draft);
         if (root._overridePriority.length > 0) draft.priority = root._overridePriority;
         if (root.linkBranch && root._branch.length > 0) draft.branch = root._branch;
         // A meeting is a task and its calendar event: one undo step for both.
@@ -458,12 +516,12 @@ Popup {
             root._hint = I18n.t("self.empty");
             return;
         }
-        const draft = root._capTitle(remind.draft());
-        draft.status = root._status;
+        const draft = remind.draft();
+        root._locate(draft);
         if (root.linkBranch && root._branch.length > 0) draft.branch = root._branch;
         AppController.beginUndoGroup(I18n.t("quick.undo").arg(draft.id));
         try {
-            if (!AppController.saveTask(draft)) return root._refused();
+            if (!AppController.saveCapturedTask(draft, {})) return root._refused();
         } finally {
             AppController.endUndoGroup();
         }
@@ -473,7 +531,7 @@ Popup {
     // The profile the header names: the one the line names, else the app's.
     readonly property string _targetName: (!root._askLines && root._parsed && root._parsed.profileName)
                                           ? root._parsed.profileName
-                                          : (AppController.profileById(root._pickedProfileId || AppController.activeProfileId).name || "")
+                                          : (AppController.profileById(root._pickedProfileId || root._origin || AppController.activeProfileId).name || "")
 
     function _submitTask(draft) {
 
@@ -482,7 +540,9 @@ Popup {
         // shows on the day; the words "созвон"/"sync" no longer book one.
         const noTime = !(_preview && _preview.start && _preview.hasTime);
         if (noTime || !meetingBox.checked) {
-            if (!AppController.saveCapturedTask(draft, {})) return root._refused();
+            focusOffer.attach(draft);
+            if (!AppController.saveCapturedTask(draft, {}))
+                return root._refused(focusOffer.changed(draft) ? I18n.t("capture.focusChanged") : "");
             root._finish(root._summary("task", draft, null));
             return;
         }
@@ -491,17 +551,6 @@ Popup {
         if (!event.id || !AppController.saveCapturedTask(draft, event)) return root._refused();
         AppController.selectedDate = event.date;
         root._finish(root._summary("meeting", draft, event));
-    }
-
-    // A pasted wall of text is not a title: the first part stays, the rest
-    // goes in front of the description (IDIOT-SHELL-16).
-    function _capTitle(draft) {
-        const t = String(draft.title || "");
-        if (t.length <= root.maxTitleLength) return draft;
-        const rest = t.substring(root.maxTitleLength).trim();
-        draft.title = t.substring(0, root.maxTitleLength).trim();
-        draft.desc = rest + (draft.desc ? "\n\n" + draft.desc : "");
-        return draft;
     }
 
     // ── several lines ──
@@ -514,13 +563,13 @@ Popup {
         const boards = new Map();
         root._batchRows = inputField.text.split("\n").filter(l => l.trim().length > 0).map((raw, index) => {
             const fallback = root._pickedProfileId || root._origin;
-            const p = AppController.captureParse(raw, root._batchAt, [], fallback);
+            const p = AppController.captureParse(raw, root._batchAt, [], fallback, root._literal);
             const profileId = p.profileId || fallback;
             if (!boards.has(profileId)) boards.set(profileId, AppController.profileById(profileId, true));
             const profile = boards.get(profileId);
-            const r = AppController.reminderCapture(raw, root._batchAt, []);
-            const ping = !r.found && root._classifyKind(p.cleanInput) === "contact"
-                && AppController.extractTaskMeta(p.cleanInput).handles.length && !remind._valid(p.when) && !remind._valid(p.due);
+            const r = root._literal ? {found:false} : AppController.reminderCapture(raw, root._batchAt, []);
+            const ping = !r.found && p.handles.length > 0 && root._classifyKind(p.cleanInput) === "contact"
+                && !remind._valid(p.when) && !remind._valid(p.due);
             const kind = r.found ? "reminder" : ping ? "contact" : "task";
             // A +Profile on a line can redirect it to a board with different
             // meanings for the same column ids, including Done.
@@ -532,7 +581,8 @@ Popup {
             const valid = !!profile.id && !p.profileAmbiguous && title.length > 0 && !r.expired && (ping || !!destination);
             const at = r.found ? (r.timed ? r.at : r.options[0].at) : p.when;
             const time = r.found ? remind.whenText(at)
-                : remind._valid(p.when) ? root._when(p.when, p.whenHasTime) : "";
+                : remind._valid(p.when) ? root._when(p.when, p.whenHasTime)
+                    + (remind._valid(p.whenEnd) ? "–" + I18n.fmtTime(p.whenEnd) : "") : "";
             const deadline = !r.found && remind._valid(p.due)
                              ? I18n.t("capture.due") + " " + root._when(p.due, p.dueHasTime) : "";
             const rule = EventRule.fromChrono(p.recurrence || "");
@@ -540,11 +590,16 @@ Popup {
             const was = previous[index];
             const book = canBook && (was && was.raw === raw && was.profileId === profileId
                                         ? !!was.book : index === 0 && meetingBox.checked);
-            const label = [profile.name || "?", destination && destination.name, I18n.t(p.profileAmbiguous ? "capture.ambiguousProfile"
+            const target = [destination && destination.name, I18n.t(p.profileAmbiguous ? "capture.ambiguousProfile"
                            : r.expired ? "self.expired" : !ping && profile.id && !destination ? "capture.noOpenColumn"
-                : valid ? "capture.row." + kind : "capture.row.invalid"),
-                           time, deadline, title || raw].filter(Boolean).join(" · ");
-            return {raw, valid, profileId, column, kind, choice, label, canBook, book, rule,
+                : valid ? "capture.row." + kind : "capture.row.invalid")].filter(Boolean).join(" · ");
+            const summary = [time, deadline, !ping && p.estimateMinutes > 0 ? I18n.fmtMinutes(p.estimateMinutes) : "",
+                             !ping && p.priority, !ping && (p.labels || []).map(x => "#" + x).join(" "),
+                             title || raw].filter(Boolean).join(" · ");
+            const fullTarget = (profile.name || "?") + " · " + target;
+            const label = fullTarget + " · " + summary;
+            return {raw, valid, profileId, column, kind, choice, destination:profileId === fallback ? target : fullTarget,
+                    summary, label, canBook, book, rule, literal:root._literal,
                     at, due: p.due, end: p.whenEnd, reminder: p.remind,
                     past: r.found ? !!r.past : !!p.whenPast || !!p.duePast};
         });
@@ -574,7 +629,7 @@ Popup {
                 meetingBox.checked = false;
                 inputField.text = result.remaining.join("\n");
                 root._pastedLines = result.remaining.length > 1;
-                if (result.saved > 0) root.captured(summary.title, "", result.last);
+                if (result.saved > 0) root.captured(summary.title, "", result.last, "", false);
                 root._refused(I18n.t("capture.failedRows").arg(result.saved).arg(result.remaining.length));
                 inputField.cursorPosition = inputField.length;
             } else root._finish(summary);
@@ -633,16 +688,43 @@ Popup {
     // opens with those words in it.
     property string _openText: ""
     property string _openProfileId: ""
+    property int _resumeIndex: 0
+    function openDraft(draft) {
+        if (root.visible || AppController.activeProfileId !== draft.owner) return false;
+        const latest = AppController.captureDraftFor(draft.owner);
+        const candidate = draft.index ? (latest.previous || [])[draft.index - 1] : latest;
+        if (!candidate || candidate.text !== draft.text) return false;
+        root._resumeIndex = draft.index;
+        root._openPrefill("", "", "", null, null);
+        return true;
+    }
     function openWithText(text) {
-        root._openText = text || "";
-        root.open();
+        root._openPrefill(text, "", "", null, null);
     }
     function openWithCarry(text, statusId, pickedProfileId, options) {
+        root._openPrefill(text, statusId, pickedProfileId, options, null);
+    }
+    // A companion or palette request can arrive with the editor already
+    // visible. open() alone would skip onOpened and lose that second line.
+    function _openPrefill(text, statusId, pickedProfileId, options, anchor) {
+        const replacing = root.opened;
+        if (replacing) {
+            if (!root.widgetRequest && !anchor && !statusId && !pickedProfileId && !options
+                    && root._origin === AppController.activeProfileId && text === inputField.text) {
+                root.columnAnchor = null;
+                inputField.forceActiveFocus();
+                return;
+            }
+            root._persist();
+            root.widgetRequest = null;
+        }
+        root.columnAnchor = anchor || null;
         root._openText = text || "";
         root._openStatus = statusId || "";
         root._openProfileId = pickedProfileId || "";
         root._openOptions = options || null;
-        root.open();
+        if (replacing) root._loadInput();
+        else root.open();
     }
     function _requestSwitchToFull() {
         root._refreshPreview();
@@ -653,21 +735,69 @@ Popup {
         root.switchToFullRequested(options.text, options.status, options.picked, options);
     }
     onAboutToHide: {
+        previewTimer.stop();
+        datesHintTimer.stop();
         at.dismiss();
         root._persist();
         root.widgetRequest = null;
     }
+    onClosed: root.columnAnchor = null
     onOpened: root._loadInput()
     function _loadInput() {
         root._origin = AppController.activeProfileId;
+        ++focusOffer._revision;
         root._otherDrafts = AppController.captureDraftProfiles().filter(id => id !== root._origin);
-        const saved = AppController.captureDraftFor(root._origin);
-        root._pinnedDraft = !!root.widgetRequest || (!!saved.text && _openText.length > 0 && saved.text !== _openText);
-        const draft = root._openOptions || (_openText.length ? {} : saved);
+        let saved = AppController.captureDraftFor(root._origin);
+        root._previousDrafts = root.widgetRequest ? [] : (saved.previous || []);
+        if (root._resumeIndex > 0 && root._resumeIndex <= root._previousDrafts.length) {
+            const copy = Object.assign({}, saved);
+            delete copy.previous;
+            const queue = [copy].concat(root._previousDrafts);
+            saved = queue.splice(root._resumeIndex, 1)[0];
+            root._previousDrafts = queue;
+        }
+        root._resumeIndex = 0;
+        // An insert next to a different card must not retarget a saved draft.
+        const position = root._openOptions && root._openOptions.beside;
+        if (position && !root._openText && saved.text) {
+            const drafts = [Object.assign({}, saved)].concat(root._previousDrafts);
+            delete drafts[0].previous;
+            const index = drafts.findIndex(d => d.beside && d.beside.profile === position.profile
+                && d.beside.status === position.status && d.beside.id === position.id && d.beside.below === position.below);
+            if (index >= 0) {
+                saved = drafts.splice(index, 1)[0];
+                root._previousDrafts = drafts;
+                root._openOptions = null;
+            }
+        }
+        if (root.inColumn && saved.text && (saved.status !== _openStatus || (saved.picked && saved.picked !== root._origin))) {
+            // Each column resumes the corresponding draft. The global
+            // capture and drafts in other columns stay in their own order.
+            const copy = Object.assign({}, saved);
+            delete copy.previous;
+            const drafts = [copy].concat(root._previousDrafts);
+            const inThisColumn = drafts.findIndex(d => d.status === _openStatus && (!d.picked || d.picked === root._origin));
+            saved = inThisColumn < 0 ? {} : drafts.splice(inThisColumn, 1)[0];
+            root._previousDrafts = drafts;
+        }
+        if (!root.widgetRequest && saved.text && (_openText.length || root._openOptions) && saved.text !== _openText) {
+            const prior = Object.assign({}, saved);
+            delete prior.previous;
+            root._previousDrafts = [prior].concat(root._previousDrafts);
+        }
+        const draft = root._openOptions || (_openText.length && _openText !== saved.text ? {} : saved);
         root._openOptions = null;
         inputField.text = "";
         _preview = {ok: false};
         _parsed = ({});
+        root._literal = !!draft.literal;
+        root._beside = draft.beside || null;
+        if (root._beside) {
+            const source = AppController.taskById(root._beside.id);
+            if (!source.id || source.archived || source.status !== root._beside.status
+                    || root._beside.profile !== AppController.activeProfileId) root._beside = null;
+        }
+        focusOffer.skipped = !!draft.skipFocus;
         _rejected = draft.rejected || [];
         const preferred = _openStatus || draft.status || "";
         _openStatus = "";
@@ -709,23 +839,25 @@ Popup {
             });
         }
         _openText = "";
+        readingArea.contentY = 0;
         inputField.forceActiveFocus();
     }
 
     background: ModalSurface {}
 
     contentItem: ColumnLayout {
-        spacing: Theme.spLg
+        spacing: root._compact ? Theme.spSm : Theme.spMd
         Item {
-            Layout.preferredHeight: 6
+            Layout.preferredHeight: Theme.spSm
         }
 
         // "Tabless · new task", the profile it goes to on the right.
         RowLayout {
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
+            Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter; Layout.fillWidth: true
             spacing: Theme.spMd
             // The wordmark before the label, as on the quick note (R3-096).
             Item {
+                visible: root.standalone
                 Layout.preferredWidth: qcLogo.implicitWidth
                 Layout.preferredHeight: qcLogo.height
                 BrandLogo {
@@ -745,10 +877,17 @@ Popup {
                 font.pixelSize: Theme.fsSm
                 font.weight: Theme.fwTitle
             }
+            PillButton {
+                objectName: "qc-column-full"
+                visible: root.inColumn
+                small: true
+                text: I18n.t("capture.more")
+                onClicked: root._requestSwitchToFull()
+            }
             // Segmented mode switch (Quick | Form) when opened inside the app.
             Rectangle {
                 objectName: "qc-mode-switch"
-                visible: !root.standalone
+                visible: !root.standalone && !root.inColumn
                 implicitWidth: qcModeRow.implicitWidth + (Style.fills ? 2 * Theme.sp2xs : 0)
                 implicitHeight: Theme.px(26)
                 radius: Theme.radiusMd
@@ -800,7 +939,7 @@ Popup {
                         }
                         ClickArea {
                             label: I18n.t("capture.mode.quick")
-                            tip: I18n.t("capture.mode.quickTip")
+                            tip: I18n.t("capture.mode.quickTip").arg(AppController.keyText("Ctrl+Tab"))
                             role: Accessible.PageTab
                             checkable: true
                             checked: true
@@ -842,7 +981,7 @@ Popup {
                         ClickArea {
                             id: qcFullCA
                             label: I18n.t("capture.mode.form")
-                            tip: I18n.t("capture.mode.formTip")
+                            tip: I18n.t("capture.mode.formTip").arg(AppController.keyText("Ctrl+Tab"))
                             role: Accessible.PageTab
                             checkable: true
                             checked: false
@@ -851,7 +990,23 @@ Popup {
                     }
                 }
             }
-            Item { Layout.fillWidth: true }
+            Text {
+                objectName: "qc-insertion"
+                visible: root.inserting
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                text: !root.inserting ? "" : I18n.t(root._beside.below ? "capture.insertBelow" : "capture.insertAbove")
+                    .arg(AppController.displayKey(root._beside.id))
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                HoverHandler { id: insertionHover }
+                ToolTip.visible: truncated && insertionHover.hovered
+                ToolTip.text: text
+            }
+            Item { Layout.fillWidth: true; visible: !root.inserting }
             // "в Example ▾": the profile the task goes to; the menu opens
             // another one (the task lands in the profile the app is in).
             Item {
@@ -918,15 +1073,17 @@ Popup {
         // A few lines tall at most; a longer text scrolls.
         ScrollView {
             id: inputScroll
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(inputField.implicitHeight, Theme.rowH * 4)
+            Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter; Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(inputField.implicitHeight, Theme.rowH * (root._compact ? 2 : 4))
             clip: true
 
             TextArea {
                 id: inputField
                 ContextMenu.menu: TextEditMenu { editor: inputField }
                 objectName: "qc-input"
-                placeholderText: I18n.t("quick.fieldPh")
+                Accessible.name: I18n.t("capture.title")
+                textFormat: TextEdit.PlainText
+                placeholderText: I18n.t(root.inColumn ? "capture.columnTitle" : "quick.fieldPh")
                 // 16px medium (N/X-Oth-Capture, R3-098).
                 font.pixelSize: Theme.typeStep(2)
                 font.weight: Theme.fwTitle
@@ -947,6 +1104,7 @@ Popup {
                 placeholderTextColor: Theme.textDim
                 selectByMouse: true
                 onTextChanged: {
+                    if (!inputField.length && root.opened) root._literal = false;
                     // A paste that brought line breaks with it (typed ones come
                     // one at a time, with Shift+Enter).
                     const n = (inputField.text.match(/\n/g) || []).length;
@@ -981,8 +1139,10 @@ Popup {
                 }
 
                 Keys.onPressed: (e) => {
+                    if (inputField.inputMethodComposing) return;
                     const enter = e.key === Qt.Key_Return || e.key === Qt.Key_Enter;
-                    if (enter && e.isAutoRepeat && !(e.modifiers & Qt.ShiftModifier)) {
+                    if (enter && e.isAutoRepeat && (!(e.modifiers & Qt.ShiftModifier)
+                            || (e.modifiers & Qt.ControlModifier) || root._askLines)) {
                         e.accepted = true;
                         return;
                     }
@@ -1071,7 +1231,7 @@ Popup {
                             return;
                         }
                         at.dismiss();
-                        root._submitFromKey(ctrl && shift);
+                        if (!e.isAutoRepeat) root._submitFromKey((ctrl && shift) || (root.inColumn && !ctrl && !root._asPing && !remind.active));
                         return;
                     }
                     // Ctrl+Tab: switch to the standard task form keeping the text.
@@ -1085,18 +1245,20 @@ Popup {
                     // app it leaves the field, as from a one-line one.
                     // Not while the "N lines" question waits for its answer:
                     // Tab made one task of them behind it (IDIOT-SHELL-6).
-                    if (e.key === Qt.Key_Tab && !root.standalone && !root._askLines && !remind.info.found && inputField.text.trim().length > 0) {
+                    if (e.key === Qt.Key_Tab && root._tabTask && inputField.text.trim().length > 0) {
                         e.accepted = true;
                         root._refreshPreview();
-                        if (remind.info.found) {
+                        if (!root._tabTask) {
                             const next = inputField.nextItemInFocusChain(true);
                             if (next) next.forceActiveFocus(Qt.TabFocusReason);
                             return;
                         }
                         root._submitting = true;
                         try { if (!root._useTarget()) return; } finally { root._submitting = false; }
-                        const draft = AppController.quickTaskDraft(inputField.text, new Date(), root._rejected);
-                        draft.status = root._status;
+                        const draft = AppController.quickTaskDraft(inputField.text, new Date(), root._rejected, root._literal);
+                        root._locate(draft);
+                        if (root._overridePriority) draft.priority = root._overridePriority;
+                        if (root.linkBranch && root._branch) draft.branch = root._branch;
                         inputField.clear();  // it goes on in the document, not as a draft
                         root.close();
                         root.openFullRequested(draft);
@@ -1111,325 +1273,384 @@ Popup {
             }
         }
 
-        // A pasted error this workspace has met before (APP-159).
-        SeenBeforeHint {
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
-            text: inputField.text
-            onActivated: (hit) => root.seenBeforeActivated(hit)
-        }
-
-        ReminderCapture {
-            id: remind
-            visible: !!remind.info.found && !root._askLines
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
-            text: inputField.text
-            rejected: root._rejected
-            forContact: root._asPing
-            onSubmitRequested: root._submitFromKey(false)
-            // "as an ordinary task": "напомни в 15:00" stays words too, not
-            // the task's own reminder (APP-319).
-            onDismissedChanged: {
-                if (remind.dismissed) {
-                    root._contactMode = "task";
-                    root.rejectSpan("remind");
+        // Keep the text and the action in view. Only the interpretation
+        // scrolls when a paste has many labels, dates or matching tickets.
+        Flickable {
+            id: readingArea
+            objectName: "qc-reading"
+            visible: !root._askLines
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.preferredHeight: reading.implicitHeight
+            Layout.minimumHeight: Math.min(reading.implicitHeight, Theme.px(42))
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            contentHeight: reading.implicitHeight
+            contentWidth: width
+            ScrollBar.vertical: ThinScrollBar { cue: true }
+            function followKeyboard() {
+                if (!readingArea.visible || !readingArea.activeFocus) return;
+                const f = readingArea.Window.activeFocusItem;
+                if (!f || f === readingArea) return;
+                const top = f.mapToItem(reading, 0, 0).y;
+                if (top < contentY) contentY = Math.max(0, top - Theme.spXs);
+                else if (top + f.height > contentY + height)
+                    contentY = Math.min(contentHeight - height, top + f.height + Theme.spXs - height);
+            }
+            Connections {
+                target: readingArea.Window.window
+                enabled: root.opened
+                function onActiveFocusItemChanged() { Qt.callLater(readingArea.followKeyboard); }
+            }
+            ColumnLayout {
+                id: reading
+                width: readingArea.width
+                spacing: root._compact ? Theme.spSm : Theme.spMd
+                // A pasted error this workspace has met before (APP-159).
+                SeenBeforeHint {
+                    Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter; Layout.fillWidth: true
+                    text: inputField.text
+                    onActivated: (hit) => root.seenBeforeActivated(hit)
                 }
-                else if (remind.info.found) root._refreshPreview();
-                if (root.opened) inputField.forceActiveFocus();
-            }
-        }
 
-        Timer {
-            id: previewTimer
-            interval: 80
-            repeat: false
-            onTriggered: root._refreshPreview()
-        }
-        // The first dates read out of the text (coach mark), once typing
-        // pauses: what the two chips mean and how to take one back. The card
-        // takes no keys; typing goes on in the field.
-        Timer {
-            id: datesHintTimer
-            interval: 1200
-            repeat: false
-            onTriggered: {
-                if (root.opened && root._preview && (root._preview.start || root._preview.due))
-                    AppController.offerCoachMark("captureDates", {});
-            }
-        }
-        Connections {
-            target: root
-            function on_PreviewChanged() {
-                if (root._preview && (root._preview.start || root._preview.due) && !AppController.coachMarkSeen("captureDates"))
-                    datesHintTimer.restart();
-            }
-        }
-
-        // What was read, as chips (APP-266): when / due / estimate take
-        // their words back with ×; priority and labels say what they set;
-        // the column is picked here.
-        Flow {
-            id: qcChips
-            objectName: "qc-chips"
-            // A reminder says what it read itself (ReminderCapture).
-            visible: !remind.active && !root._askLines
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
-            spacing: Theme.spSm
-            CoachMarkHost {
-                // Not a chip: the Flow lays out visible items only.
-                visible: false
-                markId: "captureDates"
-                overTyping: true
-                closesWithAnchor: true
-                when: root.opened && qcChips.visible
-                anchorItem: qcChips
-                sourceComponent: CoachMark {
-                    id: datesMark
-                    markId: "captureDates"
-                    side: "below"
-                    takesFocus: false
-                    closePolicy: Popup.CloseOnPressOutside
-                    title: I18n.t("coach.captureDates.title")
-                    body: I18n.t("coach.captureDates.body")
-                    onPrimaryClicked: datesMark.finish()
-                }
-            }
-            PropertyChip {
-                outlined: true
-                objectName: "qc-when"
-                removeOnHover: true
-                visible: !!(root._preview && root._preview.start)
-                small: false
-                removable: true
-                key: I18n.t("capture.when")
-                // The end of a range said with it ("23:00-01:00"), too.
-                readonly property bool _hasEnd: visible && root._preview.hasTime && !!root._preview.end
-                                                && !!root._preview.end.getTime && !isNaN(root._preview.end.getTime())
-                value: visible ? root._chipWhen(root._preview.start, root._preview.hasTime)
-                                 + (_hasEnd ? "–" + I18n.fmtTime(root._preview.end) : "")
-                                 + (root._preview.whenPast ? " · " + I18n.t("capture.past") : "") : ""
-                valueColor: visible && root._preview.whenPast ? Theme.textDim : Theme.text
-                onRemoved: root.rejectSpan("when")
-            }
-            PropertyChip {
-                outlined: true
-                objectName: "qc-due"
-                removeOnHover: true
-                visible: !!(root._preview && root._preview.due)
-                small: false
-                removable: true
-                key: I18n.t("capture.due")
-                value: visible ? root._chipWhen(root._preview.due, root._preview.dueHasTime)
-                                 + (root._preview.duePast ? " · " + I18n.t("capture.past") : "") : ""
-                valueColor: visible && root._preview.duePast ? Theme.textDim : Theme.text
-                onRemoved: root.rejectSpan("due")
-            }
-            // "напомни в 15:00" (APP-319): when the reminder comes.
-            PropertyChip {
-                outlined: true
-                objectName: "qc-remind"
-                removeOnHover: true
-                visible: !!(root._preview && root._preview.remind)
-                small: false
-                removable: true
-                key: I18n.t("capture.remind")
-                value: visible ? root._chipWhen(root._preview.remind, true) : ""
-                onRemoved: root.rejectSpan("remind")
-            }
-            // A repeat said in the line, before Enter (A2-21): "каждый
-            // понедельник" read the same as a one-off "в понедельник".
-            PropertyChip {
-                outlined: true
-                objectName: "qc-repeat"
-                visible: !!(root._parsed && root._parsed.recurrence)
-                small: false
-                key: I18n.t("capture.repeat")
-                value: visible ? root._recurLabel(root._parsed.recurrence) : ""
-            }
-            PropertyChip {
-                outlined: true
-                objectName: "qc-estimate"
-                removeOnHover: true
-                visible: !!(root._preview && root._preview.estimate > 0)
-                small: false
-                removable: true
-                key: I18n.t("capture.estimate")
-                value: visible ? I18n.fmtMinutes(root._preview.estimate) : ""
-                onRemoved: root.rejectSpan("estimate")
-            }
-            PropertyChip {
-                outlined: true
-                objectName: "qc-priority"
-                visible: root._overridePriority.length > 0 || !!(root._parsed && root._parsed.priority)
-                small: false
-                key: I18n.t("capture.priority")
-                value: root._overridePriority.length > 0
-                       ? root._overridePriority
-                       : (visible && root._parsed && root._parsed.priority ? root._parsed.priority : "")
-                // Plain, as the sheet writes "приоритет P1" (R3-098).
-                valueColor: Theme.text
-                onClicked: qcPriMenu.open()
-                Menu {
-                    id: qcPriMenu
-                    objectName: "qc-pri-menu"
-                    y: parent.height + Theme.spXs
-                    MenuItem { text: "P0"; onTriggered: root._overridePriority = "P0" }
-                    MenuItem { text: "P1"; onTriggered: root._overridePriority = "P1" }
-                    MenuItem { text: "P2"; onTriggered: root._overridePriority = "P2" }
-                    MenuItem { text: "P3"; onTriggered: root._overridePriority = "P3" }
-                    MenuSeparator { visible: root._overridePriority.length > 0 }
-                    MenuItem {
-                        visible: root._overridePriority.length > 0
-                        text: I18n.t("capture.priorityClear")
-                        onTriggered: root._overridePriority = ""
+                ReminderCapture {
+                    id: remind
+                    visible: !!remind.info.found && !root._askLines
+                    Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter; Layout.fillWidth: true
+                    text: root._literal ? "" : inputField.text
+                    rejected: root._rejected
+                    forContact: root._asPing
+                    onSubmitRequested: root._submitFromKey(false)
+                    // "as an ordinary task": "напомни в 15:00" stays words too, not
+                    // the task's own reminder (APP-319).
+                    onDismissedChanged: {
+                        if (remind.dismissed) {
+                            root._contactMode = "task";
+                            root.rejectSpan("remind");
+                        }
+                        else if (remind.info.found) root._refreshPreview();
+                        if (root.opened) inputField.forceActiveFocus();
                     }
                 }
-            }
-            // "+Side project" (A5-21): the profile the task goes to.
-            PropertyChip {
-                outlined: true
-                objectName: "qc-profile-chip"
-                visible: !!(root._parsed && root._parsed.profileName)
-                small: false
-                key: I18n.t("capture.profile")
-                value: visible ? root._parsed.profileName : ""
-            }
-            Repeater {
-                model: (root._parsed && root._parsed.labels) || []
-                delegate: PropertyChip {
-                    required property var modelData
-                    outlined: true
-                    small: false
-                    key: I18n.t("capture.label")
-                    value: "#" + modelData
+
+                Timer {
+                    id: previewTimer
+                    interval: 80
+                    repeat: false
+                    onTriggered: root._refreshPreview()
                 }
-            }
-            // A meeting in the calendar only on purpose (APP-266): a chip
-            // that says "нет" until clicked (DG-130; the sheet has no switch).
-            PropertyChip {
-                id: meetingBox
-                outlined: true
-                objectName: "qc-meeting"
-                property bool checked: false
-                visible: !!(root._preview && root._preview.start && root._preview.hasTime)
-                small: false
-                key: I18n.t("capture.meetingKey")
-                value: meetingBox.checked ? I18n.t("capture.meetingYes") : I18n.t("capture.meetingNo")
-                valueColor: meetingBox.checked ? Theme.text : Theme.textMuted
-                onClicked: meetingBox.checked = !meetingBox.checked
-            }
-            PropertyChip {
-                id: columnChip
-                outlined: true
-                objectName: "qc-column"
-                small: false
-                key: I18n.t("capture.column")
-                value: root._status ? root._statusName(root._status) : I18n.t("column.pick")
-                onClicked: columnMenu.popup(columnChip, 0, columnChip.height + Theme.spXs)
-                AppMenu {
-                    id: columnMenu
-                    Instantiator {
-                        model: workflow.columns
-                        delegate: AppMenuItem {
-                            id: colRow
-                            required property var modelData
-                            text: colRow.modelData.name
-                            marked: colRow.modelData.id === root._status
-                            onTriggered: {
-                                workflow.choose(colRow.modelData.id);
-                                root._hint = "";
+                // The first dates read out of the text (coach mark), once typing
+                // pauses: what the two chips mean and how to take one back. The card
+                // takes no keys; typing goes on in the field.
+                Timer {
+                    id: datesHintTimer
+                    interval: 1200
+                    repeat: false
+                    onTriggered: {
+                        if (root.opened && root._preview && (root._preview.start || root._preview.due))
+                            AppController.offerCoachMark("captureDates", {});
+                    }
+                }
+                Connections {
+                    target: root
+                    function on_PreviewChanged() {
+                        if (root._preview && (root._preview.start || root._preview.due) && !AppController.coachMarkSeen("captureDates"))
+                            datesHintTimer.restart();
+                    }
+                }
+
+                // What was read, as chips (APP-266): when / due / estimate take
+                // their words back with ×; priority and labels say what they set;
+                // the column is picked here.
+                Flow {
+                    id: qcChips
+                    objectName: "qc-chips"
+                    // A reminder says what it read itself (ReminderCapture).
+                    visible: !remind.active && !root._askLines
+                    Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter; Layout.fillWidth: true
+                    spacing: Theme.spSm
+                    CoachMarkHost {
+                        // Not a chip: the Flow lays out visible items only.
+                        visible: false
+                        markId: "captureDates"
+                        overTyping: true
+                        closesWithAnchor: true
+                        when: root.opened && qcChips.visible
+                        anchorItem: qcChips
+                        sourceComponent: CoachMark {
+                            id: datesMark
+                            markId: "captureDates"
+                            side: "below"
+                            takesFocus: false
+                            closePolicy: Popup.CloseOnPressOutside
+                            title: I18n.t("coach.captureDates.title")
+                            body: I18n.t("coach.captureDates.body")
+                            onPrimaryClicked: datesMark.finish()
+                        }
+                    }
+                    PropertyChip {
+                        outlined: true
+                        objectName: "qc-when"
+                        removeOnHover: true
+                        visible: !!(root._preview && root._preview.start)
+                        small: false
+                        removable: true
+                        key: I18n.t("capture.when")
+                        // The end of a range said with it ("23:00-01:00"), too.
+                        readonly property bool _hasEnd: visible && root._preview.hasTime && !!root._preview.end
+                                                        && !!root._preview.end.getTime && !isNaN(root._preview.end.getTime())
+                        value: visible ? root._chipWhen(root._preview.start, root._preview.hasTime)
+                                         + (_hasEnd ? "–" + I18n.fmtTime(root._preview.end) : "")
+                                         + (root._preview.whenPast ? " · " + I18n.t("capture.past") : "") : ""
+                        valueColor: visible && root._preview.whenPast ? Theme.textDim : Theme.text
+                        onRemoved: root.rejectSpan("when")
+                    }
+                    PropertyChip {
+                        outlined: true
+                        objectName: "qc-due"
+                        removeOnHover: true
+                        visible: !!(root._preview && root._preview.due)
+                        small: false
+                        removable: true
+                        key: I18n.t("capture.due")
+                        value: visible ? root._chipWhen(root._preview.due, root._preview.dueHasTime)
+                                         + (root._preview.duePast ? " · " + I18n.t("capture.past") : "") : ""
+                        valueColor: visible && root._preview.duePast ? Theme.textDim : Theme.text
+                        onRemoved: root.rejectSpan("due")
+                    }
+                    // "напомни в 15:00" (APP-319): when the reminder comes.
+                    PropertyChip {
+                        outlined: true
+                        objectName: "qc-remind"
+                        removeOnHover: true
+                        visible: !!(root._preview && root._preview.remind)
+                        small: false
+                        removable: true
+                        key: I18n.t("capture.remind")
+                        value: visible ? root._chipWhen(root._preview.remind, true) : ""
+                        onRemoved: root.rejectSpan("remind")
+                    }
+                    // A repeat said in the line, before Enter (A2-21): "каждый
+                    // понедельник" read the same as a one-off "в понедельник".
+                    PropertyChip {
+                        outlined: true
+                        objectName: "qc-repeat"
+                        visible: !!(root._parsed && root._parsed.recurrence)
+                        small: false
+                        key: I18n.t("capture.repeat")
+                        value: visible ? root._recurLabel(root._parsed.recurrence) : ""
+                    }
+                    PropertyChip {
+                        outlined: true
+                        objectName: "qc-estimate"
+                        removeOnHover: true
+                        visible: !!(root._preview && root._preview.estimate > 0)
+                        small: false
+                        removable: true
+                        key: I18n.t("capture.estimate")
+                        value: visible ? I18n.fmtMinutes(root._preview.estimate) : ""
+                        onRemoved: root.rejectSpan("estimate")
+                    }
+                    PropertyChip {
+                        outlined: true
+                        objectName: "qc-priority"
+                        visible: root._overridePriority.length > 0 || !!(root._parsed && root._parsed.priority)
+                        small: false
+                        key: I18n.t("capture.priority")
+                        value: root._overridePriority.length > 0
+                               ? root._overridePriority
+                               : (visible && root._parsed && root._parsed.priority ? root._parsed.priority : "")
+                        // Plain, as the sheet writes "приоритет P1" (R3-098).
+                        valueColor: Theme.text
+                        onClicked: qcPriMenu.open()
+                        AppMenu {
+                            id: qcPriMenu
+                            objectName: "qc-pri-menu"
+                            y: parent.height + Theme.spXs
+                            AppMenuItem { text: "P0"; onTriggered: root._overridePriority = "P0" }
+                            AppMenuItem { text: "P1"; onTriggered: root._overridePriority = "P1" }
+                            AppMenuItem { text: "P2"; onTriggered: root._overridePriority = "P2" }
+                            AppMenuItem { text: "P3"; onTriggered: root._overridePriority = "P3" }
+                            AppMenuSeparator { visible: root._overridePriority.length > 0 }
+                            AppMenuItem {
+                                visible: root._overridePriority.length > 0
+                                text: I18n.t("capture.priorityClear")
+                                onTriggered: root._overridePriority = ""
                             }
                         }
-                        onObjectAdded: (idx, obj) => columnMenu.insertItem(idx, obj)
-                        onObjectRemoved: (idx, obj) => columnMenu.removeItem(obj)
+                    }
+                    // "+Side project" (A5-21): the profile the task goes to.
+                    PropertyChip {
+                        outlined: true
+                        objectName: "qc-profile-chip"
+                        visible: !!(root._parsed && root._parsed.profileName)
+                        small: false
+                        key: I18n.t("capture.profile")
+                        value: visible ? root._parsed.profileName : ""
+                    }
+                    Repeater {
+                        model: (root._parsed && root._parsed.labels) || []
+                        delegate: PropertyChip {
+                            required property var modelData
+                            outlined: true
+                            small: false
+                            key: I18n.t("capture.label")
+                            value: "#" + modelData
+                        }
+                    }
+                    // A meeting in the calendar only on purpose (APP-266): a chip
+                    // that says "нет" until clicked (DG-130; the sheet has no switch).
+                    PropertyChip {
+                        id: meetingBox
+                        outlined: true
+                        objectName: "qc-meeting"
+                        property bool checked: false
+                        visible: !!(root._preview && root._preview.start && root._preview.hasTime)
+                        small: false
+                        key: I18n.t("capture.meetingKey")
+                        value: meetingBox.checked ? I18n.t("capture.meetingYes") : I18n.t("capture.meetingNo")
+                        valueColor: meetingBox.checked ? Theme.text : Theme.textMuted
+                        onClicked: meetingBox.checked = !meetingBox.checked
+                    }
+                    PropertyChip {
+                        id: columnChip
+                        outlined: true
+                        objectName: "qc-column"
+                        small: false
+                        key: I18n.t("capture.column")
+                        value: root._status ? root._statusName(root._status) : I18n.t("column.pick")
+                        onClicked: columnMenu.popup(columnChip, 0, columnChip.height + Theme.spXs)
+                        AppMenu {
+                            id: columnMenu
+                            Instantiator {
+                                model: workflow.columns
+                                delegate: AppMenuItem {
+                                    id: colRow
+                                    required property var modelData
+                                    text: colRow.modelData.name
+                                    marked: colRow.modelData.id === root._status
+                                    onTriggered: {
+                                        workflow.choose(colRow.modelData.id);
+                                        root._hint = "";
+                                    }
+                                }
+                                onObjectAdded: (idx, obj) => columnMenu.insertItem(idx, obj)
+                                onObjectRemoved: (idx, obj) => columnMenu.removeItem(obj)
+                            }
+                        }
                     }
                 }
-            }
-        }
 
-        // A pasted URL already belongs to an existing task: offer 1-click open.
-        Text {
-            objectName: "qc-url-exists"
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
-            visible: root._urlMatchId.length > 0 && !(root._parsed && root._parsed.ticketTaken)
-            textFormat: Text.PlainText
-            text: visible ? I18n.t("capture.urlExists").arg(root._urlMatchLabel) : ""
-            elide: Text.ElideRight
-            color: Theme.accent
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
-            font.underline: urlMatchCA.hovered
-            ClickArea {
-                id: urlMatchCA
-                label: parent.text
-                onActivated: {
-                    root._openTask(root._urlMatchId);
-                }
-            }
-        }
-
-        Repeater {
-            model: root._askLines ? [] : root._parsed.ticketMatches || []
-            delegate: RowLayout {
-                id: ticketRow
-                required property var modelData
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
+                // A pasted URL already belongs to an existing task: offer 1-click open.
                 Text {
-                    objectName: "qc-ticket-taken"
-                    Layout.fillWidth: true
+                    objectName: "qc-url-exists"
+                    Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter; Layout.fillWidth: true
+                    visible: root._urlMatchId.length > 0 && !(root._parsed && root._parsed.ticketTaken)
                     textFormat: Text.PlainText
-                    text: [I18n.t("capture.ticketTaken").arg(root._parsed.ticketKey), ticketRow.modelData.provider,
-                           ticketRow.modelData.url || ticketRow.modelData.id, ticketRow.modelData.title].filter(Boolean).join(" · ")
+                    text: visible ? I18n.t("capture.urlExists").arg(root._urlMatchLabel) : ""
                     elide: Text.ElideRight
-                    color: Theme.textMuted
+                    color: Theme.accent
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
-                    font.underline: ticketCA.hovered
+                    font.underline: urlMatchCA.hovered
                     ClickArea {
-                        id: ticketCA
+                        id: urlMatchCA
                         label: parent.text
-                        tip: parent.text
-                        onActivated: root._openTask(ticketRow.modelData.id)
+                        onActivated: {
+                            root._openTask(root._urlMatchId);
+                        }
+                    }
+                }
+
+                Repeater {
+                    model: root._askLines ? [] : root._parsed.ticketMatches || []
+                    delegate: RowLayout {
+                        id: ticketRow
+                        required property var modelData
+                        Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter; Layout.fillWidth: true
+                        Text {
+                            objectName: "qc-ticket-taken"
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: [I18n.t("capture.ticketTaken").arg(root._parsed.ticketKey), ticketRow.modelData.provider,
+                                   ticketRow.modelData.title || ticketRow.modelData.id].filter(Boolean).join(" · ")
+                            elide: Text.ElideRight
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                            font.underline: ticketCA.hovered
+                            ClickArea {
+                                id: ticketCA
+                                label: parent.text
+                                tip: [parent.text, ticketRow.modelData.url].filter(Boolean).join("\n")
+                                onActivated: root._openTask(ticketRow.modelData.id)
+                            }
+                        }
+                        PillButton {
+                            objectName: "qc-remind-existing"
+                            visible: remind.active && remind.choiceKey() !== "none"
+                            small: true
+                            text: I18n.t("capture.remindExisting").arg(root._parsed.ticketKey)
+                            onClicked: root._remindExisting(ticketRow.modelData)
+                        }
                     }
                 }
                 PillButton {
-                    objectName: "qc-remind-existing"
-                    visible: remind.active && remind.choiceKey() !== "none"
-                    small: true
-                    text: I18n.t("capture.remindExisting").arg(root._parsed.ticketKey)
-                    onClicked: root._remindExisting(ticketRow.modelData)
+                    objectName: "qc-contact-mode"
+                    Layout.leftMargin: root.gutter
+                    visible: root._canPing && !root._askLines
+                    text: I18n.t(remind.active ? (root._asPing ? "capture.contactReminder" : "capture.reminderContact")
+                                                  : (root._asPing ? "capture.peopleInstead" : "capture.taskInstead")).arg(root._targetName)
+                    onClicked: {
+                        root._contactMode = root._asPing ? "task" : "contact";
+                        inputField.forceActiveFocus();
+                    }
+                }
+                PillButton {
+                    objectName: "qc-resume"
+                    Layout.leftMargin: root.gutter
+                    visible: root._otherDrafts.length > 0 && inputField.length === 0
+                    text: visible ? I18n.t("capture.resume").arg(AppController.profileById(root._otherDrafts[0]).name) : ""
+                    onClicked: {
+                        const id = root._otherDrafts[0];
+                        root.close();
+                        AppController.activeProfileId = id;
+                        Qt.callLater(() => root.open());
+                    }
                 }
             }
         }
-        PillButton {
-            objectName: "qc-contact-mode"
-            Layout.leftMargin: Theme.inset
-            visible: root._canPing && !root._askLines
-            text: I18n.t(remind.active ? (root._asPing ? "capture.contactReminder" : "capture.reminderContact")
-                                          : (root._asPing ? "capture.peopleInstead" : "capture.taskInstead")).arg(root._targetName)
-            onClicked: {
-                root._contactMode = root._asPing ? "task" : "contact";
-                inputField.forceActiveFocus();
-            }
+        AutomaticFocus {
+            id: focusOffer
+            objectName: "qc-focus-offer"
+            Layout.fillWidth: true
+            Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter
+            eligible: root.visible && !root._askLines && !root._asPing && !remind.active
+                      && !root._preview.start && root._targetId === AppController.activeProfileId
+            statusId: root._status
+            minutes: root._preview.estimate || 0
         }
-        PillButton {
-            objectName: "qc-resume"
-            Layout.leftMargin: Theme.inset
-            visible: root._otherDrafts.length > 0 && inputField.length === 0
-            text: visible ? I18n.t("capture.resume").arg(AppController.profileById(root._otherDrafts[0]).name) : ""
-            onClicked: {
-                const id = root._otherDrafts[0];
-                root.close();
-                AppController.activeProfileId = id;
-                Qt.callLater(() => root.open());
-            }
+        Text {
+            objectName: "qc-lines-destination"
+            Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter; Layout.fillWidth: true
+            visible: !!root._commonDestination
+            textFormat: Text.PlainText
+            text: root._commonDestination
+            wrapMode: Text.Wrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
         }
         ListView {
             id: previewRows
             objectName: "qc-preview-lines"
             visible: root._askLines
             Layout.fillWidth: true
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-            Layout.preferredHeight: Math.min(Theme.px(112), Theme.px(32) * count)
+            Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter
+            Layout.preferredHeight: Theme.px(32) * Math.min(root._compact ? 4 : 6, count)
+            Layout.minimumHeight: Theme.px(32)
             clip: true
             model: root._batchRows
             currentIndex: root._batchCursor
@@ -1444,7 +1665,7 @@ Popup {
                 Text {
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
-                    text: previewLine.modelData.label
+                    text: root._commonDestination ? previewLine.modelData.summary : previewLine.modelData.label
                     elide: Text.ElideRight
                     color: previewLine.modelData.valid ? Theme.text : Theme.accentStrong
                     font.family: Theme.fontUi
@@ -1456,7 +1677,8 @@ Popup {
                 CheckBox {
                     objectName: "qc-line-meeting-" + previewLine.index
                     visible: !!previewLine.modelData.canBook
-                    text: I18n.t("capture.meetingKey") + (previewLine.index === root._batchCursor ? " · Ctrl+M" : "")
+                    text: I18n.t("capture.meetingKey") + (previewLine.index === root._batchCursor
+                          ? " · " + AppController.keyText("Ctrl+M") : "")
                     checked: !!previewLine.modelData.book
                     onToggled: root._batchRows[previewLine.index].book = checked
                 }
@@ -1464,63 +1686,97 @@ Popup {
         }
 
         // Several lines pasted: one question.
-        RowLayout {
+        Text {
             objectName: "qc-lines-ask"
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
+            Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter; Layout.fillWidth: true
             visible: root._askLines
-            spacing: Theme.spMd
-            Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: I18n.t("capture.lines.ask").arg(root._lineCount())
-                color: Theme.text
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
-                wrapMode: Text.WordWrap
-            }
-            PillButton {
-                objectName: "qc-lines-many"
-                text: I18n.t("capture.lines.many").arg(root._batchRows.filter(row => row.valid).length)
-                onClicked: root._submitEachLine()
-            }
-            PillButton {
-                objectName: "qc-lines-one"
-                text: I18n.t("capture.lines.one")
-                onClicked: root._submitAsOne()
-            }
+            textFormat: Text.PlainText
+            text: I18n.t("capture.lines.ask").arg(root._batchRows.length)
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            wrapMode: Text.Wrap
         }
 
         // Why Ctrl+Enter did nothing, or what the last Ctrl+Shift+Enter added.
         Text {
             objectName: "qc-hint"
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
+            Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter; Layout.fillWidth: true
             visible: text.length > 0
             text: root._hint.length > 0 ? root._hint
-                                        : (root._lastAdded.length > 0 ? "✓ " + root._lastAdded : "")
+                : !root._asPing && !root._askLines && root.maxTitleLength > 0 && root._title.length > root.maxTitleLength
+                    ? I18n.t("capture.longTitle") : (root._lastAdded.length > 0 ? "✓ " + root._lastAdded : "")
             textFormat: Text.PlainText
             color: root._hint.length > 0 ? Theme.warning : Theme.textMuted
             font.pixelSize: Theme.fsSm
+            wrapMode: Text.Wrap
+            maximumLineCount: 2
             elide: Text.ElideRight
         }
 
+        GridLayout {
+            readonly property bool stack: root.width < Theme.px(root._askLines ? 465 : 345)
+            Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter; Layout.fillWidth: true
+            Layout.bottomMargin: root._askLines || ((root.inColumn || remind.active) && !root._branch) ? Theme.spLg : 0
+            columns: stack ? 1 : 4
+            columnSpacing: Theme.spMd
+            rowSpacing: Theme.spSm
+            PillButton {
+                objectName: "qc-literal"
+                visible: root._hasReading && inputField.length > 0
+                text: I18n.t(root._literal ? "capture.parseText" : "capture.keepText")
+                small: true
+                onClicked: root._toggleLiteral()
+            }
+            Item { visible: !parent.stack; Layout.fillWidth: true }
+            PillButton {
+                objectName: "qc-lines-one"
+                visible: root._askLines
+                text: I18n.t("capture.lines.one")
+                onClicked: root._submitAsOne()
+            }
+            PillButton {
+                objectName: "qc-lines-many"
+                visible: root._askLines
+                primary: true
+                enabled: root._batchRows.some(row => row.valid)
+                text: I18n.t("capture.lines.many").arg(root._batchRows.filter(row => row.valid).length)
+                onClicked: root._submitEachLine()
+            }
+            PillButton {
+                objectName: "qc-submit"
+                visible: !root._askLines
+                enabled: !root._submitting && inputField.text.trim().length > 0
+                text: I18n.t(root._pastedLines && root._lineCount() > 1 ? "capture.checkLines"
+                    : root._asPing ? "capture.addPerson" : remind.active ? "capture.addReminder"
+                    : meetingBox.visible && meetingBox.checked ? "capture.addMeeting" : "capture.addTask")
+                solid: true
+                keyHint: !parent.stack && !root._pastedLines
+                    ? AppController.keyText(root.inColumn && !root._asPing && !remind.active ? "Ctrl+Enter" : "Enter") : ""
+                onClicked: { at.dismiss(); root._submitFromKey(false); }
+            }
+        }
         RowLayout {
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.bottomMargin: Theme.sp2xl
+            visible: !root._askLines && ((!!root._branch) || (!root.inColumn && !remind.active))
+            Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter
+            Layout.bottomMargin: root._compact ? Theme.spMd : Theme.sp2xl
             spacing: Theme.spMd
             // The keys as separate items, spaced (R3-099).
             Flow {
                 objectName: "qc-keys-hint"
+                visible: !root.inColumn && !root._askLines && !remind.active
                 Layout.fillWidth: true
-                spacing: Theme.sp2xl
+                spacing: Theme.spMd
                 Repeater {
                     // Tab (the document) and Ctrl M (a meeting) are said where
                     // they work: Tab opened the document unannounced (A2-14).
                     model: {
                         const keys = I18n.t("capture.hints").split(" · ");
                         const extra = [];
-                        if (meetingBox.visible) extra.push(I18n.t("capture.hint.meeting"));
+                        if (meetingBox.visible) extra.push(I18n.t("capture.hint.meeting").arg(AppController.keyText("Ctrl+M")));
                         if (!root.standalone) {
-                            extra.push(I18n.t("capture.hint.tab"));
-                            extra.push(I18n.t("capture.hint.switch"));
+                            if (root._tabTask) extra.push(I18n.t("capture.hint.tab"));
+                            extra.push(I18n.t("capture.hint.switch").arg(AppController.keyText("Ctrl+Tab")));
                         }
                         return keys.slice(0, keys.length - 1).concat(extra).concat(keys.slice(keys.length - 1));
                     }
@@ -1537,6 +1793,8 @@ Popup {
             }
             Text {
                 objectName: "qc-branch"
+                Layout.maximumWidth: root.availableWidth * 0.4
+                elide: Text.ElideMiddle
                 visible: root._branch.length > 0
                 text: root.linkBranch ? I18n.t("capture.branch.linked").arg(root._branch)
                                       : I18n.t("capture.branch.offer").arg(root._branch)
@@ -1560,6 +1818,8 @@ Popup {
     MentionAutocomplete {
         id: at
         target: inputField
-        enableProfiles: true
+        enableProfiles: !root._literal
+        enablePeople: !root._literal
+        enableTickets: !root._literal
     }
 }

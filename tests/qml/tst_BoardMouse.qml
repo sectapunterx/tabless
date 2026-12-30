@@ -48,10 +48,10 @@ TestCase {
     }
 
     function makeBoard(narrow) {
-        // heap 2 columns share the window (APP-262): a board that must run
-        // past its edge is made narrow.
+        // A single active column now fits at 600px, even with its neighbours.
+        // At this width the open stack and the folded strips genuinely overflow.
         const b = createTemporaryQmlObject(narrow
-            ? 'import TodoCpp; KanbanBoard { width: 600; height: 700 }'
+            ? 'import TodoCpp; KanbanBoard { width: 300; height: 700 }'
             : 'import TodoCpp; KanbanBoard { anchors.fill: parent }', host);
         verify(b !== null);
         b.searchText = tc.probe;
@@ -97,6 +97,7 @@ TestCase {
         seed([1]);
         const b = makeBoard(true);
         const hs = findChild(b, "board-hscroll");
+        verify(hs.contentWidth > hs.width, "the short-column fixture needs horizontal overflow");
         const list = columnLists(b)[0];
         mouseWheel(list, list.width / 2, list.height / 2, 0, -240);
         tryVerify(() => hs.contentX > 0, 2000, "a column with nothing to scroll must hand the wheel to the board");

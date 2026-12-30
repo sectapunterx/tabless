@@ -1,7 +1,18 @@
-// A query clause as words (R2-016/017): "is:archived" reads "статус в архиве"
+// A query clause as words (R2-016/017): "is:archived" reads "задачи в архиве"
 // on a chip and in "Ничего под «…»", never as the raw token.
 // Not a library: it uses the I18n and AppController singletons of the file
 // that imports it.
+
+// Search hints only. These names must never change the user's imported
+// workflow, the status mapping, or the meaning of an explicit query.
+const statusTranslations = [
+    ["on hold", "paused", "на паузе", "приостановлено"],
+    ["in progress", "в работе", "в процессе"],
+    ["in review", "code review", "на ревью", "на проверке"],
+    ["to do", "к работе", "к выполнению"],
+    ["done", "готово", "выполнено"],
+    ["blocked", "заблокировано"]
+];
 
 // Same boundaries for token editing, chips, presets, and the empty state.
 function tokens(text) {
@@ -14,13 +25,73 @@ function isOr(text) {
 
 function fieldName(key) {
     const aliases = { "статус": "status", "приоритет": "priority", "метка": "tag",
-                      "трекер": "remote", "источник": "source", "срок": "due", "deadline": "due" };
+                      "трекер": "remote", "источник": "source", "срок": "due", "deadline": "due",
+                      "колонка":"status", "column":"status", "план":"scheduled", "оценка":"estimate",
+                      "задачи":"is", "tasks":"is", "есть":"has", "ветка":"branch", "спринт":"sprint",
+                      "профиль":"profile", "лимит":"limit", "сортировка":"sort", "упоминает":"mention" };
     const k = key.toLowerCase();
     return Object.prototype.hasOwnProperty.call(aliases, k) ? aliases[k] : k;
 }
 
 function quote(value) {
     return /[\s()]/.test(value) ? '"' + value + '"' : value;
+}
+
+// An explicit list of values, using TaskQuery's existing comma syntax. Keep
+// spaces readable. Delimiters in a single tracker status are data, not OR.
+function statusWord(s) {
+    return String(s).replace(/[%",<>]/g, c => encodeURIComponent(c));
+}
+
+function statusText(s) {
+    return String(s).replace(/%(?:25|22|2c|3c|3e)/ig, c => decodeURIComponent(c));
+}
+
+// Only offer a lossless editor for plain positive conditions at one level.
+// Advanced input and saved boolean expressions remain under text control.
+function statusSelection(query, field) {
+    const words = tokens(query);
+    if (hasLogic(query) || /(?:^|\s)-?(?:status|статус)\s*=/i.test(query)
+            || (String(query).match(/"/g) || []).length % 2) return null;
+    const values = [], rest = [];
+    let at = -1;
+    for (const word of words) {
+        const f = /^(-?)([a-zа-яё]+):(.*)$/i.exec(word);
+        if (!f || fieldName(f[2]) !== field) {
+            rest.push(word);
+            continue;
+        }
+        if (f[1] || !f[3] || /^(?:[<>]|"[^"]*"[^"]+)/.test(f[3])) return null;
+        if (at < 0) at = rest.length;
+        const names = f[3].replace(/^"|"$/g, "").split(",");
+        for (const name of names) {
+            let item = name.trim();
+            if (field === "remote") item = statusText(item);
+            else {
+                const exact = AppController.statuses.find(st =>
+                    String(st.id).toLowerCase() === item.toLowerCase()
+                    || String(st.name).toLowerCase() === item.toLowerCase());
+                if (exact) item = String(exact.id);
+            }
+            if (item && !values.some(v => v.toLowerCase() === item.toLowerCase())) values.push(item);
+        }
+    }
+    return {values, rest, at};
+}
+
+function toggleStatus(query, field, value) {
+    const selected = statusSelection(query, field);
+    if (!selected) return query;
+    const ids = selected.values, words = selected.rest;
+    if (value) {
+        const index = ids.findIndex(id => id.toLowerCase() === value.toLowerCase());
+        if (index >= 0) ids.splice(index, 1);
+        else ids.push(value);
+        const names = field === "remote" ? ids.map(statusWord) : ids;
+        if (names.length)
+            words.splice(selected.at < 0 ? words.length : selected.at, 0, field + ":" + quote(names.join(",")));
+    }
+    return words.join(" ");
 }
 
 // An explicit operator or a group is edited as one expression. Moving just
@@ -126,11 +197,43 @@ function context(text, caret, catalog) {
             if (match && statusNames(catalog, fieldName(match[2])).some(s => s.name.toLowerCase().startsWith(match[3].toLowerCase())))
                 return {start: caret - match[1].length, end: i,
                         word: (match[1].startsWith("-") ? "-" : "") + fieldName(match[2]) + ":" + match[3]};
+            // A bare "On H…" is one suggestion. Replacing only the last
+            // token left a stray "On" filtering out every matching ticket.
+            // Preserve any earlier search terms and leave quoted text alone.
+            if (start > 0 && !quoted && /\S\s+\S+$/.test(left)) {
+                let best = start;
+                const choices = statusNames(catalog, "status");
+                for (const group of statusTranslations) {
+                    if ((catalog.remote || []).some(name => group.includes(name.toLowerCase())))
+                        for (const name of group) choices.push({name});
+                }
+                for (const {name} of choices) {
+                    if (!/\s/.test(name)) continue;
+                    const lower = name.toLowerCase();
+                    const from = Math.max(0, caret - lower.length);
+                    const tail = left.slice(from).toLowerCase();
+                    for (let k = tail.indexOf(lower[0]); k >= 0 && k + from < best; k = tail.indexOf(lower[0], k + 1)) {
+                        if (k + from > 0 && !/[\s(]/.test(left[k + from - 1])) continue;
+                        if (lower.startsWith(tail.slice(k)) && left.slice(0, from + k).split('"').length % 2 === 1)
+                            best = from + k;
+                    }
+                }
+                if (best < start) return {start: best, end: i, word: text.slice(best, caret)};
+            }
             return {start: start, end: i, word: text.slice(start, caret)};
         }
         start = i + 1;
     }
     return {start: caret, end: caret, word: ""};
+}
+
+function matchingRemoteStatuses(catalog, text) {
+    const query = text.toLowerCase().trim();
+    const available = catalog.remote || [];
+    const exact = available.find(name => name.toLowerCase() === query);
+    if (exact) return [exact];
+    const group = statusTranslations.find(row => row.includes(query));
+    return group ? available.filter(name => group.includes(name.toLowerCase())) : [];
 }
 
 function statusNames(catalog, field) {
@@ -211,19 +314,20 @@ function offers(ctx, catalog, canJoin) {
     if (canJoin && !neg && pos < 0 && (!word || isOr(word) || /^(o|и|ил)$/i.test(word))) {
         add(I18n.t("query.or"), I18n.t("query.orHint"), "OR ", true);
     }
-    const fields = ["status", "priority", "source", "due", "is", "tag", "remote", "scheduled", "has"];
+    const fields = ["status", "priority", "source", "due", "is", "tag", "remote", "scheduled", "has",
+                    "estimate", "branch", "sprint", "id", "mention"];
     if (!field) {
         for (const id of fields) {
             const label = fieldLabel(id);
-            if (id.startsWith(prefix) || label.toLowerCase().includes(prefix))
+            if (id.startsWith(prefix) || label.toLowerCase().includes(prefix) || fieldName(prefix) === id)
                 add(label, neg + id + ":", neg + id + ":", true);
         }
     }
     const values = {
         priority: ["P0", "P1", "P2", "P3", "none"],
-        is: ["open", "done", "blocked", "overdue", "archived", "undated", "new", "tracker", "local"],
+        is: ["open", "done", "blocked", "overdue", "archived", "undated", "new", "tracker", "local", "unscheduled", "someday", "recurring"],
         due: ["today", "tomorrow", "week", "overdue", "none"],
-        scheduled: ["today", "tomorrow", "week", "none"],
+        scheduled: ["today", "tomorrow", "week", "none", "overdue"],
         has: ["notes", "draft", "checklist", "links", "tags", "priority", "estimate", "deadline", "branch"]
     };
     function offerValue(id, name, value) {
@@ -239,7 +343,12 @@ function offers(ctx, catalog, canJoin) {
         }
     }
     if (field === "status" || field === "remote" || (!field && prefix)) {
-        for (const name of catalog.remote || []) offerValue("remote", name, name);
+        const alternatives = matchingRemoteStatuses(catalog, prefix);
+        for (const name of catalog.remote || []) {
+            if (alternatives.includes(name) && !name.toLowerCase().includes(prefix))
+                add(name, fieldLabel("remote"), neg + "remote:" + quote(statusWord(name)) + " ", false);
+            else offerValue("remote", name, statusWord(name));
+        }
     }
     if (field === "source" || field === "tag" || (!field && word.startsWith("#"))) {
         const id = field || "tag";
@@ -268,11 +377,12 @@ function offers(ctx, catalog, canJoin) {
 
 function fieldLabel(id) {
     const names = {id:"id", status:"status", remote:"remote", priority:"priority", tag:"label", due:"due", source:"source",
-                   is:"is", mention:"mention", scheduled:"when", has:"has"};
+                   is:"is", mention:"mention", scheduled:"when", has:"has", estimate:"estimate", branch:"branch", sprint:"sprint",
+                   profile:"profile", sort:"sort", limit:"limit"};
     return I18n.t("query.key." + (Object.prototype.hasOwnProperty.call(names, id) ? names[id] : "other"));
 }
 
-// "status:review" -> { key: "статус", value: "На ревью", neg: false }; null
+// "status:review" -> { key: "колонка", value: "На ревью", neg: false }; null
 // for a plain word (it stays as typed).
 function clause(raw) {
     const neg = raw.startsWith("-");
@@ -286,22 +396,25 @@ function clause(raw) {
     const k = fieldName(body.slice(0, at));
     const v = body.slice(at + 1).replace(/"/g, "");
     const lv = v.toLowerCase();
-    // "is:open" is the default "статус не готово" of the sheets (DG-020);
-    // "is:archived" is a status too: "статус в архиве" (X-Oth-Archive-People).
-    const notDone = !neg && k === "is" && lv === "open";
-    const asStatus = notDone || (k === "is" && lv === "archived");
-    const key = fieldLabel(asStatus ? "status" : k);
+    // An open task can be in any non-final column. A tracker status
+    // and a personal column are two independent filter fields.
+    const key = fieldLabel(k);
     let value = v;
-    if (notDone) value = I18n.t("query.notDone");
-    else if (k === "id") {
+    if (k === "id") {
         const parts = v.split(",");
         try { value = parts.slice(0, 3).map(code => decodeURIComponent(code)).join(", "); }
         catch (error) { value = parts.slice(0, 3).join(", "); }
         if (parts.length > 3) value += "  +" + (parts.length - 3);
     }
-    else if (k === "is") value = I18n.t("query.is." + lv);
+    else if (k === "is" || k === "has") {
+        value = lv.split(",").map(token => {
+            const id = k === "is" && token === "closed" ? "done" : k === "has" && token === "due" ? "deadline" : token;
+            const label = I18n.t("query." + k + "." + id);
+            return label.startsWith("query.") ? token : label;
+        }).join(" " + I18n.t("query.or").toLowerCase() + " ");
+    }
     else if (k === "priority") value = lv === "none" ? I18n.t("list.group.noPriority") : v.toUpperCase().split(",").join(", ");
-    else if (k === "has") value = I18n.t("query.has." + lv);
+    else if (k === "remote") value = v.split(",").map(statusText).join(" " + I18n.t("query.or").toLowerCase() + " ");
     else if (k === "status") {
         const sts = AppController.statuses;
         // By id, else by the start of the name ("заблок" → Заблокировано).
@@ -309,10 +422,11 @@ function clause(raw) {
             const l = id.toLowerCase();
             const st = sts.find(x => x.id === l) || sts.find(x => String(x.name || "").toLowerCase() === l);
             return st ? st.name : id;
-        }).join(", ");
+        }).join(" " + I18n.t("query.or").toLowerCase() + " ");
     } else if (k === "due" || k === "scheduled") {
         const words = ["today", "tomorrow", "week", "overdue", "none"];
-        value = words.indexOf(lv) >= 0 ? I18n.t("query.due." + lv) : v;
+        value = k === "scheduled" && lv === "overdue" ? I18n.t("query.pastPlan")
+            : words.indexOf(lv) >= 0 ? I18n.t("query.due." + lv) : v;
     }
     if (value.indexOf("query.") === 0) value = v;
     return { key: (neg ? I18n.t("query.not") + " " : "") + key, value: value, neg: neg };

@@ -80,6 +80,7 @@ Item {
     readonly property string kind: _items.length ? _items[_items.length - 1].kind : "info"
     readonly property string actionLabel: _items.length ? _items[_items.length - 1].actionLabel : ""
     readonly property int count: _items.length
+    readonly property bool passive: kind === "info" && _items.length > 0 && !!_items[_items.length - 1].yields
     // The cards as drawn: what a coach mark about a toast stands beside.
     readonly property Item cardsItem: stack
     // "Журнал" on a burst: Main opens the event log.
@@ -106,9 +107,10 @@ Item {
         // An Undo toast names what Ctrl+Z takes back — the newest action. One
         // waiting behind an older Undo named the older action while Ctrl+Z
         // undid the newest (PERSONA-7): the newest replaces it.
-        if (entry.undo) {
-            _queue = _queue.filter(function (q) { return !q.undo; });
-            const kept = _items.filter(function (it) { return !it.undo; });
+        if (entry.undo || entry.redo) {
+            entry.owner = AppController.activeProfileId;
+            _queue = _queue.filter(q => !q.undo && !q.redo);
+            const kept = _items.filter(it => !it.undo && !it.redo);
             if (kept.length !== _items.length) _items = kept;
         }
         // The same plain notice twice in a row (a sync that keeps saying it is
@@ -168,7 +170,13 @@ Item {
         const can = function (e) { return typeof e.relabel === "function" || (e.undo && e.actionLabel !== ""); };
         const again = function (e) {
             if (typeof e.relabel !== "function") {
-                e.actionLabel = I18n.t("undo.action");
+                // A capture can offer Open first. Never relabel that button
+                // as Undo while its handler still opens the document.
+                const slot = e.undoSlot;
+                if (slot === 1) e.action2Label = I18n.t("undo.action");
+                else if (slot === 2) e.action3Label = I18n.t("undo.action");
+                else e.actionLabel = I18n.t("undo.action");
+                if (e.openFirst && slot > 0) e.actionLabel = I18n.t("capture.open");
                 return;
             }
             const r = e.relabel();
@@ -196,12 +204,27 @@ Item {
                 serial: serial !== undefined ? Number(serial) : Number(AppController.undoSerialForToast()),
                 ms: _duration(k || "info", seconds, !!label) });
     }
+    function showRedo(s, serial) {
+        if (!(serial > 0)) return;
+        _push({ id: ++_seq, message: String(s), kind: "success", actionLabel: I18n.t("undo.redoAction"),
+                actionFn: () => AppController.redoEntry(serial), action2Label: "", action2Fn: null,
+                key: I18n.shortcut("redo"), redo: true, serial: serial, ms: _duration("success", 0, true) });
+    }
     // Ctrl+Z took back what an Undo toast names (A1-21): it went on showing
     // the change just undone, with an Undo link, while the "undone" notice
     // waited behind it. History serials only grow, so a toast whose entry
     // is newer than the top of the history names an undone action: it goes.
     function retireUndone(top) {
-        const done = function (e) { return e.undo && e.serial > 0 && e.serial > top; };
+        const redo = AppController.pendingRedoSerial;
+        removeIf(e => (e.undo && e.serial > 0 && e.serial > top) || (e.redo && e.serial !== redo));
+    }
+
+    // A previous view's receipt should not sit on the new editor. Errors,
+    // undo and other decisions must survive, as must new clipboard feedback.
+    function retireReceipts() {
+        removeIf(e => (e.kind === "info" || e.kind === "success") && !e.actionLabel && !e.undo);
+    }
+    function removeIf(done) {
         const keep = _items.filter(function (e) { return !done(e); });
         const wait = _queue.filter(function (e) { return !done(e); });
         if (wait.length !== _queue.length) _queue = wait;
@@ -212,8 +235,14 @@ Item {
     }
     Connections {
         target: AppController
+        function onActiveProfileChanged() {
+            root.removeIf(e => (e.undo || e.redo) && e.owner !== AppController.activeProfileId);
+        }
         function onPendingUndoChanged() {
-            if (AppController.hasPendingUndo) root.retireUndone(Number(AppController.undoSerialForToast()));
+            // The very last Ctrl+Z has no previous serial. An Open button
+            // on a just-undone capture would otherwise point to nothing.
+            root.retireUndone(Number(AppController.undoSerialForToast()));
+            if (!AppController.hasPendingUndo) root.dropUndo();
         }
     }
     // The undo history is gone (a profile switch, the action undone with
@@ -222,19 +251,21 @@ Item {
     function dropUndo() {
         let changed = false;
         const strip = function (e) {
-            if (e.undo && e.undoSlot === 1 && e.action2Label) {
+            if (!e.undo) return;
+            e.undo = false;
+            if (e.undoSlot === 1 && e.action2Label) {
                 e.action2Label = "";
                 e.action2Fn = null;
                 changed = true;
                 return;
             }
-            if (e.undo && e.undoSlot === 2 && e.action3Label) {
+            if (e.undoSlot === 2 && e.action3Label) {
                 e.action3Label = "";
                 e.action3Fn = null;
                 changed = true;
                 return;
             }
-            if (!e.undo || !e.actionLabel) return;
+            if (!e.actionLabel) return;
             e.actionLabel = "";
             e.actionFn = null;
             e.key = "";
@@ -256,6 +287,8 @@ Item {
         const label = a.length > 0 ? String(a[0].label) : "";
         const slot = typeof undoSlot === "number" && undoSlot >= 0 && undoSlot < a.length ? undoSlot : -1;
         _push({ id: ++_seq, message: String(s), kind: k || "info", undo: slot >= 0, undoSlot: slot,
+                serial: slot >= 0 ? Number(AppController.undoSerialForToast()) : 0,
+                openFirst: slot > 0 && label === I18n.t("capture.open"),
                 actionLabel: label, actionFn: a.length > 0 ? a[0].fn : null,
                 action2Label: a.length > 1 ? String(a[1].label) : "", action2Fn: a.length > 1 ? a[1].fn : null,
                 action3Label: a.length > 2 ? String(a[2].label) : "", action3Fn: a.length > 2 ? a[2].fn : null,
