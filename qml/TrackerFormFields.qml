@@ -9,6 +9,47 @@ import "DesktopKeys.js" as DesktopKeys
 // are for people, ids are kept verbatim for the selected Jira instance.
 ColumnLayout {
     id: root
+    property bool personal: false
+    property var preferences: ({})
+    property string query: ""
+    readonly property string queryKey: root.query.trim().toLowerCase()
+    readonly property var hidden: root.fields.filter(f => root.isHidden(f))
+    function isHidden(f) {
+        const pref = root.preferences[f.key] || {};
+        return root.personal && !f.required && !f.mandatory && pref.hidden === true
+            && pref.kind === f.kind && (pref.schemaType || "") === (f.schemaType || "") && root.valid(f);
+    }
+    function matchesField(f) {
+        return !root.queryKey || (f.label + " " + f.key + " " + (f.kind || "")).toLowerCase().includes(root.queryKey);
+    }
+    function calendarOpen() { return pickerDate.visible; }
+    function closeCalendar() { if (pickerDate && pickerDate.visible) pickerDate.close(); }
+    function pickDate(f, value, anchor) {
+        const timed = f.kind === "datetime";
+        const when = timed ? new Date(value) : pickerDate.typedDate(value);
+        pickerDate.fieldKey = f.key;
+        pickerDate.withTimes = timed;
+        pickerDate.requireTime = timed;
+        pickerDate.clearable = !!value && !f.required;
+        pickerDate.y = anchor.height + Theme.spXs;
+        pickerDate.openAt(when && !isNaN(when.getTime()) ? when : null, anchor, timed && !!value);
+    }
+    DatePickerPopup {
+        id: pickerDate
+        objectName: "ticket-field-calendar"
+        property string fieldKey: ""
+        allowTyping: true
+        onPicked: d => root.put(pickerDate.fieldKey, Qt.formatDate(d, "yyyy-MM-dd"))
+        onPickedAt: (d, timed) => {
+            if (!timed) return;
+            root.put(pickerDate.fieldKey, Qt.formatDateTime(d, Qt.ISODate));
+        }
+        onCleared: root.put(pickerDate.fieldKey, "")
+        onClosed: {
+            if (pickerDate.parent && pickerDate.parent.visible) pickerDate.parent.forceActiveFocus(Qt.OtherFocusReason);
+            pickerDate.parent = root;
+        }
+    }
     property var controller: AppController
     property QQC.ScrollView scroller: null
     property var fields: []
@@ -22,7 +63,12 @@ ColumnLayout {
     property int sequence: 0
     property bool optionalFields: false
     property bool validated: true
-    onFieldsChanged: { root.optionalFields = false; root.names = ({}); }
+    onFieldsChanged: {
+        root.optionalFields = false;
+        root.query = "";
+        root.names = ({});
+        root.closeCalendar();
+    }
     onAddressChanged: root.names = ({})
     signal edited(var next)
     readonly property var unknownKeys: root.validated
@@ -33,8 +79,8 @@ ColumnLayout {
         : !root.problem ? "" : !root.problem.kind ? I18n.t("ticketForm.unavailable").arg(root.problem.label)
         : I18n.t(String(root.values[root.problem.key] || "").trim() ? "ticketForm.correct" : "ticketForm.required").arg(root.problem.label)
 
-    function valid(f) {
-        const value = String(root.values[f.key] || "").trim();
+    function valid(f, candidate) {
+        const value = String(candidate ?? root.values[f.key] ?? "").trim();
         if (!value) return !f.required;
         if (!f.kind) return false;
         if (["choice", "many", "user", "users", "strings"].includes(f.kind)) {
@@ -151,7 +197,7 @@ ColumnLayout {
     }
     PillButton {
         objectName: "ticket-optional-fields"
-        visible: root.fields.some(f => !f.required)
+        visible: !root.personal && root.fields.some(f => !f.required)
         small: true
         text: I18n.t(root.optionalFields ? "ticketForm.hideOptional" : "ticketForm.optional")
         selected: root.optionalFields
@@ -161,6 +207,25 @@ ColumnLayout {
         model: root.fields.filter(f => !f.required)
         delegate: FieldRow {}
     }
+    PillButton {
+        objectName: "jira-hidden-fields"
+        visible: root.personal && root.hidden.length > 0 && !root.queryKey
+        small: true
+        text: root.optionalFields ? I18n.t("ticketForm.collapseFields") : I18n.t("ticketForm.expandFields").arg(root.hidden.length)
+        selected: root.optionalFields
+        onClicked: root.optionalFields = !root.optionalFields
+    }
+    Text {
+        Layout.fillWidth: true
+        visible: root.personal && !!root.queryKey && !root.fields.some(f => root.matchesField(f))
+        textFormat: Text.PlainText
+        text: I18n.t("ticketForm.noResults")
+        color: Theme.textMuted
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
+        wrapMode: Text.Wrap
+    }
+
     component FieldRow: ColumnLayout {
         id: row
         required property var modelData
@@ -182,15 +247,19 @@ ColumnLayout {
             }
             return row.remaining.map(o => repeated.has(o.label) ? o.id + " · " + o.label : o.label);
         }
-        visible: !!row.field.required || root.optionalFields || !!row.value
+        objectName: "ticket-field-row-" + row.field.key
+        visible: root.personal ? root.matchesField(row.field) && (!root.isHidden(row.field) || root.optionalFields || !!root.queryKey)
+                               : !!row.field.required || root.optionalFields || !!row.value
         Layout.fillWidth: true
         spacing: Theme.spXs
         Text {
             Layout.fillWidth: true
-            text: row.field.kind ? row.label : I18n.t("ticketForm.unavailable").arg(row.label)
+            text: !row.field.kind ? I18n.t("ticketForm.unavailable").arg(row.label)
+                : !row.value && row.field.defaultLabel ? row.label + " · " + I18n.t("ticketForm.serverDefault").arg(row.field.defaultLabel)
+                : row.label
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            color: row.field.kind ? Theme.textMuted : Theme.warning
+            color: !row.field.kind && row.field.required ? Theme.warning : Theme.textMuted
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
         }
@@ -247,12 +316,18 @@ ColumnLayout {
                     property string feedback: ""
                     readonly property var ids: row.value.split(",").map(item => item.trim()).filter(item => !!item)
                     spacing: Theme.spXs
+                    Timer {
+                        id: lookupDelay
+                        interval: 380
+                        onTriggered: if (query.input.activeFocus && !query.input.inputMethodComposing && find.enabled) picker.lookup()
+                    }
                     function clearResults() {
                         picker.pending = "";
                         picker.feedback = "";
                         picker.people = [];
                     }
                     function lookup() {
+                        lookupDelay.stop();
                         if (!find.enabled) return;
                         picker.clearResults();
                         const value = query.text.trim();
@@ -310,7 +385,11 @@ ColumnLayout {
                             fieldName: "ticket-query-" + row.field.key
                             enabled: row.enabled
                             onAccepted: if (!query.input.inputMethodComposing) picker.lookup()
-                            onTextChanged: picker.clearResults()
+                            onTextChanged: {
+                                picker.clearResults();
+                                if (query.text.trim().length >= 2 && query.input.activeFocus) lookupDelay.restart();
+                                else lookupDelay.stop();
+                            }
                         }
                         PillButton {
                             id: find
@@ -380,27 +459,48 @@ ColumnLayout {
                 }
             }
         }
-        DesktopField {
-            id: input
+        RowLayout {
             visible: !row.choose && !row.people && !!row.field.kind && row.field.kind !== "textarea"
-            objectName: row.people ? "" : "ticket-field-" + row.field.key
-            Accessible.name: row.label
             Layout.fillWidth: true
-            implicitHeight: Theme.chipH + Theme.spSm
-            leftPadding: Theme.spMd
-            rightPadding: Theme.spMd
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
-            color: Theme.text
-            placeholderTextColor: Theme.textDim
-            maximumLength: 2147483647
-            selectByMouse: true
-            background: FieldFrame {}
-            text: row.value
-            placeholderText: row.field.kind === "date" ? "YYYY-MM-DD"
-                           : row.field.kind === "datetime" ? "YYYY-MM-DDT09:00+03:00"
-                           : row.field.kind === "strings" ? I18n.t("ticketForm.separate") : ""
-            onTextEdited: root.put(row.field.key, text)
+            spacing: Theme.spXs
+            DesktopField {
+                id: input
+                objectName: row.people ? "" : "ticket-field-" + row.field.key
+                Accessible.name: row.label
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                implicitHeight: Theme.chipH + Theme.spSm
+                leftPadding: Theme.spMd
+                rightPadding: Theme.spMd
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+                color: Theme.text
+                placeholderTextColor: Theme.textDim
+                maximumLength: 2147483647
+                selectByMouse: true
+                background: FieldFrame {}
+                text: row.value
+                placeholderText: row.field.kind === "date" ? "YYYY-MM-DD"
+                               : row.field.kind === "datetime" ? "YYYY-MM-DDT09:00+03:00"
+                               : row.field.kind === "strings" ? I18n.t("ticketForm.separate") : ""
+                onTextEdited: root.put(row.field.key, text)
+                Keys.onPressed: event => {
+                    if (dateButton.visible && event.key === Qt.Key_Down && (event.modifiers & Qt.AltModifier)) {
+                        event.accepted = true;
+                        if (!event.isAutoRepeat) root.pickDate(row.field, row.value, dateButton);
+                    }
+                }
+            }
+            PillButton {
+                id: dateButton
+                objectName: "ticket-pick-" + row.field.key
+                visible: row.field.kind === "date" || row.field.kind === "datetime"
+                text: I18n.t("ticketForm.pickDate")
+                Accessible.name: text + " · " + row.label
+                keyHint: "Alt+↓"
+                small: true
+                onClicked: root.pickDate(row.field, row.value, dateButton)
+            }
         }
         QQC.TextArea {
             id: rich

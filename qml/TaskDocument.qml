@@ -3437,6 +3437,13 @@ FocusScope {
                             value: root._trackerLabel + " ↗"
                             link: String(root.task.externalUrl || "")
                         }
+                        PillButton {
+                            objectName: "task-doc-all-fields"
+                            visible: relations.jira
+                            small: true
+                            text: I18n.t("ticketForm.issueFields")
+                            onClicked: relations.viewFields(root.task)
+                        }
                     }
                 }
                 Text {
@@ -3749,7 +3756,7 @@ FocusScope {
                     const author = String(t.author || "").trim();
                     const milestone = String(t.milestone || "").trim();
                     const valid = date => !!(date && date.getTime && !isNaN(date.getTime()));
-                    if (author) rows.push({field: "author", label: I18n.t("ticket.author"), value: author});
+                    if (author) rows.push({field: "author", label: I18n.t(t.provider === "jira" ? "ticketForm.reporter" : "ticket.author"), value: author});
                     if (milestone) rows.push({field: "milestone", label: I18n.t("ticket.milestone"), value: milestone});
                     if (valid(t.createdAt))
                         rows.push({field: "created", label: I18n.t("ticket.created"), date: t.createdAt});

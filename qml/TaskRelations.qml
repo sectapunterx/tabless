@@ -52,6 +52,12 @@ ColumnLayout {
         onOpenTask: id => root.openTask(id)
     }
 
+    function viewFields(task) {
+        if (!root.jira || !task) return;
+        relatedIssue.start(root.taskId, { key: root.ticket.key, issueType: root.ticket.issueType,
+            summary: task.title, url: task.externalUrl }, false, true);
+    }
+
     function openIssue(issue) {
         if (!issue) return;
         if (String(issue.localId || "").length > 0) root.openTask(issue.localId);

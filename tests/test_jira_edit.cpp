@@ -6,6 +6,7 @@
 #include "FakeHttpServer.h"
 
 #include "integrations/JiraContentWrite.h"
+#include "integrations/JiraFieldDefaults.h"
 #include "integrations/JiraProvider.h"
 #include "integrations/SmartChecklist.h"
 #include "integrations/SmartChecklistEdit.h"
@@ -16,6 +17,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QTemporaryDir>
 
 #include <gtest/gtest.h>
 
@@ -330,6 +332,111 @@ class JiraEditNetwork : public ::testing::Test {
     return out;
   }
 };
+
+TEST(JiraTicketFields, DefaultsAreScopedAndDoNotReplaceMoreRecentEdits) {
+  namespace prefs = heap::integrations::jiraFields;
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const auto scope = prefs::scope("profile-a/site-a/user-a", "PAY", "7");
+  const auto values = QJsonDocument::fromJson(R"({"reporter":{"kind":"user","value":"max"},"labels":{"hidden":true}})").object();
+  ASSERT_TRUE(prefs::write(tmp.path(), scope, {}, values));
+  EXPECT_EQ(prefs::read(tmp.path(), scope), values);
+  for(const auto& key : {prefs::scope("profile-b/site-a/user-a", "PAY", "7"),
+                         prefs::scope("profile-a/site-b/user-a", "PAY", "7"),
+                         prefs::scope("profile-a/site-a/user-b", "PAY", "7"),
+                         prefs::scope("profile-a/site-a/user-a", "PAY", "8"),
+                         prefs::scope("profile-a/site-a/user-a", "OPS", "7")}) {
+    EXPECT_TRUE(prefs::read(tmp.path(), key).isEmpty());
+  }
+  EXPECT_FALSE(prefs::write(tmp.path(), scope, {}, {}));
+  EXPECT_FALSE(prefs::write(tmp.path(), scope, values, {{"description", QString(270000, QChar('X'))}}));
+  EXPECT_EQ(prefs::read(tmp.path(), scope), values);
+  ASSERT_TRUE(prefs::write(tmp.path(), scope, values, {}));
+  EXPECT_TRUE(prefs::read(tmp.path(), scope).isEmpty());
+}
+
+TEST(JiraTicketFields, DefaultsAndDateFieldsUseTheProjectsSchemaAndRespectReadOnlyFields) {
+  namespace form = heap::integrations::tickets;
+  const auto raw = QJsonDocument::fromJson(R"([
+    {"fieldId":"reporter","name":"Reporter","required":true,"hasDefaultValue":true,"defaultValue":{"displayName":"Alex"}},
+    {"fieldId":"assignee","name":"Assignee","schema":{"type":"user"}},
+    {"fieldId":"customfield_17582","name":"Start","schema":{"type":"any","custom":"corp:jpo-custom-field-baseline-start"}},
+    {"fieldId":"duedate","schema":{"type":"string"}},
+    {"fieldId":"customfield_12","name":"Calculated","schema":{"type":"number"},"operations":[]}
+  ])")
+                       .array();
+  for(const auto server : {true, false}) {
+    const auto fields = form::fields(raw, true, server);
+    ASSERT_EQ(fields.size(), 5);
+    EXPECT_TRUE(fields.first().toObject().value("mandatory").toBool());
+    EXPECT_FALSE(fields.first().toObject().value("required").toBool());
+    EXPECT_EQ(fields.first().toObject().value("defaultLabel").toString(), "Alex");
+    EXPECT_EQ(fields.at(2).toObject().value("kind").toString(), "date");
+    EXPECT_EQ(fields.at(3).toObject().value("kind").toString(), "date");
+    EXPECT_TRUE(fields.last().toObject().value("kind").toString().isEmpty());
+    QJsonObject data{{"reporter", "max"}, {"assignee", "qa"}, {"customfield_17582", "2027-01-12"}, {"duedate", "2027-01-19"}};
+    QJsonObject payload;
+    ASSERT_TRUE(form::fillFields(payload, fields, data, server));
+    const auto id = server ? QStringLiteral("name") : QStringLiteral("accountId");
+    EXPECT_EQ(payload.value("reporter").toObject().value(id).toString(), "max");
+    EXPECT_EQ(payload.value("assignee").toObject().value(id).toString(), "qa");
+    EXPECT_EQ(payload.value("duedate").toString(), "2027-01-19");
+    EXPECT_EQ(payload.value("customfield_17582").toString(), "2027-01-12");
+    EXPECT_FALSE(payload.contains("customfield_12"));
+    data.insert("customfield_12", "1");
+    EXPECT_FALSE(form::fillFields(payload, fields, data, server));
+    data.remove("customfield_12");
+    data.insert("customfield_17582", "2027-02-29");
+    EXPECT_FALSE(form::fillFields(payload, fields, data, server));
+  }
+}
+
+TEST_F(JiraEditNetwork, IssueFieldsReadThroughUsesInstanceLabelsAndDoesNotPolluteOrdinaryLookups) {
+  FakeHttpServer server;
+  const QByteArray get = "GET /rest/api/2/issue/PAY-21";
+  server.route(get,
+               {200,
+                R"({"key":"PAY-21","fields":{"project":{"key":"PAY"},"summary":"Review","reporter":{"displayName":"Alex"},
+    "customfield_90005":"2027-01-12","customfield_90006":null,"customfield_90007":{"value":"Client","child":{"value":"Web"}},
+    "labels":["ui","auth"],"description":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Flow"}]}]}},
+    "names":{"customfield_90005":"Target start","customfield_90006":"Build team","reporter":"Reporter"},"schema":{"customfield_90005":{"type":"date"}}})",
+                {}});
+  JiraProvider provider;
+  provider.setConfig(server.base(), {}, QStringLiteral("pat"), {});
+  provider.setDeployment(JiraDeployment::Server);
+  for(const bool preview : {true, false}) {
+    bool finished = false;
+    QString error;
+    heap::integrations::ExternalTask result;
+    provider.lookupTicket({{"lookup", "PAY-21"}, {"project", "PAY"}, {"preview", preview}},
+                          [&](const heap::integrations::ExternalTask& issue, const QString&, const QString& failure) {
+                            result = issue;
+                            error = failure;
+                            finished = true;
+                          });
+    ASSERT_TRUE(heap::testing::waitFor(finished));
+    ASSERT_TRUE(error.isEmpty()) << error.toStdString();
+    EXPECT_EQ(server.lastRequest(get).query.contains("fields=*all"), preview);
+    EXPECT_EQ(server.lastRequest(get).query.contains("expand=names,schema"), preview);
+    EXPECT_EQ(result.details.contains("jiraFields"), preview);
+    if(!preview) {
+      continue;
+    }
+    QJsonObject fields;
+    for(const auto& value : result.details.value("jiraFields").toArray()) {
+      fields.insert(value.toObject().value("key").toString(), value);
+    }
+    EXPECT_EQ(fields.size(), 8);
+    EXPECT_EQ(fields.value("reporter").toObject().value("value").toString(), "Alex");
+    EXPECT_EQ(fields.value("customfield_90005").toObject().value("label").toString(), "Target start");
+    EXPECT_EQ(fields.value("customfield_90005").toObject().value("kind").toString(), "date");
+    EXPECT_TRUE(fields.value("customfield_90006").toObject().value("value").toString().isEmpty());
+    EXPECT_EQ(fields.value("customfield_90007").toObject().value("value").toString(), QStringLiteral("Client → Web"));
+    EXPECT_EQ(fields.value("labels").toObject().value("value").toString(), "ui, auth");
+    EXPECT_EQ(fields.value("description").toObject().value("value").toString().trimmed(), "Flow");
+  }
+  EXPECT_EQ(server.seen().size(), 2);
+}
 
 TEST(JiraTicketFields, CorporateFieldsKeepApiTypesAndRejectStaleIdsOrLocalTimes) {
   namespace form = heap::integrations::tickets;

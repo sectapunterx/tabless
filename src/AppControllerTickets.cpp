@@ -1,6 +1,7 @@
 #include "AppController.h"
 
 #include "integrations/IntegrationProvider.h"
+#include "integrations/JiraFieldDefaults.h"
 #include "integrations/JiraProvider.h"
 #include "integrations/ProviderMessage.h"
 #include "integrations/ProviderRegistry.h"
@@ -16,6 +17,7 @@
 #include <memory>
 
 namespace {
+namespace jiraFields = heap::integrations::jiraFields;
 namespace tickets = heap::integrations::tickets;
 
 QString addressOf(const QJsonArray& address) {
@@ -24,7 +26,7 @@ QString addressOf(const QJsonArray& address) {
 
 QJsonObject draftOf(const QVariantMap& input) {
   QJsonObject draft;
-  for(const char* key : {"project", "title", "body", "type", "parent", "values", "relation", "epicField"}) {
+  for(const char* key : {"project", "title", "body", "type", "parent", "values", "relation", "epicField", "formScope", "people"}) {
     const auto name = QLatin1String(key);
     if(input.contains(name)) {
       draft.insert(name, QJsonValue::fromVariant(input.value(name)));
@@ -284,6 +286,7 @@ QVariantList AppController::ticketSources(const QString& taskId) const {
     const auto pull = addressOf(QJsonArray{activeProfileId(), id, site, scope});
     auto address = addressOf(QJsonArray{activeProfileId(), id, site, heap::integrations::connections::accountScope(id, cfg, scope)});
     // Keep an existing legacy receipt accessible under its exact scope.
+    const auto connection = address;
     if(!task.local.issueDrafts.contains(address) && task.local.issueDrafts.contains(pull)) {
       address = pull;
     }
@@ -313,6 +316,7 @@ QVariantList AppController::ticketSources(const QString& taskId) const {
                               {QStringLiteral("site"), site},
                               {QStringLiteral("project"), project},
                               {QStringLiteral("parent"), parent},
+                              {QStringLiteral("connection"), connection},
                               {QStringLiteral("address"), address},
                               {QStringLiteral("key"), key},
                               {QStringLiteral("write"), write},
@@ -477,6 +481,23 @@ void AppController::saveBeforeTrackerWrite(const std::function<void(bool)>& read
 
 void AppController::ticketAction(const QString& taskId, const QString& target, const QString& action, const QVariantMap& input) {
   const auto source = ticketSource(taskId, target);
+  if(action == QLatin1String("defaults")) {
+    const auto project = input.value(QStringLiteral("project")).toString();
+    const auto type = input.value(QStringLiteral("type")).toString();
+    const auto key = jiraFields::scope(source.value(QStringLiteral("connection")).toString(), project, type);
+    const auto before = QJsonObject::fromVariantMap(input.value(QStringLiteral("before")).toMap());
+    const auto after = QJsonObject::fromVariantMap(input.value(QStringLiteral("after")).toMap());
+    const auto valid = source.value(QStringLiteral("provider")).toString() == QLatin1String("jira") &&
+                       source.value(QStringLiteral("write")).toBool() && !m_ticketActions.contains(target) &&
+                       key == input.value(QStringLiteral("formScope")).toString() &&
+                       tickets::jiraKey(project, project + QStringLiteral("-1")) && type.toULongLong() > 0;
+    if(!valid || !jiraFields::write(dataDir(), key, before, after)) {
+      emit ticketActionFinished(taskId, target, {}, tr_("ticketForm.settingsFailed"));
+      return;
+    }
+    emit ticketActionFinished(taskId, target, {{QStringLiteral("preferences"), after.toVariantMap()}}, {});
+    return;
+  }
   if(action == QLatin1String("preview")) {
     // A read must never trigger the normal lookup path, which adds cards and links.
     const auto key = input.value(QStringLiteral("lookup")).toString().trimmed().toUpper();
@@ -529,7 +550,8 @@ void AppController::ticketAction(const QString& taskId, const QString& target, c
           if(current()) {
             for(const auto& provider : m_syncProviders) {
               if(provider->id() == QLatin1String("jira")) {
-                provider->lookupTicket({{QStringLiteral("project"), project}, {QStringLiteral("lookup"), key}}, done);
+                provider->lookupTicket(
+                    {{QStringLiteral("project"), project}, {QStringLiteral("lookup"), key}, {QStringLiteral("preview"), true}}, done);
                 return;
               }
             }
@@ -598,7 +620,7 @@ void AppController::ticketAction(const QString& taskId, const QString& target, c
     }
     return m_ticketActions.contains(target) && !now.isEmpty() && (!(create || form) || now.value(QStringLiteral("write")).toBool());
   };
-  const auto prepared = [this, current, taskId, target, fail](const QJsonObject& result, const QString& error) {
+  const auto prepared = [this, current, taskId, target, fail, source](const QJsonObject& result, const QString& error) {
     const bool valid = current();
     if(!m_ticketActions.remove(target)) {
       return;
@@ -607,7 +629,14 @@ void AppController::ticketAction(const QString& taskId, const QString& target, c
       fail(error.isEmpty() ? tickets::changed() : error);
       return;
     }
-    emit ticketActionFinished(taskId, target, result.toVariantMap(), {});
+    auto formData = result.toVariantMap();
+    if(source.value(QStringLiteral("provider")).toString() == QLatin1String("jira")) {
+      const auto key = jiraFields::scope(
+          source.value(QStringLiteral("connection")).toString(), tickets::text(result, "project"), tickets::text(result, "type"));
+      formData.insert(QStringLiteral("formScope"), key);
+      formData.insert(QStringLiteral("preferences"), jiraFields::read(dataDir(), key).toVariantMap());
+    }
+    emit ticketActionFinished(taskId, target, formData, {});
   };
   const auto done = [this, current, taskId, target, address, create, verify, find, providerId, input, fail, previous, localChoice](
                         const heap::integrations::ExternalTask& issue, const QString& returned, const QString& error) {

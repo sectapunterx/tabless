@@ -42,7 +42,7 @@ ColumnLayout {
         font.family: root.mono ? Theme.fontMono : Theme.fontUi
         font.pixelSize: root.mono ? Theme.fsSm : Theme.fsMd
         selectByMouse: true
-        Accessible.name: root.label
+        Accessible.name: root.label || root.placeholderText
         // The focus ring with the keyboard, like every FieldFrame field: the
         // focused outline was the same 1 px as the rest (EYES-13).
         background: FieldFrame { color: "transparent" }

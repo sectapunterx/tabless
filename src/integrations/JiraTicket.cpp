@@ -8,6 +8,31 @@ namespace heap::integrations {
 
 // Cloud returns issueTypes/fields, Data Center returns values. A truncated
 // schema must not be used to approve a write with missing required fields.
+namespace {
+
+// Requested only when opening a related issue or the complete field list. Do
+// not persist this potentially large, permission-dependent response on a card.
+QJsonArray previewFields(const QJsonObject& issue) {
+  const auto values = issue.value(QStringLiteral("fields")).toObject();
+  const auto names = issue.value(QStringLiteral("names")).toObject();
+  const auto schemas = issue.value(QStringLiteral("schema")).toObject();
+  QJsonArray rows;
+  for(auto it = values.constBegin(); it != values.constEnd(); ++it) {
+    const auto key = it.key();
+    const auto raw = it.value();
+    const auto type = tickets::fieldType(key, schemas.value(key).toObject());
+    const auto label = names.value(key).toString(key);
+    const auto value = raw.isObject() && tickets::text(raw.toObject(), "type") == QLatin1String("doc")
+                           ? jiraAdfToMarkdown(QJsonDocument(raw.toObject()).toJson(QJsonDocument::Compact))
+                           : tickets::fieldLabel(raw);
+    rows.append(QJsonObject{
+        {QStringLiteral("key"), key}, {QStringLiteral("label"), label}, {QStringLiteral("kind"), type}, {QStringLiteral("value"), value}});
+  }
+  return rows;
+}
+
+}  // namespace
+
 void JiraProvider::createMetadata(const QString& path, const QString& field, const ApiCallback& done, const QJsonArray& previous) {
   send("GET",
        path + QStringLiteral("?maxResults=100&startAt=") + QString::number(previous.size()),
@@ -251,12 +276,14 @@ void JiraProvider::lookupTicket(const QJsonObject& input, const TicketResult& do
     done({}, {}, tickets::invalid());
     return;
   }
+  const auto preview = input.value(QStringLiteral("preview")).toBool();
   const auto epicField = tickets::text(input, "relation") == QLatin1String("epic") ? tickets::text(input, "epicField") : QString();
   const auto parent = tickets::text(input, "parent").toUpper();
   send("GET",
-       QStringLiteral("/issue/") + key + QStringLiteral("?expand=transitions"),
+       QStringLiteral("/issue/") + key +
+           (preview ? QStringLiteral("?fields=*all&expand=names,schema") : QStringLiteral("?expand=transitions")),
        {},
-       [this, key, project, parent, done, epicField](const ApiResult& r) {
+       [this, key, project, parent, done, epicField, preview](const ApiResult& r) {
          if(!r.ok) {
            done({}, {}, r.error);
            return;
@@ -280,7 +307,11 @@ void JiraProvider::lookupTicket(const QJsonObject& input, const TicketResult& do
            done({}, {}, tickets::changed());
            return;
          }
-         done(parsed.front(), key, {});
+         auto result = parsed.front();
+         if(preview) {
+           result.details.insert(QStringLiteral("jiraFields"), previewFields(issue));
+         }
+         done(result, key, {});
        });
 }
 

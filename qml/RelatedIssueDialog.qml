@@ -20,6 +20,9 @@ SmallDialog {
     property var trail: []
     property string pending: ""
     property string feedback: ""
+    property bool expanded: false
+    readonly property var fieldRows: root.details.jiraFields || []
+    readonly property bool showingFields: root.expanded && root.loaded && root.fieldRows.length > 0
     property bool loaded: false
     property var creator: null
     readonly property var details: root.issue.details || ({})
@@ -38,12 +41,13 @@ SmallDialog {
         const now = root.connection(root.taskId);
         return !!now.key && now.key === root.source.key && now.address === root.source.address && now.account === root.source.account;
     }
-    function start(id, item, createNow) {
+    function start(id, item, createNow, allFields) {
         if (!id || !item || !item.key || root.visible || root.creator) return;
         if (!createNow && item.localId) {
             root.openTask(item.localId);
             return;
         }
+        root.expanded = allFields === true;
         root.profileId = AppController.activeProfileId;
         root.taskId = id;
         root.source = root.connection(id);
@@ -85,6 +89,7 @@ SmallDialog {
     function back() {
         if (!root.trail.length) { root.close(); return; }
         root.pending = "";
+        root.expanded = false;
         root.issue = root.trail[root.trail.length - 1];
         root.trail = root.trail.slice(0, -1);
         root.feedback = "";
@@ -100,7 +105,7 @@ SmallDialog {
 
     eyebrow: ["Jira", root.issue.key, root.issue.issueType, root.issue.status].filter(Boolean).join("  ·  ")
     title: String(root.issue.summary || root.issue.key || "")
-    fact: root.issue.assignee ? I18n.t("ticketForm.assignee").arg(root.issue.assignee) : ""
+    fact: !root.showingFields && root.issue.assignee ? I18n.t("ticketForm.assignee").arg(root.issue.assignee) : ""
     factColor: Theme.textMuted
     onOpened: closeButton.forceActiveFocus(Qt.OtherFocusReason)
     onClosed: {
@@ -143,8 +148,22 @@ SmallDialog {
         }
     }
     PillButton {
+        objectName: "related-show-fields"
+        visible: root.loaded && root.fieldRows.length > 0
+        text: root.showingFields ? I18n.t("ticketForm.backToIssue")
+                                 : I18n.t("ticketForm.issueFields") + " · " + root.fieldRows.length
+        small: true
+        onClicked: root.expanded = !root.expanded
+    }
+    JiraIssueFields {
+        Layout.fillWidth: true
+        fields: root.fieldRows
+        visible: root.showingFields
+        onVisibleChanged: if (visible) reset()
+    }
+    PillButton {
         objectName: "related-higher"
-        visible: !!root.higher.key && root.higher.key !== root.issue.key && !root.trail.some(t => t.key === root.higher.key)
+        visible: !root.showingFields && !!root.higher.key && root.higher.key !== root.issue.key && !root.trail.some(t => t.key === root.higher.key)
         Layout.maximumWidth: parent.width
         text: "↳ " + [IssueKind.kind(root.higher.issueType) === "epic" ? I18n.t("relations.epic") : root.higher.issueType,
                       root.higher.key, root.higher.summary].filter(Boolean).join(" · ")
@@ -158,7 +177,7 @@ SmallDialog {
     SelectableText {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
-        visible: !!text
+        visible: !root.showingFields && !!text
         textFormat: TextEdit.PlainText
         text: root.pending ? I18n.t("ticketForm.loadingIssue") : root.feedback || String(root.issue.body || "")
         color: root.pending || root.feedback ? Theme.textMuted : Theme.text

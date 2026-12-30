@@ -90,6 +90,92 @@ QQC.Popup {
     }
     readonly property bool creatingNow: root.action === "create" || (root.action === "waiting" && root.pending)
 
+    property var preferences: ({})
+    property string appliedScope: ""
+    property var people: ({})
+    readonly property bool customForm: root.jira && !!root.form.formScope && root.creating && !root.pending && !root.linked.linked
+    property bool revealBody: false
+    readonly property bool hideBody: root.customForm && root.form.description === true && !root.form.requiresBody
+                                     && !!(root.preferences.description || {}).hidden && !root.revealBody
+    onCustomFormChanged: root.revealBody = false
+    onPreferencesChanged: root.revealBody = false
+    readonly property var configurable: {
+        const rows = Array.from(root.form.fields || []);
+        if (root.form.description === true)
+            rows.unshift({ key: "description", label: I18n.t("ticketForm.body"), kind: "textarea", required: !!root.form.requiresBody });
+        return rows;
+    }
+    function fieldOptions() {
+        if (!root.customForm || root.busy || !root.current()) return;
+        const values = {};
+        for (const f of root.configurable) {
+            if (f.key === "description") values[f.key] = body.text;
+            else if (details.valid(f)) values[f.key] = String(root.values[f.key] || "");
+        }
+        options.start(root.configurable, values, details.names, root.preferences, [root.projectKey, typeBox.currentText].filter(Boolean).join(" · "));
+    }
+    function collectPeople() {
+        const names = {};
+        for (const f of root.form.fields || []) {
+            if (f.kind !== "user" && f.kind !== "users") continue;
+            for (const id of String(root.values[f.key] || "").split(",")) {
+                const key = "." + id.trim();
+                if (details.names[key]) names[key] = details.names[key];
+            }
+        }
+        return names;
+    }
+    function restoreDefaults(result) {
+        root.preferences = result.preferences || {};
+        if (!result.formScope) return;
+        const existing = root.appliedScope === result.formScope;
+        const next = Object.assign({}, root.values);
+        const names = Object.assign({}, root.people);
+        const missing = [];
+        if (!existing) {
+            for (const key of Object.keys(root.preferences)) {
+                const saved = root.preferences[key];
+                if (!saved.value) continue;
+                const f = root.configurable.find(item => item.key === key);
+                if (!f || !f.kind || f.kind !== saved.kind || (f.schemaType || "") !== (saved.schemaType || "")) {
+                    missing.push(saved.label || key);
+                    continue;
+                }
+                if (key === "description") {
+                    if (!body.text) body.text = saved.value;
+                    continue;
+                }
+                if (String(next[key] || "").trim()) continue;
+                if (!details.valid(f, saved.value)) {
+                    missing.push(f.label);
+                    continue;
+                }
+                next[key] = saved.value;
+                if (saved.people) Object.assign(names, saved.people);
+            }
+        }
+        root.appliedScope = result.formScope;
+        root.values = next;
+        root.people = names;
+        details.names = names;
+        if (missing.length) root.feedback = I18n.t("ticketForm.staleDefaults").arg(missing.join(", "));
+    }
+    JiraCreateOptions {
+        id: options
+        onSaveRequested: next => {
+            if (!root.current() || root.busy || !root.customForm) {
+                options.saving = false;
+                options.error = I18n.t("ticketForm.changed");
+                return;
+            }
+            root.action = "defaults";
+            root.controller.ticketAction(root.taskId, root.target, "defaults", {
+                project: root.projectKey, type: root.typeId, formScope: root.form.formScope,
+                before: root.preferences, after: next
+            });
+        }
+    }
+
     function accountName(entry, hideSite) {
         const site = String(entry.site || "").split(/[?#]/)[0].replace(/^https?:\/\/(?:[^/]*@)?/i, "");
         return [entry.name, entry.account !== entry.name ? entry.account : "", hideSite ? "" : site].filter(Boolean).join(" · ");
@@ -160,6 +246,9 @@ QQC.Popup {
         root.receipt = String(data.receipt || "");
         root.creating = root.canCreate;
         root.action = (root.related ? (root.source.childRequests || []).includes(root.target) : root.source.busy) ? "waiting" : "";
+        root.appliedScope = String(data.formScope || "");
+        root.preferences = ({});
+        root.people = data.people || {};
         root.typeId = String(data.type || "");
         root.values = data.values || {};
         root.draftProject = String(data.project ?? (root.related ? root.contextIssue.project : root.source.project) ?? "");
@@ -200,6 +289,10 @@ QQC.Popup {
                 values: Object.assign({}, root.values),
                 parent: !root.form.stamp || root.form.requiresParent ? parentKey.text.trim().toUpperCase() : "",
                 stamp: root.form.stamp || ""};
+        if (root.jira && (root.form.formScope || root.appliedScope)) {
+            data.formScope = root.appliedScope;
+            data.people = root.form.formScope ? root.collectPeople() : root.people;
+        }
         if (root.related) {
             data.relation = root.contextIssue.relation;
             data.epicField = String(root.form.epicField || "");
@@ -217,6 +310,9 @@ QQC.Popup {
         root.clearChoices();
         if (!root.creating || root.pending || root.protectedFields) return;
         root.typeId = "";
+        root.appliedScope = "";
+        root.preferences = ({});
+        root.people = ({});
         root.form = ({});
         root.values = ({});
         parentKey.text = root.related ? root.contextIssue.key : "";
@@ -233,6 +329,9 @@ QQC.Popup {
         root.feedback = "";
         root.values = ({});
         root.typeId = type;
+        root.appliedScope = "";
+        root.preferences = ({});
+        root.people = ({});
         root.form = type ? {types: root.types} : {};
         parentKey.text = root.related ? root.contextIssue.key : root.projectKey === root.source.project && type ? String(root.source.parent || "") : "";
         if (type) root.request("form");
@@ -285,6 +384,8 @@ QQC.Popup {
         return root.ready && !!root.submitted.stamp && JSON.stringify(root.submitted) === JSON.stringify(root.payload());
     }
     function dismissTop() {
+        if (options.visible) { options.close(); return true; }
+        if (details.calendarOpen()) { details.closeCalendar(); return true; }
         if (!root.opened || confirmation.visible || reset.visible || leave.visible) return false;
         if (root.creatingNow) leave.open();
         else root.close();
@@ -296,6 +397,8 @@ QQC.Popup {
         else root.focusFirst();
     }
     onAboutToHide: {
+        options.close();
+        details.closeCalendar();
         confirmation.close();
         reset.close();
         leave.close();
@@ -305,6 +408,9 @@ QQC.Popup {
         root.owner = "";
         root.action = "";
         root.source = ({});
+        root.preferences = ({});
+        root.people = ({});
+        root.appliedScope = "";
         root.contextIssue = ({});
         root.sources = [];
         root.unresolved = [];
@@ -345,7 +451,16 @@ QQC.Popup {
                 root.close();
                 return;
             }
+            const localSettings = root.action === "defaults";
             root.action = "";
+            if (localSettings) {
+                options.saving = false;
+                if (error) { options.error = error; return; }
+                root.preferences = result.preferences || {};
+                root.feedback = "";
+                options.close();
+                return;
+            }
             leave.close();
             root.feedback = error;
             const data = root.controller.ticketDraft(root.taskId, root.target);
@@ -381,6 +496,9 @@ QQC.Popup {
                     root.request("form");
                     return;
                 }
+                root.restoring = true;
+                root.restoreDefaults(result);
+                root.restoring = false;
                 root.save();
             }
             root.focusFirst();
@@ -733,6 +851,16 @@ QQC.Popup {
                         function onTextEdited() { root.save(); }
                     }
                 }
+                PillButton {
+                    objectName: "ticket-reveal-description"
+                    visible: root.showDraft && root.hideBody
+                    small: true
+                    text: I18n.t(body.text ? "ticketForm.showBody" : "ticketForm.addBody")
+                    onClicked: {
+                        root.revealBody = true;
+                        body.forceActiveFocus(Qt.OtherFocusReason);
+                    }
+                }
                 Caption {
                     visible: !root.pending && body.visible
                     text: I18n.t("ticketForm.body") + (root.form.requiresBody ? " *" : "")
@@ -741,7 +869,7 @@ QQC.Popup {
                     id: body
                     objectName: "ticket-body"
                     Accessible.name: I18n.t("ticketForm.body")
-                    visible: root.showDraft && ((!root.pending && root.form.description !== false) || !!body.text)
+                    visible: root.showDraft && !root.hideBody && ((!root.pending && root.form.description !== false) || !!body.text)
                     Layout.fillWidth: true
                     Layout.minimumHeight: root.pending ? 0 : Theme.px(root.compact ? 86 : 130)
                     readOnly: root.pending
@@ -781,8 +909,44 @@ QQC.Popup {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
                 }
+                RowLayout {
+                    visible: root.customForm && root.configurable.length > 0
+                    Layout.fillWidth: true
+                    Text {
+                        visible: !fieldQuery.visible
+                        Layout.fillWidth: true
+                        text: I18n.t("ticketForm.issueFields")
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        font.weight: Theme.fwTitle
+                        textFormat: Text.PlainText
+                        color: Theme.text
+                        elide: Text.ElideRight
+                    }
+                    DialogField {
+                        id: fieldQuery
+                        visible: details.fields.length > 6
+                        Layout.minimumWidth: 0
+                        Layout.fillWidth: true
+                        fieldName: "ticket-fields-search"
+                        placeholderText: I18n.t("ticketForm.findField")
+                        onTextChanged: details.query = text
+                        Connections {
+                            target: details
+                            function onFieldsChanged() { fieldQuery.text = ""; }
+                        }
+                    }
+                    PillButton {
+                        objectName: "ticket-field-settings"
+                        text: I18n.t("ticketForm.customize")
+                        small: true
+                        onClicked: root.fieldOptions()
+                    }
+                }
                 TrackerFormFields {
                     id: details
+                    personal: root.customForm
+                    preferences: root.preferences
                     objectName: "ticket-fields"
                     Layout.fillWidth: true
                     controller: root.controller

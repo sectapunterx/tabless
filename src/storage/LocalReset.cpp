@@ -88,6 +88,7 @@ bool recognized(const QString& name, bool directory) {
                                    "git-worktrees.ini",
                                    "inbox.json",
                                    "reminders.json",
+                                   "jira-fields.ini",
                                    "review-baselines.ini",
                                    "review-reading.ini",
                                    "review-worktrees.ini",
