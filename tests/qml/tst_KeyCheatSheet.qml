@@ -102,6 +102,46 @@ TestCase {
         compare(s.keysOf({ range: true, ids: ["task.priority0", "task.priority1", "task.priority2", "task.priority3"] }), ["1…4"]);
     }
 
+    function test_rebinding_the_middle_of_a_range_keeps_the_real_keys_visible() {
+        const s = make();
+        const priorities = { range: true, ids: ["task.priority0", "task.priority1", "task.priority2", "task.priority3"] };
+        verify(AppController.setShortcut("task.priority1", "Ctrl+Alt+I"));
+        compare(s.keysOf(priorities), ["1", AppController.keyText("Ctrl+Alt+I"), "3", "4"]);
+        verify(s.matches(priorities, "ctrl alt i"));
+    }
+
+    function test_filter_finds_modifiers_before_the_last_key_is_typed() {
+        const s = make();
+        const action = { ids: [], fixed: "Ctrl+Shift+D" };
+        for (const q of ["Ctrl+Shift+", "Ctrl + Shift +", "Shift Ctrl", "⌘⇧", "контрл шифт"]) {
+            verify(s.matches(action, q), q);
+            verify(!s.matches({ids: [], fixed: "Ctrl+D"}, q), q);
+        }
+        verify(!s.matches(action, "Ctrl++"));
+        verify(s.matches({ ids: [], fixed: "Ctrl++" }, "Ctrl++"));
+        s.open();
+        tryCompare(s, "opened", true);
+        s.query = "Ctrl+Shift+";
+        tryVerify(() => !s.nothingFound && groups(s.contentItem, []).some(g => g.visible));
+        s.close();
+    }
+
+    function test_escape_and_back_clear_a_filter_before_closing() {
+        const s = make();
+        s.open();
+        tryCompare(s, "opened", true);
+        s.query = "zzqqxx";
+        keyClick(Qt.Key_Escape);
+        tryCompare(s, "query", "");
+        verify(s.opened);
+        s.query = "g b";
+        verify(s.dismissTop());
+        compare(s.query, "");
+        verify(s.opened);
+        keyClick(Qt.Key_Escape);
+        tryCompare(s, "opened", false);
+    }
+
     // PERSONA-12: "статус" finds the column move; a search that finds
     // nothing says so. PERSONA-8: Ctrl+Enter ticks a checklist item, on the
     // sheet. IDIOT-SHELL-15: the key that opens the sheet closes it.

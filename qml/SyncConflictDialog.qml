@@ -10,7 +10,7 @@ import "PlainText.js" as MdPlain
 // drawn as X/N-Dlg-Conflict (R2-032): one table, a row per field, "Yours" and
 // "In <tracker>" side by side, the picked version outlined. Tabless never picks
 // a side on its own: every row starts on the local value, and nothing happens
-// until "Apply choice" (or "All mine" / "All from <tracker>"). "Later" leaves
+// until "Apply choice". Batch buttons change only the picks. "Later" leaves
 // the card flagged. Keeping my status sends it only where writes are on
 // (Settings → Trackers); taking the tracker's title or description keeps
 // mine in the task's notes. One undo step.
@@ -26,7 +26,11 @@ Popup {
     padding: 0
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
-    width: Math.min(680, (parent ? parent.width : 680) - 2 * Theme.sp2xl)
+    width: Theme.popupWidth(Theme.px(hasText ? 920 : 720), Overlay.overlay)
+    height: Theme.popupHeight(implicitHeight, Overlay.overlay)
+    readonly property bool compact: width < Theme.px(730) || (parent && parent.height < Theme.px(620))
+    readonly property bool narrow: width < Theme.px(560)
+    readonly property int inset: compact ? Theme.spLg : Theme.inset
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     Overlay.modal: ModalScrim {}
     background: ModalSurface {}
@@ -39,10 +43,21 @@ Popup {
     }
     // field → "mine" | "theirs"; every row starts on the local value.
     property var picks: ({})
+    property string owner: ""
+    property string address: ""
+    property bool writable: false
+    property bool expanded: false
+    readonly property bool hasText: rows.some(r => r.field === "body" || r.field === "title")
+    readonly property bool sendsStatus: writable && rows.some(r => r.field === "status") && pickOf("status") === "mine"
+    readonly property string destination: [_tracker, _ticket.project, _ticket.key].filter(Boolean).join(" · ")
 
     function showFor(t) {
+        root.owner = AppController.activeProfileId;
         root.task = t || ({});
+        root.address = AppController.trackerStatusKey(root.task.id || "");
+        root.writable = AppController.trackerWriteEnabled(root._ticket.provider || "");
         root.picks = ({});
+        root.expanded = false;
         root.open();
     }
     function pickOf(field) { return root.picks[field] === "theirs" ? "theirs" : "mine"; }
@@ -50,6 +65,19 @@ Popup {
         const p = Object.assign({}, root.picks);
         p[field] = side;
         root.picks = p;
+    }
+    function pickAll(side) {
+        const p = {};
+        for (const r of root.rows) p[r.field] = side;
+        root.picks = p;
+    }
+    // Keep source, local values and remote values from one comparison. A
+    // background refresh or a profile switch must not retarget that choice.
+    function comparison(t) {
+        const k = t.ticket || {};
+        return JSON.stringify([t.id, t.status, t.title, t.desc, t.priority, k.provider,
+            k.key, k.project, k.issueType, k.url, k.conflicts, k.remoteStatus,
+            k.remoteColumn, k.remoteTitle, k.remoteBody, k.remotePriority]);
     }
 
     function statusName(id) {
@@ -107,6 +135,7 @@ Popup {
                 // A description is markdown: the cell reads it as prose,
                 // not "`SyncTest…` падает" with its backticks (b-22).
                 out.push({ field: f, label: I18n.t("ticket.conflict.body"),
+                           rawMine: String(t.desc || ""), rawTheirs: String(k.remoteBody || ""),
                            mine: MdPlain.plain(t.desc, 160) || "—", theirs: MdPlain.plain(k.remoteBody, 160) || "—" });
             else if (f === "priority")
                 out.push({ field: f, label: I18n.t("ticket.conflict.priority"),
@@ -122,68 +151,75 @@ Popup {
     // Resolved everything: nothing left to show.
     onRowsChanged: if (root.opened && root.rows.length === 0) root.close()
 
-    function apply(mode) {
-        if (!root.task || !root.task.id) return;
+    function apply() {
+        if (!root.opened || !root.task || !root.task.id || !root.rows.length) return;
+        const id = root.task.id;
+        const fresh = AppController.taskById(id);
+        if (root.owner !== AppController.activeProfileId || !fresh || !fresh.id
+                || root.address !== AppController.trackerStatusKey(id)
+                || root.writable !== AppController.trackerWriteEnabled(root._ticket.provider || "")
+                || root.comparison(fresh) !== root.comparison(root.task)) {
+            root.close();
+            AppController.showToast(I18n.t("conflict.changed"));
+            return;
+        }
         const mine = [], theirs = [];
         for (const r of root.rows) {
-            const side = mode === "mine" ? "mine" : mode === "theirs" ? "theirs" : root.pickOf(r.field);
+            const side = root.pickOf(r.field);
             (side === "theirs" ? theirs : mine).push(r.field);
         }
-        const id = root.task.id;
-        root.close();
         AppController.resolveTrackerConflictChoices(id, mine, theirs);
+        root.close();
     }
 
     // The task map is a snapshot; the dialog follows the live row.
     Connections {
         target: AppController
         function onTrackerConflictResolved(taskId) {
-            if (!root.task || taskId !== root.task.id) return;
-            const fresh = AppController.taskById(taskId);
-            if (fresh && fresh.id) root.task = fresh;
-            else root.close();
+            if (!root.opened || !root.task || taskId !== root.task.id) return;
+            root.close();
         }
     }
 
     property int _row: 0
-    // The cursor ring shows once the keyboard picks, not on open.
-    property bool _keys: false
-    onOpened: { root._row = 0; root._keys = false; body.forceActiveFocus(); }
+    onOpened: {
+        root._row = 0;
+        compareBody.contentY = 0;
+        compareBody.forceActiveFocus(Qt.TabFocusReason);
+    }
 
-    contentItem: FocusScope {
-        id: body
-        implicitHeight: col.implicitHeight
-        Keys.onUpPressed: { root._keys = true; root._row = Math.max(0, root._row - 1); }
-        Keys.onDownPressed: { root._keys = true; root._row = Math.min(root.rows.length - 1, root._row + 1); }
-        Keys.onLeftPressed: { root._keys = true; if (root.rows.length > 0) root.setPick(root.rows[root._row].field, "mine"); }
-        Keys.onRightPressed: { root._keys = true; if (root.rows.length > 0) root.setPick(root.rows[root._row].field, "theirs"); }
-        Keys.onReturnPressed: root.apply("pick")
-        Keys.onEnterPressed: root.apply("pick")
-
-        ColumnLayout {
-            id: col
-            anchors.left: parent.left
-            anchors.right: parent.right
-            spacing: 0
-
-            Text {
-                objectName: "sync-conflict-title"
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.inset
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                text: I18n.t("conflict.title").arg(root._ticket.key || (root.task ? root.task.id || "" : "")).arg(root._tracker)
-                textFormat: Text.PlainText
-                color: Theme.text
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsLg
-                font.weight: Theme.fwHeading
-                wrapMode: Text.Wrap
-            }
+    contentItem: ColumnLayout {
+        spacing: 0
+        Keys.onEscapePressed: event => {
+            if (root.expanded) {
+                root.expanded = false;
+                compareBody.forceActiveFocus(Qt.TabFocusReason);
+                Qt.callLater(compareBody.reveal);
+            } else event.accepted = false;
+        }
+        Text {
+            objectName: "sync-conflict-title"
+            Layout.fillWidth: true
+            Layout.topMargin: root.inset
+            Layout.leftMargin: root.inset
+            Layout.rightMargin: root.inset
+            text: I18n.t("conflict.title").arg(root._ticket.displayKey || root._ticket.key || root.task.id || "").arg(root._tracker)
+            textFormat: Text.PlainText
+            color: Theme.text
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsLg
+            font.weight: Theme.fwHeading
+            wrapMode: Text.Wrap
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.spXs
+            Layout.leftMargin: root.inset
+            Layout.rightMargin: root.inset
+            spacing: Theme.spSm
             Text {
                 objectName: "sync-conflict-sub"
                 Layout.fillWidth: true
-                Layout.topMargin: Theme.spXs
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
                 text: root.subtitle
                 textFormat: Text.PlainText
                 color: Theme.textMuted
@@ -191,196 +227,292 @@ Popup {
                 font.pixelSize: Theme.fsSm
                 wrapMode: Text.Wrap
             }
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.spLg
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                implicitHeight: 1
-                color: Theme.border
+            PillButton {
+                objectName: "sync-conflict-details"
+                visible: root.hasText
+                small: true
+                selected: root.expanded
+                text: I18n.t(root.expanded ? "conflict.collapse" : "conflict.expand")
+                onClicked: {
+                    root.expanded = !root.expanded;
+                    if (root.expanded) root._row = Math.max(0, root.rows.findIndex(r => r.field === "body"));
+                    compareBody.forceActiveFocus(Qt.TabFocusReason);
+                    Qt.callLater(compareBody.reveal);
+                }
             }
+        }
 
-            // Column heads: the field, then the two sides.
-            Item {
-                id: grid
-                Layout.fillWidth: true
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                implicitHeight: headRow.implicitHeight + Theme.spMd
-                readonly property real labelW: Math.round(width * 0.16)
-                readonly property real cellW: Math.floor((width - labelW) / 2)
-                Row {
-                    id: headRow
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: Theme.spXs
-                    Item { width: grid.labelW; height: 1 }
+        // Headings stay above the two versions while the descriptions scroll.
+        Row {
+            id: grid
+            Layout.fillWidth: true
+            Layout.leftMargin: root.inset
+            Layout.rightMargin: root.inset + Theme.spMd
+            Layout.topMargin: Theme.spLg
+            Layout.bottomMargin: Theme.spXs
+            readonly property int labelW: root.narrow ? 0 : Math.round(width * (root.compact ? .20 : .16))
+            readonly property int cellW: Math.floor((width - labelW) / 2)
+            Item { width: grid.labelW; height: 1 }
+            Repeater {
+                model: ["mine", "theirs"]
+                delegate: Item {
+                    id: side
+                    required property string modelData
+                    readonly property bool mine: modelData === "mine"
+                    width: grid.cellW
+                    height: pickAll.visible ? pickAll.implicitHeight : heading.implicitHeight
                     Text {
-                        width: grid.cellW
+                        id: heading
+                        visible: !pickAll.visible
+                        width: parent.width
                         leftPadding: Theme.spMd
                         textFormat: Text.PlainText
-                        text: I18n.t("conflict.mine")
-                        color: Theme.textDim
+                        text: side.mine ? I18n.t("conflict.mine") : I18n.t("conflict.theirs").arg(root._tracker)
+                        color: Theme.textMuted
                         font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
+                        font.pixelSize: Theme.fsSm
+                        wrapMode: Text.Wrap
                     }
-                    Text {
-                        width: grid.cellW
-                        leftPadding: Theme.spMd
-                        textFormat: Text.PlainText
-                        text: I18n.t("conflict.theirs").arg(root._tracker)
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
+                    PillButton {
+                        id: pickAll
+                        objectName: "sync-conflict-all-" + side.modelData
+                        visible: root.rows.length > 1
+                        small: true
+                        text: side.mine ? I18n.t("conflict.allMine") : I18n.t("conflict.allTheirs").arg(root._tracker)
+                        onClicked: root.pickAll(side.modelData)
                     }
                 }
             }
-            Repeater {
-                model: root.rows
-                delegate: ColumnLayout {
-                    id: row
-                    required property var modelData
-                    required property int index
-                    objectName: "sync-conflict-row-" + row.modelData.field
-                    Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                    spacing: 0
-                    readonly property string pick: root.picks && root.pickOf(row.modelData.field)
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: 1
-                        color: Theme.border
+        }
+        Flickable {
+            id: compareBody
+            objectName: "sync-conflict-table"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            Layout.preferredHeight: rowsCol.implicitHeight
+            Layout.leftMargin: root.inset
+            Layout.rightMargin: root.inset
+            clip: true
+            contentWidth: width
+            contentHeight: rowsCol.implicitHeight
+            onContentHeightChanged: if (root.opened) Qt.callLater(compareBody.reveal)
+            boundsBehavior: Flickable.StopAtBounds
+            activeFocusOnTab: true
+            ScrollBar.vertical: ThinScrollBar { cue: true }
+            function reveal() {
+                const row = fields.itemAt(root._row);
+                if (!row || !root.opened || height <= 0) return;
+                const end = row.y + row.height;
+                if (row.y < contentY || end > contentY + height)
+                    contentY = Math.max(0, Math.min(contentHeight - height, row.y, end - height));
+            }
+            function choose(index, side) {
+                if (!root.rows[index]) return;
+                root._row = index;
+                root.setPick(root.rows[index].field, side);
+                compareBody.forceActiveFocus(Qt.OtherFocusReason);
+            }
+            function submit(event) {
+                if (event.isAutoRepeat) return;
+                // Sending is a separate, named action even when Return was
+                // pressed before the user looked at the proposed choices.
+                if (root.sendsStatus) applyButton.forceActiveFocus(Qt.TabFocusReason);
+                else root.apply();
+            }
+            Keys.onUpPressed: { root._row = Math.max(0, root._row - 1); reveal(); }
+            Keys.onDownPressed: { root._row = Math.min(root.rows.length - 1, root._row + 1); reveal(); }
+            Keys.onLeftPressed: choose(root._row, "mine")
+            Keys.onRightPressed: choose(root._row, "theirs")
+            Keys.onPressed: event => {
+                if (event.modifiers !== Qt.NoModifier
+                        || ![Qt.Key_PageDown, Qt.Key_PageUp, Qt.Key_Home, Qt.Key_End].includes(event.key)) return;
+                const end = Math.max(0, contentHeight - height);
+                const down = event.key === Qt.Key_PageDown || event.key === Qt.Key_End;
+                contentY = event.key === Qt.Key_Home ? 0 : event.key === Qt.Key_End ? end
+                         : Math.max(0, Math.min(end, contentY + (down ? .9 : -.9) * height));
+                for (let i = down ? fields.count - 1 : 0; i >= 0 && i < fields.count; i += down ? -1 : 1) {
+                    const row = fields.itemAt(i);
+                    if (row && row.y < contentY + height && row.y + row.height > contentY) {
+                        root._row = i;
+                        break;
                     }
-                    Row {
-                        Layout.fillWidth: true
+                }
+                event.accepted = true;
+            }
+            Keys.onReturnPressed: event => submit(event)
+            Keys.onEnterPressed: event => submit(event)
+            Keys.onSpacePressed: if (root.hasText) { root.expanded = !root.expanded; Qt.callLater(compareBody.reveal); }
+
+            Column {
+                id: rowsCol
+                width: grid.width
+                spacing: Theme.sp2xs
+                Repeater {
+                    id: fields
+                    model: root.rows
+                    delegate: Item {
+                        id: row
+                        required property var modelData
+                        required property int index
+                        objectName: "sync-conflict-row-" + row.modelData.field
+                        width: grid.width
+                        readonly property int labelHeight: root.narrow ? fieldName.implicitHeight + 2 * Theme.spXs : 0
+                        height: labelHeight + Math.max(mineCell.implicitHeight, theirsCell.implicitHeight,
+                                                       root.narrow ? 0 : fieldName.implicitHeight + 2 * Theme.spSm)
+                        readonly property string pick: root.pickOf(row.modelData.field)
+                        readonly property bool cursor: compareBody.activeFocus && AppController.keyboardNavigation && root._row === index
+                        Rectangle { width: parent.width; height: 1; color: Theme.border }
                         Text {
-                            width: grid.labelW
-                            height: mineCell.height
-                            verticalAlignment: Text.AlignVCenter
+                            id: fieldName
+                            width: root.narrow ? row.width : grid.labelW
+                            rightPadding: Theme.spSm
+                            y: root.narrow ? Theme.spXs : Math.round((row.height - height) / 2)
                             text: row.modelData.label
                             textFormat: Text.PlainText
-                            color: Theme.textDim
+                            color: Theme.textMuted
                             font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsMd
-                            elide: Text.ElideRight
+                            font.pixelSize: root.narrow ? Theme.fsSm : Theme.fsMd
+                            wrapMode: Text.Wrap
                         }
                         ConflictCell {
                             id: mineCell
                             objectName: "sync-conflict-mine-" + row.modelData.field
+                            x: grid.labelW
+                            y: row.labelHeight
                             width: grid.cellW
-                            text: row.modelData.mine
+                            height: row.height - row.labelHeight
+                            field: row.modelData.label
+                            side: I18n.t("conflict.mine")
+                            text: root.expanded && row.modelData.rawMine !== undefined ? row.modelData.rawMine || "—" : row.modelData.mine
                             category: row.modelData.mineCat || ""
                             picked: row.pick === "mine"
-                            cursor: body.activeFocus && root._keys && root._row === row.index && row.pick === "mine"
-                            onChosen: { root._row = row.index; root.setPick(row.modelData.field, "mine"); }
+                            cursor: row.cursor && picked
+                            onChosen: compareBody.choose(row.index, "mine")
                         }
                         ConflictCell {
+                            id: theirsCell
                             objectName: "sync-conflict-theirs-" + row.modelData.field
+                            x: grid.labelW + grid.cellW
+                            y: row.labelHeight
                             width: grid.cellW
-                            text: row.modelData.theirs
+                            height: row.height - row.labelHeight
+                            field: row.modelData.label
+                            side: I18n.t("conflict.theirs").arg(root._tracker)
+                            text: root.expanded && row.modelData.rawTheirs !== undefined ? row.modelData.rawTheirs || "—" : row.modelData.theirs
                             category: row.modelData.theirsCat || ""
                             picked: row.pick === "theirs"
-                            cursor: body.activeFocus && root._keys && root._row === row.index && row.pick === "theirs"
-                            onChosen: { root._row = row.index; root.setPick(row.modelData.field, "theirs"); }
+                            cursor: row.cursor && picked
+                            onChosen: compareBody.choose(row.index, "theirs")
                         }
                     }
                 }
+                Text {
+                    objectName: "sync-conflict-unchanged"
+                    width: parent.width
+                    topPadding: Theme.spMd
+                    text: root.unchanged
+                    textFormat: Text.PlainText
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                    wrapMode: Text.Wrap
+                }
             }
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                implicitHeight: 1
-                color: Theme.border
+        }
+        Text {
+            objectName: "sync-conflict-status-action"
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.spMd
+            Layout.leftMargin: root.inset
+            Layout.rightMargin: root.inset
+            visible: root.sendsStatus
+            text: I18n.t("conflict.sendStatus").arg(root.statusName(root.task.status)).arg(root.destination)
+            textFormat: Text.PlainText
+            font.pixelSize: Theme.fsSm
+            color: Theme.text
+            wrapMode: Text.Wrap
+        }
+        DialogFooter {
+            Layout.fillWidth: true
+            topGap: root.narrow ? Theme.spSm : Theme.spLg
+            PillButton {
+                objectName: "sync-conflict-later"
+                small: root.narrow
+                text: I18n.t("conflict.later")
+                onClicked: root.close()
             }
-            Text {
-                objectName: "sync-conflict-unchanged"
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.spLg
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                text: root.unchanged
-                textFormat: Text.PlainText
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-                wrapMode: Text.Wrap
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.spLg
-                Layout.bottomMargin: Theme.inset
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                spacing: Theme.spMd
-                PillButton {
-                    objectName: "sync-conflict-later"
-                    text: I18n.t("conflict.later")
-                    onClicked: root.close()
-                }
-                Item { Layout.fillWidth: true }
-                PillButton {
-                    objectName: "sync-conflict-all-theirs"
-                    text: I18n.t("conflict.allTheirs").arg(root._tracker)
-                    onClicked: root.apply("theirs")
-                }
-                PillButton {
-                    objectName: "sync-conflict-all-mine"
-                    text: I18n.t("conflict.allMine")
-                    onClicked: root.apply("mine")
-                }
-                PillButton {
-                    objectName: "sync-conflict-apply"
-                    text: I18n.t("conflict.apply")
-                    primary: true
-                    solid: Style.fills
-                    keyHint: "↵"
-                    onClicked: root.apply("pick")
-                }
+            PillButton {
+                id: applyButton
+                objectName: "sync-conflict-apply"
+                small: root.narrow
+                text: I18n.t(root.sendsStatus ? "conflict.applyAndSend" : "conflict.apply")
+                primary: true
+                solid: Style.fills
+                keyHint: root.narrow ? "" : "↵"
+                onClicked: root.apply()
             }
         }
     }
 
-    // One side of one field: plain when not picked, outlined and bright when
-    // picked. A status shows its ring.
     component ConflictCell: Item {
         id: cell
+        required property string field
+        required property string side
         property string text: ""
         property string category: ""
         property bool picked: false
         property bool cursor: false
         signal chosen()
-        implicitHeight: Math.max(Theme.chipH + Theme.spMd, cellText.implicitHeight + 2 * Theme.spMd)
+        readonly property int inset: root.narrow ? Theme.spSm : Theme.spMd
+        implicitHeight: Math.max(Theme.chipH + Theme.spMd, cellText.implicitHeight + 2 * cell.inset)
         Rectangle {
             anchors.fill: parent
             anchors.topMargin: 1
             radius: Theme.radiusMd
-            // N/X-Dlg-Conflict: the picked side is an outline on the dialog,
-            // no fill (R4-113).
-            color: "transparent"
-            border.width: cell.picked ? 1 : 0
+            color: cell.picked ? Theme.panel3 : (action.hovered ? Theme.panel2 : "transparent")
+            border.width: cell.cursor ? 2 : cell.picked ? 1 : 0
             border.color: cell.cursor ? Theme.focusRing : Theme.buttonLinePrimary
         }
         RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: Theme.spMd
-            anchors.rightMargin: Theme.spMd
+            anchors.top: parent.top
+            anchors.topMargin: cell.inset
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: cell.inset
+            anchors.rightMargin: cell.inset
             spacing: Theme.spSm
             StatusRing {
                 visible: cell.category.length > 0
                 category: cell.category
-                Layout.alignment: Qt.AlignVCenter
+                Layout.alignment: Qt.AlignTop
             }
             Text {
                 id: cellText
                 Layout.fillWidth: true
-                Layout.alignment: Qt.AlignVCenter
                 text: cell.text
                 textFormat: Text.PlainText
-                color: cell.picked ? Theme.text : Theme.textDim
+                color: cell.picked ? Theme.text : Theme.textMuted
                 font.family: Theme.fontUi
-                font.pixelSize: Theme.fsMd
+                font.pixelSize: root.narrow ? Theme.fsSm : Theme.fsMd
                 wrapMode: Text.Wrap
-                maximumLineCount: 2
-                elide: Text.ElideRight
+                maximumLineCount: root.expanded || !root.hasText ? 2147483647 : root.compact ? 2 : 5
+                elide: root.expanded ? Text.ElideNone : Text.ElideRight
+            }
+            Icon {
+                name: "check"
+                color: Theme.text
+                opacity: cell.picked ? 1 : 0
+                Layout.alignment: Qt.AlignTop
             }
         }
         ClickArea {
-            label: I18n.t("conflict.pickCell") + ": " + cell.text
+            id: action
+            activeFocusOnTab: false
+            role: Accessible.RadioButton
+            checkable: true
+            checked: cell.picked
+            label: [cell.field, cell.side, cell.text].join(" · ")
             showTip: false
             onActivated: cell.chosen()
         }

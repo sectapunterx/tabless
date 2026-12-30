@@ -38,9 +38,18 @@ CoachMark {
     }
 
     // The key, found in the branch name.
+    // Measure the full label independently. A hidden RowLayout can report
+    // zero implicit width while the parent is deciding whether it fits.
+    TextMetrics {
+        id: branchWidth
+        font.family: Theme.fontMono
+        font.pixelSize: Theme.fsXs
+        text: root._branch + "  →  " + root._key
+    }
+    showExtra: root.step === 1 && root._at >= 0
+        && branchWidth.advanceWidth + 2 * Theme.spXs + 3 * Theme.spMd <= root.availableWidth
     Rectangle {
         objectName: "coachmark-branch"
-        visible: root.step === 1 && root._at >= 0
         Layout.fillWidth: true
         implicitHeight: branchRow.implicitHeight + 2 * Theme.spMd
         radius: Theme.radiusMd
@@ -68,6 +77,7 @@ CoachMark {
     }
 
     component Mono: Text {
+        textFormat: Text.PlainText
         color: Theme.text
         font.family: Theme.fontMono
         font.pixelSize: Theme.fsXs

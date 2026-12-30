@@ -16,9 +16,12 @@ Popup {
     padding: 0
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
-    width: Theme.popupWidth(Theme.px(510), Overlay.overlay)
+    readonly property bool roomy: !!Overlay.overlay && Overlay.overlay.width >= Theme.px(1280)
+        && Overlay.overlay.height >= Theme.px(780)
+    property bool afterUpdate: false
+    width: Theme.popupWidth(Theme.px(root.roomy ? 650 : 535), Overlay.overlay)
     // Scroll the text between the title and the action, even in a short window.
-    height: Theme.popupHeight(Math.min(implicitHeight, Theme.px(610)), Overlay.overlay)
+    height: Theme.popupHeight(Math.min(implicitHeight, Theme.px(root.roomy ? 760 : 610)), Overlay.overlay)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     Overlay.modal: ModalScrim {}
     background: ModalSurface {}
@@ -33,11 +36,13 @@ Popup {
         if (!AppController.whatsNewDue) return false;
         AppController.ackWhatsNew();
         if (!root.available) return false;
+        root.afterUpdate = true;
         root.open();
         return true;
     }
     function showNow() {
         if (!root.available) return false;
+        root.afterUpdate = false;
         AppController.ackWhatsNew();
         root.open();
         return true;
@@ -64,7 +69,8 @@ Popup {
                 // N/X-Ntf-OS: a 15px/600 heading over 13px body (R4-020).
                 font.pixelSize: Theme.px(15)
                 font.weight: Theme.fwHeading
-                elide: Text.ElideRight
+                wrapMode: Text.Wrap
+                Accessible.role: Accessible.Heading
             }
             Text {
                 objectName: "whats-new-released"
@@ -78,6 +84,7 @@ Popup {
             }
         }
         Text {
+            visible: root.afterUpdate
             Layout.fillWidth: true
             Layout.topMargin: Theme.spXs
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
@@ -95,7 +102,7 @@ Popup {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredHeight: notesCol.implicitHeight
-            Layout.minimumHeight: Math.min(notesCol.implicitHeight, Theme.px(120))
+            Layout.minimumHeight: 0
             contentWidth: width
             contentHeight: notesCol.implicitHeight
             clip: true
@@ -128,12 +135,14 @@ Popup {
                         color: Theme.text
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsMd
+                        font.weight: Theme.fwTitle
+                        Accessible.role: Accessible.Heading
                     }
                     Text {
                         Layout.fillWidth: true
                         textFormat: Text.PlainText
                         text: sec.modelData.body[root.lang]
-                        color: Theme.textDim
+                        color: Theme.textMuted
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsMd
                         lineHeight: 1.2
@@ -157,6 +166,7 @@ Popup {
                 // Filled in bold, outlined in quiet (a-28, N-Ntf-OS).
                 solid: Style.fills
                 Keys.onPressed: event => {
+                    if (event.modifiers !== Qt.NoModifier) return;
                     let y = notesFlick.contentY;
                     const bottom = Math.max(0, notesFlick.contentHeight - notesFlick.height);
                     if (event.key === Qt.Key_PageDown) y += notesFlick.height * 0.9;

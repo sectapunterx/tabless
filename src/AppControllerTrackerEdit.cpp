@@ -21,6 +21,7 @@
 #include "integrations/IntegrationProvider.h"
 #include "integrations/JiraContentWrite.h"
 #include "integrations/JiraProvider.h"
+#include "integrations/ProviderRegistry.h"
 #include "integrations/RestIssueProvider.h"
 #include "integrations/SmartChecklist.h"
 #include "integrations/SmartChecklistEdit.h"
@@ -259,10 +260,10 @@ bool AppController::canPostTicketComment(const QString& id) const {
   }
   const auto& t = m_tasks.items().at(row);
   const auto& provider = t.externalProvider;
-  if((provider != QLatin1String("jira") && provider != QLatin1String("gitlab") && provider != QLatin1String("github")) ||
-     t.externalId.isEmpty() || t.externalMeta.goneUpstream || t.externalMeta.outOfScope || t.externalMeta.scope.isEmpty() ||
-     (provider != QLatin1String("jira") && t.externalMeta.project.isEmpty()) || !matchesCommentAddress(t) ||
-     heap::net::FeatureGate::instance().isPaused(heap::net::features::edit(provider))) {
+  const auto* descriptor = heap::integrations::findDescriptor(provider);
+  if(!descriptor || !descriptor->writesComments || t.externalId.isEmpty() || t.externalMeta.goneUpstream || t.externalMeta.outOfScope ||
+     t.externalMeta.scope.isEmpty() || (provider != QLatin1String("jira") && t.externalMeta.project.isEmpty()) ||
+     !matchesCommentAddress(t) || heap::net::FeatureGate::instance().isPaused(heap::net::features::edit(provider))) {
     return false;
   }
   if(isReviewItem(t)) {
@@ -534,6 +535,20 @@ bool AppController::saveTrackerFieldDraft(const QString& taskId, const QVariantM
     if(!drafts.contains(local)) {
       return true;
     }
+    if(preview.value(QStringLiteral("undoOnDiscard")).toBool()) {
+      // Only a deliberate discard is reversible. Never offer to restore a
+      // draft cleared by a confirmed publication or a conflict resolution.
+      const auto draft = drafts.value(local).toObject();
+      if(draft.value(QStringLiteral("version")).toString() != version || draft.value(QStringLiteral("value")).toString() != value) {
+        return false;
+      }
+      const UndoScope scope(this, tr_("local.draftRestored"));
+      drafts.remove(local);
+      m_tasks.upsert(task);
+      scheduleSave();
+      emit undoableToast(tr_("local.draftCleared"), 6);
+      return true;
+    }
     drafts.remove(local);
   } else {
     const QJsonObject draft{{QStringLiteral("version"), version}, {QStringLiteral("value"), value}};
@@ -614,7 +629,7 @@ void AppController::editTrackerField(const QString& taskId, const QString& field
       finishTrackerEdit(taskId,
                         field,
                         QStringLiteral("refused"),
-                        tr_("int.edit.refused.date").arg(externalKeyOf(t), providerDisplayName(t.externalProvider), due),
+                        tr_("int.edit.refused.date").arg(externalKeyOf(t), providerDisplayName(t.externalProvider)),
                         {{QStringLiteral("reason"), QStringLiteral("date")}, {QStringLiteral("detail"), due}});
       return;
     }
@@ -1069,13 +1084,10 @@ void AppController::onContentEdited(const QString& providerId, const ContentEdit
     detail.insert(QStringLiteral("detail"), r.detail);
     static const QStringList own{
         QStringLiteral("roundTrip"), QStringLiteral("lossy"), QStringLiteral("image"), QStringLiteral("title"), QStringLiteral("date")};
+    // Keep repair details in the editor result. A toast must not quote
+    // rejected source text, a signed image URL or a raw service error.
     message = tr_(own.contains(reason) ? QStringLiteral("int.edit.refused.") + reason : QStringLiteral("int.edit.refused.other"))
-                  .arg(keyName,
-                       tracker,
-                       reason == QLatin1String("lossy") || reason == QLatin1String("roundTrip") || reason == QLatin1String("image") ||
-                               reason == QLatin1String("date")
-                           ? r.detail
-                           : reason);
+                  .arg(keyName, tracker);
   } else if(r.outcome == QLatin1String("unsupported")) {
     message = tr_("int.edit.unsupported").arg(tracker);
   } else {

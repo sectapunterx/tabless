@@ -16,6 +16,61 @@ function dayOf(d) {
     return new Date(d.getFullYear(), d.getMonth(), d.getDate());
 }
 
+// Keep the intended day when paging through a shorter month.
+function monthStep(d, n, wanted) {
+    const y = d.getFullYear();
+    const m = d.getMonth() + n;
+    return new Date(y, m, Math.min(wanted || d.getDate(), new Date(y, m + 1, 0).getDate()));
+}
+
+// A day, week or month can be displaying a different profile by the
+// time a drag reaches a cell. Check the owner before resolving its id.
+function draggedTask(controller, source) {
+    if (!source || !source.owner || source.owner !== controller.activeProfileId || !source.taskId) return null;
+    const task = controller.taskById(String(source.taskId));
+    if (!task || !task.id || task.archived || task.someday || controller.statusCategory(task.status) === "done") return null;
+    if (source.planVersion && source.planVersion !== planStamp(task)) return null;
+    return task;
+}
+
+function planStamp(task) {
+    if (!task || !task.id) return "";
+    return JSON.stringify([task.id, valid(task.scheduledAt) ? task.scheduledAt.getTime() : null,
+                           !!task.scheduledHasTime, task.blockMinutes, !!task.archived,
+                           valid(task.dueAt) ? task.dueAt.getTime() : null, !!task.dueHasTime,
+                           !!task.someday, task.status]);
+}
+
+// Use the planner's day slices, including overnight events. A task being
+// moved and its own focus booking are not competing appointments.
+function busyBlocks(controller, d, excludedIds) {
+    const plan = controller.todayData(dayOf(d), false);
+    const out = [];
+    for (const key of ["blocks", "allDay"]) {
+        const list = plan[key];
+        for (let i = 0; i < list.length; i++) {
+            const b = list[i];
+            if (!b.busy || (b.kind === "task" && excludedIds.indexOf(b.id) >= 0)) continue;
+            if (excludedIds.length && b.kind !== "task" && b.eventType === "focus") {
+                const event = controller.eventById(b.id);
+                if (event && excludedIds.indexOf(event.taskId) >= 0
+                        && (!event.profileId || event.profileId === controller.activeProfileId)) continue;
+            }
+            out.push({ start: key === "blocks" ? b.start : 0,
+                       end: key === "blocks" ? b.end : 24, title: b.title });
+        }
+    }
+    return out;
+}
+
+function firstConflict(blocks, start, end) {
+    for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (b.start < end - 1e-8 && b.end > start + 1e-8) return b;
+    }
+    return null;
+}
+
 function addDays(d, n) {
     return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, d.getHours(), d.getMinutes());
 }

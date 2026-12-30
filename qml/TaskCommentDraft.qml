@@ -5,35 +5,45 @@ import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
-// A comment being written for the ticket (APP-241). Saved here as it is
-// typed. Sending is a separate, explicit action gated by tracker permission.
+// Saving an answer locally is independent of permission to post it.
 ColumnLayout {
     id: root
     objectName: "task-doc-draft"
 
+    property var api: AppController
     property string taskId: ""
     property int rev: 0
     property string trackerName: ""
     property string providerId: ""
     property bool inactive: false
+    property bool unavailable: false
     property string ticketKey: ""
     property bool sending: false
-    property bool confirming: false
     property var preview: ({})
     property string lastError: ""
-    readonly property bool writable: root.rev >= 0 && !!AppController.appSettings.integrations
-        && root.taskId.length > 0 && AppController.mrRevision >= 0 && AppController.pausedFeatures.length >= 0
-        && AppController.canPostTicketComment(root.taskId)
-    readonly property bool configurable: ["gitlab", "github", "jira"].indexOf(root.providerId) >= 0
-    onWritableChanged: confirming = false
-
-    readonly property var inputState: root.rev >= 0 && root.taskId.length > 0 ? AppController.taskInput(root.taskId, "comment") : ({})
+    readonly property alias editor: field
+    readonly property bool confirming: confirmation.visible
+    readonly property bool writable: !!root.api && root.rev >= 0 && !!root.api.appSettings.integrations
+        && root.taskId.length > 0 && root.api.mrRevision >= 0 && root.api.pausedFeatures.length >= 0
+        && !root.inactive && !root.unavailable && root.api.canPostTicketComment(root.taskId)
+    readonly property bool configurable: (AppController.providerBadges[root.providerId] || {}).writesComments === true
+    readonly property var _config: root.api ? (root.api.appSettings.integrations || {})[root.providerId] || ({}) : ({})
+    // Permission alone cannot reopen a closed review or bring a filtered ticket back.
+    readonly property string _settingsRow: {
+        if (!root.configurable || !root.api || root.writable || root.sending) return "";
+        if (root.unavailable && !root.inactive) return "";
+        return IntegrationActivity.connectionRow(root.api, root.providerId, root.inactive)
+            || (root._config.writeComments === true ? "" : "int-write-comments-" + root.providerId);
+    }
+    readonly property var inputState: root.api && root.rev >= 0 && root.taskId.length > 0 && root.api.mrRevision >= 0
+        ? root.api.taskInput(root.taskId, "comment") : ({})
     readonly property string _stored: String(root.inputState.value || "")
+    property string _owner: ""
     property var _origin: ({})
     property bool _dirty: false
     property bool _loading: false
     property bool _open: false
-    readonly property bool _shown: root._open || root._dirty || root._stored.length > 0 || !!root.inputState.conflict
+    readonly property bool _shown: root._open || root._dirty || root._stored.length > 0 || !!root.inputState.conflict || root.sending
 
     spacing: Theme.spXs
 
@@ -46,112 +56,142 @@ ColumnLayout {
         root._loading = false;
     }
     function flush(): bool {
+        if (!root.api || !root.taskId || root.sending || root._owner !== root.api.activeProfileId) return false;
+        // A task switch or quit can arrive before an IME delivers its final text.
+        if (field.activeFocus && field.inputMethodComposing) InputMethod.commit();
         saveTimer.stop();
-        if (!root.taskId || root.sending) return false;
         if (!root._dirty) {
-            if (field.text !== root._stored) root.load(root.inputState);
-            return !root.inputState.conflict;
+            const fresh = root.api.taskInput(root.taskId, "comment");
+            // A clear, copy or submit click belongs to the text on screen.
+            if (field.text !== String(fresh.value || "") || fresh.address !== root._origin.address
+                || fresh.owner !== root._origin.owner || fresh.kind !== root._origin.kind) {
+                root.load(fresh);
+                root.lastError = I18n.t("local.draft.changed");
+                return false;
+            }
+            return !fresh.conflict;
         }
-        const ok = AppController.saveTaskInput(root.taskId, root._origin, field.text);
-        root.load(AppController.taskInput(root.taskId, "comment"));
-        return ok && !root._origin.conflict;
+        const ok = root.api.saveTaskInput(root.taskId, root._origin, field.text);
+        const current = root.api.taskInput(root.taskId, "comment");
+        if (!ok && !current.conflict && current.owner === root._origin.owner) {
+            root.lastError = I18n.t("local.input.changed");
+            return false;
+        }
+        root.load(current);
+        return ok && !current.conflict;
     }
-    onTaskIdChanged: {
+    function bindTask() {
         saveTimer.stop();
-        root.sending = AppController.postingTicketComment(root.taskId);
+        if (root._dirty && root._origin.taskId && root._owner === root.api.activeProfileId)
+            root.api.saveTaskInput(root._origin.taskId, root._origin, field.text);
+        root._owner = root.api.activeProfileId;
+        root.sending = root.api.postingTicketComment(root.taskId);
         root.lastError = "";
         root.preview = ({});
-        root.confirming = false;
+        if (root.confirming) confirmation.close();
         root._open = false;
-        root.load(AppController.taskInput(root.taskId, "comment"));
+        root.load(root.api.taskInput(root.taskId, "comment"));
+    }
+    onTaskIdChanged: root.bindTask()
+    onVisibleChanged: if (!visible && root.confirming) confirmation.close()
+    onWritableChanged: if (!writable && root.confirming) root.changed()
+    function changed() {
+        root.lastError = I18n.t("local.draft.changed");
+        confirmation.close();
+    }
+    function matches() {
+        if (!root.writable || root.sending || root.inputState.conflict || !root.preview.key
+            || root._owner !== root.api.activeProfileId || root.preview.body !== field.text) return false;
+        const now = root.api.ticketCommentPreview(root.taskId);
+        return ["key", "body", "profile", "account", "url", "head"].every(k => now[k] === root.preview[k]);
     }
     function askToSend() {
-        if (!root.writable || root.sending || !field.text.trim() || !root.flush()) return;
-        root.preview = AppController.ticketCommentPreview(root.taskId);
-        if (!root.preview.key || root.preview.body !== field.text) {
+        if (!root.writable || root.sending || root.confirming || !field.text.trim()
+            || field.inputMethodComposing || !root.flush()) return;
+        root.preview = root.api.ticketCommentPreview(root.taskId);
+        if (!root.matches()) {
             root.lastError = I18n.t("local.draft.changed");
-            root.confirming = false;
             return;
         }
-        root.confirming = true;
         root.lastError = "";
-        confirmButton.forceActiveFocus();
+        confirmation.open();
+    }
+    function publish() {
+        if (!confirmation.opened) return;
+        if (!root.matches()) { root.changed(); return; }
+        const reviewed = root.preview;
+        root.sending = true;
+        confirmation.close();
+        root.api.postTicketComment(root.taskId, reviewed);
     }
     Connections {
-        target: AppController
-        function onActiveProfileChanged() {
-            root.confirming = false;
-            root.preview = ({});
-            root.sending = AppController.postingTicketComment(root.taskId);
-        }
-        function onAboutToChangeActiveNote() { if (saveTimer.running) root.flush(); }
+        target: root.api
+        function onActiveProfileChanged() { root.bindTask(); }
+        function onAboutToChangeActiveNote() { if (root._dirty || field.inputMethodComposing) root.flush(); }
         function onTicketCommentPosted(id, sent, message) {
-            if (id !== root.taskId) return;
+            if (id !== root.taskId || !root.sending || root._owner !== root.api.activeProfileId) return;
             root.sending = false;
             root.lastError = sent ? "" : message;
             if (sent) {
-                root.load(AppController.taskInput(id, "comment"));
+                root.load(root.api.taskInput(id, "comment"));
                 root._open = field.text.length > 0;
-            }
+            } else root._open = true;
         }
     }
-    // Focus does not imply a local edit. A pull or an undo under the
-    // cursor must never be written back with a stale value on blur.
-    onInputStateChanged: {
-        if (!root._dirty && root.inputState.taskId === root.taskId) root.load(root.inputState);
-        if (root.inputState.conflict) root.confirming = false;
-    }
 
+    // A pull or an undo under the cursor must never be written back with a
+    // stale value on blur. The document's InputChoice owns conflict recovery.
+    onInputStateChanged: {
+        if (root.confirming && !root.matches()) root.changed();
+        if (!root._dirty && !field.inputMethodComposing && root.inputState.taskId === root.taskId)
+            root.load(root.inputState);
+    }
     Text {
         objectName: "task-doc-draft-start"
-        visible: !root._shown
+        visible: !root._shown && (root.configurable || root.writable)
         textFormat: Text.PlainText
-        text: "+ " + I18n.t("local.draft.start")
-        color: startCA.hovered ? Theme.text : Theme.textDim
-        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+        text: "+ " + I18n.t(root.writable ? "local.draft.start" : "local.draft.writeLocal")
+        Layout.maximumWidth: root.width
+        wrapMode: Text.Wrap
+        color: startCA.hovered || startCA.keyboardFocused ? Theme.text : Theme.textMuted
         font.family: Theme.fontUi
-        font.pixelSize: Theme.fsXs
+        font.pixelSize: Theme.fsSm
         ClickArea {
             id: startCA
             label: parent.text
-            onActivated: { root._open = true; field.forceActiveFocus(); }
+            onActivated: { root._open = true; field.forceActiveFocus(Qt.TabFocusReason); }
         }
     }
 
-    RowLayout {
+    GridLayout {
         visible: root._shown
         Layout.fillWidth: true
-        spacing: Theme.spMd
+        columns: root.width >= Theme.px(450) ? 2 : 1
+        columnSpacing: Theme.spMd
+        rowSpacing: Theme.sp2xs
         Text {
             textFormat: Text.PlainText
             text: I18n.t("local.draft.title")
-            color: Theme.textDim
+            color: Theme.text
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
+            font.pixelSize: Theme.fsSm
+            font.weight: Theme.fwTitle
         }
         Text {
             Layout.fillWidth: true
             textFormat: Text.PlainText
             text: I18n.t(root.writable ? "local.draft.manual" : "local.draft.never").arg(root.trackerName)
-            elide: Text.ElideRight
-            color: Theme.textDim
+            wrapMode: Text.Wrap
+            color: Theme.textMuted
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
+            font.pixelSize: Theme.fsSm
         }
     }
     QQC.TextArea {
         id: field
-        readOnly: root.sending
-        Keys.onPressed: (event) => {
-            if (root.writable && (event.modifiers & Qt.ControlModifier) && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
-                event.accepted = true;
-                if (!event.isAutoRepeat) root.askToSend();
-                return;
-            }
-            DesktopKeys.atEdge(field, event);
-        }
-        QQC.ContextMenu.menu: TextEditMenu { editor: field }
         objectName: "task-doc-draft-field"
+        readOnly: root.sending || (!root.configurable && !root.writable) || !!root.inputState.conflict
+        Accessible.name: I18n.t("local.draft.title")
         visible: root._shown
         Layout.fillWidth: true
         Layout.minimumHeight: Theme.chipH * 2
@@ -163,94 +203,142 @@ ColumnLayout {
         color: Theme.text
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
-        background: Rectangle {
-            radius: Theme.radiusMd
-            color: Theme.panel2
-            border.width: 1
-            border.color: field.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
+        background: FieldFrame {}
+        QQC.ContextMenu.menu: TextEditMenu { editor: field }
+        Keys.onShortcutOverride: event => { if (event.key === Qt.Key_Escape) event.accepted = true; }
+        Keys.onPressed: event => {
+            if (field.inputMethodComposing) return;
+            if (root.writable && (event.modifiers & Qt.ControlModifier)
+                && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                event.accepted = true;
+                if (!event.isAutoRepeat) root.askToSend();
+                return;
+            }
+            if ((event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)
+                && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+                const forward = event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier);
+                field.nextItemInFocusChain(forward).forceActiveFocus(forward ? Qt.TabFocusReason : Qt.BacktabFocusReason);
+                event.accepted = true;
+                return;
+            }
+            DesktopKeys.atEdge(field, event);
         }
         onTextChanged: {
-            root.confirming = false;
             if (root._loading || root.sending) return;
+            if (root.confirming) root.changed();
+            else root.lastError = "";
             root._dirty = field.text !== String(root._origin.value || "");
             if (root._dirty) saveTimer.restart();
             else saveTimer.stop();
         }
+        onInputMethodComposingChanged: if (!inputMethodComposing && root._dirty) saveTimer.restart()
         onActiveFocusChanged: if (!activeFocus) root.flush()
-        Keys.onEscapePressed: { root.flush(); field.focus = false; }
+        Keys.onEscapePressed: event => {
+            if (field.inputMethodComposing) { event.accepted = false; return; }
+            if (event.isAutoRepeat) return;
+            root.flush();
+            if (!field.text && !root.inputState.conflict) root._open = false;
+            if (startCA.visible) startCA.forceActiveFocus(Qt.TabFocusReason);
+            else if (settings.visible) settings.forceActiveFocus(Qt.TabFocusReason);
+            else if (send.visible && send.enabled) send.forceActiveFocus(Qt.TabFocusReason);
+            else field.focus = false;
+        }
     }
-    Timer { id: saveTimer; interval: 400; onTriggered: root.flush() }
+    Timer { id: saveTimer; interval: 400; onTriggered: if (!field.inputMethodComposing) root.flush() }
     Connections {
         target: Qt.application
         function onAboutToQuit() { root.flush(); }
     }
 
     Text {
-        visible: root._shown && (root.lastError.length > 0 || root.confirming)
+        objectName: "task-doc-draft-error"
+        visible: root._shown && !!root.lastError
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
-        text: root.lastError || [I18n.t("local.draft.confirm").arg(root.trackerName).arg(root.ticketKey || root.taskId),
-            [root.preview.profile, root.preview.account, root.preview.url, root.preview.head].filter(Boolean).join(" · ")].join("\n")
-        color: Theme.text
+        text: root.lastError
+        color: Theme.warning
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
     }
-    RowLayout {
+    Flow {
         visible: root._shown
+        Layout.fillWidth: true
         spacing: Theme.spMd
-        // Move Publish away from the first press so a double click cannot
-        // inadvertently confirm a public comment.
         PillButton {
-            visible: root.confirming
-            text: I18n.t("common.cancel")
-            onClicked: { root.confirming = false; field.forceActiveFocus(); }
-        }
-        PillButton {
-            id: confirmButton
+            id: send
             objectName: "task-doc-draft-send"
             visible: root.writable || root.sending
-            enabled: !root.sending && !root.inputState.conflict && field.text.trim().length > 0
-            text: I18n.t(root.sending ? "local.draft.sending" : root.confirming ? "local.draft.publish" : "local.draft.send")
-            Keys.onEscapePressed: { root.confirming = false; field.forceActiveFocus(); }
-            onClicked: {
-                if (!root.confirming) { root.askToSend(); return; }
-                root.confirming = false;
-                root.sending = true;
-                AppController.postTicketComment(root.taskId, root.preview);
-            }
+            enabled: !root.sending && !root.inputState.conflict && !!field.text.trim()
+            text: I18n.t(root.sending ? "local.draft.sending" : "local.draft.send")
+            actionHint: text + (Qt.platform.os === "osx" ? "  ⌘↵" : "  Ctrl+Enter")
+            onClicked: root.askToSend()
         }
         PillButton {
+            id: settings
             objectName: "task-doc-draft-settings"
-            visible: root.configurable && !root.writable && !root.sending
-            text: I18n.t(root.inactive ? "trackerAccount.select" : "local.draft.settings")
+            visible: !!root._settingsRow
+            text: I18n.t(root.inactive ? "trackerAccount.select"
+                : root._settingsRow.startsWith("int-write-") && root._config.connected ? "local.draft.settings"
+                : "trackerAccount.label")
             onClicked: {
-                root.flush();
-                AppController.trackerSettingsRequested(root.providerId, (root.inactive ? "int-connection-" : "int-write-comments-") + root.providerId);
+                if (!root.flush() || !root._settingsRow) return;
+                root.api.trackerSettingsRequested(root.providerId, root._settingsRow);
             }
         }
+        // Keep drafts from a provider that no longer supports publishing.
+        // This is a local copy, never a request to the tracker.
         PillButton {
             objectName: "task-doc-draft-copy"
             visible: !root.configurable && !root.writable && !root.sending
-            text: I18n.t("local.draft.copyOpen")
-            enabled: !root.inputState.conflict && field.text.trim().length > 0
-            onClicked: {
-                if (!root.flush()) return;
-                const url = AppController.copyCommentDraft(root.taskId);
-                if (url.length > 0) AppController.openExternalLink(url);
-            }
+            text: I18n.t("local.draft.copy")
+            enabled: !root.inputState.conflict && !!field.text.trim()
+            onClicked: if (root.flush()) root.api.copyCommentDraft(root.taskId)
         }
         PillButton {
             objectName: "task-doc-draft-clear"
-            visible: !root.sending && !root.confirming
+            visible: !root.sending && !!field.text
             text: I18n.t("local.draft.clear")
-            enabled: !root.inputState.conflict && field.text.length > 0
+            enabled: !root.inputState.conflict
             onClicked: {
                 if (!root.flush()) return;
-                AppController.clearTaskCommentDraft(root.taskId);
-                root.load(AppController.taskInput(root.taskId, "comment"));
+                root.api.clearTaskCommentDraft(root.taskId);
+                root.load(root.api.taskInput(root.taskId, "comment"));
                 root._open = false;
+                root.lastError = "";
+                if (startCA.visible) startCA.forceActiveFocus(Qt.TabFocusReason);
             }
         }
+    }
+
+    SmallDialog {
+        id: confirmation
+        objectName: "task-doc-draft-confirm"
+        preferredWidth: Theme.px(612)
+        eyebrow: [root.preview.profile, root.preview.account, root.preview.url, root.preview.head].filter(Boolean).join(" · ")
+        title: I18n.t("local.draft.confirmTitle").arg(root.trackerName).arg(root.ticketKey || root.taskId)
+        fact: I18n.t("local.draft.audience") + "\n\n" + String(root.preview.body || "")
+        factColor: Theme.textMuted
+        onOpened: cancel.forceActiveFocus(Qt.TabFocusReason)
+        onAccepted: confirmation.close()
+        onClosed: {
+            root.preview = ({});
+            if (root.visible && !root.sending && field.visible && field.enabled)
+                field.forceActiveFocus(Qt.TabFocusReason);
+        }
+        buttons: [
+            PillButton {
+                id: cancel
+                text: I18n.t("common.cancel")
+                primary: true
+                onClicked: confirmation.close()
+            },
+            PillButton {
+                objectName: "task-doc-draft-publish"
+                text: I18n.t("local.draft.publish")
+                enabled: confirmation.opened && root.writable && !root.sending && !root.inputState.conflict
+                onClicked: root.publish()
+            }
+        ]
     }
 }

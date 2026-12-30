@@ -45,6 +45,7 @@ Item {
     // every occurrence of a series carries the master's id and only the
     // occurrence map says which date was clicked.
     signal eventClicked(string id, var occurrence)
+    signal eventEditRequested(var event, string initialField)
     // Inside the calendar lens (APP-264): the header carries the range, the
     // tray the tasks without a date, and "+N more" zooms into the day.
     property bool chrome: true
@@ -54,7 +55,7 @@ Item {
     signal resetFilterRequested()
     signal dayRequested(date day)
     // Heap 2 month: at most three things a day, then "+N more" (APP-264).
-    readonly property int maxPerDay: root.chrome ? 99 : 3
+    readonly property int maxPerDay: root.chrome || (width >= Theme.px(1500) && height >= Theme.px(750)) ? 99 : 3
 
     // View state.
     property string mode: "month"   // "month" | "weeks"
@@ -172,10 +173,10 @@ Item {
         const priRank = { P0: 0, P1: 1, P2: 2, P3: 3 };
         // Events in time order, all-day first: the 16:00 meeting used to be
         // the one shown and the 09:00 and 12:00 ones hidden behind "+2".
-        const evKey = (e) => e.allDay ? -1 : e.start;
+        const evKey = (e, k) => e.allDay ? -1 : (dayOf(e.date) < k ? 0 : e.start);
         for (let k = 0; k < cells.length; k++) {
             cells[k].tasks.sort((a, b) => (priRank[a.priority] ?? 9) - (priRank[b.priority] ?? 9));
-            cells[k].events.sort((a, b) => evKey(a) - evKey(b));
+            cells[k].events.sort((a, b) => evKey(a, k) - evKey(b, k));
         }
         // A2-25: the occurrences ahead of a repeating task, from its rule,
         // faint and read-only after the day's real tasks. Nothing is created.
@@ -199,10 +200,7 @@ Item {
     // landed on the 28th and every step after that stayed there, so a month of
     // paging left the selection three days adrift.
     function _sameDayNextMonth(d, dir, day) {
-        const y = d.getFullYear();
-        const m = d.getMonth() + dir;
-        const lastDay = new Date(y, m + 1, 0).getDate();   // day 0 = last of month m
-        return new Date(y, m, Math.min(day, lastDay));
+        return Resched.monthStep(d, dir, day);
     }
 
     // The day of the month paging keeps to. Stepping from the 31st lands on
@@ -253,7 +251,7 @@ Item {
     function enterSelectedDay() {
         for (let i = 0; i < cellRep.count; i++) {
             const cell = cellRep.itemAt(i);
-            if (!cell || !root.isSameDay(cell.cell.date, AppController.selectedDate)) continue;
+            if (!cell || !root.cells[i] || !root.isSameDay(root.cells[i].date, AppController.selectedDate)) continue;
             const stop = root._firstTabStop(cell);
             if (stop) stop.forceActiveFocus(Qt.TabFocusReason);
             return;
@@ -293,9 +291,20 @@ Item {
         if (!root.drag || index < 0 || index >= root.cells.length) return null;
         return Resched.dropOnDay(root.cells[index].date, root.drag.scheduledAt, root.drag.timed);
     }
+    function placeUndated(id, day) {
+        const t = AppController.taskById(id);
+        return !!t.id && !Resched.valid(t.scheduledAt)
+            && AppController.rescheduleTask(id, "scheduled", day, false);
+    }
+    function dropUndated(source, day) {
+        const task = Resched.draggedTask(AppController, source);
+        return !!task && root.activeView && !source.bookFocus && root.placeUndated(task.id, day);
+    }
     function beginDrag(t) {
         const full = AppController.taskById(t.id);
-        root.drag = { id: t.id, scheduledAt: full.scheduledAt, timed: !!full.scheduledHasTime };
+        if (!full.id || t.ghost || t.remindChip) return;
+        root.drag = { id: t.id, owner: AppController.activeProfileId, before: Resched.planStamp(full),
+                      scheduledAt: full.scheduledAt, timed: !!full.scheduledHasTime };
         root.dropIndex = -1;
         dragLayer.begin(t.id, t.title, true);
     }
@@ -311,7 +320,9 @@ Item {
         root.drag = null;
         root.dropIndex = -1;
         dragLayer.finish();
-        if (!d || !land) return false;
+        if (!d || !land || d.owner !== AppController.activeProfileId) return false;
+        const current = AppController.taskById(d.id);
+        if (Resched.planStamp(current) !== d.before) return false;
         return AppController.rescheduleTask(d.id, "scheduled", land.when, land.timed);
     }
 
@@ -329,7 +340,7 @@ Item {
     function moveKeyTaskByDays(days) {
         const it = root._cursorItem();
         if (it && it.kind === "event") return root._moveCursorEvent(days);
-        if (it && it.kind === "ghost") return false;   // a repeat ahead is not a task
+        if (it && it.kind !== "task") return false;
         const id = it ? it.id : (root.keyTaskId || root.hoverTaskId);
         if (!id) return false;
         const t = AppController.taskById(id);
@@ -342,7 +353,7 @@ Item {
     }
     function moveKeyTaskByTime(steps) {
         const it = root._cursorItem();
-        if (it && (it.kind === "event" || it.kind === "ghost")) return false;
+        if (it && it.kind !== "task") return false;
         const id = it ? it.id : (root.keyTaskId || root.hoverTaskId);
         const t = id ? AppController.taskById(id) : null;
         const r = t ? Resched.shiftByTime(t.scheduledAt, t.scheduledHasTime, steps, Theme.snapMinutes) : null;
@@ -357,12 +368,46 @@ Item {
     property bool cursorVisible: false
     property string cursorKey: ""
     property int _cursorIdx: 0
-    readonly property bool cardMenuOpen: false
+    readonly property bool cardMenuOpen: viewTaskMenu.menuOpen || eventMenu.visible || eventMenu.lengthsMenu.visible
     readonly property int _selCell: {
         const c = root.cells;
         for (let i = 0; i < c.length; i++)
             if (root.isSameDay(c[i].date, AppController.selectedDate)) return i;
         return -1;
+    }
+    function taskKey(t) {
+        return t.ghost ? "ghost:" + t.ghostKey : (t.remindChip ? "reminder:" : "task:") + t.id;
+    }
+    function meetingFact(e) {
+        const through = Resched.valid(e.endDate) && !root.isSameDay(e.date, e.endDate)
+            ? " " + I18n.fmtDate(e.endDate, "dayMonth") : "";
+        const when = e.allDay ? I18n.t("event.allDay") + through
+            : Theme.fmtHour(e.start) + "–" + Theme.fmtHour(e.end) + through;
+        return when + " · " + e.title;
+    }
+    function itemTitle(it) {
+        if (it.kind === "event") return root.meetingFact(it.ev);
+        if (it.kind === "ghost") return TaskDates.projectedTitle(it.task, false);
+        return (it.kind === "reminder" ? Theme.fmtHour(it.task.remindHour) + " " : "") + it.task.title;
+    }
+    AppMenu {
+        id: moreMenu
+        objectName: "month-more-menu"
+        property var rows: []
+        onClosed: rows = []
+        Instantiator {
+            model: moreMenu.rows
+            delegate: AppMenuItem {
+                required property var modelData
+                text: root.itemTitle(modelData)
+                onTriggered: {
+                    if (modelData.ev) root.eventClicked(modelData.id, modelData.ev);
+                    else root.taskClicked(modelData.id);
+                }
+            }
+            onObjectAdded: (index, object) => moreMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => moreMenu.removeItem(object)
+        }
     }
     function _cellItems(ci) {
         if (ci < 0 || ci >= root.cells.length) return [];
@@ -370,9 +415,9 @@ Item {
         const out = [];
         for (let i = 0; i < cell.tasks.length; i++) {
             // A repeat ahead (A2-25): Return opens the task; nothing moves it.
-            const ghost = !!cell.tasks[i].ghost;
-            out.push({ kind: ghost ? "ghost" : "task", id: cell.tasks[i].id,
-                       key: ghost ? "ghost:" + cell.tasks[i].ghostKey : "task:" + cell.tasks[i].id, index: i });
+            const t = cell.tasks[i];
+            out.push({ kind: t.ghost ? "ghost" : t.remindChip ? "reminder" : "task", id: t.id,
+                       key: root.taskKey(t), task: t, index: i });
         }
         for (let i = 0; i < cell.events.length; i++) {
             const e = cell.events[i];
@@ -458,6 +503,15 @@ Item {
     onCellsChanged: if (root.cursorVisible) Qt.callLater(root._reconcile)
     Connections {
         target: AppController
+        function onActiveProfileChanged() {
+            moreMenu.close();
+            root.clearCursor();
+            root.keyTaskId = "";
+            root.hoverTaskId = "";
+            root._steppedTo = null;
+            dragLayer.cancel();
+            eventTick.bump();
+        }
         function onCalendarTimeZoneChanged() {
             if (scopeAsk.visible) scopeAsk.close();
             eventTick.bump();
@@ -473,7 +527,7 @@ Item {
     function openCursor() {
         const it = root._cursorItem();
         if (!it) { root.enterSelectedDay(); return; }
-        if (it.kind === "task" || it.kind === "ghost") root.taskClicked(it.id);
+        if (it.kind !== "event") root.taskClicked(it.id);
         else root.eventClicked(it.id, it.ev);
     }
     function toggleCursorSelection() {
@@ -482,8 +536,21 @@ Item {
         else if (!root.cursorVisible) root.moveCursor(0, 1);
     }
     function openCursorMenu() {
+        if (root.openCursorEventMenu()) return;
         const id = root._actionCardId();
         if (id) root.openTaskMenu(id);
+    }
+    function openCursorEventMenu(): bool {
+        const it = root._cursorItem();
+        return !!it && it.kind === "event" && eventMenu.showFor(it.id, it.ev.occurrenceDate, cellRep.itemAt(root._selCell));
+    }
+    readonly property alias meetingMenu: eventMenu
+    CalendarEventMenu {
+        id: eventMenu
+        viewName: "month"
+        viewActive: root.activeView
+        scopePrompt: scopeAsk
+        onOpenRequested: (event, field) => root.eventEditRequested(event, field)
     }
     function archiveCursor() {
         if (AppController.selectionCount > 0) { AppController.setSelectedTasksArchived(true); return; }
@@ -497,19 +564,19 @@ Item {
     function _moveCursorEvent(days) {
         const it = root._cursorItem();
         if (!it || it.kind !== "event" || days === 0) return false;
-        const occ = it.ev;
-        // The day changes once the scope is answered; Esc leaves the cursor
-        // where it was (IDIOT-CAL-14).
-        if (String(occ.masterId || "").length > 0) {
-            scopeAsk.ask("move", (scope) => {
-                AppController.moveOccurrence(occ, days * 24, scope);
-                root._shiftDay(days);
-            }, null);
-        } else {
-            AppController.moveOccurrence(occ, days * 24, "this");
-            root._shiftDay(days);
-        }
-        return true;
+        const target = Resched.addDays(AppController.selectedDate, days);
+        return scopeAsk.reviewMove(it.ev, days * 24, null, (id, day, start) => {
+            root.cursorKey = "";
+            AppController.selectedDate = target;
+            Qt.callLater(() => {
+                if (!root.cursorVisible || !root.isSameDay(target, AppController.selectedDate)) return;
+                const index = root._cellItems(root._selCell).findIndex(row =>
+                    row.kind === "event" && row.id === id && root.isSameDay(row.ev.date, day)
+                    && (row.ev.allDay || Math.abs(row.ev.start - start) < 1e-8));
+                if (index >= 0) root._placeIdx(index);
+                else root.clearCursor();
+            });
+        });
     }
 
     Rectangle { anchors.fill: parent; color: Theme.bg }
@@ -760,7 +827,7 @@ Item {
                     // the one that said nothing about what it hid (VISU-12).
                     // When not everything fits, a line is kept for "+N".
                     readonly property int _rowH: Theme.px(18) + Theme.sp2xs
-                    readonly property int _avail: height - 2 * Theme.spXs - dayNum.implicitHeight - Theme.sp2xs
+                    readonly property int _avail: height - Theme.spSm - Theme.spXs - dayNum.implicitHeight - Theme.sp2xs
                     readonly property int _total: cell.tasks.length + cell.events.length
                     readonly property int _slots: Math.min(root.maxPerDay < _total ? root.maxPerDay : _total,
                         _total * _rowH <= _avail
@@ -780,8 +847,7 @@ Item {
                         onClicked: {
                             // A task picked in the tray is planned for this day.
                             if (root.armedTaskId) {
-                                AppController.rescheduleTask(root.armedTaskId, "scheduled", dayCell.cell.date, false);
-                                root.armedUsed();
+                                if (root.placeUndated(root.armedTaskId, dayCell.cell.date)) root.armedUsed();
                                 return;
                             }
                             AppController.selectedDate = dayCell.cell.date;
@@ -792,10 +858,7 @@ Item {
                         objectName: "month-drop-" + dayCell.index
                         anchors.fill: parent
                         onDropped: (drop) => {
-                            const src = drop.source;
-                            if (!src || !src.taskId) return;
-                            AppController.rescheduleTask(String(src.taskId), "scheduled", dayCell.cell.date, false);
-                            drop.accept(Qt.MoveAction);
+                            if (root.dropUndated(drop.source, dayCell.cell.date)) drop.accept(Qt.MoveAction);
                         }
                     }
 
@@ -813,13 +876,13 @@ Item {
                             id: dayNum
                             objectName: "month-day-number"
                             textFormat: Text.PlainText
-                            text: cell.date.getDate()
-                            color: _today ? (Style.urgency ? Theme.signalNow : Theme.text)
-                                 : _inMonth ? Theme.textDim : Theme.withAlpha(Theme.textDim, 0.4)
+                            text: dayCell.cell.date.getDate()
+                            color: dayCell._today ? (Style.urgency ? Theme.signalNow : Theme.text)
+                                   : dayCell._inMonth ? Theme.textDim : Theme.withAlpha(Theme.textDim, 0.4)
                             font.family: Theme.fontUi
                             font.features: Theme.tabularNums
                             font.pixelSize: Theme.fsSm
-                            font.weight: _today ? Theme.fwHeading : Theme.fwBody
+                            font.weight: dayCell._today ? Theme.fwHeading : Theme.fwBody
                         }
 
                         // Chips — first few tasks, then events, then overflow.
@@ -830,12 +893,12 @@ Item {
                             model: dayCell._tasksShown
                             delegate: Rectangle {
                                 id: taskChip
-                                readonly property string returnKey: "task:" + taskChip.task.id
+                                readonly property string returnKey: root.taskKey(taskChip.task)
                                 required property int index
                                 FocusRing {
                                     objectName: "month-cursor"
                                     visible: root.cursorVisible && dayCell._sel
-                                             && root.cursorKey === (taskChip.ghost ? "ghost:" + taskChip.task.ghostKey : "task:" + taskChip.task.id)
+                                             && root.cursorKey === taskChip.returnKey
                                 }
                                 // A repeat ahead (A2-25): faint, read-only.
                                 readonly property bool ghost: !!dayCell.cell.tasks[taskChip.index].ghost
@@ -902,7 +965,8 @@ Item {
                                     }
                                 }
                                 readonly property var task: dayCell.cell.tasks[taskChip.index]
-                                objectName: (taskChip.ghost ? "month-ghost-" : "month-task-") + taskChip.task.id
+                                objectName: (taskChip.ghost ? "month-ghost-" : taskChip.task.remindChip
+                                    ? "month-reminder-" : "month-task-") + taskChip.task.id
                                 // The keyboard's way in; deaf to the pointer, which
                                 // the drag area below takes.
                                 ClickArea {
@@ -910,8 +974,8 @@ Item {
                                     showTip: false
                                     acceptedButtons: Qt.NoButton
                                     onActivated: root.taskClicked(taskChip.task.id)
-                                    onActiveFocusChanged: if (activeFocus && !taskChip.ghost) {
-                                        root.keyTaskId = taskChip.task.id;
+                                    onActiveFocusChanged: if (activeFocus) {
+                                        root.keyTaskId = (taskChip.ghost || taskChip.task.remindChip) ? "" : taskChip.task.id;
                                         root.keyTaskDay = dayCell.cell.date;
                                     }
                                 }
@@ -951,13 +1015,13 @@ Item {
                                         root.taskClicked(taskChip.task.id);
                                     }
                                     onContainsMouseChanged: {
-                                        if (taskChip.ghost) return;
+                                        if (taskChip.ghost || taskChip.task.remindChip) return;
                                         if (containsMouse) { root.hoverTaskId = taskChip.task.id; root.hoverTaskDay = dayCell.cell.date; }
                                         else if (root.hoverTaskId === taskChip.task.id) root.hoverTaskId = "";
                                     }
-                                    ToolTip.visible: taskChip.ghost && containsMouse
+                                    ToolTip.visible: containsMouse && !root.drag && !root.cardMenuOpen
                                     ToolTip.delay: 400
-                                    ToolTip.text: taskChip.ghost ? root.ghostTip(taskChip.task) : ""
+                                    ToolTip.text: taskChip.ghost ? root.ghostTip(taskChip.task) : taskChip.task.title
                                     Connections {
                                         target: dragLayer
                                         function onCanceled() { if (chipMA.pressed) chipMA.inert = true; }
@@ -977,9 +1041,6 @@ Item {
                                              && root.cursorKey.indexOf("event:" + dayCell.cell.events[eventChip.index].id) === 0
                                     // The meeting's time also for the keyboard
                                     // cursor, not only on hover (DG-050).
-                                    ToolTip.visible: visible && evCA.tip.length > 0
-                                    ToolTip.delay: 300
-                                    ToolTip.text: evCA.tip
                                 }
                                 Layout.fillWidth: true
                                 implicitHeight: Theme.px(18)
@@ -1004,11 +1065,15 @@ Item {
                                 }
                                 ClickArea {
                                     id: evCA
-                                    label: dayCell.cell.events[eventChip.index].title
-                                    tip: dayCell.cell.events[eventChip.index].allDay ? ""
-                                         : Theme.fmtHour(dayCell.cell.events[eventChip.index].start) + "–" + Theme.fmtHour(dayCell.cell.events[eventChip.index].end)
-                                    showTip: tip.length > 0
-                                    onActivated: root.eventClicked(dayCell.cell.events[eventChip.index].id, dayCell.cell.events[eventChip.index])
+                                    minTarget: 0
+                                    readonly property var meeting: dayCell.cell.events[eventChip.index]
+                                    objectName: "month-event-open"
+                                    label: root.meetingFact(evCA.meeting)
+                                    tip: label
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    onContextRequested: eventMenu.showFor(evCA.meeting.id, evCA.meeting.occurrenceDate)
+                                    Keys.onPressed: e => eventMenu.handleKey(e, evCA.meeting.id, evCA.meeting.occurrenceDate, evCA)
+                                    onActivated: root.eventClicked(evCA.meeting.id, evCA.meeting)
                                 }
                             }
                         }
@@ -1031,20 +1096,33 @@ Item {
                             // at 1280px it was cut at the edge (F3-EYES-9).
                             // The column's width, not its own: that follows the text.
                             textFormat: Text.PlainText
-                            text: moreFm.advanceWidth(_long) <= parent.width ? _long : _short
+                            readonly property string _chosen: {
+                                if (!visible || !dayCell._sel || !root.cursorVisible) return "";
+                                const it = root._cursorItem();
+                                if (!it || it.index < (it.kind === "event" ? dayCell._eventsShown : dayCell._tasksShown)) return "";
+                                return root.itemTitle(it);
+                            }
+                            text: _chosen || (moreFm.advanceWidth(_long) <= parent.width ? _long : _short)
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             FontMetrics { id: moreFm; font: moreText.font }
-                            color: moreMA.hovered ? Theme.text : Theme.textDim
+                            color: _chosen ? Theme.accentStrong : moreMA.hovered ? Theme.text : Theme.textDim
                             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsXs
                             ClickArea {
                                 id: moreMA
+                                minTarget: 0
                                 label: I18n.t("cal.moreOnDay").arg(moreText._extra)
+                                tip: moreText._chosen || label
                                 onActivated: {
-                                    AppController.selectedDate = dayCell.cell.date;
-                                    if (!root.chrome) root.dayRequested(dayCell.cell.date);
+                                    const day = dayCell.cell.date;
+                                    const items = root._cellItems(dayCell.index);
+                                    const hidden = items.filter(it => it.kind === "event"
+                                        ? it.index >= dayCell._eventsShown : it.index >= dayCell._tasksShown);
+                                    AppController.selectedDate = day;
+                                    if (!root.chrome) root.dayRequested(day);
+                                    else if (hidden.length > 0) { moreMenu.rows = hidden; moreMenu.popup(); }
                                 }
                             }
                         }

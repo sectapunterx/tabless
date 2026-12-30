@@ -13,6 +13,19 @@
 
 namespace {
 
+QString worklogWriteBlock(const QVariantMap& config, bool readOnly) {
+  if(readOnly) {
+    return QStringLiteral("worklog.readOnly");
+  }
+  if(!config.value(QStringLiteral("writeWorklog")).toBool()) {
+    return QStringLiteral("worklog.off");
+  }
+  if(heap::net::FeatureGate::instance().isPaused(heap::net::features::edit(QStringLiteral("jira")))) {
+    return QStringLiteral("worklog.paused");
+  }
+  return {};
+}
+
 QString nonce() {
   return QUuid::createUuid().toString(QUuid::WithoutBraces);
 }
@@ -50,7 +63,7 @@ QVariantList AppController::worklogSources(const QString& taskId) const {
   const bool active = cfg.value(QStringLiteral("connected")).toBool() && trackerEnabled(jira) &&
                       cfg.value(QStringLiteral("profileId")).toString() == activeProfileId() &&
                       !gate.isPaused(heap::net::features::sync(jira));
-  const bool write = cfg.value(QStringLiteral("writeWorklog")).toBool() && !gate.isPaused(heap::net::features::edit(jira));
+  const auto blocked = worklogWriteBlock(cfg, m_saveBlocked || m_loading);
   QString site;
   for(const auto& provider : m_syncProviders) {
     if(provider->id() == jira && !provider->retired()) {
@@ -87,7 +100,8 @@ QVariantList AppController::worklogSources(const QString& taskId) const {
                            {QStringLiteral("project"), meta.project},
                            {QStringLiteral("site"), site},
                            {QStringLiteral("active"), match},
-                           {QStringLiteral("write"), match && write}});
+                           {QStringLiteral("write"), match && blocked.isEmpty()},
+                           {QStringLiteral("writeBlock"), match ? blocked : QString()}});
   }
   return out;
 }
@@ -226,7 +240,8 @@ void AppController::worklogAction(const QString& taskId, const QString& sessionI
     } else if(!form.value(QStringLiteral("allowed")).toBool()) {
       message = tr_("worklog.denied");
     } else if(worklogRequest(taskId, sessionId, address, true).isEmpty()) {
-      message = tr_("worklog.off");
+      const auto blocked = worklogWriteBlock(integrationConfig(QStringLiteral("jira")), m_saveBlocked || m_loading);
+      message = tr_(blocked.isEmpty() ? QStringLiteral("worklog.changed") : blocked);
     } else {
       m_worklog.consent = nonce();
       m_worklog.request = request;

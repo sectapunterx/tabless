@@ -425,7 +425,7 @@ QVector<Note> notes(Lang lang) {
                                    "| Открыть список клавиш | `Ctrl+/` | `Ctrl+/` |\n"
                                    "| Открыть доску | `Alt+B` | `G B` |\n"
                                    "| Следующая / предыдущая карточка | `↓` / `↑` | `J` / `K` |\n"
-                                   "| Отметить готовой / вернуть | `Ctrl+D` | `D` |\n\n"
+                                   "| Завершить / вернуть в работу | `Ctrl+D` | `D` |\n\n"
                                    "На новой установке включена схема Classic. Текущие сочетания и выбор схемы — "
                                    "в разделе «Настройки → Клавиши».\n\n"
                                    "## Быстрый ввод\n\n"
@@ -441,7 +441,7 @@ QVector<Note> notes(Lang lang) {
                                        "через два дня после этого. «Сегодня» показывает план и сроки отдельно.\n\n"
                                        "## Как вернуться к своим задачам\n\n"
                                        "На экране «Сегодня» нажмите «Выйти из примера». Учебные данные и правки сохранятся. "
-                                       "Можно также вызвать «Сменить профиль» в командной строке.\n\n"
+                                       "Также можно найти «Сменить профиль» через «Поиск и команды».\n\n"
                                        "Чтобы удалить профиль с его задачами и заметками, выберите «Убрать пример» в меню "
                                        "профиля и подтвердите удаление.\n"),
                     1);
@@ -516,7 +516,7 @@ QVector<Note> notes(Lang lang) {
                                  "| Show shortcuts | `Ctrl+/` | `Ctrl+/` |\n"
                                  "| Open the board | `Alt+B` | `G B` |\n"
                                  "| Next / previous card | `↓` / `↑` | `J` / `K` |\n"
-                                 "| Mark done / reopen | `Ctrl+D` | `D` |\n\n"
+                                 "| Complete / reopen | `Ctrl+D` | `D` |\n\n"
                                  "Fresh installations use Classic. Check the current bindings or change presets "
                                  "in Settings → Keys.\n\n"
                                  "## Quick capture\n\n"
@@ -532,7 +532,7 @@ QVector<Note> notes(Lang lang) {
                                      "Today shows the plan and the due dates separately.\n\n"
                                      "## Return to your own tasks\n\n"
                                      "On Today, choose “Leave example”. Your changes stay in this profile. You can "
-                                     "also use “Switch profile” in the command line.\n\n"
+                                     "also find “Switch profile” in Search and commands.\n\n"
                                      "To delete this profile and its tasks and notes, choose “Remove the example” "
                                      "in the profile menu and confirm.\n"),
                   1);

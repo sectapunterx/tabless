@@ -28,7 +28,7 @@ QVariantList AppController::fullTextEntries(const Profile& p) const {
   return m_fullTextIndex.entriesForProfile(p, tr_("search.notes"), tr_("search.docs"));
 }
 
-QVariantMap AppController::paletteTextPage(const QString& query, int offset, int limit) const {
+QVariantMap AppController::paletteTextPage(const QString& query, int offset, int limit, const QVariantMap& within) const {
   // Opening the palette already flushed every editor. Keep the active profile
   // first and transfer only the visible page, even when 2,000 notes match.
   int total = 0;
@@ -37,8 +37,10 @@ QVariantMap AppController::paletteTextPage(const QString& query, int offset, int
   if(current > 0) {
     profiles.move(current, 0);
   }
-  const auto rows =
-      m_fullTextIndex.search(profiles, query, qBound(1, limit, 80), tr_("search.notes"), tr_("search.docs"), true, qMax(0, offset), &total);
+  const heap::search::FullTextIndex::PaletteScope scope{
+      within.value("profileId").toString(), within.value("kind").toString(), within.value("id").toString()};
+  const auto rows = m_fullTextIndex.search(
+      profiles, query, qBound(1, limit, 80), tr_("search.notes"), tr_("search.docs"), true, qMax(0, offset), &total, &scope);
   return {{"total", total}, {"rows", rows}};
 }
 

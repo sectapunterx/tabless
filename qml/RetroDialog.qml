@@ -19,7 +19,7 @@ QQC.Popup {
     parent: QQC.Overlay.overlay
     padding: 0
     width: Math.min(Theme.px(880), (root.parent ? root.parent.width : Theme.px(1000)) - Theme.px(48))
-    readonly property real bodyMax: Math.max(Theme.px(260), (root.parent ? root.parent.height : Theme.px(760)) - Theme.px(200))
+    height: Theme.popupHeight(implicitHeight, QQC.Overlay.overlay)
     closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
 
     property string preset: "year"
@@ -71,6 +71,14 @@ QQC.Popup {
                 + (m > 0 || !h ? (h > 0 ? " " : "") + m + (ru ? " мин" : "m") : "");
     }
 
+    function reveal(item) {
+        const view = detailsScroll.contentItem as Flickable;
+        if (!view || !item) return;
+        const y = item.mapToItem(view.contentItem, 0, 0).y;
+        if (y < view.contentY) view.contentY = Math.max(0, y);
+        else if (y + item.height > view.contentY + view.height)
+            view.contentY = Math.max(0, Math.min(view.contentHeight - view.height, y + item.height - view.height));
+    }
     function showDay(iso) {
         root.detailDate = iso;
         root.detailKind = "date";
@@ -89,7 +97,7 @@ QQC.Popup {
             }
             root.close();
             root.eventActivated(matches[0]);
-        } else if (row.profileId && AppController.profileById(row.profileId).id) {
+        } else if (row.profileId && AppController.eventTaskTarget(row.id, row.profileId, true).id === row.id) {
             root.close();
             root.taskActivated(row.id, row.profileId);
         } else {
@@ -101,7 +109,8 @@ QQC.Popup {
     function review() {
         if (root.owner !== AppController.activeProfileId) return;
         const title = I18n.t("retro.noteTitle").arg(root.report.fromDate || "").arg(root.report.toDate || "");
-        reviewDialog.showReport(title, root.report.bragMarkdown || "", root.owner, false, title);
+        const scope = root.report.fromDate + "/" + root.report.toDate + (root.allProfiles ? "/all" : "/personal");
+        reviewDialog.showReport(title, root.report.bragMarkdown || "", root.owner, false, title, scope);
     }
     Connections {
         target: AppController
@@ -137,13 +146,16 @@ QQC.Popup {
         spacing: 0
 
         // Header
-        RowLayout {
+        GridLayout {
+            columns: root.width - 2 * Theme.inset < Theme.px(655) ? 1 : 2
             Layout.fillWidth: true
             Layout.margins: Theme.inset
             Layout.bottomMargin: Theme.spMd
-            spacing: Theme.spMd
+            columnSpacing: Theme.spMd
+            rowSpacing: Theme.spSm
 
             ColumnLayout {
+                Layout.fillWidth: true
                 spacing: Theme.sp2xs
                 Text {
                     textFormat: Text.PlainText
@@ -162,7 +174,6 @@ QQC.Popup {
                 }
             }
 
-            Item { Layout.fillWidth: true }
 
             RowLayout {
                 spacing: Theme.spXs
@@ -204,7 +215,7 @@ QQC.Popup {
                 font.weight: Theme.fwTitle
             }
             spacing: Theme.spMd
-            QQC.CheckBox {
+            AppSwitch {
                 id: allProfCheck
                 objectName: "retro-all-profiles"
                 text: I18n.t("retro.allProfiles")
@@ -231,172 +242,68 @@ QQC.Popup {
         QQC.ScrollView {
             id: detailsScroll
             Layout.fillWidth: true
-            Layout.maximumHeight: root.bodyMax
-            Layout.preferredHeight: Math.min(root.bodyMax, retroBody.implicitHeight + Theme.spXl)
+            Layout.fillHeight: true
+            Layout.preferredHeight: retroBody.implicitHeight + 2 * Theme.spLg
+            contentHeight: retroBody.implicitHeight + 2 * Theme.spLg
             contentWidth: availableWidth
             clip: true
 
             ColumnLayout {
                 id: retroBody
-                width: parent.width - 2 * Theme.inset
+                width: Math.max(0, detailsScroll.availableWidth - 2 * Theme.inset)
                 x: Theme.inset
                 y: Theme.spLg
                 spacing: Theme.spLg
 
-                // KPI cards
+                // The totals for timers, planned work and meetings are the drill-down
+                // buttons below. The other three facts share the column headers here.
                 GridLayout {
                     Layout.fillWidth: true
-                    columns: width < Theme.px(715) ? 2 : 4
-                    columnSpacing: Theme.spMd
+                    columns: width < Theme.px(545) ? 1 : 3
+                    columnSpacing: Theme.spLg
                     rowSpacing: Theme.spMd
-
-                    // Closed
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: Theme.px(78)
-                        radius: Theme.radiusMd
-                        color: Theme.panel2
-                        border.color: Theme.border
-                        border.width: 1
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.margins: Theme.spMd
+                    Repeater {
+                        model: [
+                            { label: I18n.t("retro.kpi.closed"), value: String(root.report.closedCount || 0),
+                              detail: I18n.t("retro.kpi.created").arg(root.report.createdCount || 0) },
+                            { label: I18n.t("retro.kpi.cycleTime"), value: root.report.medianCycleLabel || "—",
+                              detail: I18n.t("retro.kpi.avgCycle").arg(root.report.avgCycleLabel || "—") },
+                            { label: I18n.t("retro.kpi.calibration"),
+                              value: (root.report.estimatedCount || 0) > 0 ? Number(root.report.estimateRatio || 0).toFixed(2) + "×" : "—",
+                              detail: I18n.t("retro.kpi.estimatedTasks").arg(root.report.estimatedCount || 0) }
+                        ]
+                        delegate: ColumnLayout {
+                            id: metric
+                            required property var modelData
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Layout.alignment: Qt.AlignTop
                             spacing: Theme.sp2xs
                             Text {
-                                textFormat: Text.PlainText
-                                text: I18n.t("retro.kpi.closed")
-                                color: Theme.textMuted
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
-                            }
-                            Text {
-                                textFormat: Text.PlainText
-                                text: String(root.report.closedCount || 0)
-                                color: Theme.text
-                                font.family: Theme.fontDisplay
-                                font.pixelSize: Theme.fs2xl
-                                font.weight: Theme.fwHeading
-                            }
-                            Text {
-                                textFormat: Text.PlainText
-                                text: I18n.t("retro.kpi.created").arg(root.report.createdCount || 0)
-                                color: Theme.textDim
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
-                            }
-                        }
-                    }
-
-                    // Timer and scheduled work
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: Theme.px(78)
-                        radius: Theme.radiusMd
-                        color: Theme.panel2
-                        border.color: Theme.border
-                        border.width: 1
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.margins: Theme.spMd
-                            spacing: Theme.sp2xs
-                            Text {
-                                textFormat: Text.PlainText
-                                text: I18n.t("retro.kpi.focusVsMeetings")
-                                color: Theme.textMuted
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
-                            }
-                            Text {
-                                textFormat: Text.PlainText
-                                text: root._fmtHours(root.report.focusSeconds)
                                 Layout.fillWidth: true
-                                minimumPixelSize: Theme.fsMd
-                                fontSizeMode: Text.HorizontalFit
-                                color: Theme.text
-                                font.family: Theme.fontDisplay
-                                font.pixelSize: Theme.fsXl
-                                font.weight: Theme.fwHeading
-                            }
-                            Text {
+                                wrapMode: Text.Wrap
                                 textFormat: Text.PlainText
-                                text: I18n.t("retro.plan").arg(root._fmtHours(root.report.plannedSeconds))
-                                color: Theme.textDim
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
-                            }
-                        }
-                    }
-
-                    // Cycle time
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: Theme.px(78)
-                        radius: Theme.radiusMd
-                        color: Theme.panel2
-                        border.color: Theme.border
-                        border.width: 1
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.margins: Theme.spMd
-                            spacing: Theme.sp2xs
-                            Text {
-                                textFormat: Text.PlainText
-                                text: I18n.t("retro.kpi.cycleTime")
+                                text: metric.modelData.label
                                 color: Theme.textMuted
                                 font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
+                                font.pixelSize: Theme.fsSm
                             }
                             Text {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
                                 textFormat: Text.PlainText
-                                text: root.report.medianCycleLabel || "—"
+                                text: metric.modelData.value
                                 color: Theme.text
                                 font.family: Theme.fontDisplay
                                 font.pixelSize: Theme.fsXl
                                 font.weight: Theme.fwHeading
                             }
                             Text {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
                                 textFormat: Text.PlainText
-                                text: I18n.t("retro.kpi.avgCycle").arg(root.report.avgCycleLabel || "—")
-                                color: Theme.textDim
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
-                            }
-                        }
-                    }
-
-                    // Estimation calibration
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: Theme.px(78)
-                        radius: Theme.radiusMd
-                        color: Theme.panel2
-                        border.color: Theme.border
-                        border.width: 1
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.margins: Theme.spMd
-                            spacing: Theme.sp2xs
-                            Text {
-                                textFormat: Text.PlainText
-                                text: I18n.t("retro.kpi.calibration")
+                                text: metric.modelData.detail
                                 color: Theme.textMuted
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
-                            }
-                            Text {
-                                textFormat: Text.PlainText
-                                text: (root.report.estimatedCount || 0) > 0
-                                      ? (Number(root.report.estimateRatio || 0).toFixed(2) + "x")
-                                      : "—"
-                                color: Theme.text
-                                font.family: Theme.fontDisplay
-                                font.pixelSize: Theme.fsXl
-                                font.weight: Theme.fwHeading
-                            }
-                            Text {
-                                textFormat: Text.PlainText
-                                text: I18n.t("retro.kpi.estimatedTasks").arg(root.report.estimatedCount || 0)
-                                color: Theme.textDim
                                 font.family: Theme.fontUi
                                 font.pixelSize: Theme.fsXs
                             }
@@ -419,9 +326,12 @@ QQC.Popup {
                         anchors.margins: Theme.spMd
                         spacing: Theme.spSm
 
-                        RowLayout {
+                        GridLayout {
+                            columns: width < Theme.px(625) ? 1 : 2
                             Layout.fillWidth: true
                             Text {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
                                 textFormat: Text.PlainText
                                 text: I18n.t("retro.heatmap.title") + ((root.report.heatmap || []).length
                                       && root.report.heatmap[0].date !== root.report.fromDate
@@ -431,7 +341,6 @@ QQC.Popup {
                                 font.pixelSize: Theme.fsSm
                                 font.weight: Theme.fwTitle
                             }
-                            Item { Layout.fillWidth: true }
                             Text {
                                 textFormat: Text.PlainText
                                 text: I18n.t("retro.heatmap.stats")
@@ -453,13 +362,58 @@ QQC.Popup {
                             readonly property real step: heatWrap.cellSize + heatWrap.cellGap
                             readonly property int cols: Math.max(1, Math.floor((heatWrap.width + heatWrap.cellGap) / heatWrap.step))
                             readonly property int rows: Math.max(1, Math.ceil(heatWrap.cells.length / heatWrap.cols))
+                            objectName: "retro-heatmap"
                             property int hoveredIdx: -1
+                            property int cursor: 0
+                            readonly property int current: hoveredIdx >= 0 ? hoveredIdx
+                                : activeFocus && cells.length ? Math.min(cursor, cells.length - 1)
+                                : root.detailKind === "date" ? cells.findIndex(c => c.date === root.detailDate) : -1
+                            readonly property string currentLabel: {
+                                const d = cells[current];
+                                if (!d) return "";
+                                return d.date + " · " + (d.recorded
+                                    ? I18n.t("retro.heatmap.tip").arg(d.closedCount || 0).arg(d.trackedMinutes || 0)
+                                    : I18n.t("retro.noData"));
+                            }
+                            Accessible.role: Accessible.List
+                            Accessible.name: I18n.t("retro.heatmap.title")
+                            Accessible.description: currentLabel
+                            activeFocusOnTab: cells.length > 0
+                            onActiveFocusChanged: if (activeFocus) root.reveal(heatWrap)
+                            function cellAt(pos) {
+                                if (pos.x < 0 || pos.y < 0) return -1;
+                                const c = Math.floor(pos.x / step);
+                                const i = Math.floor(pos.y / step) * cols + c;
+                                return c < cols && i < cells.length && pos.x % step < cellSize && pos.y % step < cellSize ? i : -1;
+                            }
+                            Keys.onPressed: event => {
+                                if (!cells.length) return;
+                                let i = cursor;
+                                switch (event.key) {
+                                case Qt.Key_Right: ++i; break;
+                                case Qt.Key_Left: --i; break;
+                                case Qt.Key_Down: i += cols; break;
+                                case Qt.Key_Up: i -= cols; break;
+                                case Qt.Key_Home: i = 0; break;
+                                case Qt.Key_End: i = cells.length - 1; break;
+                                case Qt.Key_Space:
+                                case Qt.Key_Return:
+                                case Qt.Key_Enter:
+                                    if (!event.isAutoRepeat) root.showDay(cells[i].date);
+                                    break;
+                                default: return;
+                                }
+                                cursor = Math.max(0, Math.min(cells.length - 1, i));
+                                hoveredIdx = -1;
+                                event.accepted = true;
+                            }
                             implicitHeight: heatWrap.cells.length > 0
                                             ? heatWrap.rows * heatWrap.cellSize + (heatWrap.rows - 1) * heatWrap.cellGap
                                             : heatWrap.cellSize
 
                             onCellsChanged: {
                                 heatWrap.hoveredIdx = -1;
+                                heatWrap.cursor = Math.max(0, heatWrap.cells.length - 1);
                                 heatCanvas.requestPaint();
                             }
                             onWidthChanged: heatCanvas.requestPaint()
@@ -505,45 +459,35 @@ QQC.Popup {
                                 }
                             }
 
+                            Rectangle {
+                                id: dayCursor
+                                visible: heatWrap.current >= 0
+                                x: (heatWrap.current % heatWrap.cols) * heatWrap.step - 2
+                                y: Math.floor(heatWrap.current / heatWrap.cols) * heatWrap.step - 2
+                                width: heatWrap.cellSize + 4
+                                height: width
+                                color: "transparent"
+                                radius: Theme.radiusXs
+                                border.width: 1
+                                border.color: heatWrap.activeFocus ? Theme.focusRing : Theme.text
+                            }
                             HoverHandler {
                                 id: heatHover
-                                onPointChanged: {
-                                    const col = Math.floor(heatHover.point.position.x / heatWrap.step);
-                                    const row = Math.floor(heatHover.point.position.y / heatWrap.step);
-                                    const rx = heatHover.point.position.x - col * heatWrap.step;
-                                    const ry = heatHover.point.position.y - row * heatWrap.step;
-                                    const idx = row * heatWrap.cols + col;
-                                    if (col >= 0 && col < heatWrap.cols && row >= 0
-                                            && rx <= heatWrap.cellSize && ry <= heatWrap.cellSize
-                                            && idx >= 0 && idx < heatWrap.cells.length) {
-                                        heatWrap.hoveredIdx = idx;
-                                    } else {
-                                        heatWrap.hoveredIdx = -1;
-                                    }
-                                }
-                                onHoveredChanged: if (!heatHover.hovered) heatWrap.hoveredIdx = -1
+                                cursorShape: heatWrap.hoveredIdx >= 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                onPointChanged: heatWrap.hoveredIdx = heatWrap.cellAt(point.position)
+                                onHoveredChanged: if (!hovered) heatWrap.hoveredIdx = -1
                             }
-
                             TapHandler {
-                                onTapped: (point) => {
-                                    const col = Math.floor(point.position.x / heatWrap.step);
-                                    const row = Math.floor(point.position.y / heatWrap.step);
-                                    const idx = row * heatWrap.cols + col;
-                                    if (idx >= 0 && idx < heatWrap.cells.length && col < heatWrap.cols)
-                                        root.showDay(heatWrap.cells[idx].date);
+                                onTapped: point => {
+                                    const i = heatWrap.cellAt(point.position);
+                                    if (i < 0) return;
+                                    heatWrap.cursor = i;
+                                    heatWrap.forceActiveFocus(Qt.MouseFocusReason);
+                                    root.showDay(heatWrap.cells[i].date);
                                 }
                             }
-                            QQC.ToolTip.visible: heatHover.hovered && heatWrap.hoveredIdx >= 0 && heatWrap.hoveredIdx < heatWrap.cells.length
-                            QQC.ToolTip.text: {
-                                const idx = heatWrap.hoveredIdx;
-                                if (idx < 0 || idx >= heatWrap.cells.length) return "";
-                                const d = heatWrap.cells[idx];
-                                if (!d.recorded) return d.date + " · " + I18n.t("retro.noData");
-                                return d.date + " · "
-                                       + I18n.t("retro.heatmap.tip")
-                                         .arg(d.closedCount || 0)
-                                         .arg(d.trackedMinutes || 0);
-                            }
+                            QQC.ToolTip.visible: heatWrap.hoveredIdx >= 0 || (heatWrap.activeFocus && heatWrap.current >= 0)
+                            QQC.ToolTip.text: heatWrap.currentLabel
                         }
                     }
                 }
@@ -566,12 +510,14 @@ QQC.Popup {
                                 objectName: "retro-detail-" + modelData.kind
                                 text: modelData.label
                                 selected: root.detailKind === modelData.kind
+                                onActiveFocusChanged: if (activeFocus) root.reveal(this)
                                 onClicked: root.detailKind = selected ? "" : modelData.kind
                             }
                         }
                         PillButton {
                             visible: root.detailKind === "date"
                             text: root.detailDate + " ×"
+                            onActiveFocusChanged: if (activeFocus) root.reveal(this)
                             selected: true
                             onClicked: root.detailKind = ""
                         }
@@ -610,10 +556,11 @@ QQC.Popup {
                         delegate: Rectangle {
                             id: entry
                             required property var modelData
+                            required property int index
                             width: detailList.width
                             height: Theme.px(38)
                             radius: Theme.radiusSm
-                            color: detailClick.hovered || activeFocus ? Theme.panel3 : "transparent"
+                            color: detailClick.hovered || detailClick.activeFocus ? Theme.panel3 : "transparent"
                             RowLayout {
                                 anchors.fill: parent
                                 anchors.leftMargin: Theme.spSm
@@ -652,6 +599,10 @@ QQC.Popup {
                             ClickArea {
                                 id: detailClick
                                 label: entry.modelData.title || entry.modelData.id
+                                onActiveFocusChanged: if (activeFocus) {
+                                    detailList.positionViewAtIndex(entry.index, ListView.Contain);
+                                    root.reveal(entry);
+                                }
                                 onActivated: root.openRow(entry.modelData)
                             }
                         }
@@ -847,10 +798,11 @@ QQC.Popup {
                         delegate: Rectangle {
                             id: taskRow
                             required property var modelData
+                            required property int index
                             width: closedList.width
                             height: Theme.px(32)
                             radius: Theme.radiusSm
-                            color: rowMA.hovered ? Theme.panel3 : "transparent"
+                            color: rowMA.hovered || rowMA.activeFocus ? Theme.panel3 : "transparent"
                             RowLayout {
                                 anchors.fill: parent
                                 anchors.leftMargin: Theme.spSm
@@ -892,6 +844,10 @@ QQC.Popup {
                             ClickArea {
                                 id: rowMA
                                 label: taskRow.modelData.title || ""
+                                onActiveFocusChanged: if (activeFocus) {
+                                    closedList.positionViewAtIndex(taskRow.index, ListView.Contain);
+                                    root.reveal(taskRow);
+                                }
                                 showTip: false
                                 onActivated: root.openRow(taskRow.modelData)
                             }

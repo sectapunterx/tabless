@@ -58,6 +58,60 @@ TestCase {
         unseed();
     }
 
+    function _longColumn(node) {
+        if (node.objectName === "column-list" && node.visible && node.count > 16) return node;
+        for (const child of node.children || []) {
+            const found = _longColumn(child);
+            if (found) return found;
+        }
+        return null;
+    }
+    function _place(list) {
+        const index = list.indexAt(15, list.contentY + 10);
+        const item = index >= 0 ? list.itemAtIndex(index) : null;
+        return item ? {id: item.taskId, index, offset: Math.round(item.y - list.contentY)} : {id:"", index:-1, offset:0};
+    }
+    function test_temporary_search_restores_task_and_offset_in_both_views() {
+        seed(140);
+        try {
+            for (const kind of ["KanbanBoard", "TaskListView"]) {
+                const lens = createTemporaryQmlObject("import TodoCpp; " + kind + " { anchors.fill: parent }", host);
+                const board = kind === "KanbanBoard";
+                if (!board) lens.groupBy = "flat";
+                let list = null;
+                tryVerify(() => {
+                    list = board ? _longColumn(lens) : findChild(lens, "task-list");
+                    return list && list.height > 0 && list.count > 16;
+                });
+                const count = list.count;
+                for (const deleted of [false, true]) {
+                    // Leave enough cards below the anchor after a deletion, even
+                // with a short, single-line card on a tall viewport. At the
+                // bottom a view must clamp to its natural end instead.
+                list.positionViewAtIndex(4, ListView.Beginning);
+                    waitForRendering(list, 250);
+                    list.contentY += 7;
+                    const place = _place(list);
+                    verify(!!place.id && place.index > 0, kind);
+                    const next = list.itemAtIndex(place.index + 1).taskId;
+                    lens.searchText = "nomatch9870601";
+                    tryCompare(list, "count", 0);
+                    if (deleted) {
+                        AppController.deleteTask(place.id);
+                        tc.seededIds.splice(tc.seededIds.indexOf(place.id), 1);
+                    }
+                    lens.searchText = "";
+                    tryCompare(list, "count", count - Number(deleted));
+                    tryVerify(() => _place(list).id === (deleted ? next : place.id),
+                              2000, kind + " should return to the same task or its neighbour");
+                    tryVerify(() => Math.abs(_place(list).offset - place.offset) <= 1, 1000, kind + " keeps its reading position");
+                }
+                lens.destroy();
+                wait(0);
+            }
+        } finally { unseed(); }
+    }
+
     function test_the_board_builds_one_delegate_per_task_not_per_column() {
         const n = 300;
         seed(n);
@@ -81,6 +135,10 @@ TestCase {
         // screen, not every card it holds (audit A5).
         verify(acc.n < n / 2,
                "the board built " + acc.n + " delegates for " + n + " tasks — columns are not virtualised");
+        // Finish the view lifetime before dropping its entire fixture. A
+        // queued ListView incubation can otherwise outlive the source rows.
+        board.destroy();
+        wait(0);
         unseed();
     }
 
@@ -126,6 +184,9 @@ TestCase {
         verify(matching.count > 0, "a search that matches something must leave something");
         tryVerify(() => shown() < full && shown() > 0, 2000,
                   "a search must narrow the board (" + shown() + " vs " + full + ")");
+        // A newly revealed column still owns its old delegates until the
+        // first frame. No stale card may make it to that painted frame.
+        waitForRendering(board);
         // Every card still on the board is one the columns kept.
         const stray = [];
         forEachShownCard(board, c => { if (!matching.ids[c.taskId]) stray.push(c.taskId); });

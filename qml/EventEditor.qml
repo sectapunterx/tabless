@@ -80,7 +80,8 @@ FocusScope {
     function refreshExternal() {
         const old = root.external;
         root._sourceRevision++;
-        if (!root.readOnly || root.external.busy || old.version === root.external.version) return;
+        if (!root.readOnly) { root.forceClose(); return; }
+        if (root.external.busy || old.version === root.external.version) return;
         const id = root.eventId;
         if (root._occGenerated || root.masterId) {
             const current = AppController.resolveEventOccurrence(id, root.originalDate);
@@ -152,16 +153,17 @@ FocusScope {
     }
     // Another zone: the same moment, kept on that zone's clock from now on.
     // Changing the zone of an occurrence needs the same scope as changing its time.
+    function _ensureSeriesScope() {
+        if (root._isDraft || root.masterId || !root.rule) return;
+        const master = AppController.eventSeriesMaster(root.eventId);
+        if (!master || !master.rrule) return;
+        root.masterId = root.eventId;
+        root.originalDate = master.date;
+        root._occGenerated = true;
+    }
     function setZone(tz) {
         if (root.readOnly || tz === root.tz) return;
-        if (!root._isDraft && !root.masterId && root.rule) {
-            const master = AppController.eventSeriesMaster(root.eventId);
-            if (master && master.rrule) {
-                root.masterId = root.eventId;
-                root.originalDate = master.date;
-                root._occGenerated = true;
-            }
-        }
+        root._ensureSeriesScope();
         root.tz = tz;
         root._save("time");
     }
@@ -211,6 +213,9 @@ FocusScope {
     // Keep that proposal separate from the text already typed into the panel.
     property var _scopeDraft: null
     property string _error: ""
+    property string _saveError: ""
+    property string _whenError: ""
+    property string _savedRule: ""
     property bool _customOpen: false
 
     // ── opening and closing ──
@@ -282,13 +287,21 @@ FocusScope {
         root.reminderMinutes = src.reminderMinutes === undefined || src.reminderMinutes === null ? -1 : Number(src.reminderMinutes);
         root._localAlarm = src.id && src.date && AppController.isSubscriptionEvent(src.id)
             ? AppController.localCalendarAlarm(src.id, src.occurrenceDate || src.originalDate || src.date) : -1;
+        whenField.typingTime = false;
+        whenField.text = root.whenLabel();
         root._error = "";
+        root._whenError = "";
+        root._saveError = "";
+        root._savedRule = root.rule;
         root._customOpen = false;
         root._savedDetails = root._details();
         root._savedShown = true;
         root._loading = false;
     }
     function _opened() {
+        root._owner = AppController.activeProfileId;
+        root._restoreCheckpoint();
+        flick.contentY = 0;
         root.forceActiveFocus();
         titleField.forceActiveFocus();
         if (root._isDraft) titleField.selectAll();
@@ -299,11 +312,10 @@ FocusScope {
     function takeFocus() {
         titleField.forceActiveFocus();
     }
-    function _switchTo() { if (root.opened) root.flush(); }
 
     // An old caller's draft: shown, and made on the first save.
     function showForDraft(draft) {
-        root._switchTo();
+        if (!draft || !draft.id || !root._switchTo(() => root.showForDraft(draft))) return;
         root._isDraft = true;
         root._occGenerated = false;
         root.masterId = draft.masterId || "";
@@ -314,8 +326,17 @@ FocusScope {
         root._opened();
     }
     // One occurrence of a series: `occ` from AppController.eventOccurrences.
-    function showForOccurrence(occ) {
-        root._switchTo();
+    function showForOccurrence(occ, initialField) {
+        if (!occ || !occ.id) return;
+        if (!root._switchTo(() => root.showForOccurrence(occ, initialField))) return;
+        const current = occ.masterId && (occ.occurrenceDate || occ.originalDate)
+            ? AppController.resolveEventOccurrence(occ.id, occ.occurrenceDate || occ.originalDate)
+            : AppController.eventById(occ.id);
+        if (!current || current.id !== occ.id) {
+            AppController.showToast(I18n.t("calendar.resultChanged"));
+            return;
+        }
+        occ = Object.assign({}, occ, current);
         root._isDraft = false;
         root._occGenerated = !!occ.generated;
         root.masterId = occ.masterId || "";
@@ -325,11 +346,18 @@ FocusScope {
         root._load(occ);
         root.eventId = occ.id;
         root._opened();
+        if (root.readOnly) return;
+        if (initialField === "when") whenField.forceActiveFocus(Qt.TabFocusReason);
+        if (initialField === "task") {
+            if (!root.taskId) taskInput.visible = true;
+            (taskInput.visible ? taskInput : taskLink).forceActiveFocus(Qt.TabFocusReason);
+        }
     }
     function showForId(id) {
+        if (!id || !AppController.eventById(id).id) return;
+        if (!root._switchTo(() => root.showForId(id))) return;
         const ev = AppController.eventById(id);
         if (!ev || !ev.id) return;
-        root._switchTo();
         root._isDraft = false;
         root._occGenerated = false;
         root.masterId = String(ev.masterId || "");
@@ -339,23 +367,124 @@ FocusScope {
         root.eventId = id;
         root._opened();
     }
+    // The last step of leaving a panel is shared by Esc, the scrim,
+     // the close icon, a note and switching directly to another meeting.
+    function _switchTo(next) {
+        if (!root.opened) return true;
+        if (!root.flush() || root._inlineDirty()) {
+            const owner = root._owner, id = root.eventId;
+            if (!discardPrompt.visible) discardPrompt.ask(() => {
+                if (owner !== AppController.activeProfileId || root._owner !== owner || root.eventId !== id) return;
+                root._clearCheckpoint();
+                root.forceClose();
+                if (next) next();
+            });
+            return false;
+        }
+        root._clearCheckpoint();
+        root._dismissPopups();
+        return true;
+    }
+    function _dismissPopups() {
+        for (const popup of [changeProfile, scopePrompt, zonePicker, typeMenu, repeatMenu, reminderMenu, taskMenu, taskPicker, profileMenu])
+            if (popup.visible) popup.close();
+        if (discardPrompt.visible) discardPrompt.close();
+        attSuggest.dismiss();
+    }
     function close() {
-        changeProfile.close();
+        if (!root.opened) return true;
+        if (!root._switchTo(null)) return false;
+        root.forceClose();
+        return true;
+    }
+    function forceClose() {
         if (!root.opened) return;
-        root.flush();
+        saveTimer.stop();
+        root._loading = true;
+        root._scopeDraft = null;
+        root._dismissPopups();
         const id = root.eventId;
         root.eventId = "";
+        root._owner = "";
         root._isDraft = false;
-        attSuggest.dismiss();
+        root._loading = false;
         root.closed(id);
     }
-    // What is typed goes in now (a switch, a close, a quit).
+    DiscardPrompt {
+        id: discardPrompt
+        objectName: "event-discard-prompt"
+        fact: root._saveError || root._whenError || I18n.t("event.discardInput")
+    }
     function flush() {
+        if (!root.opened) return true;
+        if (root._owner !== AppController.activeProfileId) return false;
         if (root._scopeDraft) {
             root._cancelProposal(root._scopeDraft);
             scopePrompt.close();
         }
-        if (saveTimer.running) { saveTimer.stop(); root._save("text"); }
+        if (!saveTimer.running && root._savedShown) return true;
+        return root._save("text");
+    }
+    function _inlineDirty() {
+        return whenField.typingTime || (root._customOpen && customField.text !== root.rule)
+            || (root._remindAtEditing && !!remindAtField.text) || (taskInput.visible && !!taskInput.text)
+            || (root.pendingAction === "move" && movedStart.text !== movedStart.initialTime);
+    }
+    // A profile switch or shutdown cannot wait for the user to answer a
+    // discard prompt. Keep refused and unfinished input with its original
+    // profile, event, task and series slot. Never queue a provider action.
+    property string _owner: ""
+    property string _checkpointKey: ""
+    property string _checkpointText: ""
+    function _clearCheckpoint() {
+        if (root._checkpointText && AppController.saveCaptureDraft(root._owner, {}, root._checkpointKey, root._checkpointText))
+            root._checkpointText = "";
+    }
+    function _checkpoint() {
+        if (!root.opened || !root._owner || root._loading || root.readOnly
+                || root._owner !== AppController.activeProfileId) return;
+        if (!root._scopeDraft) root.flush();
+        if (root._savedShown && !root._inlineDirty()) {
+            root._clearCheckpoint();
+            return;
+        }
+        const input = { details: {}, expected: {}, time: whenField.typingTime ? whenField.text : "",
+            rule: root._customOpen ? customField.text : "", link: taskInput.visible ? taskInput.text : "",
+            alarm: root._remindAtEditing ? remindAtField.text : "" };
+        const values = root._details();
+        for (const k of Object.keys(root._savedDetails)) {
+            if (root._savedDetails[k] === values[k]) continue;
+            input.details[k] = values[k];
+            input.expected[k] = root._savedDetails[k];
+        }
+        const text = JSON.stringify(input);
+        if (text === root._checkpointText) return;
+        if ((AppController.captureDraftFor(root._owner, root._checkpointKey).text || "") !== root._checkpointText) return;
+        if (AppController.saveCaptureDraft(root._owner, { text }, root._checkpointKey, root._checkpointText))
+            root._checkpointText = text;
+    }
+    function _inputKey() {
+        return "event-edit/" + JSON.stringify([root.eventId, root.masterId, root._slotDate,
+            root._savedDetails.profileId, root._savedDetails.taskId]);
+    }
+    function _restoreCheckpoint() {
+        root._checkpointKey = root._inputKey();
+        root._checkpointText = root.readOnly ? "" : AppController.captureDraftFor(root._owner, root._checkpointKey).text || "";
+        if (!root._checkpointText) return;
+        let input;
+        try { input = JSON.parse(root._checkpointText); } catch (_) { return; }
+        if (!input || !input.details || !input.expected) return;
+        const saved = Object.assign({}, root._savedDetails, input.expected);
+        const clock = root._stored;
+        root._load(Object.assign({}, clock, input.details));
+        root._stored = clock;
+        root._savedDetails = saved;
+        root._savedShown = Object.keys(input.details).length === 0;
+        if (input.time) { whenField.typingTime = true; whenField.text = input.time; }
+        if (input.rule) { root._customOpen = true; customField.text = input.rule; }
+        if (input.link) { taskInput.visible = true; taskInput.text = input.link; }
+        if (input.alarm) { root._remindAtEditing = true; remindAtField.text = input.alarm; }
+        root._saveError = I18n.t("event.inputRecovered");
     }
 
     // ── reading what is typed ──
@@ -447,7 +576,7 @@ FocusScope {
                 // A typed range says the whole meeting: "10:00-11:30" after
                 // "22:00-01:00" is one morning again, not Wed to Thu (REG-2).
                 // A lone time keeps the meeting's length, across midnight too.
-                const length = Math.max(0.25, span * 24 + len);
+                const length = span * 24 + len > 0 ? span * 24 + len : Theme.minEventHours;
                 if (hasEnd && days > 0) {
                     span = days;
                     end = r.end.getHours() + r.end.getMinutes() / 60;
@@ -464,6 +593,7 @@ FocusScope {
             }
         }
         if (wantsAllDay) allDay = true;
+        root._ensureSeriesScope();
         root.pickedDate = date;
         root.pickedEndDate = new Date(date.getFullYear(), date.getMonth(), date.getDate() + span);
         root.startHour = start;
@@ -501,6 +631,7 @@ FocusScope {
         root._customOpen = false;
         const r = root.ruleFor(kind);
         if (r === root.rule) return;
+        root._ensureSeriesScope();
         root.rule = r;
         root._save("rule");
     }
@@ -509,10 +640,15 @@ FocusScope {
         // Words read like the task's repeat (B7): "every 3 weeks", "пн, ср".
         if (r.length > 0 && !AppController.isValidRRule(r))
             r = EventRule.fromChrono(AppController.recurrenceFromText(r));
-        if (String(text || "").trim().length > 0 && r.length === 0) { root._error = I18n.t("editor.err.rule"); return; }
+        if (String(text || "").trim() && (!r || !AppController.isValidRRule(r))) {
+            root._error = I18n.t("editor.err.rule");
+            customField.forceActiveFocus();
+            return;
+        }
         root._error = "";
         root._customOpen = false;
         if (r === root.rule) return;
+        root._ensureSeriesScope();
         root.rule = r;
         root._save("rule");
     }
@@ -537,20 +673,39 @@ FocusScope {
     }
     function selectProfile(id) {
         if (root.readOnly || !root.opened || id === root.profileId) return;
-        if (root.taskId) {
+        if (root.taskId || (taskInput.visible && taskInput.text.trim())) {
             changeProfile.nextId = id;
             changeProfile.open();
             return;
         }
-        root.profileId = id;
-        root._save("text");
+        root.setTaskTarget(id, "");
     }
+
+    function setTaskTarget(profile, id) {
+        if (!root.opened || root.readOnly || root._owner !== AppController.activeProfileId
+                || (profile && !AppController.profileById(profile).id)) return false;
+        const oldProfile = root.profileId, oldId = root.taskId;
+        root.taskId = id;
+        root.profileId = profile;
+        if (!root._save("text")) {
+            root.taskId = oldId;
+            root.profileId = oldProfile;
+            return false;
+        }
+        root._error = "";
+        taskInput.text = "";
+        taskInput.visible = false;
+        return true;
+    }
+
     SmallDialog {
         id: changeProfile
         objectName: "event-confirm-profile"
         property string nextId: ""
-        title: I18n.t("event.profile.detach")
-        fact: I18n.t("event.profile.transfer").arg(taskLink.text).arg(root.profileName(nextId))
+        readonly property bool draftLink: taskInput.visible && !!taskInput.text.trim()
+        title: I18n.t(draftLink ? "event.profile.changeTitle" : "event.profile.detach")
+        fact: draftLink ? I18n.t("event.profile.clearInput").arg(root.profileName(nextId))
+                        : I18n.t("event.profile.transfer").arg(taskLink.text).arg(root.profileName(nextId))
         onOpened: keepProfile.forceActiveFocus(Qt.TabFocusReason)
         buttons: [
             PillButton {
@@ -561,14 +716,12 @@ FocusScope {
             },
             PillButton {
                 objectName: "event-confirm-unlink"
-                text: I18n.t("event.task.unlink")
-                enabled: !changeProfile.nextId || !!AppController.profileById(changeProfile.nextId).id
+                text: I18n.t(changeProfile.draftLink ? "event.profile.change" : "event.task.unlink")
+                enabled: !changeProfile.nextId || (AppController.profiles.length > 0 && !!AppController.profileById(changeProfile.nextId).id)
                 onClicked: {
                     if (!changeProfile.opened || !root.opened || root.readOnly) return;
                     changeProfile.close();
-                    root.taskId = "";
-                    root.profileId = changeProfile.nextId;
-                    root._save("text");
+                    root.setTaskTarget(changeProfile.nextId, "");
                 }
             }
         ]
@@ -580,7 +733,7 @@ FocusScope {
     }
     function _details() {
         return {
-            title: titleField.text.trim().length > 0 ? titleField.text.trim() : String(root._stored.title || ""),
+            title: titleField.text.trim(),
             type: root.type,
             attendees: attField.text === root._stored.attendees ? attField.text : root._cleanAttendees(attField.text),
             taskId: root.taskId,
@@ -608,57 +761,141 @@ FocusScope {
         });
     }
     // `kind`: "text" (the words), "time" (when), "rule" (repeat).
+    // An open editor may have outlived an import, undo or another window.
+    function _current() {
+        return root.masterId && root.originalDate
+            ? AppController.resolveEventOccurrence(root.eventId, root.originalDate)
+            : AppController.eventById(root.eventId);
+    }
+    function _mergeClockDraft(d) {
+        if (root._isDraft) return !AppController.eventById(d.id).id;
+        const current = root._current();
+        const before = root._stored;
+        if (!current || current.id !== d.id || current.profileId !== root._savedDetails.profileId
+            || current.taskId !== root._savedDetails.taskId) return false;
+        const isoDay = day => day && day.getFullYear ? Qt.formatDate(day, "yyyy-MM-dd") : "";
+        if (isoDay(before.date) !== isoDay(current.date)
+            || isoDay(before.endDate || before.date) !== isoDay(current.endDate || current.date)
+            || Math.abs(before.start - current.start) > 1e-8 || Math.abs(before.end - current.end) > 1e-8
+            || !!before.allDay !== !!current.allDay || String(before.tz || "") !== String(current.tz || "")) return false;
+        const rule = root.masterId ? AppController.eventSeriesMaster(root.masterId).rrule : current.rrule;
+        if (String(rule || "") !== root._savedRule) return false;
+        for (const key of Object.keys(root._savedDetails)) {
+            const old = root._savedDetails[key];
+            if (d[key] === old) d[key] = current[key];
+            else if (current[key] !== old && current[key] !== d[key]) return false;
+        }
+        return true;
+    }
     function _save(kind) {
-        if (root._loading || root.readOnly || !root.opened || root._scopeDraft) return;
+        if (root._loading || root.readOnly || !root.opened || root._scopeDraft || root._owner !== AppController.activeProfileId) return false;
         saveTimer.stop();
         const d = root._draft();
-        if (d.title.length === 0) return;   // nothing is made without a name
+        if (!d.title) {
+            root._saveError = I18n.t("event.err.title");
+            root._savedShown = false;
+            if (kind !== "text") { root._readClock(root._stored); root.rule = root._savedRule; }
+            return false;
+        }
         if (kind === "text" && !root._isDraft) {
             const saved = root._savedDetails;
-            const changes = { expectedProfileId: saved.profileId, expectedTaskId: saved.taskId };
-            for (const key of Object.keys(saved))
-                if (d[key] !== saved[key]) changes[key] = d[key];
+            const changes = { expectedProfileId: saved.profileId, expectedTaskId: saved.taskId, expectedDetails: {} };
+            for (const key of Object.keys(saved)) {
+                if (d[key] === saved[key]) continue;
+                changes[key] = d[key];
+                changes.expectedDetails[key] = saved[key];
+            }
             if (!AppController.updateEventDetails(root.eventId, changes)) {
                 root._savedShown = false;
-                root._error = I18n.t("calendar.resultChanged");
-                AppController.showToast(root._error);
-                return;
+                root._saveError = I18n.t("event.editConflict");
+                return false;
             }
             root._markSaved();
-            return;
+            return true;
         }
         if (root._generated && (kind === "time" || kind === "rule")) {
-            const fromText = root._scopeFact();
+            const fromText = root._scopeFact(kind === "rule");
             root._scopeDraft = d;
             scopePrompt.review(d, d.date, d.start, d.end, kind === "rule" ? "save" : "move", (scope) => {
-                if (root._scopeDraft !== d) return;
+                if (root._scopeDraft !== d || root._owner !== AppController.activeProfileId) return;
+                if (!root._mergeClockDraft(d)) {
+                    root._cancelProposal(d);
+                    root._error = I18n.t("calendar.resultChanged");
+                    return;
+                }
                 const savedId = AppController.saveOccurrence(d, scope);
-                if (!savedId) { root._cancelProposal(d); return; }
+                if (!savedId) {
+                    root._cancelProposal(d);
+                    root._error = I18n.t("calendar.resultChanged");
+                    return;
+                }
                 root._scopeDraft = null;
                 root._refind(d, savedId);
-                root._markSaved();
+                root._markSaved(true);
             }, () => root._cancelProposal(d), fromText);
-            return;
+            return true;
+        }
+        if (!root._mergeClockDraft(d)) {
+            root._readClock(root._stored);
+            root.rule = root._savedRule;
+            if (!root._savedShown && !root._isDraft) root._save("text");
+            root._error = I18n.t("calendar.resultChanged");
+            return false;
         }
         if (root.masterId.length > 0 && root.originalDate) {
-            if (!AppController.saveOccurrence(d, "this")) return;   // a stored override
+            if (!AppController.saveOccurrence(d, "this")) {
+                root._readClock(root._stored);
+                root.rule = root._savedRule;
+                root._error = I18n.t("calendar.resultChanged");
+                return false;
+            }
         } else {
             AppController.saveEvent(d);
             root._isDraft = false;
         }
-        root._markSaved();
+        root._markSaved(true);
+        return true;
     }
-    function _markSaved() {
+    function _markSaved(clockChanged) {
         root._savedDetails = root._details();
+        // A text-only save must not re-label a stale clock as the new one.
+        if (clockChanged) {
+            const updated = root._current();
+            if (updated && updated.id === root.eventId) {
+                root._stored = updated;
+                root._readClock(updated);
+            }
+        } else root._stored = Object.assign({}, root._stored, root._savedDetails);
+        root._savedRule = root.rule;
         root._confirmedJoin = AppController.meetingJoinUrl(root.eventId);
         root._savedShown = true;
+        root._saveError = "";
+        root._clearCheckpoint();
+        const key = root._inputKey();
+        if (key !== root._checkpointKey) {
+            root._checkpointKey = key;
+            root._checkpointText = "";
+        }
     }
     // «1:1 с Олегом», пт 11:00 → пт 14:00
-    function _scopeFact() {
+    function _scopeFact(ruleChange) {
         const s = root._stored;
-        const before = s.date && s.date.getFullYear
-            ? I18n.dayName(s.date.getDay()) + " " + AppController.eventHourLabel(Number(s.start) || 0) : "";
-        const after = I18n.dayName(root.pickedDate.getDay()) + " " + AppController.eventHourLabel(root.startHour);
+        let before = I18n.fmtDate(s.date, "dayMonthYear");
+        let after = I18n.fmtDate(root.pickedDate, "dayMonthYear");
+        if (ruleChange) {
+            const old = AppController.eventSeriesMaster(root.masterId).rrule || "";
+            before += " · " + EventRule.describe(old, s.date, I18n);
+            after += " · " + (root.rule ? EventRule.describe(root.rule, root.pickedDate, I18n) : I18n.t("event.repeat.none"));
+        } else {
+            const hours = (allDay, start, end, zone, day, last) => {
+                if (allDay) return " · " + I18n.t("event.allDay");
+                const later = last && Qt.formatDate(day, "yyyy-MM-dd") !== Qt.formatDate(last, "yyyy-MM-dd");
+                return " " + Theme.fmtHour(start) + "–" + (later ? I18n.fmtDate(last, "dayMonthYear") + " " : "")
+                    + Theme.fmtHour(end) + (zone ? " " + zone : "");
+            };
+            before += hours(s.allDay, s.start, s.end, s.tz, s.date, s.endDate);
+            after += hours(root.allDay, root.startHour, root.endHour, root.tz, root.pickedDate, root.pickedEndDate);
+        }
         return I18n.t("event.scope.fact").arg(titleField.text.trim()).arg(before).arg(after);
     }
     // An override or split may have a new id. Two events can have
@@ -689,54 +926,138 @@ FocusScope {
         const s = root._stored;
         root._loading = true;
         root._readClock(s);
-        const master = root.masterId.length > 0 ? AppController.eventSeriesMaster(root.masterId) : null;
-        root.rule = master && master.rrule ? master.rrule : String(s.rrule || "");
+        root.rule = root._savedRule;
         root._loading = false;
         if (!root._savedShown) root._save("text");
     }
     function _textEdited() {
-        if (root._loading) return;
+        if (root._loading || !root.opened || root.readOnly) return;
         root._savedShown = false;
         saveTimer.restart();
     }
     function deleteEvent() {
-        if (root.readOnly || root._isDraft) { root.eventId = ""; root.closed(""); return; }
-        if (root.masterId.length > 0 && root.originalDate) {
+        if (!root.opened || root.readOnly || root._owner !== AppController.activeProfileId) return;
+        if (root._isDraft) { root.forceClose(); return; }
+        root._ensureSeriesScope();
+        if (!root.flush()) return;
+        const id = root.eventId;
+        if (root.masterId && root.originalDate) {
+            const master = root.masterId, day = root.originalDate, owner = root._owner;
             scopePrompt.ask("delete", (scope) => {
-                AppController.deleteOccurrence(root.masterId, root.originalDate, scope);
-                const id = root.eventId;
-                root.eventId = "";
-                root.closed(id);
-            }, null, "«" + titleField.text.trim() + "»");
+                if (root.eventId !== id || root._owner !== owner || owner !== AppController.activeProfileId) return;
+                AppController.deleteOccurrence(master, day, scope);
+                root.forceClose();
+            }, null, titleField.text.trim() + " · " + root.whenLabel());
             return;
         }
-        const id = root.eventId;
-        saveTimer.stop();
-        AppController.deleteEvent(id);   // undoable, with its toast
-        root.eventId = "";
-        root.closed(id);
+        AppController.deleteEvent(id);
+        root.forceClose();
     }
 
     Timer { id: saveTimer; interval: 700; onTriggered: root._save("text") }
     Connections {
         target: Qt.application
-        function onAboutToQuit() { root.flush(); }
+        function onAboutToQuit() { root._checkpoint(); }
     }
     Connections {
         target: AppController
-        function onFlushEditorsRequested() { root.flush(); }
+        function onFlushEditorsRequested() { root._checkpoint(); }
+        function onAboutToChangeActiveNote() { root._checkpoint(); }
         function onCalendarTimeZoneChanged() { root._refreshViewerClock(); }
         function onCalendarSubscriptionsChanged() { if (root.readOnly) root.refreshExternal(); }
-        function onActiveProfileChanged() { if (root.readOnly) root.close(); }
+        function onActiveProfileChanged() {
+            if (!root.opened || root._owner === AppController.activeProfileId) return;
+            root.forceClose();
+        }
     }
 
     SeriesScopeDialog { id: scopePrompt }
     readonly property alias scopePrompt: scopePrompt
 
+    // Deleting a task can detach its ordinary meetings while the editor
+    // stays open. Accept that narrow change only. A reassignment, a removed
+    // meeting or a change of profile must still hit the normal conflict check.
+    function acceptReleasedTask() {
+        const saved = root._savedDetails;
+        if (!root.opened || root._owner !== AppController.activeProfileId || root._isDraft || root.readOnly
+                || !root.taskId || root.taskId !== saved.taskId || root.profileId !== saved.profileId) return;
+        const current = root._current();
+        if (!current || current.id !== root.eventId || current.profileId !== saved.profileId || current.taskId
+                || AppController.eventTaskTarget(saved.taskId, saved.profileId, true).id) return;
+        if (taskMenu.visible) taskMenu.close();
+        root.taskId = "";
+        root._savedDetails = Object.assign({}, saved, { taskId: "" });
+        root._stored = Object.assign({}, root._stored, { taskId: "" });
+        const key = root._inputKey();
+        const text = root._checkpointText;
+        const moved = text && AppController.saveCaptureDraft(root._owner, { text }, key, "");
+        if (moved) root._clearCheckpoint();
+        root._checkpointKey = key;
+        root._checkpointText = moved ? text : "";
+    }
+
+    ChangeTick { id: linkedTask; active: root.opened && !!root.taskId }
+    Connections {
+        target: AppController.tasks
+        enabled: linkedTask.active
+        function onRowsRemoved() { root.acceptReleasedTask(); linkedTask.bump(); }
+        function onModelReset() { root.acceptReleasedTask(); linkedTask.bump(); }
+        function onRowsInserted() { linkedTask.bump(); }
+        function onDataChanged() { linkedTask.bump(); }
+    }
+
+    function linkTaskAddress(ref, exact) {
+        if (!root.opened || root.readOnly || !taskInput.visible || root._owner !== AppController.activeProfileId) return;
+        const t = AppController.eventTaskTarget(ref, root.profileId || AppController.activeProfileId, exact);
+        if (!t.id) {
+            root._error = I18n.t(t.ambiguous ? "event.task.ambiguous" : "event.task.notFound").arg(ref);
+            return;
+        }
+        if (root.setTaskTarget(t.profileId, t.id)) taskLink.forceActiveFocus(Qt.TabFocusReason);
+        else if (!taskInput.text) taskInput.text = ref;
+    }
+
+    WorkItemPicker {
+        id: taskPicker
+        objectName: "event-task-picker"
+        property string targetSlot: ""
+        onPicked: id => {
+            if (taskPicker.targetSlot === root._inputKey() && taskSearch.visible)
+                root.linkTaskAddress(id, true);
+        }
+    }
+
+    function dismissTop() {
+        if (!root.opened) return false;
+        if (discardPrompt.visible) discardPrompt.close();
+        else if (scopePrompt.visible) scopePrompt.close();
+        else if (changeProfile.visible) changeProfile.close();
+        else if (zonePicker.visible) zonePicker.close();
+        else if (taskPicker.visible) taskPicker.close();
+        else if (attSuggest.isOpen) attSuggest.dismiss();
+        else if (root.pendingAction) { root.pendingAction = ""; root.takeFocus(); }
+        else if (whenField.typingTime) {
+            whenField.typingTime = false;
+            whenField.text = root.whenLabel();
+            root._whenError = "";
+            root.takeFocus();
+        } else if (root._customOpen) {
+            root._customOpen = false;
+            root._error = "";
+            repeatLink.forceActiveFocus(Qt.TabFocusReason);
+        } else if (root._remindAtEditing) {
+            root._remindAtEditing = false;
+            root._remindAtBad = false;
+            reminderLink.forceActiveFocus(Qt.TabFocusReason);
+        } else if (taskInput.visible) {
+            taskInput.visible = false;
+            root._error = "";
+            taskLink.forceActiveFocus(Qt.TabFocusReason);
+        } else root.close();
+        return true;
+    }
     Keys.onEscapePressed: (e) => {
-        if (attSuggest.isOpen) { attSuggest.dismiss(); e.accepted = true; return; }
-        if (root.pendingAction) { root.pendingAction = ""; e.accepted = true; return; }
-        root.close();
+        if (!e.isAutoRepeat) root.dismissTop();
         e.accepted = true;
     }
 
@@ -762,14 +1083,18 @@ FocusScope {
     component ValueField: TextField {
         id: vf
         Layout.fillWidth: true
-        leftPadding: 0; rightPadding: 0; topPadding: Theme.spXs; bottomPadding: Theme.spXs
+        leftPadding: Theme.spXs; rightPadding: Theme.spXs; topPadding: Theme.spXs; bottomPadding: Theme.spXs
         color: Theme.text
+        selectionColor: Theme.segmentSelected
+        selectedTextColor: Theme.segmentSelectedText
         placeholderTextColor: Theme.textMuted
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsMd
         selectByMouse: true
         readOnly: root.readOnly
-        background: Item {}
+        background: Item {
+            FocusRing { target: vf; haloInside: true; anchors.margins: -1 }
+        }
         ContextMenu.menu: TextEditMenu { editor: vf }
     }
     component ValueLink: Text {
@@ -783,8 +1108,17 @@ FocusScope {
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsMd
         elide: Text.ElideRight
+        Accessible.role: Accessible.Button
+        Accessible.name: vl.text
+        Accessible.onPressAction: vl.activated()
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) vl.activated(); }
+        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) vl.activated(); }
+        Keys.onSpacePressed: event => { if (!event.isAutoRepeat) vl.activated(); }
+        FocusRing { target: vl }
         ClickArea {
             id: linkCA
+            activeFocusOnTab: false
+            Accessible.ignored: true
             enabled: vl.enabled
             label: vl.text
             onActivated: vl.activated()
@@ -799,23 +1133,45 @@ FocusScope {
             id: rowLine
             Layout.fillWidth: true
             Layout.minimumHeight: Theme.chipH + Theme.spSm
-            spacing: Theme.spLg
+            spacing: root.compact ? Theme.spSm : Theme.spLg
         }
     }
 
+    readonly property bool compact: width < Theme.px(380) || height < Theme.px(540)
+    function _revealFocus() {
+        if (!root.visible || !root.Window.window) return;
+        const field = root.Window.window.activeFocusItem;
+        let node = field;
+        while (node && node !== col) node = node.parent;
+        if (!node) return;
+        const edit = field as TextEdit;
+        const input = field as TextInput;
+        const caret = edit ? edit.cursorRectangle : input ? input.cursorRectangle : null;
+        const y = field.mapToItem(flick.contentItem, 0, caret ? caret.y : 0).y;
+        const bottom = y + (caret ? caret.height : field.height) + Theme.spMd;
+        if (y < flick.contentY + Theme.spMd) flick.contentY = Math.max(0, y - Theme.spMd);
+        else if (bottom > flick.contentY + flick.height)
+            flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, bottom - flick.height));
+    }
+    Connections {
+        target: root.Window.window
+        enabled: root.visible
+        function onActiveFocusItemChanged() { Qt.callLater(root._revealFocus); }
+    }
     Flickable {
         id: flick
         anchors.fill: parent
-        anchors.leftMargin: Theme.spXl + 1
-        anchors.rightMargin: Theme.spXl
-        contentHeight: col.implicitHeight + Theme.sp2xl
+        anchors.leftMargin: (root.compact ? Theme.spMd : Theme.spXl) + 1
+        anchors.rightMargin: root.compact ? Theme.spMd : Theme.spXl
+        contentHeight: col.implicitHeight + col.y + Theme.spXl
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
         clip: true
         boundsBehavior: Flickable.StopAtBounds
 
         ColumnLayout {
             id: col
             width: flick.width
-            y: Theme.spXl
+            y: root.compact ? Theme.spSm : Theme.spXl
             spacing: 0
 
             // ▢ встреча · повторяется                       сохранено
@@ -823,11 +1179,12 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.bottomMargin: Theme.spMd
                 spacing: Theme.spSm
-                // Placeholder until the shared line icon (Icon.qml) lands.
                 MeetingIcon { ink: Theme.textMuted }
                 Text {
                     id: kindText
                     objectName: "event-kind"
+                    Layout.maximumWidth: Math.max(Theme.px(56), root.width - Theme.px(174))
+                    elide: Text.ElideRight
                     textFormat: Text.PlainText
                     text: root.typeLabel(root.type) + (root.repeating ? " · " + I18n.t("event.kind.repeats") : "")
                     color: kindCA.hovered ? Theme.text : Theme.textMuted
@@ -864,12 +1221,31 @@ FocusScope {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
                     elide: Text.ElideRight
-                    Layout.maximumWidth: Theme.px(220)
+                    Layout.maximumWidth: Math.min(Theme.px(220), root.width * 0.42)
+                    }
+                    Item {
+                        Layout.preferredWidth: Theme.chipH
+                        Layout.preferredHeight: Theme.chipH
+                        Rectangle { anchors.fill: parent; radius: Theme.radiusSm; color: closeCA.hovered ? Theme.panel2 : "transparent" }
+                        Icon { anchors.centerIn: parent; name: "close"; size: Theme.fsMd; color: Theme.textMuted }
+                        ClickArea {
+                            id: closeCA
+                            objectName: "event-close"
+                            label: I18n.t("common.close")
+                            onActivated: root.close()
+                        }
                 }
             }
 
-            TextField {
+            TextArea {
                 id: titleField
+                wrapMode: TextEdit.Wrap
+                textFormat: TextEdit.PlainText
+                KeyNavigation.tab: whenField
+                Keys.onPressed: event => { DesktopKeys.atEdge(titleField, event); }
+                Keys.onReturnPressed: whenField.forceActiveFocus(Qt.TabFocusReason)
+                Keys.onEnterPressed: whenField.forceActiveFocus(Qt.TabFocusReason)
+                onCursorRectangleChanged: if (activeFocus) Qt.callLater(root._revealFocus)
                 objectName: "event-title"
                 Layout.fillWidth: true
                 Layout.bottomMargin: Theme.spMd
@@ -879,28 +1255,65 @@ FocusScope {
                 placeholderText: I18n.t("event.ph.title")
                 placeholderTextColor: Theme.textDim
                 font.family: Theme.fontDisplay
-                font.pixelSize: Theme.fs2xl
+                font.pixelSize: root.compact ? Theme.fsXl : Theme.fs2xl
                 font.weight: Theme.fwScreenTitle
+                selectionColor: Theme.segmentSelected
+                selectedTextColor: Theme.segmentSelectedText
                 selectByMouse: true
                 background: Item {}
                 Accessible.name: I18n.t("common.title")
                 ContextMenu.menu: TextEditMenu { editor: titleField }
                 onTextChanged: root._textEdited()
-                onAccepted: whenField.forceActiveFocus()
             }
 
+            Text {
+                objectName: "event-save-error"
+                visible: text.length > 0
+                Layout.fillWidth: true
+                Layout.bottomMargin: Theme.spSm
+                textFormat: Text.PlainText
+                text: root._saveError || root._whenError
+                color: Theme.warning
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                wrapMode: Text.Wrap
+            }
             FieldRow {
                 RowLabel { text: I18n.t("event.row.when") }
                 ValueField {
                     id: whenField
                     property bool typingTime: false
                     objectName: "event-when"
-                    Binding on text { when: !whenField.activeFocus; value: root.whenLabel() }
+                    // Keep the displayed label when focus moves to this field.
+                    // Restoring the pre-binding value used to clear it after selectAll.
+                    Binding on text {
+                        when: !whenField.activeFocus && !whenField.typingTime
+                        value: root.whenLabel()
+                        restoreMode: Binding.RestoreNone
+                    }
                     Accessible.name: I18n.t("event.row.when")
-                    onActiveFocusChanged: if (activeFocus) { whenField.typingTime = false; whenField.text = root.whenLabel(); whenField.selectAll(); }
+                    onActiveFocusChanged: if (activeFocus && !typingTime) { text = root.whenLabel(); selectAll(); }
                     onTextEdited: whenField.typingTime = true
-                    onAccepted: { root._error = root.applyWhen(whenField.text); if (root._error.length === 0) repeatLink.forceActiveFocus(); }
-                    onEditingFinished: if (root._error.length === 0) root._error = root.applyWhen(whenField.text)
+                    function commitTime() {
+                        if (root._loading || !root.opened || !typingTime || discardPrompt.visible) return;
+                        // Return is followed by editingFinished. Consume the input once.
+                        const input = text;
+                        typingTime = false;
+                        const error = root.applyWhen(input);
+                        root._whenError = error;
+                        if (error) {
+                            typingTime = true;
+                            text = input;
+                            return;
+                        }
+                        text = root.whenLabel();
+                    }
+                    onAccepted: {
+                        whenField.commitTime();
+                        if (!root._whenError && !scopePrompt.visible) repeatLink.forceActiveFocus();
+                    }
+                    onEditingFinished: whenField.commitTime()
+                    Keys.onEscapePressed: (e) => { root.dismissTop(); e.accepted = true; }
                 }
             }
             FieldRow {
@@ -916,16 +1329,13 @@ FocusScope {
                     font.features: Theme.tabularNums
                     Accessible.name: I18n.t("common.timezone")
                     onActivated: root.openZonePicker()
-                    Keys.onReturnPressed: root.openZonePicker()
-                    Keys.onEnterPressed: root.openZonePicker()
-                    Keys.onSpacePressed: root.openZonePicker()
                     ZonePicker {
                         id: zonePicker
                         // Right-aligned with the row, so it stays inside the panel.
                         x: zoneLink.width - width
                         y: zoneLink.height + Theme.spXs
                         onPicked: (tz) => root.setZone(tz)
-                        onClosed: zoneLink.forceActiveFocus()
+                        onClosed: if (root.opened && !root._loading && !scopePrompt.visible) zoneLink.forceActiveFocus()
                     }
                 }
             }
@@ -942,7 +1352,6 @@ FocusScope {
                           ? EventRule.describe(root.rule, root._zoneDate(), I18n) + " · " + AppController.zoneName(root.tz)
                           : EventRule.describe(root.rule, root.pickedDate, I18n)
                     onActivated: repeatMenu.popup(repeatLink, 0, repeatLink.height)
-                    Keys.onReturnPressed: repeatMenu.popup(repeatLink, 0, repeatLink.height)
                     AppMenu {
                         id: repeatMenu
                         Repeater {
@@ -967,7 +1376,7 @@ FocusScope {
                 font.pixelSize: Theme.fsSm
                 placeholderText: I18n.t("repeat.custom.ph")
                 onAccepted: root.setCustomRule(customField.text)
-                Keys.onEscapePressed: (e) => { root._customOpen = false; e.accepted = true; }
+                Keys.onEscapePressed: (e) => { root.dismissTop(); e.accepted = true; }
             }
             FieldRow {
                 visible: !!root._stored.organizer
@@ -1167,6 +1576,7 @@ FocusScope {
                                     movedStart.text = Qt.formatDate(root.pickedDate, "yyyy-MM-dd") + " "
                                         + String(Math.floor(root.startHour)).padStart(2, "0") + ":"
                                         + String(Math.round(root.startHour * 60) % 60).padStart(2, "0");
+                                    movedStart.initialTime = movedStart.text;
                                     movedStart.forceActiveFocus();
                                     movedStart.selectAll();
                                 } else {
@@ -1202,6 +1612,14 @@ FocusScope {
                     Layout.fillWidth: true
                     visible: root.pendingAction === "move"
                     placeholderText: "YYYY-MM-DD HH:mm"
+                    readonly property bool validTime: {
+                        if (!visible || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(text.trim())) return false;
+                        const value = new Date(text.trim().replace(" ", "T") + ":00");
+                        return !isNaN(value.getTime()) && Qt.formatDateTime(value, "yyyy-MM-dd HH:mm") === text.trim()
+                               && text.trim() !== initialTime;
+                    }
+                    property string initialTime: ""
+                    Accessible.description: I18n.t("event.change.localTime") + " · " + placeholderText
                     Accessible.name: I18n.t("event.change.localTime")
                     ContextMenu.menu: TextEditMenu { editor: movedStart }
                     onAccepted: if (confirmChange.enabled) confirmChange.forceActiveFocus()
@@ -1241,7 +1659,7 @@ FocusScope {
                         objectName: "event-source-confirm"
                         primary: true
                         enabled: root.reviewStillCurrent(root.external)
-                            && (root.pendingAction !== "move" || !!movedStart.text.trim())
+                            && (root.pendingAction !== "move" || movedStart.validTime)
                             && (root.pendingAction !== "alarm" || root.pendingOutlookLead !== root.external.outlookReminder)
                         text: I18n.t(root.external.personal || root.pendingAction === "alarm" ? "event.change.apply" : "event.change.send")
                         onClicked: {
@@ -1327,7 +1745,6 @@ FocusScope {
                         : root._localAlarm === -1 ? I18n.t("event.reminder.inherit").arg(root.reminderLabel(root.reminderMinutes))
                         : root.reminderLabel(root._localAlarm)
                     onActivated: reminderMenu.popup(reminderLink, 0, reminderLink.height)
-                    Keys.onReturnPressed: reminderMenu.popup(reminderLink, 0, reminderLink.height)
                     AppMenu {
                         id: reminderMenu
                         Repeater {
@@ -1346,7 +1763,7 @@ FocusScope {
                             visible: !root.allDay
                             height: visible ? implicitHeight : 0
                             text: I18n.t("event.reminder.atCustom")
-                            onTriggered: { root._remindAtEditing = true; Qt.callLater(remindAtField.forceActiveFocus); }
+                            onTriggered: { remindAtField.text = ""; root._remindAtEditing = true; Qt.callLater(remindAtField.forceActiveFocus); }
                         }
                     }
                 }
@@ -1362,8 +1779,7 @@ FocusScope {
                     color: root._remindAtBad ? Theme.danger : Theme.text
                     onTextChanged: root._remindAtBad = false
                     onAccepted: root.applyRemindAt(remindAtField.text)
-                    onActiveFocusChanged: if (!activeFocus) { root._remindAtEditing = false; root._remindAtBad = false; }
-                    Keys.onEscapePressed: (e) => { root._remindAtEditing = false; reminderLink.forceActiveFocus(); e.accepted = true; }
+                    Keys.onEscapePressed: (e) => { root.dismissTop(); e.accepted = true; }
                     ToolTip.visible: remindAtField.visible && root._remindAtBad
                     ToolTip.text: I18n.t("event.reminder.atBad")
                 }
@@ -1383,7 +1799,7 @@ FocusScope {
                     objectName: "event-task"
                     visible: !taskInput.visible
                     activeFocusOnTab: true
-                    readonly property var task: root.taskId.length > 0 && AppController.profiles.length >= 0
+                    readonly property var task: root.taskId.length > 0 && linkedTask.rev >= 0 && AppController.profiles.length >= 0
                         ? AppController.eventTaskTarget(root.taskId, root.profileId, true) : ({})
                     add: root.taskId.length === 0
                     text: root.taskId.length === 0 ? "+ " + I18n.t("event.task.link")
@@ -1406,7 +1822,7 @@ FocusScope {
                                 else root._error = I18n.t(target.ambiguous ? "event.task.ambiguous" : "event.task.notFound").arg(root.taskId);
                             }
                         }
-                        AppMenuItem { text: I18n.t("event.task.unlink"); onTriggered: { root.taskId = ""; root._save("text"); } }
+                        AppMenuItem { text: I18n.t("event.task.unlink"); onTriggered: root.setTaskTarget(root.profileId, "") }
                     }
                 }
                 ValueField {
@@ -1414,22 +1830,21 @@ FocusScope {
                     objectName: "event-task-input"
                     visible: false
                     placeholderText: I18n.t("event.task.ph") + " · " + root.profileName(root.profileId || AppController.activeProfileId)
-                    onAccepted: {
-                        const ref = taskInput.text.trim();
-                        const t = AppController.eventTaskTarget(ref, root.profileId || AppController.activeProfileId, false);
-                        if (!t.id) {
-                            root._error = I18n.t(t.ambiguous ? "event.task.ambiguous" : "event.task.notFound").arg(ref);
-                            return;
-                        }
-                        root._error = "";
-                        root.profileId = t.profileId;
-                        root.taskId = t.id;
-                        taskInput.text = "";
-                        taskInput.visible = false;
-                        root._save("text");
+                    Accessible.name: I18n.t("event.row.task")
+                    onAccepted: root.linkTaskAddress(taskInput.text.trim(), false)
+                    Keys.onEscapePressed: (e) => { root.dismissTop(); e.accepted = true; }
+                }
+                PillButton {
+                    id: taskSearch
+                    objectName: "event-task-find"
+                    visible: taskInput.visible && !root.readOnly && (!root.profileId || root.profileId === AppController.activeProfileId)
+                    small: true
+                    text: I18n.t("common.search")
+                    actionHint: I18n.t("ws.widget.chooseTask")
+                    onClicked: {
+                        taskPicker.targetSlot = root._inputKey();
+                        taskPicker.showAt(taskInput);
                     }
-                    Keys.onEscapePressed: (e) => { taskInput.visible = false; e.accepted = true; }
-                    onActiveFocusChanged: if (!activeFocus) taskInput.visible = false
                 }
             }
             FieldRow {
@@ -1440,7 +1855,6 @@ FocusScope {
                     activeFocusOnTab: true
                     text: root.profileName(root.profileId)
                     onActivated: profileMenu.popup(profileLink, 0, profileLink.height)
-                    Keys.onReturnPressed: profileMenu.popup(profileLink, 0, profileLink.height)
                     AppMenu {
                         id: profileMenu
                         AppMenuItem {
@@ -1478,6 +1892,8 @@ FocusScope {
             // The agenda: links, what to bring up. The meeting's notes.
             TextArea {
                 id: agenda
+                textFormat: TextEdit.PlainText
+                onCursorRectangleChanged: if (activeFocus) Qt.callLater(root._revealFocus)
                 Keys.onPressed: (event) => { DesktopKeys.atEdge(agenda, event); }
                 objectName: "event-agenda"
                 Layout.fillWidth: true
@@ -1516,7 +1932,7 @@ FocusScope {
                         const eid = root.eventId;
                         const dt = root.pickedDate;
                         const original = sourceDay;
-                        root.close();
+                        if (!root.close()) return;
                         AppController.openOrCreateMeetingNote(eid, dt, original);
                     }
                 }
@@ -1534,8 +1950,11 @@ FocusScope {
                 }
                 Item { Layout.fillWidth: true }
                 Text {
+                    visible: !root.readOnly && root.width >= Theme.px(450)
+                    Layout.maximumWidth: root.width * 0.4
+                    elide: Text.ElideRight
                     textFormat: Text.PlainText
-                    text: root.readOnly ? "" : I18n.t("event.autosave")
+                    text: root.readOnly || root._savedShown || root._saveError ? "" : I18n.t("event.autosave")
                     color: Theme.textMuted
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm

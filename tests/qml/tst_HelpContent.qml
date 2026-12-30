@@ -86,6 +86,27 @@ TestCase {
         AppController.language = saved;
     }
 
+    function test_search_understands_the_live_chord_and_has_a_mouse_reset() {
+        const hc = make();
+        const field = findChild(hc, "help-search");
+        const clear = findChild(hc, "help-search-clear");
+        const ctrl = AppController.shortcutFor("palette.open");
+        verify(ctrl.length > 0);
+        for (const q of [ctrl, ctrl.replace(/\+/g, " + ")]) {
+            hc.query = q;
+            verify(hc.visibleSections.some(s => s.anchor === "help-find"));
+        }
+        hc.query = "PAY-211";
+        verify(findChild(hc, "help-today").visible);
+        verify(clear.visible);
+        mouseClick(clear);
+        tryVerify(() => !hc.query && field.activeFocus && !clear.visible);
+        hc.reset("help-search");
+        compare(hc.currentAnchor, "help-find");
+        hc.reset("old-anchor");
+        compare(hc.currentAnchor, "help-today");
+    }
+
     // "/" and Ctrl+F focus the search; Esc clears it, a second Esc closes.
     function test_keys_search_and_escape() {
         const hc = make();
@@ -108,6 +129,8 @@ TestCase {
         hc.reset("");
         keyClick(Qt.Key_F, Qt.ControlModifier);
         tryCompare(field, "activeFocus", true);
+        mouseClick(findChild(hc, "help-close"));
+        compare(closed, 2);
     }
 
     // Arrows walk the contents; Enter goes to the part's screen.

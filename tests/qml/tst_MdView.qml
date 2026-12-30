@@ -101,6 +101,47 @@ TestCase {
         verify(found.indexOf("Visible heading") >= 0, "heading delegate rendered: '" + found + "'");
     }
 
+    function test_heading_table_and_footnote_links_offer_the_same_keyboard_menu() {
+        const base = "https://docs.example.invalid/";
+        const longCell = "gateway".repeat(36);
+        const body = "# [Heading](" + base + "heading)\n\n"
+            + "| A | B |\n|---|---|\n| " + longCell + " | [Cell](" + base + "cell) |\n\n"
+            + "Reference[^a]\n\n[^a]: [Source](" + base + "source)\n";
+        const findStop = function(node, label) {
+            if (node.objectName === "mdLinkStop" && node.label === label) return node;
+            for (const child of node.children || []) {
+                const match = findStop(child, label);
+                if (match) return match;
+            }
+            return null;
+        };
+        view.clickToEdit = true;
+        try {
+            showMarkdown(body);
+            for (const label of ["Heading", "Cell", "Source"]) {
+                tryVerify(() => !!findStop(view.contentItem, label), 3000, label);
+                const stop = findStop(view.contentItem, label);
+                stop.forceActiveFocus(Qt.TabFocusReason);
+                tryCompare(stop, "activeFocus", true);
+                if (label === "Cell") {
+                    const table = findChild(view, "mdTable");
+                    const at = stop.mapToItem(table, 0, 0);
+                    verify(at.x >= -1 && at.x + stop.width <= table.width + 1);
+                }
+                keyClick(Qt.Key_F10, Qt.ShiftModifier);
+                const menu = findChild(view, "md-link-menu");
+                verify(!!menu);
+                tryCompare(menu, "opened", true);
+                compare(menu._address, base + label.toLowerCase());
+                keyClick(Qt.Key_Escape);
+                tryCompare(menu, "visible", false);
+            }
+            compare(doc.text, body);
+        } finally {
+            view.clickToEdit = false;
+        }
+    }
+
     // A remote image must not become an <img> the scene would fetch. heap
     // states it makes no network requests of its own, and an image in a note
     // would make one to a host the note's author picked.
@@ -113,9 +154,21 @@ TestCase {
     }
 
     function test_local_image_renders() {
-        showMarkdown("![alt](attachments/x.png)\n");
-        tryVerify(function () { return builtOne("mdImage"); }, 3000,
-                  "built: [" + delegateNames().join(", ") + "]");
+        const files = AppController.importAttachments([Qt.resolvedUrl("data/small-shot.png")], false);
+        compare(files.length, 1);
+        const before = doc.imageBaseDir;
+        try {
+            doc.imageBaseDir = AppController.dataDir + "/attachments";
+            showMarkdown("![alt](attachments/" + files[0].id + ")\n");
+            tryVerify(function () { return builtOne("mdImage"); }, 3000,
+                      "built: [" + delegateNames().join(", ") + "]");
+            const image = findChild(view, "mdImage");
+            tryCompare(image, "status", Image.Ready);
+            verify(image.implicitWidth > 0 && image.implicitHeight > 0);
+        } finally {
+            showMarkdown("");
+            doc.imageBaseDir = before;
+        }
     }
 
     // Rows map back to the lines they came from, which is what a click on a

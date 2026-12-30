@@ -1,12 +1,13 @@
 #pragma once
 
+#include <qqmlregistration.h>
+#include <QQuickTextDocument>
+#include <QRectF>
+#include <QRegularExpression>
 #include <QSyntaxHighlighter>
 #include <QTextCharFormat>
 #include <QVariantMap>
 #include <QVector>
-#include <QRegularExpression>
-#include <QQuickTextDocument>
-#include <qqmlregistration.h>
 
 class CodeHighlighter : public QSyntaxHighlighter {
     Q_OBJECT
@@ -15,8 +16,9 @@ class CodeHighlighter : public QSyntaxHighlighter {
     Q_PROPERTY(QQuickTextDocument* target READ target WRITE setTarget NOTIFY targetChanged)
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY languageChanged)
     Q_PROPERTY(QVariantMap palette READ palette WRITE setPalette NOTIFY paletteChanged)
+    Q_PROPERTY(QRectF unwrappedViewport READ unwrappedViewport WRITE setUnwrappedViewport NOTIFY unwrappedViewportChanged)
 
-public:
+   public:
     explicit CodeHighlighter(QObject *parent = nullptr);
 
     QQuickTextDocument* target() const { return m_target; }
@@ -25,8 +27,19 @@ public:
     QString language() const { return m_language; }
     void    setLanguage(const QString &lang);
 
-    QVariantMap palette() const { return m_palette; }
-    void        setPalette(const QVariantMap &p);
+    QVariantMap palette() const {
+      return m_palette;
+    }
+
+    void setPalette(const QVariantMap& p);
+
+    // Optional horizontal viewport in text coordinates for an unwrapped
+    // diff. Empty keeps the usual complete formatting for all other editors.
+    QRectF unwrappedViewport() const {
+      return m_unwrappedViewport;
+    }
+
+    void setUnwrappedViewport(const QRectF& rect);
 
     // The rule set a fence's language name selects: case-insensitive, with
     // the usual aliases ("Bash", "zsh", "C++", "yml", "golang", …).
@@ -53,8 +66,9 @@ public:
     void targetChanged();
     void languageChanged();
     void paletteChanged();
+    void unwrappedViewportChanged();
 
-protected:
+   protected:
     void highlightBlock(const QString &text) override;
 
 private:
@@ -65,14 +79,16 @@ private:
     };
 
     struct RuleSet {
-      QVector<Rule> comments;
-      QVector<Rule> strings;
+      QRegularExpression literalOrComment;
       QVector<Rule> others;
     };
 
     QQuickTextDocument *m_target = nullptr;
     QString             m_language = "text";
     QVariantMap         m_palette;
+    QRectF m_unwrappedViewport;
+    bool m_denseRows = false;
+    bool m_paintQueued = false;
     QTextCharFormat m_formats[6];
 
     static RuleSet buildRules(const QString& lang);

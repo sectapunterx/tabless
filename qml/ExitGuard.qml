@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
+import "ArmGuard.js" as ArmGuard
 import QtQuick.Layouts
 import TodoCpp
 
@@ -12,6 +13,7 @@ Popup {
     property bool installing: false
     property bool waiting: false
     property bool failed: false
+    property var recovery: AppController.storageRecovery
     property bool showProgress: false
     signal proceed()
     signal restore()
@@ -19,6 +21,7 @@ Popup {
 
     function start(install: bool) : void {
         if (waiting) return;
+        armedAt = 0;
         installing = install;
         waiting = true;
         failed = false;
@@ -43,7 +46,7 @@ Popup {
             return;
         }
         failed = true;
-        retry.forceActiveFocus(Qt.TabFocusReason);
+        (recovery.edited ? stay : retry).forceActiveFocus(Qt.TabFocusReason);
     }
 
     Connections {
@@ -57,16 +60,27 @@ Popup {
     }
     modal: true
     focus: true
-    closePolicy: waiting ? Popup.NoAutoClose : Popup.CloseOnEscape
+    closePolicy: waiting ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    property double armedAt: 0
+    onClosed: {
+        guard.armedAt = 0;
+        disarm.stop();
+    }
+    Timer { id: disarm; interval: 8000; onTriggered: guard.armedAt = 0 }
     parent: Overlay.overlay
     anchors.centerIn: parent
     margins: Theme.spSm
-    width: Theme.popupWidth(454, Overlay.overlay)
-    padding: Theme.inset
+    readonly property bool compact: !!guard.parent && (guard.parent.height < Theme.px(400)
+                                                     || guard.parent.width < Theme.px(410))
+    width: Theme.popupWidth(Theme.px(454), Overlay.overlay)
+    height: Theme.popupHeight(implicitHeight, Overlay.overlay)
+    padding: guard.compact ? Theme.spMd : Theme.inset
+    onAboutToShow: details.contentY = 0
     Overlay.modal: ModalScrim { visible: guard.showProgress || guard.failed }
     background: ModalSurface { visible: guard.showProgress || guard.failed }
     contentItem: ColumnLayout {
-        spacing: Theme.spMd
+        spacing: guard.compact ? Theme.spSm : Theme.spMd
+        Keys.onPressed: event => details.scrollPage(event)
         Text {
             visible: guard.failed || guard.showProgress
             Layout.fillWidth: true
@@ -78,34 +92,48 @@ Popup {
             font.weight: Theme.fwHeading
             wrapMode: Text.Wrap
         }
-        Text {
+        DialogScrollBody {
+            id: details
+            objectName: "exit-guard-details"
             visible: guard.failed
             Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: I18n.t(guard.installing ? "exit.installBlocked" : "exit.protectEdits")
-            color: Theme.textMuted
-            font.pixelSize: Theme.fsMd
-            wrapMode: Text.Wrap
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            Layout.preferredHeight: Math.ceil(details.implicitHeight)
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: I18n.t(guard.recovery.key ? "exit.copied" : guard.installing ? "exit.installBlocked"
+                             : guard.recovery.edited ? "exit.readOnly" : "exit.protectEdits")
+                color: Theme.textMuted
+                font.pixelSize: guard.compact ? Theme.fsSm : Theme.fsMd
+                wrapMode: Text.Wrap
+            }
         }
         Flow {
             visible: guard.failed
             Layout.fillWidth: true
-            Layout.preferredHeight: childrenRect.height
+            Layout.preferredHeight: implicitHeight
             spacing: Theme.spSm
             PillButton {
                 id: retry
                 objectName: "exit-try-again"
+                visible: !guard.recovery.edited
                 primary: true
-                text: I18n.t("exit.retry")
+                small: guard.compact
+                text: I18n.t(guard.compact ? "storage.retry" : "exit.retry")
                 onClicked: guard.start(guard.installing)
             }
             PillButton {
+                id: stay
                 objectName: "exit-stay"
-                text: I18n.t("exit.stay")
+                small: guard.compact
+                text: I18n.t(guard.compact ? "common.cancel" : "exit.stay")
                 onClicked: guard.close()
             }
             PillButton {
                 objectName: "exit-export"
+                small: guard.compact
                 text: I18n.t("exit.export")
                 onClicked: {
                     guard.close();
@@ -115,10 +143,19 @@ Popup {
             PillButton {
                 objectName: "exit-discard"
                 visible: !guard.installing
-                text: I18n.t("exit.discard")
+                small: guard.compact
+                text: I18n.t(guard.armedAt ? "exit.confirmDiscard" : "exit.discard")
+                onActiveFocusChanged: if (!activeFocus) guard.armedAt = 0
                 danger: true
                 onClicked: {
                     if (!guard.failed || guard.installing || guard.waiting) return;
+                    if (!guard.armedAt || Date.now() - guard.armedAt > 8000 || Date.now() < guard.armedAt) {
+                        guard.armedAt = Date.now();
+                        disarm.restart();
+                        return;
+                    }
+                    if (ArmGuard.tooSoon(guard.armedAt)) return;
+                    guard.armedAt = 0;
                     guard.close();
                     guard.proceed();
                 }

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import TodoCpp
+import "TaskFormDraft.js" as Form
 
 // The timer's sessions (APP-251), under the document's Time: each run with
 // its day and hours, editable when a timer was forgotten on or off, and a
@@ -13,18 +14,95 @@ ColumnLayout {
 
     property string taskId: ""
     property int rev: 0
+    signal revealRequested(Item field)
 
     readonly property var sessions: root.rev >= 0 && root.taskId.length > 0 ? AppController.taskSessions(root.taskId, root._open) : []
     property bool _open: false
     // The session being edited ("" = none, "new" = adding one).
     property string _editId: ""
+    property var _form: null
+    property string _original: ""
+    property string _revision: ""
+    readonly property var _selected: root._editId && root._editId !== "new"
+                                       ? root.sessions.find(s => s.id === root._editId) || null : null
+    readonly property bool _changed: !!root._editId && root._editId !== "new"
+                                      && root._revision !== root._stamp(root._selected)
+    function _stamp(session) {
+        return session ? JSON.stringify([session.id, session.start, session.end,
+            session.worklogSeconds || 0, !!session.worklogPending]) : "";
+    }
+    function beginEdit(id) {
+        if (root._editId || !root.taskId) return;
+        const selected = id === "new" ? null : root.sessions.find(s => s.id === id);
+        if (id !== "new" && (!selected || selected.undated || selected.worklogPending)) return;
+        const form = Form.context(AppController, root.taskId, "session", id);
+        if (!form) return;
+        const draft = Form.snapshot(AppController, form);
+        root._open = true;
+        root._original = selected ? root._span(selected) : "";
+        root._revision = draft.origin || root._stamp(selected);
+        root._editId = id;
+        newField.text = draft.text || root._original;
+        root._form = form;
+        newField.forceActiveFocus();
+        root.revealRequested(sessionForm);
+        if (draft.text) newField.cursorPosition = newField.length;
+        else newField.selectAll();
+    }
+    function stash() {
+        stashTimer.stop();
+        if (!root._form || !newField) return;
+        Form.store(AppController, root._form, newField.text === root._original ? "" : newField.text, root._revision);
+    }
+    function finish(keep) {
+        if (!root._editId) return false;
+        if (keep) root.stash();
+        else Form.clear(AppController, root._form);
+        root._form = null;
+        newField.focus = false;
+        root._editId = "";
+        newField.clear();
+        return true;
+    }
+    function handleBack() {
+        if (!root._editId) return false;
+        root.dismiss(true);
+        return true;
+    }
+    function dismiss(keep) {
+        const id = root._editId;
+        root.finish(keep);
+        if (id !== "new") {
+            for (let i = 0; i < sessionRows.count; ++i) {
+                const row = sessionRows.itemAt(i) as SessionRow;
+                if (row && row.modelData.id === id && row.returnFocus()) return;
+            }
+        }
+        if (addCA.visible) {
+            addCA.forceActiveFocus(Qt.OtherFocusReason);
+            root.revealRequested(addCA);
+        }
+    }
+    function submit() {
+        if (!root._form || newField.inputMethodComposing || !Form.current(AppController, root._form)) return;
+        if (root._changed) return;
+        if (!root._apply(newField.text, root._editId)) {
+            newField.forceActiveFocus();
+            return;
+        }
+        root.dismiss(false);
+    }
+    Timer { id: stashTimer; interval: 450; onTriggered: root.stash() }
+    Component.onDestruction: root.stash()
+    Connections { target: Qt.application; function onAboutToQuit() { root.stash(); } }
     readonly property var sources: root._open && root.taskId && root.rev >= 0 && AppController.mrRevision >= 0
         ? AppController.worklogSources(root.taskId) : []
     onTaskIdChanged: {
         worklog.close();
+        root.finish(true);
         root._open = false;
-        root._editId = "";
     }
+    onVisibleChanged: if (!visible && root._editId) root.finish(true)
 
     WorklogDialog { id: worklog }
 
@@ -35,7 +113,7 @@ ColumnLayout {
     }
     Connections {
         target: AppController
-        function onActiveProfileChanged() { worklog.close(); root._editId = ""; root._open = false; }
+        function onActiveProfileChanged() { worklog.close(); root.finish(true); root._open = false; }
     }
 
     spacing: Theme.spXs
@@ -103,9 +181,10 @@ ColumnLayout {
         objectName: "task-doc-sessions-toggle"
         visible: root.sessions.length > 0 || root._open
         implicitWidth: togRow.implicitWidth
-        implicitHeight: togRow.implicitHeight
+        implicitHeight: Math.max(Theme.px(24), togRow.implicitHeight)
         Row {
             id: togRow
+            anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.sp2xs
             Icon {
                 anchors.verticalCenter: parent.verticalCenter
@@ -124,113 +203,173 @@ ColumnLayout {
                 font.pixelSize: Theme.fsXs
             }
         }
-        ClickArea { id: togCA; label: I18n.count(root.sessions.length, "local.sessions.count"); onActivated: root._open = !root._open }
+        ClickArea {
+            id: togCA
+            label: I18n.count(root.sessions.length, "local.sessions.count")
+            onActivated: {
+                if (root._open) root.finish(true);
+                root._open = !root._open;
+            }
+        }
     }
 
     Repeater {
+        id: sessionRows
         model: root._open ? root.sessions : []
-        delegate: RowLayout {
-            id: ses
-            required property var modelData
-            required property int index
-            objectName: "task-doc-session-" + ses.index
+        delegate: SessionRow {}
+    }
+    component SessionRow: RowLayout {
+        id: ses
+        required property var modelData
+        required property int index
+        objectName: "task-doc-session-" + ses.index
+        function returnFocus(): bool {
+            if (!ses.visible || !editTime.enabled) return false;
+            editTime.forceActiveFocus(Qt.OtherFocusReason);
+            root.revealRequested(ses);
+            return true;
+        }
+        Layout.fillWidth: true
+        spacing: Theme.spSm
+        Text {
+            objectName: "task-session-span-" + ses.index
             Layout.fillWidth: true
-            spacing: Theme.spSm
-            Text {
-                visible: root._editId !== ses.modelData.id
-                Layout.fillWidth: true
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-                text: root._labelSpan(ses.modelData) + (ses.modelData.overlaps ? " · " + I18n.t("local.sessions.overlap") : "")
-                wrapMode: Text.Wrap
-                color: ses.modelData.overlaps ? Theme.signalNow : Theme.textMuted
-                font.family: Theme.fontUi
-                font.features: Theme.tabularNums
-                font.pixelSize: Theme.fsXs
-                ClickArea {
-                    enabled: !ses.modelData.undated && !ses.modelData.worklogPending
-                    label: parent.text
-                    tip: I18n.t("local.sessions.editTip")
-                    onActivated: root._editId = ses.modelData.id
-                }
+            Layout.minimumWidth: 0
+            Layout.minimumHeight: Theme.px(24)
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            text: root._labelSpan(ses.modelData) + (ses.modelData.overlaps ? " · " + I18n.t("local.sessions.overlap") : "")
+            wrapMode: Text.Wrap
+            color: ses.modelData.overlaps ? Theme.signalNow : Theme.textMuted
+            font.family: Theme.fontUi
+            font.features: Theme.tabularNums
+            font.pixelSize: Theme.fsXs
+            ClickArea {
+                id: editTime
+                enabled: !root._editId && !ses.modelData.undated && !ses.modelData.worklogPending
+                label: parent.text
+                tip: I18n.t("local.sessions.editTip")
+                onActivated: root.beginEdit(ses.modelData.id)
             }
-            DesktopField {
-                visible: root._editId === ses.modelData.id
-                Layout.fillWidth: true
-                text: ses.modelData.undated ? "" : root._span(ses.modelData)
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-                color: Theme.text
-                padding: 0
-                leftPadding: Theme.spXs
-                background: Rectangle { radius: Theme.radiusSm; color: Theme.panel2; border.width: 1; border.color: Theme.focusRing }
-                onVisibleChanged: if (visible) { forceActiveFocus(); selectAll(); }
-                onAccepted: if (root._apply(text, ses.modelData.id)) root._editId = ""
-                Keys.onEscapePressed: root._editId = ""
+        }
+        Text {
+            textFormat: Text.PlainText
+            text: ses.modelData.seconds % 60 ? I18n.fmtElapsed(ses.modelData.seconds)
+                                              : I18n.fmtMinutes(ses.modelData.seconds / 60)
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.features: Theme.tabularNums
+            font.pixelSize: Theme.fsXs
+        }
+        Text {
+            objectName: "task-session-jira-" + ses.index
+            Layout.minimumHeight: Theme.px(24)
+            verticalAlignment: Text.AlignVCenter
+            visible: !root._editId && !ses.modelData.undated && root.sources.length > 0
+            textFormat: Text.PlainText
+            text: ses.modelData.worklogPending ? "Jira ?" : ses.modelData.worklogSeconds > 0 ? "Jira ✓" : "Jira…"
+            color: jiraAction.hovered ? Theme.text : Theme.accent
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsXs
+            ClickArea {
+                id: jiraAction
+                label: I18n.t("worklog.title")
+                tip: ses.modelData.worklogPending ? I18n.t("worklog.pending") : I18n.t("worklog.title")
+                onActivated: worklog.show(root.taskId, ses.modelData, root.sources)
             }
-            Text {
-                textFormat: Text.PlainText
-                text: I18n.fmtMinutes(Math.round(ses.modelData.seconds / 60))
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.features: Theme.tabularNums
-                font.pixelSize: Theme.fsXs
-            }
-            Text {
-                objectName: "task-session-jira-" + ses.index
-                visible: !ses.modelData.undated && root.sources.length > 0
-                textFormat: Text.PlainText
-                text: ses.modelData.worklogPending ? "Jira ?" : ses.modelData.worklogSeconds > 0 ? "Jira ✓" : "Jira…"
-                color: jiraAction.hovered ? Theme.text : Theme.accent
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-                ClickArea {
-                    id: jiraAction
-                    label: I18n.t("worklog.title")
-                    tip: ses.modelData.worklogPending ? I18n.t("worklog.pending") : I18n.t("worklog.title")
-                    onActivated: worklog.show(root.taskId, ses.modelData, root.sources)
-                }
-            }
-            Text {
-                textFormat: Text.PlainText
-                text: "×"
-                color: Theme.textDim
-                font.pixelSize: Theme.fsSm
-                ClickArea {
-                    enabled: !ses.modelData.worklogPending
-                    label: I18n.t("local.sessions.remove")
-                    tip: ses.modelData.worklogSeconds > 0 ? I18n.t("worklog.localOnly") : label
-                    onActivated: AppController.removeTaskSession(root.taskId, ses.modelData.id)
-                }
+        }
+        Text {
+            visible: !root._editId
+            Layout.minimumHeight: Theme.px(24)
+            Layout.minimumWidth: Theme.px(24)
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
+            text: "×"
+            color: removeCA.hovered || removeCA.keyboardFocused ? Theme.danger : Theme.textMuted
+            font.pixelSize: Theme.fsSm
+            ClickArea {
+                id: removeCA
+                enabled: !ses.modelData.worklogPending
+                label: I18n.t("local.sessions.remove")
+                tip: ses.modelData.worklogSeconds > 0 ? I18n.t("worklog.localOnly") : label
+                onActivated: AppController.removeTaskSession(root.taskId, ses.modelData.id)
             }
         }
     }
 
     Text {
         objectName: "task-doc-session-add"
+        Layout.minimumHeight: Theme.px(24)
+        verticalAlignment: Text.AlignVCenter
         visible: (root._open || !root.sessions.length) && root._editId === ""
         textFormat: Text.PlainText
         text: "+ " + I18n.t("local.sessions.add")
-        color: addCA.hovered ? Theme.text : Theme.textDim
+        color: addCA.hovered || addCA.keyboardFocused ? Theme.text : Theme.textMuted
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsXs
-        ClickArea { id: addCA; label: parent.text; onActivated: { root._open = true; root._editId = "new"; } }
+        ClickArea { id: addCA; label: parent.text; onActivated: root.beginEdit("new") }
     }
-    DesktopField {
-        id: newField
-        objectName: "task-doc-session-new"
-        visible: root._editId === "new"
+    GridLayout {
+        id: sessionForm
+        objectName: "task-session-form"
         Layout.fillWidth: true
-        placeholderText: I18n.t("local.sessions.ph")
-        placeholderTextColor: Theme.textDim
-        font.family: Theme.fontUi
-        font.pixelSize: Theme.fsXs
-        color: Theme.text
-        leftPadding: Theme.spXs
-        background: Rectangle { radius: Theme.radiusSm; color: Theme.panel2; border.width: 1; border.color: Theme.focusRing }
-        onVisibleChanged: if (visible) { text = ""; forceActiveFocus(); }
-        onAccepted: if (root._apply(text, "new")) root._editId = ""
-        Keys.onEscapePressed: root._editId = ""
+        visible: !!root._editId
+        columns: root.width >= Theme.px(520) && !root._changed ? 2 : 1
+        rowSpacing: Theme.spXs
+        columnSpacing: Theme.spSm
+        onHeightChanged: if (visible && root._editId) root.revealRequested(sessionForm)
+        DesktopField {
+            id: newField
+            objectName: root._editId === "new" ? "task-doc-session-new" : "task-doc-session-edit"
+            visible: !!root._editId
+            Layout.fillWidth: true
+            Accessible.name: root._editId === "new" ? I18n.t("local.sessions.add") : I18n.t("local.sessions.editTip")
+            placeholderText: I18n.t("local.sessions.ph")
+            placeholderTextColor: Theme.textDim
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            color: Theme.text
+            leftPadding: Theme.spXs
+            background: Rectangle { radius: Theme.radiusSm; color: Theme.panel2; border.width: 1; border.color: Theme.focusRing }
+            onTextChanged: if (root._form && !inputMethodComposing) stashTimer.restart()
+            onActiveFocusChanged: if (!activeFocus) root.stash()
+            onAccepted: root.submit()
+            Keys.onEscapePressed: root.handleBack()
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: root._changed
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            text: I18n.t("ticket.session.changed")
+            color: Theme.warning
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+        }
+        RowLayout {
+            visible: !!root._editId
+            Layout.fillWidth: sessionForm.columns === 1
+            spacing: Theme.spXs
+            PillButton {
+                objectName: "task-session-submit"
+                small: true
+                primary: true
+                text: I18n.t(root._changed ? "ticket.session.new" : "common.save")
+                enabled: !!newField.text.trim()
+                onClicked: {
+                    if (root._changed && Form.current(AppController, root._form)) {
+                        if (root._apply(newField.text, "new")) root.dismiss(false);
+                    } else root.submit();
+                }
+            }
+            PillButton {
+                small: true
+                text: I18n.t("common.cancel")
+                onClicked: root.dismiss(false)
+            }
+        }
     }
 }

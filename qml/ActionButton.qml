@@ -35,7 +35,7 @@ Rectangle {
     }
 
     implicitWidth: label.implicitWidth + 2 * Theme.spXl
-    implicitHeight: 30
+    implicitHeight: Theme.px(30)
     radius: Theme.radiusMd
     opacity: !enabled ? 0.45 : (busy ? 0.75 : 1)
     // Outlined (DG-005): the primary action has the brighter line.
@@ -59,6 +59,8 @@ Rectangle {
     Text {
         id: label
         anchors.centerIn: parent
+        width: Math.min(implicitWidth, Math.max(0, btn.width - 2 * Theme.spMd))
+        elide: Text.ElideRight
         textFormat: Text.PlainText
         text: btn.shownText
         font.family: Theme.fontUi
@@ -73,6 +75,7 @@ Rectangle {
         // A slow pulse says "working" without a spinner asset.
         SequentialAnimation on opacity {
             running: btn.busy && btn.visible && AppController.appActive && !Theme.reducedMotion
+                && (!btn.Window.window || (btn.Window.window.visible && btn.Window.window.visibility !== Window.Minimized))
             loops: Animation.Infinite
             onRunningChanged: if (!running) label.opacity = 1
             NumberAnimation { to: 0.45; duration: Theme.durPulse; easing.type: Theme.easePulse }

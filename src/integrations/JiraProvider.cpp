@@ -499,6 +499,21 @@ QVector<ExternalStatus> parseJiraProjectStatuses(const QByteArray& json, const Q
   return out;
 }
 
+QString parseJiraEpicLinkField(const QByteArray& fieldsJson) {
+  QString key;
+  for(const auto& item : QJsonDocument::fromJson(fieldsJson).array()) {
+    const auto field = item.toObject();
+    if(tickets::isEpicField(field)) {
+      const auto id = tickets::text(field, "id");
+      if(!key.isEmpty() || !id.startsWith(QStringLiteral("customfield_")) || !id.mid(12).toULongLong()) {
+        return {};
+      }
+      key = id;
+    }
+  }
+  return key;
+}
+
 QString parseJiraSprintField(const QByteArray& fieldsJson) {
   for(const QJsonValue& v : QJsonDocument::fromJson(fieldsJson).array()) {
     const QJsonObject f = v.toObject();
@@ -629,7 +644,8 @@ QVector<ExternalTask> parseJiraIssues(const QByteArray& json,
                                       const QString& baseUrl,
                                       const QString& sprintField,
                                       const QStringList& pointsFields,
-                                      const QStringList& checklistFields) {
+                                      const QStringList& checklistFields,
+                                      const QString& epicLinkField) {
   QVector<ExternalTask> out;
   const QJsonDocument doc = QJsonDocument::fromJson(json);
   if(!doc.isObject()) {
@@ -666,7 +682,14 @@ QVector<ExternalTask> parseJiraIssues(const QByteArray& json,
     t.dueAt = parseTrackerTimestamp(fields.value(QStringLiteral("duedate")), &t.dueHasTime);
     t.assignee = fields.value(QStringLiteral("assignee")).toObject().value(QStringLiteral("displayName")).toString();
     t.author = fields.value(QStringLiteral("reporter")).toObject().value(QStringLiteral("displayName")).toString();
-    t.issueType = fields.value(QStringLiteral("issuetype")).toObject().value(QStringLiteral("name")).toString();
+    const auto issueType = fields.value(QStringLiteral("issuetype")).toObject();
+    t.issueType = issueType.value(QStringLiteral("name")).toString();
+    if(tickets::jiraEpic(issueType)) {
+      t.details.insert(QStringLiteral("isEpic"), true);
+    }
+    if(issueType.value(QStringLiteral("subtask")).toBool() || issueType.value(QStringLiteral("hierarchyLevel")).toInt() < 0) {
+      t.details.insert(QStringLiteral("isSubtask"), true);
+    }
     t.project = sanitizeProject(fields.value(QStringLiteral("project")).toObject().value(QStringLiteral("key")).toString());
     // Jira's sprint is an instance-specific custom field; the fix version is the
     // one milestone-shaped field every site has.
@@ -757,7 +780,14 @@ QVector<ExternalTask> parseJiraIssues(const QByteArray& json,
     // one it is part of, its sub-tasks, and its links each with the label
     // Jira reads it by from here ("blocks", "is blocked by", "relates to").
     {
-      const QJsonObject parent = jiraLinkedIssue(fields.value(QStringLiteral("parent")).toObject(), site);
+      auto parent = jiraLinkedIssue(fields.value(QStringLiteral("parent")).toObject(), site);
+      if(parent.isEmpty() && !epicLinkField.isEmpty()) {
+        const auto key = fields.value(epicLinkField).toString().trimmed().toUpper();
+        if(tickets::jiraKey(key.section(QChar('-'), 0, 0), key) && key != t.externalId) {
+          parent = jiraLinkedIssue(QJsonObject{{QStringLiteral("key"), key}}, site);
+          parent.insert(QStringLiteral("issueType"), QStringLiteral("Epic"));
+        }
+      }
       if(!parent.isEmpty()) {
         t.details.insert(QStringLiteral("parent"), parent);
       }
@@ -1071,6 +1101,7 @@ constexpr qint64 kJiraSettingsRefreshSecs = 5 * 60;
 struct JiraSiteCache {
   FetchBackoff backoff;
   QSet<QString> projects;
+  QString epicLinkField;
   QString sprintField;
   QStringList pointsFields;
   QStringList checklistFields;
@@ -1449,6 +1480,7 @@ void JiraProvider::pullTasks() {
   JiraSiteCache& site = siteCache(m_baseUrl);
   const QDateTime now = siteNow();
   if(!site.backoff.due(QStringLiteral("field"), now, kJiraDaySecs)) {
+    m_epicLinkField = site.epicLinkField;
     m_sprintField = site.sprintField;
     m_pointsFields = site.pointsFields;
     m_checklistFields = site.checklistFields;
@@ -1466,12 +1498,14 @@ void JiraProvider::pullTasks() {
     JiraSiteCache& c = siteCache(key);
     if(r.ok) {
       c.backoff.succeeded(QStringLiteral("field"), siteNow());
+      c.epicLinkField = parseJiraEpicLinkField(r.body);
       c.sprintField = parseJiraSprintField(r.body);
       c.pointsFields = parseJiraStoryPointsFields(r.body);
       c.checklistFields = smartchecklist::parseJiraChecklistFields(r.body);
     } else {
       c.backoff.failed(QStringLiteral("field"), r.error);
     }
+    m_epicLinkField = c.epicLinkField;
     m_sprintField = c.sprintField;
     m_pointsFields = c.pointsFields;
     m_checklistFields = c.checklistFields;
@@ -1495,6 +1529,9 @@ void JiraProvider::pullPage(const QString& cursor, int startAt) {
   // returns only ids); the parser needs exactly these. `comment` stays out on
   // purpose — it would inline every comment body of all 100 issues.
   QStringList fields = jiraIssueFields();
+  if(m_deployment == JiraDeployment::Server && !m_epicLinkField.isEmpty()) {
+    fields.append(m_epicLinkField);
+  }
   if(!m_sprintField.isEmpty()) {
     fields.append(m_sprintField);
   }
@@ -1529,12 +1566,13 @@ void JiraProvider::pullPage(const QString& cursor, int startAt) {
   const QString site = m_baseUrl;
   const bool server = m_deployment == JiraDeployment::Server;
   const QString sprintField = m_sprintField;
+  const QString epicLinkField = m_epicLinkField;
   const QStringList pointsFields = m_pointsFields;
   const QStringList checklistFields = m_checklistFields;
   send("POST",
        searchPath,
        QJsonDocument(payload).toJson(QJsonDocument::Compact),
-       [this, site, server, startAt, sprintField, pointsFields, checklistFields](const ApiResult& r) {
+       [this, site, server, startAt, sprintField, pointsFields, checklistFields, epicLinkField](const ApiResult& r) {
          if(!r.ok) {
            if(m_pullPage > 0) {
              // Pages already in hand are real issues; discarding them because the
@@ -1556,7 +1594,7 @@ void JiraProvider::pullPage(const QString& cursor, int startAt) {
            emit pullFailed(r.status, r.error);
            return;
          }
-         const QVector<ExternalTask> page = parseJiraIssues(r.body, site, sprintField, pointsFields, checklistFields);
+         const QVector<ExternalTask> page = parseJiraIssues(r.body, site, sprintField, pointsFields, checklistFields, epicLinkField);
          m_pulled += page;
          ++m_pullPage;
 
@@ -1739,6 +1777,9 @@ void JiraProvider::lookUpIssues(const QStringList& externalIds) {
   // The site's sprint and story-point fields too: the parser reads them, and
   // an issue looked up lost its sprint and points until the next pull.
   QStringList fields = jiraIssueFields();
+  if(m_deployment == JiraDeployment::Server && !m_epicLinkField.isEmpty()) {
+    fields.append(m_epicLinkField);
+  }
   if(!m_sprintField.isEmpty()) {
     fields.append(m_sprintField);
   }
@@ -1748,19 +1789,20 @@ void JiraProvider::lookUpIssues(const QStringList& externalIds) {
                         QStringLiteral("&properties=") + smartchecklist::propertyKey();
   const QString site = m_baseUrl;
   const QString sprintField = m_sprintField;
+  const QString epicLinkField = m_epicLinkField;
   const QStringList pointsFields = m_pointsFields;
   const QStringList checklistFields = m_checklistFields;
   for(const QString& key : externalIds) {
     send("GET",
          QStringLiteral("/issue/") + key + query,
          {},
-         [this, state, key, site, sprintField, pointsFields, checklistFields](const ApiResult& r) {
+         [this, state, key, site, sprintField, pointsFields, checklistFields, epicLinkField](const ApiResult& r) {
            if(r.ok) {
              // A single issue has the shape of one entry of a search answer.
              QJsonObject wrapped;
              wrapped.insert(QStringLiteral("issues"), QJsonArray{QJsonDocument::fromJson(r.body).object()});
-             state->found +=
-                 parseJiraIssues(QJsonDocument(wrapped).toJson(QJsonDocument::Compact), site, sprintField, pointsFields, checklistFields);
+             state->found += parseJiraIssues(
+                 QJsonDocument(wrapped).toJson(QJsonDocument::Compact), site, sprintField, pointsFields, checklistFields, epicLinkField);
            } else if(r.status == 404) {
              state->missing.append(key);
            }

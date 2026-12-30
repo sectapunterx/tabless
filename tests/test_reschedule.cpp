@@ -18,6 +18,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 namespace {
 
 const QDate kDay(2031, 3, 12);  // a Wednesday
@@ -374,6 +376,16 @@ TEST_F(RescheduleTest, DeepWorkUsesExpandedMeetingsAndKeepsIndependentReservatio
   weekly.start = 10;
   weekly.end = 11;
   app_->events()->reset({weekly});
+  const auto proposals = app_->deepWorkSummary(kDay).value("slots").toList();
+  bool capped = false;
+  for(const QVariant& value : proposals) {
+    const auto slot = value.toMap();
+    const double from = slot.value("start").toDouble();
+    const double end = slot.value("end").toDouble();
+    EXPECT_DOUBLE_EQ(slot.value("reserveEnd").toDouble(), std::min(end, from + 2.0));
+    capped |= end - from > 2.0;
+  }
+  EXPECT_TRUE(capped);
   EXPECT_FALSE(app_->protectFocusBlock(kDay, 9.0, 11.0));
   EXPECT_TRUE(app_->protectFocusBlock(kDay, 11.0, 13.0));
   EXPECT_FALSE(app_->protectFocusBlock(kDay, 11.0, 13.0));

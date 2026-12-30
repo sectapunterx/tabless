@@ -17,6 +17,9 @@ TestCase {
 
     Item { id: host; anchors.fill: parent }
 
+    // A read-only preview has no editable source, so its checkboxes
+    // deliberately stay out of the Tab path.
+    TextEdit { id: sourceText; visible: false; textFormat: TextEdit.PlainText }
     MdDocument {
         id: doc
         palette: ({ "text": "#ffffff", "link": "#4488ff" })
@@ -25,6 +28,7 @@ TestCase {
         id: mdView
         width: 400; height: 200
         document: doc
+        editorDocument: sourceText.textDocument
     }
 
     function make(qml) {
@@ -70,20 +74,28 @@ TestCase {
         te.close();
     }
 
-    // DES-25: the link keeps accentStrong and shows hover with an underline.
+    // Existing tickets are read in TaskDocument. Test the link in the
+    // real cached comment row, without contacting or opening the tracker.
     function test_comment_link_keeps_its_colour_and_is_named() {
-        const te = make('import TodoCpp; TaskEditor { }');
-        te.showFor(AppController.newTaskDraft("todo"));
-        te._comments = [{ author: "ann", url: "https://example.com/c/1", body: "hi" }];
-        let link = null;
-        tryVerify(() => (link = findChild(te.contentItem, "te-comment-link")) !== null, 1000);
+        const panel = make('import TodoCpp; TaskTrackerComments { width: 460 }');
+        panel.taskId = "no-such-ticket";
+        panel._cached = {comments:[{author:"ann", url:"https://tracker.example.invalid/c/1", body:"hi"},
+                                    {author:"max", url:"javascript:alert(1)", body:"second"}], total:2};
+        waitForRendering(panel);
+        const first = findChild(panel, "task-doc-comment-0");
+        const link = findChild(first, "task-doc-comment-link");
+        verify(!!link && link.visible);
         compare(String(link.color), String(Theme.accentStrong));
         verify(!link.font.underline, "underlined at rest");
         const ca = clickAreaIn(link);
-        verify(ca !== null);
+        onTabPathAndNamed(ca, "comment link");
         compare(ca.Accessible.role, Accessible.Link);
-        verify(String(ca.Accessible.name).indexOf("ann") >= 0, "name: " + ca.Accessible.name);
-        te.close();
+        verify(String(ca.Accessible.name).indexOf("ann") >= 0);
+        ca.forceActiveFocus(Qt.TabFocusReason);
+        tryVerify(() => link.font.underline);
+        compare(String(link.color), String(Theme.accentStrong));
+        const second = findChild(panel, "task-doc-comment-1");
+        verify(!findChild(second, "task-doc-comment-link").visible);
     }
 
     // ── EventEditor (DG-120: the panel) ───────────────────────────────
@@ -108,7 +120,8 @@ TestCase {
 
     function test_markdown_task_box_is_a_named_checkbox() {
         const view = mdView;
-        doc.text = "- [ ] ship the release\n";
+        sourceText.text = "- [ ] ship the release\n";
+        doc.text = sourceText.text;
         doc.flush();
         let box = null;
         tryVerify(() => (box = findChild(view, "mdTaskClick")) !== null, 1000);
@@ -116,6 +129,11 @@ TestCase {
         compare(box.Accessible.role, Accessible.CheckBox);
         verify(!box.checked);
         compare(box.Accessible.name, "ship the release");
+        box.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        tryCompare(sourceText, "text", "- [x] ship the release\n");
+        sourceText.undo();
+        compare(sourceText.text, "- [ ] ship the release\n");
     }
 
     // ── Swatches ────────────────────────────────────────────────────────

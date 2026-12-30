@@ -10,15 +10,20 @@
 #include "integrations/ProviderRegistry.h"
 #include "integrations/ReplyError.h"
 #include "integrations/RestIssueProvider.h"
+#include "integrations/ReviewThreadState.h"
 #include "integrations/SecretStore.h"
 #include "integrations/StatusMap.h"
+#include "integrations/TrackerAccess.h"
 #include "integrations/TrackerConnections.h"
 #include "integrations/TrelloProvider.h"
 #include "net/FeatureGate.h"
 #include "platform/Paths.h"
+#include "storage/LocalReset.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QFile>
+#include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QRegularExpression>
 #include <QTemporaryDir>
@@ -450,6 +455,46 @@ class CredentialTest : public ::testing::Test {
   const QString address = QStringLiteral("tabless.integrations/jira/token");
 };
 }  // namespace
+
+TEST_F(CredentialTest, ExplicitLocalResetNeverReusesOrDeletesThePreviousPrimaryAccount) {
+  const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  QFile scope(dir.filePath(heap::storage::kCredentialScopeFile));
+  ASSERT_TRUE(scope.open(QIODevice::WriteOnly));
+  ASSERT_EQ(scope.write(id.toLatin1()), id.size());
+  scope.close();
+  writeLegacy();
+  fake->items.insert(address, "previous");
+  const auto old = QStringLiteral("lowkey.integrations/jira/token");
+  fake->items.insert(old, "older");
+  const auto fresh = QStringLiteral("tabless.integrations.") + id + QStringLiteral("/jira/token");
+  fake->delayRead = true;
+  store->load({{jira, token}}, {});
+  ASSERT_TRUE(store->busy());
+  ASSERT_TRUE(fake->deferred);
+  fake->deferred();
+  EXPECT_FALSE(store->busy());
+  EXPECT_FALSE(store->has(jira, token));
+  store->setValue(jira, token, "new");
+  EXPECT_EQ(fake->items.value(fresh), "new");
+  store->remove(jira, token);
+  EXPECT_FALSE(fake->items.contains(fresh));
+  EXPECT_EQ(fake->items.value(address), "previous");
+  EXPECT_EQ(fake->items.value(old), "older");
+  QFile legacy(path);
+  ASSERT_TRUE(legacy.open(QIODevice::ReadOnly));
+  EXPECT_TRUE(legacy.readAll().contains("old-local"));
+}
+
+TEST_F(CredentialTest, DamagedFreshIdentityNeverFallsBackToSavedCredentials) {
+  QFile scope(dir.filePath(heap::storage::kCredentialScopeFile));
+  ASSERT_TRUE(scope.open(QIODevice::WriteOnly));
+  ASSERT_GT(scope.write("incomplete"), 0);
+  scope.close();
+  writeLegacy();
+  EXPECT_FALSE(store->usingKeychain());
+  store->load({{jira, token}}, {});
+  EXPECT_FALSE(store->has(jira, token));
+}
 
 TEST_F(CredentialTest, ConnectionKeysNeverAliasAndLateReadsCannotResurrectAnOldToken) {
   const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -2695,6 +2740,12 @@ TEST_F(PagingWalk, ReviewRepliesAreBoundToOneOpenRequestThreadAndRevision) {
   EXPECT_FALSE(error.isEmpty()) << "permission to comment does not imply permission to resolve";
   EXPECT_EQ(writes(srv), 0);
   draft.insert(QStringLiteral("action"), QStringLiteral("reply"));
+  draft.insert("lastStamp", heap::review::threads::stamp("The note I read"));
+  srv.route(mr + "/discussions/t8", {200, R"({"id":"t8","notes":[{"id":15,"body":"An edit after I read the note"}]})", {}});
+  send();
+  EXPECT_EQ(error, "review.changed");
+  EXPECT_EQ(writes(srv), 0);
+  srv.route(mr + "/discussions/t8", {200, R"({"id":"t8","notes":[{"id":15,"body":"The note I read"}]})", {}});
   send();
   EXPECT_TRUE(error.isEmpty()) << error.toStdString();
   EXPECT_EQ(writes(srv), 1);
@@ -2938,6 +2989,1489 @@ TEST_F(PagingWalk, GithubReplyCheckPinsTheTailAcrossPagesAndNeverFollowsACursorA
   }
   check(longThread, "review.replyLimit");
   check({{200, recent, {}}, {404, "{}", {}}}, "review.replyPage");
+}
+
+namespace {
+
+QJsonObject readReviewPage(const QString& id,
+                           int page,
+                           const QJsonValue& total,
+                           const heap::testing::FakeHttpServer::Response& response,
+                           bool success = true,
+                           const QString& failure = {}) {
+  heap::testing::FakeHttpServer server;
+  const bool lab = id == QLatin1String("gitlab");
+  const QByteArray path = lab ? "GET /api/v4/projects/acme%2Fapp/merge_requests/8" : "GET /repos/acme/app/pulls/8";
+  const auto files = path + (lab ? "/diffs" : "/files");
+  const QByteArray version = lab ? R"({"iid":8,"state":"opened","sha":"abc","target_branch":"main"})"
+                                 : R"({"number":8,"state":"open","head":{"sha":"abc"},"base":{"sha":"base","ref":"main"}})";
+  auto metadata = QJsonDocument::fromJson(version).object();
+  metadata.insert(lab ? "changes_count" : "changed_files", total);
+  // A forge can calculate the total asynchronously. It is not a new patch.
+  server.routeSequence(path, {{200, QJsonDocument(metadata).toJson(), {}}, {200, version, {}}});
+  server.route(files, response);
+  RestIssueProvider provider(forgeAt(id));
+  provider.setConfig({{"host", server.base()}, {"token", "tok"}});
+  ExternalTask review;
+  review.providerId = id;
+  review.project = QStringLiteral("acme/app");
+  review.externalId = lab ? QStringLiteral("!8") : QStringLiteral("8");
+  review.url = server.base() + (lab ? QStringLiteral("/acme/app/-/merge_requests/8") : QStringLiteral("/acme/app/pull/8"));
+  review.details = QJsonObject{{"kind", lab ? "mr" : "pr"}, {"headSha", "abc"}};
+  bool answered = false;
+  QJsonObject result;
+  provider.reviewPage(review, page, [&](const QJsonValue& data, const QString& error) {
+    EXPECT_EQ(error.isEmpty(), success) << error.toStdString();
+    if(!failure.isEmpty()) {
+      EXPECT_EQ(error, failure);
+    }
+    EXPECT_FALSE(answered);
+    result = data.toObject();
+    answered = true;
+  });
+  EXPECT_TRUE(heap::testing::waitFor(answered));
+  EXPECT_EQ(writes(server), 0);
+  EXPECT_EQ(server.lastRequest(files).query, "per_page=50&page=" + QByteArray::number(page));
+  if(success) {
+    EXPECT_EQ(server.requests().size(), 3);
+    EXPECT_EQ(result.value("head").toString(), "abc");
+    EXPECT_EQ(result.value("page").toInt(), page);
+  } else {
+    EXPECT_TRUE(result.isEmpty());
+  }
+  return result;
+}
+
+}  // namespace
+
+TEST_F(PagingWalk, ReviewPageGitlabDistinguishesUnavailableCodeFromAChangeWithoutText) {
+  const QByteArray files = R"([
+    {"new_path":"a","old_path":"prior","renamed_file":true,"collapsed":true,"too_large":true},
+    {"new_path":"b","collapsed":true,"generated_file":true},
+    {"new_path":"c","old_path":"original","renamed_file":true},
+    {"new_path":"d","a_mode":"100644","b_mode":"100755"},
+    {"new_path":"e","new_file":true,"a_mode":"0","b_mode":"100644"},
+    {"new_path":"f","old_path":"before","renamed_file":true,"collapsed":true,"diff":"@@ -8 +8 @@\n-old\n+new\n"}
+  ])";
+  const auto page = readReviewPage("gitlab", 1, "6", {200, files, {}});
+  const auto entries = page.value("files").toArray();
+  ASSERT_EQ(entries.size(), 6);
+  EXPECT_EQ(entries[0].toObject().value("reason").toString(), "tooLarge");
+  EXPECT_EQ(entries[0].toObject().value("oldPath").toString(), "prior");
+  EXPECT_EQ(entries[1].toObject().value("reason").toString(), "collapsed");
+  EXPECT_TRUE(entries[1].toObject().value("generated").toBool());
+  EXPECT_EQ(entries[2].toObject().value("reason").toString(), "renamed");
+  EXPECT_EQ(entries[3].toObject().value("reason").toString(), "mode");
+  EXPECT_EQ(entries[4].toObject().value("reason").toString(), "unavailable");
+  EXPECT_FALSE(entries[4].toObject().contains("added"));
+  EXPECT_EQ(entries[5].toObject().value("reason").toString(), "");
+  EXPECT_EQ(entries[5].toObject().value("oldPath").toString(), "before");
+  EXPECT_EQ(entries[5].toObject().value("patch").toString(), "@@ -8 +8 @@\n-old\n+new\n");
+  EXPECT_EQ(page.value("totalFiles").toInt(), 6);
+  EXPECT_FALSE(page.value("next").toBool());
+  EXPECT_FALSE(page.value("limited").toBool());
+}
+
+TEST_F(PagingWalk, ReviewPageFlagsShortHunksAndMismatchedTotalsWithoutLosingAvailableLines) {
+  const QByteArray files = R"([
+    {"new_path":"a","diff":"@@ -1 +1,2 @@\n-old\n+one\n"},
+    {"new_path":"b","diff":"@@ -0,0 +1 @@\r\n+new\r\n\\ No newline at end of file"},
+    {"new_path":"c","diff":"@@ -10,2 +11,2 @@\n before\n-was\n+now\n@@ -24 +25,0 @@\n-gone"},
+    {"new_path":"d","diff":"@@ -1 +1 @@\n-old\n+new\n","truncated":true}
+  ])";
+  const auto page = readReviewPage("gitlab", 1, 4, {200, files, {}});
+  EXPECT_TRUE(page.value("partial").toBool());
+  EXPECT_FALSE(page.value("limited").toBool());
+  EXPECT_FALSE(page.contains("mode"));
+  const auto entries = page.value("files").toArray();
+  ASSERT_EQ(entries.size(), 4);
+  EXPECT_TRUE(entries[0].toObject().value("partial").toBool());
+  EXPECT_TRUE(entries[0].toObject().value("patch").toString().contains("+one"));
+  EXPECT_FALSE(entries[1].toObject().value("partial").toBool());
+  EXPECT_FALSE(entries[2].toObject().value("partial").toBool());
+  EXPECT_TRUE(entries[3].toObject().value("partial").toBool());
+  const QByteArray github = R"([{"filename":"src/a","patch":"@@ -1 +1 @@\n-old\n+new\n","additions":4,"deletions":1}])";
+  const auto first = readReviewPage("github", 1, 1, {200, github, {}}).value("files").toArray().first().toObject();
+  EXPECT_EQ(first.value("name").toString(), "a");
+  EXPECT_TRUE(first.value("partial").toBool());
+  EXPECT_FALSE(first.contains("readOnly"));
+}
+
+TEST_F(PagingWalk, ReviewPageEnforcesADecodedBudgetOnBothForges) {
+  // Keep the deflate ratio below Qt's own 40:1 threshold for replies over
+  // 10 MiB. Otherwise decompression fails before our byte cap is exercised.
+  constexpr auto limit = 16 * 1024 * 1024;
+  QByteArray data;
+  data.reserve(limit + 1);
+  for(int row = 0; data.size() <= limit; ++row) {
+    data += QByteArray::number(row);
+    data += "  + auto status = request.currentState();\n";
+  }
+  const auto compressed = qCompress(data.left(limit + 1), 1).mid(4);
+  ASSERT_GT(compressed.size(), limit / 40);
+  ASSERT_LT(compressed.size(), limit);
+  readReviewPage("gitlab", 1, 1, {200, compressed, {{"Content-Encoding", "deflate"}}}, false, "review.pageLimit");
+  readReviewPage("github", 1, 1, {413, R"({"message":"private response"})", {}}, false, "review.pageLimit");
+}
+
+TEST_F(PagingWalk, ReviewPageUsesServerPageSizeAndReportsACappedList) {
+  const QByteArray files = R"([{"new_path":"a"},{"new_path":"b"}])";
+  const auto first = readReviewPage("gitlab", 1, "", {200, files, {{"X-Per-Page", "2"}, {"X-Total", "4"}, {"X-Next-Page", "2"}}});
+  EXPECT_EQ(first.value("totalFiles").toInt(), 4);
+  EXPECT_EQ(first.value("perPage").toInt(), 2);
+  EXPECT_TRUE(first.value("next").toBool());
+  EXPECT_FALSE(first.value("limited").toBool());
+  const auto last =
+      readReviewPage("gitlab", 2, "1000+", {200, files, {{"X-Page", "2"}, {"X-Per-Page", "2"}, {"X-Total", "4"}, {"X-Next-Page", ""}}});
+  EXPECT_FALSE(last.contains("totalFiles"));
+  EXPECT_FALSE(last.value("next").toBool());
+  EXPECT_TRUE(last.value("limited").toBool());
+  const auto partial = readReviewPage("gitlab", 1, "7", {200, files, {{"X-Per-Page", "2"}, {"X-Total", "4"}, {"X-Total-Pages", "2"}}});
+  EXPECT_EQ(partial.value("totalFiles").toInt(), 7);
+  EXPECT_TRUE(partial.value("next").toBool());
+  EXPECT_TRUE(partial.value("limited").toBool());
+}
+
+TEST_F(PagingWalk, ReviewPageGithubHonoursLinkAndStopsAtTheFilesLimit) {
+  const QByteArray one = R"([{"filename":"new","previous_filename":"old","status":"renamed","additions":1,"deletions":0}])";
+  const auto first = readReviewPage("github", 1, {}, {200, one, {{"Link", R"(<https://else.invalid/?page=2>; rel="next")"}}});
+  EXPECT_TRUE(first.value("next").toBool());
+  const auto files = first.value("files").toArray();
+  ASSERT_EQ(files.size(), 1);
+  EXPECT_EQ(files[0].toObject().value("oldPath").toString(), "old");
+  EXPECT_EQ(files[0].toObject().value("reason").toString(), "unavailable");
+  EXPECT_EQ(files[0].toObject().value("added").toInt(-1), 1);
+  EXPECT_EQ(files[0].toObject().value("removed").toInt(-1), 0);
+  QJsonArray rows;
+  for(int i = 0; i < 50; ++i) {
+    rows.append(QJsonObject{{"filename", QString::number(i)}});
+  }
+  const auto full = QJsonDocument(rows).toJson();
+  const auto known = readReviewPage("github", 1, 50, {200, full, {}});
+  EXPECT_FALSE(known.value("next").toBool());
+  EXPECT_FALSE(known.value("limited").toBool());
+  const auto unknown = readReviewPage("github", 1, {}, {200, full, {}});
+  EXPECT_TRUE(unknown.value("next").toBool());
+  const auto last = readReviewPage("github", 60, 3050, {200, full, {{"Link", R"(<https://else.invalid/?page=61>; rel="next")"}}});
+  EXPECT_EQ(last.value("totalFiles").toInt(), 3050);
+  EXPECT_FALSE(last.value("next").toBool());
+  EXPECT_TRUE(last.value("limited").toBool());
+}
+
+TEST_F(PagingWalk, ReviewPageRefusesMisdirectedOrAmbiguousRowsAndPreservesReadErrors) {
+  const QByteArray one = R"([{"new_path":"a"}])";
+  readReviewPage("gitlab", 2, {}, {200, one, {{"X-Page", "1"}}}, false);
+  readReviewPage("gitlab", 1, {}, {200, one, {{"X-Next-Page", "4"}}}, false);
+  readReviewPage("gitlab", 1, {}, {200, R"([{"new_path":"a"},{"new_path":"a"}])", {}}, false);
+  readReviewPage("gitlab", 1, {}, {503, R"({"message":"temporarily unavailable"})", {}}, false);
+}
+
+namespace {
+
+struct ReviewFileCase {
+  heap::testing::FakeHttpServer server;
+  RestIssueProvider provider{forgeAt("gitlab")};
+  ExternalTask review;
+  const QByteArray subject = "GET /api/v4/projects/acme%2Fapp/merge_requests/8";
+  const QByteArray diff = subject + "/diffs";
+  const QByteArray raw = subject + "/changes";
+  const QByteArray collapsed = R"([{"new_path":"new.cpp","old_path":"old.cpp","collapsed":true,"renamed_file":true,"diff":""}])";
+  const QString url = server.base() + "/acme/app/-/merge_requests/8";
+  QJsonObject metadata = {{"iid", 8},
+                          {"state", "opened"},
+                          {"sha", "abc"},
+                          {"target_branch", "main"},
+                          {"web_url", url},
+                          {"diff_refs", QJsonObject{{"head_sha", "abc"}, {"base_sha", "base"}, {"start_sha", "start"}}}};
+  QJsonObject response = metadata;
+  QJsonObject options{{"requestId", "read-1"},
+                      {"path", "new.cpp"},
+                      {"oldPath", "old.cpp"},
+                      {"patch", ""},
+                      {"reason", "collapsed"},
+                      {"head", "abc"},
+                      {"base", "base"},
+                      {"start", "start"},
+                      {"target", "main"}};
+
+  ReviewFileCase() {
+    review.url = url;
+    review.providerId = "gitlab";
+    review.project = "acme/app";
+    review.externalId = "!8";
+    review.details = QJsonObject{{"kind", "mr"}, {"headSha", "abc"}};
+    provider.setConfig({{"host", server.base()}, {"token", "tok"}});
+    response["changes"] =
+        QJsonArray{QJsonObject{{"old_path", "unrelated.txt"}, {"new_path", "unrelated.txt"}, {"diff", "@@ -8 +8 @@\n-private\n+else"}},
+                   QJsonObject{{"old_path", "old.cpp"}, {"new_path", "new.cpp"}, {"diff", "@@ -3 +3 @@\n-old\n+new\n"}}};
+    server.route(subject, {200, QJsonDocument(metadata).toJson(), {}});
+    server.route(diff, {200, collapsed, {}});
+    server.route(raw, {200, QJsonDocument(response).toJson(), {}});
+  }
+
+  QJsonObject read(const QString& failure = {}, int stopAfter = 99) {
+    QJsonObject result;
+    bool answered = false;
+    provider.collapsedReviewFile(
+        review,
+        2,
+        options,
+        [this, stopAfter] {
+          return server.requests().size() < stopAfter;
+        },
+        [&](const QJsonValue& value, const QString& error) {
+          EXPECT_FALSE(answered);
+          if(failure.isEmpty()) {
+            EXPECT_TRUE(error.isEmpty()) << error.toStdString();
+          } else {
+            EXPECT_TRUE(error.startsWith(failure)) << error.toStdString();
+            EXPECT_TRUE(value.toObject().isEmpty());
+          }
+          result = value.toObject();
+          answered = true;
+        });
+    EXPECT_TRUE(heap::testing::waitFor(answered, 15000));
+    EXPECT_EQ(writes(server), 0);
+    return result;
+  }
+
+  int rawReads() const {
+    return static_cast<int>(queriesOf(server, raw.mid(4)).size());
+  }
+};
+
+}  // namespace
+
+TEST_F(PagingWalk, ReviewFileLoadsOnlyTheRequestedCollapsedFileUsingReadAccess) {
+  ReviewFileCase c;
+  const auto file = c.read();
+  EXPECT_EQ(c.rawReads(), 1);
+  EXPECT_EQ(c.server.lastRequest(c.diff).query, "per_page=50&page=2");
+  EXPECT_EQ(c.server.lastRequest(c.raw).query, "access_raw_diffs=true");
+  EXPECT_EQ(c.server.requests().size(), 5);
+  EXPECT_EQ(file.value("path").toString(), "new.cpp");
+  EXPECT_EQ(file.value("oldPath").toString(), "old.cpp");
+  EXPECT_EQ(file.value("patch").toString(), "@@ -3 +3 @@\n-old\n+new\n");
+  EXPECT_EQ(file.value("reason").toString(), "");
+  EXPECT_FALSE(QJsonDocument(file).toJson().contains("private"));
+  for(const auto* key : {"base", "start", "target", "head"}) {
+    EXPECT_EQ(file.value(key), c.options.value(key));
+  }
+}
+
+TEST_F(PagingWalk, ReviewFileChecksTheSourceBeforeAttemptingTheLargeRead) {
+  ReviewFileCase c;
+  c.options["reason"] = "tooLarge";
+  c.read("review.changed");
+  c.options["reason"] = "collapsed";
+  c.options["patch"] = "already visible";
+  c.read("review.changed");
+  c.options["patch"] = "";
+  c.options["head"] = "other";
+  c.read("review.changed");
+  EXPECT_TRUE(c.server.requests().isEmpty());
+  c.options["head"] = "abc";
+  c.options["oldPath"] = "somewhere-else.cpp";
+  c.read("review.changed");
+  c.options["oldPath"] = "old.cpp";
+  c.server.route(c.diff, {200, R"([{"old_path":"old.cpp","new_path":"new.cpp","too_large":true,"collapsed":true}])", {}});
+  c.read("review.changed");
+  c.server.route(c.diff, {200, R"([{"old_path":"old.cpp","new_path":"new.cpp","diff":"@@ -3 +3 @@\n-old\n+text"}])", {}});
+  c.read("review.changed");
+  EXPECT_EQ(c.rawReads(), 0);
+}
+
+TEST_F(PagingWalk, ReviewFileRecognizesNumericIidsButRejectsANewIdentityOrACutoffRawPatch) {
+  ReviewFileCase c;
+  c.review.externalId = "8";
+  const auto loaded = c.read();
+  EXPECT_FALSE(loaded.value("partial").toBool(true));
+  auto shortFile = c.response;
+  shortFile["changes"] =
+      QJsonArray{QJsonObject{{"old_path", "old.cpp"}, {"new_path", "new.cpp"}, {"diff", "@@ -3 +3,2 @@\n-old\n+partial\n"}}};
+  c.server.route(c.raw, {200, QJsonDocument(shortFile).toJson(), {}});
+  c.read("review.fileUnavailable");
+  auto before = c.metadata;
+  before["id"] = 48;
+  auto after = before;
+  after["id"] = 49;
+  c.server.routeSequence(c.subject, {{200, QJsonDocument(before).toJson(), {}}, {200, QJsonDocument(after).toJson(), {}}});
+  c.read("review.changed");
+  EXPECT_EQ(c.rawReads(), 2);
+}
+
+TEST_F(PagingWalk, ReviewFileRejectsAnAmbiguousRenameAndAForeignOrChangedReview) {
+  ReviewFileCase c;
+  auto wrong = c.response;
+  auto entries = wrong.value("changes").toArray();
+  entries.append(entries.last());
+  wrong["changes"] = entries;
+  c.server.route(c.raw, {200, QJsonDocument(wrong).toJson(), {}});
+  c.read("review.changed");
+  wrong = c.response;
+  wrong["web_url"] = c.review.url + "9";
+  c.server.route(c.raw, {200, QJsonDocument(wrong).toJson(), {}});
+  c.read("review.changed");
+  wrong = c.response;
+  wrong["diff_refs"] = QJsonObject{{"head_sha", "abc"}, {"base_sha", "different"}, {"start_sha", "start"}};
+  c.server.route(c.raw, {200, QJsonDocument(wrong).toJson(), {}});
+  c.read("review.changed");
+  wrong = c.response;
+  wrong["overflow"] = true;
+  c.server.route(c.raw, {200, QJsonDocument(wrong).toJson(), {}});
+  c.read("review.fileUnavailable");
+  c.server.route(c.raw, {200, QJsonDocument(c.response).toJson(), {}});
+  const auto valid = QJsonDocument(c.metadata).toJson();
+  wrong = c.metadata;
+  wrong["target_branch"] = "release";
+  c.server.routeSequence(c.subject, {{200, valid, {}}, {200, valid, {}}, {200, QJsonDocument(wrong).toJson(), {}}});
+  c.read("review.changed");
+  EXPECT_EQ(c.rawReads(), 5);
+}
+
+TEST_F(PagingWalk, ReviewFileDoesNotResumeAnExpiredRequestOrFollowRedirects) {
+  for(const int stop : {3, 4, 5}) {
+    ReviewFileCase c;
+    c.read("review.changed", stop);
+    EXPECT_EQ(c.server.requests().size(), stop);
+    EXPECT_EQ(c.rawReads(), stop > 3 ? 1 : 0);
+  }
+  for(const int status : {302, 413, 429, 503}) {
+    ReviewFileCase c;
+    c.server.route(c.raw, {status, R"({"message":"do not display private code"})", {{"Location", "/elsewhere"}}});
+    c.read("HTTP " + QString::number(status));
+    EXPECT_EQ(c.server.requests().size(), 4);
+    EXPECT_EQ(c.rawReads(), 1);
+    heap::net::FeatureGate::instance().forget(heap::net::features::mrThreads());
+  }
+}
+
+TEST_F(PagingWalk, ReviewFileStopsBeforeTheNextRequestWhenTheConnectionChanges) {
+  for(const bool retire : {false, true}) {
+    ReviewFileCase c;
+    bool answered = false;
+    c.provider.collapsedReviewFile(
+        c.review,
+        2,
+        c.options,
+        [] {
+          return true;
+        },
+        [&](const QJsonValue& value, const QString& error) {
+          EXPECT_FALSE(error.isEmpty());
+          EXPECT_TRUE(value.toObject().isEmpty());
+          answered = true;
+        });
+    if(retire) {
+      c.provider.retire();
+    } else {
+      c.provider.setConfig({{"host", c.server.base()}, {"token", "new-account"}});
+    }
+    EXPECT_TRUE(heap::testing::waitFor(answered));
+    EXPECT_EQ(c.rawReads(), 0);
+    EXPECT_TRUE(queriesOf(c.server, c.diff.mid(4)).isEmpty());
+    EXPECT_EQ(writes(c.server), 0);
+  }
+}
+
+TEST_F(PagingWalk, ReviewFileBoundsDecodedBytesIncludingResponsesWithoutALength) {
+  ReviewFileCase c;
+  const int limit = 8 * 1024 * 1024;
+  auto data = QJsonDocument(c.response).toJson(QJsonDocument::Compact);
+  data.append(QByteArray(limit - data.size(), ' '));
+  c.server.route(c.raw, {200, data, {}, true});
+  EXPECT_EQ(c.read().value("path").toString(), "new.cpp");
+  data.append(' ');
+  c.server.route(c.raw, {200, data, {}, true});
+  c.read("review.fileLimit");
+  c.server.route(c.raw, {200, data, {}});
+  c.read("review.fileLimit");
+  // qCompress adds a four-byte size before the zlib stream.
+  const auto compressed = qCompress(data, 1).mid(4);
+  ASSERT_LT(compressed.size(), limit);
+  c.server.route(c.raw, {200, compressed, {{"Content-Encoding", "deflate"}}});
+  c.read("review.fileLimit");
+  EXPECT_EQ(c.rawReads(), 4);
+}
+
+namespace {
+
+struct RevisionCase {
+  heap::testing::FakeHttpServer server;
+  bool lab;
+  RestIssueProvider provider;
+  ExternalTask review;
+  const QString head = QString(40, QChar('d'));
+  const QString first = QString(40, QChar('a'));
+  const QString second = QString(40, QChar('b'));
+  const QString base = QString(40, QChar('c'));
+  const QString date = QStringLiteral("2026-03-05T13:40:00Z");
+  const QString patch = QStringLiteral("@@ -3 +3 @@\n-old\n+new\n");
+  QByteArray repo = lab ? "GET /internal/api/v4/projects/corp%2Facme%2Fapp" : "GET /repos/acme/app";
+  QByteArray subject = repo + (lab ? "/merge_requests/8" : "/pulls/8");
+  QByteArray compare;
+  QByteArray one;
+  QJsonObject metadata;
+  QJsonArray commits;
+  QJsonArray versions;
+  QJsonObject diff;
+  QJsonObject comparison;
+
+  explicit RevisionCase(bool gitlab) : lab(gitlab), provider(forgeAt(gitlab ? "gitlab" : "github")) {
+    const auto host = server.base() + (lab ? "/internal" : "");
+    provider.setConfig({{"host", host}, {"token", "tok"}});
+    review.providerId = provider.id();
+    review.project = lab ? "corp/acme/app" : "acme/app";
+    review.url = host + "/" + review.project + (lab ? "/-/merge_requests/8" : "/pull/8");
+    review.externalId = lab ? "!8" : "8";
+    review.details = QJsonObject{{"kind", lab ? "mr" : "pr"}, {"headSha", head}};
+    if(lab) {
+      metadata = {{"iid", 8},
+                  {"id", 44},
+                  {"state", "opened"},
+                  {"sha", head},
+                  {"web_url", review.url},
+                  {"target_branch", "main"},
+                  {"diff_refs", QJsonObject{{"head_sha", head}, {"base_sha", base}, {"start_sha", base}}}};
+      diff = {{"new_path", "src/b.cpp"}, {"old_path", "src/a.cpp"}, {"diff", patch}};
+      one = repo + "/repository/commits/" + second.toLatin1() + "/diff";
+      compare = repo + "/repository/compare";
+      comparison = {{"commit", QJsonObject{{"id", head}}}, {"diffs", QJsonArray{diff}}, {"compare_timeout", false}};
+      route(repo + "/repository/merge_base", QJsonObject{{"id", first}});
+      route(one, QJsonArray{diff});
+    } else {
+      metadata = {{"number", 8},
+                  {"id", 44},
+                  {"state", "open"},
+                  {"html_url", review.url},
+                  {"commits", 3},
+                  {"head", QJsonObject{{"sha", head}}},
+                  {"base", QJsonObject{{"sha", base}, {"ref", "main"}}}};
+      diff = {{"filename", "src/b.cpp"}, {"previous_filename", "src/a.cpp"}, {"patch", patch}, {"additions", 1}, {"deletions", 1}};
+      one = repo + "/commits/" + second.toLatin1();
+      compare = repo + "/compare/" + first.toLatin1() + "..." + head.toLatin1();
+      comparison = {{"status", "ahead"},
+                    {"base_commit", QJsonObject{{"sha", first}}},
+                    {"merge_base_commit", QJsonObject{{"sha", first}}},
+                    {"commits", QJsonArray{QJsonObject{{"sha", head}}}},
+                    {"files", QJsonArray{diff}}};
+      route(one, QJsonObject{{"sha", second}, {"files", QJsonArray{diff}}});
+    }
+    QString parent = base;
+    for(const auto& sha : {first, second, head}) {
+      if(lab) {
+        commits.append(QJsonObject{{"id", sha},
+                                   {"title", "Fix retries"},
+                                   {"author_name", "Dev"},
+                                   {"committed_date", date},
+                                   {"parent_ids", QJsonArray{parent}},
+                                   {"web_url", "https://not-the-forge.invalid"}});
+        versions.append(QJsonObject{{"id", 50 + static_cast<int>(versions.size())},
+                                    {"base_commit_sha", base},
+                                    {"merge_request_id", 44},
+                                    {"head_commit_sha", sha},
+                                    {"created_at", date},
+                                    {"real_size", "2"}});
+      } else {
+        const QJsonObject details{{"message", "Fix retries\n\nprivate body"}, {"author", QJsonObject{{"name", "Dev"}, {"date", date}}}};
+        commits.append(QJsonObject{{"sha", sha}, {"commit", details}, {"parents", QJsonArray{QJsonObject{{"sha", parent}}}}});
+      }
+      parent = sha;
+    }
+    route(subject, metadata);
+    route(subject + "/commits", commits);
+    route(subject + "/versions", versions);
+    route(compare, comparison);
+  }
+
+  template<typename Json>
+  void route(const QByteArray& key, const Json& data) {
+    server.route(key, {200, QJsonDocument(data).toJson(), {}});
+  }
+
+  QJsonObject options(const QString& mode) const {
+    QJsonObject input{{"requestId", "history-request"}, {"mode", mode}, {"head", head}, {"base", base}, {"target", "main"}};
+    if(lab) {
+      input["start"] = base;
+    }
+    return input;
+  }
+
+  QJsonObject item(const QString& sha, int version = 0, int page = 1) const {
+    return {{"kind", version ? "version" : "commit"}, {"sha", sha}, {"id", version ? QString::number(version) : sha}, {"page", page}};
+  }
+
+  QJsonObject read(const QJsonObject& input, const QString& expected = {}, int page = 1, const QString& checkpoint = {}, int stop = 999) {
+    bool answered = false;
+    QJsonObject result;
+    provider.reviewRevision(
+        review,
+        page,
+        input,
+        [&] {
+          return server.requests().size() < stop;
+        },
+        [&](const QJsonValue& value, const QString& error) {
+          EXPECT_FALSE(answered);
+          EXPECT_EQ(error, expected) << error.toStdString();
+          if(!error.isEmpty()) {
+            EXPECT_TRUE(value.toObject().isEmpty());
+          }
+          result = value.toObject();
+          answered = true;
+        },
+        checkpoint);
+    EXPECT_TRUE(heap::testing::waitFor(answered, 8000));
+    EXPECT_EQ(writes(server), 0);
+    if(expected.isEmpty()) {
+      EXPECT_TRUE(result.value("readOnly").toBool());
+      EXPECT_EQ(result.value("head").toString(), head);
+      EXPECT_EQ(result.value("base").toString(), base);
+      EXPECT_EQ(result.value("mode"), input.value("mode"));
+    }
+    return result;
+  }
+};
+
+}  // namespace
+
+TEST_F(PagingWalk, ReviewRevisionListsAndReadsIndividualCommitsOnBothForges) {
+  for(const bool lab : {true, false}) {
+    RevisionCase c(lab);
+    const auto list = c.read(c.options("commits"));
+    const auto items = list.value("items").toArray();
+    ASSERT_EQ(items.size(), 3);
+    const auto item = items.at(1).toObject();
+    EXPECT_EQ(item.value("kind").toString(), "commit");
+    EXPECT_EQ(item.value("sha").toString(), c.second);
+    EXPECT_EQ(item.value("title").toString(), "Fix retries");
+    EXPECT_EQ(item.value("author").toString(), "Dev");
+    EXPECT_EQ(item.value("date").toString(), c.date);
+    EXPECT_FALSE(list.value("next").toBool());
+    EXPECT_FALSE(list.value("limited").toBool());
+    auto options = c.options("commit");
+    options["to"] = item;
+    const auto result = c.read(options);
+    EXPECT_EQ(result.value("from").toString(), c.first);
+    EXPECT_EQ(result.value("to").toString(), c.second);
+    EXPECT_FALSE(result.value("partial").toBool());
+    const auto files = result.value("files").toArray();
+    ASSERT_EQ(files.size(), 1);
+    const auto file = files.first().toObject();
+    EXPECT_EQ(file.value("name").toString(), "b.cpp");
+    EXPECT_EQ(file.value("path").toString(), "src/b.cpp");
+    EXPECT_EQ(file.value("oldPath").toString(), "src/a.cpp");
+    EXPECT_EQ(file.value("patch").toString(), c.patch);
+    EXPECT_TRUE(file.value("readOnly").toBool());
+    EXPECT_EQ(c.server.lastRequest(c.one).query, "per_page=50&page=1");
+    EXPECT_EQ(c.server.seen().count(c.subject + "/commits"), 2);
+    EXPECT_EQ(c.server.seen().count(c.subject), 4);
+  }
+}
+
+TEST_F(PagingWalk, ReviewRevisionGitlabComparesTwoVersionsAsTreesAndIdentifiesRebases) {
+  RevisionCase c(true);
+  const auto items = c.read(c.options("versions")).value("items").toArray();
+  ASSERT_EQ(items.size(), 3);
+  EXPECT_EQ(items.at(0).toObject().value("id").toString(), "50");
+  EXPECT_EQ(items.at(1).toObject().value("kind").toString(), "version");
+  c.route(c.repo + "/repository/merge_base", QJsonObject{{"id", c.base}});
+  c.comparison["commit"] = QJsonObject{{"id", c.second}};
+  c.route(c.compare, c.comparison);
+  auto options = c.options("compare");
+  options["from"] = items.at(0);
+  options["to"] = items.at(1);
+  const auto result = c.read(options);
+  EXPECT_EQ(c.server.seen().count(c.subject + "/versions"), 2);
+  EXPECT_EQ(result.value("from").toString(), c.first);
+  EXPECT_EQ(result.value("to").toString(), c.second);
+  EXPECT_TRUE(result.value("diverged").toBool());
+  EXPECT_FALSE(result.value("partial").toBool());
+  EXPECT_EQ(QByteArray::fromPercentEncoding(c.server.lastRequest(c.repo + "/repository/merge_base").query),
+            "refs[]=" + c.first.toLatin1() + "&refs[]=" + c.second.toLatin1());
+  EXPECT_EQ(c.server.lastRequest(c.compare).query, "from=" + c.first.toLatin1() + "&to=" + c.second.toLatin1() + "&straight=true");
+
+  c.comparison["commit"] = QJsonObject{{"id", c.head}};
+  c.comparison["compare_timeout"] = true;
+  c.route(c.compare, c.comparison);
+  options.remove("to");
+  const auto toHead = c.read(options);
+  EXPECT_EQ(toHead.value("to").toString(), c.head);
+  EXPECT_TRUE(toHead.value("timeout").toBool());
+  EXPECT_TRUE(toHead.value("partial").toBool());
+  EXPECT_TRUE(toHead.value("limited").toBool());
+  EXPECT_FALSE(toHead.contains("totalFiles"));
+}
+
+TEST_F(PagingWalk, ReviewRevisionGitlabRejectsReversedPairsAndDistinguishesTimeoutFromEmpty) {
+  RevisionCase c(true);
+  auto options = c.options("compare");
+  options["from"] = c.item(c.second);
+  options["to"] = c.item(c.first);
+  c.read(options, "review.reverseComparison");
+  EXPECT_FALSE(c.server.seen().contains(c.compare));
+  options["from"] = c.item(c.first);
+  options.remove("to");
+  c.comparison["compare_timeout"] = true;
+  c.comparison.remove("diffs");
+  c.route(c.compare, c.comparison);
+  const auto timedOut = c.read(options);
+  EXPECT_TRUE(timedOut.value("timeout").toBool());
+  EXPECT_TRUE(timedOut.value("partial").toBool());
+  EXPECT_FALSE(timedOut.contains("totalFiles"));
+  c.comparison["compare_timeout"] = false;
+  c.route(c.compare, c.comparison);
+  c.read(options, "review.revisionMissing");
+}
+
+TEST_F(PagingWalk, ReviewRevisionGithubDoesNotSubstituteTheMergeBaseOrAnotherCommit) {
+  RevisionCase c(false);
+  auto options = c.options("compare");
+  options["from"] = c.item(c.first);
+  const auto result = c.read(options);
+  EXPECT_EQ(result.value("from").toString(), c.first);
+  EXPECT_EQ(result.value("to").toString(), c.head);
+  EXPECT_FALSE(result.value("diverged").toBool());
+  EXPECT_FALSE(result.value("partial").toBool());
+  EXPECT_TRUE(c.server.lastRequest(c.compare).query.isEmpty());
+  const auto reject = [&](const QString& name, const QJsonValue& value, const QString& error) {
+    auto response = c.comparison;
+    response.insert(name, value);
+    c.route(c.compare, response);
+    c.read(options, error);
+  };
+  reject("merge_base_commit", QJsonObject{{"sha", c.base}}, "review.rebased");
+  reject("status", "behind", "review.reverseComparison");
+  reject("base_commit", QJsonObject{{"sha", c.base}}, "review.changed");
+  reject("commits", QJsonArray{QJsonObject{{"sha", c.second}}}, "review.changed");
+}
+
+TEST_F(PagingWalk, ReviewRevisionOnlyAcceptsACheckpointFromTheController) {
+  for(const bool lab : {true, false}) {
+    RevisionCase c(lab);
+    auto options = c.options("since");
+    options["baseline"] = c.first;
+    c.read(options, "review.changed");
+    c.read(options, "review.changed", 1, c.second);
+    EXPECT_TRUE(c.server.requests().isEmpty());
+    const auto result = c.read(options, {}, 1, c.first);
+    EXPECT_EQ(result.value("from").toString(), c.first);
+    EXPECT_EQ(result.value("to").toString(), c.head);
+    EXPECT_EQ(c.server.seen().count(c.compare), 1);
+    EXPECT_EQ(c.server.seen().count(c.subject + "/commits"), 0);
+    options["baseline"] = c.head;
+    c.read(options, "review.sameRevision", 1, c.head);
+    EXPECT_EQ(c.server.seen().count(c.compare), 1);
+  }
+}
+
+TEST_F(PagingWalk, ReviewRevisionRejectsNumbersPathsOrShasOutsideTheActualReview) {
+  RevisionCase c(true);
+  auto options = c.options("commit");
+  options["to"] = c.item("../main");
+  c.read(options, "review.changed");
+  options["to"] = c.item(c.head.left(7));
+  c.read(options, "review.changed");
+  options["to"] = c.item(c.first, 50);
+  c.read(options, "review.changed");
+  options["to"] = c.item(c.first);
+  options["head"] = c.second;
+  c.read(options, "review.changed");
+  EXPECT_TRUE(c.server.requests().isEmpty());
+  options["head"] = c.head;
+  options["to"] = c.item(c.base);
+  c.read(options, "review.changed");
+  EXPECT_EQ(c.server.requests().size(), 2);
+  c.commits.append(c.commits.at(1));
+  c.route(c.subject + "/commits", c.commits);
+  options["to"] = c.item(c.second);
+  c.read(options, "review.changed");
+  EXPECT_EQ(c.server.seen().count(c.one), 0);
+
+  options = c.options("compare");
+  options["from"] = c.item(c.first, 51);
+  c.read(options, "review.changed");
+  auto foreign = c.versions.first().toObject();
+  foreign["merge_request_id"] = 222;
+  c.route(c.subject + "/versions", QJsonArray{foreign});
+  options["from"] = c.item(c.first, 50);
+  c.read(options, "review.changed");
+  EXPECT_EQ(c.server.seen().count(c.compare), 0);
+  EXPECT_EQ(c.server.seen().count(c.repo + "/repository/merge_base"), 0);
+}
+
+TEST_F(PagingWalk, ReviewRevisionDoesNotMixMetadataWhenTheRequestChangesOrDisappears) {
+  for(const bool lab : {true, false}) {
+    RevisionCase c(lab);
+    auto stale = c.metadata;
+    stale["id"] = 45;
+    c.server.routeSequence(c.subject, {{200, QJsonDocument(c.metadata).toJson(), {}}, {200, QJsonDocument(stale).toJson(), {}}});
+    c.read(c.options("commits"), "review.changed");
+    stale = c.metadata;
+    stale.insert(lab ? "web_url" : "html_url", c.review.url + "9");
+    c.server.routeSequence(c.subject, {{200, QJsonDocument(stale).toJson(), {}}});
+    c.read(c.options("commits"), "review.changed");
+    EXPECT_EQ(c.server.seen().count(c.subject + "/commits"), 1);
+  }
+  for(const int stop : {1, 2, 3, 4, 5}) {
+    RevisionCase c(true);
+    auto options = c.options("compare");
+    options["from"] = c.item(c.first);
+    c.read(options, "review.changed", 1, {}, stop);
+    EXPECT_EQ(c.server.requests().size(), stop);
+  }
+}
+
+TEST_F(PagingWalk, ReviewRevisionReportsPagingLimitsAndIncompleteFilesWithoutFollowingLinks) {
+  RevisionCase c(false);
+  c.metadata["commits"] = 251;
+  c.route(c.subject, c.metadata);
+  const QByteArray link = R"(<https://elsewhere.invalid/repos/another/pulls/3/commits?page=2>; rel="next")";
+  c.server.route(c.subject + "/commits", {200, QJsonDocument(c.commits).toJson(), {{"Link", link}}});
+  const auto list = c.read(c.options("commits"));
+  EXPECT_EQ(list.value("total").toInt(), 251);
+  EXPECT_TRUE(list.value("next").toBool());
+  EXPECT_TRUE(list.value("limited").toBool());
+  c.read(c.options("commits"), "review.changed", 6);
+  EXPECT_EQ(c.server.requests().size(), 3);
+
+  auto options = c.options("commit");
+  options["to"] = c.item(c.second);
+  auto shortDiff = c.diff;
+  shortDiff["additions"] = 8;
+  c.route(c.one, QJsonObject{{"sha", c.second}, {"files", QJsonArray{shortDiff}}});
+  const auto result = c.read(options);
+  EXPECT_TRUE(result.value("partial").toBool());
+  ASSERT_EQ(result.value("files").toArray().size(), 1);
+  EXPECT_TRUE(result.value("files").toArray().first().toObject().value("partial").toBool());
+  // An incomplete response can still contain complete individual files.
+  c.route(c.one, QJsonObject{{"sha", c.second}, {"files", QJsonArray{c.diff}}, {"truncated", true}});
+  const auto truncated = c.read(options);
+  EXPECT_TRUE(truncated.value("partial").toBool());
+  EXPECT_TRUE(truncated.value("limited").toBool());
+  ASSERT_EQ(truncated.value("files").toArray().size(), 1);
+  EXPECT_FALSE(truncated.value("files").toArray().first().toObject().value("partial").toBool());
+  QJsonArray large;
+  for(int n = 0; n < 300; ++n) {
+    auto entry = c.diff;
+    entry["filename"] = QStringLiteral("src/%1.cpp").arg(n);
+    large.append(entry);
+  }
+  c.comparison["files"] = large;
+  c.route(c.compare, c.comparison);
+  options = c.options("compare");
+  options["from"] = c.item(c.first);
+  const auto limited = c.read(options);
+  EXPECT_TRUE(limited.value("partial").toBool());
+  EXPECT_TRUE(limited.value("limited").toBool());
+  EXPECT_FALSE(limited.contains("totalFiles"));
+}
+
+TEST_F(PagingWalk, ReviewRevisionGitlabRechecksThePinnedPageBeforeFollowingAnOlderCommit) {
+  RevisionCase c(true);
+  const auto next = c.subject + "/commits?per_page=50&page=2";
+  c.server.route(next, {200, QJsonDocument(c.commits).toJson(), {{"X-Page", "2"}, {"X-Next-Page", ""}}});
+  const auto list = c.read(c.options("commits"), {}, 2);
+  ASSERT_EQ(list.value("items").toArray().size(), 3);
+  auto options = c.options("commit");
+  options["to"] = list.value("items").toArray().at(1);
+  const QJsonArray files{QJsonObject{{"new_path", "generated.txt"}, {"too_large", true}}};
+  c.server.route(c.one, {200, QJsonDocument(files).toJson(), {{"X-Page", "1"}, {"X-Next-Page", "2"}}});
+  const auto result = c.read(options);
+  EXPECT_TRUE(result.value("partial").toBool());
+  EXPECT_TRUE(result.value("next").toBool());
+  ASSERT_EQ(result.value("files").toArray().size(), 1);
+  EXPECT_EQ(result.value("files").toArray().first().toObject().value("reason").toString(), "tooLarge");
+  EXPECT_EQ(c.server.lastRequest(c.subject + "/commits").query, "per_page=50&page=2");
+  c.server.route(next, {200, QJsonDocument(c.commits).toJson(), {{"X-Page", "3"}}});
+  c.read(options, "review.changed");
+  EXPECT_EQ(c.server.seen().count(c.one), 1);
+}
+
+TEST_F(PagingWalk, ReviewRevisionFailsClosedOnRedirectDeletedShaOrLargeResponse) {
+  for(const int status : {302, 404, 413}) {
+    RevisionCase c(false);
+    c.server.route(c.one, {status, "private code", {{"Location", "/different"}}});
+    auto options = c.options("commit");
+    options["to"] = c.item(c.second);
+    if(status == 302) {
+      bool answered = false;
+      c.provider.reviewRevision(
+          c.review,
+          1,
+          options,
+          [] {
+            return true;
+          },
+          [&](const QJsonValue& value, const QString& error) {
+            EXPECT_TRUE(error.startsWith("HTTP 302"));
+            EXPECT_FALSE(error.contains("private code"));
+            EXPECT_TRUE(value.toObject().isEmpty());
+            answered = true;
+          });
+      EXPECT_TRUE(heap::testing::waitFor(answered));
+    } else {
+      c.read(options, status == 404 ? "review.revisionMissing" : "review.revisionLimit");
+    }
+    EXPECT_EQ(c.server.seen().count(c.one), 1);
+    EXPECT_EQ(c.server.requests().size(), 3);
+    EXPECT_EQ(writes(c.server), 0);
+  }
+}
+
+namespace {
+
+struct BatchCase : RevisionCase {
+  const QString summary = QStringLiteral("Two related comments");
+  const QByteArray user;
+  const QByteArray create;
+  const QByteArray threadList;
+  const QByteArray reviews;
+  QJsonObject accepted;
+
+  explicit BatchCase(bool gitlab) :
+      RevisionCase(gitlab),
+      user(gitlab ? "GET /internal/api/v4/user" : "GET /user"),
+      create("POST " + subject.mid(4) + (gitlab ? "/discussions" : "/comments")),
+      threadList(subject + (gitlab ? "/discussions" : "/comments")),
+      reviews("POST " + subject.mid(4) + "/reviews") {
+    provider.setConfig({{"host", server.base() + (lab ? "/internal" : "")}, {"token", "tok"}, {"writeComments", true}});
+    accepted = {{"id", 91},
+                {"state", "COMMENTED"},
+                {"commit_id", head},
+                {"body", summary},
+                {"user", QJsonObject{{"id", 7}}},
+                {"pull_request_url", server.base() + QString::fromUtf8(subject.mid(4))}};
+    route(user, QJsonObject{{"id", 7}});
+    route(reviews, accepted);
+    route(subject + (lab ? "/notes" : "/comments"), QJsonArray{QJsonObject{{"id", 100}}});
+  }
+
+  QJsonObject draft(int line, int startLine, bool grouped = false) const {
+    QJsonObject row{{"action", "line"},
+                    {"head", head},
+                    {"base", base},
+                    {"start", lab ? base : QString()},
+                    {"target", "main"},
+                    {"path", "src/b.cpp"},
+                    {"oldPath", "src/a.cpp"},
+                    {"side", "RIGHT"},
+                    {"line", line},
+                    {"startLine", startLine},
+                    {"body", "Same text"},
+                    {"viewer", "7"},
+                    {"fence", "100"},
+                    {"id", QString::number(line)},
+                    {"group", "one"},
+                    {"thread", "line-" + QString::number(line)}};
+    if(grouped) {
+      row["summaryDigest"] = QString::fromLatin1(QCryptographicHash::hash(summary.toUtf8(), QCryptographicHash::Sha256).toHex());
+    }
+    return row;
+  }
+
+  QJsonObject note(int id, int line, int startLine = 0, int author = 7) const {
+    QJsonObject value{{"id", id}, {"body", "Same text"}};
+    if(lab) {
+      QJsonObject pos{{"head_sha", head},
+                      {"base_sha", base},
+                      {"start_sha", base},
+                      {"old_path", "src/a.cpp"},
+                      {"new_path", "src/b.cpp"},
+                      {"new_line", line}};
+      if(startLine > 0) {
+        pos["line_range"] = QJsonObject{{"start", QJsonObject{{"type", "new"}, {"new_line", startLine}}},
+                                        {"end", QJsonObject{{"type", "new"}, {"new_line", line}}}};
+      }
+      value["position"] = pos;
+      value["author"] = QJsonObject{{"id", author}};
+      return {{"id", "discussion-" + QString::number(id)}, {"notes", QJsonArray{value}}};
+    }
+    value["path"] = "src/b.cpp";
+    value["side"] = "RIGHT";
+    value["line"] = line;
+    value["user"] = QJsonObject{{"id", author}};
+    value["commit_id"] = head;
+    if(startLine > 0) {
+      value["start_line"] = startLine;
+      value["start_side"] = "RIGHT";
+    }
+    return value;
+  }
+
+  template<typename Start>
+  QJsonObject run(Start start, const QString& expected = {}) {
+    bool answered = false;
+    QJsonObject result;
+    start([&](const QJsonValue& value, const QString& error) {
+      EXPECT_FALSE(answered);
+      EXPECT_EQ(error, expected) << error.toStdString();
+      result = value.toObject();
+      answered = true;
+    });
+    EXPECT_TRUE(heap::testing::waitFor(answered, 8000));
+    return result;
+  }
+
+  QJsonObject send(const QJsonObject& input, const QString& expected = {}, bool allowed = true) {
+    return run(
+        [&](const RestIssueProvider::JsonResult& done) {
+          provider.submitReviewBatch(
+              review,
+              input,
+              [] {
+                return true;
+              },
+              done,
+              [allowed] {
+                return allowed;
+              });
+        },
+        expected);
+  }
+
+  QJsonObject sendSingle(const QJsonObject& input, const QString& expected = {}, bool allowed = true) {
+    return run(
+        [&](const RestIssueProvider::JsonResult& done) {
+          provider.submitReview(
+              review,
+              input,
+              [] {
+                return true;
+              },
+              done,
+              [allowed] {
+                return allowed;
+              });
+        },
+        expected);
+  }
+};
+
+}  // namespace
+
+TEST_F(PagingWalk, ReviewDecisionGitlabApprovalMustIncludeThisAccountAndRequest) {
+  BatchCase c(true);
+  const QByteArray endpoint = "POST " + c.subject.mid(4) + "/approve";
+  const QJsonObject decision{{"action", "approve"}, {"head", c.head}, {"base", c.base}, {"start", c.base}, {"target", "main"}};
+  c.sendSingle(decision, "review.changed");
+  EXPECT_TRUE(c.server.seen().isEmpty());
+  c.provider.setConfig({{"host", c.server.base() + "/internal"}, {"token", "tok"}, {"writeReviews", true}});
+  c.metadata["project_id"] = 123;
+  c.route(c.subject, c.metadata);
+  c.route(c.user, QJsonObject{});
+  c.sendSingle(decision, "review.changed");
+  const QJsonObject me{{"id", 7}, {"username", "dev"}};
+  c.route(c.user, me);
+  c.sendSingle(decision, "review.changed", false);
+  EXPECT_EQ(writes(c.server), 0);
+
+  const auto approval = [](const QJsonObject& user) {
+    return QJsonObject{{"id", 44}, {"iid", 8}, {"project_id", 123}, {"approved_by", QJsonArray{QJsonObject{{"user", user}}}}};
+  };
+  const auto accepted = approval(me);
+  auto another = accepted;
+  another["project_id"] = 555;
+  auto outdated = accepted;
+  outdated["sha"] = c.base;
+  for(const auto& invalid : {approval(QJsonObject{{"id", 8}, {"username", "dev"}}), another, outdated}) {
+    c.route(endpoint, invalid);
+    c.sendSingle(decision, "ci.unconfirmed");
+  }
+  c.route(endpoint, accepted);
+  c.sendSingle(decision);
+  EXPECT_EQ(c.server.seen().count(endpoint), 4);
+  const auto body = QJsonDocument::fromJson(c.server.lastBody(endpoint)).object();
+  EXPECT_EQ(body.size(), 1);
+  EXPECT_EQ(body.value("sha").toString(), c.head);
+  EXPECT_FALSE(body.contains("publish_review"));
+}
+
+TEST_F(PagingWalk, ReviewDecisionGithubAcknowledgesTheExactPullAndBody) {
+  BatchCase c(false);
+  c.provider.setConfig({{"host", c.server.base()}, {"token", "tok"}, {"writeReviews", true}});
+  const QJsonObject decision{{"action", "requestChanges"}, {"head", c.head}, {"base", c.base}, {"target", "main"}, {"body", c.summary}};
+  c.accepted["state"] = "CHANGES_REQUESTED";
+  auto foreign = c.accepted;
+  foreign["pull_request_url"] = c.server.base() + "/repos/another/app/pulls/8";
+  auto other = c.accepted;
+  other["body"] = "Another comment";
+  for(const auto& invalid : {foreign, other}) {
+    c.route(c.reviews, invalid);
+    c.sendSingle(decision, "ci.unconfirmed");
+  }
+  c.route(c.reviews, c.accepted);
+  c.sendSingle(decision);
+  EXPECT_EQ(c.server.seen().count(c.reviews), 3);
+  const auto body = QJsonDocument::fromJson(c.server.lastBody(c.reviews)).object();
+  EXPECT_EQ(body.value("body").toString(), c.summary);
+  EXPECT_EQ(body.value("event").toString(), "REQUEST_CHANGES");
+  EXPECT_EQ(body.value("commit_id").toString(), c.head);
+}
+
+TEST_F(PagingWalk, ReviewDecisionGeneralCommentCannotBeConfirmedOnAnotherRequest) {
+  for(const bool lab : {true, false}) {
+    BatchCase c(lab);
+    const QByteArray post = lab ? "POST " + c.subject.mid(4) + "/notes" : QByteArray("POST /repos/acme/app/issues/8/comments");
+    const QJsonObject draft{{"action", "comment"}, {"head", c.head}, {"body", c.summary}};
+    QJsonObject result{{"id", 22}, {"body", c.summary}};
+    if(lab) {
+      result["noteable_type"] = "MergeRequest";
+      result["noteable_iid"] = 8;
+      result["noteable_id"] = 44;
+    } else {
+      result["issue_url"] = c.server.base() + "/repos/acme/app/issues/8";
+    }
+    auto other = result;
+    if(lab) {
+      other["noteable_id"] = 45;
+    } else {
+      other["issue_url"] = c.server.base() + "/repos/acme/app/issues/9";
+    }
+    c.route(post, other);
+    c.sendSingle(draft, "ci.unconfirmed");
+    c.route(post, result);
+    c.sendSingle(draft);
+    EXPECT_EQ(c.server.seen().count(post), 2);
+  }
+}
+
+TEST_F(PagingWalk, ReviewThreadStateReadsBackALostReceiptWithoutRepeatingTheMutation) {
+  using Response = heap::testing::FakeHttpServer::Response;
+  for(const bool lab : {true, false}) {
+    for(const bool reopen : {false, true}) {
+      BatchCase c(lab);
+      auto draft = c.options("unused");
+      draft.remove("mode");
+      draft["thread"] = "D1";
+      draft["last"] = "42";
+      draft["lastStamp"] = heap::review::threads::stamp("Reviewed text");
+      draft["action"] = reopen ? "reopen" : "resolve";
+      const auto send = [&](const RestIssueProvider::JsonResult& done) {
+        c.provider.submitReview(
+            c.review,
+            draft,
+            [] {
+              return true;
+            },
+            done);
+      };
+      c.run(send, "review.changed");  // writeComments alone is insufficient.
+      EXPECT_TRUE(c.server.requests().isEmpty());
+      const auto host = c.server.base() + (lab ? "/internal" : "");
+      c.provider.setConfig({{"host", host}, {"token", "tok"}, {"writeReviews", true}, {"writeComments", true}});
+      const auto read = lab ? c.subject + "/discussions/D1" : QByteArray("POST /graphql");
+      const auto write = lab ? "PUT " + read.mid(4) : read;
+      const auto status = [&](bool closed, const QString& body = "Reviewed text", bool allowed = true) {
+        QJsonObject data;
+        if(lab) {
+          const QJsonObject note{{"id", 42}, {"body", body}, {"resolvable", true}, {"resolved", closed}};
+          data = {{"id", "D1"}, {"individual_note", false}, {"notes", QJsonArray{note, QJsonObject{{"system", true}, {"id", 43}}}}};
+        } else {
+          const QJsonObject pr{{"url", c.review.url}, {"headRefOid", c.head}};
+          const QJsonObject first{{"databaseId", "10"}, {"pullRequest", pr}};
+          const QJsonObject last{{"databaseId", "42"}, {"body", body}};
+          const QJsonObject node{{"id", "D1"},
+                                 {"isResolved", closed},
+                                 {"viewerCanResolve", allowed},
+                                 {"viewerCanUnresolve", allowed},
+                                 {"viewerCanReply", allowed},
+                                 {"first", QJsonObject{{"nodes", QJsonArray{first}}}},
+                                 {"last", QJsonObject{{"nodes", QJsonArray{last}}}}};
+          data = {{"data", QJsonObject{{"node", node}}}};
+        }
+        return Response{200, QJsonDocument(data).toJson(), {}};
+      };
+      const auto mutate = [&] {
+        int count = 0;
+        for(const auto& req : c.server.requests()) {
+          const auto body = QJsonDocument::fromJson(req.body).object();
+          if(req.method == "PUT") {
+            ++count;
+            EXPECT_TRUE(lab);
+            EXPECT_EQ(req.key(), write);
+            EXPECT_EQ(body.value("resolved"), QJsonValue(!reopen));
+          } else if(req.method == "POST" && !body.value("query").toString().startsWith("query(")) {
+            ++count;
+            EXPECT_FALSE(lab);
+            EXPECT_TRUE(body.value("query").toString().contains(reopen ? "unresolveReviewThread(" : "{resolveReviewThread("));
+            EXPECT_EQ(body.value("variables").toObject().value("id").toString(), "D1");
+          }
+        }
+        return count;
+      };
+      c.server.route(read, status(!reopen));
+      c.run(send, "review.changed");
+      c.server.route(read, status(reopen, "Edit with the same id"));
+      c.run(send, "review.changed");
+      if(!lab) {
+        c.server.route(read, status(reopen, "Reviewed text", false));
+        c.run(send, "review.changed");
+      }
+      EXPECT_EQ(mutate(), 0);
+      const auto lost = [&](const Response& verified) {
+        if(lab) {
+          c.server.routeSequence(read, {status(reopen), verified});
+          c.server.route(write, {0, {}, {}});
+        } else {
+          c.server.routeSequence(read, {status(reopen), {0, {}, {}}, verified});
+        }
+      };
+      lost(status(!reopen));
+      const auto receipt = c.run(send);
+      EXPECT_EQ(receipt.value("resolved"), QJsonValue(!reopen));
+      EXPECT_EQ(mutate(), 1);
+      lost(status(!reopen, "New comment text"));
+      c.run(send, "ci.unconfirmed");
+      EXPECT_EQ(mutate(), 2);
+      lost({503, "offline", {}});
+      c.run(send, "ci.unconfirmed");
+      EXPECT_EQ(mutate(), 3);
+    }
+  }
+}
+
+TEST_F(PagingWalk, ReviewThreadGithubDeniedQueryIsNotADeniedMutationOnTheSameEndpoint) {
+  BatchCase c(false);
+  c.provider.setConfig({{"host", c.server.base()}, {"token", "tok"}, {"writeReviews", true}});
+  auto draft = c.options("unused");
+  draft.remove("mode");
+  draft["thread"] = "T";
+  draft["last"] = "42";
+  draft["action"] = "reopen";
+  const auto endpoint = QByteArray("POST /graphql");
+  const auto queryResult = QByteArray(R"({"data":{"node":{"id":"T","isResolved":true,"viewerCanUnresolve":true,
+    "first":{"nodes":[{"databaseId":"42","pullRequest":{"url":"URL","headRefOid":"HEAD"}}]},
+    "last":{"nodes":[{"databaseId":"42"}]}}}})")
+                               .replace("URL", c.review.url.toUtf8())
+                               .replace("HEAD", c.head.toUtf8());
+  const heap::testing::FakeHttpServer::Response denied{403, R"({"message":"forbidden"})", {}};
+  c.server.routeSequence(endpoint, {denied, {200, queryResult, {}}, denied});
+  QVector<bool> revoked;
+  QVector<bool> revokedDuringPull;
+  const QObject watcher;
+  const auto managers = c.provider.findChildren<QNetworkAccessManager*>();
+  ASSERT_FALSE(managers.isEmpty());
+  for(auto* manager : managers) {
+    QObject::connect(manager, &QNetworkAccessManager::finished, &watcher, [&](QNetworkReply* reply) {
+      if(reply->operation() == QNetworkAccessManager::GetOperation) {
+        EXPECT_FALSE(deniedWriteOrPull(*reply, false));
+        EXPECT_TRUE(deniedWriteOrPull(*reply, true));
+      }
+      if(replyHttpStatus(reply) == 403) {
+        revoked.append(deniedWriteOrPull(*reply, false));
+        revokedDuringPull.append(deniedWriteOrPull(*reply, true));
+      }
+    });
+  }
+  for(int step = 0; step < 2; ++step) {
+    bool answered = false;
+    c.provider.submitReview(
+        c.review,
+        draft,
+        [] {
+          return true;
+        },
+        [&](const QJsonValue&, const QString& error) {
+          EXPECT_TRUE(error.startsWith("HTTP 403"));
+          answered = true;
+        });
+    ASSERT_TRUE(heap::testing::waitFor(answered));
+    ASSERT_EQ(c.server.seen().count(endpoint), step ? 3 : 1);
+    const auto request = QJsonDocument::fromJson(c.server.lastBody(endpoint)).object();
+    EXPECT_TRUE(request.value("query").toString().startsWith(step ? "mutation(" : "query("));
+  }
+  ASSERT_EQ(revoked.size(), 2);
+  EXPECT_FALSE(revoked.first());
+  EXPECT_TRUE(revoked.last());
+  EXPECT_EQ(revoked, revokedDuringPull);
+}
+
+TEST_F(PagingWalk, ReviewThreadAcceptsOnlyAnExplicitMatchingResolution) {
+  using heap::testing::FakeHttpServer;
+  for(const bool lab : {true, false}) {
+    BatchCase c(lab);
+    const auto host = c.server.base() + (lab ? "/internal" : "");
+    c.provider.setConfig({{"host", host}, {"token", "tok"}, {"writeReviews", true}});
+    auto draft = c.options("unused");
+    draft.remove("mode");
+    draft["thread"] = "T";
+    draft["last"] = "42";
+    draft["action"] = "reopen";
+    const auto send = [&](const RestIssueProvider::JsonResult& done) {
+      c.provider.submitReview(
+          c.review,
+          draft,
+          [] {
+            return true;
+          },
+          done);
+    };
+    if(lab) {
+      const auto read = c.subject + "/discussions/T";
+      c.server.route(read, {200, R"({"id":"T","notes":[{"id":42,"resolvable":true,"resolved":true}]})", {}});
+      c.server.routeSequence("PUT " + read.mid(4),
+                             {{200, R"({"id":"T","notes":[{"id":42,"resolvable":true}]})", {}},
+                              {200, R"({"id":"T","notes":[{"id":42,"resolvable":true,"resolved":false}]})", {}}});
+    } else {
+      const auto response = QByteArray(R"({"data":{"node":{"id":"T","isResolved":true,"viewerCanUnresolve":true,
+        "first":{"nodes":[{"databaseId":"42","pullRequest":{"url":"URL","headRefOid":"HEAD"}}]},
+        "last":{"nodes":[{"databaseId":"42"}]}}}})")
+                                .replace("URL", c.review.url.toUtf8())
+                                .replace("HEAD", c.head.toUtf8());
+      const FakeHttpServer::Response read{200, response, {}};
+      c.server.routeSequence("POST /graphql",
+                             {read,
+                              {200, R"({"data":{"unresolveReviewThread":{"thread":{"id":"T"}}}})", {}},
+                              read,
+                              read,
+                              {200, R"({"data":{"unresolveReviewThread":{"thread":{"id":"T","isResolved":false}}}})", {}}});
+    }
+    c.run(send, "ci.unconfirmed");
+    c.run(send);
+  }
+}
+
+TEST_F(PagingWalk, ReviewLineRangesRequireBothEndpointsInTheReceipt) {
+  for(const bool lab : {true, false}) {
+    BatchCase c(lab);
+    auto draft = c.draft(8, 6);
+    auto send = [&](const RestIssueProvider::JsonResult& done) {
+      c.provider.submitReview(
+          c.review,
+          draft,
+          [] {
+            return true;
+          },
+          done);
+    };
+    c.route(c.create, c.note(101, 8, 6));
+    c.run(send);
+    const auto body = QJsonDocument::fromJson(c.server.lastBody(c.create)).object();
+    if(lab) {
+      const auto pos = body.value("position").toObject();
+      const auto range = pos.value("line_range").toObject();
+      EXPECT_EQ(pos.value("new_line").toInt(), 8);
+      EXPECT_EQ(range.value("start").toObject().value("new_line").toInt(), 6);
+      EXPECT_EQ(range.value("end").toObject().value("type").toString(), "new");
+      EXPECT_FALSE(range.value("start").toObject().contains("old_line"));
+      EXPECT_EQ(pos.value("old_path").toString(), "src/a.cpp");
+    } else {
+      EXPECT_EQ(body.value("line").toInt(), 8);
+      EXPECT_EQ(body.value("start_line").toInt(), 6);
+      EXPECT_EQ(body.value("start_side").toString(), "RIGHT");
+    }
+    c.route(c.create, c.note(102, 8));
+    c.run(send, "ci.unconfirmed");
+    c.route(c.create, c.note(103, 8, 7));
+    c.run(send, "ci.unconfirmed");
+    draft["startLine"] = 9;
+    c.run(send, "review.changed");
+    draft["startLine"] = 6;
+    draft["startSide"] = "LEFT";
+    c.run(send, "review.changed");
+    EXPECT_EQ(writes(c.server), 3);
+  }
+}
+
+TEST_F(PagingWalk, ReviewBatchGithubPostsOneSubmittedReviewAndConfirmsEachLine) {
+  BatchCase c(false);
+  auto input = c.options("unused");
+  input.remove("mode");
+  input["items"] = QJsonArray{c.draft(8, 6, true), c.draft(10, 0, true)};
+  input["summary"] = c.summary;
+  auto first = c.note(101, 8, 6);
+  auto second = c.note(102, 10);
+  first["pull_request_review_id"] = 91;
+  second["pull_request_review_id"] = 91;
+  const auto endpoint = c.subject + "/reviews/91/comments";
+  c.route(endpoint, QJsonArray{first, second});
+  const auto confirmed = c.send(input);
+  EXPECT_EQ(confirmed.value("confirmed").toArray(), (QJsonArray{"8", "10"}));
+  EXPECT_EQ(writes(c.server), 1);
+  const auto payload = QJsonDocument::fromJson(c.server.lastBody(c.reviews)).object();
+  EXPECT_EQ(payload.value("event").toString(), "COMMENT");
+  EXPECT_EQ(payload.value("commit_id").toString(), c.head);
+  EXPECT_EQ(payload.value("body").toString(), c.summary);
+  const auto comments = payload.value("comments").toArray();
+  ASSERT_EQ(comments.size(), 2);
+  EXPECT_EQ(comments.first().toObject().value("start_line").toInt(), 6);
+  EXPECT_FALSE(comments.first().toObject().contains("viewer"));
+  EXPECT_FALSE(comments.first().toObject().contains("commit_id"));
+  EXPECT_FALSE(comments.last().toObject().contains("start_line"));
+  c.route(endpoint, QJsonArray{first});
+  const auto partial = c.send(input, "ci.unconfirmed");
+  EXPECT_EQ(partial.value("confirmed").toArray(), QJsonArray{"8"});
+  EXPECT_EQ(partial.value("reviewId").toString(), "91");
+  c.accepted["state"] = "PENDING";
+  c.route(c.reviews, c.accepted);
+  c.send(input, "ci.unconfirmed");
+  EXPECT_EQ(writes(c.server), 3);
+  c.send(input, "review.changed", false);
+  auto other = c.draft(10, 0, true);
+  other["group"] = "different-attempt";
+  input["items"] = QJsonArray{c.draft(8, 6, true), other};
+  c.send(input, "review.changed");
+  input["items"] = QJsonArray{c.draft(8, 6, true), c.draft(10, 0, true)};
+  input["summary"] = "Edited after confirmation";
+  c.send(input, "review.changed");
+  input["summary"] = c.summary;
+  input["items"] = QJsonArray{c.draft(8, 6, true), c.draft(8, 6, true)};
+  c.send(input, "review.changed");
+  input["summary"] = "";
+  c.send(input, "review.changed");
+  EXPECT_EQ(writes(c.server), 3);
+}
+
+TEST_F(PagingWalk, ReviewBatchGithubFindsALostReviewOnlyWithItsOriginalSummaryAndNeverPostsTwice) {
+  BatchCase c(false);
+  auto input = c.options("unused");
+  input.remove("mode");
+  auto range = c.draft(8, 6, true);
+  auto single = c.draft(10, 0, true);
+  range["summaryId"] = "local-revision";
+  single["summaryId"] = "local-revision";
+  input["items"] = QJsonArray{range, single};
+  input["summary"] = c.summary;
+  c.server.route(c.reviews, {0, {}, {}});
+  const auto lost = c.send(input, "ci.unconfirmed");
+  EXPECT_TRUE(lost.value("confirmed").toArray().isEmpty());
+  EXPECT_EQ(writes(c.server), 1);
+  const auto posted = c.server.lastBody(c.reviews);
+  EXPECT_FALSE(posted.contains("local-revision"));
+  EXPECT_FALSE(posted.contains("summaryDigest"));
+  EXPECT_EQ(QJsonDocument::fromJson(posted).object().value("body").toString(), c.summary);
+
+  const auto verify = [&](const RestIssueProvider::JsonResult& done) {
+    c.provider.checkReviewLines(
+        c.review,
+        QJsonArray{range, single},
+        [] {
+          return true;
+        },
+        done);
+  };
+  auto first = c.note(101, 8, 6);
+  auto second = c.note(102, 10);
+  first["pull_request_review_id"] = 91;
+  second["pull_request_review_id"] = 91;
+  const auto group = c.subject + "/reviews/91";
+  c.route(c.threadList, QJsonArray{first, second});
+  auto unrelated = c.accepted;
+  unrelated["body"] = "Summary of another review";
+  c.route(group, unrelated);
+  EXPECT_TRUE(c.run(verify, "ci.unconfirmed").value("confirmed").toArray().isEmpty());
+  c.route(group, c.accepted);
+  c.route(c.threadList, QJsonArray{first});
+  const auto partial = c.run(verify, "ci.unconfirmed");
+  EXPECT_EQ(partial.value("confirmed").toArray(), QJsonArray{"8"});
+  EXPECT_EQ(partial.value("reviewId").toString(), "91");
+  c.route(c.threadList, QJsonArray{first, second});
+  EXPECT_EQ(c.run(verify).value("confirmed").toArray(), (QJsonArray{"8", "10"}));
+  EXPECT_EQ(writes(c.server), 1);
+}
+
+TEST_F(PagingWalk, ReviewBatchGithubResolvesLegacyPositionsOnlyThroughValidatedCommentIds) {
+  BatchCase c(false);
+  auto row = c.draft(8, 6, true);
+  row["reviewId"] = "91";
+  auto note = c.note(101, 8, 6);
+  note["pull_request_review_id"] = 91;
+  note["pull_request_url"] = c.accepted.value("pull_request_url");
+  auto partial = note;
+  for(const auto* key : {"line", "start_line", "side", "start_side"}) {
+    partial.remove(QLatin1String(key));
+  }
+  partial["position"] = 8;
+  partial["url"] = "https://not-the-forge.invalid/other-project/comment";
+  const auto group = c.subject + "/reviews/91";
+  const auto detail = c.repo + "/pulls/comments/101";
+  c.route(group, c.accepted);
+  c.route(group + "/comments", QJsonArray{partial});
+  c.route(detail, note);
+  const auto check = [&](const RestIssueProvider::JsonResult& done) {
+    c.provider.checkReviewLines(
+        c.review,
+        QJsonArray{row},
+        [] {
+          return true;
+        },
+        done);
+  };
+  EXPECT_EQ(c.run(check).value("confirmed").toArray(), QJsonArray{"8"});
+  EXPECT_EQ(c.server.seen().count(detail), 1);
+  c.route(detail, partial);
+  c.run(check, "ci.unconfirmed");
+  note["id"] = 103;
+  c.route(detail, note);
+  c.run(check, "ci.unconfirmed");
+  note["id"] = 101;
+  note["pull_request_url"] = c.server.base() + "/repos/another/fork/pulls/8";
+  c.route(detail, note);
+  c.run(check, "ci.unconfirmed");
+  EXPECT_EQ(c.server.seen().count(detail), 4);
+  c.accepted["pull_request_url"] = note.value("pull_request_url");
+  c.route(group, c.accepted);
+  c.run(check, "ci.unconfirmed");
+  EXPECT_EQ(c.server.seen().count(detail), 4);
+  EXPECT_EQ(writes(c.server), 0);
+}
+
+TEST_F(PagingWalk, ReviewLineRechecksConnectionBetweenMetadataAndPost) {
+  for(const bool lab : {true, false}) {
+    BatchCase c(lab);
+    c.route(c.create, c.note(101, 8, 6));
+    c.run(
+        [&](const RestIssueProvider::JsonResult& done) {
+          c.provider.submitReview(
+              c.review,
+              c.draft(8, 6),
+              [] {
+                return true;
+              },
+              done);
+          c.provider.setConfig({{"host", c.server.base() + (lab ? "/internal" : "")}, {"token", "new-account"}, {"writeComments", true}});
+        },
+        "review.changed");
+    EXPECT_EQ(writes(c.server), 0);
+  }
+}
+
+TEST_F(PagingWalk, ReviewBatchReconciliationRejectsIdenticalEarlierOrForeignCommentsAndAmbiguity) {
+  for(const bool lab : {true, false}) {
+    BatchCase c(lab);
+    const auto fence = c.run([&](const RestIssueProvider::JsonResult& done) {
+      c.provider.reviewLineFence(
+          c.review,
+          [] {
+            return true;
+          },
+          done);
+    });
+    EXPECT_EQ(fence.value("fence").toString(), "100");
+    EXPECT_EQ(fence.value("viewer").toString(), "7");
+    const auto check = [&](const RestIssueProvider::JsonResult& done) {
+      c.provider.checkReviewLines(
+          c.review,
+          QJsonArray{c.draft(8, 6)},
+          [] {
+            return true;
+          },
+          done);
+    };
+    QJsonArray rows{c.note(93, 8, 6), c.note(101, 8, 6, 9), c.note(102, 8, 7), c.note(103, 12)};
+    c.route(c.threadList, rows);
+    EXPECT_TRUE(c.run(check, "ci.unconfirmed").value("confirmed").toArray().isEmpty());
+    rows.append(c.note(104, 8, 6));
+    c.route(c.threadList, rows);
+    EXPECT_EQ(c.run(check).value("confirmed").toArray(), QJsonArray{"8"});
+    rows.append(c.note(105, 8, 6));
+    c.route(c.threadList, rows);
+    EXPECT_TRUE(c.run(check, "ci.unconfirmed").value("confirmed").toArray().isEmpty());
+    c.route(c.user, QJsonObject{{"id", 28}});
+    c.run(check, "review.changed");
+    EXPECT_EQ(writes(c.server), 0);
+  }
 }
 
 TEST_F(PagingWalk, GithubInlineReviewNeedsAStableHeadAndServerAcknowledgement) {

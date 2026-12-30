@@ -10,6 +10,8 @@
 #include <QtQml/qqmlregistration.h>
 #include <QVariantList>
 
+#include <optional>
+
 class QKeyEvent;
 
 // The keys of the 0.8.0 keymap that a Qt Shortcut cannot carry (APP-272):
@@ -33,6 +35,9 @@ class KeyRouter : public QObject, public QQmlParserStatus {
   Q_INTERFACES(QQmlParserStatus)
   QML_ELEMENT
   Q_PROPERTY(bool enabled READ enabled WRITE setEnabled NOTIFY enabledChanged)
+  // Recording a shortcut disables key routing but still needs mouse Back.
+  Q_PROPERTY(
+      bool navigationEnabled READ navigationEnabled WRITE setNavigationEnabled RESET resetNavigationEnabled NOTIFY navigationEnabledChanged)
   Q_PROPERTY(QObject* window READ window WRITE setWindow NOTIFY windowChanged)
   Q_PROPERTY(QVariantList bindings READ bindings WRITE setBindings NOTIFY bindingsChanged)
   Q_PROPERTY(QJSValue handler READ handler WRITE setHandler NOTIFY handlerChanged)
@@ -70,6 +75,13 @@ class KeyRouter : public QObject, public QQmlParserStatus {
   }
 
   void setEnabled(bool on);
+
+  bool navigationEnabled() const {
+    return m_navigationEnabled.value_or(m_enabled);
+  }
+
+  void setNavigationEnabled(bool on);
+  void resetNavigationEnabled();
 
   QObject* window() const {
     return m_window;
@@ -135,6 +147,7 @@ class KeyRouter : public QObject, public QQmlParserStatus {
 
  signals:
   void enabledChanged();
+  void navigationEnabledChanged();
   void windowChanged();
   void bindingsChanged();
   void handlerChanged();
@@ -154,6 +167,7 @@ class KeyRouter : public QObject, public QQmlParserStatus {
   // window (dogfood 2026-10-21 #6). The press and its release are taken;
   // during middle-click autoscroll they are left to end it.
   void navButton(int direction);
+  void altHeldChanged(bool held);
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -181,9 +195,12 @@ class KeyRouter : public QObject, public QQmlParserStatus {
   QString takeHeldText();
 
   bool m_enabled = true;
+  std::optional<bool> m_navigationEnabled;
+  bool m_windowScoped = false;
   bool m_holdUnlive = false;
   QPointer<QObject> m_window;
   QPointer<QObject> m_pendingOrigin;
+  QPointer<QObject> m_heldOrigin;
   QVariantList m_bindings;
   QList<Binding> m_parsed;
   QJSValue m_handler;
@@ -204,4 +221,5 @@ class KeyRouter : public QObject, public QQmlParserStatus {
   int m_takenKey = 0;
   // The press whose ShortcutOverride was seen and left alone.
   int m_seenKey = 0;
+  bool m_altHeld = false;
 };

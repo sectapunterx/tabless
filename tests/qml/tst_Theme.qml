@@ -35,6 +35,54 @@ TestCase {
         compare(typeof Theme.highContrast, "boolean");
     }
 
+    // Both the syntax highlighter and the Markdown reader traverse the
+    // document on a palette change. Never give them intermediate colours.
+    function test_document_palettes_change_together_once() {
+        const probe = createTemporaryQmlObject(`
+            import QtQuick
+            import TodoCpp
+            Item {
+                property int codeUpdates: 0
+                property int mdUpdates: 0
+                property int editorUpdates: 0
+                property var syntax: Theme.codePalette
+                property var rendered: Theme.mdPalette
+                property var source: Theme.editorPalette(false, false)
+                onSyntaxChanged: ++codeUpdates
+                onRenderedChanged: ++mdUpdates
+                onSourceChanged: ++editorUpdates
+            }`, host);
+        const saved = AppController.theme;
+        try {
+            AppController.theme = "dark";
+            wait(0);
+            for (const mode of ["light", "dark"]) {
+                probe.codeUpdates = probe.mdUpdates = probe.editorUpdates = 0;
+                AppController.theme = mode;
+                tryCompare(probe, "mdUpdates", 1);
+                wait(0);
+                compare(probe.codeUpdates, 1);
+                compare(probe.mdUpdates, 1);
+                compare(probe.editorUpdates, 1);
+                compare(probe.syntax.keyword, Theme.synKeyword);
+                compare(probe.syntax.error, Theme.danger);
+                compare(probe.rendered.text, Theme.text);
+                compare(probe.rendered.strong, Theme.textStrong);
+                compare(probe.rendered.dim, Theme.textDim);
+                compare(probe.rendered.link, Theme.mdLink);
+                compare(probe.source.inlineCode, Theme.accent);
+                compare(probe.source.keyword, Theme.synKeyword);
+                const quiet = Theme.editorPalette(true, true);
+                compare(quiet.inlineCode, Theme.text);
+                compare(quiet.link, Theme.link);
+                compare(quiet.string, Theme.synQuietString);
+                compare(quiet.comment, Theme.synQuietComment);
+            }
+        } finally {
+            AppController.theme = saved;
+        }
+    }
+
     // ── Fonts: the bundled Golos Text / JetBrains Mono lead every chain ──
     // A fresh profile (no appearance, or the seeded one) and a profile that
     // still carries an old seeded default ("IBM Plex Sans", or the upstream
@@ -658,12 +706,14 @@ TestCase {
 
     // Export → import gives back the same palette.
     function test_export_round_trips() {
-        const json = Presets.exportJson("porcelain", [], "light");
-        const v = Presets.validateTheme(JSON.parse(json));
-        const want = Presets.resolve("porcelain", [], "light").colors;
-        compare(v.base, "light");
-        for (const tok of Presets.TOKENS)
-            compare(v.colors[tok.key], want[tok.key].toLowerCase(), tok.key);
+        for (const preset of Presets.PRESETS) {
+            const json = Presets.exportJson(preset.id, [], preset.base);
+            const v = Presets.validateTheme(JSON.parse(json));
+            const want = Presets.resolve(preset.id, [], preset.base).colors;
+            compare(v.base, preset.base);
+            for (const key of Object.keys(want))
+                compare(v.colors[key], want[key].toLowerCase(), preset.id + " " + key);
+        }
     }
 
     // ── Contrast ────────────────────────────────────────────────────────

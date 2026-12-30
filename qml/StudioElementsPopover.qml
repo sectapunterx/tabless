@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
 import "WorkspacePresets.js" as WP
+import "PaletteMatch.js" as Match
 
 // Categorized catalog popup opened from the "+ Elements" button in the top Studio bar.
 QQC.Popup {
@@ -11,6 +12,7 @@ QQC.Popup {
     objectName: "ws-elements-popover"
 
     property string activeCategory: "all"
+    property string hint: ""
     property string searchQuery: ""
     property int currentCard: 0
     property real dropX: -1
@@ -19,15 +21,17 @@ QQC.Popup {
     signal elementPicked(string elementType, real dropX, real dropY)
 
     focus: true
+    modal: true
+    dim: false
     margins: Theme.spSm
     width: Math.min(Theme.px(780), QQC.Overlay.overlay ? QQC.Overlay.overlay.width - Theme.px(32) : Theme.px(780))
     height: Math.min(Theme.px(560), QQC.Overlay.overlay ? QQC.Overlay.overlay.height - Theme.px(80) : Theme.px(560))
     padding: Theme.spLg
-    closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutsideParent
+    closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
 
     PopupArrival { popup: root; dialog: false }
 
-    onOpened: {
+    function resetSearch() {
         root.activeCategory = "all";
         root.currentCard = 0;
         catFlick.contentY = 0;
@@ -35,6 +39,7 @@ QQC.Popup {
         searchInput.text = "";
         searchInput.forceActiveFocus();
     }
+    onOpened: resetSearch()
 
     background: Rectangle {
         radius: Theme.radiusXl
@@ -49,17 +54,16 @@ QQC.Popup {
     }
 
     readonly property var filteredCatalog: {
-        const q = root.searchQuery.trim().toLowerCase();
+        const words = Match.fold(root.searchQuery).split(/\s+/).filter(Boolean);
         const cat = root.activeCategory;
         const out = [];
         for (let i = 0; i < WP.WIDGET_CATALOG.length; i++) {
             const item = WP.WIDGET_CATALOG[i];
             if (cat !== "all" && item.category !== cat) continue;
-            if (q.length > 0) {
-                const title = I18n.t(item.titleKey).toLowerCase();
-                const desc = I18n.t(item.descKey).toLowerCase();
-                const typeMatch = String(item.type).toLowerCase().indexOf(q) >= 0;
-                if (title.indexOf(q) < 0 && desc.indexOf(q) < 0 && !typeMatch) continue;
+            if (words.length) {
+                const text = Match.fold([item.type, I18n.tLang("ru", item.titleKey), I18n.tLang("en", item.titleKey),
+                                         I18n.tLang("ru", item.descKey), I18n.tLang("en", item.descKey)].join(" "));
+                if (!words.every(word => text.includes(word))) continue;
             }
             out.push(item);
         }
@@ -78,20 +82,20 @@ QQC.Popup {
 
     function focusCard(index: int) : void {
         if (index < 0) { searchInput.forceActiveFocus(Qt.BacktabFocusReason); return; }
-        const card = cards.itemAt(index) as WidgetCard;
+        const card = cards.itemAt(Math.min(index, cards.count - 1)) as WidgetCard;
         if (card) card.takeFocus();
     }
 
     contentItem: ColumnLayout {
         objectName: "ws-elements-popover-content"
-        spacing: Theme.spMd
+        spacing: root.height < Theme.px(450) ? Theme.spSm : Theme.spMd
 
         // Header & Search
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spSm
-            Icon { name: "layout"; size: Theme.iconSize; color: Theme.accentStrong }
             Text {
+                visible: root.availableWidth >= Theme.px(435)
                 textFormat: Text.PlainText
                 text: I18n.t("ws.elements.title")
                 color: Theme.text
@@ -99,13 +103,14 @@ QQC.Popup {
                 font.pixelSize: Theme.fsLg
                 font.weight: Theme.fwHeading
             }
-            Item { Layout.fillWidth: true }
             DesktopField {
                 id: searchInput
                 objectName: "ws-elements-search"
-                Layout.preferredWidth: Theme.px(220)
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 implicitHeight: Theme.px(30)
                 placeholderText: I18n.t("ws.elements.searchPh")
+                Accessible.name: placeholderText
                 color: Theme.text
                 placeholderTextColor: Theme.textDim
                 font.family: Theme.fontUi
@@ -113,6 +118,7 @@ QQC.Popup {
                 background: FieldFrame {}
                 onTextChanged: root.searchQuery = text
                 Keys.onPressed: (e) => {
+                    if (inputMethodComposing || e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return;
                     const enter = e.key === Qt.Key_Enter || e.key === Qt.Key_Return;
                     if (!enter && e.key !== Qt.Key_Down) return;
                     e.accepted = true;
@@ -121,6 +127,18 @@ QQC.Popup {
                     else root.focusCard(0);
                 }
             }
+        }
+
+        Text {
+            objectName: "ws-elements-hint"
+            Layout.fillWidth: true
+            visible: root.hint.length > 0
+            text: root.hint
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
         }
 
         // Category pills
@@ -144,9 +162,33 @@ QQC.Popup {
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
 
-        // 3-column (or 2-column on narrow) scrollable catalog cards with miniature previews
+        ColumnLayout {
+            visible: !root.filteredCatalog.length
+            Layout.fillHeight: true
+            Layout.fillWidth: true
+            spacing: Theme.spSm
+            Item { Layout.fillHeight: true }
+            Text {
+                Layout.fillWidth: true
+                text: I18n.t("ws.studio.noWidgets")
+                horizontalAlignment: Text.AlignHCenter
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+                wrapMode: Text.Wrap
+            }
+            PillButton {
+                objectName: "ws-elements-reset"
+                Layout.alignment: Qt.AlignHCenter
+                text: I18n.t("ws.studio.resetSearch")
+                onClicked: root.resetSearch()
+            }
+            Item { Layout.fillHeight: true }
+        }
+
         Flickable {
             id: catFlick
+            visible: root.filteredCatalog.length > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -158,13 +200,13 @@ QQC.Popup {
             GridLayout {
                 id: catGrid
                 width: catFlick.width - Theme.spSm
-                columns: catGrid.width >= Theme.px(620) ? 3 : 2
+                columns: catGrid.width >= Theme.px(645) ? 3 : catGrid.width >= Theme.px(410) ? 2 : 1
                 columnSpacing: Theme.spSm
                 rowSpacing: Theme.spSm
 
                 Repeater {
                     id: cards
-                    model: root.filteredCatalog
+                    model: root.visible ? root.filteredCatalog : []
                     delegate: WidgetCard {}
                     component WidgetCard: Rectangle {
                         id: card
@@ -179,8 +221,8 @@ QQC.Popup {
                         implicitHeight: cardCol.implicitHeight + 2 * Theme.spSm
                         radius: Theme.radiusLg
                         color: cardCA.hovered ? Theme.surfaceCardHover : Theme.surfaceCard
-                        border.width: cardCA.hovered ? 2 : 1
-                        border.color: cardCA.hovered ? Theme.accent : Theme.border
+                        border.width: cardCA.hovered || cardCA.keyboardFocused ? 2 : 1
+                        border.color: cardCA.keyboardFocused ? Theme.focusRing : cardCA.hovered ? Theme.accent : Theme.border
 
                         ColumnLayout {
                             id: cardCol
@@ -210,9 +252,10 @@ QQC.Popup {
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsMd
                                     font.weight: Theme.fwTitle
-                                    elide: Text.ElideRight
+                                    wrapMode: Text.Wrap
                                 }
                                 Rectangle {
+                                    opacity: cardCA.hovered || cardCA.keyboardFocused ? 1 : 0
                                     radius: Theme.radiusXs
                                     color: Theme.accentSoft
                                     implicitWidth: addPlus.implicitWidth + 8
@@ -233,9 +276,7 @@ QQC.Popup {
                             Text {
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText
-                                wrapMode: Text.WordWrap
-                                maximumLineCount: 2
-                                elide: Text.ElideRight
+                                wrapMode: Text.Wrap
                                 text: I18n.t(String(card.modelData.descKey))
                                 color: Theme.textDim
                                 font.family: Theme.fontUi
@@ -245,9 +286,10 @@ QQC.Popup {
 
                         ClickArea {
                             id: cardCA
+                            showTip: false
                             // One Tab stop for the grid, arrows move that stop.
                             activeFocusOnTab: activeFocus || card.index === root.currentCard
-                            label: I18n.t(String(card.modelData.titleKey))
+                            label: I18n.t(String(card.modelData.titleKey)) + ". " + I18n.t(String(card.modelData.descKey))
                             onActivated: root.pick(card.index)
                             onActiveFocusChanged: {
                                 if (!activeFocus) return;

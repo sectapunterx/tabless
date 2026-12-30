@@ -35,17 +35,17 @@ FailureKind classifyFailure(int httpStatus, const QString& error) {
 QString failureText(FailureKind kind, bool ru) {
   switch(kind) {
     case FailureKind::Auth:
-      return pick(ru, "The sign-in was rejected or has expired — sign in again", "Вход отклонён или истёк — войдите снова");
+      return pick(ru, "Sign-in failed. Check your credentials", "Не удалось войти. Проверьте данные для входа");
     case FailureKind::Forbidden:
-      return pick(ru, "Signed in, but this token is not allowed to read it", "Вход есть, но у токена нет доступа");
+      return pick(ru, "Access denied. Check your account permissions", "Нет доступа. Проверьте права учётной записи");
     case FailureKind::NotFound:
-      return pick(ru, "The repo or project was not found — check the settings", "Репозиторий или проект не найден — проверьте настройки");
+      return pick(ru, "Data unavailable. Check the project and access permissions", "Данные недоступны. Проверьте проект и права доступа");
     case FailureKind::RateLimited:
-      return pick(ru, "Too many requests — the tracker asked to wait", "Слишком много запросов — трекер просит подождать");
+      return pick(ru, "Too many requests. Try again later", "Слишком много запросов. Повторите позже");
     case FailureKind::Server:
-      return pick(ru, "The tracker's server failed — not on your side", "Сбой на сервере трекера — не на вашей стороне");
+      return pick(ru, "Tracker server error. Try again later", "Ошибка сервера трекера. Повторите позже");
     case FailureKind::Network:
-      return pick(ru, "No connection to the tracker", "Нет связи с трекером");
+      return pick(ru, "Can’t reach the tracker. Check your connection or VPN", "Нет связи с трекером. Проверьте сеть или VPN");
     case FailureKind::Other:
       return pick(ru, "The last sync failed", "Последняя синхронизация не удалась");
     case FailureKind::None:

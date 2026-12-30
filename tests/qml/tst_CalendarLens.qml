@@ -188,6 +188,142 @@ TestCase {
         tryVerify(() => !tray.items.some(x => x.id === "CAL-TRAY"), 2000, "and it leaves the tray");
     }
 
+    function test_short_week_keeps_room_for_hours_and_the_planning_list() {
+        const settings = JSON.parse(AppController.appSettingsJson || "{}");
+        settings.appearance = Object.assign({}, settings.appearance || {}, { uiScale: 1.5 });
+        AppController.appSettingsJson = JSON.stringify(settings);
+        for (let i = 0; i < 16; ++i)
+            seed("CAL-FIT-" + i, { dueAt: tc.wed, scheduledAt: null, estimateMinutes: 45 });
+        seed("CAL-FIT-LOOSE", { dueAt: null, scheduledAt: null });
+        const lens = createTemporaryQmlObject('import TodoCpp; CalendarView { width: 1026; height: 454; zoom: "week" }', host);
+        lens.searchText = "is:open CAL-FIT";
+        lens.setTrayOpen(true);
+        const tray = findChild(lens, "undated-tray");
+        const group = findChild(tray, "tray-group");
+        const list = findChild(tray, "undated-tray-list");
+        const hours = findChild(lens, "week-hour-scroll");
+        tryVerify(() => tray.visible && tray.across && group.visible && list.width > 0);
+        group.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Down);
+        tryVerify(() => tray.focusMode && tray.findable && !!list.itemAtIndex(0));
+        tryVerify(() => hours.height >= 2 * lens.calendarView.hourH, 1500, "time slots are still visible");
+        const filter = findChild(tray, "undated-tray-find");
+        tryVerify(() => filter.visible && filter.mapToItem(list, filter.width, 0).x <= 0);
+        verify(list.height >= list.itemAtIndex(0).height * 2);
+    }
+
+    function test_one_tray_for_undated_work_and_focus_before_a_deadline() {
+        const deadline = new Date(2031, 2, 12, 17, 0);
+        const focusId = "CAL-PAIR-DUE";
+        seed(focusId, { scheduledAt: null, dueAt: deadline, dueHasTime: true, estimateMinutes: 45 });
+        seed("CAL-PAIR-LOOSE", { scheduledAt: null, dueAt: null });
+        const lens = makeLens("day");
+        lens.searchText = "is:open CAL-PAIR";
+        lens.setTrayOpen(true);
+        const tray = findChild(lens, "undated-tray");
+        const group = findChild(tray, "tray-group");
+        const slots = () => AppController.eventOccurrences(tc.wed, tc.wed).filter(e => e.taskId === focusId);
+        try {
+            tryVerify(() => tray.visible && group.visible && tray.totalCount === 2);
+            compare(tray.items[0].id, "CAL-PAIR-LOOSE");
+            tray.armedId = "CAL-PAIR-LOOSE";
+            group.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => tray.focusMode && tray.items[0].id === focusId);
+            compare(tray.armedId, "");
+            tryVerify(() => !!tray.rowItem(focusId));
+            mouseClick(tray.rowItem(focusId));
+            compare(lens.calendarView.armedTaskId, focusId);
+            clickHour(lens.calendarView, 15, Qt.LeftButton);
+            const t = tc.task(focusId);
+            verify(t.scheduledHasTime && t.dueHasTime);
+            compare(t.scheduledAt.getHours(), 15);
+            compare(Number(t.dueAt), Number(deadline));
+            compare(t.estimateMinutes, 45);
+            compare(slots().length, 1);
+            verify(slots()[0].taskSlot);
+            tryVerify(() => tray.totalCount === 1 && !group.visible && !tray.focusMode);
+            AppController.undo();
+            tryVerify(() => slots().length === 0 && tray.totalCount === 2);
+            compare(Number(tc.task(focusId).dueAt), Number(deadline));
+            lens.zoom = "month";
+            tryVerify(() => tray.totalCount === 1 && !group.visible && !tray.focusMode);
+        } finally {
+            for (const e of slots()) AppController.deleteEvent(e.id);
+        }
+    }
+
+    function test_slot_picker_goes_past_twelve_without_including_tasks_that_already_have_a_deadline() {
+        for (let i = 0; i < 16; ++i) tc.seed("CAL-OPEN-" + i, { scheduledAt: null, dueAt: null });
+        tc.seed("CAL-DATED", { scheduledAt: null, dueAt: tc.wed });
+        const lens = tc.makeLens("day");
+        lens.setTrayOpen(true);
+        const tray = findChild(lens, "undated-tray");
+        tryVerify(() => tray.findable && tray.visible);
+        const filter = findChild(tray, "undated-tray-find");
+        tray.armedId = "CAL-OPEN-12";
+        filter.text = "CAL-OPEN-15";
+        tryCompare(tray, "armedId", "");
+        compare(tray.shown.length, 1);
+        filter.text = "no results for this phrase";
+        tryCompare(findChild(tray, "undated-clear-search"), "visible", true);
+        filter.forceActiveFocus();
+        keyClick(Qt.Key_Escape);
+        compare(filter.text, "");
+        const grid = lens.calendarView;
+        grid.openSlotMenu(tc.wed, 14);
+        const menu = findChild(grid, "week-slot-menu");
+        menu.close();
+        const picker = findChild(grid, "week-slot-menu-undated-list");
+        picker.chooseAt(grid.menuSlot);
+        tryCompare(picker, "opened", true);
+        verify(!picker.result.rows.some(t => t.id === "CAL-DATED"));
+        const target = picker.result.rows.findIndex(t => t.id === "CAL-OPEN-15");
+        verify(target >= 0);
+        picker.selectAt(target);
+        tryVerify(() => tc.task("CAL-OPEN-15").scheduledHasTime);
+        compare(tc.task("CAL-OPEN-15").scheduledAt.getHours(), 14);
+        verify(tc.sameDay(tc.task("CAL-DATED").dueAt, tc.wed));
+    }
+
+    function test_pointer_drag_can_cancel_and_then_plan_a_real_task() {
+        const id = "CAL-DRAG-ROW";
+        seed(id, { scheduledAt: null, dueAt: null, estimateMinutes: 45 });
+        const lens = makeLens("day");
+        lens.searchText = id;
+        lens.setTrayOpen(true);
+        const tray = findChild(lens, "undated-tray");
+        const grid = lens.calendarView;
+        const scroll = findChild(grid, "week-hour-scroll");
+        const target = findChild(grid, "week-drop-0");
+        const flick = scroll.contentItem;
+        tryVerify(() => !!tray.rowItem(id) && target.width > 0 && (grid._workdayScrolledOnce || flick.contentHeight <= flick.height));
+        const y = (15 - grid.hoursStart) * grid.hourH;
+        flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, y - flick.height / 2));
+        tryVerify(() => {
+            const point = target.mapToItem(scroll, target.width / 2, y);
+            return point.x > 0 && point.x < scroll.width && point.y > 0 && point.y < scroll.height;
+        });
+        for (const cancel of [true, false]) {
+            const row = tray.rowItem(id);
+            const from = row.mapToItem(lens, row.width / 2, row.height / 2);
+            const to = target.mapToItem(lens, target.width / 2, y);
+            mousePress(row, row.width / 2, row.height / 2);
+            for (let i = 1; i <= 12; ++i)
+                mouseMove(lens, from.x + (to.x - from.x) * i / 12, from.y + (to.y - from.y) * i / 12);
+            tryVerify(() => Math.abs(target.hoverY - y) <= 1, 1500, "the preview follows the pointer");
+            if (cancel) keyClick(Qt.Key_Escape);
+            mouseRelease(lens, to.x, to.y);
+            const updated = task(id);
+            if (cancel) verify(!updated.scheduledHasTime);
+            else {
+                verify(updated.scheduledHasTime);
+                compare(updated.scheduledAt.getHours(), 15);
+                compare(updated.scheduledAt.getMinutes(), 0);
+            }
+        }
+    }
+
     function test_a_tray_task_lands_on_a_month_day() {
         seed("CAL-MON", { scheduledAt: null, dueAt: null });
         const lens = makeLens("month");
@@ -234,6 +370,48 @@ TestCase {
 
     // DG-045 (X-Menus-Column): a right click on an empty slot opens the
     // slot's menu at that hour; on a meeting, the meeting's menu.
+    function test_duration_choices_are_anchored_and_return_to_the_same_action() {
+        const lens = makeLens("day");
+        const grid = lens.calendarView;
+        const ev = AppController.newEventDraft(10, tc.wed);
+        ev.title = "Duration from the keyboard";
+        ev.end = 10.75;
+        AppController.saveEvent(ev);
+        const menu = grid.meetingMenu;
+        const choices = menu.lengthsMenu;
+        try {
+            const anchor = createTemporaryQmlObject('import QtQuick; Item { x: 360; y: 120; width: 30; height: 24 }', grid);
+            verify(menu.showFor(ev.id, null, anchor));
+            tryCompare(menu, "opened", true);
+            const origin = findChild(menu, "week-event-menu-length");
+            let index = 0;
+            while (index < menu.count && menu.itemAt(index) !== origin) ++index;
+            verify(index < menu.count);
+            menu.currentIndex = index;
+            tryVerify(() => origin.activeFocus);
+            const p = menu.parent.mapToItem(tc, menu.x, menu.y);
+            keyClick(Qt.Key_Right);
+            tryCompare(choices, "opened", true);
+            tryCompare(choices, "currentIndex", 2);
+            const q = choices.parent.mapToItem(tc, choices.x, choices.y);
+            verify(Math.abs(p.x - q.x) <= 1 && Math.abs(p.y - q.y) <= 1,
+                   "the replacement stays at the menu, not at the pointer");
+            keyClick(Qt.Key_Left);
+            tryVerify(() => !choices.visible && menu.opened && origin.activeFocus);
+            compare(menu.currentIndex, index);
+            keyClick(Qt.Key_Return);
+            tryCompare(choices, "opened", true);
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !choices.visible && menu.opened && origin.activeFocus);
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !choices.visible && !menu.visible);
+            compare(AppController.eventById(ev.id).end, 10.75);
+        } finally {
+            menu.invalidate();
+            AppController.deleteEvent(ev.id);
+        }
+    }
+
     function test_slot_and_meeting_have_their_menus() {
         const lens = makeLens("day");
         const grid = lens.calendarView;
@@ -250,16 +428,26 @@ TestCase {
         try {
             let opens = [];
             tryVerify(() => (opens = grid.flatEvents.filter(e => e.id === ev.id)).length === 1, 2000, "the meeting is on the grid");
-            grid.openEventMenu(opens[0]);
-            compare(grid.menuEvent.id, ev.id);
-            verify(!grid._menuSeries, "a single meeting is not a series");
+            findChild(grid, "week-slot-menu").close();
+            const menu = grid.meetingMenu;
+            verify(menu.showFor(ev.id, opens[0].occ.occurrenceDate));
+            compare(menu.occurrence.id, ev.id);
+            verify(!menu.series, "a single meeting is not a series");
+            const pending = menu.target;
             // Duration from the menu: the same as stretching its edge.
-            grid.setEventLength(0.5);
+            menu.setLength(0.5);
             tryVerify(() => Math.abs(AppController.eventById(ev.id).end - 10.5) < 1e-6, 2000, "the meeting is half an hour");
+            // Changes to the meeting invalidate a queued destructive action.
+            menu.removeEvent(pending, false);
+            compare(AppController.eventById(ev.id).id, ev.id);
+            tryCompare(menu, "visible", false);
             // Duplicate: one more meeting with the same title and time.
-            grid.duplicateEvent();
+            verify(menu.showFor(ev.id, tc.wed));
+            menu.duplicate(menu.target);
+            menu.close();
             const same = AppController.eventOccurrences(tc.wed, tc.wed).filter(e => e.title === "menu probe");
             compare(same.length, 2);
+            verify(same.every(e => Math.abs(e.end - 10.5) < 1e-6));
             for (const e of same) if (e.id !== ev.id) AppController.deleteEvent(e.id);
         } finally {
             AppController.deleteEvent(ev.id);

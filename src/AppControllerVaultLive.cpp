@@ -529,6 +529,10 @@ class VaultLinks final : public QObject {
   }
 
  public:
+  bool busy() const {
+    return running || !pending.isEmpty() || changes.isActive();
+  }
+
   explicit VaultLinks(AppController* owner) :
       QObject(owner),
       app(owner),
@@ -708,6 +712,10 @@ class VaultLinks final : public QObject {
 };
 
 }  // namespace heap::notes
+
+bool AppController::vaultBusyForReset() const {
+  return m_vaultLinks && m_vaultLinks->busy();
+}
 
 void AppController::initVaultLinks() {
   if(!m_vaultLinks) {

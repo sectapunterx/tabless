@@ -38,6 +38,7 @@ QtObject {
     }
 
     onOwnerChanged: picker.refresh()
+    onWatchingChanged: if (picker.watching) picker.refresh()
     Component.onCompleted: picker.refresh()
     readonly property Connections changes: Connections {
         target: AppController

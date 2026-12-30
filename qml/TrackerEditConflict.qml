@@ -1,32 +1,94 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
 // An edit of a ticket's content that met a change made in the tracker
-// meanwhile (owner item 16): nothing was written, and both versions are
-// shown side by side — "Твоя версия" and "В Jira". "Оставить мою" sends mine
-// over theirs (overwriteTrackerEdit), "Взять из Jira" drops mine
-// (discardTrackerEdit). A checklist has no overwrite: the card already shows
-// the tracker's list, and the panel only says what happened.
+// meanwhile. Sending mine opens TaskDocument's write confirmation. Taking
+// theirs can remove a local draft, so it has its own check. A checklist
+// has no overwrite: the card already shows the tracker's list.
 Rectangle {
     id: root
     objectName: "tracker-edit-conflict"
 
     // What was edited, in words ("Описание", "Заголовок", "Чек-лист").
     property string fieldLabel: ""
+    property string taskId: ""
+    property string field: ""
     property string trackerName: ""
     property string mine: ""
     property string theirs: ""
     property bool canOverwrite: true
+    readonly property bool narrow: root.width < Theme.px(480)
 
     signal keepMine()
     signal takeTheirs()
     signal dismissed()
 
     function focusFirst() {
-        if (root.canOverwrite) keepBtn.forceActiveFocus(Qt.TabFocusReason);
+        if (viewBtn.visible) viewBtn.forceActiveFocus(Qt.TabFocusReason);
+        else if (root.canOverwrite) keepBtn.forceActiveFocus(Qt.TabFocusReason);
         else okBtn.forceActiveFocus(Qt.TabFocusReason);
+    }
+
+    function stamp() {
+        const preview = root.taskId && root.field ? AppController.trackerEditPreview(root.taskId, root.field) : {};
+        return JSON.stringify([AppController.activeProfileId, root.taskId, root.field, String(preview.key || ""),
+                               root.trackerName, root.fieldLabel, root.mine, root.theirs, root.canOverwrite]);
+    }
+    function show(drop) {
+        if (!root.visible || compareDialog.visible || (drop && !root.canOverwrite)) return;
+        compareDialog.discard = drop;
+        compareDialog.reviewed = root.stamp();
+        compareDialog.open();
+    }
+    onVisibleChanged: if (!visible) compareDialog.close()
+    onTaskIdChanged: if (compareDialog.visible) compareDialog.close()
+    onFieldChanged: if (compareDialog.visible) compareDialog.close()
+    onMineChanged: if (compareDialog.visible) compareDialog.close()
+    onTheirsChanged: if (compareDialog.visible) compareDialog.close()
+    Keys.onShortcutOverride: event => { if (event.key === Qt.Key_Escape) event.accepted = true; }
+    Keys.onEscapePressed: event => { if (!event.isAutoRepeat) root.dismissed(); }
+
+    SmallDialog {
+        id: compareDialog
+        objectName: "tracker-edit-compare"
+        property string reviewed: ""
+        property bool discard: false
+        width: Theme.popupWidth(Theme.px(650), QQC.Overlay.overlay)
+        eyebrow: root.fieldLabel
+        title: I18n.t(discard ? "taskdoc.edit.discardMine" : "taskdoc.edit.both").arg(root.trackerName)
+        factColor: Theme.textMuted
+        fact: local.title + "\n" + (root.mine || "—") + "\n\n" + remote.title + "\n" + (root.theirs || "—")
+        onOpened: back.forceActiveFocus(Qt.TabFocusReason)
+        onAccepted: compareDialog.close()
+        onClosed: reviewed = ""
+        Connections {
+            target: AppController
+            enabled: compareDialog.visible
+            function onActiveProfileChanged() { compareDialog.close(); }
+            function onMrRevisionChanged() { if (compareDialog.reviewed !== root.stamp()) compareDialog.close(); }
+        }
+        buttons: [
+            PillButton {
+                id: back
+                text: I18n.t(compareDialog.discard ? "common.cancel" : "review.close")
+                onClicked: compareDialog.close()
+            },
+            PillButton {
+                objectName: "tracker-edit-confirm-take"
+                visible: compareDialog.discard && root.canOverwrite
+                text: I18n.t("taskdoc.edit.acceptTheirs").arg(root.trackerName)
+                danger: true
+                onClicked: {
+                    if (!visible || !compareDialog.opened) return;
+                    const matches = compareDialog.reviewed === root.stamp();
+                    compareDialog.close();
+                    if (matches) root.takeTheirs();
+                }
+            }
+        ]
     }
 
     implicitHeight: col.implicitHeight + 2 * Theme.spMd
@@ -48,28 +110,51 @@ Rectangle {
             Layout.fillWidth: true
             text: I18n.t("taskdoc.edit.conflict").arg(root.fieldLabel).arg(root.trackerName)
             textFormat: Text.PlainText
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             color: Theme.warning
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
             font.weight: Theme.fwTitle
         }
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
-            spacing: Theme.spMd
+            columns: root.narrow ? 1 : 2
+            columnSpacing: Theme.spMd
+            rowSpacing: Theme.spMd
             Version {
+                id: local
                 objectName: "tracker-edit-conflict-mine"
                 title: I18n.t("taskdoc.edit.mine")
                 body: root.mine
             }
             Version {
+                id: remote
                 objectName: "tracker-edit-conflict-theirs"
                 title: I18n.t("taskdoc.edit.theirs").arg(root.trackerName)
                 body: root.theirs
             }
         }
-        RowLayout {
+        Text {
+            Layout.fillWidth: true
+            visible: !root.canOverwrite
+            textFormat: Text.PlainText
+            text: I18n.t("taskdoc.edit.checklistAgain")
+            wrapMode: Text.Wrap
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+        }
+        Flow {
+            Layout.fillWidth: true
             spacing: Theme.spSm
+            PillButton {
+                id: viewBtn
+                objectName: "tracker-edit-full"
+                visible: local.clipped || remote.clipped
+                small: true
+                text: I18n.t("taskdoc.edit.full")
+                onClicked: root.show(false)
+            }
             PillButton {
                 id: keepBtn
                 objectName: "tracker-edit-conflict-keep"
@@ -77,15 +162,13 @@ Rectangle {
                 small: true
                 text: I18n.t("taskdoc.edit.keepMine")
                 onClicked: root.keepMine()
-                Keys.onEscapePressed: root.dismissed()
             }
             PillButton {
                 objectName: "tracker-edit-conflict-take"
                 visible: root.canOverwrite
                 small: true
                 text: I18n.t("taskdoc.edit.takeTheirs").arg(root.trackerName)
-                onClicked: root.takeTheirs()
-                Keys.onEscapePressed: root.dismissed()
+                onClicked: root.show(true)
             }
             PillButton {
                 id: okBtn
@@ -94,16 +177,6 @@ Rectangle {
                 small: true
                 text: I18n.t("taskdoc.edit.understood")
                 onClicked: root.dismissed()
-                Keys.onEscapePressed: root.dismissed()
-            }
-            Text {
-                visible: !root.canOverwrite
-                textFormat: Text.PlainText
-                text: I18n.t("taskdoc.edit.checklistAgain")
-                wrapMode: Text.WordWrap
-                color: Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
             }
         }
     }
@@ -112,12 +185,15 @@ Rectangle {
         id: v
         property string title: ""
         property string body: ""
+        readonly property bool clipped: preview.truncated
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         Layout.alignment: Qt.AlignTop
         spacing: Theme.spXs
         Text {
+            Layout.fillWidth: true
             text: v.title
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -125,12 +201,13 @@ Rectangle {
             font.weight: Theme.fwTitle
         }
         Text {
+            id: preview
             objectName: v.objectName + "-text"
             Layout.fillWidth: true
             text: v.body.length > 0 ? v.body : "—"
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            maximumLineCount: 12
+            maximumLineCount: root.narrow ? 5 : 9
             elide: Text.ElideRight
             color: Theme.text
             font.family: Theme.fontUi

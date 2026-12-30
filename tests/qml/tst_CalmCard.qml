@@ -164,7 +164,7 @@ TestCase {
     }
 
     function test_details_open_under_the_keyboard_cursor() {
-        // The pointer well away: a card under it opens too.
+        // Keyboard selection previews the details without the pointer.
         mouseMove(host, host.width - 1, host.height - 1);
         const card = make({});
         const details = findChild(card, "tc-details");
@@ -182,7 +182,7 @@ TestCase {
         card.destroy();
     }
 
-    function test_details_open_on_tab_focus_and_under_the_pointer() {
+    function test_tab_previews_hover_stays_put_and_the_chevron_expands() {
         const card = make({});
         const details = findChild(card, "tc-details");
         card.forceActiveFocus();
@@ -190,12 +190,22 @@ TestCase {
         card.focus = false;
         host.forceActiveFocus();
         tryVerify(function () { return !details.visible; }, 2000);
-        // The pointer: the card opens for whatever reports it is hovered.
+        const rest = card.height;
         mouseMove(card, card.width / 2, card.height / 2);
         if (!card.hovered) skip("no synthetic hover on this platform");
-        tryVerify(function () { return details.visible && details.height > 0; }, 2000, "hover did not open the details");
+        wait(700);
+        compare(card.height, rest);
+        verify(!card.detailsOpen);
+        const toggle = findChild(card, "tc-quick-details");
+        verify(toggle.visible);
+        mouseClick(toggle);
+        tryVerify(() => details.visible && details.height > 0);
         mouseMove(host, host.width - 1, host.height - 1);
-        tryVerify(function () { return !details.visible; }, 2000, "leaving did not close the details");
+        wait(300);
+        verify(card.detailsOpen);
+        mouseMove(toggle, toggle.width / 2, toggle.height / 2);
+        mouseClick(toggle);
+        tryVerify(() => !details.visible, 2000, "the second click collapses");
         card.destroy();
     }
 

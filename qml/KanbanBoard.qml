@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
@@ -7,10 +9,53 @@ import TodoCpp
 import "QueryWords.js" as QueryWords
 import "Motion.js" as Motion
 import "BoardFit.js" as BoardFit
+import "TaskViewport.js" as TaskViewport
 
 Item {
     id: root
     property string searchText: ""
+    // Save before changing a proxy. Reading the old row in countChanged
+    // would address the filtered model, even if its delegate still exists.
+    property var _beforeFilter: null
+    property bool _filtersReady: false
+    property string _columnText: ""
+    property var _columnPriorities: []
+    function _applyFilter() {
+        const owner = AppController.activeProfileId;
+        if (root._beforeFilter && root._beforeFilter.owner !== owner) root._beforeFilter = null;
+        const filtering = QueryWords.boardQuery(root.searchText).length > 0 || root.activePriorities.length > 0;
+        if (root._filtersReady && root.visible && filtering && !root._beforeFilter) {
+            const columns = new Map();
+            for (let i = 0; i < colRepeater.count; i++) {
+                const col = root.columnAt(i);
+                if (!col || col.folded) continue;
+                const anchor = TaskViewport.capture(col.taskList, () => col.taskFilter.ids());
+                if (anchor) columns.set(col.statusId, anchor);
+            }
+            root._beforeFilter = { owner: owner, columns: columns, x: hscroll.contentX };
+        }
+        root._columnText = root.searchText;
+        root._columnPriorities = root.activePriorities;
+        root._wantOpen = "";
+        root._filterFolds = ({});
+        if (!filtering && root._beforeFilter) Qt.callLater(root._restoreFilterPlace);
+    }
+    function _restoreFilterPlace() {
+        if (root._filtering || !root._beforeFilter || !root.visible) return;
+        const place = root._beforeFilter;
+        root._beforeFilter = null;
+        if (place.owner !== AppController.activeProfileId) return;
+        for (let i = 0; i < colRepeater.count; i++) {
+            const col = root.columnAt(i);
+            if (!col || col.folded) continue;
+            TaskViewport.restore(col.taskList, place.columns.get(col.statusId), () => col.taskFilter.ids());
+        }
+        hscroll.contentX = Math.max(0, Math.min(place.x, hscroll.contentWidth - hscroll.width));
+    }
+    onVisibleChanged: if (visible && root._beforeFilter) Qt.callLater(root._restoreFilterPlace)
+    onSearchTextChanged: root._applyFilter()
+    onActivePrioritiesChanged: root._applyFilter()
+
     readonly property var stages: ["backlog", "todo", "prog", "half", "blocked", "review", "done"]
     readonly property string _searchKeepDone: QueryWords.boardQuery(root.searchText)
     // The applied saved view's query, as the folded Done column reads it:
@@ -28,6 +73,17 @@ Item {
     property string hoveredTaskId: ""
     signal taskClicked(string id)
     signal createInStatus(string statusId)
+    // Each repeater delegate exposes the filter, scroll area and fold
+    // state for its own column in addition to the base Item API.
+    function columnAt(index: int): var { return colRepeater.itemAt(index); }
+    function columnAnchor(statusId) {
+        for (let i = 0; i < colRepeater.count; i++) {
+            const col = root.columnAt(i);
+            if (col && !col.folded && col.statusId === statusId && col.taskList.visible && col.taskList.width > 0)
+                return col.taskList;
+        }
+        return null;
+    }
     signal archiveRequested()
     // "сбросить фильтр · Esc" under a filter that found nothing (DG-160).
     signal resetFilterRequested()
@@ -35,11 +91,34 @@ Item {
     // Anchor for shift-click range selection. Reset when the selection
     // disappears so the next shift-click starts a fresh range.
     property string shiftAnchorId: ""
+    // Two profiles can have the same task and status ids. In-place column
+    // updates must not carry a pending command across that boundary.
+    readonly property string _owner: AppController.activeProfileId
+    on_OwnerChanged: {
+        root._beforeFilter = null;
+        root._filterFolds = ({});
+        root._wantOpen = "";
+        root._spotlightTaskId = "";
+        root.shiftAnchorId = "";
+        root._selAnchor = "";
+        root._selBase = [];
+        root.hoveredTaskId = "";
+        root.clearCursor();
+        if (!root._filtersReady) return;
+        if (root.dragActive) root.cancelDrag();
+        for (let i = 0; i < colRepeater.count; ++i) {
+            const col = root.columnAt(i);
+            if (col) col.dismissForProfile();
+        }
+        for (const popup of [colorPopup, wipPopup, archivePopup, confirmDelete, addColumnPopup])
+            if (popup.visible) popup.close();
+    }
     Connections {
         target: AppController
 
         function onSelectedTaskIdsChanged() {
             if (AppController.selectionCount === 0) root.shiftAnchorId = "";
+            root._syncSelectedColumns();
         }
 
         function onStatusesChanged() { root._syncColumns(); }
@@ -133,7 +212,23 @@ Item {
     function isEmptyColumn(statusId) {
         return !((AppController.statusCounts || {})[statusId] > 0);
     }
+    // A matching task can live in Done or in a column the user folded.
+    // Reveal it during filtering, leaving the saved board layout intact.
+    property var _filterFolds: ({})
+    readonly property var _shownCounts: {
+        const shown = {};
+        for (let c = 0; c < colRepeater.count; c++) {
+            const it = root.columnAt(c);
+            if (it) shown[it["statusId"]] = Number(it["visibleCount"]);
+        }
+        return shown;
+    }
     function isFolded(statusId) {
+        if (root._filtering) {
+            if (Object.prototype.hasOwnProperty.call(root._filterFolds, statusId))
+                return !!root._filterFolds[statusId];
+            if (root._shownCounts[statusId] > 0) return false;
+        }
         if (root.isDoneColumn(statusId)) return !root.doneShown[statusId];
         if (root.collapsed[statusId]) return true;
         return root.isEmptyColumn(statusId) && !root.emptyOpen[statusId];
@@ -146,6 +241,16 @@ Item {
         AppController.appSettingsJson = JSON.stringify(s);
     }
     function toggleCollapsed(statusId) {
+        // Give a manually reopened column the same priority as a clicked
+        // automatic strip. Otherwise fitting can immediately fold it again.
+        if (root.isFolded(statusId)) root._wantOpen = statusId;
+        else if (root._wantOpen === statusId) root._wantOpen = "";
+        if (root._filtering) {
+            const changed = Object.assign({}, root._filterFolds);
+            changed[statusId] = !root.isFolded(statusId);
+            root._filterFolds = changed;
+            return;
+        }
         // An empty column folded by itself opens on the same gesture, and
         // folding it back clears that, so it folds by itself again.
         if (!root.isDoneColumn(statusId) && !root.collapsed[statusId] && root.isEmptyColumn(statusId)) {
@@ -180,7 +285,7 @@ Item {
         const pos = _cursorPos(cols);
         let c = pos ? pos.col : root._foldedColumnOf(root.cursorTaskId);
         if (c < 0 && colRepeater.count > 0) c = 0;
-        const col = c >= 0 ? colRepeater.itemAt(c) : null;
+        const col = c >= 0 ? root.columnAt(c) : null;
         if (!col) return;
         root.toggleCollapsed(String(col["statusId"]));
         // The column that just opened (Done, off at the right edge) comes
@@ -194,7 +299,7 @@ Item {
         revealColumnTimer.restart();
     }
     function _revealColumn(c) {
-        const col = colRepeater.itemAt(c);
+        const col = root.columnAt(c);
         if (!col) return;
         const maxX = Math.max(0, hscroll.contentWidth - hscroll.width);
         let x = hscroll.contentX;
@@ -266,21 +371,18 @@ Item {
     // index × width, so a literal here and a different literal in the delegate
     // silently put the wrong column on screen.
     //
-    // heap 2 (APP-262): columns share the width like `flex: 1 1 150px` — at
-    // least 150, growing to fill the board — with 16 px between them, so six
-    // columns and a folded Done fit a 1440 px window. Down to 130 so they
-    // still fit a ~1300 px one (a clipped Done column read as broken); past
-    // that the board scrolls sideways.
-    readonly property int minColumnWidth: Theme.px(130)
+    // Retain a whole populated board whenever it fits. On the way down
+    // let the folded Done shrink first, to keep useful room for titles.
+    readonly property int minColumnWidth: Theme.px(140)
     readonly property int maxColumnWidth: Theme.px(360)
     // A folded column is a 36 px strip, the name run down it (BoardDrag
     // sheet), whether folded by hand, empty, or by a narrow board.
     readonly property int foldedWidth: Theme.px(36)
     // A folded Done is 88 px on the sheet, and wider when its own header
     // needs it: "Готово 2" read "Гото… 2" at 100 % in Inter (b-04).
-    readonly property int doneFoldedWidth: Math.max(Theme.px(88),
+    readonly property int doneFoldedWidth: Math.min(Theme.px(184), Math.max(Theme.px(88),
         Math.ceil(doneNameFm.advanceWidth + doneCountFm.advanceWidth) + Theme.statusRingSize
-        + 2 * Theme.spXs + 2 * Theme.spMd + 2)
+        + 2 * Theme.spXs + 2 * Theme.spMd + 2))
     readonly property string _doneName: {
         const sts = AppController.statuses;
         for (let i = 0; i < sts.length; i++)
@@ -299,9 +401,16 @@ Item {
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsMd
         font.features: Theme.tabularNums
-        text: "00"
+        text: {
+            const counts = AppController.statusCounts || {};
+            let largest = 10;
+            for (const status of AppController.statuses)
+                if (root.isDoneColumn(status.id)) largest = Math.max(largest, counts[status.id] || 0);
+            return String(largest);
+        }
     }
-    readonly property int columnGap: Theme.sp2xl
+    readonly property bool denseColumns: hscroll.width < Theme.px(1070) && AppController.statuses.length >= 5
+    readonly property int columnGap: denseColumns ? Theme.spMd : Theme.spXl
     // The "+ column" tile at the end of the row and the gap before it: the
     // columns leave it room, or it alone sent the board sideways.
     readonly property int tileRoom: Theme.chipH + root.columnGap
@@ -323,26 +432,56 @@ Item {
         const t = AppController.taskById(id);
         return t && t.id ? String(t.status || "") : "";
     }
+    // Read identifiers from filtered column models, including folded ones.
+    // Layout changes (resizing, dragging) reuse this result instead of
+    // materialising whole tasks for an arbitrary prefix of the selection.
+    property var _selectedColumns: []
+    function _syncSelectedColumns() {
+        if (AppController.selectionCount === 0) {
+            if (root._selectedColumns.length) root._selectedColumns = [];
+            return;
+        }
+        const selected = new Set(AppController.selectedTaskIds);
+        const keep = [];
+        for (let i = 0; i < colRepeater.count; ++i) {
+            const col = root.columnAt(i);
+            if (!col || !col.taskFilter.count) continue;
+            const ids = col.taskFilter.ids().filter(id => selected.has(id));
+            if (ids.length) keep.push({ status: col.statusId, count: ids.length, first: ids[0] });
+        }
+        root._selectedColumns = keep;
+    }
+    // A user can deliberately fold selected cards. Keep that selection,
+    // but give it the same visible count and way back as a folded list.
+    readonly property var _hiddenSelection: root._selectedColumns.filter(c => root.isFolded(c.status))
+    readonly property int foldedCount: root._hiddenSelection.reduce((sum, c) => sum + c.count, 0)
+    function revealSelected() {
+        const hidden = root._hiddenSelection;
+        if (!hidden.length) return;
+        const id = hidden[0].first;
+        const owner = AppController.activeProfileId;
+        for (const col of hidden) root.toggleCollapsed(col.status);
+        Qt.callLater(() => {
+            if (root.visible && owner === AppController.activeProfileId && AppController.isTaskSelected(id))
+                root.revealTask(id);
+        });
+    }
     readonly property var boardFit: {
         const sts = AppController.statuses;
         const counts = AppController.statusCounts || {};
         const keep = {};
         const add = (sid) => { if (sid) keep[sid] = true; };
-        const cursorSid = root._statusOfTask(root.cursorTaskId);
+        const shown = root._shownCounts;
+        const status = root._statusOfTask(root.cursorTaskId);
+        const cursorSid = root._filtering && !shown[status] ? "" : status;
         add(cursorSid);
-        const sel = AppController.selectedTaskIds;
-        for (let i = 0; i < sel.length && i < 200; i++) add(root._statusOfTask(sel[i]));
+        for (const col of root._selectedColumns) add(col.status);
         add(root._dragTarget);
         add(root._dragOpen);
         add(root._wantOpen);
         if (root.dragCard) add(root._statusOfTask(root.dragCard.taskId));
         // What each column shows: one whose cards the search hides is as
         // empty here as one with none.
-        const shown = {};
-        for (let c = 0; c < colRepeater.count; c++) {
-            const it = colRepeater.itemAt(c);
-            if (it) shown[it["statusId"]] = Number(it["visibleCount"]);
-        }
         const cols = [];
         let anchor = -1;
         for (let i = 0; i < sts.length; i++) {
@@ -352,8 +491,8 @@ Item {
             cols.push({ id: sid, done: root.isDoneColumn(sid), empty: empty, folded: root.isFolded(sid) });
         }
         return BoardFit.fit({ width: hscroll.width - root.tileRoom, gap: root.columnGap, minWidth: root.minColumnWidth,
-                              stripWidth: root.foldedWidth, doneFoldedWidth: root.doneFoldedWidth,
-                              columns: cols, keep: keep, anchor: anchor });
+                              stripWidth: root.foldedWidth, doneFoldedWidth: root.doneFoldedWidth, preferredWidth: Theme.px(174),
+                              columns: cols, keep: keep, anchor: anchor, searching: root._filtering });
     }
     // Folded into a strip by the narrow board, not by its own fold.
     function isAutoStrip(statusId) {
@@ -365,7 +504,7 @@ Item {
     function expandStrip(statusId) {
         if (root.isAutoStrip(statusId)) {
             root._wantOpen = statusId;
-            if (root.isDoneColumn(statusId) && !root.doneShown[statusId]) root.toggleCollapsed(statusId);
+            if (root.isFolded(statusId)) root.toggleCollapsed(statusId);
             return;
         }
         root.toggleCollapsed(statusId);
@@ -404,9 +543,9 @@ Item {
         id: locateLater
         readonly property var hints: Qt.styleHints
         interval: hints.mouseDoubleClickInterval
-        onTriggered: root._locateParent()
+        onTriggered: root._locateParent(true)
     }
-    function _locateParent() {
+    function _locateParent(openIfHidden) {
         const id = root.highlightedParent;
         if (!id) return;
         const status = root._statusOfTask(id);
@@ -416,19 +555,22 @@ Item {
             if (id !== root.highlightedParent) return;
             if (!root.revealTask(id, true)) {
                 root.highlightedParent = "";
-                const task = AppController.taskById(id);
-                AppController.showToast(I18n.t("board.parentFiltered").arg(task && task.ticket ? task.ticket.key : id));
+                if (openIfHidden === true && !root.coveredWidth) root.taskClicked(id);
             }
         });
     }
+    RelatedIssueDialog {
+        id: relatedIssue
+        onOpenTask: id => root.taskClicked(id)
+    }
     function followParent(childId, open) {
-        const issue = AppController.trackerRelations(childId).parent;
+        const relations = AppController.trackerRelations(childId);
+        const issue = relations.parent || relations.epic;
         if (!issue) return;
         locateLater.stop();
         root.highlightedParent = String(issue.localId || "");
         if (!root.highlightedParent) {
-            if (open && AppController.isSafeLink(String(issue.url || ""))) AppController.openExternalLink(issue.url);
-            else AppController.showToast(I18n.t("board.parentMissing").arg(issue.key));
+            relatedIssue.start(childId, issue);
             return;
         }
         root.cursorVisible = false;
@@ -442,7 +584,7 @@ Item {
     function revealTask(taskId, keepVisible) {
         if (!taskId || taskId.length === 0) return false;
         for (let c = 0; c < colRepeater.count; c++) {
-            const col = colRepeater.itemAt(c);
+            const col = root.columnAt(c);
             const taskList = col ? col["taskList"] : null;
             const taskFilter = col ? col["taskFilter"] : null;
             if (!col || !taskList || !taskFilter) continue;
@@ -473,7 +615,7 @@ Item {
         let idx = -1;
         for (let i = 0; i < st.length; ++i) { if (st[i].id === statusId) { idx = i; break; } }
         if (idx < 0) return;
-        const it = colRepeater.itemAt(idx);
+        const it = root.columnAt(idx);
         const maxX = Math.max(0, hscroll.contentWidth - hscroll.width);
         colScrollAnim.to = Math.max(0, Math.min(it ? it.x : 0, maxX));
         colScrollAnim.restart();
@@ -488,6 +630,9 @@ Item {
         root._loadCollapsed();
         root._loadDoneShown();
         root._loadEmptyOpen();
+        root._applyFilter();
+        root._filtersReady = true;
+        root._syncSelectedColumns();
         if (AppController.focusedStatus && AppController.focusedStatus.length > 0)
             Qt.callLater(function() { root.focusColumn(AppController.focusedStatus); });
     }
@@ -499,7 +644,7 @@ Item {
         const cols = root._visibleByColumn();
         const pos = root._cursorPos(cols);
         const idx = pos ? pos.col : 0;
-        const c = colRepeater.itemAt(idx);
+        const c = root.columnAt(idx);
         if (!c) return;
         const sid = String(c["statusId"]);
         if (kind === "color") colorPopup.openFor(sid, c["statusColor"], c);
@@ -521,10 +666,14 @@ Item {
     property string cursorTaskId: ""
     // The column whose header holds the keyboard (Tab onto one of its
     // buttons); "" when none. Ctrl+Shift+H / L move that column (DG-133,
-    // keymap "на заголовке колонки"); a header marks itself with `headerOf`.
+    // keymap "на заголовке колонки"). The focus can be on a child button.
     function focusedHeaderStatus() {
-        for (let it = root.Window.activeFocusItem; it; it = it.parent)
-            if (typeof it.headerOf === "string" && it.headerOf.length > 0) return it.headerOf;
+        for (let it = root.Window.activeFocusItem; it && it !== root; it = it.parent) {
+            for (let i = 0; i < colRepeater.count; ++i) {
+                const col = root.columnAt(i);
+                if (col && it === col.header) return col.statusId;
+            }
+        }
         return "";
     }
     function moveFocusedColumn(dx) {
@@ -537,7 +686,7 @@ Item {
         // The header keeps the keyboard, so the key can be pressed again.
         Qt.callLater(function () {
             for (let k = 0; k < colRepeater.count; k++) {
-                const c = colRepeater.itemAt(k);
+                const c = root.columnAt(k);
                 if (c && c["statusId"] === sid) { c["focusHeader"](); return; }
             }
         });
@@ -562,7 +711,7 @@ Item {
     function _visibleByColumn() {
         const cols = [];
         for (let c = 0; c < colRepeater.count; c++) {
-            const col = colRepeater.itemAt(c);
+            const col = root.columnAt(c);
             if (!col || !col.taskFilter) { cols.push({ statusId: "", ids: [] }); continue; }
             // A folded column shows no cards, so the cursor walks past it.
             cols.push({ statusId: col.statusId, ids: col.folded ? [] : col.taskFilter.ids() });
@@ -574,7 +723,7 @@ Item {
     function _foldedColumnOf(id) {
         if (!id) return -1;
         for (let c = 0; c < colRepeater.count; c++)
-            if (root._columnHolds(colRepeater.itemAt(c), id)) return c;
+            if (root._columnHolds(root.columnAt(c), id)) return c;
         return -1;
     }
     // Whether the folded column `col` holds `id`.
@@ -631,7 +780,7 @@ Item {
         const cols = _visibleByColumn();
         const pos = _cursorPos(cols);
         if (!pos) return;
-        const col = colRepeater.itemAt(pos.col);
+        const col = root.columnAt(pos.col);
         if (!col) return;
         // Down the column: _cardItem() scrolls the card's list to it.
         root._cardItem(root.cursorTaskId);
@@ -652,9 +801,9 @@ Item {
         root._extending = false;
     }
     function _union(a, b) {
-        const out = a.slice();
-        for (const id of b) if (out.indexOf(id) < 0) out.push(id);
-        return out;
+        const ids = new Set(a);
+        for (const id of b) ids.add(id);
+        return Array.from(ids);
     }
 
     function extendSelection(dy) {
@@ -737,6 +886,20 @@ Item {
             // middle of the board should not swallow the cursor.
             let next = c;
             for (let step = c + dx; step >= 0 && step < cols.length; step += dx) {
+                if (!cols[step].ids.length) {
+                    const col = root.columnAt(step);
+                    if (col && col.autoStrip && !root.isFolded(col.statusId)) {
+                        // A narrow window must not move matching work out
+                        // of keyboard reach. The destination cursor pins
+                        // this column and gives up the previous one.
+                        const ids = col.taskFilter.ids();
+                        if (ids.length > 0) {
+                            root._wantOpen = "";
+                            root.cursorTaskId = ids[Math.min(r, ids.length - 1)];
+                            return;
+                        }
+                    }
+                }
                 if (cols[step].ids.length > 0) { next = step; break; }
             }
             c = next;
@@ -753,17 +916,32 @@ Item {
         if (root.cursorTaskId) root.taskClicked(root.cursorTaskId);
     }
 
+    function _showsTask(id: string): bool {
+        if (!id) return false;
+        const x = hscroll.contentX;
+        for (let i = 0; i < colRepeater.count; ++i) {
+            const col = root.columnAt(i);
+            if (!col || col.folded || col.x + col.width <= x || col.x >= x + hscroll.width) continue;
+            if (TaskViewport.showsTask(col.taskList, id)) return true;
+        }
+        return false;
+    }
+    // A folded or scrolled-away cursor is a bookmark for navigation.
+    // Delete must not target it or fall through to the pointer.
+    function keyboardTaskId(): string {
+        return root.cursorVisible && root._showsTask(root.cursorTaskId) ? root.cursorTaskId : "";
+    }
     // The card the next key acts on: the cursor's, else the single selected
     // one, else the one under the pointer.
     function _actionCardId() {
-        const cols = _visibleByColumn();
-        if (root.cursorTaskId && _cursorPos(cols)) return root.cursorTaskId;
+        const cursor = root.keyboardTaskId();
+        if (cursor) return cursor;
         if (AppController.selectionCount === 1) return AppController.selectedTaskIds[0];
-        return root.hoveredTaskId || "";
+        return root._showsTask(root.hoveredTaskId) ? root.hoveredTaskId : "";
     }
     function _cardItem(id) {
         for (let c = 0; c < colRepeater.count; c++) {
-            const col = colRepeater.itemAt(c);
+            const col = root.columnAt(c);
             if (!col || !col.taskList) continue;
             const list = col.taskList;
             const ids = col.taskFilter.ids();
@@ -877,22 +1055,17 @@ Item {
     // ticket between anchor and target inclusive.
     function _rangeSelect(targetId) {
         const ordered = _flatVisibleIds();
-        if (ordered.length === 0) return;
-        const haveAnchor = root.shiftAnchorId && ordered.indexOf(root.shiftAnchorId) >= 0;
-        if (!haveAnchor) {
+        const ti = ordered.indexOf(targetId);
+        if (ti < 0) return;
+        const ai = ordered.indexOf(root.shiftAnchorId);
+        if (ai < 0) {
             root.shiftAnchorId = targetId;
             AppController.toggleTaskSelection(targetId);
             return;
         }
-        const ai = ordered.indexOf(root.shiftAnchorId);
-        const ti = ordered.indexOf(targetId);
         const lo = Math.min(ai, ti);
         const hi = Math.max(ai, ti);
-        const merged = AppController.selectedTaskIds.slice();
-        for (let i = lo; i <= hi; i++) {
-            if (merged.indexOf(ordered[i]) < 0) merged.push(ordered[i]);
-        }
-        AppController.setSelectedTaskIds(merged);
+        AppController.setSelectedTaskIds(root._union(AppController.selectedTaskIds, ordered.slice(lo, hi + 1)));
     }
 
     // ── Closing a task: the done moment (APP-176, APP-205) ──────────────
@@ -930,7 +1103,7 @@ Item {
     function stackOnClose(id, fromStatus, toStatus, moved) {
         if (!Motion.shouldStack(moved, fromStatus, toStatus, Theme.motion)) return false;
         let card = null;
-        for (let c = 0; c < colRepeater.count && !card; c++) card = root._cardIn(colRepeater.itemAt(c), id);
+        for (let c = 0; c < colRepeater.count && !card; c++) card = root._cardIn(root.columnAt(c), id);
         if (!card || !card.task) return false;
         stackBus.requested(card, String(card.task.title || ""), toStatus);
         return root.stackRunning;
@@ -967,7 +1140,7 @@ Item {
         const _deps = [rowL.implicitWidth, colRepeater.count, root.collapsed, root.doneShown, root.columnWidth, root.boardFit];
         let n = 0;
         for (let c = 0; c < colRepeater.count; c++) {
-            const it = colRepeater.itemAt(c);
+            const it = root.columnAt(c);
             // Any part past the edge: a column cut at a third had no chip (EYES-1).
             if (it && it.x + it.width > edge + 1) n++;
         }
@@ -1044,12 +1217,11 @@ Item {
             Repeater {
                 id: colRepeater
                 model: colModel
-                // The board's search state too, for the column's empty state
-                // (Qt 6.9's qmllint does not resolve root inside the column).
+                // Attach layout and search bindings after the delegate joins
+                // the repeater. Both look up columns by their current index.
                 onItemAdded: (index, item) => {
                     item["bus"] = stackBus;
                     item["filtering"] = Qt.binding(() => root._filtering);
-                    item["nothingFound"] = Qt.binding(() => root._nothingFound);
                     item["boardEmpty"] = Qt.binding(() => root._boardTotal === 0);
                     item["board"] = root;
                     item["isDone"] = Qt.binding(() => root.isDoneColumn(item["statusId"]));
@@ -1068,7 +1240,19 @@ Item {
                     required property int index
                     readonly property string statusId: sid
                     readonly property string statusName: sname
-                    function startRename() { col.renaming = true; renameField.forceActiveFocus(); renameField.selectAll(); }
+                    function startRename() {
+                        if (col.renaming) return;
+                        col.renaming = true;
+                        renameField.forceActiveFocus();
+                        renameField.selectAll();
+                    }
+                    function dismissForProfile() {
+                        col.renaming = false;
+                        colHeaderMenu._openStage = false;
+                        if (stageMenu.visible) stageMenu.close();
+                        if (colHeaderMenu.visible) colHeaderMenu.close();
+                        if (bodyMenu.visible) bodyMenu.close();
+                    }
                     function finishRenameOnBlur() {
                         if (!col.renaming || renameField.activeFocus) return;
                         let inBoard = false;
@@ -1081,9 +1265,7 @@ Item {
                         col.renaming = false;
                     }
                     readonly property color statusColor: scolor
-                    // Set by colRepeater (Qt 6.9's qmllint does not resolve
-                    // root inside the column): the board, whether this is a
-                    // done-stage column, and whether it is folded (APP-262).
+                    // Bound in colRepeater.onItemAdded above.
                     property var board: null
                     property bool isDone: false
                     readonly property string category: AppController.statuses.length > 0 ? AppController.statusCategory(col.statusId) : ""
@@ -1094,6 +1276,7 @@ Item {
                     property bool autoStrip: false
                     readonly property bool strip: col.folded && (!col.isDone || col.autoStrip)
                     readonly property alias taskList: bodyFlick
+                    readonly property alias header: columnHeader
                     readonly property alias taskFilter: colFilter
                     property bool dragOver: false
                     // The card over it is a tracker card with writes off (a-30).
@@ -1136,7 +1319,6 @@ Item {
                     // Set by colRepeater: a search or filter is on / it hides
                     // every card on the board / the board has no cards at all.
                     property bool filtering: false
-                    property bool nothingFound: false
                     property bool boardEmpty: false
                     // Advisory work-in-progress limit. 0 = none. Over the
                     // limit the badge turns, and that is all it does: a hard
@@ -1154,19 +1336,9 @@ Item {
                     property bool renaming: false
                     readonly property bool isFirst: index === 0
                     readonly property bool isLast:  index === AppController.statuses.length - 1
-                    // Drives the reveal of the header's move/delete icons. A
-                    // HoverHandler, not the MouseArea below the header row:
-                    // hover stops at the first item that accepts it, so with a
-                    // MouseArea driving this the icons vanished the moment the
-                    // pointer touched the column name (or one of the icons),
-                    // which made them impossible to click.
                     property bool headerHovered: false
-                    // The icons also show while the keyboard is on one of them
-                    // (design audit DES-19): hidden at rest, they stay on the
-                    // Tab path, as IconButton's do.
-                    readonly property bool headerKeyFocus: moveLeftIcon.keyFocused || moveRightIcon.keyFocused
-                                                           || deleteIcon.keyFocused || foldIcon.keyFocused
-                    readonly property bool headerRevealed: col.headerHovered || col.headerKeyFocus
+                    readonly property bool headerRevealed: col.headerHovered || menuIcon.keyFocused
+                                                            || foldIcon.keyFocused || colHeaderMenu.visible
                     // After Ctrl+Shift+H / L the header keeps the keyboard (DG-133).
                     function focusHeader() { foldIcon.focusKey(); }
                     // Briefly emphasised when the sidebar Blocked / Code Review
@@ -1275,6 +1447,7 @@ Item {
                         anchors.fill: parent
                         visible: col.folded && !col.strip && !col.dragOver
                         Column {
+                            id: doneLabel
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.leftMargin: Theme.spMd
@@ -1344,13 +1517,19 @@ Item {
                                     height: 1
                                     color: Theme.borderStrong
                                 }
-                                ClickArea {
-                                    objectName: "column-done-show-area"
-                                    enabled: col.folded && !col.strip
-                                    label: I18n.t("kanban.done.show") + " " + col.statusName
-                                    showTip: false
-                                    onActivated: col.board.toggleCollapsed(col.statusId)
-                                }
+                            }
+                        }
+                        // Quiet mode has no separate Show link. Give the
+                        // entire heading one common mouse and keyboard target.
+                        Item {
+                            width: parent.width
+                            height: Math.max(Theme.px(38), doneLabel.y + doneLabel.height + Theme.spXs)
+                            ClickArea {
+                                objectName: "column-done-show-area"
+                                enabled: col.folded && !col.strip
+                                label: I18n.t("kanban.done.show") + " " + col.statusName
+                                tip: label
+                                onActivated: root.expandStrip(col.statusId)
                             }
                         }
                     }
@@ -1383,9 +1562,11 @@ Item {
                             Item {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 width: foldedName.implicitHeight
-                                height: foldedName.implicitWidth
+                                height: Math.max(0, Math.min(foldedName.implicitWidth, col.height - y - 2 * Theme.spLg))
                                 Text {
                                     id: foldedName
+                                    width: parent.height
+                                    elide: Text.ElideRight
                                     anchors.centerIn: parent
                                     rotation: 90
                                     textFormat: Text.PlainText
@@ -1400,7 +1581,7 @@ Item {
                             objectName: "column-expand"
                             enabled: col.folded
                             label: I18n.t("kanban.expand") + " " + col.statusName
-                            tip: I18n.t("kanban.expand")
+                            tip: label
                             shortcutId: "board.collapseColumn"
                             onActivated: col.board.expandStrip(col.statusId)
                         }
@@ -1450,7 +1631,7 @@ Item {
                             Layout.preferredHeight: 38
                             color: "transparent"
                             HoverHandler { onHoveredChanged: col.headerHovered = hovered }
-                            readonly property string headerOf: col.statusId
+                            id: columnHeader
                             // The header's menu from the keyboard: Menu or
                             // Shift+F10 on any of its buttons, which pass the
                             // key up to here.
@@ -1478,13 +1659,17 @@ Item {
                             RowLayout {
                                 id: headRow
                                 anchors.fill: parent
-                                spacing: Theme.spMd
-                                // The column's stage as a shape (APP-259), not
-                                // its colour; the colour is in the menu.
+                                anchors.rightMargin: (col.isDone || col.renaming || localOnlyText.visible) ? 0 : colAdd.width + Theme.spXs
+                                readonly property bool slim: col.width < Theme.px(185)
+                                spacing: slim ? Theme.spXs : Theme.spMd
+                                // A shape is still legible without colour. A quiet
+                                // tint makes adjacent stages easier to scan.
                                 StatusRing {
                                     id: colorSwatch
                                     objectName: "column-stage"
                                     category: col.category
+                                    ink: col.category === "blocked" ? Theme.signalUrgent
+                                        : Style.fills ? Qt.tint(Theme.textMuted, Theme.withAlpha(col.statusColor, 0.72)) : Theme.textMuted
                                 }
                                 Item {
                                     id: nameBox
@@ -1513,7 +1698,7 @@ Item {
                                         text: col.statusName
                                         color: Style.fills ? Theme.text : Theme.textMuted
                                         font.family: Theme.fontUi
-                                        font.pixelSize: Theme.fsMd
+                                        font.pixelSize: headRow.slim ? Theme.fsSm : Theme.fsMd
                                         font.weight: Style.fills ? Theme.fwHeading : Theme.fwBody
                                         elide: Text.ElideRight
                                         width: Math.max(0, nameBox.width - nameBox.extra)
@@ -1537,7 +1722,7 @@ Item {
                                     MouseArea {
                                         anchors.fill: parent
                                         visible: !col.renaming
-                                        onDoubleClicked: { col.renaming = true; renameField.forceActiveFocus(); renameField.selectAll() }
+                                        onDoubleClicked: col.startRename()
                                         cursorShape: Qt.IBeamCursor
                                         ToolTip.visible: containsMouse
                                         // A name cut short is given whole here
@@ -1600,12 +1785,16 @@ Item {
                                     color: col.overWip ? Theme.withAlpha(Theme.danger, 0.16)
                                          : (Style.fills ? Theme.panel2 : "transparent")
                                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                    readonly property bool filtered: col.filtering && col.shownCount !== col.loadCount
+                                    readonly property string loadHint: cntPill.filtered && col.wipLimit > 0
+                                        ? I18n.t("kanban.filteredWip").arg(col.shownCount).arg(col.loadCount).arg(col.wipLimit)
+                                        : ""
                                     implicitWidth: cntT.implicitWidth + (Style.fills ? Theme.spSm : 0)
                                     implicitHeight: Theme.px(20)
                                     Text {
                                         id: cntT; anchors.centerIn: parent
                                         textFormat: Text.PlainText
-                                        text: col.wipLimit > 0
+                                        text: col.wipLimit > 0 && !cntPill.filtered
                                             ? col.loadCount + "/" + col.wipLimit
                                             : col.shownCount
                                         color: col.overWip ? Theme.signalUrgent : Theme.textDim
@@ -1617,13 +1806,13 @@ Item {
                                     // The count and the over-limit warning for a
                                     // screen reader, not only on hover (APP-184).
                                     Accessible.role: Accessible.StaticText
-                                    Accessible.name: col.overWip
-                                        ? I18n.t("kanban.wip.over").arg(col.statusName).arg(col.wipLimit)
-                                        : cntT.text
+                                    Accessible.name: [cntPill.loadHint || cntT.text, col.overWip
+                                        ? I18n.t("kanban.wip.over").arg(col.statusName).arg(col.wipLimit) : ""].filter(Boolean).join(" · ")
                                     ClickArea {
                                         objectName: "column-wip-limit-" + col.statusId
                                         label: I18n.t("kanban.wip.title").arg(col.statusName)
-                                        tip: (col.overWip ? I18n.t("kanban.wip.over").arg(col.statusName).arg(col.wipLimit) + " · " : "")
+                                        tip: (cntPill.loadHint ? cntPill.loadHint + " · " : "")
+                                             + (col.overWip ? I18n.t("kanban.wip.over").arg(col.statusName).arg(col.wipLimit) + " · " : "")
                                            + I18n.t("colmenu.wip")
                                         onActivated: wipPopup.openFor(col.statusId, col.statusName, col.wipLimit, col)
                                     }
@@ -1675,16 +1864,14 @@ Item {
                                 }
                                 Item { Layout.fillWidth: true; visible: !localOnlyText.visible }
                             }
-                            // "+" at the header's end, laid over it like the
-                            // other tools: shown on hover or the keyboard, and
-                            // at rest it takes no room from the name (APP-262:
-                            // the header is the ring, the name, the count).
+                            // One stable target to add in this status, even on a
+                            // long list. Never push it aside when tools appear.
                             Rectangle {
                                 id: colAdd
-                                readonly property bool shown: col.headerRevealed || addMA.keyboardFocused
+                                readonly property bool shown: !col.isDone || col.headerRevealed || addMA.keyboardFocused
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: 22; height: 22
+                                width: Theme.px(24); height: width
                                 z: 3
                                 radius: Theme.radiusSm
                                 opacity: shown ? 1 : 0
@@ -1706,20 +1893,13 @@ Item {
                                     onActivated: col.board.createInStatus(col.statusId)
                                 }
                             }
-                            // Move-left / Move-right / Delete / Fold, laid over the
-                            // end of the name while the pointer is on the header
-                            // (design audit DES-6). They used to hold four slots
-                            // in the row even while hidden, which left the name
-                            // about 100px: "To Do" read "To …" and "К выполнению"
-                            // "К вып…" on a 1600px window. Laid over, the name
-                            // gets the whole width at rest and still nothing
-                            // reflows when the icons fade in. `visible` carries
-                            // only the structural conditions.
+                            // Match right-click and keyboard. Moving or deleting
+                            // a column never occupies a separate hover target.
                             Rectangle {
                                 objectName: "column-hover-icons"
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.right: parent.right
-                                anchors.rightMargin: 22 + Theme.spMd
+                                anchors.rightMargin: colAdd.width + Theme.spXs
                                 width: hoverIcons.implicitWidth + Theme.spSm
                                 height: hoverIcons.implicitHeight
                                 color: Theme.bg
@@ -1732,31 +1912,15 @@ Item {
                                     anchors.right: parent.right
                                     spacing: Theme.spXs
                                     HoverIcon {
-                                        id: moveLeftIcon
-                                        objectName: "column-move-left"
-                                        icon: "chevron-left"; tip: I18n.t("kanban.moveLeft"); shortcutId: "board.columnLeft"
-                                        visible: !col.isFirst
+                                        id: menuIcon
+                                        objectName: "column-actions"
+                                        icon: "more"
+                                        tip: I18n.t("colmenu.header").arg(col.statusName)
                                         revealed: col.headerRevealed
-                                        onActivated: AppController.moveStatus(col.statusId, col.index - 1)
-                                    }
-                                    HoverIcon {
-                                        id: moveRightIcon
-                                        objectName: "column-move-right"
-                                        icon: "chevron-right"; tip: I18n.t("kanban.moveRight"); shortcutId: "board.columnRight"
-                                        visible: !col.isLast
-                                        revealed: col.headerRevealed
-                                        onActivated: AppController.moveStatus(col.statusId, col.index + 1)
-                                    }
-                                    HoverIcon {
-                                        id: deleteIcon
-                                        objectName: "column-delete"
-                                        // A bin, not a cross: the cross read as "hide the
-                                        // column" (IDIOT-TASKS-21).
-                                        icon: "trash"; tip: I18n.t("kanban.deleteColumn")
-                                        danger: true
-                                        visible: AppController.statuses.length > 1
-                                        revealed: col.headerRevealed
-                                        onActivated: root.requestDeleteColumn(col.statusId, col.statusName)
+                                        onActivated: {
+                                            colHeaderMenu.popup(menuIcon, menuIcon.width - colHeaderMenu.width,
+                                                                menuIcon.height + Theme.spXs);
+                                        }
                                     }
                                     HoverIcon {
                                         id: foldIcon
@@ -1811,8 +1975,8 @@ Item {
                                     onTriggered: archivePopup.openFor(col.statusId, col.statusName)
                                 }
                                 AppMenuSeparator {}
-                                AppMenuItem { text: I18n.t("kanban.moveLeft");  enabled: !col.isFirst; shortcutId: "board.columnLeft"; onTriggered: AppController.moveStatus(col.statusId, col.index - 1) }
-                                AppMenuItem { text: I18n.t("kanban.moveRight"); enabled: !col.isLast; shortcutId: "board.columnRight"; onTriggered: AppController.moveStatus(col.statusId, col.index + 1) }
+                                AppMenuItem { objectName: "column-move-left"; text: I18n.t("kanban.moveLeft");  enabled: !col.isFirst; shortcutId: "board.columnLeft"; onTriggered: AppController.moveStatus(col.statusId, col.index - 1) }
+                                AppMenuItem { objectName: "column-move-right"; text: I18n.t("kanban.moveRight"); enabled: !col.isLast; shortcutId: "board.columnRight"; onTriggered: AppController.moveStatus(col.statusId, col.index + 1) }
                                 AppMenuSeparator {}
                                 AppMenuItem { objectName: "col-menu-delete"; danger: true; text: I18n.t("colmenu.delete"); enabled: AppController.statuses.length > 1; onTriggered: root.requestDeleteColumn(col.statusId, col.statusName) }
                             }
@@ -1919,45 +2083,8 @@ Item {
                                 // keeps it, or the whole board slid the moment a long
                                 // column ran out. Shift+wheel is for the board.
 
-                                // Calm bottom "+ Add task" action for active non-empty columns
-                                footer: Item {
-                                    id: colFooter
-                                    readonly property var _col: ListView.view ? ListView.view.column : null
-                                    width: ListView.view ? ListView.view.width : 0
-                                    height: (_col && !_col.isDone && _col.shownCount > 0) ? Theme.px(38) : 0
-                                    visible: !!_col && !_col.isDone && _col.shownCount > 0
-                                    Rectangle {
-                                        anchors.left: parent.left; anchors.right: parent.right
-                                        anchors.top: parent.top; anchors.topMargin: Theme.spXs
-                                        height: Theme.px(32)
-                                        radius: Theme.radiusMd
-                                        color: colFootAddCA.hovered ? Theme.panel2 : "transparent"
-                                        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                                        RowLayout {
-                                            anchors.centerIn: parent
-                                            spacing: Theme.spXs
-                                            Icon {
-                                                name: "plus"; size: Theme.px(13)
-                                                color: colFootAddCA.hovered ? Theme.text : Theme.textDim
-                                            }
-                                            Text {
-                                                textFormat: Text.PlainText
-                                                text: I18n.t("kanban.addTask")
-                                                color: colFootAddCA.hovered ? Theme.text : Theme.textDim
-                                                font.family: Theme.fontUi
-                                                font.pixelSize: Theme.fsSm
-                                            }
-                                        }
-                                        ClickArea {
-                                            id: colFootAddCA
-                                            enabled: !!colFooter._col && !colFooter._col.isDone && colFooter._col.shownCount > 0
-                                            label: I18n.t("kanban.addTask")
-                                            showTip: false
-                                            onActivated: if (colFooter._col && colFooter._col.board) colFooter._col.board.createInStatus(colFooter._col.statusId)
-                                        }
-                                    }
-                                }
-
+                                // Double-click the space under the cards to add,
+                                // or use the plus that stays with the column name.
                                 delegate: TaskCard {
                                             id: tc
                                             readonly property var columnView: tc.ListView.view
@@ -1989,6 +2116,7 @@ Item {
                                             required property bool   dueHasTime
                                             required property var    scheduledAt
                                             required property bool   scheduledHasTime
+                                            required property var    local
                                             required property var    ticket
                                             required property string searchText
                                             required property int    attachmentCount
@@ -2026,6 +2154,7 @@ Item {
                                                 recurrence: tc.recurrence,
                                                 labels: tc.labels, dueAt: tc.dueAt, dueHasTime: tc.dueHasTime,
                                                 scheduledAt: tc.scheduledAt, scheduledHasTime: tc.scheduledHasTime,
+                                                reminder: !!tc.local?.reminder, remindAt: tc.local?.remindAt,
                                                 ticket: tc.ticket, searchText: tc.searchText,
                                                 checklist: tc.checklist, attachmentCount: tc.attachmentCount,
                                                 statusChangedAt: tc.statusChangedAt
@@ -2086,7 +2215,7 @@ Item {
                                 // board-level state, the columns keep only
                                 // their headers (EYE-4).
                                 Item {
-                                    visible: col.visibleCount === 0 && !col.nothingFound && !col.boardEmpty
+                                    visible: col.visibleCount === 0 && !col.filtering && !col.boardEmpty
                                     width: bodyFlick.width
                                     height: colEmpty.implicitHeight + Theme.spXl
                                     EmptyState {
@@ -2096,10 +2225,10 @@ Item {
                                         width: parent.width
                                         compact: true
                                         glyph: "columns"
-                                        title: col.filtering ? I18n.t("view.empty.noMatch.title") : I18n.t("kanban.empty")
+                                        title: I18n.t("kanban.empty")
                                         // Quiet keeps an empty column to its
                                         // header and two words (EYES-7).
-                                        line: col.filtering || Style.quiet ? ""
+                                        line: Style.quiet ? ""
                                             : (AppController.statusCounts[col.statusId] || 0) > 0 ? I18n.t("kanban.empty.noMatch") : I18n.t("kanban.empty.hint")
                                     }
                                 }
@@ -2200,7 +2329,7 @@ Item {
                                 // under the pointer (TaskCard attaches them),
                                 // not a move: let them through.
                                 onEntered: (drag) => {
-                                    if (drag.hasUrls && !(drag.source && drag.source["taskId"])) { drag.accepted = false; return; }
+                                    if (drag.hasUrls && !root.dragTaskId(drag.source)) { drag.accepted = false; return; }
                                     col.dropLocalOnly = col.board.dropStaysLocal(drag.source, col.statusId);
                                     _update(drag);
                                     col.dragOver = true;
@@ -2218,7 +2347,8 @@ Item {
                                     if (col.board._dragOpen === col.statusId) col.board._wantOpen = col.statusId;
                                     col.dragOver = false;
                                     const src = drop.source;
-                                    if (!src || !src.taskId) return;
+                                    const id = root.dragTaskId(src);
+                                    if (!id) return;
                                     // Under a sort, a drop still changes the
                                     // column — it just cannot choose where in
                                     // it the card lands. A drop back into its
@@ -2227,15 +2357,15 @@ Item {
                                     // end of the manual order (TASKS-1).
                                     const manual = root.sortMode === "manual";
                                     const target = manual ? colDrop.beforeId : "";
-                                    if (AppController.isTaskSelected(src.taskId)
+                                    if (AppController.isTaskSelected(id)
                                         && AppController.selectionCount > 1) {
                                         // Several cards: no stack (APP-176).
                                         if (col.bus) col.bus.dropped(src, col.statusId, AppController.selectionCount);
                                         if (manual) AppController.moveSelectedTasksTo(col.statusId, target);
                                         else AppController.moveSelectedTasksToStatus(col.statusId);
-                                    } else if (manual || AppController.taskById(src.taskId).status !== col.statusId) {
+                                    } else if (manual || AppController.taskById(id).status !== col.statusId) {
                                         if (col.bus) col.bus.dropped(src, col.statusId, 1);
-                                        AppController.moveTaskTo(src.taskId, col.statusId, target);
+                                        AppController.moveTaskTo(id, col.statusId, target);
                                     }
                                     drop.accept(Qt.MoveAction);
                                 }
@@ -2261,6 +2391,10 @@ Item {
                     // the tasks rather than to tasks × columns.
                     TaskFilterProxy {
                         id: colFilter
+                        // Bulk moves emit row changes for each card. Read the
+                        // final selection once after the models have settled.
+                        onCountChanged: if (AppController.selectionCount) Qt.callLater(root._syncSelectedColumns)
+                        onFilterChanged: if (AppController.selectionCount) Qt.callLater(root._syncSelectedColumns)
                         sourceModel: AppController.tasks
                         status: col.statusId
                         statuses: AppController.statuses
@@ -2268,9 +2402,9 @@ Item {
                         // The folded Done is how the board keeps done work out
                         // of sight: "не готово" leaves its count and its cards
                         // to it (H2-Board shows "Готово 2").
-                        searchText: col.isDone && col.board ? col.board._searchKeepDone : (root ? root.searchText : "")
+                        searchText: !col.board ? "" : col.isDone ? QueryWords.boardQuery(col.board._columnText) : col.board._columnText
                         strictQuery: col.isDone && col.board ? col.board._strictKeepDone : AppController.strictQuery
-                        priorities: root.activePriorities
+                        priorities: col.board ? col.board._columnPriorities : []
                         sortMode: root.sortMode
                         today: AppController.today
                         newIds: AppController.syncNewTaskIds
@@ -2294,7 +2428,8 @@ Item {
                 height: Theme.chipH
                 y: (Theme.px(38) - height) / 2
                 radius: Theme.radiusMd
-                color: addColCA.hovered || addColCA.keyboardFocused ? Theme.panel2 : "transparent"
+                color: addColCA.hovered || addColCA.keyboardFocused ? Theme.panel2 : Theme.panel
+                border.color: Theme.border
                 PlusGlyph {
                     anchors.centerIn: parent
                     color: addColCA.hovered || addColCA.keyboardFocused ? Theme.text : Theme.textDim
@@ -2634,18 +2769,9 @@ Item {
     // (FUNC-1). It used to be "Nothing here yet" in every column.
     // The default "не готово" is not a search (DG-020).
     readonly property bool _filtering: root._searchKeepDone.length > 0 || root.activePriorities.length > 0
-    // Every card the search lets through, in any column.
-    TaskFilterProxy {
-        id: boardFilter
-        sourceModel: AppController.tasks
-        statuses: AppController.statuses
-        showArchived: root.showArchived
-        searchText: root.searchText
-        strictQuery: AppController.strictQuery
-        priorities: root.activePriorities
-        today: AppController.today
-    }
-    readonly property bool _nothingFound: root._filtering && boardFilter.count === 0
+    // Count folded columns too. A separate board-wide proxy disagreed with
+    // Done's default query and with the latest sync's set of new cards.
+    readonly property bool _nothingFound: root._filtering && !Object.values(root._shownCounts).some(n => n > 0)
     readonly property bool nothingFound: root._nothingFound
     // The filter as words for "Ничего под «…»" (DG-160).
     readonly property string filterLabel: QueryWords.label(root.searchText, root.activePriorities)
@@ -2668,7 +2794,7 @@ Item {
         title: root._nothingFound ? I18n.t("view.empty.noMatchFor").arg(root.filterLabel)
              : root._allRows > 0 ? I18n.t("board.empty.archivedTitle") : I18n.t("board.empty.title")
         // Where the filter would find something (A3-13).
-        hint: root._nothingFound ? AppController.matchesElsewhere(root.searchText) : ""
+        hint: root._nothingFound && !root.activePriorities.length ? AppController.matchesElsewhere(root.searchText) : ""
         lineLink: true
         line: root._nothingFound ? I18n.t("view.empty.resetFilter")
             : root._allRows > 0
@@ -2906,149 +3032,122 @@ Item {
         }
     }
 
-    // ── Work-in-progress limit ────────────────────────────────────────
-    QQC.Dialog {
-        PopupArrival { popup: wipPopup }
-        id: wipPopup
-        objectName: "wip-popup"
+    // Both column limits use 0 for “off”. Keep an out-of-range value
+    // editable instead of letting IntValidator drop a digit or the
+    // controller silently clamp it when the user clicks Save.
+    component ColumnLimitDialog: QQC.Dialog {
+        id: limitDialog
+        required property bool archive
         property string statusId: ""
         property string statusName: ""
+        readonly property int maximum: archive ? 3650 : 999
+        readonly property bool valid: limitInput.text === ""
+                                      || (/^\d+$/.test(limitInput.text) && Number(limitInput.text) <= maximum)
+        readonly property string hint: archive
+            ? I18n.t("kanban.archive.hint") + (statusId === "done" ? " " + I18n.t("kanban.archive.shared") : "")
+            : I18n.t("kanban.wip.hint")
 
-        function openFor(id, name, current, anchorItem) {
-            wipPopup.statusId = id;
-            wipPopup.statusName = name;
-            wipField.text = current > 0 ? String(current) : "";
-            wipPopup.open();
-            wipField.forceActiveFocus();
-            wipField.selectAll();
+        function showLimit(id, name, current) {
+            limitDialog.statusId = id;
+            limitDialog.statusName = name;
+            limitInput.text = current > 0 ? String(current) : "";
+            limitDialog.open();
+            limitInput.forceActiveFocus();
+            limitInput.selectAll();
         }
 
+        function commit() {
+            if (!limitDialog.valid) return;
+            const value = Number(limitInput.text);
+            if (limitDialog.archive) AppController.setStatusArchiveDays(limitDialog.statusId, value);
+            else AppController.setStatusWipLimit(limitDialog.statusId, value);
+            limitDialog.close();
+        }
+
+        PopupArrival { popup: limitDialog }
         modal: true
         Overlay.modal: ModalScrim {}
         anchors.centerIn: Overlay.overlay
         parent: Overlay.overlay
         padding: Theme.inset
-        title: I18n.t("kanban.wip.title").arg(wipPopup.statusName)
-        // The other dialogs' title (DES-24), on one line: a title that
-        // elides or wraps changes its implicitWidth with the width the dialog
-        // gives it, a binding loop on the dialog's implicitWidth (b-23).
-        header: DialogHeader { text: wipPopup.title; wrapMode: Text.NoWrap }
-
+        width: Math.min(Theme.px(348), parent ? Math.max(0, parent.width - 2 * Theme.spMd) : Theme.px(348))
+        title: I18n.t(archive ? "kanban.archive.title" : "kanban.wip.title").arg(limitDialog.statusName)
+        header: DialogHeader { text: limitDialog.title; maximumLineCount: 2; elide: Text.ElideRight }
         background: ModalSurface {}
-
-        function commit() {
-            AppController.setStatusWipLimit(wipPopup.statusId, parseInt(wipField.text || "0") || 0);
-            wipPopup.close();
-        }
 
         contentItem: ColumnLayout {
             spacing: Theme.spMd
             TextField {
-                id: wipField
-                ContextMenu.menu: TextEditMenu { editor: wipField }
-                objectName: "wip-field"
+                id: limitInput
+                objectName: limitDialog.archive ? "archive-field" : "wip-field"
+                Accessible.name: limitDialog.title
+                Accessible.description: limitDialog.valid ? limitDialog.hint : limitError.text
+                ContextMenu.menu: TextEditMenu { editor: limitInput }
                 Layout.fillWidth: true
-                Layout.preferredWidth: 220
                 inputMethodHints: Qt.ImhDigitsOnly
-                validator: IntValidator { bottom: 0; top: 999 }
                 placeholderText: "0"
                 color: Theme.text
                 font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
                 font.features: Theme.tabularNums
                 background: FieldFrame {}
-                onAccepted: wipPopup.commit()
+                onAccepted: limitDialog.commit()
             }
-            Text {
-                Layout.preferredWidth: 220
-                textFormat: Text.PlainText
-                text: I18n.t("kanban.wip.hint")
-                color: Theme.textDim
-                font.pixelSize: Theme.fsSm
-                wrapMode: Text.Wrap
+            // Reserve room for the help text while an error is showing.
+            // Neither the input nor Save should jump as the user types.
+            StackLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                currentIndex: limitDialog.valid ? 0 : 1
+                Text {
+                    objectName: "column-limit-hint"
+                    textFormat: Text.PlainText
+                    text: limitDialog.hint
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    id: limitError
+                    objectName: "column-limit-error"
+                    textFormat: Text.PlainText
+                    text: I18n.t("kanban.limit.range").arg(limitDialog.maximum)
+                    color: Theme.danger
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    wrapMode: Text.Wrap
+                }
             }
-        }
-
-        footer: RowLayout {
-            spacing: Theme.spMd
-            Item { Layout.fillWidth: true }
-            PillButton { text: I18n.t("common.cancel"); onClicked: wipPopup.close() }
-            PillButton { text: I18n.t("common.save"); onClicked: wipPopup.commit() }
-            Item { Layout.preferredWidth: 10 }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: false
+                Layout.topMargin: Theme.spSm
+                spacing: Theme.spMd
+                Item { Layout.fillWidth: true }
+                PillButton { text: I18n.t("common.cancel"); onClicked: limitDialog.close() }
+                PillButton {
+                    objectName: limitDialog.archive ? "archive-save" : "wip-save"
+                    text: I18n.t("common.save")
+                    enabled: limitDialog.valid
+                    onClicked: limitDialog.commit()
+                }
+            }
         }
     }
 
-    // ── Auto-archive (APP-122) ────────────────────────────────────────
-    // Cards that sit in the column this many days go to the archive. For
-    // Done it is the same number as Settings → Tasks.
-    QQC.Dialog {
-        PopupArrival { popup: archivePopup }
+    ColumnLimitDialog {
+        id: wipPopup
+        objectName: "wip-popup"
+        archive: false
+        function openFor(id, name, current, anchorItem) { wipPopup.showLimit(id, name, current); }
+    }
+
+    ColumnLimitDialog {
         id: archivePopup
         objectName: "archive-popup"
-        property string statusId: ""
-        property string statusName: ""
-
-        function openFor(id, name) {
-            archivePopup.statusId = id;
-            archivePopup.statusName = name;
-            const days = AppController.statusArchiveDays(id);
-            archiveField.text = days > 0 ? String(days) : "";
-            archivePopup.open();
-            archiveField.forceActiveFocus();
-            archiveField.selectAll();
-        }
-
-        modal: true
-        Overlay.modal: ModalScrim {}
-        anchors.centerIn: Overlay.overlay
-        parent: Overlay.overlay
-        padding: Theme.inset
-        title: I18n.t("kanban.archive.title").arg(archivePopup.statusName)
-        // The other dialogs' title (DES-24), on one line: a title that
-        // elides or wraps changes its implicitWidth with the width the dialog
-        // gives it, a binding loop on the dialog's implicitWidth (b-23).
-        header: DialogHeader { text: archivePopup.title; wrapMode: Text.NoWrap }
-
-        background: ModalSurface {}
-
-        function commit() {
-            AppController.setStatusArchiveDays(archivePopup.statusId, parseInt(archiveField.text || "0") || 0);
-            archivePopup.close();
-        }
-
-        contentItem: ColumnLayout {
-            spacing: Theme.spMd
-            TextField {
-                id: archiveField
-                ContextMenu.menu: TextEditMenu { editor: archiveField }
-                objectName: "archive-field"
-                Layout.fillWidth: true
-                Layout.preferredWidth: 220
-                inputMethodHints: Qt.ImhDigitsOnly
-                validator: IntValidator { bottom: 0; top: 3650 }
-                placeholderText: "0"
-                color: Theme.text
-                font.family: Theme.fontUi
-                font.features: Theme.tabularNums
-                background: FieldFrame {}
-                onAccepted: archivePopup.commit()
-            }
-            Text {
-                Layout.preferredWidth: 220
-                textFormat: Text.PlainText
-                text: I18n.t("kanban.archive.hint")
-                color: Theme.textDim
-                font.pixelSize: Theme.fsSm
-                wrapMode: Text.Wrap
-            }
-        }
-
-        footer: RowLayout {
-            spacing: Theme.spMd
-            Item { Layout.fillWidth: true }
-            PillButton { text: I18n.t("common.cancel"); onClicked: archivePopup.close() }
-            PillButton { objectName: "archive-save"; text: I18n.t("common.save"); onClicked: archivePopup.commit() }
-            Item { Layout.preferredWidth: 10 }
-        }
+        archive: true
+        function openFor(id, name) { archivePopup.showLimit(id, name, AppController.statusArchiveDays(id)); }
     }
 
 }

@@ -75,6 +75,40 @@ TEST_F(UndoTest, MoveTaskThenUndoRestoresStatus) {
   EXPECT_FALSE(app_->hasPendingUndo());
 }
 
+TEST_F(UndoTest, InsertBesideReusesManualOrderAndIsOneUndoStep) {
+  Task first = makeTask("ONE", "todo");
+  Task last = makeTask("LAST", "todo");
+  first.rank = 100;
+  last.rank = 200;
+  app_->tasks()->reset({first, last});
+  auto draft = app_->newTaskDraft("todo");
+  draft["id"] = "MIDDLE";
+  draft["title"] = "New neighbour";
+  QVariantMap anchor{{"id", "ONE"}, {"profile", app_->activeProfileId()}, {"status", "todo"}, {"below", true}};
+  const auto rank = [&](const QString& id) {
+    return app_->tasks()->items().at(app_->tasks()->indexOfId(id)).rank;
+  };
+  for(int direction = 0; direction < 2; ++direction) {
+    anchor["id"] = direction ? "LAST" : "ONE";
+    anchor["below"] = !direction;
+    draft["_beside"] = anchor;
+    ASSERT_TRUE(app_->saveCapturedTask(draft, {}));
+    EXPECT_LT(rank("ONE"), rank("MIDDLE"));
+    EXPECT_LT(rank("MIDDLE"), rank("LAST"));
+    app_->undo();
+    EXPECT_LT(app_->tasks()->indexOfId("MIDDLE"), 0);
+    app_->redo();
+    ASSERT_GE(app_->tasks()->indexOfId("MIDDLE"), 0);
+    EXPECT_LT(rank("ONE"), rank("MIDDLE"));
+    EXPECT_LT(rank("MIDDLE"), rank("LAST"));
+    app_->undo();
+  }
+  anchor["profile"] = app_->activeProfileId() + "-other";
+  draft["_beside"] = anchor;
+  ASSERT_TRUE(app_->saveTask(draft));
+  EXPECT_LT(rank("MIDDLE"), rank("ONE"));
+}
+
 TEST_F(UndoTest, AStaleLogActionCannotUndoTheTaskBelowIt) {
   app_->setTaskPriority("T-1", "P0");
   const auto earlier = app_->pendingUndoSerial();
@@ -318,6 +352,24 @@ TEST_F(UndoTest, BulkMoveIsUndoable) {
   EXPECT_EQ(statusOf(QStringLiteral("T-3")), QStringLiteral("backlog")) << "each task goes back to its own column, not to a shared one";
 }
 
+TEST_F(UndoTest, ArchiveMessagesDescribeTheResultOfUndoAndRedo) {
+  const QString id = QStringLiteral("T-1");
+  for(const QString& language : {QStringLiteral("en"), QStringLiteral("ru")}) {
+    app_->setLanguage(language);
+    app_->clearPendingUndo();
+    app_->setArchived(id, true);
+    EXPECT_EQ(app_->undoQuietly(), app_->tr_("task.unarchived").arg(id));
+    EXPECT_FALSE(archivedOf(id));
+    app_->redo();
+    ASSERT_TRUE(archivedOf(id));
+    app_->setArchived(id, false);
+    EXPECT_EQ(app_->undoQuietly(), app_->tr_("task.archived").arg(id));
+    EXPECT_TRUE(archivedOf(id));
+    app_->redo();
+    EXPECT_FALSE(archivedOf(id));
+  }
+}
+
 TEST_F(UndoTest, BulkArchiveIsUndoable) {
   app_->tasks()->reset({makeTask(QStringLiteral("T-1"), QStringLiteral("todo")), makeTask(QStringLiteral("T-2"), QStringLiteral("todo"))});
   app_->clearPendingUndo();
@@ -326,9 +378,12 @@ TEST_F(UndoTest, BulkArchiveIsUndoable) {
   app_->setSelectedTasksArchived(true);
   ASSERT_TRUE(archivedOf(QStringLiteral("T-1")));
 
-  app_->undo();
+  EXPECT_EQ(app_->undoQuietly(), app_->tr_("selection.toast.unarchived").arg(2));
   EXPECT_FALSE(archivedOf(QStringLiteral("T-1")));
   EXPECT_FALSE(archivedOf(QStringLiteral("T-2")));
+  app_->redo();
+  EXPECT_TRUE(archivedOf(QStringLiteral("T-1")));
+  EXPECT_TRUE(archivedOf(QStringLiteral("T-2")));
 }
 
 // A restored task keeps its row, so undoing a delete does not silently
@@ -402,6 +457,28 @@ TEST_F(UndoTest, UndoPastADocumentSaysWhatItTookBack) {
   EXPECT_EQ(past.size(), 1) << "nothing left to take back: nothing said";
   app_->redo();
   EXPECT_EQ(statusOf(QStringLiteral("T-1")), QStringLiteral("prog"));
+}
+
+TEST_F(UndoTest, OldRedoCannotReplayAnAdjacentEdit) {
+  app_->clearPendingUndo();
+  app_->moveTask(QStringLiteral("T-1"), QStringLiteral("prog"));
+  app_->moveTask(QStringLiteral("T-1"), QStringLiteral("todo"));
+  app_->undoPastDocument();
+  const double latest = app_->pendingRedoSerial();
+  ASSERT_GT(latest, 0);
+  app_->undoPastDocument();
+  const double first = app_->pendingRedoSerial();
+  ASSERT_GT(first, 0);
+  ASSERT_NE(first, latest);
+  app_->redoEntry(latest);
+  EXPECT_EQ(statusOf(QStringLiteral("T-1")), QStringLiteral("todo"));
+  EXPECT_EQ(app_->pendingRedoSerial(), first);
+  app_->redoEntry(first);
+  EXPECT_EQ(statusOf(QStringLiteral("T-1")), QStringLiteral("prog"));
+  EXPECT_EQ(app_->pendingRedoSerial(), latest);
+  app_->redo();
+  EXPECT_EQ(statusOf(QStringLiteral("T-1")), QStringLiteral("todo"));
+  EXPECT_EQ(app_->pendingRedoSerial(), 0);
 }
 
 TEST(UndoStackHistory, UndoableIsNewestFirstAndSkipsTheRedoTail) {

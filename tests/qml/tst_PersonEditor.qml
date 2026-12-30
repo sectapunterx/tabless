@@ -32,14 +32,14 @@ TestCase {
         const pe = make('import TodoCpp; PersonEditor { }');
         compare(pe.isNew, false);
         verify(!pe.visible);
-        compare(pe.title, I18n.t("editor.person.title"));
-        compare(pe.fact, I18n.t("editor.person.fact"));
+        compare(pe.fact, "");
     }
 
     function test_two_fields_only() {
         const pe = make('import TodoCpp; PersonEditor { }');
         pe.showFor({ _isNew: true });
         tryCompare(pe, "opened", true);
+        compare(pe.title, I18n.t("editor.person.new"));
         field(pe, "pe-name");
         field(pe, "pe-question");
         field(pe, "pe-when");
@@ -54,6 +54,8 @@ TestCase {
         pe.showFor({ id: "x.y", name: "X Y", question: "q?" });
         tryCompare(pe, "opened", true);
         compare(pe.isNew, false);
+        compare(pe.title, I18n.t("editor.person.edit"));
+        verify(pe.fact.includes("@x.y"));
         compare(field(pe, "pe-name").text, "X Y");
         compare(field(pe, "pe-question").text, "q?");
         tryVerify(function () { return field(pe, "pe-question").activeFocus; });
@@ -67,6 +69,122 @@ TestCase {
         tryCompare(pe, "opened", true);
         keyClick(Qt.Key_Escape);
         tryCompare(pe, "opened", false);
+    }
+
+    function test_discard_is_local_to_the_form_and_restores_the_input() {
+        const pe = make('import TodoCpp; PersonEditor {}');
+        pe.showFor({_isNew: true, name: "Synthetic guest"});
+        tryCompare(pe, "opened", true);
+        const question = field(pe, "pe-question");
+        question.text = "Who owns the deploy?";
+        keyClick(Qt.Key_Escape);
+        const prompt = findChild(pe, "draft-discard-prompt");
+        verify(!!prompt);
+        tryCompare(prompt, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(prompt, "visible", false);
+        tryVerify(() => question.activeFocus);
+        compare(question.text, "Who owns the deploy?");
+        // The confirmation's dimmer is removed asynchronously. Wait for
+        // the underlying popup to finish appearing before pressing outside.
+        tryCompare(pe, "opacity", 1);
+        waitForRendering(pe.contentItem, 300);
+        mouseClick(host, 2, 2);
+        const press = pe.contentItem.parent.mapFromGlobal(AppController.lastPressGlobalPos());
+        tryVerify(() => prompt.opened, 1200, "outside press " + press + ", dialog " + pe.width + "×" + pe.height
+                   + ", active " + pe.activeFocus + ", dirty " + pe.dirty + ", visible " + pe.visible);
+        pe.dismissTop();
+        tryCompare(prompt, "visible", false);
+        pe.dismissTop();
+        tryCompare(prompt, "opened", true);
+        findChild(prompt, "draft-discard").clicked();
+        tryCompare(pe, "visible", false);
+    }
+
+    function test_profile_switch_does_not_transfer_an_unfinished_question() {
+        const owner = AppController.activeProfileId;
+        const other = AppController.createProfile("Contact boundary " + Date.now(), "");
+        verify(!!other);
+        AppController.activeProfileId = owner;
+        const pe = make('import TodoCpp; PersonEditor {}');
+        const draft = {name: "Shared name", _isNew: true};
+        pe.showFor(draft);
+        tryCompare(pe, "opened", true);
+        const key = pe._key;
+        try {
+            field(pe, "pe-question").text = "My private question";
+            AppController.activeProfileId = other;
+            tryCompare(pe, "visible", false);
+            verify(!AppController.captureDraftFor(other, key).text);
+            pe.showFor(draft);
+            tryCompare(pe, "opened", true);
+            compare(field(pe, "pe-question").text, "");
+            AppController.activeProfileId = owner;
+            tryCompare(pe, "visible", false);
+            pe.showFor(draft);
+            tryCompare(pe, "opened", true);
+            compare(field(pe, "pe-question").text, "My private question");
+        } finally {
+            pe.close();
+            AppController.activeProfileId = owner;
+            AppController.saveCaptureDraft(owner, {}, key);
+            AppController.deleteProfile(other);
+        }
+    }
+
+    function test_another_change_to_the_question_is_not_overwritten() {
+        const pid = "parallel.contact";
+        verify(AppController.savePerson({_isNew: true, id: pid, name: "Same name", question: "Before", state: "todo"}));
+        const pe = make('import TodoCpp; PersonEditor {}');
+        try {
+            pe.showFor(AppController.personById(pid));
+            tryCompare(pe, "opened", true);
+            field(pe, "pe-question").text = "Local";
+            const external = AppController.personById(pid);
+            external.question = "From elsewhere";
+            verify(AppController.savePerson(external));
+            pe._save();
+            verify(pe.opened);
+            compare(field(pe, "pe-question").text, "Local");
+            compare(AppController.personById(pid).question, "From elsewhere");
+            verify(findChild(pe, "pe-error").visible);
+        } finally {
+            pe.close();
+            AppController.deletePerson(pid);
+        }
+    }
+
+    function test_comment_author_draft_keeps_its_source_and_caret() {
+        const owner = AppController.activeProfileId;
+        const editor = make('import TodoCpp; PersonEditor {}');
+        const initial = {_isNew: true, name: "Anna", login: "anna", email: "anna@example.invalid", _editorOrigin: "project-a/21"};
+        editor.showFor(initial);
+        tryCompare(editor, "opened", true);
+        const key = editor._key;
+        try {
+            const input = field(editor, "pe-question");
+            input.text = "Review the retry";
+            input.cursorPosition = 3;
+            editor._checkpoint();
+            editor.close();
+            tryCompare(editor, "visible", false);
+            for (const other of [{login: "anna.platform"}, {email: "anna@elsewhere.invalid"}, {_editorOrigin: "project-b/21"}]) {
+                editor.showFor(Object.assign({}, initial, other));
+                tryCompare(editor, "opened", true);
+                verify(editor._key !== key);
+                compare(input.text, "");
+                editor.close();
+                tryCompare(editor, "visible", false);
+            }
+            editor.showFor(initial);
+            tryCompare(editor, "opened", true);
+            compare(input.text, "Review the retry");
+            compare(input.cursorPosition, 3);
+            compare(input.selectionStart, input.selectionEnd);
+        } finally {
+            editor.close();
+            AppController.saveCaptureDraft(owner, {}, key);
+        }
     }
 
     function test_new_person_without_a_name_says_so() {

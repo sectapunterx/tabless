@@ -128,6 +128,24 @@ QtObject {
         const day = fmtDate(d, style);
         return day.length > 0 ? day + ", " + fmtTime(d) : "";
     }
+    // Calendar rows and Git status must date the last successful copy, even
+    // across a midnight, year boundary or sleep with a popup left open.
+    function syncStamp(iso) {
+        const at = new Date(iso);
+        return iso && isFinite(at.getTime()) ? fmtDateTime(at, "dayMonthYear") : "";
+    }
+    function gitSyncInfo(s, sidebar) {
+        if (s.syncing) return { state: "busy", text: t("settings.sync.syncing") };
+        if (s.lastError) return { state: "error", text: t("settings.sync.failed").arg(s.lastError) };
+        if (s.conflictCount > 0) return { state: "warning", text: t("settings.sync.conflicts").arg(s.conflictCount) };
+        if (s.filesSkipped > 0) return { state: "warning", text: t("settings.sync.incomplete").arg(s.filesSkipped) };
+        // Settings already explains the pause at the switch needed to resume.
+        if (s.autoPaused && sidebar) return { state: "warning", text: t("settings.sync.autoPaused") };
+        if (s.needsReview && !s.autoPaused) return { state: "warning", text: t("settings.sync.pending") };
+        const at = syncStamp(s.lastSyncedAt);
+        return at ? { state: "ok", text: t("settings.sync.last").arg(at) }
+                  : { state: "never", text: t("settings.sync.never") };
+    }
     function monthName(month) {
         return locale.standaloneMonthName(month, Locale.LongFormat);
     }

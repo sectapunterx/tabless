@@ -14,10 +14,14 @@ QtObject {
     property Timer clock: Timer {
         repeat: true
         interval: 60000
-        running: root.active && root.sources.length > 0
+        running: root.active && root.sources.length > 0 && AppController.appActive
         onTriggered: root.now = new Date()
     }
     onActiveChanged: if (active) root.now = new Date()
+    property Connections wake: Connections {
+        target: AppController
+        function onAppActiveChanged() { if (root.active && AppController.appActive) root.now = new Date(); }
+    }
 
     readonly property var notice: {
         if (!root.active || !root.fromDay || !root.lastDay || !root.fromDay.getFullYear || !root.lastDay.getFullYear) return null;
@@ -29,14 +33,15 @@ QtObject {
             if (!last || !Number.isFinite(last.getTime()))
                 return {source, text: I18n.t("calendar.notSynced").arg(source.name), canRefresh: true};
             const interval = Math.max(1, Number(source.effectiveMinutes || source.minutes || 15));
-            if (source.error || source.cached || root.now.getTime() - last.getTime() > (interval + 1) * 60000) {
+            if (source.error || source.cached || last > root.now.getTime() + 60000
+                || root.now.getTime() - last.getTime() > (interval + 1) * 60000) {
                 const label = I18n.fmtDateTime(last, "dayMonthYear");
                 return {source, text: I18n.t("calendar.lastGood").arg(source.name).arg(label), canRefresh: true};
             }
             if (source.kind === "outlook" || source.kind === "caldav") {
                 const first = new Date(source.coverageFrom);
                 const end = new Date(source.coverageUntil);
-                if (!Number.isFinite(first.getTime()) || !Number.isFinite(end.getTime()))
+                if (!Number.isFinite(first.getTime()) || !Number.isFinite(end.getTime()) || end <= first)
                     return {source, text: I18n.t("calendar.notSynced").arg(source.name), canRefresh: true};
                 if (from < first || until > end)
                     partial = {source, text: I18n.t("calendar.partial").arg(source.name).arg(I18n.fmtDateTime(first, "dayMonthYear"))

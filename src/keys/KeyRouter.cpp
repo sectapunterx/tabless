@@ -39,6 +39,9 @@ KeyRouter::KeyRouter(QObject* parent) : QObject(parent) {
   // (e.g. QQuickListView) to its own non-editable delegate child.
   if(auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
     connect(app, &QGuiApplication::focusObjectChanged, this, [this](QObject* next) {
+      if(!m_heldChord.isEmpty() && next != m_heldOrigin) {
+        takeHeldText();  // A deferred command cannot follow focus into a different editor.
+      }
       if(m_pending.isEmpty()) {
         return;
       }
@@ -76,20 +79,50 @@ void KeyRouter::setEnabled(bool on) {
   m_enabled = on;
   if(!on) {
     cancel();
-    takeHeldText();
+    m_seenKey = m_takenKey = 0;
+    if(m_altHeld) {
+      m_altHeld = false;
+      emit altHeldChanged(false);
+    }
   }
   emit enabledChanged();
+  if(!m_navigationEnabled.has_value()) {
+    emit navigationEnabledChanged();
+  }
+}
+
+void KeyRouter::setNavigationEnabled(bool on) {
+  const bool old = navigationEnabled();
+  m_navigationEnabled = on;
+  if(old != navigationEnabled()) {
+    emit navigationEnabledChanged();
+  }
+}
+
+void KeyRouter::resetNavigationEnabled() {
+  const bool old = navigationEnabled();
+  m_navigationEnabled.reset();
+  if(old != navigationEnabled()) {
+    emit navigationEnabledChanged();
+  }
 }
 
 void KeyRouter::setWindow(QObject* w) {
   if(m_window == w) {
     return;
   }
+  cancel();
+  m_seenKey = m_takenKey = 0;
   m_window = w;
+  m_windowScoped = w != nullptr;
   emit windowChanged();
 }
 
 void KeyRouter::setBindings(const QVariantList& list) {
+  if(m_bindings == list) {
+    return;
+  }
+  cancel();
   m_bindings = list;
   m_parsed.clear();
   for(const QVariant& v : list) {
@@ -114,7 +147,7 @@ void KeyRouter::setHoldUnlive(bool on) {
   }
   m_holdUnlive = on;
   if(!on) {
-    flushHeld();
+    takeHeldText();
   }
   emit holdUnliveChanged();
 }
@@ -132,6 +165,11 @@ void KeyRouter::flushHeld() {
   if(m_heldChord.isEmpty()) {
     return;
   }
+  if(!m_enabled || (m_windowScoped && !m_window) || !m_heldOrigin || m_heldOrigin != QGuiApplication::focusObject()) {
+    takeHeldText();
+    return;
+  }
+  m_heldOrigin.clear();
   const QStringList ids = m_heldIds;
   m_heldIds.clear();
   m_heldChord.clear();
@@ -143,6 +181,7 @@ void KeyRouter::flushHeld() {
 }
 
 void KeyRouter::holdKey(const QStringList& ids, const QString& chord, const QString& text) {
+  m_heldOrigin = QGuiApplication::focusObject();
   m_heldIds = ids;
   m_heldChord = chord;
   m_heldText = text;
@@ -150,6 +189,7 @@ void KeyRouter::holdKey(const QStringList& ids, const QString& chord, const QStr
 }
 
 QString KeyRouter::takeHeldText() {
+  m_heldOrigin.clear();
   m_holdTimer.stop();
   m_heldIds.clear();
   m_heldChord.clear();
@@ -178,11 +218,13 @@ void KeyRouter::setLayout(const QString& l) {
   if(m_layout == l) {
     return;
   }
+  cancel();
   m_layout = l;
   emit layoutChanged();
 }
 
 void KeyRouter::cancel() {
+  takeHeldText();
   m_timeout.stop();
   m_pendingText.clear();
   m_noticeChord.clear();
@@ -225,24 +267,34 @@ void KeyRouter::sendEscape() {
   // After the mouse event that asked for it is through, to the item with
   // the keyboard: a dialog's or a picker's own Esc (CloseOnEscape, a
   // discard prompt) runs as for the key itself.
+  const QPointer<QWindow> window = qobject_cast<QWindow*>(m_window.data());
+  if(!window) {
+    return;
+  }
+  const QPointer<QObject> focus = window->focusObject();
+  const bool hadFocus = !focus.isNull();
   QMetaObject::invokeMethod(
       this,
-      [this]() {
-        auto* window = qobject_cast<QWindow*>(m_window.data());
-        if(window == nullptr) {
+      [this, window, focus, hadFocus]() {
+        // A popup can have closed before this queued event runs. Never send
+        // its Escape through to the next layer or a newly assigned window.
+        if(!window || !window->isVisible() || window.data() != m_window.data() ||
+           (hadFocus && (!focus || window->focusObject() != focus.data()))) {
           return;
         }
         QKeyEvent press(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
-        QCoreApplication::sendEvent(window, &press);
-        QKeyEvent release(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
-        QCoreApplication::sendEvent(window, &release);
+        QCoreApplication::sendEvent(window.data(), &press);
+        if(window && window->isVisible()) {
+          QKeyEvent release(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+          QCoreApplication::sendEvent(window.data(), &release);
+        }
       },
       Qt::QueuedConnection);
 }
 
 bool KeyRouter::belongsToWindow(QObject* watched) const {
   if(m_window.isNull()) {
-    return true;
+    return !m_windowScoped;  // A destroyed tool window never becomes a global router.
   }
   if(watched == m_window) {
     return true;
@@ -285,6 +337,11 @@ QString KeyRouter::callHandler(const QStringList& ids, bool dry) {
 }
 
 bool KeyRouter::decide(QKeyEvent* ke, bool focusTyping) {
+  // This filter may run before AltGrGuard on ShortcutOverride, or see a
+  // later KeyPress after the guard has already claimed the override.
+  if(focusTyping && heap::platform::AltGrGuard::isAltGrText(*ke)) {
+    return false;
+  }
   heap::keys::KeyInput in;
   in.key = ke->key();
   in.modifiers = ke->modifiers();
@@ -467,29 +524,49 @@ bool KeyRouter::typesText(const QKeyEvent* ke) {
 
 bool KeyRouter::eventFilter(QObject* watched, QEvent* event) {
   const QEvent::Type type = event->type();
+  const bool pending = !m_pending.isEmpty() || !m_heldChord.isEmpty();
   if(type == QEvent::MouseButtonPress && watched->isWindowType()) {
-    if(!m_pending.isEmpty()) {
+    if(pending) {
       cancel();  // a click is somewhere else too (IDIOT-TASKS-17)
     }
-    flushHeld();
   }
   // The mouse's Back / Forward buttons, once, where the window receives them
   // — over a popup, a view or a text field alike.
   if((type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease || type == QEvent::MouseButtonDblClick) &&
-     watched->isWindowType() && m_enabled && belongsToWindow(watched)) {
+     watched->isWindowType() && navigationEnabled() && belongsToWindow(watched)) {
     const int direction = navButtonDirection(static_cast<QMouseEvent*>(event)->button());
     // Any button only ends a middle-click autoscroll (ScrollFeel).
     if(direction != 0 && !ScrollFeel::instance()->autoscrolling()) {
-      if(type == QEvent::MouseButtonPress) {
+      if(type == QEvent::MouseButtonPress && (!pending || direction >= 0)) {
         emit navButton(direction);
       }
       return true;
     }
   }
+  // A menu can close on Alt itself, before the next key in the same gesture.
+  // Remember where the press began, even if Qt transfers focus mid-chord.
+  if(m_enabled && (type == QEvent::ShortcutOverride || type == QEvent::KeyPress || type == QEvent::KeyRelease)) {
+    const auto* key = static_cast<QKeyEvent*>(event);
+    if(key->key() == Qt::Key_Alt && !key->isAutoRepeat() && belongsToWindow(watched)) {
+      const bool held = type != QEvent::KeyRelease;
+      if(held != m_altHeld) {
+        m_altHeld = held;
+        emit altHeldChanged(held);
+      }
+    }
+  } else if(m_altHeld && type == QEvent::WindowDeactivate && belongsToWindow(watched)) {
+    m_altHeld = false;
+    emit altHeldChanged(false);
+  }
   if(!m_enabled || (type != QEvent::ShortcutOverride && type != QEvent::KeyPress)) {
     return QObject::eventFilter(watched, event);
   }
   auto* ke = static_cast<QKeyEvent*>(event);
+  // Holding Esc must not successively close the menu, its dialog and the card.
+  if(ke->isAutoRepeat() && ke->key() == Qt::Key_Escape && ke->modifiers() == Qt::NoModifier && belongsToWindow(watched)) {
+    ke->accept();
+    return true;
+  }
   if(type == QEvent::ShortcutOverride) {
     if(!belongsToWindow(watched)) {
       return QObject::eventFilter(watched, event);

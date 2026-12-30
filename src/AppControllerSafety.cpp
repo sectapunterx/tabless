@@ -11,16 +11,16 @@
 #include "cal/Occurrences.h"
 #include "cal/Reminders.h"
 #include "git/GitWatcher.h"
-#include "local/Effective.h"
+#include "local/DisplayDates.h"
 #include "local/SessionLog.h"
 #include "notify/NotificationCenter.h"
 #include "people/PingTime.h"
+#include "platform/Sound.h"
 #include "safety/Immersion.h"
 #include "safety/SafetyText.h"
 #include "safety/StandupInputs.h"
 #include "text/LocaleFormat.h"
 
-#include <QApplication>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -77,7 +77,7 @@ void AppController::safetyNotify(const QString& kind,
     m_notifier->post(n);
   }
   if(notif.value(QStringLiteral("soundOnPing"), false).toBool()) {
-    QApplication::beep();
+    playSound_(static_cast<int>(heap::platform::SoundCue::MeetCall), now);
   }
   emit safetyNotice(kind, caption, body, taskIds, owner);
 }
@@ -206,8 +206,8 @@ QVector<heap::safety::DayTask> AppController::dayTasks() const {
                 .done = done && active,
                 .archived = t.archived || !active,
                 .closedAt = done ? t.statusChangedAt : QDateTime(),
-                .scheduledAt = t.scheduledAt,
-                .dueAt = heap::local::effectiveDueAt(t),
+                .scheduledAt = heap::local::displayScheduledAt(t),
+                .dueAt = heap::local::displayDueAt(t),
                 .timerStartedAt = t.timerStartedAt});
   };
   for(const Task& t : m_tasks.items()) {
@@ -422,8 +422,8 @@ void AppController::checkWaitingAt(const QDateTime& now) {
         return p.id == w.personId;
       });
       // Finished or archived work is not waiting on anyone any more.
-      if(task == tasks.cend() || person == people.cend() || task->archived || task->someday || task->scheduledAt.date() > now.date() ||
-         doneIds.contains(task->status)) {
+      if(task == tasks.cend() || person == people.cend() || task->archived || task->someday ||
+         heap::local::displayScheduledAt(*task).date() > now.date() || doneIds.contains(task->status)) {
         continue;
       }
       w.remindedAt = now;

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import TodoCpp
+import "Reschedule.js" as Resched
 
 // The Calendar's period buttons in its header (dogfood 2026-10-22, sheet
 // "Календарь"): ‹  Сегодня  › — a day, a week or a month back, to today,
@@ -81,14 +82,17 @@ Row {
 
     // One day, one week, or one month, keeping the day of the month where
     // the next month has it (31 Jan → 28 Feb).
+    property int _stickyDay: 0
+    property var _steppedTo: null
     function step(dir) {
         const d = root._sel;
         if (root.zoom === "month") {
-            const first = new Date(d.getFullYear(), d.getMonth() + dir, 1);
-            const last = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
-            AppController.selectedDate = new Date(first.getFullYear(), first.getMonth(), Math.min(d.getDate(), last));
+            if (!Resched.sameDay(root._steppedTo, d)) root._stickyDay = d.getDate();
+            root._steppedTo = Resched.monthStep(d, dir, root._stickyDay);
+            AppController.selectedDate = root._steppedTo;
             return;
         }
+        root._steppedTo = null;
         const by = root.zoom === "day" ? 1 : 7;
         AppController.selectedDate = new Date(d.getFullYear(), d.getMonth(), d.getDate() + by * dir);
     }

@@ -15,10 +15,11 @@ Popup {
     objectName: "key-cheat-sheet"
     modal: true
     focus: true
-    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    closePolicy: Popup.CloseOnPressOutside | (query.length ? 0 : Popup.CloseOnEscape)
     anchors.centerIn: Overlay.overlay
-    width: Math.min(Overlay.overlay ? Overlay.overlay.width - 2 * Theme.sp2xl : 1240, 1240)
-    height: Math.min(Overlay.overlay ? Overlay.overlay.height - 2 * Theme.spXl : 960, 960)
+    width: Math.min(Overlay.overlay ? Overlay.overlay.width - 2 * Theme.sp2xl : Theme.px(1400), Theme.px(1400))
+    height: Math.min(Overlay.overlay ? Overlay.overlay.height - 2 * Theme.spXl : Theme.px(960), Theme.px(960))
+    readonly property bool compact: height < Theme.px(640) || width < Theme.px(830)
     padding: 0
     Overlay.modal: ModalScrim {}
     background: ModalSurface {}
@@ -27,6 +28,13 @@ Popup {
     signal editRequested()
 
     property alias query: search.text
+    function dismissTop() {
+        if (query.length) {
+            search.clear();
+            search.forceActiveFocus(Qt.TabFocusReason);
+        } else close();
+        return true;
+    }
 
     // The sheet's areas and rows. A row names its catalogue ids; its keys are
     // read from the catalogue each time. `label` is an I18n key; without one
@@ -116,11 +124,12 @@ Popup {
     ]
     // What the old keys do now (APP-281 A4).
     readonly property var changedRows: [
-        { label: "keys.changed.views", was: "keys.changed.views.was", ids: ["view.board", "view.timeline", "view.calendar"] },
-        { label: "keys.changed.tracker", was: "keys.changed.tracker.was", ids: ["task.openExternal"] },
-        { label: "keys.changed.fold", was: "keys.changed.fold.was", ids: ["board.collapseColumn"] },
-        { label: "keys.changed.today", was: "keys.changed.today.was", ids: ["cal.today"] },
-        { label: "keys.changed.date", was: "keys.changed.date.was", ids: ["palette.commands"] }
+        { label: "keys.changed.views", was: I18n.t("keys.changed.views.was").arg(AppController.keyText("Ctrl+1")),
+          ids: ["view.board", "view.timeline", "view.calendar"] },
+        { label: "keys.changed.tracker", was: I18n.t("keys.changed.tracker.was"), ids: ["task.openExternal"] },
+        { label: "keys.changed.fold", was: I18n.t("keys.changed.fold.was"), ids: ["board.collapseColumn"] },
+        { label: "keys.changed.today", was: I18n.t("keys.changed.today.was"), ids: ["cal.today"] },
+        { label: "keys.changed.date", was: I18n.t("keys.changed.date.was"), ids: ["palette.commands"] }
     ]
 
     // Every catalogue id the areas do not show. Not an area of its own (the
@@ -151,17 +160,16 @@ Popup {
         const own = "keys.group." + id + ".classic";
         return !root.vim && I18n.tLang("en", own) !== own ? I18n.t(own) : I18n.t("keys.group." + id);
     }
-    function _seq(id) {
-        const list = AppController.shortcuts;
-        for (let i = 0; i < list.length; i++) if (list[i].id === id) return list[i].sequence;
-        return "";
+    readonly property var actions: {
+        const byId = {};
+        for (const action of AppController.shortcuts) byId[action.id] = action;
+        return byId;
     }
+    function _seq(id) { return (root.actions[id] || {}).sequence || ""; }
     function _label(row) {
         if (row.label) return I18n.t(row.label);
         if (row.ids.length === 0) return "";
-        const list = AppController.shortcuts;
-        for (let i = 0; i < list.length; i++) if (list[i].id === row.ids[0]) return list[i].label;
-        return row.ids[0];
+        return (root.actions[row.ids[0]] || {}).label || row.ids[0];
     }
     // The keys of a row as written beside it: each bound id, or a run.
     function keysOf(row) {
@@ -172,38 +180,46 @@ Popup {
             // One key bound twice (Del for both deletes in Classic) is written once.
             if (seq.length > 0 && keys.indexOf(AppController.keyText(seq)) < 0) keys.push(AppController.keyText(seq));
         }
-        if (row.range && keys.length > 2) {
-            const a = keys[0], z = keys[keys.length - 1];
-            let n = 0;
-            while (n < a.length && n < z.length && a[n] === z[n]) n++;
-            return [a + "…" + z.slice(n)];
+        // A custom binding in the middle breaks a run, as does a removed
+        // key. Only abbreviate consecutive digits with the same modifiers.
+        if (row.range && keys.length > 2 && keys.length === row.ids.length) {
+            const start = /^(.*)([0-9])$/.exec(keys[0]);
+            if (start && keys.every((k, i) => k === start[1] + (Number(start[2]) + i)))
+                return [keys[0] + "…" + keys[keys.length - 1].slice(-1)];
         }
         return keys;
     }
     // A row is found by its words, or by a key in either layout: "ctrl k"
     // and "л" (the K key of ЙЦУКЕН) both find the command line.
-    function matches(row, q) {
+    function matches(row, q, filter = KeyRules.keyFilter(q)) {
         const query = String(q || "").trim().toLowerCase();
         if (query.length === 0) return true;
         if (root._label(row).toLowerCase().indexOf(query) >= 0) return true;
+        if (row.label && I18n.tLang(I18n.lang === "ru" ? "en" : "ru", row.label).toLowerCase().includes(query)) return true;
         // The other words people look for it by, and what the catalogue
         // says the action does: "статус" found nothing (PERSONA-12).
         if (row.words && I18n.t(row.words).toLowerCase().indexOf(query) >= 0) return true;
         for (const id of row.ids)
             if (String(AppController.shortcutDescription(id)).toLowerCase().indexOf(query) >= 0) return true;
+        const sequences = row.fixed ? [row.fixed] : row.ids.map(id => root._seq(id)).filter(Boolean);
+        if (KeyRules.filterMatches(filter, sequences)) return true;
         const keys = root.keysOf(row).join("  ").toLowerCase();
         const variants = [query, KeyRules.latinOf(query), KeyRules.translit(query)];
         for (const v of variants)
             if (v.length > 0 && keys.indexOf(v) >= 0) return true;
         return false;
     }
-    function _filtered(rows, q) { return rows.filter(r => root.keysOf(r).length > 0 && root.matches(r, q)); }
     readonly property var _shownGroups: {
         const q = search.text.trim();
+        const filter = KeyRules.keyFilter(q);
         const out = root.groups.map(g => Object.assign({}, g));
         // What moved from 0.7 to the Vim keymap: news only on that keymap.
         if (root.vim) out.push({ id: "changed", col: 0, rows: root.changedRows });
         if (q.length > 0) out.push({ id: "other", col: 3, rows: root.otherRows });
+        for (const group of out) {
+            group.rows = group.rows.filter(r => (r.fixed || r.ids.some(id => root._seq(id)))
+                                           && root.matches(r, q, filter));
+        }
         return out;
     }
 
@@ -234,7 +250,7 @@ Popup {
     // Nothing on the sheet answers the search: a blank panel said nothing
     // (PERSONA-12).
     readonly property bool nothingFound: search.text.trim().length > 0
-        && !root._shownGroups.some(g => root._filtered(g.rows, search.text).length > 0)
+        && !root._shownGroups.some(g => g.rows.length > 0)
 
     // The key that opens the sheet closes it, as Ctrl+K does the palette;
     // the global keys stand down behind it (IDIOT-SHELL-15).
@@ -246,14 +262,15 @@ Popup {
     }
 
     contentItem: ColumnLayout {
-        spacing: Theme.spLg
+        spacing: root.compact ? Theme.spSm : Theme.spLg
+        Keys.onEscapePressed: event => { if (!event.isAutoRepeat) root.dismissTop(); }
 
         ColumnLayout {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.sp2xl
             Layout.rightMargin: Theme.sp2xl
-            Layout.topMargin: Theme.sp2xl
-            spacing: Theme.spMd
+            Layout.topMargin: root.compact ? Theme.spLg : Theme.sp2xl
+            spacing: root.compact ? Theme.spSm : Theme.spMd
             RowLayout {
                 Layout.fillWidth: true
                 Text {
@@ -280,7 +297,7 @@ Popup {
                 Layout.maximumWidth: Theme.px(900)
                 textFormat: Text.PlainText
                 text: I18n.t(root.vim ? "keys.sheet.intro" : "keys.sheet.intro.classic")
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
                 color: Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
@@ -298,6 +315,8 @@ Popup {
                     color: Theme.text
                     placeholderTextColor: Theme.textDim
                     font.pixelSize: Theme.fsMd
+                    selectByMouse: true
+                    onTextChanged: flick.contentY = 0
                     background: FieldFrame {}
                     ContextMenu.menu: TextEditMenu { editor: search }
                     // The sheet is longer than a small window and the keyboard
@@ -306,9 +325,15 @@ Popup {
                     // Keep the active keymap's half-page chords in the sheet
                     // even if the window or editor also registered the key.
                     Keys.onShortcutOverride: (e) => {
-                        if (root.scrollStep(e.key, e.modifiers) !== 0) e.accepted = true;
+                        if (!inputMethodComposing && (e.key === Qt.Key_Escape || root.scrollStep(e.key, e.modifiers) !== 0)) e.accepted = true;
                     }
                     Keys.onPressed: (e) => {
+                        if (inputMethodComposing) return;
+                        if (e.key === Qt.Key_Escape) {
+                            if (!e.isAutoRepeat) root.dismissTop();
+                            e.accepted = true;
+                            return;
+                        }
                         const dy = root.scrollStep(e.key, e.modifiers);
                         if (dy === 0) return;
                         root.scrollBy(dy);
@@ -343,6 +368,10 @@ Popup {
             Text {
                 objectName: "key-sheet-nothing"
                 visible: root.nothingFound
+                width: flick.width
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
                 text: I18n.t("keys.sheet.nothing").arg(search.text.trim())
                 textFormat: Text.PlainText
                 color: Theme.textMuted
@@ -356,17 +385,17 @@ Popup {
             // narrow window; an area with nothing found takes no cell.
             GridLayout {
                 id: cols
-                width: flick.width
+                width: flick.width - Theme.spMd
                 columnSpacing: Theme.sp2xl
                 rowSpacing: Theme.sp2xl
-                readonly property int n: Math.max(1, Math.min(4, Math.floor((flick.width + Theme.sp2xl) / Theme.px(260))))
+                readonly property int n: Math.max(1, Math.min(4, Math.floor((width + Theme.sp2xl) / Theme.px(290))))
                 columns: cols.n
                         Repeater {
                             model: root._shownGroups
                             delegate: ColumnLayout {
                                 id: group
                                 required property var modelData
-                                readonly property var shownRows: root._filtered(group.modelData.rows, search.text)
+                                readonly property var shownRows: group.modelData.rows
                                 objectName: "key-sheet-group-" + group.modelData.id
                                 visible: group.shownRows.length > 0
                                 Layout.alignment: Qt.AlignTop
@@ -375,6 +404,8 @@ Popup {
                                 spacing: 0
                                 Text {
                                     Layout.bottomMargin: Theme.spSm
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
                                     // The Vim keymap names its prefixes ("Go to — g").
                                     textFormat: Text.PlainText
                                     text: root.groupTitle(group.modelData.id)
@@ -387,41 +418,48 @@ Popup {
                                     delegate: Item {
                                         id: row
                                         required property var modelData
-                                        readonly property var keys: AppController.shortcuts.length >= 0 ? root.keysOf(row.modelData) : []
+                                        readonly property var keys: root.keysOf(row.modelData)
+                                        readonly property real naturalKeys: Math.ceil(keysMeasure.advanceWidth)
+                                            + row.keys.length * (2 * Theme.spSm + Theme.spXs)
+                                        readonly property bool stacked: row.width - naturalKeys < Theme.px(125)
+                                        TextMetrics {
+                                            id: keysMeasure
+                                            text: row.keys.join("")
+                                            font.family: Theme.fontMono
+                                            font.pixelSize: Theme.fsXs
+                                            font.weight: Theme.fwTitle
+                                        }
                                         objectName: "key-sheet-row-" + (row.modelData.ids[0] || row.modelData.label)
                                         Layout.fillWidth: true
-                                        implicitHeight: Math.max(rowLabel.implicitHeight, keyRow.implicitHeight) + 2 * Theme.spXs
+                                        implicitHeight: (row.stacked ? rowLabel.implicitHeight + keyRow.implicitHeight + Theme.spXs
+                                                                    : Math.max(rowLabel.implicitHeight, keyRow.implicitHeight)) + 2 * Theme.spXs
                                         Text {
                                             id: rowLabel
-                                            anchors.left: parent.left
-                                            anchors.right: keyRow.left
-                                            anchors.rightMargin: Theme.spMd
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            // A label and its "было …" are each one unit, so the line
-                                            // breaks between them, never inside (sheet N-Keys, R4-083).
-                                            readonly property string _nb: row.modelData.was ? "&nbsp;" : " "
-                                            text: root._label(row.modelData).replace(/ /g, rowLabel._nb)
+                                            width: row.stacked ? row.width : Math.max(0, row.width - keyRow.width - Theme.spMd)
+                                            y: row.stacked ? Theme.spXs : (row.height - height) / 2
+                                            text: root._label(row.modelData)
                                                   + (row.modelData.note ? "&nbsp;&nbsp;<font color=\"" + Theme.textDim + "\">" + I18n.t(row.modelData.note) + "</font>" : "")
                                                   + (row.modelData.was ? "&nbsp; <font color=\"" + Theme.textDim + "\">"
-                                                                         + I18n.t(row.modelData.was).replace(/ /g, "&nbsp;") + "</font>" : "")
+                                                                         + row.modelData.was.replace(/ /g, "&nbsp;") + "</font>" : "")
                                             textFormat: Text.StyledText
-                                            wrapMode: Text.WordWrap
+                                            wrapMode: Text.Wrap
                                             color: Theme.text
                                             font.family: Theme.fontUi
                                             font.pixelSize: Theme.fsMd
                                         }
-                                        Row {
+                                        Flow {
                                             id: keyRow
-                                            anchors.right: parent.right
-                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: row.stacked ? row.width : row.naturalKeys
+                                            x: row.stacked ? 0 : row.width - width + Theme.spXs
+                                            y: row.stacked ? rowLabel.y + rowLabel.height + Theme.spXs : (row.height - height) / 2
                                             spacing: Theme.spXs
                                             Repeater {
                                                 model: row.keys
                                                 delegate: Rectangle {
                                                     id: cap
                                                     required property string modelData
-                                                    implicitWidth: capText.implicitWidth + 2 * Theme.spSm
-                                                    implicitHeight: Theme.chipHSmall
+                                                    implicitWidth: Math.min(keyRow.width, capText.implicitWidth + 2 * Theme.spSm)
+                                                    implicitHeight: Math.max(Theme.chipHSmall, capText.implicitHeight + 2 * Theme.spXs)
                                                     radius: Theme.radiusSm
                                                     // Filled caps in bold, outlined in
                                                     // quiet, bright mono (R3-111).
@@ -431,6 +469,9 @@ Popup {
                                                     Text {
                                                         id: capText
                                                         anchors.centerIn: parent
+                                                        width: Math.max(0, cap.width - 2 * Theme.spSm)
+                                                        horizontalAlignment: Text.AlignHCenter
+                                                        wrapMode: Text.Wrap
                                                         textFormat: Text.PlainText
                                                         text: cap.modelData
                                                         color: Theme.text

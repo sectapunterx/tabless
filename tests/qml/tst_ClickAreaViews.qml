@@ -132,22 +132,30 @@ TestCase {
     function test_kanban_header_icon_reveals_on_focus_and_runs_on_return() {
         const board = openEmptyColumns(make('import TodoCpp; KanbanBoard { anchors.fill: parent }'));
         wait(50);
-        const icon = byName(board, "column-move-right");
+        const icon = byName(board, "column-actions");
         verify(icon !== null);
         const bar = byName(board, "column-hover-icons");
         compare(icon.opacity, 0, "the icon shows at rest");
         compare(bar.opacity, 0);
         const area = areaIn(icon);
         verify(area !== null && area.activeFocusOnTab, "a hidden header icon is off the Tab path");
-        compare(area.Accessible.name, I18n.t("kanban.moveRight"));
+        compare(area.Accessible.name, I18n.t("colmenu.header").arg(AppController.statuses[0].name));
 
         const first = AppController.statuses[0].id;
         area.forceActiveFocus(Qt.TabFocusReason);
         tryCompare(icon, "opacity", 1);
         tryCompare(bar, "opacity", 1);
         keyClick(Qt.Key_Return);
-        tryVerify(function () { return AppController.statuses[1].id === first; }, 2000,
-                  "Return on › did not move the column");
+        let move = null;
+        tryVerify(() => {
+            move = byName(tc.Overlay.overlay, "column-move-right");
+            return !!move && move.visible;
+        }, 1500, "Return must open the column menu");
+        for (let i = 0; i < 16 && !move.activeFocus; ++i) keyClick(Qt.Key_Down);
+        tryVerify(() => move.activeFocus, 1000, "Move right must be keyboard accessible");
+        keyClick(Qt.Key_Return);
+        tryVerify(() => AppController.statuses[1].id === first, 2000,
+                  "Return on Move right did not move the column");
         AppController.moveStatus(first, 0);
         compare(AppController.statuses[0].id, first);
     }

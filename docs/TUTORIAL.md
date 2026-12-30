@@ -74,7 +74,7 @@ With the task block highlighted, `Ctrl+Shift+Down` lengthens it and
 ![A Markdown note with linked work](assets/img/readme/knowledge.png)
 
 Open **Notes** with `Ctrl+3` and **Docs** with `Ctrl+5`. Inside a Markdown
-editor, `Ctrl+K` inserts a link. Use `Ctrl+P` there to open the **Command line**.
+editor, `Ctrl+K` inserts a link. Use `Ctrl+P` there to open **Search and commands**.
 
 ## Find the task again
 
@@ -83,7 +83,7 @@ This finds open tasks with the api label or P1 priority. Choose **Save as view**
 and give the filter a name. You'll find it under **My views** in the sidebar.
 `Ctrl+6` through `Ctrl+9` open the first four saved views.
 
-For a single item, open the **Command line** (`Ctrl+K`), type `Review login`
+For a single item, open **Search and commands** (`Ctrl+K`), type `Review login`
 and check the profile before opening the result. To change profiles, press
 `F1` and look for **Switch profile**.
 

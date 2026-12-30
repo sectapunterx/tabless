@@ -12,15 +12,18 @@ TestCase {
     id: tc
     name: "KeyRouterPrefix"
     when: windowShown
+    visible: true
     width: 200
     height: 100
 
     property var ran: []
     property var typed: []
+    property var navigation: []
     // Which ids are live where the "person" is.
     property var live: ({})
 
     Item { id: holder; focus: true; anchors.fill: parent }
+    TextInput { id: field; width: 120 }
 
     KeyRouter {
         id: router
@@ -42,16 +45,65 @@ TestCase {
             return "";
         }
         onTypedText: (text) => { tc.typed = tc.typed.concat([text]); }
+        onNavButton: direction => { tc.navigation = tc.navigation.concat([direction]); }
     }
 
     function init() {
         router.cancel();
+        router.enabled = true;
+        router.navigationEnabled = undefined;
         router.holdUnlive = false;
         router.typingHoldMs = 0;
         tc.ran = [];
         tc.typed = [];
+        tc.navigation = [];
         tc.live = { "task.done": true, "editor.deleteBlock": true, "task.priority": true };
         holder.forceActiveFocus();
+    }
+
+    function test_mouse_back_consumes_only_the_pending_prefix() {
+        keyClick(Qt.Key_D);
+        compare(router.pending, "D");
+        mouseClick(holder, 40, 50, Qt.BackButton);
+        compare(router.pending, "");
+        compare(tc.navigation, []);
+        mouseClick(holder, 40, 50, Qt.BackButton);
+        compare(tc.navigation, [-1]);
+        compare(tc.ran, []);
+    }
+
+    function test_recording_can_keep_mouse_navigation_without_routing_keys() {
+        router.enabled = false;
+        compare(router.navigationEnabled, false);
+        router.navigationEnabled = true;
+        keyClick(Qt.Key_1);
+        compare(tc.ran, []);
+        mouseClick(holder, 40, 50, Qt.BackButton);
+        compare(tc.navigation, [-1]);
+        router.navigationEnabled = undefined;
+        compare(router.navigationEnabled, false);
+    }
+
+    function test_back_cancels_the_held_command_without_navigating() {
+        tc.live = { "task.done": true };
+        router.holdUnlive = true;
+        router.typingHoldMs = 180;
+        keyClick(Qt.Key_D);
+        mouseClick(holder, 40, 50, Qt.BackButton);
+        wait(250);
+        compare(tc.ran, []);
+        compare(tc.navigation, []);
+    }
+
+    function test_a_held_command_cannot_fire_after_focus_moves_to_a_field() {
+        tc.live = { "task.done": true };
+        router.holdUnlive = true;
+        router.typingHoldMs = 180;
+        keyClick(Qt.Key_D);
+        field.forceActiveFocus();
+        tryVerify(() => field.activeFocus);
+        wait(250);
+        compare(tc.ran, []);
     }
 
     function test_d_alone_runs_nothing_when_d_d_is_live() {

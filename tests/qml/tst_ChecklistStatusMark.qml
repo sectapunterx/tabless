@@ -47,6 +47,8 @@ TestCase {
 
     function test_capitals_are_not_shouted() {
         compare(make("IN QA", "progress").text, "In QA");
+        compare(make("QA", "progress").text, "QA");
+        compare(make("WAITING FOR CI", "progress").text, "Waiting for CI");
         compare(make("BLOCKED", "blocked").text, "Blocked");
         compare(make("Code review", "progress").text, "Code review");
     }

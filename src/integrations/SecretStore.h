@@ -40,6 +40,11 @@ class SecretStore : public QObject {
   void setValue(const QString& providerId, const QString& field, const QString& value);
   void remove(const QString& providerId, const QString& field);
   void load(const QVector<QPair<QString, QString>>& keys, const std::function<void()>& done);
+
+  bool busy() const {
+    return m_loading != 0 || !m_writing.isEmpty();
+  }
+
   bool usingKeychain() const {
     return m_backend != nullptr;
   }
@@ -76,6 +81,8 @@ class SecretStore : public QObject {
   void forget(const QString& key, quint64 revision);
 
   std::unique_ptr<CredentialBackend> m_backend;
+  QString m_service;
+  int m_loading = 0;
   QHash<QString, QString> m_cache;
   QHash<QString, QString> m_legacyEntries;
   QHash<QString, quint64> m_revision;

@@ -48,19 +48,21 @@ Loader {
     // stood by timed out): a card that vanished unread would come back.
     property bool _held: false
     on_MineChanged: if (!host._mine) host._held = false
-    onWhenChanged: if (!host.when && host.closesWithAnchor && host._card && host._card.opened) host._card.close()
+    onWhenChanged: if (!host.when && host.closesWithAnchor && host._card && host._card.visible) host._card.close()
     active: host._mine && (host.when || host._held)
-    onLoaded: {
-        if (host.anchorItem && host._card) host._card.anchor = host.anchorItem;
+    function _attach() {
+        if (host.anchorItem && host._card) host._card.anchor = Qt.binding(() => host.anchorItem);
         Qt.callLater(host._tryOpen);
     }
+    onLoaded: host._attach()
+    onAnchorItemChanged: if (host._card) host._attach()
     // Later, not inside the quiet binding's own evaluation: opening moves
     // the focus, which that binding reads (a binding loop otherwise).
     on_QuietChanged: Qt.callLater(host._tryOpen)
 
     function _tryOpen() {
         const p = host._card;
-        if (p && !p.opened && !p.visible && host.when && host._quiet && host._mine && !AppController.coachMark.shown) {
+        if (p && p.anchor && !p.opened && !p.visible && host.when && host._quiet && host._mine && !AppController.coachMark.shown) {
             host._held = true;
             p.open();
         }
@@ -71,7 +73,7 @@ Loader {
     onActiveChanged: {
         if (!host.active && host._mine && !AppController.coachMark.shown)
             Qt.callLater(function () {
-                if (!host.active && String(AppController.coachMark.id || "") === host.markId)
+                if (!host.active && !AppController.coachMark.shown && String(AppController.coachMark.id || "") === host.markId)
                     AppController.dropCoachMark(host.markId);
             });
     }

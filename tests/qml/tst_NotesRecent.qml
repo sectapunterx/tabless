@@ -72,12 +72,15 @@ TestCase {
     }
     function ctrlTab(times, shift) {
         keyPress(Qt.Key_Control);
-        for (let i = 0; i < times; i++)
+        for (let i = 0; i < times; i++) {
             // A press only: QTest's click lets go of the modifiers after the key,
             // and letting go of Ctrl is what opens the marked note.
             keyPress(shift ? Qt.Key_Backtab : Qt.Key_Tab, Qt.ControlModifier | (shift ? Qt.ShiftModifier : 0));
             keyRelease(shift ? Qt.Key_Backtab : Qt.Key_Tab, Qt.NoModifier);
-            if (shift) keyRelease(Qt.Key_Shift, Qt.ControlModifier);
+        }
+        // QTest releases the supplied modifiers as well. Keep Ctrl down
+        // until the test explicitly commits the highlighted note.
+        if (shift) keyRelease(Qt.Key_Shift, Qt.NoModifier);
     }
 
     function test_going_to_notes_resumes_and_ctrl_n_opens_an_empty_note_with_the_caret() {
@@ -134,6 +137,187 @@ TestCase {
         tc.ctrlTab(1, false);
         keyRelease(Qt.Key_Control);
         compare(AppController.activeNoteId, n.c, "a second tap goes back");
+    }
+
+    function test_list_enter_follows_the_matching_line_and_returns_to_the_caret() {
+        const n = tc.threeNotes();
+        const nv = tc.win.activeViewItem();
+        const pane = findChild(nv, "notes-list-pane");
+        const ed = tc.editor();
+        const body = "# Gateway\r\n\r\naccess phase\r\nβ paymentsAnchor before logout\r\n\r\nfooter";
+        AppController.setNoteBody(n.b, body);
+        pane.setFilter("paymentsAnchor");
+        pane.enterResults(false);
+        tryCompare(AppController, "activeNoteId", n.b);
+        tryCompare(pane, "listFocused", true);
+        nv.openCursor();
+        tryCompare(ed, "activeFocus", true);
+        compare(ed.getText(ed.cursorPosition, ed.cursorPosition + 14), "paymentsAnchor");
+        keyClick(Qt.Key_Escape);
+        tryCompare(pane, "listFocused", true);
+        keyClick(Qt.Key_Return);
+        tryCompare(ed, "activeFocus", true);
+        compare(ed.getText(ed.cursorPosition, ed.cursorPosition + 14), "paymentsAnchor");
+        pane.setFilter("");
+        const pos = ed.cursorPosition + 5;
+        ed.cursorPosition = pos;
+        keyClick(Qt.Key_Escape);
+        tryCompare(pane, "listFocused", true);
+        keyClick(Qt.Key_Return);
+        tryCompare(ed, "activeFocus", true);
+        compare(ed.cursorPosition, pos);
+        compare(AppController.noteBody(n.b), body);
+    }
+
+    function test_rebound_letters_and_prefixes_stay_in_the_text_and_f2_renames() {
+        const n = tc.threeNotes();
+        const nv = tc.win.activeViewItem();
+        const ed = tc.editor();
+        const next = AppController.shortcutFor("notes.next");
+        const close = AppController.shortcutFor("notes.close");
+        try {
+            verify(AppController.setShortcut("notes.next", "Y, Q"));
+            verify(AppController.setShortcut("notes.close", "Shift+Y"));
+            compare(nv._kbd("notes.next"), "");
+            compare(nv._kbd("notes.close"), "");
+            ed.forceActiveFocus();
+            ed.cursorPosition = ed.length;
+            const before = ed.text;
+            keyClick(Qt.Key_Y);
+            keyClick(Qt.Key_Q);
+            keyClick(Qt.Key_Y, Qt.ShiftModifier);
+            compare(AppController.activeNoteId, n.c);
+            compare(ed.text.slice(before.length).toLowerCase(), "yqy");
+            keyClick(Qt.Key_F2);
+            const popup = findChild(nv, "note-rename");
+            tryCompare(popup, "opened", true);
+            compare(popup.noteId, n.c);
+            keyClick(Qt.Key_Escape);
+            tryCompare(popup, "visible", false);
+        } finally {
+            AppController.setShortcut("notes.next", next);
+            AppController.setShortcut("notes.close", close);
+        }
+    }
+
+    function test_rebound_recent_repeats_while_held_and_back_keeps_its_own_key() {
+        const n = tc.threeNotes();
+        const recent = AppController.shortcutFor("notes.recent");
+        try {
+            verify(AppController.setShortcut("notes.recent", "Ctrl+F8"));
+            keyPress(Qt.Key_Control);
+            for (let i = 0; i < 2; ++i) {
+                keyPress(Qt.Key_F8, Qt.ControlModifier);
+                keyRelease(Qt.Key_F8, Qt.NoModifier);
+            }
+            const sw = tc.switcher();
+            tryCompare(sw, "opened", true);
+            compare(sw.entries[sw.index].id, n.a);
+            compare(AppController.activeNoteId, n.c);
+            keyRelease(Qt.Key_Control);
+            tryCompare(AppController, "activeNoteId", n.a);
+            tryCompare(tc.editor(), "activeFocus", true);
+            tc.ctrlTab(1, true);
+            tryCompare(sw, "opened", true);
+            compare(sw.index, sw.entries.length - 1);
+            const back = sw.entries[sw.index].id;
+            keyRelease(Qt.Key_Control);
+            tryCompare(AppController, "activeNoteId", back);
+        } finally {
+            AppController.setShortcut("notes.recent", recent);
+        }
+    }
+
+    function test_ctrl_tab_reopens_the_live_block_where_typing_stopped() {
+        const n = tc.threeNotes();
+        const nv = tc.win.activeViewItem();
+        const before = nv.viewMode;
+        AppController.setNoteBody(n.c, "# Resume\n\nResume this line\n\nTrailing paragraph");
+        nv._switchNoteMode("live");
+        try {
+            const live = findChild(nv, "notes-live");
+            tryCompare(live, "visible", true);
+            live.editLine(2, false);
+            const field = live.editor;
+            tryCompare(field, "activeFocus", true);
+            field.cursorPosition = 6;
+            keyClick(Qt.Key_X);
+            const typed = field.text;
+            const caret = field.cursorPosition;
+            compare(typed.toLowerCase(), "resumex this line");
+            tc.ctrlTab(1, false);
+            keyRelease(Qt.Key_Control);
+            tryCompare(AppController, "activeNoteId", n.b);
+            tryCompare(field, "activeFocus", true);
+            tc.ctrlTab(1, false);
+            keyRelease(Qt.Key_Control);
+            tryCompare(AppController, "activeNoteId", n.c);
+            tryCompare(field, "activeFocus", true);
+            compare(field.text, typed);
+            compare(field.cursorPosition, caret);
+            verify(AppController.noteBody(n.c).includes(typed));
+        } finally {
+            nv._switchNoteMode(before);
+        }
+    }
+
+    function test_external_replacement_is_one_undo_and_never_selects_the_other_text() {
+        const n = tc.threeNotes();
+        const nv = tc.win.activeViewItem();
+        const ed = tc.editor();
+        const first = "# Runbook\n\nDeploy 🚧 beta\n\nConfirm response";
+        const changed = "# Runbook\n\nDeploy 🚀 live build\n\nConfirm response";
+        AppController.setNoteBody(n.c, first);
+        const anchor = first.indexOf("response");
+        ed.select(anchor + 8, anchor);
+        AppController.setNoteBody(n.c, changed);
+        compare(ed.text, changed);
+        compare(ed.selectedText, "response");
+        compare(ed.cursorPosition, changed.indexOf("response"));
+        ed.forceActiveFocus();
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        tryCompare(ed, "text", first);
+        nv._flushPending();
+        compare(AppController.noteBody(n.c), first);
+        ed.select(first.indexOf("beta"), first.indexOf("beta") + 4);
+        compare(ed.selectedText, "beta");
+        AppController.activeNoteId = n.b;
+        AppController.setNoteBody(n.c, first.replace("beta", "live"));
+        nv._openNoteFromKeys(n.c);
+        tryCompare(ed, "activeFocus", true);
+        compare(ed.selectionStart, ed.selectionEnd);
+        keyClick(Qt.Key_X);
+        verify(ed.text.includes("live"));
+    }
+
+    function test_page_keys_in_the_reader_do_not_switch_to_another_note() {
+        const n = tc.threeNotes();
+        const nv = tc.win.activeViewItem();
+        const before = nv.viewMode;
+        const scheme = AppController.keymapScheme;
+        try {
+            AppController.keymapScheme = "classic";
+            AppController.setNoteBody(n.c, "# Deploy\n\n" + "- [ ] Verify the log\n".repeat(200));
+            nv._switchNoteMode("split");
+            const reader = findChild(nv, "notesPreview");
+            tryVerify(() => reader.visible && reader.height > 0 && reader.contentHeight > 3 * reader.height);
+            reader.positionViewAtBeginning();
+            reader.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(reader, "activeFocus", true);
+            const start = reader.contentY;
+            keyClick(Qt.Key_PageDown);
+            compare(AppController.activeNoteId, n.c);
+            tryVerify(() => reader.contentY > start && reader.activeFocus);
+            keyClick(Qt.Key_PageUp);
+            tryVerify(() => reader.atYBeginning);
+            keySequence(StandardKey.MoveToEndOfDocument);
+            tryVerify(() => reader.atYEnd);
+            compare(AppController.activeNoteId, n.c);
+            verify(reader.activeFocus);
+        } finally {
+            AppController.keymapScheme = scheme;
+            nv._switchNoteMode(before);
+        }
     }
 
     function test_ctrl_held_walks_further_and_shift_walks_back() {
@@ -193,6 +377,33 @@ TestCase {
         keyRelease(Qt.Key_Control);
         compare(AppController.activeNoteId, n.c, "switched the note behind the open menu");
         keyClick(Qt.Key_Escape);
+    }
+
+    function test_first_visit_starts_at_the_heading_then_restores_the_reading_position() {
+        const id = AppController.newNote("First visit");
+        tc.made.push(id);
+        const body = "# Persistent position\n\n" + "Some text for a long page.\n".repeat(150);
+        AppController.setNoteBody(id, body);
+        AppController.currentView = "notes";
+        tc.win.requestActivate();
+        const ed = tc.editor();
+        const scroll = findChild(tc.win.contentItem, "note-source-scroll");
+        tryCompare(ed, "text", body);
+        tryVerify(() => ed.activeFocus && scroll.contentHeight > scroll.height);
+        waitForRendering(ed);
+        compare(ed.cursorPosition, 0);
+        verify(scroll.contentY < 2);
+        ed.cursorPosition = Math.floor(ed.length / 2);
+        tryVerify(() => scroll.contentY > scroll.height);
+        const offset = ed.cursorPosition;
+        const top = scroll.contentY;
+        AppController.currentView = "board";
+        tryVerify(() => !ed.visible);
+        AppController.currentView = "notes";
+        tryVerify(() => ed.visible && ed.activeFocus);
+        tryCompare(ed, "cursorPosition", offset);
+        tryVerify(() => Math.abs(scroll.contentY - top) < 3, 1500);
+        compare(AppController.noteBody(id), body);
     }
 
     function test_ctrl_n_in_notes_is_a_note() {

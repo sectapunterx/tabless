@@ -25,6 +25,8 @@ class QNetworkRequest;
 
 namespace heap::integrations {
 
+bool validReviewSha(const QString& sha);
+
 // One IntegrationProvider implementation that drives every generic REST tracker
 // from its ProviderDescriptor — auth, list endpoint, response parsing and
 // optional status write-back are all data. Adding a token+REST+JSON provider is
@@ -105,9 +107,24 @@ class RestIssueProvider : public IntegrationProvider {
   void readGithubNotification(const QString& subject, const QJsonObject& preview, const Current& stillCurrent, const JsonResult& done);
   void sentryEvent(const QString& groupId, const QString& projectId, const JsonResult& done);
   void reviewPage(const ExternalTask& review, int page, const JsonResult& done);
+  void collapsedReviewFile(
+      const ExternalTask& review, int page, const QJsonObject& options, const Current& stillCurrent, const JsonResult& done);
+  void reviewRevision(const ExternalTask& review,
+                      int page,
+                      const QJsonObject& options,
+                      const Current& stillCurrent,
+                      const JsonResult& done,
+                      const QString& checkpoint = {});
   void reviewHistory(const ExternalTask& review, const QString& thread, const QString& last, const QString& before, const JsonResult& done);
   void checkReviewReply(
       const ExternalTask& review, const QString& thread, const QJsonObject& attempt, const Current& stillCurrent, const JsonResult& done);
+  void reviewLineFence(const ExternalTask& review, const Current& stillCurrent, const JsonResult& done);
+  void checkReviewLines(const ExternalTask& review, const QJsonArray& attempts, const Current& stillCurrent, const JsonResult& done);
+  void submitReviewBatch(const ExternalTask& review,
+                         const QJsonObject& request,
+                         const Current& stillCurrent,
+                         const JsonResult& done,
+                         const Current& beforeWrite);
   void submitReview(const ExternalTask& review,
                     const QJsonObject& draft,
                     const Current& stillCurrent,
@@ -181,6 +198,13 @@ class RestIssueProvider : public IntegrationProvider {
   void forgeRequest(const QString& path, const QByteArray& verb, const QJsonObject& body, const QString& feature, const JsonResult& done);
   using PageResult = std::function<void(const QJsonValue&, const QString&, const QNetworkReply*)>;
   void forgePage(const QString& path, const QByteArray& verb, const QJsonObject& body, const QString& feature, const PageResult& done);
+  using BytesResult = std::function<void(const QByteArray&, const QString&, const QNetworkReply*)>;
+  void forgeBytes(const QString& path,
+                  const QByteArray& verb,
+                  const QJsonObject& body,
+                  const QString& feature,
+                  qint64 maxBytes,
+                  const BytesResult& done);
 
   struct JobPages {
     QJsonArray rows;
@@ -192,8 +216,21 @@ class RestIssueProvider : public IntegrationProvider {
   void ciJobsPage(const QString& project, const QString& ref, const JsonResult& done, const std::shared_ptr<JobPages>& previous = {});
   QString repositoryPath(const QString& project) const;
   QString reviewPath(const ExternalTask& review) const;
+  struct RevisionRead;
+  struct ReviewLineCheck;
+  static QJsonObject inlinePayload(const QJsonObject& draft, bool lab);
+  static bool confirmsLine(const QJsonObject& note, const QJsonObject& draft, bool lab);
+  void reviewViewer(const ExternalTask& review, const Current& stillCurrent, const JsonResult& done);
+  using ReviewHeaders = QHash<QByteArray, QByteArray>;
+  using ReviewMetadata = std::function<void(const QJsonObject&, const QJsonObject&, const QString&)>;
+  static ReviewHeaders reviewHeaders(const QNetworkReply& reply);
+  static QJsonObject reviewPagination(
+      const ReviewHeaders& headers, bool lab, int page, int count, const QString& reported, int limit, bool inferNext);
+  static QJsonArray reviewFiles(const QJsonArray& rows, bool lab, QString& error);
+  void reviewMetadata(const ExternalTask& review, const ReviewMetadata& done);
   void reviewVersion(const ExternalTask& review, const JsonResult& done);
   void reviewThread(const ExternalTask& review, const QString& thread, const JsonResult& done);
+  void checkThreadState(const ExternalTask& review, const QJsonObject& draft, const Current& current, const JsonResult& done);
   QString m_priorityReview;
   QDateTime m_priorityUntil;
   QString m_priorityRun;
@@ -218,6 +255,7 @@ class RestIssueProvider : public IntegrationProvider {
   bool m_roleInFlight = false;
   QDateTime m_roleRetryAt;
   int m_roleFailures = 0;
+  quint64 m_configGeneration = 0;  // A background poll must not cancel an in-progress manual review.
   quint64 m_reviewGeneration = 0;
   quint64 m_reviewTurn = 0;
   bool m_reviewInFlight = false;

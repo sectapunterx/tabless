@@ -8,14 +8,14 @@
 // the query let through and of `today`, so the rules can be tested without a
 // clock or a window.
 //
-// By date (the default) a task goes by its "when" (scheduledAt), else by its
-// deadline:
-//   overdue   — a date before today on an open task; only when there is one
+// By date a missed deadline takes precedence. Otherwise use "when"
+// (scheduledAt), falling back to the deadline:
+//   overdue   — an open task due before today, even if scheduled later
 //   today, tomorrow
 //   week      — the rest of this week, up to Sunday
 //   nextWeek  — Monday … Sunday of the next one
 //   later     — after that
-//   past      — a date before today on a finished task (never "overdue")
+//   past      — an earlier plan or a past date on a finished task
 //   none      — no date at all
 // By status the groups follow the board's column order; by priority P0 … P3
 // and then "no priority"; by profile the active profile first, then the rest
@@ -45,7 +45,7 @@ struct Group {
   QVector<int> members;  // indices into the items, in display order
 };
 
-// The date a task is grouped and sorted by: when, else the deadline.
+// The usual grouping and sort date. The overdue group uses the deadline.
 QDate groupDate(const Item& t);
 
 // The date group of one task.

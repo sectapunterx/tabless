@@ -20,6 +20,8 @@ RowLayout {
     spacing: Theme.spMd
 
     Text {
+        Layout.minimumWidth: 0
+        elide: Text.ElideRight
         textFormat: Text.PlainText
         text: root.title
         color: root.titleColor
@@ -31,6 +33,8 @@ RowLayout {
     }
     Text {
         visible: root.note.length > 0
+        Layout.minimumWidth: 0
+        elide: Text.ElideRight
         textFormat: Text.PlainText
         text: root.note
         color: Theme.textDim

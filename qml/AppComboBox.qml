@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Templates as QQT
 import TodoCpp
 import "KeyRules.js" as KeyRules
 
@@ -20,7 +21,7 @@ ComboBox {
     // A pill as wide as its value with a small caret, not a field.
     property bool compact: false
 
-    implicitHeight: box.compact ? Theme.chipH : 30
+    implicitHeight: box.compact ? Theme.chipH : Theme.px(30)
     font.family: Theme.fontUi
 
     // Type to find (APP-279): "гот" picks "Готово". The letters open the
@@ -30,41 +31,91 @@ ComboBox {
     property string _typed: ""
     property real _typedAt: 0
     property int typedIndex: -1
+    property string _typedLabel: ""
+    property var _typedValue
+    function chooseTyped(i) {
+        box.typedIndex = i;
+        box._typedLabel = i >= 0 && i < box.count ? box.textAt(i) : "";
+        box._typedValue = box.valueRole && i >= 0 && i < box.count ? box.valueAt(i) : undefined;
+        if (box.popup.visible && i >= 0) choices.positionViewAtIndex(i, ListView.Contain);
+    }
+
     onHighlightedIndexChanged: box.typedIndex = -1
     Connections {
         target: box.popup
-        function onClosed() { box.typedIndex = -1; box._typed = ""; }
+        function onClosed() { box.typedIndex = -1; box._typed = ""; box._typedAt = 0; }
     }
     function typeAhead(text) {
         const now = Date.now();
-        const fresh = now - box._typedAt > 1000;
-        box._typed = KeyRules.typeAheadBuffer(box._typed, text, now, box._typedAt, 1000);
-        box._typedAt = now;
         const labels = [];
         for (let i = 0; i < box.count; i++) labels.push(box.textAt(i));
         const cur = box.typedIndex >= 0 ? box.typedIndex : (box.popup.visible ? box.highlightedIndex : box.currentIndex);
-        const from = fresh && box._typed.length === 1 ? cur + 1 : Math.max(0, cur);
-        const hit = KeyRules.typeAheadMatch(labels, box._typed, Math.max(0, from) % Math.max(1, box.count));
-        if (hit < 0) return;
+        const match = KeyRules.typeAheadStep(labels, text, cur, box._typed, box._typedAt, now);
+        box._typed = match.typed;
+        box._typedAt = now;
+        if (match.index < 0) return;
         if (!box.popup.visible) box.popup.open();
-        box.typedIndex = hit;
+        box.chooseTyped(match.index);
     }
-    Keys.onPressed: (event) => {
-        if (box.editable || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) return;
-        const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
-        if (enter && box.popup.visible && box.typedIndex >= 0) {
-            const i = box.typedIndex;
+    function commitTyped(i, retry) {
+        if (!box.popup.visible || box.typedIndex !== i || i < 0) return;
+        if (i >= box.count || box.textAt(i) !== box._typedLabel
+                || (box.valueRole && box.valueAt(i) !== box._typedValue)) {
             box.popup.close();
-            box.currentIndex = i;
-            box.activated(i);
-            event.accepted = true;
             return;
         }
+        // Use the ordinary delegate activation. Assigning currentIndex here
+        // severs the caller's binding, e.g. when switching tasks in a sheet.
+        choices.positionViewAtIndex(i, ListView.Contain);
+        choices.forceLayout();
+        // The delegate may use another style (e.g. GitChoiceBox). The
+        // template is their common base, Basic.AbstractButton is a sibling.
+        const button = choices.itemAtIndex(i) as QQT.AbstractButton;
+        if (button && button.enabled) button.click();
+        else if (!button && retry) Qt.callLater(box.commitTyped, i, false);
+    }
+    Keys.onPressed: event => {
+        if (box.editable || box.inputMethodComposing || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) return;
+        if (box.popup.visible && box.count > 0) {
+            const key = event.key;
+            if (box.typedIndex >= 0 && (key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Space)) {
+                event.accepted = true;
+                if (!event.isAutoRepeat) box.commitTyped(box.typedIndex, true);
+                return;
+            }
+            const i = box.typedIndex >= 0 ? box.typedIndex : box.highlightedIndex;
+            const next = key === Qt.Key_Up ? i - 1 : key === Qt.Key_Down ? i + 1
+                : key === Qt.Key_Home ? 0 : key === Qt.Key_End ? box.count - 1
+                : key === Qt.Key_PageUp ? i - choices.pageStep()
+                : key === Qt.Key_PageDown ? i + choices.pageStep() : undefined;
+            if (next !== undefined) {
+                box._typed = "";
+                box._typedAt = 0;
+                box.chooseTyped(Math.max(0, Math.min(box.count - 1, next)));
+                event.accepted = true;
+                return;
+            }
+        }
         const t = event.text;
-        if (!t || t.length !== 1 || t.charCodeAt(0) <= 32 || t.charCodeAt(0) === 127) return;
+        if (!t || !t.trim() || /[\x00-\x1f\x7f]/.test(t)) return;
         box.typeAhead(t);
         event.accepted = true;
     }
+    FontMetrics { id: metrics; font: box.font }
+    // Fit complete option names, including those outside the field's own
+    // width. Keep work bounded for large trackers and closed controls.
+    readonly property real _listWidth: {
+        let desired = Theme.px(180);
+        if (!box.popup || !box.popup.visible || box.width >= Theme.px(420)) return desired;
+        const inset = 2 * (Theme.spLg + Theme.spXs) + Theme.fsMd + Theme.spXl;
+        for (let i = 0; i < Math.min(64, box.count); ++i) {
+            desired = Math.max(desired, metrics.advanceWidth(box.textAt(i)) + inset);
+            if (desired >= Theme.px(420)) return Theme.px(420);
+        }
+        return Math.ceil(desired);
+    }
+    HoverHandler { enabled: box.enabled; cursorShape: Qt.PointingHandCursor }
+
     font.pixelSize: Theme.fsMd
 
     background: FieldFrame { control: box }
@@ -99,7 +150,7 @@ ComboBox {
         y: (box.height - height) / 2
         textFormat: Text.PlainText
         text: "▾"
-        color: Theme.textDim
+        color: box.enabled ? Theme.textMuted : Theme.textDim
         font.pixelSize: box.compact ? Theme.fsXs : Theme.fsMd
     }
 
@@ -109,7 +160,10 @@ ComboBox {
         required property int index
         objectName: "combo-row"
         width: ListView.view ? ListView.view.width : box.width
-        implicitHeight: 28
+        implicitHeight: Math.max(Theme.px(28), implicitContentHeight + 2 * Theme.spXs)
+        Accessible.name: row.label
+        Accessible.selected: row.current
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
         highlighted: (box.typedIndex >= 0 ? box.typedIndex : box.highlightedIndex) === row.index
         leftPadding: Theme.spLg
         rightPadding: Theme.spLg
@@ -132,7 +186,7 @@ ComboBox {
                 horizontalAlignment: Text.AlignHCenter
             }
             Text {
-                width: row.availableWidth - Theme.fsMd - Theme.spMd
+                width: Math.max(0, row.availableWidth - Theme.fsMd - Theme.spMd)
                 anchors.verticalCenter: parent.verticalCenter
                 text: row.label
                 textFormat: Text.PlainText
@@ -159,20 +213,27 @@ ComboBox {
 
     popup: Popup {
         objectName: "combo-popup"
+        onAboutToShow: if (box.enabled && !box.activeFocus) box.forceActiveFocus(Qt.PopupFocusReason)
         y: box.height + Theme.sp2xs
-        width: Math.max(box.width, 160)
+        width: Theme.popupWidth(Math.max(box.width, box._listWidth), box.Overlay.overlay)
         padding: Theme.spXs
         // Kept inside the window: a long list flips or shortens instead of
         // running off its bottom edge.
         margins: Theme.spMd
-        implicitHeight: Math.min(contentItem.implicitHeight + topPadding + bottomPadding, 320)
-        contentItem: ListView {
-            clip: true
-            implicitHeight: contentHeight
+        // Reading contentHeight while ListView is rebuilding its rows can
+        // re-enter popup sizing. Start at the ordinary delegate size, then
+        // publish the actual height of custom delegates after layout.
+        implicitHeight: Theme.popupHeight(Math.min((choices.measuredHeight || box.count
+            * Math.max(Theme.px(28), Math.ceil(metrics.height) + 2 * Theme.spXs))
+            + topPadding + bottomPadding, Theme.px(320)), box.Overlay.overlay)
+        contentItem: ChoiceList {
+            id: choices
+            property real measuredHeight: 0
+            function measureRows() { measuredHeight = model ? Math.max(0, contentHeight) : 0; }
+            onContentHeightChanged: Qt.callLater(choices.measureRows)
+            onModelChanged: if (!model) measuredHeight = 0
             model: box.popup.visible ? box.delegateModel : null
             currentIndex: box.typedIndex >= 0 ? box.typedIndex : box.highlightedIndex
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ThinScrollBar {}
         }
         background: PopupSurface {}
         enter: PopEnter {}

@@ -30,9 +30,11 @@ CoachMark {
                 .arg(root._key("cal.next") || root._forward).arg(root._key("cal.today") || root._today)
           : I18n.t("coach.weekKeys.bind")
     onPrimaryClicked: root.finish()
+    showExtra: !!(root._back || root._forward || root._today)
 
-    RowLayout {
-        spacing: Theme.spLg
+    Flow {
+        Layout.fillWidth: true
+        spacing: Theme.spMd
         KeyStep { keys: root._back; word: I18n.t("coach.weekKeys.back"); objectName: "coachmark-key-back" }
         KeyStep { keys: root._forward; word: I18n.t("coach.weekKeys.forward"); objectName: "coachmark-key-forward" }
         KeyStep { keys: root._today; word: I18n.t("coach.weekKeys.today"); objectName: "coachmark-key-today" }

@@ -23,9 +23,10 @@ Popup {
     parent: Overlay.overlay
     padding: 0
     margins: Theme.spSm
-    width: Theme.popupWidth(Math.max(640, Theme.px(684)), Overlay.overlay)
-    height: Theme.popupHeight(Theme.px(512), Overlay.overlay)
-    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    width: Theme.popupWidth(Math.max(640, Theme.px(root.tab === "inbox" ? 748 : 684)), Overlay.overlay)
+    height: Theme.popupHeight(root.currentInbox ? root.currentInbox.preferredViewport + 2 * Theme.inset
+                                               : Theme.px(512), Overlay.overlay)
+    closePolicy: root.reader && root.reader.visible ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     readonly property var tabs: ["all", "errors", "sync", "reminders", "inbox"]
     property string tab: "all"
@@ -34,27 +35,86 @@ Popup {
     readonly property var allEntries: root.visible && root.tab !== "inbox"
         ? AppController.eventLog.map(e => Object.assign({}, e, { taskIds: e.taskIds.slice() })) : []
     readonly property string query: logSearch.text.trim().toLowerCase()
-    readonly property var entries: root.allEntries.filter(e => root.inTab(e, root.tab)
-        && (!root.query || [e.message, root.sourceOf(e), e.kind, root.actionOf(e)].some(value =>
-            String(value || "").toLowerCase().includes(root.query))))
+    readonly property var entries: root.allEntries.filter(e => {
+        if (!root.inTab(e, root.tab)) return false;
+        if (!root.query) return true;
+        const action = root.actionOf(e);
+        const label = action ? I18n.t("eventLog.action." + action) : "";
+        return [e.message, root.sourceOf(e), e.kind, action, label].some(value =>
+            String(value || "").toLowerCase().includes(root.query));
+    })
     readonly property int count: root.entries.length
 
     // An entry was picked; Main takes the person to what it is about.
     signal entryActivated(var entry)
     signal inboxActivated(var entry)
 
+    // Reviewing a notification is a single detour. Keep the queue alive
+    // under it, including its scope, query and keyboard selection. A local
+    // task or an unavailable integration still uses the normal task sheet.
+    property ReviewDialog reader: null
+    Component {
+        id: readReview
+        ReviewDialog {
+            onClosed: if (root.opened && root.currentInbox) root.currentInbox.resume()
+        }
+    }
+    function visit(entry) {
+        const ci = entry.kind === "ci";
+        if ((ci || entry.kind === "review" || entry.kind === "thread") && entry.taskId
+                && (!entry.profile || entry.profile === AppController.activeProfileId)) {
+            const target = AppController.reviewTarget(entry.taskId);
+            const address = String(target.url || "").trim().replace(/\/+$/, "").toLowerCase();
+            const same = entry.roles ? target.url === entry.url : !!address && address === entry.subject;
+            if (same && target.connected && target.open && (!ci || target.canReadCi)) {
+                if (!root.reader) root.reader = readReview.createObject(root.contentItem);
+                if (root.reader) {
+                    root.reader.start(entry.taskId, String(entry.thread || ""), ci, false);
+                    if (root.reader.visible) return;
+                }
+            }
+        }
+        root.close();
+        root.inboxActivated(entry);
+    }
+    onClosed: {
+        root.resumeQueue = null;
+        if (root.reader && root.reader.visible) root.reader.close();
+    }
+
     function showNow() {
         logSearch.clear();
         root.tab = "all";
         root.open();
     }
-    function showInbox() {
+    // The animation can finish after the list has been rebuilt. Restore
+    // its place once, after opening, instead of selecting the first row.
+    property var resumeQueue: null
+    function showInbox(filter, place) {
+        const alreadyInInbox = root.opened && root.tab === "inbox";
+        root.resumeQueue = place ? { profile: AppController.activeProfileId, place: place } : null;
         root.tab = "inbox";
         root.open();
+        if (root.currentInbox) {
+            root.currentInbox.filter = filter || "active";
+            if (alreadyInInbox) root.focusInbox();
+        }
+    }
+    function focusInbox() {
+        const saved = root.resumeQueue;
+        root.resumeQueue = null;
+        if (!root.currentInbox) return;
+        if (saved && saved.profile === AppController.activeProfileId) {
+            root.currentInbox.filter = saved.place.filter;
+            root.currentInbox.restorePlace(saved.place);
+            if (!root.reader || !root.reader.visible) root.currentInbox.resume();
+        } else root.currentInbox.focusFirst();
     }
     readonly property InboxPanel currentInbox: inbox.item as InboxPanel
     onTabChanged: {
-        if (root.tab === "inbox") Qt.callLater(() => { if (root.currentInbox) root.currentInbox.focusFirst(); });
+        if (root.tab === "inbox") {
+            if (root.opened) Qt.callLater(() => { if (root.currentInbox) root.focusInbox(); });
+        }
         else list.forceActiveFocus();
     }
     function inTab(e, tab) {
@@ -148,6 +208,7 @@ Popup {
 
         // Журнал                     всё  ошибки  синк  напоминания
         Flow {
+            visible: root.tab !== "inbox"
             Layout.topMargin: Theme.inset
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.bottomMargin: Theme.spMd
@@ -197,6 +258,7 @@ Popup {
             id: inbox
             active: root.visible && root.tab === "inbox"
             visible: active
+            Layout.topMargin: Theme.inset
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.bottomMargin: Theme.inset
             Layout.fillWidth: true
@@ -204,15 +266,16 @@ Popup {
             Layout.minimumHeight: 0
             sourceComponent: InboxPanel {
                 onConfigureSource: provider => {
+                    const queue = root.currentInbox.place();
                     root.close();
-                    if (!provider) root.entryActivated({ route: "settings:integrations" });
-                    else root.entryActivated({ settingsItem: { section: "integrations", objectName: "int-card-" + provider,
-                                                               focusName: "int-review-group-" + provider } });
+                    const item = provider ? { section: "integrations", provider: provider, kind: "row",
+                        key: provider === "github" ? "settings.int.review.prRoles" : "settings.int.review.roles" }
+                        : { section: "integrations", kind: "section" };
+                    root.entryActivated({ settingsItem: item, queue: queue });
                 }
-                onOpenEntry: entry => {
-                    root.close();
-                    root.inboxActivated(entry);
-                }
+                onOpenEntry: entry => root.visit(entry)
+                onShowLog: root.tab = "all"
+                onCloseRequested: root.close()
                 onLeaveInbox: root.stepTab(-1)
             }
         }
@@ -391,7 +454,7 @@ Popup {
 
     onOpened: {
         list.currentIndex = 0;
-        if (root.currentInbox) root.currentInbox.focusFirst();
+        if (root.currentInbox) root.focusInbox();
         else list.forceActiveFocus();
     }
 }

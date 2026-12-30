@@ -1,10 +1,11 @@
 #include "AppController.h"
 
+#include "board/ColumnCategory.h"
 #include "cli/CliExecutor.h"
 #include "cli/CliQuery.h"
+#include "local/DisplayDates.h"
 #include "markdown/TerminalText.h"
 #include "platform/DeepLink.h"
-#include "text/LocaleFormat.h"
 
 #include <QEventLoop>
 #include <QJsonArray>
@@ -68,20 +69,30 @@ class ProfileScope {
   bool m_restore;
 };
 
-// `key` is a cliText line taking the id and the title.
-Response taskResult(
-    const AppController& c, const QString& taskId, const QString& key, bool json, const QDateTime& now, const QString& profile) {
+// A local move does not prove that the linked ticket has been closed.
+Response doneResult(
+    const AppController& c, const QString& taskId, bool alreadyDone, bool json, const QDateTime& now, const QString& profile) {
   const Snapshot after = snapshotOf(c);
-  const TaskRef ref = findTask(after, QStringLiteral("id:") + taskId, -1, findProfile(after, profile));
-  Response r;
-  if(!ref.found()) {
-    return r;  // nothing more to say than the exit code
+  const int pi = findProfile(after, profile);
+  const TaskRef ref = pi >= 0 ? findTask(after, QStringLiteral("id:") + taskId, -1, pi) : TaskRef{};
+  if(!ref.found() || after.profiles.at(pi).id != profile) {
+    return failure(kExitData, cliText(QStringLiteral("resultMissing"), after.language).arg(taskId));
   }
   const ProfileData& p = after.profiles.at(ref.profile);
   const Task& t = p.tasks.at(ref.task);
+  if(!heap::board::doneColumnIds(p.statuses).contains(t.status)) {
+    return failure(kExitData, cliText(QStringLiteral("resultMissing"), after.language).arg(shownKey(t)));
+  }
+  Response r;
   if(json) {
     r.out = QString::fromUtf8(QJsonDocument(taskJson(p, t, now)).toJson(QJsonDocument::Indented));
   } else {
+    QString key = alreadyDone ? QStringLiteral("alreadyDone") : QStringLiteral("done");
+    if(!t.externalProvider.isEmpty() || !t.externalId.isEmpty()) {
+      key += QStringLiteral("Tracked");
+    } else if(t.local.reminder) {
+      key += QStringLiteral("Reminder");
+    }
     r.out = cliText(key, after.language).arg(shownKey(t), t.title) + QChar('\n');
   }
   return r;
@@ -176,36 +187,24 @@ Response done(AppController& c, const Request& req, const QDateTime& now) {
   }
   const ProfileData& p = before.profiles.at(ref.profile);
   const Task& t = p.tasks.at(ref.task);
-  const QString target = doneStatus(p.statuses);
-  if(t.status == target) {
-    return taskResult(c, t.id, QStringLiteral("alreadyDone"), req.json, now, p.id);
-  }
   QStringList toasts;
   const QObject guard;
   QObject::connect(&c, &AppController::toast, &guard, [&toasts](const QString& message, const QString&) {
     toasts << message;
   });
-  const QString id = t.id;
-  bool moved = false;
-  {
-    const ProfileScope scope(c, p.id, /*restore=*/true);
-    if(c.activeProfileId() != p.id) {
-      return failure(kExitData, QStringLiteral("could not activate the selected profile"));
-    }
-    // Not the user's click in the window: no sound (APP-177).
-    c.setSoundMuted(true);
-    c.moveTask(id, target);
-    c.setSoundMuted(false);
-    const Snapshot after = snapshotOf(c);
-    const TaskRef moved_ref = findTask(after, QStringLiteral("id:") + id, -1, findProfile(after, p.id));
-    moved = moved_ref.found() && after.profiles.at(moved_ref.profile).tasks.at(moved_ref.task).status == target;
+  // Leave the active editor and its profile in place. No click sound for
+  // a background command, including an idempotent retry (APP-177).
+  c.setSoundMuted(true);
+  const auto result = c.completeTaskInProfile(p.id, t.id);
+  c.setSoundMuted(false);
+  if(result.value("error").toString() == QLatin1String("noDoneColumn")) {
+    return failure(kExitData, cliText(QStringLiteral("noDoneColumn"), before.language));
   }
-  if(!moved) {
-    return failure(kExitData,
-                   QStringLiteral("could not move %1 to %2: %3")
-                       .arg(shownKey(t), statusName(p.statuses, target), reasons(toasts, QStringLiteral("refused"))));
+  const bool already = result.value("alreadyDone").toBool();
+  if(!already && result.value("count").toInt() != 1) {
+    return failure(kExitData, reasons(toasts, cliText(QStringLiteral("doneFailed"), before.language).arg(shownKey(t))));
   }
-  return taskResult(c, id, QStringLiteral("done"), req.json, now, p.id);
+  return doneResult(c, t.id, already, req.json, now, p.id);
 }
 
 Response open(AppController& c, const Request& req) {
@@ -259,13 +258,14 @@ Response changeResult(const AppController& c, const QString& taskId, const QStri
 // may be left over: "sched X tomorrow or friday" is refused rather than half
 // read.
 bool readWhen(const AppController& c, const QString& text, const QDateTime& now, QDateTime* when, bool* hasTime) {
-  const QDate iso = QDate::fromString(text.trimmed(), Qt::ISODate);
+  const QString input = text.trimmed();
+  const QDate iso = input.size() == 10 ? QDate::fromString(input, Qt::ISODate) : QDate();
   if(iso.isValid()) {
     *when = QDateTime(iso, QTime(0, 0));
     *hasTime = false;
     return true;
   }
-  const QDateTime isoTime = QDateTime::fromString(text.trimmed(), Qt::ISODate);
+  const QDateTime isoTime = QDateTime::fromString(input, Qt::ISODate);
   if(isoTime.isValid()) {
     *when = isoTime;
     *hasTime = true;
@@ -314,11 +314,12 @@ Response setDate(AppController& c, const Request& req, const QString& id, const 
   } else if(!when.isValid()) {
     line = cliText(due ? QStringLiteral("dueCleared") : QStringLiteral("schedCleared"), language).arg(name);
   } else {
+    const auto local = heap::local::displayTaskDate(when, hasTime);
     line =
-        cliText(due ? QStringLiteral("due") : QStringLiteral("sched"), language).arg(name, humanDate(when, hasTime, language, now.date()));
+        cliText(due ? QStringLiteral("due") : QStringLiteral("sched"), language).arg(name, humanDate(local, hasTime, language, now.date()));
   }
   if(changed && due && tracker) {
-    line += QStringLiteral(" (") + cliText(QStringLiteral("dueMine"), language) + QChar(')');
+    line += QStringLiteral(" · ") + cliText(QStringLiteral("dueMine"), language);
   }
   return changeResult(c, id, line, changed, req.json, now);
 }
@@ -534,6 +535,19 @@ Response timerCmd(AppController& c, const Request& req) {
   return r;
 }
 
+bool sameCaptureOwner(const Request& req, const ProfileData& profile) {
+  // Receivers from older versions and a brand-new data directory can only
+  // supply the id. Never substitute a later profile when the stamp is known.
+  return (req.stdinOwner.isEmpty() || req.stdinOwner == profile.id) &&
+         (req.stdinOwnerCreated.isEmpty() || req.stdinOwnerCreated == profile.createdUtc);
+}
+
+QString consoleTitle(QString display) {
+  heap::terminal::stripFormatting(display);
+  static const QRegularExpression controls(QStringLiteral(R"([\x00-\x1f\x7f-\x9f])"));
+  return display.simplified().remove(controls);
+}
+
 Response terminalLog(AppController& c, const Request& req, const QString& profileId, const QDateTime& now, const QVariantMap& file) {
   if(file.value("busy").toBool()) {
     return failure(kExitData, QStringLiteral("too many captures in progress, retry when earlier jobs finish"));
@@ -541,7 +555,7 @@ Response terminalLog(AppController& c, const Request& req, const QString& profil
   if(file.isEmpty()) {
     return failure(kExitData, QStringLiteral("could not verify or store terminal log, check the source bytes and available disk space"));
   }
-  const QString stamp = heap::text::formatDateTime(now, QStringLiteral("dayMonth"), c.language(), false);
+  const QString stamp = c.dateTimeLabel(now, QStringLiteral("dayMonth"));
   const QString title = (req.text.isEmpty() ? QStringLiteral("Terminal") : req.text) + QStringLiteral(" · ") + stamp;
   if(!req.stdinAttachment.isEmpty() && file.value("id").toString() != req.stdinAttachment) {
     return failure(kExitData, QStringLiteral("log bytes changed during capture"));
@@ -561,7 +575,7 @@ Response terminalLog(AppController& c, const Request& req, const QString& profil
                              {QStringLiteral("attachmentId"), file.value(QStringLiteral("id")).toString()}};
     r.out = QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact)) + QLatin1Char('\n');
   } else {
-    r.out = QStringLiteral("Saved %1  %2\n").arg(title, heap::platform::noteDeepLink(id, profileId));
+    r.out = QStringLiteral("Saved %1  %2\n").arg(consoleTitle(title), heap::platform::noteDeepLink(id, profileId));
     if(file.value("previewClipped").toBool()) {
       r.out += QStringLiteral("Partial preview. The full log is attached.\n");
     }
@@ -576,10 +590,11 @@ Response noteCmd(AppController& c, const Request& req, const QDateTime& now) {
     return failure(kExitNotFound, QStringLiteral("no profile '%1'").arg(req.profile));
   }
   if(req.queryNoteTarget) {
-    return {kExitOk, before.profiles.at(pi).id, {}};
+    const auto& owner = before.profiles.at(pi);
+    return {kExitOk, owner.id, {}, owner.createdUtc};
   }
   if(req.stdinLog) {
-    if(!req.stdinOwner.isEmpty() && req.stdinOwner != before.profiles.at(pi).id) {
+    if(!sameCaptureOwner(req, before.profiles.at(pi))) {
       return failure(kExitNotFound, QStringLiteral("the original capture profile no longer exists"));
     }
     return terminalLog(c, req, before.profiles.at(pi).id, now, c.prepareTerminalCapture(req.value, req.stdinAttachment));
@@ -605,11 +620,7 @@ Response noteCmd(AppController& c, const Request& req, const QDateTime& now) {
     o.insert(QStringLiteral("saved"), true);
     r.out = QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Indented));
   } else {
-    QString display = title;
-    heap::terminal::stripFormatting(display);
-    static const QRegularExpression controls(QStringLiteral(R"([\x00-\x1f\x7f-\x9f])"));
-    display = display.simplified().remove(controls);
-    r.out = QStringLiteral("Saved to %1  %2\n").arg(display, link);
+    r.out = QStringLiteral("Saved to %1  %2\n").arg(consoleTitle(title), link);
   }
   return r;
 }
@@ -883,14 +894,24 @@ void executeTerminalCapture(AppController& controller, const Request& request, c
   }
   const auto before = snapshotOf(controller);
   const int pi = findProfile(before, request.profile);
-  if(pi < 0 || (!request.stdinOwner.isEmpty() && before.profiles.at(pi).id != request.stdinOwner)) {
+  if(pi < 0 || !sameCaptureOwner(request, before.profiles.at(pi))) {
     reply(failure(kExitNotFound, QStringLiteral("the original capture profile no longer exists")));
     return;
   }
-  const auto owner = before.profiles.at(pi).id;
+  Request capture = request;
+  capture.stdinOwner = before.profiles.at(pi).id;
+  capture.stdinOwnerCreated = before.profiles.at(pi).createdUtc;
   controller.queueTerminalCapture(
-      request.value, request.stdinAttachment, [&controller, request, now, owner, reply = std::move(reply)](const QVariantMap& file) {
-        reply(terminalLog(controller, request, owner, now, file));
+      request.value, request.stdinAttachment, [&controller, capture, now, reply = std::move(reply)](const QVariantMap& file) {
+        // A long attachment can finish after a switch, deletion or a new
+        // profile reusing the old name. Recheck the address before writing.
+        const auto after = snapshotOf(controller);
+        const int row = findProfile(after, capture.stdinOwner);
+        if(row < 0 || !sameCaptureOwner(capture, after.profiles.at(row))) {
+          reply(failure(kExitNotFound, QStringLiteral("the original capture profile no longer exists")));
+          return;
+        }
+        reply(terminalLog(controller, capture, capture.stdinOwner, now, file));
       });
 }
 

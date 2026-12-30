@@ -167,6 +167,23 @@ TestCase {
         compare(laid.rows["b"], 0);
     }
 
+    function test_longer_late_bar_leaves_earlier_days_free_even_if_input_is_reversed() {
+        const evs = [ev("trip", 2, 6, 0, 24, true), ev("planning", 0, 1, 0, 24, true)];
+        compare(Seg.stripRows(evs, week()).count, 1);
+        compare(Seg.stripRows(evs.reverse(), week()).count, 1);
+    }
+
+    function test_invalid_dates_are_not_today_and_reserved_names_are_ordinary_ids() {
+        const malformed = ev("bad", 0, 2, 0, 24, true);
+        malformed.date = new Date(NaN);
+        compare(Seg.barExtent(malformed, week()), null);
+        verify(!Seg.sameDay(null, day(0)));
+        const laid = Seg.stripRows([malformed, ev("constructor", 1, 2, 0, 24, true),
+                                    ev("__proto__", 1, 2, 0, 24, true)], week());
+        compare(laid.count, 2);
+        verify(laid.rows["constructor"] !== laid.rows["__proto__"]);
+    }
+
     function test_two_overlapping_bars_stack() {
         const evs = [ev("a", 0, 3, 0, 24, true), ev("b", 2, 4, 0, 24, true)];
         const laid = Seg.stripRows(evs, week());

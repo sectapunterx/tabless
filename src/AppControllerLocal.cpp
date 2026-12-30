@@ -9,6 +9,7 @@
 #include "board/Rank.h"
 #include "integrations/SmartChecklist.h"
 #include "integrations/TrackerConnections.h"
+#include "integrations/TrackerEstimate.h"
 #include "integrations/TrackerMerge.h"
 #include "local/Checklist.h"
 #include "local/Effective.h"
@@ -333,7 +334,7 @@ void AppController::removeChecklistItem(const QString& id, const QString& itemId
 
 QString AppController::repeatPersonalTask(const QString& profileId, const QString& id, const QString& title, const QVariantMap& options) {
   const int row = m_tasks.indexOfId(id);
-  if(profileId != m_activeProfileId || row < 0 || title.trimmed().isEmpty() || title.trimmed().size() > 500) {
+  if(profileId != m_activeProfileId || row < 0 || title.trimmed().isEmpty()) {
     return {};
   }
   auto fresh = heap::recur::freshPlan(m_tasks.items().at(row));
@@ -357,7 +358,7 @@ QString AppController::repeatPersonalTask(const QString& profileId, const QStrin
     return {};
   }
   const UndoScope scope(this, tr_("task.createUndone").arg(newId));
-  if(!saveTask(draft)) {
+  if(!saveTask(draft, false)) {
     return {};
   }
   const int created = m_tasks.indexOfId(newId);
@@ -814,7 +815,8 @@ QVariantMap AppController::trackerRelations(const QString& id) const {
     return {};
   }
   const QJsonObject& details = self.externalMeta.details;
-  const bool selfIsEpic = self.externalMeta.issueType.compare(QStringLiteral("epic"), Qt::CaseInsensitive) == 0 ||
+  const bool selfIsEpic = details.value(QStringLiteral("isEpic")).toBool() ||
+                          self.externalMeta.issueType.compare(QStringLiteral("epic"), Qt::CaseInsensitive) == 0 ||
                           self.externalMeta.issueType.compare(QStringLiteral("эпик"), Qt::CaseInsensitive) == 0;
   if(!details.contains(QStringLiteral("parent")) && !details.contains(QStringLiteral("subtasks")) &&
      !details.contains(QStringLiteral("links")) && !selfIsEpic) {
@@ -944,8 +946,7 @@ QVariantMap AppController::trackerRelations(const QString& id) const {
 }
 
 bool AppController::addRelatedLink(const QString& id, const QString& ref) {
-  const int row = m_tasks.indexOfId(id);
-  if(row < 0) {
+  if(m_tasks.indexOfId(id) < 0) {
     return false;
   }
   const int other = resolveTaskRef_(ref);
@@ -958,7 +959,12 @@ bool AppController::addRelatedLink(const QString& id, const QString& ref) {
     emit toast(tr_(other == -2 ? "local.relatedAmbiguous" : "local.relatedNotFound").arg(ref.trimmed()), QStringLiteral("warning"));
     return false;
   }
-  if(target == id) {
+  return addResolvedRelatedLink_(id, target, other >= 0);
+}
+
+bool AppController::addResolvedRelatedLink_(const QString& id, const QString& target, bool isTask) {
+  const int row = m_tasks.indexOfId(id);
+  if(row < 0 || target == id || (isTask && m_tasks.indexOfId(target) < 0)) {
     return false;
   }
   const Task& self = m_tasks.items().at(row);
@@ -973,7 +979,7 @@ bool AppController::addRelatedLink(const QString& id, const QString& ref) {
   a.local.related.append(LocalLink{linkId, QStringLiteral("related"), target, QString()});
   m_tasks.upsert(a);
   // Both ways: the other card names this one under the same link id.
-  if(other >= 0) {
+  if(isTask) {
     Task b = m_tasks.items().at(m_tasks.indexOfId(target));
     b.local.related.append(LocalLink{linkId, QStringLiteral("related"), id, QString()});
     m_tasks.upsert(b);
@@ -1325,7 +1331,7 @@ void AppController::setTaskCommentDraft(const QString& id, const QString& text) 
   // Typing is saved as it goes; it is not an undo step per keystroke.
   Task t = m_tasks.items().at(row);
   t.local.commentDraft = text;
-  m_tasks.upsert(t);
+  m_tasks.setMessageDrafts(t.id, t.local);
   scheduleSave();
 }
 
@@ -1334,10 +1340,10 @@ void AppController::clearTaskCommentDraft(const QString& id) {
   if(row < 0 || m_tasks.items().at(row).local.commentDraft.isEmpty()) {
     return;
   }
-  const UndoScope scope(this, tr_("local.draftCleared"));
+  const UndoScope scope(this, tr_("local.draftRestored"));
   Task t = m_tasks.items().at(row);
   t.local.commentDraft.clear();
-  m_tasks.upsert(t);
+  m_tasks.setMessageDrafts(t.id, t.local);
   scheduleSave();
   emit undoableToast(tr_("local.draftCleared"), 5);
 }
@@ -1371,22 +1377,62 @@ QString AppController::copyCommentDraft(const QString& id) {
 
 QVariantMap AppController::estimateSummary(const QStringList& ids) const {
   int count = 0;
-  int minutes = 0;
+  qint64 minutes = 0;
   int without = 0;
+  int fromTracker = 0;
+  int tracked = 0;
+  int archived = 0;
+  int done = 0;
+  bool singleReminder = false;
+  QString priority;
+  QString status;
+  QHash<QString, bool> finishedColumns;
   for(const QString& id : ids) {
     const int row = m_tasks.indexOfId(id);
     if(row < 0) {
       continue;
     }
+    const auto& task = m_tasks.items().at(row);
+    if(!finishedColumns.contains(task.status)) {
+      finishedColumns.insert(task.status, statusCategory(task.status) == QLatin1String("done"));
+    }
+    done += finishedColumns.value(task.status);
+    tracked += !task.externalProvider.isEmpty();
+    archived += task.archived;
+    singleReminder = ids.size() == 1 && task.local.reminder;
+    const auto effective = heap::local::effectivePriority(task);
+    if(count == 0) {
+      priority = effective;
+      status = task.status;
+    } else {
+      if(priority != effective) {
+        priority.clear();
+      }
+      if(status != task.status) {
+        status.clear();
+      }
+    }
     ++count;
-    const int est = m_tasks.items().at(row).estimateMinutes;
+    // A resized calendar block is not an estimate. Prefer my own estimate,
+    // then the tracker's remaining work, just as on the card.
+    const int est = task.estimateMinutes > 0 ? task.estimateMinutes : heap::integrations::trackerEstimateMinutes(task);
+    fromTracker += est > 0 && task.estimateMinutes <= 0;
     if(est > 0) {
       minutes += est;
     } else {
       ++without;
     }
   }
-  return {{QStringLiteral("count"), count}, {QStringLiteral("minutes"), minutes}, {QStringLiteral("without"), without}};
+  return {{QStringLiteral("count"), count},
+          {QStringLiteral("minutes"), minutes},
+          {QStringLiteral("without"), without},
+          {QStringLiteral("tracked"), tracked},
+          {QStringLiteral("archived"), archived},
+          {QStringLiteral("done"), done},
+          {QStringLiteral("priority"), priority},
+          {QStringLiteral("status"), status},
+          {QStringLiteral("fromTracker"), fromTracker},
+          {QStringLiteral("reminder"), singleReminder}};
 }
 
 // ── APP-250: queries that need the other rows ──

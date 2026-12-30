@@ -9,7 +9,9 @@ QQC.Dialog {
     objectName: "git-context"
     parent: QQC.Overlay.overlay
     anchors.centerIn: parent
-    width: Theme.popupWidth(640, parent)
+    readonly property bool compact: !!parent && (parent.width < Theme.px(860) || parent.height < Theme.px(620))
+    width: Theme.popupWidth(Theme.px(compact ? 650 : 764), parent)
+    height: Theme.popupHeight(implicitHeight, parent)
     padding: Theme.inset
     focus: true
     modal: true
@@ -26,40 +28,66 @@ QQC.Dialog {
     readonly property bool reviewing: !!request.status
     readonly property bool detached: tree.branch === "(detached HEAD)"
     readonly property var task: rows[tasks.currentIndex] || ({})
-    readonly property bool ready: !!tree.repoPath && !tree.error && !!tree.branch
+    readonly property bool ready: !stale && !!tree.repoPath && !tree.error && !!tree.branch
+        && request.owner === AppController.activeProfileId && !!request.token
     readonly property string hash: String(tree.headSha || "").slice(0, 12)
-    function refresh(more: bool): void {
+    // Navigation state belongs to this worktree and branch. Always obtain
+    // fresh controller snapshots before restoring a highlighted task.
+    property string navigationKey: ""
+    property var history: ({})
+    property bool stale: false
+    function remember() {
+        if (!navigationKey || reviewing) return;
+        history[navigationKey] = { query: search.text, task: task.id ? task : null };
+    }
+    function changeTree() {
+        remember();
+        navigationKey = tree.repoPath && !reviewing
+            ? JSON.stringify([request.owner, tree.repoPath, tree.branch, request.taskId || ""]) : "";
+        const saved = navigationKey ? history[navigationKey] : null;
+        search.text = saved ? saved.query : "";
+        body.contentY = 0;
+        refresh(false, saved ? saved.task : null);
+    }
+    function refresh(more, preferred) {
         updateRows.stop();
-        const previous = more ? task.id : "";
+        const previous = more ? (task.id ? task : null) : preferred;
         limit = more ? limit + 80 : 80;
         rows = AppController.gitTaskOptions(request.token || "", tree.repoPath || "", search.text, limit);
         const exact = rows.length ? rows[0].exactCount : 0;
         const current = rows.findIndex(row => row.current);
-        const kept = previous ? rows.findIndex(row => row.id === previous) : -1;
-        tasks.currentIndex = kept >= 0 ? kept : exact === 1 || rows.length === 1 ? 0
-                           : search.text.trim().length ? -1 : current;
+        const kept = previous ? rows.findIndex(row => row.id === previous.id && row.key === previous.key
+            && row.domain === previous.domain && row.project === previous.project && row.title === previous.title) : -1;
+        tasks.currentIndex = kept >= 0 ? kept : previous ? -1
+            : exact === 1 || (rows.length === 1 && dialog.total === 1) ? 0
+            : search.text.trim().length ? -1 : current;
     }
     Timer {
         id: updateRows
         interval: 80
         onTriggered: dialog.refresh(false)
     }
-    onAboutToHide: updateRows.stop()
+    onAboutToHide: {
+        updateRows.stop();
+        dialog.remember();
+    }
     function apply(id, create) {
-        const token = request.token;
-        const path = tree.repoPath;
-        close();
-        AppController.chooseGitTask(token, path, id, create);
+        if (!dialog.ready || updateRows.running || (id && id !== dialog.task.id)) return;
+        if (AppController.chooseGitTask(request.token, tree.repoPath, id, create)) dialog.close();
+        else dialog.stale = true;
     }
     Connections {
         target: AppController
         function onActiveProfileChanged() { dialog.close(); }
         function onGitContextRequested(context) {
+            if (context.owner !== AppController.activeProfileId) return;
+            dialog.remember();
+            dialog.navigationKey = ""
+            dialog.stale = false;
             dialog.request = context;
-            search.clear();
             const initial = context.choices.findIndex(item => item.repoPath === context.repo);
-            repo.currentIndex = Math.max(0, initial);
-            dialog.refresh(false);
+            repo.currentIndex = initial < 0 && !context.repo && repo.count === 1 ? 0 : initial;
+            dialog.changeTree();
             dialog.open();
             if (dialog.reviewing && bind.enabled && bind.visible) bind.forceActiveFocus();
             else if (search.visible) search.forceActiveFocus();
@@ -78,23 +106,20 @@ QQC.Dialog {
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
     }
-    contentItem: ColumnLayout {
-        spacing: Theme.spMd
-        QQC.ComboBox {
+    contentItem: DialogScrollBody {
+        id: body
+        GitChoiceBox {
             id: repo
             objectName: "git-context-repo"
             Layout.fillWidth: true
-            enabled: !dialog.reviewing && count > 1
+            enabled: !dialog.reviewing && count > 1 && !dialog.stale
             model: dialog.request.choices || []
-            textRole: "repoPath"
-            Accessible.name: I18n.t("git.work.select")
-            onActivated: {
-                search.clear();
-                dialog.refresh(false);
-            }
+            onActivated: dialog.changeTree()
         }
         RowLayout {
+            visible: !!dialog.tree.repoPath
             Info {
+                visible: !!dialog.tree.repoPath
                 text: [dialog.tree.remote ? "SSH" : "", dialog.tree.branch, dialog.hash,
                        dialog.tree.upstream ? "↑" + dialog.tree.ahead + "  ↓" + dialog.tree.behind + "  " + dialog.tree.upstream : ""]
                       .filter(Boolean).join("  ·  ")
@@ -108,6 +133,21 @@ QQC.Dialog {
                     AppController.showToast(I18n.t("settings.theme.copied"));
                 }
             }
+        }
+        Info {
+            visible: dialog.stale
+            color: Theme.warning
+            text: I18n.t("git.work.stale")
+        }
+        Info {
+            visible: !dialog.stale && !dialog.tree.repoPath
+            color: Theme.textMuted
+            text: I18n.t("git.context.chooseTree")
+        }
+        Info {
+            visible: dialog.ready && dialog.request.link === false && !dialog.detached
+            color: Theme.textMuted
+            text: I18n.t("git.context.linkingOff")
         }
         Info {
             visible: !!dialog.tree.error
@@ -127,7 +167,9 @@ QQC.Dialog {
             Layout.fillWidth: true
             visible: !dialog.reviewing && dialog.ready && (dialog.detached || dialog.request.link === true)
             selectByMouse: true
-            placeholderText: I18n.t("git.context.search")
+            placeholderText: I18n.t("git.context.find")
+            Accessible.name: I18n.t("git.context.search")
+            background: FieldFrame {}
             QQC.ContextMenu.menu: TextEditMenu { editor: search }
             onTextEdited: {
                 dialog.rows = [];
@@ -142,16 +184,15 @@ QQC.Dialog {
             onAccepted: showMatches()
             Keys.onDownPressed: showMatches()
         }
-        QQC.ComboBox {
+        GitChoiceBox {
             id: tasks
             objectName: "git-context-task"
             Layout.fillWidth: true
             model: dialog.rows
-            textRole: "label"
             enabled: !dialog.reviewing && count > 0
             visible: dialog.ready && (dialog.detached || dialog.request.link === true)
-            displayText: currentIndex < 0 ? I18n.t(count ? "git.context.pick" : "git.context.none") : currentText
-            Accessible.name: I18n.t("git.context.pick")
+            taskMode: true
+            emptyText: I18n.t(count || updateRows.running ? "git.context.pick" : "git.context.none")
         }
         PillButton {
             objectName: "git-context-more"
@@ -164,8 +205,9 @@ QQC.Dialog {
             }
         }
         Info {
-            visible: !!dialog.task.id && (dialog.detached || dialog.request.link === true)
-            text: [dialog.task.key, dialog.task.project, dialog.task.domain, dialog.task.title].filter(Boolean).join("  ·  ")
+            visible: tasks.visible && tasks.count > 1 && tasks.currentIndex < 0 && !dialog.reviewing
+            text: I18n.t("git.context.matches")
+            color: Theme.textMuted
         }
         Info {
             visible: (dialog.detached || dialog.request.link === true) && !!dialog.task.branch && dialog.task.branch !== dialog.tree.branch
@@ -174,9 +216,15 @@ QQC.Dialog {
         }
     }
     footer: DialogFooter {
+        topGap: dialog.compact ? Theme.spXs : Theme.spMd
+        PillButton {
+            visible: dialog.stale && !dialog.reviewing
+            text: I18n.t("git.context.refresh")
+            onClicked: AppController.showGitContext()
+        }
         PillButton { id: cancelButton; text: I18n.t("common.cancel"); onClicked: dialog.close() }
         PillButton {
-            visible: !dialog.reviewing && dialog.tree.repoPath !== AppController.focusedRepo
+            visible: !dialog.reviewing && !!dialog.tree.repoPath && dialog.tree.repoPath !== AppController.focusedRepo && !dialog.stale
             text: I18n.t("git.context.switch")
             enabled: dialog.ready
             onClicked: dialog.apply("", false)
@@ -187,7 +235,8 @@ QQC.Dialog {
             text: I18n.t(dialog.reviewing ? "git.context.review" : dialog.detached ? "git.context.create" : "git.context.link")
             primary: true
             visible: dialog.detached || dialog.request.link === true
-            enabled: dialog.ready && !!dialog.task.id && (dialog.detached || dialog.request.link === true)
+            enabled: dialog.ready && !!dialog.task.id && !updateRows.running && !search.inputMethodComposing
+                    && (!dialog.reviewing || dialog.task.id === dialog.request.taskId)
             onClicked: dialog.apply(dialog.task.id, dialog.detached)
         }
     }

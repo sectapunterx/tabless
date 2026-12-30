@@ -78,6 +78,43 @@ TEST(TaskModelData, MapsEveryRole) {
   EXPECT_EQ(m.data(i, TaskModel::PrNumberRole).toInt(), 0);
 }
 
+TEST(TaskModelData, RepliesStaySearchableAndSignalOnlyChangedRoles) {
+  TaskModel model;
+  const auto task = mkTask(QStringLiteral("T-1"));
+  model.upsert(task);
+  QSignalSpy changes(&model, &QAbstractItemModel::dataChanged);
+  const auto key = model.index(0, 0);
+  const auto haystack = [&] {
+    return model.data(key, TaskModel::SearchTextRole).toString();
+  };
+  const auto roles = [&] {
+    return changes.last().at(2).value<QList<int>>();
+  };
+  const auto clean = haystack();
+  auto message = task.local;
+  message.commentDraft = QStringLiteral("unpublishedmessage");
+  model.setMessageDrafts(task.id, message);
+  ASSERT_EQ(changes.size(), 1);
+  EXPECT_EQ(roles(), (QList<int>{TaskModel::SearchTextRole, TaskModel::LocalRole}));
+  EXPECT_TRUE(haystack().contains(message.commentDraft));
+  EXPECT_TRUE(model.data(key, TaskModel::LocalRole).toMap().value("draft").toBool());
+  message.commentDraft.clear();
+  message.reviewDrafts.insert("review", QJsonObject{{"body", "unpublishedreply"}});
+  model.setMessageDrafts(task.id, message);
+  ASSERT_EQ(changes.size(), 2);
+  EXPECT_EQ(roles(), (QList<int>{TaskModel::SearchTextRole}));
+  EXPECT_TRUE(haystack().contains("unpublishedreply"));
+  EXPECT_FALSE(haystack().contains("unpublishedmessage"));
+  model.setMessageDrafts(task.id, message);
+  model.setMessageDrafts(QStringLiteral("missing"), message);
+  EXPECT_EQ(changes.size(), 2);
+  EXPECT_EQ(model.rowCount(), 1);
+  model.setMessageDrafts(task.id, task.local);
+  ASSERT_EQ(changes.size(), 3);
+  EXPECT_EQ(roles(), (QList<int>{TaskModel::SearchTextRole, TaskModel::LocalRole}));
+  EXPECT_EQ(haystack(), clean);
+}
+
 TEST(TaskModelData, InvalidAndOutOfRangeReturnInvalid) {
   TaskModel m;
   m.reset({mkTask(QStringLiteral("T1"))});

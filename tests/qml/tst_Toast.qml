@@ -62,6 +62,21 @@ TestCase {
         return null;
     }
 
+    function test_opening_a_sheet_retires_plain_receipts_but_not_undo_or_errors() {
+        const t = make();
+        t.show("Created");
+        t.retireReceipts();
+        compare(t.count, 0);
+        t.show("Copied", "success");
+        compare(t.message, "Copied");
+        t.showWithAction("Removed", "Undo", 10, () => {}, "info");
+        t.show("Other receipt");
+        t.show("Operation failed", "error");
+        t.retireReceipts();
+        compare(t.actionLabel, "Undo");
+        compare(t.waiting, 1);
+    }
+
     function test_undo_toast_survives_later_toasts() {
         const t = make();
         let undone = 0;
@@ -158,6 +173,41 @@ TestCase {
 
     // IDIOT-SHELL-4: no history behind it — the toast keeps its words and
     // stops offering Undo.
+    function test_relabel_keeps_open_and_undo_on_their_own_buttons() {
+        const t = make();
+        let pressed = "";
+        t.showWithActions("Created", [{label: I18n.t("capture.open"), fn: () => pressed = "open"},
+                                     {label: "Old label", fn: () => pressed = "undo"}], 8, "info", 1);
+        t.relanguage();
+        compare(t.actionLabel, I18n.t("capture.open"));
+        t._items[0].actionFn();
+        compare(pressed, "open");
+        compare(t._items[0].action2Label, I18n.t("undo.action"));
+        t._items[0].action2Fn();
+        compare(pressed, "undo");
+    }
+
+    function test_stale_redo_is_retired_even_in_a_queue() {
+        const t = make();
+        t.showWithAction("Retry", "Retry", 5, function () {});
+        t.showRedo("Edit", Number(AppController.pendingRedoSerial) + 1);
+        compare(t._queue.length, 1);
+        t.retireUndone(0);
+        compare(t._queue.length, 0);
+        compare(t.actionLabel, "Retry");
+    }
+
+    function test_dropping_undo_twice_never_removes_open() {
+        const t = make();
+        t.showWithActions("Created", [{label: "Open", fn: function () {}},
+                                       {label: "Undo", fn: function () {}}], 5, "info", 1);
+        t.dropUndo();
+        t.dropUndo();
+        compare(t.actionLabel, "Open");
+        compare(t._items[0].action2Label, "");
+        verify(!t._items[0].undo);
+    }
+
     function test_drop_undo_strips_the_action() {
         const t = make();
         t.showUndo("Deleted: A", "Undo", 10, function () {}, "success", "Ctrl Z");

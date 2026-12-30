@@ -59,6 +59,23 @@ TestCase {
         return find(tc.win.contentItem ? tc.win.contentItem.parent : null, function (it) { return it.objectName === name; });
     }
 
+    function openScreenMenu() {
+        const toggle = byName("ws-btn-screen");
+        tryVerify(() => toggle.visible && toggle.width > 0);
+        waitForRendering(toggle);
+        mouseClick(toggle);
+        tryVerify(() => !!byName("ws-btn-look") && byName("ws-btn-look").visible);
+    }
+
+    function chooseScreenAction(name) {
+        openScreenMenu();
+        const action = byName(name);
+        tryVerify(() => !!action && action.visible && action.enabled && action.width > 0, 2000, name);
+        waitForRendering(action);
+        mouseClick(action);
+        tryVerify(() => !byName("ws-btn-look") || !byName("ws-btn-look").visible);
+    }
+
     function test_01_default_parity_and_larger_topbar() {
         compare(Workspace.editMode, false);
         compare(Workspace.dirty, false);
@@ -110,10 +127,14 @@ TestCase {
         Workspace.toggleCardField("key");
         try {
             for (const kind of ["elements", "screen", "sidebar"]) {
-                const content = kind === "elements" ? "ws-elements-popover-content" : "ws-" + kind + "-content";
-                const btn = byName("ws-btn-" + kind);
-                waitForRendering(btn);
-                mouseClick(btn);
+                const content = kind === "elements" ? "ws-elements-popover-content"
+                    : kind === "screen" ? "ws-btn-look" : "ws-sidebar-content";
+                if (kind === "sidebar") chooseScreenAction("ws-btn-sidebar");
+                else {
+                    const btn = byName("ws-btn-" + kind);
+                    waitForRendering(btn);
+                    mouseClick(btn);
+                }
                 tryVerify(() => !!byName(content) && byName(content).visible, 2000, kind);
                 mouseClick(tc.win.contentItem, tc.win.width - 16, tc.win.height - 18);
                 tryVerify(() => !byName(content) || !byName(content).visible, 2000, kind);
@@ -192,6 +213,86 @@ TestCase {
         } finally {
             Workspace._pendingFile = null;
             Workspace.resetToDefault(true);
+        }
+    }
+
+    function test_02d_sidebar_typing_survives_live_preview() {
+        Workspace.resetToDefault(true);
+        Workspace.enterEdit();
+        try {
+            Workspace.renameSection("today", undefined, "bolt");
+            chooseScreenAction("ws-btn-sidebar");
+            tryVerify(() => !!byName("ws-rename-today") && byName("ws-rename-today").visible);
+            const input = byName("ws-rename-today");
+            mouseClick(input);
+            tryVerify(() => input.activeFocus);
+            for (const key of [Qt.Key_A, Qt.Key_Space, Qt.Key_B]) keyClick(key);
+            verify(input.activeFocus && input === byName("ws-rename-today"));
+            const section = Workspace.sidebarSections.find(s => s.id === "today");
+            compare(section.label.toLowerCase(), "a b");
+            compare(section.icon, "bolt");
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !byName("ws-sidebar-content") || !byName("ws-sidebar-content").visible);
+            verify(Workspace.dirty && Workspace.editMode);
+        } finally {
+            Workspace.cancelDraft();
+        }
+    }
+
+    function test_02e_first_pick_is_one_action_and_empty_search_recovers() {
+        Workspace.resetToDefault(true);
+        AppController.currentView = "board";
+        Workspace.enterEdit();
+        try {
+            const add = byName("ws-btn-elements");
+            waitForRendering(add);
+            mouseClick(add);
+            tryVerify(() => !!byName("ws-elements-search") && byName("ws-elements-search").activeFocus);
+            const search = byName("ws-elements-search");
+            verify(byName("ws-elements-hint").visible);
+            search.text = "no-widget-with-this-name";
+            tryVerify(() => byName("ws-elements-reset").visible);
+            waitForRendering(byName("ws-elements-reset"));
+            mouseClick(byName("ws-elements-reset"));
+            tryVerify(() => search.activeFocus && !search.text && !!byName("ws-add-clock"));
+            search.text = "clock";
+            keyClick(Qt.Key_Return);
+            const key = Workspace.builtinKey("board");
+            tryCompare(tc.win, "_activeCanvasPageId", key);
+            compare(Workspace.customPageById(key).widgets.length, 1);
+            compare(Workspace.customPages.length, 0);
+            mouseClick(byName("ws-history-undo"));
+            tryCompare(tc.win, "_activeCanvasPageId", "");
+            verify(!Workspace.canUndo && !Workspace.dirty);
+            mouseClick(byName("ws-history-redo"));
+            tryCompare(tc.win, "_activeCanvasPageId", key);
+            compare(Workspace.customPageById(key).widgets[0].type, "clock");
+        } finally {
+            Workspace.cancelDraft();
+            AppController.currentView = "today";
+        }
+    }
+
+    function test_02f_blank_today_and_deleted_screen_identity_survive_reentry() {
+        Workspace.resetToDefault(true);
+        Workspace.enterEdit();
+        try {
+            Workspace.setTodayCanvasMode(true);
+            compare(Workspace.todayCanvasWidgets.length, 0);
+            Workspace.setTodayCanvasMode(false);
+            Workspace.setTodayCanvasMode(true);
+            compare(Workspace.todayCanvasWidgets.length, 0);
+            const previous = Workspace.addCustomPage("Same", "columns", "");
+            Workspace.deleteCustomPage(previous);
+            const fresh = Workspace.addCustomPage("Same", "columns", "");
+            verify(fresh.length && fresh !== previous);
+            verify(!Workspace.linkInfo("page:" + previous));
+            const session = Workspace.fileSession;
+            Workspace.cancelDraft();
+            Workspace.enterEdit();
+            verify(Workspace.fileSession.length && Workspace.fileSession !== session);
+        } finally {
+            Workspace.cancelDraft();
         }
     }
 
@@ -286,6 +387,86 @@ TestCase {
         }
     }
 
+    function test_03b_templates_leave_custom_work_and_builtin_replacements_intact() {
+        Workspace.resetToDefault(true);
+        Workspace.enterEdit();
+        try {
+            const page = Workspace.addCustomPage("My space", "pen", "");
+            const widget = Workspace.addWidget(page, "clock", {}, 0.41, 2048);
+            Workspace.addWidget(Workspace.builtinKey("board"), "divider", {}, 0.1, 200);
+            Workspace.setTodayCanvasMode(true);
+            Workspace.setSnapEnabled(false);
+            Workspace.renameSection("notes", "Daily notes", "pen");
+            Workspace.toggleCardField("timer");
+            const screens = JSON.stringify(Workspace.active.screens);
+            const custom = JSON.stringify(Workspace.customPageById(page));
+            const newPage = Workspace.applyPreset("dashboard");
+            verify(newPage && page !== newPage);
+            compare(Workspace.customPages.length, 2);
+            compare(Workspace.customPageById(newPage).widgets.length, 4);
+            verify(!Workspace.cardField("timer"));
+            Workspace.undoLayout();
+            compare(Workspace.customPages.length, 1);
+            compare(Workspace.customPageById(page).widgets[0].id, widget);
+            for (const id of ["ide","zen","lead","default"]) {
+                Workspace.applyPreset(id);
+                compare(JSON.stringify(Workspace.customPageById(page)), custom);
+                compare(JSON.stringify(Workspace.active.screens), screens);
+                verify(Workspace.todayCanvasMode && !Workspace.todayCanvasWidgets.length);
+                verify(!Workspace.snapEnabled);
+                const notes = Workspace.sidebarSections.find(item => item.id === "notes");
+                compare(notes.label, "Daily notes");
+                compare(notes.icon, "pen");
+            }
+        } finally {
+            Workspace.cancelDraft();
+        }
+    }
+
+    function test_03c_save_does_not_replace_a_concurrently_changed_layout_or_newer_schema() {
+        const before = AppController.appSettingsJson;
+        try {
+            Workspace.resetToDefault(true);
+            Workspace.enterEdit();
+            const page = Workspace.addCustomPage("In progress", "calendar", "");
+            const current = JSON.parse(AppController.appSettingsJson);
+            current.workspace.shell.sidebarPosition = "right";
+            AppController.appSettingsJson = JSON.stringify(current);
+            verify(!Workspace.saveDraft());
+            verify(Workspace.editMode && Workspace.dirty && Workspace.customPageById(page));
+            compare(JSON.parse(AppController.appSettingsJson).workspace.shell.sidebarPosition, "right");
+            Workspace.cancelDraft();
+            current.workspace.version = 100;
+            AppController.appSettingsJson = JSON.stringify(current);
+            Workspace.enterEdit();
+            Workspace.toggleCardField("due");
+            verify(!Workspace.saveDraft());
+            verify(Workspace.dirty && Workspace.editMode);
+            compare(JSON.parse(AppController.appSettingsJson).workspace.version, 100);
+        } finally {
+            Workspace.cancelDraft();
+            AppController.appSettingsJson = before;
+        }
+    }
+
+    function test_03d_one_undo_for_typing_keeps_the_previous_operation() {
+        Workspace.enterEdit();
+        try {
+            const page = Workspace.addCustomPage("Tasks", "columns", "");
+            for (const title of ["T", "To", "Tod", "Toda", "Today"])
+                Workspace.updateCustomPage(page, {title});
+            Workspace.undoLayout();
+            compare(Workspace.customPageById(page).title, "Tasks");
+            Workspace.redoLayout();
+            compare(Workspace.customPageById(page).title, "Today");
+            Workspace.updateCustomPage(page, {title:"Now"});
+            Workspace.undoLayout();
+            compare(Workspace.customPageById(page).title, "Today");
+        } finally {
+            Workspace.cancelDraft();
+        }
+    }
+
     function test_04_today_inplace_canvas_zero_autoclone_and_selection() {
         Workspace.resetToDefault(true);
         AppController.markWelcomeSeen();
@@ -346,7 +527,10 @@ TestCase {
         verify(!byName("custom-page-empty-recovery").visible);
         mouseClick(byName("custom-page-customize"));
         tryVerify(() => byName("ws-recovery-add").visible);
+        openScreenMenu();
         verify(byName("ws-screen-mode").visible);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !byName("ws-btn-look") || !byName("ws-btn-look").visible);
         Workspace.cancelDraft();
         verify(byName("sidebar-more").visible);
         mouseClick(byName("sidebar-more"));
@@ -363,10 +547,7 @@ TestCase {
             Workspace.enterEdit();
             const key = Workspace.builtinKey(view);
             verify(key.length > 0);
-            const mode = byName("ws-screen-mode");
-            tryVerify(() => mode.visible && mode.width > 0);
-            waitForRendering(mode);
-            mouseClick(mode);
+            chooseScreenAction("ws-screen-mode");
             tryCompare(tc.win, "_activeCanvasPageId", key);
             compare(Workspace.customPageById(key).widgets.length, 0);
             byName("ws-studio-bar").elementPicked("clock", -1, -1);
@@ -453,6 +634,158 @@ TestCase {
         Workspace.resetToDefault(true);
     }
 
+    function test_04ca_week_strip_opens_an_actual_day_even_when_calendar_is_replaced() {
+        Workspace.resetToDefault(true);
+        const previous = AppController.selectedDate;
+        const view = AppController.currentView;
+        try {
+            AppController.currentView = "day";
+            Workspace.enterEdit();
+            Workspace.setBuiltinCanvas(Workspace.builtinKey("day"), true);
+            const page = Workspace.addCustomPage("Week", "calendar", "");
+            Workspace.addWidget(page, "miniCalendar", {}, 0, 0);
+            tc.win.activeCustomPageId = page;
+            verify(Workspace.saveDraft());
+            const day = new Date(AppController.today);
+            day.setDate(day.getDate() + 1);
+            const button = "studio-week-" + Qt.formatDate(day, "yyyy-MM-dd");
+            tryVerify(() => !!byName(button) && byName(button).visible && byName(button).enabled);
+            waitForRendering(byName(button));
+            mouseClick(byName(button));
+            tryCompare(tc.win, "_activeCanvasPageId", "");
+            compare(AppController.currentView, "day");
+            compare(Qt.formatDate(AppController.selectedDate, "yyyy-MM-dd"), Qt.formatDate(day, "yyyy-MM-dd"));
+            compare(Workspace.canvasForView("day"), Workspace.builtinKey("day"));
+        } finally {
+            Workspace.resetToDefault(true);
+            AppController.currentView = view;
+            AppController.selectedDate = previous;
+        }
+    }
+
+    function test_04cb_screen_link_opens_builtin_lens_and_mouse_back_returns_to_source_canvas() {
+        Workspace.resetToDefault(true);
+        const view = AppController.currentView;
+        try {
+            tc.win.runCommand("view.today");
+            Workspace.enterEdit();
+            const tasks = Workspace.builtinKey("board");
+            Workspace.setBuiltinCanvas(tasks, true);
+            Workspace.addWidget(tasks, "quickLinks", {items:[{target:"view:list"}]}, 0, 0);
+            const page = Workspace.addCustomPage("Planning", "calendar", "");
+            Workspace.addWidget(page, "actionButton", {action:"openView",target:"view:board"}, 0, 0);
+            tc.win.activeCustomPageId = page;
+            verify(Workspace.saveDraft());
+            tryVerify(() => !!byName("studio-action-button") && byName("studio-action-button").visible);
+            waitForRendering(byName("studio-action-button"));
+            mouseClick(byName("studio-action-button"));
+            tryCompare(AppController, "currentView", "board");
+            tryCompare(tc.win, "_activeCanvasPageId", "");
+            tryVerify(() => tc.win._navPlace.original);
+            const host = tc.win.contentItem;
+            mouseClick(host, host.width / 2, host.height / 2, Qt.BackButton);
+            tryCompare(tc.win, "_activeCanvasPageId", page);
+            tc.win.runCommand("view.list");
+            tryCompare(tc.win, "_activeCanvasPageId", tasks);
+            const link = "studio-link-view:list";
+            tryVerify(() => !!byName(link) && byName(link).visible);
+            waitForRendering(byName(link));
+            mouseClick(byName(link));
+            tryCompare(tc.win, "_activeCanvasPageId", "");
+            tryVerify(() => tc.win._navPlace.original);
+            mouseClick(host, host.width / 2, host.height / 2, Qt.BackButton);
+            tryCompare(tc.win, "_activeCanvasPageId", tasks);
+        } finally {
+            Workspace.resetToDefault(true);
+            tc.win.runCommand("view." + view);
+        }
+    }
+
+    function test_04cd_keyboard_entry_and_wheel_position_survive_back_and_forward() {
+        const view = AppController.currentView;
+        Workspace.resetToDefault(true);
+        try {
+            AppController.currentView = "board";
+            Workspace.enterEdit();
+            const blank = Workspace.addCustomPage("Start here", "columns", "");
+            const tall = Workspace.addCustomPage("Long page", "columns", "");
+            Workspace.addWidget(tall, "clock", {}, 0, 0);
+            Workspace.addWidget(tall, "quickAdd", {}, 0, 1650);
+            verify(Workspace.saveDraft());
+            const host = tc.win.contentItem;
+            const back = () => mouseClick(host, 50, 50, Qt.BackButton);
+            const focus = name => !!byName(name) && byName(name).activeFocus && byName(name).visible;
+            tc.win.activeCustomPageId = blank;
+            tryVerify(() => focus("custom-page-customize"));
+            keyClick(Qt.Key_Return);
+            tryVerify(() => Workspace.editMode && tc.win.activeFocusItem?.parent === byName("ws-btn-elements"));
+            keyClick(Qt.Key_Return);
+            tryVerify(() => focus("ws-elements-search"));
+            back();
+            tryVerify(() => !byName("ws-elements-search") || !byName("ws-elements-search").visible);
+            verify(Workspace.editMode);
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !Workspace.editMode && focus("custom-page-customize"));
+
+            tc.win.activeCustomPageId = tall;
+            const scroll = () => byName("ws-grid-scroll")?.viewport;
+            tryVerify(() => scroll() && scroll().contentHeight > scroll().height + 450);
+            waitForRendering(scroll());
+            mouseWheel(scroll(), scroll().width - 48, 80, 0, -840);
+            tryVerify(() => scroll().contentY > 50);
+            wait(ScrollFeel.duration + 60);
+            const y = scroll().contentY;
+            keyClick(Qt.Key_C, Qt.ControlModifier | Qt.AltModifier);
+            tryCompare(Workspace, "editMode", true);
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !Workspace.editMode && tc.win.activeFocusItem?.visible);
+            tryCompare(scroll(), "contentY", y);
+            back();
+            tryCompare(tc.win, "activeCustomPageId", blank);
+            tryVerify(() => focus("custom-page-customize"));
+            mouseClick(host, 50, 50, Qt.ForwardButton);
+            tryCompare(tc.win, "activeCustomPageId", tall);
+            tryVerify(() => scroll() && Math.abs(scroll().contentY - y) < 1);
+        } finally {
+            Workspace.cancelDraft();
+            Workspace.resetToDefault(true);
+            tc.win.runCommand("view." + view);
+        }
+    }
+
+    function test_04cc_remove_missing_column_save_an_empty_board_and_choose_again() {
+        Workspace.resetToDefault(true);
+        try {
+            Workspace.enterEdit();
+            const page = Workspace.addCustomPage("Planning", "columns", "");
+            tc.win.activeCustomPageId = page;
+            const id = Workspace.addWidget(page, "miniBoard", {statuses:["missing-studio-column"]}, 0, 0);
+            const remove = "studio-remove-column-missing-studio-column";
+            tryVerify(() => !!byName(remove) && byName(remove).visible);
+            waitForRendering(byName(remove));
+            mouseClick(byName(remove));
+            tryVerify(() => Workspace.selectedWidget(page).config.statuses.length === 0);
+            verify(Workspace.saveDraft());
+            tryVerify(() => !!byName("studio-choose-columns") && byName("studio-choose-columns").enabled);
+            const choose = byName("studio-choose-columns");
+            waitForRendering(choose);
+            mouseClick(choose);
+            tryVerify(() => Workspace.editMode && Workspace.selectedWidgetId === id);
+            const sid = AppController.defaultTaskStatus();
+            const row = byName("studio-select-column-" + sid);
+            verify(row && row.visible);
+            row.toggled(true);
+            compare(Workspace.selectedWidget(page).config.statuses[0], sid);
+            row.toggled(false);
+            compare(Workspace.selectedWidget(page).config.statuses.length, 0);
+            Workspace.undoLayout();
+            compare(Workspace.customPageById(page).widgets[0].config.statuses[0], sid);
+        } finally {
+            Workspace.cancelDraft();
+            Workspace.resetToDefault(true);
+        }
+    }
+
     function test_04d_every_catalog_type_loads() {
         const c = Qt.createComponent("qrc:/qt/qml/TodoCpp/qml/StudioWidgetBody.qml");
         compare(c.status, Component.Ready, c.errorString());
@@ -532,6 +865,15 @@ TestCase {
         const surface = byName("ws-card-select-clock");
         verify(!find(byName("ws-widget-clock"), it => it.edge === "se"), "an idle card has no resize targets");
         waitForRendering(surface);
+        const dash = byName("custom-dashboard-view");
+        const original = JSON.stringify(Workspace.customPageById(pid).widgets[0]);
+        mousePress(surface, 40, 40, Qt.LeftButton);
+        mouseMove(surface, 78, 70);
+        tryVerify(() => dash._dragActive);
+        keyClick(Qt.Key_Escape);
+        mouseRelease(surface, 78, 70, Qt.LeftButton);
+        verify(!dash._dragActive && Workspace.editMode);
+        compare(JSON.stringify(Workspace.customPageById(pid).widgets[0]), original);
         mouseDrag(surface, 40, 40, 80, 90);
         tryVerify(() => Workspace.customPageById(pid).widgets[0].y > 40);
         compare(Workspace.selectedWidgetId, "");
@@ -635,10 +977,7 @@ TestCase {
         const mode = AppController.theme;
         const initial = Theme.activePresetId;
         Workspace.enterEdit();
-        const btn = byName("ws-btn-look");
-        tryVerify(() => btn.visible && btn.width > 0);
-        waitForRendering(btn);
-        mouseClick(btn);
+        chooseScreenAction("ws-btn-look");
         const inspector = byName("ws-element-inspector");
         tryVerify(() => inspector.width === inspector.drawerWidth && byName("ws-look-panel") !== null);
         verify(!byName("ws-look-other").expanded);
@@ -670,10 +1009,12 @@ TestCase {
             tc.win.width = 480;
             const bar = byName("ws-studio-bar");
             const save = byName("ws-banner-save");
-            const look = byName("ws-btn-look");
-            tryVerify(() => look.iconOnly && save.iconOnly);
+            tryVerify(() => bar.compactBar && save.visible && save.width > 0);
             tryVerify(() => save.mapToItem(tc.win.contentItem, save.width, 0).x <= tc.win.width);
-            verify(look.visible && byName("ws-banner-cancel").visible && bar.visible);
+            verify(byName("ws-banner-cancel").visible && bar.visible);
+            chooseScreenAction("ws-btn-look");
+            tryVerify(() => Workspace.selectedTarget === "look" && !!byName("ws-look-panel"));
+            verify(save.visible && save.enabled);
         } finally {
             tc.win.width = w;
             Workspace.cancelDraft();

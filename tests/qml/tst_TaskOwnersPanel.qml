@@ -82,10 +82,51 @@ TestCase {
         tryVerify(() => panel.reports.length === 2, 1000);
         const picker = findChild(panel, "task-owners-projects");
         verify(picker.visible);
+        compare(panel.position, -1);
+        compare(panel.toPing.length, 0);
         picker.currentIndex = 1;
         picker.activated(1);
         compare(panel.report.prUrl, other.prUrl);
         compare(panel.toPing[0], "@second");
+        AppController.setCodeOwnersReportForTest(tc.repo + "-second", tc.branch, ({}));
+        tryCompare(panel, "position", -1);
+        verify(picker.visible);
+        compare(panel.activeReviewer, "");
+        picker.currentIndex = 0;
+        picker.activated(0);
+        compare(panel.activeReviewer, "@first");
+    }
+
+    function test_owner_files_and_reviewer_keep_identity_in_a_narrow_panel() {
+        const panel = createTemporaryQmlObject('import TodoCpp; TaskOwnersPanel { width: 235 }', host);
+        panel.taskId = tc.taskId;
+        const info = report(["@first", "@org/reviewers"]);
+        const req = info.requirements[0];
+        req.files = [];
+        for (let i = 1; i <= 25; ++i) req.files.push("src/checks/payments/Owner" + i + ".cpp");
+        AppController.setCodeOwnersReportForTest(tc.repo, tc.branch, info);
+        tryVerify(() => panel.hasReport && panel.visible);
+        compare(panel.activeReviewer, "");
+        const names = findChild(panel, "task-owners-ping-list");
+        tryVerify(() => names.width > 0 && names.width <= panel.width && names.lineCount >= 1);
+        const button = findChild(panel, "task-owners-files");
+        tryVerify(() => button && button.visible && button.height > 0);
+        mouseClick(button);
+        const files = findChild(panel, "task-owners-file-list");
+        tryCompare(files, "opened", true);
+        verify(files.fact.includes("Owner25.cpp"));
+        keyClick(Qt.Key_Escape);
+        tryCompare(files, "visible", false);
+        const reviewer = findChild(panel, "task-owners-reviewer");
+        reviewer.activated(1);
+        compare(panel.activeReviewer, "@org/reviewers");
+        info.toPing = ["@org/reviewers", "@first"];
+        AppController.setCodeOwnersReportForTest(tc.repo, tc.branch, info);
+        compare(panel.activeReviewer, "@org/reviewers");
+        info.toPing = ["@first"];
+        AppController.setCodeOwnersReportForTest(tc.repo, tc.branch, info);
+        compare(panel.activeReviewer, "");
+        verify(!findChild(panel, "task-owners-request").enabled);
     }
 
     function test_long_review_target_keeps_cancel_and_blocks_a_stale_request() {

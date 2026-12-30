@@ -350,7 +350,124 @@ Export pack(const Profile& p, const QVector<CalEvent>& events, const QString& di
   return result;
 }
 
-Import parse(const QByteArray& bytes) {
+// A file that fails profile import must never authorize the replacement of
+// edits made while the main file is inaccessible. Check in one pass so a
+// large calendar is not rescanned once per profile.
+bool validRecoveryProfiles(const QJsonObject& root) {
+  const auto events = root.value("events");
+  if(!events.isUndefined() && !events.isArray()) {
+    return false;
+  }
+  QHash<QString, QJsonArray> calendars;
+  const auto rows = events.toArray();
+  for(const auto& row : rows) {
+    if(!row.isObject()) {
+      return false;
+    }
+    calendars[row.toObject().value("profileId").toString()].append(row);
+  }
+  QSet<QString> ids;
+  const auto profiles = root.value("profiles").toArray();
+  for(const auto& row : profiles) {
+    auto entry = row.toObject();
+    const auto id = entry.value("id").toString();
+    if(id.trimmed().isEmpty() || ids.contains(id) || entry.contains("events")) {
+      return false;
+    }
+    ids.insert(id);
+    entry["events"] = calendars.value(id);
+    if(!validProfileExportShape(root, entry)) {
+      return false;
+    }
+  }
+  return ids.contains(root.value("activeProfileId").toString());
+}
+
+namespace {
+// Recovery copies contain all local profiles. Only an explicit preview
+// selects one of them. A raw, single-profile import never picks a default.
+bool pickRecovery(const QJsonObject& root, const QString& requested, QJsonObject& object, QVariantMap& summary) {
+  const auto selected = requested.isEmpty() ? root.value("activeProfileId").toString() : requested;
+  if(selected.isEmpty() || !root.value("events").isArray() || root.contains("attachments") || root.contains("profile") ||
+     root.value("schemaVersion").toInt() < 3 || root.value("schemaVersion").toInt() > state::kSchemaVersion) {
+    return false;
+  }
+  const auto profiles = root.value("profiles").toArray();
+  QSet<QString> ids;
+  QHash<QString, int> names;
+  for(const auto& item : profiles) {
+    auto entry = item.toObject();
+    const auto id = entry.value("id").toString();
+    if(id.trimmed().isEmpty() || ids.contains(id)) {
+      return false;
+    }
+    ids.insert(id);
+    ++names[entry.value("name").toString().simplified().toCaseFolded()];
+    if(id == selected) {
+      object = entry;
+    }
+  }
+  if(object.isEmpty() || object.contains("events")) {
+    return false;
+  }
+  QVariantList choices;
+  for(const auto& item : profiles) {
+    const auto entry = item.toObject();
+    const auto id = entry.value("id").toString();
+    auto label = entry.value("name").toString().simplified();
+    if(label.isEmpty()) {
+      label = id;
+    } else if(names.value(label.toCaseFolded()) > 1) {
+      label = id + QStringLiteral(" · ") + label;
+    }
+    choices.append(QVariantMap{{"id", id}, {"label", label}});
+  }
+  QJsonArray owned;
+  const auto events = root.value("events").toArray();
+  for(const auto& item : events) {
+    if(item.toObject().value("profileId").toString() == selected) {
+      owned.append(item);
+    }
+  }
+  object["events"] = owned;
+  summary["recoveryId"] = selected;
+  summary["recoveryProfiles"] = choices;
+  return true;
+}
+
+// The original capture slot or editor may no longer exist. Retain the
+// user's text in a regular note without resurrecting a pending command.
+bool appendRecoveredDrafts(Import& incoming, const QJsonArray& drafts, const QDateTime& captured) {
+  QSet<QString> used;
+  for(const Note& note : std::as_const(incoming.profile.notes)) {
+    used.insert(note.id);
+  }
+  int index = 0;
+  for(const auto& row : drafts) {
+    Note note;
+    note.body = row.toString();
+    if(note.body.trimmed().isEmpty()) {
+      return false;
+    }
+    const auto payload = QJsonDocument(QJsonArray{incoming.profile.id, index++, note.body}).toJson(QJsonDocument::Compact);
+    const auto hash = QCryptographicHash::hash(payload, QCryptographicHash::Sha256);
+    note.id = QStringLiteral("recovered-") + QString::fromLatin1(hash.left(16).toHex());
+    if(used.contains(note.id)) {
+      return false;
+    }
+    used.insert(note.id);
+    note.created = note.updated = captured;
+    note.title = note.body.trimmed().section(QLatin1Char('\n'), 0, 0).left(72).simplified();
+    if(!note.title.isEmpty() && note.title.back().isHighSurrogate()) {
+      note.title.chop(1);
+    }
+    incoming.profile.notes.append(std::move(note));
+  }
+  incoming.summary["recoveryDrafts"] = index;
+  return true;
+}
+
+Import parseDocument(const QByteArray& bytes, const QString* selected) {
   Import incoming;
   const QJsonDocument doc = QJsonDocument::fromJson(bytes);
   if(!doc.isObject()) {
@@ -359,7 +476,19 @@ Import parse(const QByteArray& bytes) {
   }
   const QJsonObject root = doc.object();
   QJsonObject object;
-  if(root.value("profile").isObject()) {
+  const bool recovery = root.value("kind").toString() == QLatin1String("tabless.recovery");
+  QJsonArray drafts;
+  if(recovery) {
+    if(!selected || !pickRecovery(root, *selected, object, incoming.summary) ||
+       (object.contains("recoveryDrafts") && !object.value("recoveryDrafts").isArray())) {
+      incoming.errorKey = QStringLiteral("profileImport.incompatible");
+      return incoming;
+    }
+    drafts = object.take("recoveryDrafts").toArray();
+  } else if(selected && !selected->isEmpty()) {
+    incoming.errorKey = QStringLiteral("profileImport.changed");
+    return incoming;
+  } else if(root.value("profile").isObject()) {
     object = root.value("profile").toObject();
   } else if(root.contains("id") && root.contains("name")) {
     object = root;
@@ -382,6 +511,10 @@ Import parse(const QByteArray& bytes) {
   incoming.files = root.value("attachments").toArray();
   incoming.profile = state::profileFromJson(object, &incoming.events);
   const auto exported = QDateTime::fromString(root.value("exportedAt").toString(), Qt::ISODate);
+  if(recovery && !appendRecoveredDrafts(incoming, drafts, exported)) {
+    incoming.errorKey = QStringLiteral("profileImport.incompatible");
+    return incoming;
+  }
   incoming.summary["timers"] = freezeTimers(incoming.profile, exported);
   // A detached override cannot suppress an identically named series on
   // this machine. Preserve its own date and details as a single event.
@@ -427,7 +560,13 @@ Import parse(const QByteArray& bytes) {
   return incoming;
 }
 
-Import read(const QString& path, const QString& expectedHash) {
+}  // namespace
+
+Import parse(const QByteArray& bytes) {
+  return parseDocument(bytes, nullptr);
+}
+
+Import read(const QString& path, const QString& expectedHash, const QString& recoveryId) {
   Import incoming;
   if(path.isEmpty()) {
     incoming.errorKey = QStringLiteral("import.emptyPath");
@@ -450,7 +589,7 @@ Import read(const QString& path, const QString& expectedHash) {
     incoming.errorKey = QStringLiteral("profileImport.changed");
     return incoming;
   }
-  incoming = parse(bytes);
+  incoming = parseDocument(bytes, &recoveryId);
   incoming.summary["file"] = QFileInfo(path).fileName();
   incoming.summary["hash"] = hash;
   return incoming;

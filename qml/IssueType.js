@@ -6,9 +6,9 @@
 // tracker gave). Jira names them per site and per language; GitHub and
 // GitLab have their own few.
 function kind(name) {
-    var n = String(name || "").trim().toLowerCase();
+    const n = String(name || "").trim().toLowerCase().replace(/[\s_‐‑–-]+/g, " ");
     if (n.length === 0) return "";
-    if (/^(sub-?task|подзадача|техническая подзадача)$/.test(n) || /sub-?task|подзадач/.test(n)) return "subtask";
+    if (/(^|[^a-zа-яё0-9])(sub ?task|под ?задач[аи])($|[^a-zа-яё0-9])/.test(n)) return "subtask";
     if (/^(epic|эпик)$/.test(n)) return "epic";
     if (/^(bug|defect|ошибка|баг|дефект|incident|инцидент)$/.test(n)) return "bug";
     if (/^(story|user story|история|пользовательская история|feature|фича)$/.test(n)) return "story";

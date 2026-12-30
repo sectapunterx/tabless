@@ -51,6 +51,75 @@ TestCase {
 
     function row(b, id) { return findChild(b, "sidebar-ping-" + id); }
 
+    function test_find_copy_and_keyboard_menu_distinguish_same_name_and_role() {
+        const ids = ["pingprobe.api", "pingprobe.web"];
+        for (const id of ids) {
+            const draft = AppController.newPersonDraft();
+            draft.id = id;
+            draft.name = "Pingprobe Anna";
+            draft.role = "Backend";
+            draft.question = "Check <retry> & logs";
+            draft.state = "todo";
+            verify(AppController.savePerson(draft));
+            tc.made.push(id);
+        }
+        const panel = make();
+        const first = findChild(row(panel, ids[0]), "sidebar-ping-open");
+        first.forceActiveFocus();
+        keyClick(Qt.Key_C, Qt.ControlModifier);
+        compare(AppController.clipboardPlainText(), "@" + ids[0]);
+        const people = createTemporaryQmlObject('import TodoCpp; PeopleDialog { }', host);
+        const find = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "addRequested" }', host);
+        find.target = people;
+        people.showFor(ids[1]);
+        tryVerify(() => people.opened);
+        const list = findChild(people, "people-dialog-list");
+        tryVerify(() => !!list.currentItem && list.activeFocus);
+        const handle = findChild(list.currentItem, "people-dialog-handle");
+        verify(handle.visible);
+        compare(handle.text, "@" + ids[1]);
+        keyClick(Qt.Key_F, Qt.ControlModifier);
+        compare(find.count, 1, "use the existing contact picker");
+        keyClick(Qt.Key_C, Qt.ControlModifier);
+        compare(AppController.clipboardPlainText(), "@" + ids[1]);
+        const question = findChild(people, "people-dialog-question");
+        question.selectAll();
+        compare(question.selectedText, "Check <retry> & logs");
+        list.forceActiveFocus();
+        keyClick(Qt.Key_F10, Qt.ShiftModifier);
+        const menu = findChild(people, "person-menu");
+        tryVerify(() => menu.visible);
+        AppController.copyToClipboard("sentinel");
+        findChild(menu, "person-menu-copy").triggered();
+        compare(AppController.clipboardPlainText(), "@" + ids[1]);
+        menu.close();
+        people.close();
+    }
+
+    function test_copy_does_not_cross_profiles_with_identical_people() {
+        const original = AppController.activeProfileId;
+        const id = person("Pingprobe Same", "Original question");
+        const old = AppController.personById(id);
+        const menu = createTemporaryQmlObject('import TodoCpp; PersonMenu { }', host);
+        const other = AppController.createProfile("Pingprobe second profile");
+        verify(other && other !== original);
+        try {
+            AppController.activeProfileId = other;
+            const draft = AppController.newPersonDraft();
+            draft.id = id;
+            draft.name = old.name;
+            draft.question = old.question;
+            draft.state = old.state;
+            verify(AppController.savePerson(draft));
+            AppController.copyToClipboard("sentinel");
+            menu.copyContact(old);
+            compare(AppController.clipboardPlainText(), "sentinel");
+        } finally {
+            AppController.activeProfileId = original;
+            AppController.deleteProfile(other);
+        }
+    }
+
     function test_popover_ignores_the_fold_and_only_builds_rows_while_visible() {
         const s = JSON.parse(AppController.appSettingsJson || "{}");
         s.sidebarPingsOpen = false;
@@ -87,10 +156,55 @@ TestCase {
             tryVerify(() => add.visible && add.width > 0 && add.height > 0);
             mouseClick(add);
             compare(added.count, 1);
+            const people = createTemporaryQmlObject('import TodoCpp; PeopleDialog { }', host);
+            const pick = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "addRequested" }', host);
+            pick.target = people;
+            people.showFor("");
+            tryVerify(() => people.opened && findChild(people, "people-dialog-add").activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(pick.count, 1);
+            people.close();
         } finally {
             AppController.activeProfileId = previous;
             AppController.deleteProfile(fresh);
         }
+    }
+
+    function test_narrow_dialog_keeps_contact_actions_below_the_list() {
+        const id = person("Pingprobe small window", "Check the retry");
+        const people = createTemporaryQmlObject('import TodoCpp; PeopleDialog { }', host);
+        people.showFor(id);
+        people.width = Math.min(people.width, Theme.px(408));
+        tryVerify(() => people.opened);
+        const list = findChild(people, "people-dialog-list");
+        const copy = findChild(people, "people-dialog-copy");
+        const area = people.contentItem;
+        tryVerify(() => list.height > 0 && copy.mapToItem(area, 0, 0).y >= list.mapToItem(area, 0, list.height).y);
+        for (const name of ["add", "copy", "wrote", "defer", "dismiss"]) {
+            const item = findChild(people, "people-dialog-" + name);
+            verify(item.visible && item.width > 0, name);
+            verify(item.mapToItem(area, 0, 0).x >= -1, name);
+            verify(item.mapToItem(area, item.width, 0).x <= area.width + 1, name);
+        }
+        people.close();
+    }
+
+    function test_compact_people_widget_keeps_all_actions_inside() {
+        const id = person("Pingprobe Anna", "Check the retry");
+        const b = createTemporaryQmlObject('import TodoCpp; SidebarPings { width: 130; inPopover: true }', host);
+        const r = row(b, id);
+        verify(!!r);
+        const name = findChild(r, "sidebar-ping-name");
+        const state = findChild(r, "sidebar-ping-sub");
+        const move = findChild(r, "sidebar-ping-action");
+        const add = findChild(b, "sidebar-pings-add");
+        tryVerify(() => state.height > 0 && move.mapToItem(b, 0, 0).y >= state.mapToItem(b, 0, state.height).y);
+        for (const item of [name, state, move, add]) {
+            verify(item.visible && item.width > 0, item.objectName);
+            verify(item.mapToItem(b, item.width, 0).x <= b.width + 1, item.objectName);
+        }
+        mouseClick(move);
+        tryVerify(() => AppController.personById(id).state === "pinged");
     }
 
     function test_popover_button_moves_person_without_opening_the_card() {
@@ -172,6 +286,24 @@ TestCase {
         compare(AppController.personById(id).state, "replied", "Return on a wait = replied");
     }
 
+    function test_focused_shortcuts_fit_below_the_contact_action() {
+        const id = person("Pingprobe Followup", "Check the release");
+        const b = createTemporaryQmlObject('import TodoCpp; SidebarPings { width: 260; inPopover: true }', host);
+        tryVerify(() => !!row(b, id));
+        findChild(row(b, id), "sidebar-ping-open").forceActiveFocus();
+        keyClick(Qt.Key_Return);
+        tryVerify(() => row(b, id) && row(b, id).waiting && findChild(row(b, id), "sidebar-ping-open").activeFocus);
+        const tip = findChild(row(b, id), "sidebar-ping-keys");
+        const action = findChild(row(b, id), "sidebar-ping-action");
+        for (const w of [260, 172]) {
+            b.width = w;
+            tryVerify(() => tip.visible && !tip.truncated && tip.width > w * 0.75 && tip.width <= w);
+            verify(tip.text.includes(I18n.t("pings.keys.done")));
+            tryVerify(() => tip.mapToItem(action, 0, 0).y >= action.height - 1);
+            tryVerify(() => tip.mapToItem(row(b, id), 0, tip.height).y <= row(b, id).height + 1);
+        }
+    }
+
     function test_a_time_to_write_shows_on_the_row() {
         const id = person("Pingprobe Time", "");
         const d = AppController.personById(id);
@@ -239,6 +371,101 @@ TestCase {
         dialog.close();
     }
 
+    function test_conversation_confirms_locally_and_keeps_each_draft_at_its_address() {
+        const id = person("Pingprobe Draft", "This question is private");
+        const route = {id: "local", personId: id, peer: "u", owner: "me", login: "test",
+            host: "https://example.invalid", type: "D", channel: "d", reason: "offline"};
+        const dialog = createTemporaryQmlObject('import TodoCpp; MattermostConversation { }', host);
+        const composer = findChild(dialog, "mattermost-composer");
+        const permission = findChild(dialog, "mattermost-permission");
+        const load = () => {
+            dialog.action = "read";
+            dialog.received("local", {code: "read", account: "me", posts: []});
+        };
+        dialog.showFor(route, "first");
+        tryCompare(dialog, "opened", true);
+        load();
+        composer.text = "First draft";
+        composer.cursorPosition = 3;
+        permission.checked = true;
+        dialog.stage();
+        verify(dialog.confirm);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !dialog.confirm);
+        verify(dialog.visible && !permission.checked);
+        verify(composer.activeFocus);
+        compare(composer.text, "First draft");
+        compare(composer.cursorPosition, 3, "canceling confirmation preserves the cursor");
+        dialog.action = "send";
+        dialog.dismissTop();
+        verify(dialog.visible, "an in-flight write cannot be dismissed");
+        dialog.received("local", {code: "uncertain"});
+        const key = dialog.draftKey;
+        compare(composer.cursorPosition, 3, "an uncertain reply preserves the cursor");
+        dialog.dismissTop();
+        tryCompare(dialog, "visible", false);
+        compare(dialog.drafts[key].position, 3, "saved while closing");
+        for (const other of [{host: "https://elsewhere.invalid"}, {channel: "another"}, {owner: "other"}, {peer: "third"}]) {
+            dialog.showFor(Object.assign({}, route, other), "first");
+            tryCompare(dialog, "opened", true);
+            load();
+            compare(composer.text, "");
+            verify(!permission.checked && !dialog.confirm);
+        }
+        dialog.showFor(route, "first");
+        load();
+        compare(composer.text, "First draft");
+        compare(composer.cursorPosition, 3);
+        verify(dialog.uncertain && !permission.checked && !dialog.confirm);
+        compare(findChild(dialog, "mattermost-status").text, I18n.t("chat.uncertain"));
+        compare(AppController.personById(id).question, "This question is private");
+        dialog.close();
+    }
+
+    function test_new_chat_focus_and_draft_survive_a_profile_round_trip() {
+        const home = AppController.activeProfileId;
+        const id = person("Pingprobe Chat Profiles", "private");
+        const route = {id: "local", personId: id, peer: "u", owner: "me", login: "test",
+                       host: "https://example.invalid", type: "D", channel: "d", reason: "offline"};
+        const chat = createTemporaryQmlObject('import TodoCpp; MattermostConversation { }', host);
+        const composer = findChild(chat, "mattermost-composer");
+        const permission = findChild(chat, "mattermost-permission");
+        const open = () => {
+            chat.showFor(route, "");
+            tryVerify(() => chat.opened);
+            chat.action = "read";
+            chat.received("local", {code: "read", account: "me", posts: []});
+            tryVerify(() => composer.activeFocus);
+            verify(!permission.checked && !chat.confirm);
+        };
+        open();
+        composer.text = "Private in home";
+        composer.cursorPosition = 3;
+        permission.checked = true;
+        const other = AppController.createProfile("Pingprobe Chat Other");
+        verify(other && other !== home);
+        try {
+            AppController.activeProfileId = other;
+            tryCompare(chat, "visible", false);
+            const draft = AppController.newPersonDraft();
+            draft.id = id;
+            draft.name = "Pingprobe Chat Profiles";
+            verify(AppController.savePerson(draft));
+            open();
+            compare(composer.text, "");
+            composer.text = "Only in second profile";
+            AppController.activeProfileId = home;
+            tryCompare(chat, "visible", false);
+            open();
+            compare(composer.text, "Private in home");
+            compare(composer.cursorPosition, 3);
+        } finally {
+            chat.close();
+            AppController.activeProfileId = home;
+            AppController.deleteProfile(other);
+        }
+    }
+
     function test_keyboard_thread_round_trip_and_separate_question_drafts() {
         const first = person("Pingprobe Build", "When will CI finish?");
         const other = person("Pingprobe Review", "Review?");
@@ -280,6 +507,158 @@ TestCase {
         dialog.close();
     }
 
+    function test_chat_search_reaches_a_long_message_without_searching_or_changing_the_draft() {
+        const id = person("Pingprobe Search", "Private local question");
+        const chat = createTemporaryQmlObject('import TodoCpp; MattermostConversation { }', host);
+        const route = {id: "local", personId: id, peer: "peer", owner: "owner", login: "anna",
+                       host: "https://example.invalid", type: "D", channel: "local", reason: "offline"};
+        const log = Array.from({length: 450}, (_, n) => n === 333 ? "MATCH-333" : "line " + n).join("\n");
+        const posts = ["first", log, "last"].map((message, index) => ({
+            id: "local-" + index, root: "local-" + index, date: new Date(), message, author: "Anna", attachments: 0
+        }));
+        const receive = data => {
+            chat.action = "read";
+            chat.received("local", {code: "read", account: "me", posts: data});
+        };
+        chat.showFor(route, "");
+        tryVerify(() => chat.opened);
+        receive(posts);
+        const list = findChild(chat, "mattermost-posts");
+        const composer = findChild(chat, "mattermost-composer");
+        composer.text = "Private draft MATCH-333";
+        composer.cursorPosition = 3;
+        composer.forceActiveFocus();
+        keyClick(Qt.Key_F, Qt.ControlModifier);
+        const finder = findChild(chat, "mattermost-find-bar");
+        tryVerify(() => finder.visible);
+        const field = findChild(finder, "note-find-field");
+        compare(field.text, "");
+        field.text = "MATCH-333";
+        tryVerify(() => finder.totalMatches === 1 && !!chat.markedPost);
+        compare(chat.markedPost.selectedText, "MATCH-333");
+        compare(list.currentIndex, 1);
+        tryVerify(() => {
+            const body = chat.markedPost;
+            const rect = body.positionToRectangle(body.selectionStart);
+            const y = body.mapToItem(list, 0, rect.y).y;
+            return y >= -1 && y + rect.height <= list.height + 1;
+        });
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !finder.visible && composer.activeFocus);
+        compare(composer.cursorPosition, 3);
+        compare(composer.text, "Private draft MATCH-333");
+        list.forceActiveFocus();
+        keyClick(Qt.Key_C, Qt.ControlModifier);
+        compare(AppController.clipboardPlainText().replace(/\r/g, ""), log);
+        keyClick(Qt.Key_Return);
+        compare(chat.thread, posts[1].id);
+        receive([posts[1]]);
+        composer.text = "Reply draft";
+        composer.cursorPosition = 4;
+        const permission = findChild(chat, "mattermost-permission");
+        permission.checked = true;
+        chat.stage();
+        verify(chat.confirm);
+        keyClick(Qt.Key_Escape);
+        verify(chat.visible && !chat.confirm && !permission.checked);
+        compare(chat.thread, posts[1].id);
+        keyClick(Qt.Key_Escape);
+        verify(chat.visible);
+        compare(chat.thread, "");
+        receive(posts);
+        tryCompare(list, "currentIndex", 1);
+        compare(composer.text, "Private draft MATCH-333");
+        chat.openThread(posts[1]);
+        compare(composer.text, "Reply draft");
+        compare(composer.cursorPosition, 4);
+        chat.close();
+    }
+
+    function test_return_to_an_older_chat_message_keeps_its_place_only_in_the_same_channel() {
+        const id = person("Paginated conversation", "");
+        const chat = createTemporaryQmlObject('import TodoCpp; MattermostConversation { }', host);
+        const route = { id: "local", personId: id, peer: "peer", owner: "owner", login: "anna",
+            host: "https://example.invalid", type: "D", channel: "local", reason: "offline" };
+        const posts = Array.from({length: 70}, (_, n) => ({
+            id: "post-" + n, root: "post-" + n, date: new Date(), author: "Anna", attachments: 0,
+            message: n === 5 ? Array.from({length: 160}, (_, i) => "line " + i).join("\n") : "message " + n
+        }));
+        const receive = (data, action = "read", before = "more", account = "me") => {
+            chat.action = action;
+            chat.received("local", {code: "read", account, posts: data, before});
+        };
+        chat.showFor(route, "");
+        tryVerify(() => chat.opened);
+        const list = findChild(chat, "mattermost-posts");
+        const composer = findChild(chat, "mattermost-composer");
+        receive(posts.slice(30, 60));
+        receive(posts.slice(0, 30), "older", "older-page");
+        tryCompare(list, "count", 60);
+        list.forceActiveFocus();
+        list.currentIndex = 5;
+        list.positionViewAtIndex(5, ListView.Beginning);
+        waitForRendering(list);
+        list.contentY += 900;
+        const offset = list.itemAtIndex(5).y - list.contentY;
+        verify(offset < -500);
+        composer.text = "draft in channel";
+        keyClick(Qt.Key_Return);
+        compare(chat.thread, posts[5].id);
+        receive([posts[5]]);
+        composer.text = "draft in thread";
+        keyClick(Qt.Key_Escape);
+        compare(chat.thread, "");
+        receive(posts.slice(37, 67));
+        tryCompare(list, "count", 67);
+        tryCompare(list, "currentIndex", 5);
+        tryVerify(() => !!list.itemAtIndex(5) && Math.abs(list.itemAtIndex(5).y - list.contentY - offset) < 2);
+        compare(composer.text, "draft in channel");
+        compare(chat.before, "older-page");
+        keyClick(Qt.Key_Return);
+        receive([posts[5]]);
+        compare(composer.text, "draft in thread");
+        keyClick(Qt.Key_Escape);
+        receive(posts.slice(37, 67));
+        list.currentIndex = 54;
+        keyClick(Qt.Key_Return);
+        compare(chat.thread, posts[54].id);
+        receive([posts[54]]);
+        keyClick(Qt.Key_Escape);
+        // A message removed while we were in the thread is absent from
+        // the refreshed page. Keep the older pages and land on the newest.
+        receive(posts.slice(38, 68).filter(post => post.id !== posts[54].id));
+        tryCompare(list, "count", 67);
+        compare(chat.posts[list.currentIndex].id, posts[67].id);
+        verify(!chat.posts.some(post => post.id === posts[54].id));
+        keyClick(Qt.Key_Return);
+        receive([posts[67]]);
+        keyClick(Qt.Key_Escape);
+        receive(posts.slice(38, 68), "read", "new-page", "another-account");
+        tryCompare(list, "count", 30);
+        compare(chat.posts[0].id, posts[38].id);
+        compare(chat.before, "new-page");
+        chat.close();
+    }
+
+    function test_picker_refresh_rejects_a_deleted_recipient() {
+        const id = person("Pingprobe Lookup", "Review in progress");
+        const picker = createTemporaryQmlObject('import TodoCpp; PersonPicker { pickOnly: true }', host);
+        const picked = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "personPicked" }', host);
+        picked.target = picker;
+        picker.open_();
+        tryCompare(picker, "opened", true);
+        const field = findChild(picker, "person-picker-search");
+        field.text = "@" + id;
+        tryVerify(() => picker.matches.length && picker.matches[0].personId === id);
+        AppController.deletePerson(id);
+        picker._accept();
+        compare(picked.count, 0);
+        verify(picker.visible);
+        compare(field.text, "@" + id);
+        verify(!AppController.personById(id).id);
+        picker.close();
+    }
+
     function test_open_an_imported_channel_contact_without_creating_a_question() {
         const previous = AppController.docsState;
         const activeId = person("Pingprobe Existing", "Do not replace");
@@ -305,8 +684,18 @@ TestCase {
             compare(AppController.openPings().length, before);
             compare(dlg.conversations.length, 2);
             verify(dlg.conversations.every(t => !!t.reason), "offline contacts must never start a request");
+            compare(dlg.visibleConversations.length, 1, "one offline notice per account");
             compare(findChild(dlg, "people-dialog-list").currentIndex, -1);
             compare(AppController.personById(activeId).question, "Do not replace");
+            const settings = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "trackerSettingsRequested" }', host);
+            settings.target = AppController;
+            const button = findChild(dlg, "people-chat-settings");
+            verify(button.visible);
+            button.clicked();
+            compare(settings.count, 1);
+            compare(settings.signalArguments[0][0], "mattermost");
+            compare(settings.signalArguments[0][1], "int-connection-mattermost");
+            tryVerify(() => !dlg.visible);
         } finally {
             picker.close();
             dlg.close();
@@ -344,6 +733,56 @@ TestCase {
             dlg.close();
             for (const taskId of tasks) AppController.deleteTask(taskId);
         }
+    }
+
+    function test_people_reopen_by_identity_and_remove_only_the_reminder() {
+        const one = person("Pingprobe Mirror", "First");
+        const two = person("Pingprobe Mirror", "Second");
+        verify(one !== two);
+        verify(AppController.setReplyOwed(two, AppController.activeProfileId, true));
+        const dlg = createTemporaryQmlObject('import TodoCpp; PeopleDialog { }', host);
+        dlg.showFor(two);
+        tryCompare(dlg, "opened", true);
+        compare(findChild(dlg, "people-dialog-wrote").text, I18n.t("people.answered"));
+        compare(dlg.current.question, "Second");
+        dlg.close();
+        tryCompare(dlg, "visible", false);
+        dlg.showFor("");
+        tryCompare(dlg, "opened", true);
+        compare(dlg.currentId, two);
+        findChild(dlg, "people-dialog-list").forceActiveFocus();
+        keyClick(Qt.Key_Delete);
+        compare(AppController.personById(one).state, "todo");
+        compare(AppController.personById(two).state, "idle");
+        compare(AppController.personById(two).question, "Second");
+        AppController.undo();
+        tryVerify(() => AppController.personById(two).replyOwed);
+        dlg.close();
+    }
+
+    function test_person_menu_confirms_the_exact_contact_and_detects_a_changed_question() {
+        const id = person("Pingprobe Name", "Old question");
+        const menu = createTemporaryQmlObject('import TodoCpp; PersonMenu { }', host);
+        menu.openFor({ id });
+        tryCompare(menu, "opened", true);
+        const item = findChild(menu, "person-menu-delete");
+        item.triggered();
+        menu.close();
+        const prompt = menu.confirmation;
+        tryCompare(prompt, "opened", true);
+        verify(prompt.fact.includes(id) && prompt.fact.includes("Old question"));
+        keyClick(Qt.Key_Escape);
+        tryCompare(prompt, "visible", false);
+        verify(!!AppController.personById(id).id);
+        menu.openFor({ id });
+        tryCompare(menu, "opened", true);
+        const draft = AppController.personById(id);
+        draft.question = "More recent";
+        verify(AppController.savePerson(draft));
+        item.triggered();
+        verify(!prompt.visible);
+        compare(AppController.personById(id).question, "More recent");
+        menu.close();
     }
 
     function test_people_dialog_shows_the_person_and_the_wait() {
@@ -417,6 +856,51 @@ TestCase {
         AppController.setPersonState(id, "todo");
         compare(AppController.personById(id).state, "todo");
         verify(AppController.openPings().some(p => p.id === id));
+    }
+
+    function test_reading_a_review_is_local_to_its_profile_and_project() {
+        const home = AppController.activeProfileId;
+        const url = "https://gitlab.example.test/core/payments/-/merge_requests/481";
+        const second = url.replace("core/", "other/");
+        const raw = JSON.stringify([{id: "d1", individual_note: false, notes: [
+            {id: 44, type: "DiffNote", body: "Approved?", author: {username: "guest"},
+             created_at: new Date(Date.now() - 1800000).toISOString(), system: false, resolvable: true, resolved: false}]}]);
+        const seed = target => AppController.setMrThreadsForTest("gitlab", target, "Invoice", "me", ["guest"], "me", raw);
+        AppController.clearMrThreadsForTest();
+        let fresh = "";
+        try {
+            verify(seed(url));
+            verify(seed(second));
+            const rows = AppController.mrReviewPings();
+            compare(rows.length, 2);
+            const opened = rows.find(row => row.url === url);
+            compare(opened.profileId, home);
+            compare(opened.provider, "gitlab");
+            compare(opened.project, "core/payments");
+            compare(opened.state, "replied");
+            AppController.markPingRead("r:" + opened.key, opened.at);
+            compare(AppController.mrReviewPings().length, 1);
+            const left = AppController.mrReviewPings()[0];
+            compare(left.url, second);
+            fresh = AppController.createProfile("Pingprobe mirror " + Date.now());
+            verify(!!fresh);
+            AppController.clearMrThreadsForTest();
+            verify(seed(url));
+            verify(seed(second));
+            const other = AppController.mrReviewPings();
+            compare(other.length, 2, "server and reviewer are the same in a different profile");
+            verify(other.every(row => row.key !== opened.key && row.profileId === fresh));
+            AppController.markPingRead("r:" + left.key, left.at);
+            compare(AppController.mrReviewPings().length, 2);
+            AppController.activeProfileId = home;
+            AppController.clearMrThreadsForTest();
+            verify(seed(second));
+            compare(AppController.mrReviewPings().length, 1, "stale read request must also leave the original profile alone");
+        } finally {
+            AppController.activeProfileId = home;
+            AppController.clearMrThreadsForTest();
+            if (fresh) AppController.deleteProfile(fresh);
+        }
     }
 
     // The reviewers of my own request, as the forge says (dogfood

@@ -25,7 +25,8 @@ Rectangle {
         const n = root.statusName;
         if (n.length > 1 && n === n.toUpperCase() && n !== n.toLowerCase()) {
             const w = n.toLowerCase();
-            return w.charAt(0).toUpperCase() + w.slice(1).replace(/\bqa\b/g, "QA");
+            return String(w.charAt(0).toUpperCase() + w.slice(1))
+                .replace(/\b(qa|uat|ci|cd|api|sre)\b/gi, part => part.toUpperCase());
         }
         return n;
     }

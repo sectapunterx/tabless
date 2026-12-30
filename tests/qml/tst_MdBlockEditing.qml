@@ -120,7 +120,8 @@ TestCase {
         keySequence(StandardKey.SelectAll);
         compare(ed.editor.selectedText, "First paragraph with **bold** words.");
         keySequence(StandardKey.SelectAll);
-        compare(ed.editor.text, tc.sample.replace(/\n+$/, ""));
+        compare(ed.editor.text, tc.sample, "Select All includes the final newline");
+        compare(ed.editor.selectedText, tc.sample);
         compare(ed.editor.selectionStart, 0);
         compare(ed.editor.selectionEnd, ed.editor.length);
         // Leaving puts every block back as it was.

@@ -144,6 +144,8 @@ QVector<FieldSpec> publicOAuthAppFields() {
 ProviderDescriptor github() {
   ProviderDescriptor d;
   d.id = QStringLiteral("github");
+  d.writesComments = true;
+  d.createsTickets = true;
   d.displayName = QStringLiteral("GitHub");
   d.color = QStringLiteral("#5a6371");
   d.icon = QStringLiteral("GH");
@@ -207,6 +209,8 @@ ProviderDescriptor github() {
 ProviderDescriptor gitlab() {
   ProviderDescriptor d;
   d.id = QStringLiteral("gitlab");
+  d.writesComments = true;
+  d.createsTickets = true;
   d.displayName = QStringLiteral("GitLab");
   d.color = QStringLiteral("#e2683c");
   d.icon = QStringLiteral("▲");
@@ -593,6 +597,8 @@ ProviderDescriptor bitbucket() {
 ProviderDescriptor jira() {
   ProviderDescriptor d;
   d.id = QStringLiteral("jira");
+  d.writesComments = true;
+  d.createsTickets = true;
   d.displayName = QStringLiteral("Jira");
   d.color = QStringLiteral("#5aa3e6");
   d.icon = QStringLiteral("J");

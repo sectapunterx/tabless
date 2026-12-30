@@ -21,6 +21,7 @@ Item {
     objectName: "md-live-preview"
 
     required property QQC.TextArea editor
+    required property MarkdownEditorController controller
     // Optional enclosing Flickable: when given, decorations are windowed to
     // the visible viewport (+ overscan) rather than built for the whole note.
     property Flickable flickable: null
@@ -58,6 +59,28 @@ Item {
     property int findCurrent: -1
 
     readonly property alias highlighter: hl
+    // The control performs the native edit. Its syntax highlighter only
+    // steps over line spacing or indent changes made between user edits.
+    function textHistory(redo: bool): bool {
+        if (root.readOnly || root.editor.readOnly || root.editor.inputMethodComposing) return false;
+        if (redo) {
+            if (!root.editor.canRedo) return false;
+            root.editor.redo();
+            hl.passLayoutHistory(true);
+        } else {
+            if (!root.editor.canUndo) return false;
+            hl.passLayoutHistory(false);
+            root.editor.undo();
+        }
+        return true;
+    }
+    function historyKey(event): bool {
+        const redo = event.matches(StandardKey.Redo);
+        if (!redo && !event.matches(StandardKey.Undo)) return false;
+        if (!root.textHistory(redo)) return false;
+        event.accepted = true;
+        return true;
+    }
     // A task reference reads as its key in a pill (a-05), so the key is
     // what is drawn over "#APP-1" and what its hidden source is as wide as.
     readonly property var _ticketLabels: AppController.taskKeys
@@ -202,6 +225,7 @@ Item {
         onImageSized: (src, w, h) => root._figureSeen(src, w, h)
         visible: root.rich && root.editor.visible
         tasksClickable: !root.readOnly
+        controller: root.controller
         decorations: root.decorations
         metrics: root.metrics
         revealStart: hl.revealStart
@@ -241,8 +265,10 @@ Item {
 
     // The link under a point of the editor, "" for none.
     function linkAt(x: real, y: real): string {
-        return hl.linkAtPosition(root.editor.positionAt(x, y));
+        return root.linkAtPosition(root.editor.positionAt(x, y));
     }
+    function linkAtPosition(pos) { return hl.linkAtPosition(pos); }
+    function openMarkdownTarget(link: string) { root.open(link); }
 
     // As MdView opens a link it draws.
     function open(link: string) {
@@ -261,7 +287,7 @@ Item {
             return;
         }
         if (/^attachments\/[0-9a-f]{32}\.(png|jpe?g|gif|webp|bmp)$/.test(link) && root.openImage(link)) return;
-        if (attOpener.openLink(link)) return;
+        if (attOpener.openLink(link, () => root.editor.text)) return;
         linkConfirm.openLink(link);
     }
 
@@ -316,39 +342,7 @@ Item {
         displayFamily: root.rich ? Theme.fontDisplay : ""
         ticketTitles: root.rich ? root._ticketLabels : ({})
         metrics: root.metrics
-        palette: ({
-            text:          Theme.text,
-            strong:        Theme.textStrong,
-            dim:           Theme.textMuted,
-            // Quiet: list numbers, quote bars and links in the text's own
-            // colour; colour is for what asks for an action.
-            accent:        root.quiet ? Theme.text : Theme.accent,
-            // …but a link of a tracker's text in its own colour, so it
-            // reads as one (dogfood 2026-10-30 #10); a note's links as before.
-            link:          Theme.link,
-            code:          Theme.code,
-            // code in a line and <kbd>: drawn, the text's colour on its
-            // pill (a-06, b-02); as source, the theme's own colour.
-            inlineCode:    root.rich ? Theme.text : Theme.accent,
-            codeBg:        Theme.codeBg,
-            mention:       root.quiet ? Theme.text : Theme.mention,
-            ticket:        Theme.ticket,
-            wiki:          root.quiet ? Theme.text : Theme.mdTicket,
-            tag:           Theme.tag,
-            // Formulas in the theme's own colour, as code is.
-            math:          Theme.accent,
-            highlightBg:   Theme.highlightBg,
-            keyword:       root.quiet ? Theme.synQuietKeyword : Theme.synKeyword,
-            type:          root.quiet ? Theme.synQuietPlain : Theme.synType,
-            builtin:       root.quiet ? Theme.synQuietPlain : Theme.synBuiltin,
-            comment:       root.quiet ? Theme.synQuietComment : Theme.synComment,
-            string:        root.quiet ? Theme.synQuietString : Theme.synString,
-            number:        root.quiet ? Theme.synQuietPlain : Theme.synNumber,
-            quiet:         root.quiet,
-            // A log's levels (APP-315).
-            error:         Theme.danger,
-            warn:          Theme.warning
-        })
+        palette: Theme.editorPalette(root.quiet, root.rich)
     }
     // Wired here, not bound: a binding can fire before the text area's
     // document is ready.

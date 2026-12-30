@@ -16,6 +16,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -1101,6 +1102,84 @@ TEST(KnowCodeHighlight, AHashInsideABashStringIsNotAComment) {
   EXPECT_TRUE(formatAt(doc, 27).fontItalic()) << "the real comment";
 }
 
+TEST(KnowCodeHighlight, LiteralAndCommentSpansKeepEarlierRuleOrderingAndOffsets) {
+  // Golden spans from the original left-to-right scanner. An earlier opener masks
+  // the other rules, and a comment after a string keeps its original lookbehind.
+  using Kind = CodeHighlighter::Kind;
+  const auto check = [](const QString& language, const QString& text, const QStringList& expected) {
+    SCOPED_TRACE(language.toStdString());
+    QStringList actual;
+    qsizetype last = 0;
+    for(const auto& span : CodeHighlighter::spans(text, language)) {
+      if(span.kind != Kind::String && span.kind != Kind::Comment) {
+        continue;
+      }
+      EXPECT_GE(span.start, last);
+      last = span.start + span.length;
+      const auto part = text.mid(span.start, span.length);
+      actual.append((span.kind == Kind::String ? QStringLiteral("S:") : QStringLiteral("C:")) + part);
+    }
+    EXPECT_EQ(actual, expected);
+  };
+  check("sh", R"x(echo a#not "#data" # comment 'x')x", {R"x(S:"#data")x", "C:# comment 'x'"});
+  check("sh", R"x("a"#not 'b' # end)x", {R"x(S:"a")x", "S:'b'", "C:# end"});
+  check("cpp", "/* \"a\"\n// b */ \"// ok\" // 'c'", {"C:/* \"a\"\n// b */", "S:\"// ok\"", "C:// 'c'"});
+  check("python", "'''#x\ny''' 'z' # \"w\"", {"S:'''#x\ny'''", "S:'z'", "C:# \"w\""});
+  check("sql", "'It''s -- OK' -- tail", {"S:'It''s -- OK'", "C:-- tail"});
+  check("js", R"x("a\"//b" 'c' /* x */ // tail)x", {R"x(S:"a\"//b")x", "S:'c'", "C:/* x */", "C:// tail"});
+  check("json", R"x({"path":"/* text */"})x", {R"x(S:"path")x", R"x(S:"/* text */")x"});
+  check("unknown", "'abc' // xyz", {});
+}
+
+TEST(KnowCodeHighlight, MinifiedCodeKeepsEveryTokenIncludingTheFinalComment) {
+  constexpr int count = 10000;
+  const auto code = QStringLiteral("'ab',").repeated(count) + QStringLiteral("// done");
+  const auto spans = CodeHighlighter::spans(code, QStringLiteral("js"));
+  ASSERT_EQ(spans.size(), count + 1);
+  for(int n = 0; n < count; ++n) {
+    EXPECT_EQ(spans.at(n).start, n * 5);
+    EXPECT_EQ(spans.at(n).length, 4);
+    EXPECT_EQ(spans.at(n).kind, CodeHighlighter::Kind::String);
+  }
+  EXPECT_EQ(spans.last().start, count * 5);
+  EXPECT_EQ(spans.last().kind, CodeHighlighter::Kind::Comment);
+  for(int row = 0; row < 2000; ++row) {
+    const auto data = CodeHighlighter::spans(QStringLiteral("'ab' // x"), QStringLiteral("js"));
+    ASSERT_EQ(data.size(), 2);
+    EXPECT_EQ(data.front().kind, CodeHighlighter::Kind::String);
+    EXPECT_EQ(data.back().start, 5);
+    EXPECT_EQ(data.back().kind, CodeHighlighter::Kind::Comment);
+  }
+}
+
+TEST(KnowCodeHighlight, PanDenseUnwrappedCodeKeepsTheWholeTextAndTheCorrectTokens) {
+  QTextDocument doc;
+  CodeHighlighter highlighter;
+  highlighter.setLanguage(QStringLiteral("js"));
+  highlighter.setUnwrappedViewport(QRectF(0, 0, 500, 1));
+  highlighter.setDocument(&doc);
+  const auto text = QStringLiteral("'ab',").repeated(2000) + QStringLiteral("// final");
+  doc.setPlainText(text);
+  highlighter.rehighlight();
+  EXPECT_LT(doc.firstBlock().layout()->formats().size(), 256);
+  EXPECT_FALSE(formatAt(doc, text.size() - 1).fontItalic());
+  QTextLayout layout(text, doc.defaultFont());
+  layout.beginLayout();
+  auto line = layout.createLine();
+  ASSERT_TRUE(line.isValid());
+  line.setNumColumns(static_cast<int>(text.size()));
+  layout.endLayout();
+  const auto end = line.cursorToX(static_cast<int>(text.size()));
+  highlighter.setUnwrappedViewport(QRectF(end - 500, 0, 500, 1));
+  QCoreApplication::processEvents();
+  EXPECT_TRUE(formatAt(doc, text.size() - 1).fontItalic());
+  EXPECT_LT(doc.firstBlock().layout()->formats().size(), 256);
+  EXPECT_EQ(doc.toPlainText(), text);
+  highlighter.setUnwrappedViewport({});
+  QCoreApplication::processEvents();
+  EXPECT_GE(doc.firstBlock().layout()->formats().size(), 2000);
+}
+
 TEST(KnowCodeHighlight, LanguageNamesAreCaseInsensitiveWithAliases) {
   EXPECT_EQ(CodeHighlighter::canonicalLanguage(QStringLiteral("C++")), QStringLiteral("cpp"));
   EXPECT_EQ(CodeHighlighter::canonicalLanguage(QStringLiteral("YML")), QStringLiteral("yaml"));
@@ -1340,6 +1419,54 @@ TEST_F(KnowAuditTest, RetargetingUsesTheChosenRootAliasButNeverItsSiblings) {
   ASSERT_EQ(review(id, QStringLiteral("pull"), info.value("token").toString()).value("state").toString(), QStringLiteral("pulled"));
   EXPECT_EQ(app_->notes()->items().first().vaultPath, QStringLiteral("new.md"));
   EXPECT_EQ(app_->noteBody(id), QStringLiteral("one"));
+}
+
+TEST_F(KnowAuditTest, VaultReviewAndExportStayWithTheOriginalTeam) {
+  const QString owner = app_->activeProfileId();
+  writeFile(QStringLiteral("vault/Team.md"), "Source document");
+  app_->importNotesFolder(url(QStringLiteral("vault")));
+  ASSERT_EQ(app_->notes()->rowCount(), 1);
+  const QString id = app_->notes()->items().first().id;
+  app_->setActiveNoteId(id);
+  const auto inspected = review(id);
+  ASSERT_EQ(inspected.value("state").toString(), QStringLiteral("same"));
+  const auto token = inspected.value("token").toString();
+  ASSERT_EQ(review(id, QStringLiteral("watch"), token).value("state").toString(), QStringLiteral("watching"));
+  const auto next = review(id).value("token").toString();
+  QSignalSpy exported(app_.get(), &AppController::notesExportReady);
+  app_->requestNotesExport(url(), QStringLiteral("team-copy"), {});
+  const QString other = app_->duplicateProfile(owner, QStringLiteral("Other notebook"));
+  ASSERT_FALSE(other.isEmpty());
+  ASSERT_NE(other, owner);
+  ASSERT_EQ(app_->activeProfileId(), other);
+  EXPECT_EQ(app_->noteBody(id), QStringLiteral("Source document"));
+  EXPECT_TRUE(app_->requestVaultFile(id, QStringLiteral("watch"), next).isEmpty());
+  EXPECT_TRUE(app_->vaultReviewPage(next, 1).isEmpty());
+  app_->setNoteBody(id, QStringLiteral("Other team's document"));
+  ASSERT_TRUE(!exported.isEmpty() || exported.wait(10000));
+  const auto summary = exported.takeFirst().at(0).toMap();
+  EXPECT_EQ(summary.value("profileId").toString(), owner);
+  ASSERT_EQ(summary.value("written").toInt(), 1);
+  const QDir output(summary.value("folder").toString());
+  const auto files = output.entryList({QStringLiteral("*.md")}, QDir::Files);
+  ASSERT_EQ(files.size(), 1);
+  EXPECT_TRUE(readFile(output.filePath(files.first())).contains(QStringLiteral("Source document")));
+  ASSERT_TRUE(QTest::qWaitFor([&] {
+    return app_->vaultFileInfo(id).contains("watching");
+  }));
+  EXPECT_FALSE(app_->vaultFileInfo(id).value("watching").toBool());
+  writeFile(QStringLiteral("vault/Team.md"), "Edited in the IDE");
+  app_->setActiveProfileId(owner);
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app_->noteBody(id) == QStringLiteral("Edited in the IDE");
+      },
+      10000));
+  app_->stopVaultWatch(id);
+  app_->setActiveProfileId(other);
+  EXPECT_EQ(app_->noteBody(id), QStringLiteral("Other team's document"));
+  app_->setActiveProfileId(owner);
+  app_->deleteProfile(other);
 }
 
 TEST_F(KnowAuditTest, WatchingReceivesEditsAndRenamedFilesRequireAnExplicitLocation) {
@@ -1612,6 +1739,37 @@ TEST(ChecklistItems, IgnoreLinkedItemsAndExamplesInNestedFences) {
   const auto items = heap::notes::extractActionItems(body);
   ASSERT_EQ(items.size(), 1);
   EXPECT_EQ(items.first().text, QStringLiteral("New"));
+}
+
+TEST_F(KnowAuditTest, WorkbookErrorsFollowTheUiLanguageAndKeepTheOriginalAttachment) {
+  const auto language = app_->language();
+  const QString name = QStringLiteral("results.xlsx");
+  const QByteArray original = "name,value\nlocal,42\n";
+  writeFile(name, original);
+  app_->setLanguage(QStringLiteral("ru"));
+  const auto preview = table(url(name));
+  const QString ru = preview.value("error").toString();
+  EXPECT_TRUE(ru.contains(QStringLiteral("распознать книгу XLSX")));
+  EXPECT_TRUE(preview.value("canAttach").toBool());
+  const auto snapshot = preview.value("snapshot");
+  ASSERT_TRUE(snapshot.isValid());
+  writeFile(name, "later text");
+  app_->setLanguage(QStringLiteral("en"));
+  const auto en = table(snapshot).value("error").toString();
+  EXPECT_TRUE(en.contains(QStringLiteral("XLSX workbook")));
+  EXPECT_FALSE(en.contains(QStringLiteral("zip archive")));
+  const auto attachment = table(snapshot, {{"fileOnly", true}}, true);
+  const auto id = attachment.value("attachmentId").toString();
+  ASSERT_FALSE(id.isEmpty());
+  EXPECT_EQ(readFile(app_->attachmentPath(id)).toUtf8(), original);
+  EXPECT_EQ(app_->attachmentPreview(id).value("error").toString(), en);
+  app_->setLanguage(QStringLiteral("ru"));
+  EXPECT_EQ(app_->attachmentPreview(id).value("error").toString(), ru);
+
+  // An empty ZIP has no workbook and yields no reader diagnostic.
+  writeFile(name, QByteArray("PK\x05\x06") + QByteArray(18, '\0'));
+  EXPECT_TRUE(table(url(name)).value("error").toString().contains(QStringLiteral("листов")));
+  app_->setLanguage(language);
 }
 
 TEST_F(KnowAuditTest, TablePreviewMatchesMarkdownAndOriginalAttachment) {

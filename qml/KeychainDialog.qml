@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import TodoCpp
 
 // Retry only after closing the previous card. A fast failure can then open
@@ -10,6 +11,8 @@ SmallDialog {
     property bool reading: false
     property bool retry: false
 
+    width: Theme.popupWidth(Theme.px(428), Overlay.overlay)
+    onOpened: retryButton.forceActiveFocus(Qt.TabFocusReason)
     eyebrow: I18n.t("keychain.eyebrow")
     title: I18n.t(reading ? "keychain.readTitle" : "keychain.title").arg(accountName)
     fact: I18n.t(reading ? "keychain.readFact" : "keychain.fact").arg(AppController.keychainName())
@@ -28,6 +31,7 @@ SmallDialog {
             onClicked: root.close()
         },
         PillButton {
+            id: retryButton
             objectName: "keychain-retry"
             text: I18n.t("keychain.retry")
             primary: true

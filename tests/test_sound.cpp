@@ -453,6 +453,39 @@ TEST_F(SoundWiring, OffByDefault) {
   EXPECT_EQ(allRequests(), before);
 }
 
+TEST_F(SoundWiring, NotificationSwitchRespectsVolumeQuietHoursAndMeetingSettings) {
+  setGroupKey("notifications", "desktopNotif", false);
+  setGroupKey("notifications", "soundOnPing", true);
+  const int alerts = requests(SoundCue::Refuse);
+  const int reminders = requests(SoundCue::MeetCall);
+  app_->notification("CI", "failed", "ci");
+  EXPECT_EQ(requests(SoundCue::Refuse), alerts);
+  setSoundEnabled(true);
+  app_->notification("CI", "passed", "ciPassed");
+  EXPECT_EQ(requests(SoundCue::Refuse), alerts);
+  app_->notification("CI", "failed", "ci");
+  EXPECT_EQ(requests(SoundCue::Refuse), alerts + 1);
+  setGroupKey("sound", "meetingChimes", false);
+  app_->notification("Meeting", "now", "meeting");
+  EXPECT_EQ(requests(SoundCue::MeetCall), reminders);
+  app_->notification("Standup", "now", "standup");
+  EXPECT_EQ(requests(SoundCue::MeetCall), reminders + 1);
+  setGroupKey("sound", "volume", 0);
+  app_->notification("CI", "failed", "ci");
+  EXPECT_EQ(requests(SoundCue::Refuse), alerts + 1);
+  setGroupKey("sound", "volume", 50);
+  setGroupKey("notifications", "soundOnPing", false);
+  app_->notification("CI", "failed", "ci");
+  EXPECT_EQ(requests(SoundCue::Refuse), alerts + 1);
+  setGroupKey("notifications", "soundOnPing", true);
+  setGroupKey("notifications", "quietHours", true);
+  setGroupKey("notifications", "quietFrom", QTime::currentTime().addSecs(-3600).toString("HH:mm"));
+  setGroupKey("notifications", "quietTo", QTime::currentTime().addSecs(3600).toString("HH:mm"));
+  app_->notification("Standup", "now", "standup");
+  EXPECT_EQ(requests(SoundCue::MeetCall), reminders + 1);
+  setGroupKey("notifications", "soundOnPing", false);
+}
+
 TEST_F(SoundWiring, UserMoveToDoneAsksOnce) {
   setSoundEnabled(true);
   const int before = requests(SoundCue::Done);

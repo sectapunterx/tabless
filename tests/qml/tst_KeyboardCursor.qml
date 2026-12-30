@@ -130,6 +130,100 @@ TestCase {
         return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
     }
 
+    function test_classic_calendar_has_one_owner_for_each_ctrl_arrow_data() {
+        return ["day", "week", "month"].map(view => ({ tag: view, view: view }));
+    }
+
+    function test_classic_calendar_has_one_owner_for_each_ctrl_arrow(data) {
+        const scheme = AppController.keymapScheme;
+        try {
+            AppController.keymapScheme = "classic";
+            const v = openView(data.view);
+            v.clearCursor();
+            keyClick(Qt.Key_Down);
+            tryCompare(v, "cursorTaskId", "KCUR-1");
+            verify(!tc.win._keyLive("board.moveDown"));
+            verify(tc.win._keyLive("cal.taskTimeLater"));
+            const initial = task().scheduledAt.getTime();
+            keyClick(Qt.Key_Down, Qt.ControlModifier);
+            tryVerify(() => task().scheduledAt.getTime() === initial + Theme.snapMinutes * 60000);
+            keyClick(Qt.Key_Up, Qt.ControlModifier);
+            tryVerify(() => task().scheduledAt.getTime() === initial);
+            const nextDay = new Date(initial);
+            nextDay.setDate(nextDay.getDate() + 1);
+            keyClick(Qt.Key_Right, Qt.ControlModifier);
+            tryVerify(() => task().scheduledAt.getTime() === nextDay.getTime());
+            tryCompare(v, "cursorTaskId", "KCUR-1");
+            keyClick(Qt.Key_Left, Qt.ControlModifier);
+            tryVerify(() => task().scheduledAt.getTime() === initial);
+            AppController.keymapScheme = "vim";
+            verify(tc.win._keyLive("board.moveDown"), "Shift+J remains separate from Ctrl+Down");
+        } finally {
+            AppController.keymapScheme = scheme;
+        }
+    }
+
+    function test_classic_cursor_can_open_the_tracker_and_archive_on_today() {
+        const scheme = AppController.keymapScheme;
+        try {
+            AppController.keymapScheme = "classic";
+            const view = openView("today");
+            view.clearCursor();
+            keyClick(Qt.Key_Down);
+            tryCompare(view, "cursorTaskId", "KCUR-1");
+            // This local task deliberately has no URL. A dispatch reaches
+            // the no-link receipt without asking the OS to open a browser.
+            verify(!task().externalUrl && !(task().ticket && task().ticket.url));
+            const toast = byName("toast");
+            // Keep the keymap-change notices from queueing the command's
+            // message behind earlier cases. This key is native, not QML.
+            toast.clear();
+            keyClick(Qt.Key_O, Qt.ControlModifier | Qt.ShiftModifier);
+            tryCompare(toast, "message", AppController.tr_("ticket.noLink"));
+            keyClick(Qt.Key_E, Qt.ControlModifier);
+            tryVerify(() => task().archived === true);
+        } finally {
+            AppController.keymapScheme = scheme;
+        }
+    }
+
+    function test_classic_f2_edits_the_checklist_row_before_the_document_title() {
+        const scheme = AppController.keymapScheme;
+        try {
+            AppController.keymapScheme = "classic";
+            const id = AppController.addChecklistItems("KCUR-1", "", "Check the pipeline");
+            verify(id.length > 0);
+            tc.win.openTask("KCUR-1");
+            const doc = byName("task-doc");
+            tryVerify(() => !!byName("cl-item-0", doc));
+            const row = byName("cl-item-0", doc);
+            row.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(row, "activeFocus", true);
+            keyClick(Qt.Key_F2);
+            const input = byName("cl-edit", row);
+            tryCompare(input, "activeFocus", true);
+            compare(input.text, "Check the pipeline");
+            keyClick(Qt.Key_Escape);
+            verify(doc.opened);
+            compare(task().title, "kcur probe task");
+        } finally {
+            AppController.keymapScheme = scheme;
+        }
+    }
+
+    function test_shift_arrows_and_range_bindings_require_a_supporting_view() {
+        const list = openView("list");
+        verify(tc.win._keyLive("board.selectDown"));
+        verify(!tc.win._keyLive("board.selectColumnLeft"));
+        verify(!tc.win._keyLive("board.cursorRight"));
+        const grid = openView("week");
+        verify(!tc.win._keyLive("selection.range"));
+        verify(!tc.win._keyLive("board.selectDown"));
+        verify(!tc.win._keyLive("board.collapseColumn"));
+        verify(tc.win._keyLive("board.cursorRight"));
+        verify(tc.win._keyLive("board.cardMenu"));
+    }
+
     // Week: j reaches the task, then the meeting (in the Russian layout too),
     // Enter opens what it is on, Shift L moves the task a day and the cursor
     // follows it, Ctrl Shift J stretches, Del deletes — each one Ctrl+Z.
@@ -273,6 +367,91 @@ TestCase {
         byName("schedule-input", pop.contentItem).text = "no";
         verify(pop.apply());
         tryVerify(function () { const t = task(); return !t.dueAt || isNaN(t.dueAt.getTime()); }, 2000);
+    }
+
+    function test_the_bell_edits_one_alarm_and_returns_to_the_initiating_view() {
+        const draft = AppController.reminderDraft("remind me to inspect the KCURALARM report", new Date(), "none");
+        const at = new Date(tc.day);
+        at.setHours(14, 37, 0, 0);
+        draft.remindAt = at;
+        verify(AppController.saveTask(draft));
+        tc.tasks.push(draft.id);
+        const oldSearch = tc.win.searchText;
+        const oldGroup = tc.win.listGroupBy;
+        const pop = popup("schedule-popup");
+        const picker = popup("schedule-date");
+        const input = byName("schedule-input", pop.contentItem);
+        function click(item) {
+            tryVerify(() => !!item && item.visible && item.width > 0 && item.height > 0);
+            waitForRendering(item);
+            mouseClick(item, item.width / 2, item.height / 2);
+        }
+        try {
+            const b = openView("board");
+            tc.win.searchText = "KCURALARM";
+            tryVerify(() => !!b._cardItem(draft.id));
+            const card = b._cardItem(draft.id);
+            waitForRendering(card);
+            const bell = byName("tc-reminder-edit", card);
+            verify(bell && bell.label.includes(I18n.fmtTime(at)));
+            click(bell);
+            tryCompare(pop, "opened", true);
+            verify(!!pop.reminder);
+            compare(pop.reminder.id, draft.id);
+            keyClick(Qt.Key_Tab);
+            tryCompare(picker, "opened", true);
+            verify(picker.requireTime);
+            compare(picker.hour, 14);
+            compare(picker.minute, 37);
+            keyClick(Qt.Key_Escape);
+            tryCompare(picker, "visible", false);
+            tryCompare(input, "activeFocus", true);
+            mouseClick(tc.win.contentItem, 40, 40, Qt.BackButton);
+            tryCompare(pop, "visible", false);
+            compare(AppController.currentView, "board");
+            compare(AppController.taskById(draft.id).remindAt.getTime(), at.getTime());
+            tryVerify(() => !tc.win._focusInPopup);
+            tc.win.focusActiveView();
+            keyClick(Qt.Key_Down);
+            tryVerify(() => tc.win._cursorTaskId() === draft.id);
+            keyClick(Qt.Key_S);
+            tryCompare(pop, "opened", true);
+            input.text = "tomorrow 20:11";
+            keyClick(Qt.Key_Return);
+            tryCompare(pop, "visible", false);
+            tryVerify(() => AppController.taskById(draft.id).remindAt.getMinutes() === 11);
+            tryVerify(() => byName("tc-reminder-time", b._cardItem(draft.id)).text.includes(
+                I18n.fmtTime(AppController.taskById(draft.id).remindAt)));
+            const task = AppController.taskById(draft.id);
+            verify(!task.scheduledHasTime && (!task.dueAt || isNaN(task.dueAt.getTime())));
+            tc.win.showTask(task);
+            const doc = byName("task-doc");
+            tryCompare(doc, "opened", true);
+            const chip = byName("task-doc-remind", doc);
+            wait(Theme.durMove + 30);
+            click(chip);
+            tryCompare(pop, "opened", true);
+            compare(pop.reminder.id, draft.id);
+            mouseClick(tc.win.contentItem, 40, 40, Qt.BackButton);
+            tryCompare(pop, "visible", false);
+            tryVerify(() => tc.win.activeFocusItem && tc.win.activeFocusItem.parent === chip);
+            verify(doc.opened);
+            keyClick(Qt.Key_Escape);
+            tryCompare(doc, "opened", false);
+            tc.win.listGroupBy = "flat";
+            const list = openView("list");
+            const rowBell = () => find(list, item => item.visible && item.objectName === "list-row-reminder-edit");
+            tryVerify(() => !!rowBell());
+            click(rowBell());
+            tryCompare(pop, "opened", true);
+            compare(pop.reminder.id, draft.id);
+            keyClick(Qt.Key_Escape);
+            tryCompare(pop, "visible", false);
+            compare(AppController.currentView, "list");
+        } finally {
+            tc.win.searchText = oldSearch;
+            tc.win.listGroupBy = oldGroup;
+        }
     }
 
     // Column order from the keyboard: Ctrl Shift L / H on a column header.
@@ -504,10 +683,41 @@ TestCase {
         }
     }
 
-    // Del on a repeating meeting (review 2026-10-19): Today had no menu for
-    // a meeting, so Del did nothing at all. Today says why and what to press;
-    // the week opens the meeting's own menu. The meeting stays either way.
-    function test_del_on_a_repeating_meeting_says_why() {
+    function test_event_menu_moves_focus_to_the_requested_field_data() {
+        return [
+            {tag: "time", view: "today", item: "move", field: "event-when"},
+            {tag: "link", view: "month", item: "link", field: "event-task-input"}
+        ];
+    }
+
+    function test_event_menu_moves_focus_to_the_requested_field(data) {
+        const scheme = AppController.keymapScheme;
+        try {
+            AppController.keymapScheme = "classic";
+            const v = openView(data.view);
+            v.clearCursor();
+            for (let i = 0; i < 8 && tc.win._cursorEventId() !== tc.events[0]; ++i) v.moveCursor(0, 1);
+            compare(tc.win._cursorEventId(), tc.events[0]);
+            keyClick(Qt.Key_F10, Qt.ShiftModifier);
+            const menu = v.meetingMenu;
+            tryCompare(menu, "opened", true);
+            const action = findChild(menu, menu.objectName + "-" + data.item);
+            verify(!!action && action.visible);
+            action.click();
+            const panel = byName("event-panel");
+            tryCompare(panel, "opened", true);
+            compare(panel.eventId, tc.events[0]);
+            tryCompare(byName(data.field, panel), "activeFocus", true);
+        } finally {
+            const panel = byName("event-panel");
+            if (panel && panel.opened) panel.close();
+            AppController.keymapScheme = scheme;
+        }
+    }
+
+    // Del and the context key offer the same occurrence actions in every
+    // calendar, even when the row is clipped in a month cell.
+    function test_repeating_meeting_menu_keeps_the_occurrence_in_every_view() {
         const ev = AppController.newEventDraft(15, tc.day);
         ev.title = "kcur del series";
         ev.date = tc.day;
@@ -521,21 +731,21 @@ TestCase {
             const e = id ? AppController.eventById(id) : null;
             return !!e && e.title === "kcur del series";
         };
-        for (const view of ["today", "week"]) {
+        for (const view of ["today", "day", "week", "month"]) {
             const v = openView(view);
+            v.clearCursor();
             for (let i = 0; i < 8 && !onSeries(); i++) keyClick(Qt.Key_J);
             verify(onSeries(), view + ": the cursor reached the series");
-            const toast = byName("toast");
-            keyClick(Qt.Key_Delete);
-            if (view === "today") {
-                tryVerify(function () { return toast.message === I18n.t("event.delSeries"); }, 2000, toast.message);
-            } else {
-                const menu = find(v, function (it) { return it.objectName === "week-event-menu"; })
-                             || (function () { const d = v.data; for (let i = 0; i < d.length; i++) if (d[i] && d[i].objectName === "week-event-menu") return d[i]; return null; })();
-                verify(menu !== null);
-                tryVerify(function () { return menu.opened; }, 2000, "the week opens the meeting's menu");
-                menu.close();
-                tryVerify(function () { return !menu.visible; });
+            const menu = v.meetingMenu;
+            for (const key of [Qt.Key_Delete, Qt.Key_Menu, Qt.Key_M]) {
+                keyClick(key);
+                tryCompare(menu, "opened", true);
+                compare(menu.occurrence.id, ev.id);
+                verify(sameDay(menu.occurrence.occurrenceDate, tc.day));
+                verify(menu.series);
+                keyClick(Qt.Key_Escape);
+                tryCompare(menu, "visible", false);
+                verify(onSeries(), view + ": dismissing the top menu keeps the cursor");
             }
             verify(AppController.eventById(ev.id).id === ev.id, view + ": the series is still there");
             closeAll();

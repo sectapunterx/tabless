@@ -148,6 +148,78 @@ TestCase {
         compare(String(Theme.danger), "#ff9087");
     }
 
+    function test_picker_stages_edits_and_escape_preserves_the_builtin() {
+        const ts = make();
+        ts.colorsOpen = true;
+        const filter = findChild(ts, "theme-token-filter");
+        filter.text = "danger";
+        waitForRendering(ts);
+        const button = findChild(ts, "theme-swatch-area-danger");
+        const picker = findChild(ts, "theme-picker");
+        verify(button && picker);
+        button.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        tryCompare(picker, "opened", true);
+        const hex = findChild(picker.contentItem, "cp-hex");
+        tryVerify(() => hex && hex.activeFocus);
+        const alpha = findChild(picker.contentItem, "cp-alpha");
+        alpha.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Left);
+        verify(picker.alpha < 1);
+        compare(ts.customs.length, 0);
+        keyClick(Qt.Key_Escape);
+        tryCompare(picker, "visible", false);
+        tryVerify(() => button.activeFocus);
+        compare(ts.customs.length, 0);
+        compare(String(Theme.danger), "#ff9087");
+        keyClick(Qt.Key_Return);
+        tryCompare(picker, "opened", true);
+        hex.text = "#80ABCDEF";
+        keyClick(Qt.Key_Return);
+        tryCompare(picker, "visible", false);
+        compare(ts.customs.length, 1);
+        compare(ts.current.colors.danger, "#80abcdef");
+        compare(ts.customs[0].from, "deepwater");
+    }
+
+    function test_filter_empty_clear_then_collapse_and_no_copy_for_unchanged_color() {
+        const ts = make();
+        ts.setToken("danger", "#FF9087");
+        compare(ts.customs.length, 0);
+        ts.colorsOpen = true;
+        const filter = findChild(ts, "theme-token-filter");
+        filter.text = "zz_no_such_color";
+        compare(ts.matchingTokens.length, 0);
+        filter.text = I18n.tLang(I18n.lang === "en" ? "ru" : "en", "theme.token.danger");
+        verify(ts.matchingTokens.some(t => t.key === "danger"));
+        verify(ts.cancelSettingsEdit());
+        compare(filter.text, "");
+        verify(ts.colorsOpen);
+        verify(ts.cancelSettingsEdit());
+        verify(!ts.colorsOpen);
+    }
+
+    function test_unique_rename_escape_and_cancel_delete() {
+        const ts = make();
+        const id = ts.duplicate("deepwater");
+        ts.rename("Night");
+        const second = ts.duplicate(id);
+        ts.rename("  night  ");
+        compare(ts._custom(second).name, "night (2)");
+        const name = findChild(ts, "theme-name");
+        name.forceActiveFocus(Qt.TabFocusReason);
+        name.text = "Pending name";
+        verify(name.cancelSettingsEdit());
+        const remove = findChild(ts, "theme-delete");
+        remove.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        tryVerify(() => remove.armed);
+        verify(remove.cancelSettingsEdit());
+        verify(!remove.armed);
+        compare(ts._custom(second).name, "night (2)");
+        compare(ts.customs.length, 2);
+    }
+
     function test_import_adds_a_theme_and_rejects_junk() {
         const ts = make();
         verify(!ts.importText("{ nope"));
@@ -165,6 +237,42 @@ TestCase {
         // tokens the file did not name come from heap. light
         compare(String(Theme.panel), "#ffffff");
         compare(Theme.dark, false);
+    }
+
+    function test_narrow_editor_keeps_labels_and_hex_fields_readable() {
+        const ts = make();
+        ts.duplicate("orchid");
+        ts.colorsOpen = true;
+        ts.width = Theme.px(172);
+        const get = name => findChild(ts, "theme-" + name);
+        const label = get("label-textOnAccent");
+        const hex = get("hex-textOnAccent");
+        tryVerify(() => label.visible && label.width >= ts.width - 1);
+        tryVerify(() => hex.mapToItem(label, 0, 0).y >= label.height - 1);
+        for (const id of ["gallery", "name", "import-field", "token-filter", "swatch-textOnAccent", "hex-textOnAccent", "reset-textOnAccent"]) {
+            const it = get(id);
+            tryVerify(() => it.width > 0 && it.mapToItem(ts, it.width, 0).x <= ts.width + 1, 1000, id);
+        }
+        ts.width = Theme.px(450);
+        tryVerify(() => label.mapToItem(hex, label.width, 0).x <= 0);
+    }
+
+    function test_import_keeps_card_navigation_and_meeting_colours() {
+        const ts = make();
+        const source = Presets.resolve("orchid", [], "dark");
+        verify(ts.importText(Presets.exportJson(source.id, [], source.base)));
+        for (const key of Presets.EXTRA_KEYS)
+            compare(ts.current.colors[key], source.colors[key], key);
+
+        // A legacy theme can deliberately derive the sidebar from bg2.
+        // Missing optional surfaces must not become those of another palette.
+        verify(ts.importText(JSON.stringify({name:"Legacy", colors:{bg2:"#091645", card:"invalid"}})));
+        compare(String(Theme.surfaceNav), "#091645");
+        for (const key of Presets.EXTRA_KEYS)
+            compare(ts.current.colors[key], undefined, key);
+        verify(ts.importText(JSON.stringify({name:"Partial", colors:{card:"#AAbbCC", meetingBg:"#7090BFaa"}})));
+        compare(ts.current.colors.card, "#aabbcc");
+        compare(ts.current.colors.meetingBg, "#7090bfaa");
     }
 
     function test_deleting_the_theme_in_a_slot_resets_that_slot() {

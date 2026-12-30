@@ -1,5 +1,20 @@
 .pragma library
 
+// Return the visible prefix and its code point count. Decode at most
+// two UTF-16 units per requested character, even for long pasted logs.
+function prefix(value, limit) {
+    let end = 0, count = 0;
+    while (count < limit && end < value.length) {
+        const unit = value.charCodeAt(end++);
+        if (unit >= 0xd800 && unit <= 0xdbff) {
+            const low = value.charCodeAt(end);
+            if (low >= 0xdc00 && low <= 0xdfff) ++end;
+        }
+        ++count;
+    }
+    return { text: value.slice(0, end), count };
+}
+
 // A task description is markdown. Where it is shown as a one- or two-line
 // preview — a board card, a timeline row — it should read as prose, not as
 // "**Steps:** - [ ] build - [x] test" (audit TASKS-33 / TASKS-30).
@@ -21,7 +36,17 @@ function plain(md, max) {
         .replace(/~~(.*?)~~/g, "$1")
         .replace(/\s+/g, " ")
         .trim();
-    if (max && s.length > max) s = s.substring(0, max).trim() + "…";
+    if (max > 0 && s.length > max) {
+        const head = prefix(s, max).text;
+        if (head.length < s.length) {
+            // A clipped @handle looks like a different person. Prefer a
+            // complete word if it costs only the tail of a long preview.
+            const boundary = head.lastIndexOf(" ");
+            const whole = max >= 48 && boundary >= head.length * 0.75 && !/\s/.test(s[head.length])
+                        ? head.slice(0, boundary) : head;
+            s = whole.trim() + "…";
+        }
+    }
     return s;
 }
 
@@ -48,8 +73,14 @@ function inlineHtml(md, max, colors) {
     // Plain words, cut to what is left of the budget.
     function text(t) {
         if (budget <= 0) { if (t.length > 0) cut = true; return ""; }
-        if (t.length > budget) { t = t.substring(0, budget).replace(/\s+$/, ""); cut = true; }
-        budget -= t.length;
+        if (max > 0) {
+            const head = prefix(t, budget);
+            budget -= head.count;
+            if (head.text.length < t.length) {
+                t = head.text.replace(/\s+$/, "");
+                cut = true;
+            }
+        }
         return _esc(t);
     }
     // The spans, outermost first; a span's inside is read again for the
@@ -59,7 +90,7 @@ function inlineHtml(md, max, colors) {
         let out = "";
         while (t.length > 0 && budget > 0) {
             const m = depth < 4 ? rx.exec(t) : null;
-            if (!m) { out += text(t); break; }
+            if (!m) { out += text(t); t = ""; break; }
             // The character an emphasis took from before its "*" / "_".
             const lead = m[8] !== undefined ? m[8] : (m[10] !== undefined ? m[10] : "");
             out += text(t.substring(0, m.index) + lead);
@@ -80,7 +111,7 @@ function inlineHtml(md, max, colors) {
                 out += "<s>" + walk(m[12], depth + 1) + "</s>";
             t = t.substring(m.index + m[0].length);
         }
-        if (t.length > 0 && budget <= 0 && depth === 0) cut = true;
+        if (t.length > 0 && budget <= 0) cut = true;
         return out;
     }
     const html = walk(s, 0);

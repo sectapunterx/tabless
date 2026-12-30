@@ -22,7 +22,7 @@ Column {
     signal lineActivated()
     // Whole multiples of the icons' 18px grid (APP-195), so their 1px lines
     // land on device pixels.
-    readonly property int _iconSize: compact ? 18 : 36
+    readonly property int _iconSize: Theme.px(compact ? 18 : 36)
 
     spacing: compact ? Theme.spXs : Theme.spMd
     // Fades in rather than popping when the last card leaves.
@@ -60,7 +60,7 @@ Column {
         color: root.compact ? Theme.textDim : Theme.textMuted
         font.pixelSize: root.compact ? Theme.fsSm : Theme.fsMd
         font.weight: Theme.fwBody
-        wrapMode: Text.WordWrap
+        wrapMode: Text.Wrap
     }
     Text {
         objectName: "empty-state-line"
@@ -70,10 +70,10 @@ Column {
         textFormat: Text.PlainText
         text: root.line
         color: root.lineLink ? (lineCA.hovered ? Theme.text : Theme.link) : Theme.textDim
-        font.underline: root.lineLink && lineCA.hovered
+        font.underline: root.lineLink && (lineCA.hovered || lineCA.keyboardFocused)
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         font.pixelSize: root.compact ? Theme.fsXs : Theme.fsMd
-        wrapMode: Text.WordWrap
+        wrapMode: Text.Wrap
         ClickArea {
             id: lineCA
             objectName: "empty-state-link"
@@ -93,6 +93,6 @@ Column {
         text: root.hint
         color: Theme.textDim
         font.pixelSize: root.compact ? Theme.fsXs : Theme.fsSm
-        wrapMode: Text.WordWrap
+        wrapMode: Text.Wrap
     }
 }

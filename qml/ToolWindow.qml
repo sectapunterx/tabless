@@ -13,6 +13,36 @@ Window {
     visible: false
 
     property Window hostWindow: null
+    property Window _openedFrom: null
+    signal toolDismissing()
+    onClosing: if (tool.visible) tool.toolDismissing()
+    // Returning after an explicit dismissal must not restore a hidden main
+    // window when the tool was summoned over another application.
+    function dismissTool() : void {
+        if (!tool.visible) return;
+        const origin = tool.active ? tool._openedFrom : null;
+        tool.toolDismissing();
+        if (tool) tool.hide();
+        if (origin && origin.visible && origin.visibility !== Window.Minimized)
+            origin.requestActivate();
+    }
+    Shortcut {
+        context: Qt.WindowShortcut
+        sequences: Qt.platform.os === "windows" ? ["Ctrl+W", "Ctrl+F4"] : [StandardKey.Close]
+        enabled: tool.visible
+        autoRepeat: false
+        onActivated: tool.dismissTool()
+    }
+    // A native tool window receives mouse navigation independently of Main.
+    // CaptureWindow has a specialised router for its nested draft prompts.
+    property bool handlesBackButton: false
+    KeyRouter {
+        id: toolKeys
+        objectName: "tool-keys"
+        window: tool
+        enabled: tool.visible && !tool.handlesBackButton
+        onNavButton: direction => { if (direction < 0) toolKeys.sendEscape(); }
+    }
     required property int preferredWidth
     required property int preferredHeight
     property rect _area: Qt.rect(0, 0, 0, 0)
@@ -20,6 +50,7 @@ Window {
     height: _area.height > 0 ? Math.min(_area.height, preferredHeight) : preferredHeight
 
     function positionForHost(fraction: real, inset: int) : void {
+        if (!tool.visible) tool._openedFrom = tool.hostWindow && tool.hostWindow.active ? tool.hostWindow : null;
         if (tool.hostWindow && tool.hostWindow.screen) tool.screen = tool.hostWindow.screen;
         // The QML screen wrapper doesn't expose QScreen.availableGeometry.
         // Query the work area, including its origin, on every activation.

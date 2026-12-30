@@ -197,6 +197,9 @@ TestCase {
         verify(half.twoLine, "a half-hour meeting gets two lines");
         compare(half.height, two, "17px grows to two lines");
         verify(half.visualEnd > 11.5, "and reaches past its end");
+        const onDay = Overlap.block(11, 11.5, 50, one, two, true);
+        verify(!onDay.twoLine);
+        compare(onDay.visualEnd, 11.5);
         const quarter = Overlap.block(10, 10.25, hourH, one, two);
         verify(!quarter.twoLine, "a 15-minute standup is one line");
         compare(quarter.height, one);

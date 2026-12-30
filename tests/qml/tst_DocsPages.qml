@@ -83,6 +83,57 @@ TestCase {
         compare(area.text, "body B");
     }
 
+    function test_reopen_a_page_and_restore_its_caret_only_for_the_original_team() {
+        const home = AppController.activeProfileId;
+        const a = page("Runbook");
+        const b = page("Release checklist");
+        AppController.setDocPageBody(a, "# Runbook\n\nExact position\n\nEnd");
+        AppController.activeDocPageId = a;
+        const nv = createTemporaryQmlObject('import TodoCpp; NotesView { width: 900; height: 600; mode: "docs" }', host);
+        tryCompare(nv, "pageId", a);
+        const live = findChild(nv, "docpage-live");
+        live.editLine(2, false);
+        const field = live.editor;
+        tryCompare(field, "activeFocus", true);
+        field.cursorPosition = 5;
+        keyClick(Qt.Key_X);
+        const typed = field.text;
+        const at = field.cursorPosition;
+        compare(typed.toLowerCase(), "exactx position");
+        nv.openPage(b);
+        nv.openPage(a);
+        live.focusEnd();
+        tryCompare(field, "activeFocus", true);
+        compare(field.text, typed);
+        compare(field.cursorPosition, at);
+        verify(AppController.docPageBody(a).includes(typed));
+        const other = AppController.duplicateProfile(home, "Another runbook");
+        verify(other && other !== home);
+        try {
+            tryCompare(nv, "pageId", a);
+            live.focusEnd();
+            tryCompare(field, "activeFocus", true);
+            compare(field.text, "End");
+            live.editLine(2, false);
+            field.cursorPosition = 2;
+            keyClick(Qt.Key_Y);
+            AppController.activeProfileId = home;
+            tryCompare(nv, "pageId", a);
+            live.focusEnd();
+            tryCompare(field, "activeFocus", true);
+            compare(field.text, typed);
+            compare(field.cursorPosition, at);
+            nv.selectDocTab("ref");
+            nv.mode = "notes";
+            nv.mode = "docs";
+            compare(nv.docTab, "ref");
+            compare(nv.pageId, "");
+        } finally {
+            AppController.activeProfileId = home;
+            AppController.deleteProfile(other);
+        }
+    }
+
     function test_no_page_shows_the_placeholder() {
         const ed = makeEditor("");
 
@@ -116,6 +167,30 @@ TestCase {
         compare(area.text, "body B");
     }
 
+    function test_equal_document_text_never_inherits_undo_or_redo() {
+        const a = page("Private");
+        const b = page("Shared");
+        const c = page("Copy");
+        AppController.setDocPageBody(a, "text");
+        AppController.setDocPageBody(b, "text!");
+        AppController.setDocPageBody(c, "text!");
+        const ed = makeEditor(a);
+        const area = findChild(ed, "docpage-text");
+        area.insert(area.length, "!");
+        verify(area.canUndo);
+        ed.pageId = b;
+        compare(area.text, "text!");
+        verify(!area.canUndo);
+        area.insert(area.length, " private");
+        area.undo();
+        verify(area.canRedo);
+        ed.pageId = c;
+        compare(area.text, "text!");
+        verify(!area.canRedo);
+        compare(AppController.docPageBody(a), "text!");
+        compare(AppController.docPageBody(b), "text!");
+    }
+
     // ── Moving pages (KNOW-20) ──
     // moveDocPage existed with no way to reach it: a page made in the wrong
     // place stayed there. The row menu and Ctrl+arrows on the tree move it.
@@ -134,10 +209,13 @@ TestCase {
         const b = page("Imported");
         const ed = makeEditor(a);
         const doc = findChild(ed, "docpage-preview").document;
+        const live = findChild(ed, "docpage-live").document;
         doc.allowRemoteImages = true;
+        live.allowRemoteImages = true;
 
         ed.pageId = b;
 
         verify(!doc.allowRemoteImages);
+        verify(!live.allowRemoteImages);
     }
 }

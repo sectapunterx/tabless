@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import TodoCpp
+import "ReviewAddress.js" as ReviewAddress
 
 // "Ждут меня  5" in the sidebar (dogfood 2026-10-21 item 2, the look of
 // 2026-10-22), above "Кому написать": the merge / pull requests where
@@ -44,11 +45,11 @@ ColumnLayout {
     property bool expandable: !inPopover
     property bool showAge: true
     onVisibleChanged: {
-        if (!root.inPopover) return;
-        if (root.visible) root._rev++;
-        else {
-            openTimer.stop();
-            root.detailIndex = -1;
+        if (root.visible) {
+            if (root.inPopover) root._rev++;
+        } else {
+            root.hidePreview();
+            rowMenu.close();
             root.showGone = false;
         }
     }
@@ -62,6 +63,13 @@ ColumnLayout {
     property int _rev: 0
     Connections {
         target: AppController
+        function onActiveProfileChanged() {
+            root.hidePreview();
+            rowMenu.close();
+            root.showGone = false;
+            root._focusAfter = -1;
+            root._rev++;
+        }
         function onMrThreadsChanged() { root._rev++; }
         // "✕ CI" follows the card's CI (dogfood 2026-10-22).
         function onMrRevisionChanged() { root._rev++; }
@@ -76,19 +84,19 @@ ColumnLayout {
         onTriggered: root._rev++
     }
     readonly property var rows: root._rev >= 0 ? AppController.mrWaitRows() : []
-    readonly property var duplicates: {
-        const refs = {};
-        for (const r of root.rows) {
-            refs[r.ref] = (refs[r.ref] || 0) + 1;
-            const key = r.ref + "/" + r.project;
-            refs[key] = (refs[key] || 0) + 1;
-        }
-        return refs;
+    function source(r) { return ReviewAddress.project(r); }
+    function fullSource(r) { return ReviewAddress.fullSource(r); }
+    function matches(a, b) {
+        return !!a && !!b && a.profileId === b.profileId && a.scope === b.scope
+            && a.provider === b.provider && a.url === b.url && a.taskId === b.taskId;
     }
-    function source(r) {
-        if (root.duplicates[r.ref] < 2) return "";
-        if (r.project && root.duplicates[r.ref + "/" + r.project] === 1) return r.project;
-        return String(r.url || "").replace(/^https?:\/\//i, "").replace(/\/(?:-\/merge_requests|pull)\/\d+\/?$/, "");
+    function valid(r, thread) {
+        const live = root.rows.filter(current => root.matches(current, r));
+        const fits = live.length === 1 && (!r.profileId || r.profileId === AppController.activeProfileId)
+            && (!thread || (live[0].threads || []).some(t => t.id === thread.id && t.last === thread.last));
+        root.hidePreview();
+        if (!fits) AppController.showToast(I18n.t("waits.changed"));
+        return fits;
     }
     // What went today ("ушло N"), and the last sync that landed.
     readonly property var gone: root._rev >= 0 ? AppController.mrWaitsGoneToday() : []
@@ -118,24 +126,30 @@ ColumnLayout {
     property var viewer: null
     Component { id: viewerComponent; ReviewDialog {} }
     function selectReview(r) {
-        return root.hasCard(r) && (!r.scope || AppController.selectWaitReview(r.taskId, r.profileId, r.scope, r.url));
+        return ReviewAddress.select(AppController, r);
     }
     function openThread(r) {
         const t = root.firstThread(r);
-        if (!root.rows.some(row => row.profileId === r.profileId && row.scope === r.scope
-                            && row.url === r.url && row.taskId === r.taskId)) return;
-        const selected = root.selectReview(r);
-        if (!selected && r.scope && root.hasCard(r)) return;
-        const target = selected ? AppController.reviewTarget(r.taskId) : {};
-        if (target.connected && target.open && target.url === r.url) {
-            if (!root.viewer) root.viewer = viewerComponent.createObject(root);
-            root.viewer.start(r.taskId, t ? t.id : "");
+        if (root.valid(r, t) && !ReviewAddress.open(AppController, r, root, viewerComponent, t, false))
+            AppController.showToast(I18n.t("waits.changed"));
+    }
+    function copyLink(r) {
+        const thread = root.firstThread(r);
+        if (!root.valid(r, thread)) return;
+        const live = root.rows.find(row => root.matches(row, r));
+        const note = thread && live.threads.find(t => t.id === thread.id && t.last === thread.last);
+        const link = String(note ? note.url : live.url).replace(/^(https?:\/\/)[^/?#]*@/i, "$1");
+        if (!ReviewAddress.host({url: link}) || (note && !AppController.copyMrThreadLink(link))) {
+            AppController.showToast(I18n.t("waits.changed"));
             return;
         }
-        AppController.openMrThread(String(t ? t.url : (r.openUrl || r.url || "")));
+        if (!note) {
+            AppController.copyToClipboard(link);
+            AppController.showToast(I18n.t("md.link.copied"));
+        }
     }
     function openCard(r) {
-        if (root.selectReview(r)) root.taskRequested(r.taskId);
+        if (root.valid(r) && root.selectReview(r)) root.taskRequested(r.taskId);
     }
     // Enter: the task here; a request with no card opens its thread.
     function openRow(r) {
@@ -144,7 +158,7 @@ ColumnLayout {
     }
     function ignoreThread(r, index, keepFocus) {
         const t = root.firstThread(r);
-        if (!t) return false;
+        if (!t || !root.valid(r, t)) return false;
         if (keepFocus) root._focusAfter = index;
         const ok = AppController.ignoreMrThread(String(r.url || ""), String(t.id || ""), {
             url: r.url, profileId: r.profileId, provider: r.provider, scope: r.scope, id: t.id, last: t.last
@@ -155,14 +169,14 @@ ColumnLayout {
     // "Отложить до завтра": off the list until tomorrow's workday; Undo
     // (the toast, Ctrl+Z) brings it back.
     function snoozeRow(r, index, keepFocus) {
-        if (r.leaving) return false;
+        if (r.leaving || !root.valid(r)) return false;
         if (keepFocus) root._focusAfter = index;
         const ok = AppController.snoozeMrWait(String(r.url || ""), r);
         if (keepFocus) Qt.callLater(root._settleFocus);
         return ok;
     }
     function openCi(r, anchor) {
-        if (r.ci !== "failed" || !root.selectReview(r)) return false;
+        if (r.ci !== "failed" || !root.valid(r) || !root.selectReview(r)) return false;
         ciLoader.active = true;
         (ciLoader.item as CiPopover).openAt(anchor, r.taskId);
         return true;
@@ -173,7 +187,7 @@ ColumnLayout {
         if (root._focusAfter < 0) return;
         const at = Math.min(root._focusAfter, rep.count - 1);
         root._focusAfter = -1;
-        if (at >= 0) root.focusRowRequested(at);
+        if (root.visible && at >= 0) root.focusRowRequested(at);
     }
 
     // The CI that failed, from the row (the board's c i): the card's own
@@ -190,11 +204,11 @@ ColumnLayout {
     // sidebar. The pointer opens it after a moment, the keyboard at once;
     // it goes when neither is on a row.
     property int detailIndex: -1
-    readonly property var detailRow: root.detailIndex >= 0 && root.detailIndex < root.shownRows.length
-                                     ? root.shownRows[root.detailIndex] : null
-    property Item _detailAnchor: null
+    readonly property var detailRow: root.detailIndex >= 0 && root._detailAnchor
+        && root.matches(root._detailAnchor.modelData, root.shownRows[root.detailIndex])
+        ? root.shownRows[root.detailIndex] : null
+    property WaitRow _detailAnchor: null
     // Rows under the pointer or the keyboard right now.
-    property int _activeRows: 0
     // Prefer the side of the list facing the workspace. On a narrow screen
     // use the space below or above the row, leaving the action under the pointer.
     function previewPosition(anchor: Item, w: real, h: real): var {
@@ -214,6 +228,7 @@ ColumnLayout {
         return null;
     }
     function rowActive(index: int, anchor: Item, byKeyboard: bool) {
+        if (!root.visible || rowMenu.visible || !anchor) return;
         root._detailAnchor = anchor;
         closeTimer.stop();
         if (byKeyboard) {
@@ -233,21 +248,45 @@ ColumnLayout {
         id: openTimer
         property int pending: -1
         interval: 400
-        onTriggered: root.detailIndex = openTimer.pending
+        onTriggered: if (!rowMenu.visible && root._detailAnchor && root._detailAnchor.active)
+            root.detailIndex = openTimer.pending
     }
     Timer {
         id: closeTimer
         interval: 150
-        onTriggered: if (root._activeRows <= 0) root.detailIndex = -1
+        onTriggered: if (!detail.pointed && (!root._detailAnchor || !root._detailAnchor.active)) root.hidePreview()
     }
-    onShownRowsChanged: if (root.detailIndex >= root.shownRows.length) root.detailIndex = -1
+    function hidePreview() {
+        openTimer.stop();
+        closeTimer.stop();
+        root.detailIndex = -1;
+        root._detailAnchor = null;
+    }
+    onShownRowsChanged: {
+        if (root.detailIndex >= 0 && !root.matches(root._detailAnchor && root._detailAnchor.modelData, root.shownRows[root.detailIndex]))
+            root.hidePreview();
+        if (rowMenu.visible && !root.shownRows.some(r => root.matches(r, rowMenu.target))) rowMenu.close();
+    }
 
     WaitDetailCard {
         id: detail
         parent: root._detailAnchor || root
         row: root.detailRow
         placement: row ? root.previewPosition(root._detailAnchor, width, height) : null
-        visible: root.visible && !!placement
+        source: root.fullSource(root.detailRow)
+        visible: root.visible && !!placement && !rowMenu.visible
+        onPointedChanged: {
+            if (pointed) closeTimer.stop();
+            else if (!root._detailAnchor || !root._detailAnchor.active) closeTimer.restart();
+        }
+        onActionRequested: action => {
+            const target = root.detailRow, at = root.detailIndex, anchor = root._detailAnchor;
+            if (!target || !anchor || rowMenu.visible) return;
+            if (action === "task") root.openCard(target);
+            else if (action === "thread") root.openThread(target);
+            else if (action === "ci") root.openCi(target, anchor);
+            else if (action === "snooze") root.snoozeRow(target, at, true);
+        }
     }
 
     // The row's menu (right button, the menu key).
@@ -261,6 +300,9 @@ ColumnLayout {
         readonly property bool thread: rowMenu.target !== null && root.firstThread(rowMenu.target) !== null
         readonly property bool ci: rowMenu.target !== null && rowMenu.card && rowMenu.target.ci === "failed"
         readonly property bool snoozable: rowMenu.target !== null && !rowMenu.target.leaving
+        AppMenuHeader {
+            text: rowMenu.target ? [rowMenu.target.ref, root.fullSource(rowMenu.target)].filter(Boolean).join(" · ") : ""
+        }
         AppMenuItem {
             objectName: "sidebar-wait-menu-task"
             visible: rowMenu.card
@@ -271,9 +313,15 @@ ColumnLayout {
         }
         AppMenuItem {
             objectName: "sidebar-wait-menu-thread"
-            text: I18n.t("waits.menu.thread").arg(rowMenu.target && rowMenu.target.flavor === "github" ? "GitHub" : "GitLab")
+            text: rowMenu.thread ? I18n.t("waits.discuss") : I18n.t("waits.request")
             keyText: rowMenu.thread ? "t" : ""
             onTriggered: root.openThread(rowMenu.target)
+        }
+        AppMenuItem {
+            objectName: "sidebar-wait-menu-copy"
+            text: rowMenu.thread ? I18n.t("waits.copyThread") : I18n.t("waits.copyRequest")
+            keyText: AppController.keyText("Ctrl+C")
+            onTriggered: root.copyLink(rowMenu.target)
         }
         AppMenuItem {
             objectName: "sidebar-wait-menu-ci"
@@ -302,6 +350,7 @@ ColumnLayout {
         }
     }
     function openMenu(r, index, anchor, x, y) {
+        root.hidePreview();
         rowMenu.target = r;
         rowMenu.targetIndex = index;
         rowMenu.anchor = anchor;
@@ -354,7 +403,8 @@ ColumnLayout {
     Repeater {
         id: rep
         model: root.shownRows
-        delegate: Rectangle {
+        delegate: WaitRow {}
+        component WaitRow: Rectangle {
             id: row
             required property var modelData
             required property int index
@@ -365,7 +415,7 @@ ColumnLayout {
             color: row.active ? Theme.surfaceCardHover : "transparent"
             readonly property bool active: rowCA.hovered || rowCA.keyboardFocused
             readonly property string source: root.source(row.modelData)
-            readonly property string sub: (row.source ? row.source + " · " : "") + root.reasonText(row.modelData)
+            readonly property string sub: root.reasonText(row.modelData)
             // Narrow, the age moves onto this line: the title's is hidden.
             readonly property string line: root.showAge && root.narrow && String(row.modelData.ago || "").length > 0 && !row.leaving
                                            ? (row.sub.length > 0 ? row.sub + " · " : "") + row.modelData.ago : row.sub
@@ -376,10 +426,7 @@ ColumnLayout {
             readonly property bool leaving: row.modelData.leaving === true
             opacity: row.leaving ? 0.4 : 1
             Behavior on opacity { NumberAnimation { duration: Theme.durMove } }
-            // A row rebuilt under the pointer leaves the count as it found it.
-            Component.onDestruction: if (row.active) root._activeRows = Math.max(0, root._activeRows - 1)
             onActiveChanged: {
-                root._activeRows += row.active ? 1 : -1;
                 if (row.active) root.rowActive(row.index, row, rowCA.keyboardFocused);
                 else root.rowIdle(row.index);
             }
@@ -391,7 +438,8 @@ ColumnLayout {
             ClickArea {
                 id: rowCA
                 objectName: "sidebar-wait-open"
-                label: row.source + " " + row.modelData.ref + " " + row.modelData.title
+                anchors.margins: root.inPopover && rowCA.keyboardFocused && AppController.keyboardNavigation ? 4 : 0
+                label: [row.modelData.ref, root.fullSource(row.modelData), row.modelData.title, row.line].filter(Boolean).join(" · ")
                 tip: row.sub
                 showTip: false
                 acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
@@ -421,9 +469,24 @@ ColumnLayout {
                     }
                     return false;
                 }
+                Keys.onShortcutOverride: e => {
+                    if (e.matches(StandardKey.Copy)) e.accepted = true;
+                }
                 Keys.onPressed: (e) => {
                     const bare = e.modifiers === Qt.NoModifier;
-                    if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
+                    // A preview shown automatically as the user arrows through a
+                    // popover belongs to that popover. Escape leaves it in one step.
+                    if (e.key === Qt.Key_Escape && detail.visible && (!root.inPopover || detail.pointed)) {
+                        root.hidePreview();
+                        e.accepted = true;
+                    } else if (e.matches(StandardKey.Copy)) {
+                        if (!e.isAutoRepeat) root.copyLink(row.modelData);
+                        e.accepted = true;
+                    } else if (e.key === Qt.Key_Home || e.key === Qt.Key_End) {
+                        root.focusRowRequested(e.key === Qt.Key_Home ? 0 : rep.count - 1);
+                        e.accepted = true;
+                    } else if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
+                        if (e.isAutoRepeat) { e.accepted = true; return; }
                         if (e.modifiers & Qt.ShiftModifier) root.openCard(row.modelData);
                         else root.openRow(row.modelData);
                         e.accepted = true;
@@ -433,20 +496,14 @@ ColumnLayout {
                     } else if (e.key === Qt.Key_Up && row.index > 0) {
                         root.focusRowRequested(row.index - 1);
                         e.accepted = true;
-                    } else if (e.key === Qt.Key_I && (e.modifiers & Qt.ControlModifier) && (e.modifiers & Qt.AltModifier)) {
-                        // Classic's CI key, where the board's shortcut
-                        // stands down (the keyboard is not on a card).
-                        root.openCi(row.modelData, row);
+                    } else if (AppController.keyMatches("board.ciPopover", e.key, e.modifiers, e.text, e.nativeScanCode)) {
+                        if (!e.isAutoRepeat) root.openCi(row.modelData, row);
                         e.accepted = true;
-                    } else if (e.key === Qt.Key_S && !e.isAutoRepeat
-                               && (AppController.keymapScheme === "vim" ? bare
-                                   : e.modifiers === (Qt.ControlModifier | Qt.ShiftModifier))) {
-                        // Where the scheduling key stands down (no task
-                        // under the keyboard): the same, put off.
-                        root.snoozeRow(row.modelData, row.index, true);
+                    } else if (AppController.keyMatches("task.schedule", e.key, e.modifiers, e.text, e.nativeScanCode)) {
+                        if (!e.isAutoRepeat) root.snoozeRow(row.modelData, row.index, true);
                         e.accepted = true;
                     } else if (e.key === Qt.Key_T && bare) {
-                        root.openThread(row.modelData);
+                        if (!e.isAutoRepeat) root.openThread(row.modelData);
                         e.accepted = true;
                     } else if (e.key === Qt.Key_I && bare) {
                         if (!e.isAutoRepeat) root.ignoreThread(row.modelData, row.index, true);
@@ -506,6 +563,17 @@ ColumnLayout {
                         font.family: Theme.fontMono
                         font.pixelSize: Theme.fsXs
                         font.features: Theme.tabularNums
+                    }
+                    Text {
+                        objectName: "sidebar-wait-project"
+                        visible: row.source.length > 0
+                        Layout.maximumWidth: Theme.px(root.narrow ? 88 : 144)
+                        text: row.source.length ? " · " + row.source : ""
+                        textFormat: Text.PlainText
+                        elide: Text.ElideMiddle
+                        color: Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
                     }
                     Text {
                         visible: row.line.length > 0
@@ -603,7 +671,9 @@ ColumnLayout {
             anchors.right: parent.right; anchors.rightMargin: Theme.spMd
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: root.synced ? I18n.t("waits.synced").arg(I18n.fmtTime(root.syncedAt)) : ""
+            text: root.synced ? I18n.t("waits.synced").arg(
+                Qt.formatDate(root.syncedAt, "yyyy-MM-dd") === Qt.formatDate(AppController.today, "yyyy-MM-dd")
+                ? I18n.fmtTime(root.syncedAt) : I18n.fmtDateTime(root.syncedAt, "dayMonth")) : ""
             color: Theme.textDim
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsXs
@@ -643,7 +713,8 @@ ColumnLayout {
                 Text {
                     objectName: "sidebar-waits-gone-why"
                     Layout.fillWidth: true
-                    text: goneRow.modelData.ref + " · " + I18n.t("waits.why." + (goneRow.modelData.why || "resolved"))
+                    text: [goneRow.modelData.ref, root.source(goneRow.modelData),
+                           I18n.t("waits.why." + (goneRow.modelData.why || "resolved"))].filter(Boolean).join(" · ")
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: Theme.textDim
@@ -665,7 +736,12 @@ ColumnLayout {
                     id: backCA
                     objectName: "sidebar-waits-gone-back-btn"
                     label: I18n.t("waits.gone.back") + " " + goneRow.modelData.title
-                    onActivated: AppController.returnMrWait(String(goneRow.modelData.url || ""))
+                    onActivated: {
+                        const row = goneRow.modelData;
+                        if (row && (!row.profileId || row.profileId === AppController.activeProfileId)
+                                && root.gone.some(item => item.url === row.url && item.scope === row.scope))
+                            AppController.returnMrWait(String(row.url || ""));
+                    }
                 }
             }
         }

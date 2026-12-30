@@ -3,7 +3,7 @@
 Use this checklist for the [home and download copy](src/data/i18n.ts), the
 [offline guides](src/data/topics.ts), [machine-readable summary](public/llms.txt),
 [structured data](src/lib/seo.ts) and [repository overview](../README.md).
-It covers the 0.14.1 release line. The items below describe what to verify.
+It covers the 0.14.2 release line. The items below describe what to verify.
 They do not certify a particular build, corporate login or device.
 
 ## From download to one task
@@ -15,7 +15,7 @@ They do not certify a particular build, corporate login or device.
 | Start with a personal task | On an empty profile without integrations, create a task in Today, inspect its plan, correct it, undo, restart and search by title. Check that the deadline stays separate. | [First task](../qml/FirstRunHero.qml), [Today](../qml/TodayView.qml), [search](../qml/CommandPalette.qml), [tutorial](../docs/TUTORIAL.md) |
 | Board and calendar | Move a local task, undo it, drag a block to a different day and resize it. Compare the estimate before and after the edit. | [Board](../qml/KanbanBoard.qml), [calendar](../qml/CalendarView.qml), [data model](../docs/DATA.md) |
 | Classic by default, Vim by choice | Check both presets, existing users’ overrides and shortcuts on a non-English keyboard. For global capture, test conflicts and system permission refusal. | [Keyboard guide](../docs/HOTKEYS.md), [keyboard cheat sheet](../qml/KeyCheatSheet.qml), [command definitions](../src/AppController.cpp) |
-| Version tour | Verify the three examples in the desktop app. Confirm that the download advice matches the stable tag. Compare posted screenshots with the app using synthetic data. | [Release guide](../docs/releases/v0.14.1.md), [asset tests](tests/unit/screens.test.ts) |
+| Version tour | Verify the three examples in the desktop app. Confirm that the download advice matches the stable tag. Compare posted screenshots with the app using synthetic data. | [Release guide](../docs/releases/v0.14.2.md), [asset tests](tests/unit/screens.test.ts) |
 | Website examples | The browser task list and Git scene are simulations. Verify that branch matching alone leaves status unchanged. Verify Classic, Vim, undo, invalid input and reset on reload. Check the seven board palettes against the running app and verify both languages. | [Preview script](src/scripts/landing.ts), [browser tests](tests/e2e/site.spec.ts) |
 
 ## Files, permissions and network

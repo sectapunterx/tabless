@@ -10,6 +10,8 @@ Rectangle {
     id: track
 
     property bool checked: false
+    property real position: checked ? 1 : 0
+    property bool dragging: false
     // A focus ring drawn on the track itself (AppSwitch); a settings row
     // draws its own FocusRing around the track instead.
     property bool focusShown: false
@@ -37,9 +39,12 @@ Rectangle {
         height: width
         radius: width / 2
         y: knob.inset
-        x: track.checked ? track.width - width - knob.inset : knob.inset
+        x: knob.inset + track.position * (track.width - width - 2 * knob.inset)
         color: track.checked ? Theme.textOnAccent : Theme.switchKnobOff
-        Behavior on x { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+        Behavior on x {
+            enabled: !track.dragging && !Theme.reducedMotion
+            NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter }
+        }
     }
     SequentialAnimation {
         id: knobPulse

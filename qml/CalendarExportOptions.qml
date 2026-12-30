@@ -36,6 +36,8 @@ ColumnLayout {
         }
         return o;
     }
+    function focusRange() { limitDates.forceActiveFocus(Qt.TabFocusReason); }
+    function closePicker() { if (picker.visible) picker.close(); }
     function pickDate(first) {
         picker.first = first;
         picker.openAt(first ? root.fromDay : root.lastDay, root.Overlay.overlay);
@@ -65,8 +67,10 @@ ColumnLayout {
         visible: limitDates.checked
         spacing: Theme.spSm
         PillButton {
+            id: fromButton
             objectName: "calendar-export-from"
             small: true
+            actionHint: I18n.t("calendar.rangeFrom").arg(I18n.fmtDate(root.fromDay, "dayMonthYear"))
             text: I18n.fmtDate(root.fromDay, "dayMonthYear") + " ▾"
             onClicked: root.pickDate(true)
             DatePickerPopup {
@@ -75,6 +79,7 @@ ColumnLayout {
                 parent: Overlay.overlay
                 anchors.centerIn: Overlay.overlay
                 allowTyping: true
+                onClosed: if (root.visible) (picker.first ? fromButton : toButton).forceActiveFocus(Qt.TabFocusReason)
                 onPicked: day => {
                     if (picker.first) root.fromDay = day;
                     else root.lastDay = day;
@@ -83,8 +88,10 @@ ColumnLayout {
             }
         }
         PillButton {
+            id: toButton
             objectName: "calendar-export-to"
             small: true
+            actionHint: I18n.t("calendar.rangeTo").arg(I18n.fmtDate(root.lastDay, "dayMonthYear"))
             text: I18n.fmtDate(root.lastDay, "dayMonthYear") + " ▾"
             onClicked: root.pickDate(false)
         }
@@ -93,7 +100,10 @@ ColumnLayout {
         id: includeLocal
         objectName: "calendar-export-local"
         text: I18n.t("ics.review.workspace").arg(AppController.profileById(root.profileId).name || root.profileId)
-        onToggled: root.changed()
+        onToggled: {
+            if (!checked) allProfiles.checked = false;
+            root.changed();
+        }
     }
     Option {
         id: allProfiles

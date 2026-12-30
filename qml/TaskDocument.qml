@@ -162,6 +162,7 @@ FocusScope {
                                      && root.trackerApi.canEditTrackerContent(root.taskId)
     // Writing could be switched on for this tracker: the quiet hint.
     readonly property bool _editHint: root._isTicket && !root._trackerOff && !root._canEdit && root._connection.active !== false
+                                      && !root._ticket.gone && !root._ticket.outOfScope
                                       && AppController.appSettingsJson.length >= 0
                                       && root.trackerApi.trackerCanEditContent(root._provider)
                                       && !root.trackerApi.trackerContentWriteEnabled(root._provider)
@@ -204,6 +205,7 @@ FocusScope {
         return out.join("\n");
     }
     function _resetEdits() {
+        root._discards = ({});
         trackerDraftTimer.stop();
         smartList.resetEditor();
         fieldConfirm.close();
@@ -297,10 +299,66 @@ FocusScope {
         root._stashTrackerDrafts();
         root._askTrackerEdit("description", root._descDraft, "field", -1, root._descOrigin);
     }
+    // A user can cancel with Esc before the autosave delay. Persist that exact
+    // version first, so Ctrl+Z can restore it. Do not mix this with server
+    // acknowledgements, which retire drafts without a user-visible undo.
+    property var _discards: ({})
+    function _discardField(field: string): bool {
+        const description = field === "description";
+        if (description && root.descEditing) descEditor.flush();
+        root._stashTrackerDrafts();
+        const origin = description ? root._descOrigin : root._titleOrigin;
+        const text = description ? descEditor.rawText : titleField.text;
+        if (!origin || !origin.address || !origin.version || (!root._titleEdited && !description))
+            return true;
+        const prev = AppController.pendingUndoSerial;
+        const preview = Object.assign({}, origin, {undoOnDiscard: true});
+        if ((description ? root._descDirty : root._titleDraftDirty)
+            || !AppController.saveTrackerFieldDraft(root.taskId, preview, text, true)) {
+            AppController.showToast(I18n.t("taskdoc.discardFailed"));
+            return false;
+        }
+        const serial = AppController.pendingUndoSerial;
+        if (serial && serial !== prev) {
+            const map = Object.assign({}, root._discards);
+            map[field] = { serial: serial, address: origin.draftAddress, restored: false };
+            root._discards = map;
+        }
+        return true;
+    }
+    function _syncDiscard() {
+        if (!root.opened || !root._canEdit || root._loadedId !== root.taskId
+                || root._profileId !== AppController.activeProfileId) return;
+        for (const field of Object.keys(root._discards)) {
+            const change = root._discards[field];
+            if (root._pending[field]) continue;
+            const back = AppController.pendingRedoSerial === change.serial;
+            const again = AppController.pendingUndoSerial === change.serial;
+            if (!(back || again) || back === change.restored) continue;
+            const source = root._draftOrigin(field);
+            if (source.draftAddress !== change.address) continue;
+            change.restored = back;
+            if (back) {
+                root._resumeTrackerDrafts();
+            } else if (!source.draft || !source.draft.version) {
+                if (field === "description" && !root._descDirty) {
+                    root.descEditing = false;
+                    root._clearDescState();
+                } else if (field === "title" && !root._titleDraftDirty) {
+                    root._showCurrentTitle();
+                }
+            }
+        }
+    }
+    Connections {
+        target: AppController
+        enabled: root.opened && !!(root._discards.title || root._discards.description)
+        function onPendingUndoChanged() { Qt.callLater(root._syncDiscard); }
+    }
     function cancelDescEdit() {
-        if (!root.descEditing) return;
+        if (!root.descEditing || !root._discardField("description")) return;
         root.descEditing = false;
-        root._dropDescDraft();
+        root._clearDescState();
         Qt.callLater(trackerHead.focusHead);
     }
     function _dropDescDraft() {
@@ -316,7 +374,8 @@ FocusScope {
     function commitTitle() {
         if (!root._titleEdited) return;
         const title = String(titleField.text).replace(/\s*\n\s*/g, " ").trim();
-        if (title.length === 0 || title === root.task.title) {
+        if (title.length === 0) { titleField.forceActiveFocus(); return; }
+        if (title === root.task.title) {
             root.revertTitle();
             return;
         }
@@ -324,7 +383,10 @@ FocusScope {
         root._askTrackerEdit("title", title, "field", -1, root._titleOrigin);
     }
     function revertTitle() {
-        AppController.saveTrackerFieldDraft(root.taskId, root._titleOrigin, "", true);
+        if (!root._discardField("title")) return;
+        root._showCurrentTitle();
+    }
+    function _showCurrentTitle() {
         root._titleOrigin = ({});
         root._titleEdited = false;
         root._titleDraftDirty = false;
@@ -354,7 +416,10 @@ FocusScope {
         const field = root._conflict.field;
         root._conflict = null;
         if (field === "description") root._dropDescDraft();
-        if (field === "title") root.revertTitle();
+        if (field === "title") {
+            AppController.saveTrackerFieldDraft(root.taskId, root._titleOrigin, "", true);
+            root._showCurrentTitle();
+        }
         root.trackerApi.discardTrackerEdit(root.taskId, field);
         root.focusDocument();
     }
@@ -407,6 +472,7 @@ FocusScope {
         }
         root._editNote = ({});
         root._setPending(field, true);
+        if (field === "checklist") smartList.markSent(plan);
         if (plan.action === "overwrite") {
             root._conflict = null;
             root.trackerApi.overwriteTrackerEdit(root.taskId, field);
@@ -479,6 +545,7 @@ FocusScope {
         target: root.trackerApi
         ignoreUnknownSignals: true
         function onTrackerEditFinished(taskId: string, field: string, outcome: string, message: string, detail: var) {
+            if (field === "checklist") smartList.settle(taskId, outcome);
             if (taskId !== root.taskId) return;
             root._setPending(field, false);
             if (outcome === "ok" || outcome === "unchanged") {
@@ -528,10 +595,49 @@ FocusScope {
     }
 
     // ── opening and closing ──
-    function open(id, intoTitle) {
+    // Following a subtask or another card should keep the reader's place.
+    // These are positions, never copies of a task or of a draft.
+    property var _previousCards: []
+    property var _nextCards: []
+    function _cardPosition() {
+        return { id: root.taskId, scroll: root.scrollPos(), full: root.full,
+            desc: root.descExpanded, meta: root.metaOpen, profile: root._profileId };
+    }
+    function _clearCards() {
+        root._previousCards = [];
+        root._nextCards = [];
+    }
+    function stepCard(direction) {
+        if (!root.opened || root._profileId !== AppController.activeProfileId) return false;
+        const items = direction < 0 ? root._previousCards : root._nextCards;
+        while (items.length) {
+            const place = items.pop();
+            if (place.profile !== root._profileId || place.id === root.taskId
+                || AppController.taskById(place.id).id !== place.id) continue;
+            const other = direction < 0 ? root._nextCards : root._previousCards;
+            other.push(root._cardPosition());
+            root.open(place.id, false, true);
+            root.full = place.full;
+            root.descExpanded = place.desc;
+            root.metaOpen = place.meta;
+            Qt.callLater(() => {
+                if (root._profileId === place.profile && root.taskId === place.id)
+                    root.setScrollPos(place.scroll);
+            });
+            return true;
+        }
+        return false;
+    }
+    function open(id, intoTitle, restoring) {
+        if (!root.opened || root._profileId !== AppController.activeProfileId) root._clearCards();
+        else if (!restoring && id !== root.taskId) {
+            root._previousCards = root._previousCards.slice(-49).concat([root._cardPosition()]);
+            root._nextCards = [];
+        }
         // Re-opening this task from a search result must not reload the
         // backing model before the debounce has saved today's last edit.
         if (root.opened) root.flush();
+        if (root.taskId !== id || root._profileId !== AppController.activeProfileId) root._doneClickAt = 0;
         root._resetEdits();
         root._loadedId = "";
         root._profileId = AppController.activeProfileId;
@@ -626,6 +732,7 @@ FocusScope {
         root.flush();
         root._resetEdits();
         const id = root.taskId;
+        root._clearCards();
         root.taskId = "";
         root.full = false;
         root.closed(id);
@@ -787,6 +894,7 @@ FocusScope {
         function onActiveProfileChanged() {
             if (!root.opened || root._profileId === AppController.activeProfileId) return;
             root._resetEdits();
+            root._clearCards();
             root.taskId = "";
             root.full = false;
             root.closed("");
@@ -853,7 +961,7 @@ FocusScope {
         case "recurrence": return String(t.recurrence || "").length > 0;
         case "estimate": return root._effort.shown;
         case "tags": return root._localTags.length > 0;
-        case "remind": return root._valid(t.remindAt) || (t.remindLead !== undefined && t.remindLead >= 0);
+        case "remind": return !!t.reminder || root._valid(t.remindAt) || (t.remindLead !== undefined && t.remindLead >= 0);
         }
         return true;
     }
@@ -913,7 +1021,7 @@ FocusScope {
     function _applyDate(field, text) {
         const s = String(text || "").trim();
         if (s.length === 0) {
-            root._setField(field === "scheduled" ? "scheduledAt" : "dueAt", null);
+            AppController.clearTaskDate(root.taskId, field);
             return;
         }
         const r = AppController.parseDateTime(s, new Date());
@@ -941,6 +1049,27 @@ FocusScope {
         return k.length === 1 ? k.toLowerCase() : k;
     }
     readonly property bool _done: AppController.statusCategory(root.task.status || "") === "done"
+    readonly property bool _personalStatus: root._isTicket && !IntegrationActivity.canPublishStatus(root._ticket)
+    readonly property string _statusLock: IntegrationActivity.columnLock(root._ticket)
+    readonly property int _unfinished: root._rev >= 0 && root._exists && root.opened && !root._done
+                                       ? AppController.unfinishedSteps(root.taskId) : 0
+    function showUnfinished() {
+        const step = root._plan && root._plan.items.find(row => !row.done);
+        if (step) {
+            root._plan.focusItem(step.id);
+            const focused = root.Window.activeFocusItem;
+            if (focused) root._keepInView(focused, 0, focused.height);
+            return;
+        }
+        const line = String(root.task.desc || "").split("\n").findIndex(t => /^\s*[-*+]\s+\[ \]/.test(t));
+        if (line >= 0) root.revealMatch({id:root.taskId, line:line});
+        else smartList.revealFirstUnfinished();
+    }
+    function toggleCompletion() {
+        if (root._statusLock) { AppController.showToast(root._statusLock); return; }
+        root.flush();
+        AppController.toggleDone([root.taskId]);
+    }
 
     // ── history (DG-061): the three newest facts, said shortly ──
     readonly property var _history: root._rev >= 0 && root._exists ? AppController.taskHistory(root.taskId) : []
@@ -1014,7 +1143,24 @@ FocusScope {
     readonly property var _plan: root._tail ? (root._tail as DocTail).plan : null
     readonly property var _draft: commentDraft
 
-    Keys.onEscapePressed: root.close()
+    // Esc and mouse Back dismiss one visible field before following
+    // the card's history. Give the focused editor first refusal.
+    function handleInputBack(): bool {
+        if (!root.opened) return false;
+        const fields = [tagsEditor, smartList, relations, sessionList, root._plan];
+        for (let it = root.Window.window && root.Window.window.activeFocusItem; it; it = it.parent) {
+            if (fields.includes(it) && it.visible && it.handleBack()) return true;
+            if (it === root) break;
+        }
+        for (const field of fields) {
+            if (field && field.visible && field.handleBack()) return true;
+        }
+        return false;
+    }
+    Keys.onEscapePressed: (event) => {
+        if (!event.isAutoRepeat && !root.handleInputBack()) root.close();
+        event.accepted = true;
+    }
     // Tab walks the document and comes round inside it: it left for the
     // sidebar behind the scrim, where Esc no longer closed it (VERIFY-A-1).
     Keys.onTabPressed: (e) => { root._tabWithin(true); e.accepted = true; }
@@ -1041,8 +1187,7 @@ FocusScope {
     // of these — so it is marked and picking it keeps it (A2-22).
     readonly property var _recurOptions: {
         const out = ["", "every:day", "every:weekday", "every:week", "every:2:week", "every:month"];
-        const at = root._valid(root.task.scheduledAt) ? new Date(root.task.scheduledAt)
-                 : root._valid(root.task.dueAt) ? new Date(root.task.dueAt) : new Date();
+        const at = root._valid(root.task.recurrenceAnchor) ? new Date(root.task.recurrenceAnchor) : new Date();
         const dows = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
         out.push("every:" + dows[at.getDay()]);
         out.push("every:month:" + at.getDate());
@@ -1220,6 +1365,13 @@ FocusScope {
     readonly property bool beside: !root.full
     function toggleFull() { root.full = !root.full; }
     // The UI settings, read where a binding needs them and written whole.
+    readonly property var hostWindow: root.Window.window
+    function openPermissions(kind) {
+        const window = root.hostWindow;
+        if (window && window.openSettingsItem && root._provider)
+            window.openSettingsItem({section:"integrations", objectName:"int-card-" + root._provider,
+                                     focusName:"int-write-" + kind + "-" + root._provider});
+    }
     function _settings() {
         return AppController.appSettings;
     }
@@ -1239,7 +1391,7 @@ FocusScope {
         return f ? f : ({});
     }
     function _foldDefault(kind) {
-        return kind === "owners" || kind === "mentions" || kind === "history";
+        return kind === "owners" || kind === "mentions" || kind === "history" || kind === "origin";
     }
     function isOpen(kind) {
         const v = root._foldSaved[kind];
@@ -1268,10 +1420,15 @@ FocusScope {
         return root.startDescEdit();
     }
 
-    // The text column: at most 760 with its margins (820 on a narrow
-    // window, which has nothing beside it), 40 a side (36 narrow).
+    // Keep reading margins on a monitor. Give that space back to the
+    // title and actions in a narrow split or at a large interface scale.
     readonly property int _docMax: root._narrowWindow ? Theme.taskTextMaxNarrow : Theme.taskTextMax
-    readonly property int _padX: root._narrowWindow || root.width < Theme.px(900) ? Theme.px(36) : Theme.px(40)
+    readonly property int _padX: root._docW < Theme.px(416) ? Theme.spLg
+        : root._docW < Theme.px(588) ? Theme.px(20)
+        : root._narrowWindow || root.width < Theme.px(900) ? Theme.px(36) : Theme.px(40)
+    readonly property real _lineWidth: Math.max(0, root._docW - 2 * root._padX)
+    readonly property bool _shortHeader: root._lineWidth < Theme.px(492)
+    readonly property bool _miniHeader: root._lineWidth < Theme.px(352)
     readonly property int _sideW: root.full ? Theme.taskSideColumnFull : Theme.taskSideColumn
     readonly property bool _hasCode: String(root.task.branch || "").length > 0 || root._isTicket || root._prNumber > 0
     // A short panel (a 720p screen at 125 %): tighter margins.
@@ -1317,11 +1474,6 @@ FocusScope {
     // Every picture of the ticket as it is read: the description's, then
     // the comments' — the viewer steps through them in this order.
     readonly property var _imageOrder: root._descImages.map((d) => d.src).concat(trackerComments.imageSrcs)
-    function _screens(px) {
-        const h = Math.max(1, docScroll.height);
-        const n = Math.max(0.5, Math.round(px / h * 2) / 2);
-        return I18n.lang === "ru" ? String(n).replace(".", ",") : String(n);
-    }
     function foldDescription() {
         root.descExpanded = false;
         Qt.callLater(() => root._scrollTo(descSection.y));
@@ -1331,7 +1483,8 @@ FocusScope {
     // Wait for that geometry, otherwise the old scroll limit clips long hits.
     readonly property QQC.TextArea _activeText: body.editor.activeFocus ? body.editor
         : trackerBody.editor.activeFocus ? trackerBody.editor
-        : descEditor.editor.activeFocus ? descEditor.editor : null
+        : descEditor.editor.activeFocus ? descEditor.editor
+        : commentDraft.editor.activeFocus ? commentDraft.editor : null
     property bool _caretPending: false
     on_ActiveTextChanged: root._caretPending = false
 
@@ -1367,6 +1520,26 @@ FocusScope {
         const top = docScroll.contentY, bottom = top + docScroll.height;
         if (p.y < top) root._scrollTo(p.y - Theme.spLg);
         else if (p.y + h > bottom) root._scrollTo(p.y + h - docScroll.height + Theme.spLg);
+    }
+
+    // Let layouts finish placing a newly opened field and its actions.
+    // The properties column moves into docScroll on a small window.
+    function revealInput(item) {
+        inputReveal.field = item;
+        inputReveal.owner = root.taskId;
+        inputReveal.restart();
+    }
+    Timer {
+        id: inputReveal
+        interval: 0
+        property Item field: null
+        property string owner: ""
+        onTriggered: {
+            if (!field || !field.visible || !root.opened || owner !== root.taskId) return;
+            if (root._sideShown) sideScroll.keepInView(field);
+            if (!docScroll.moving) DesktopKeys.revealField(docScroll, field, Theme.spLg);
+            field = null;
+        }
     }
 
     // The sections of a ticket's text, top to bottom, as laid out now:
@@ -1514,6 +1687,7 @@ FocusScope {
         ColumnLayout {
             id: docCol
             objectName: "task-doc-text"
+            Layout.minimumWidth: 0
             Layout.preferredWidth: root._docW
             Layout.maximumWidth: root._docW
             Layout.fillHeight: true
@@ -1523,6 +1697,7 @@ FocusScope {
             // Сохранено · × Закрыть Esc" (Redo-Sheet-Quiet).
             RowLayout {
                 objectName: "task-doc-head"
+                Layout.minimumWidth: 0
                 Layout.fillWidth: true
                 Layout.leftMargin: root._padX
                 Layout.rightMargin: root._padX
@@ -1533,14 +1708,16 @@ FocusScope {
                 Text {
                     objectName: "task-doc-crumbs-root"
                     textFormat: Text.PlainText
-                    text: I18n.t("sidebar.tasks")
+                    text: root._miniHeader ? "‹" : I18n.t("sidebar.tasks")
+                    horizontalAlignment: Text.AlignHCenter
+                    Layout.minimumWidth: root._miniHeader ? Theme.px(19) : implicitWidth
                     color: crumbCA.hovered ? Theme.text : Theme.textMuted
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsXs
                     ClickArea {
                         id: crumbCA
-                        label: parent.text
+                        label: I18n.t("sidebar.tasks")
                         onActivated: root.close()
                         // The first stop: Shift+Tab here goes round to the
                         // end, not on to the board behind the document.
@@ -1549,11 +1726,13 @@ FocusScope {
                 }
                 Text {
                     objectName: "task-doc-crumbs"
+                    visible: !root._miniHeader || (!partOfT.visible && !saveState.visible && root._lineWidth >= Theme.px(265))
+                    Layout.minimumWidth: 0
                     textFormat: Text.PlainText
                     readonly property string location: root._ticket.remoteStatus
                         ? root._trackerName + " · " + root._ticket.remoteStatus : root._statusName(root.task.status || "")
                     text: "/  " + location + "  /"
-                    Layout.maximumWidth: Math.max(Theme.px(72), root.width * 0.3)
+                    Layout.maximumWidth: Math.min(Theme.px(222), root._lineWidth * 0.30)
                     elide: Text.ElideRight
                     QQC.ToolTip.visible: truncated && crumbHover.hovered
                     QQC.ToolTip.text: location
@@ -1567,7 +1746,10 @@ FocusScope {
                 RowLayout {
                     objectName: "task-doc-issue-type"
                     readonly property string typeName: root._isTicket ? String(root._ticket.issueType || "") : ""
-                    visible: typeName.length > 0
+                    visible: typeName.length > 0 && !root._shortHeader
+                    Layout.minimumWidth: 0
+                    Layout.fillWidth: false
+                    Layout.maximumWidth: Math.min(implicitWidth, Theme.px(135), root._lineWidth * 0.18)
                     spacing: Theme.spXs
                     IssueTypeIcon {
                         size: Theme.iconSize
@@ -1575,6 +1757,9 @@ FocusScope {
                     }
                     Text {
                         text: parent.typeName
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        elide: Text.ElideRight
                         textFormat: Text.PlainText
                         color: Theme.textMuted
                         font.family: Theme.fontUi
@@ -1586,7 +1771,8 @@ FocusScope {
                     objectName: "task-doc-crumb-id"
                     textFormat: Text.PlainText
                     text: root._ticket.displayKey || root.task.externalKey || root.taskId
-                    Layout.maximumWidth: Math.max(Theme.px(84), root.width * 0.38)
+                    Layout.minimumWidth: Math.min(implicitWidth, root._lineWidth * 0.21)
+                    Layout.maximumWidth: Math.max(Theme.px(65), root._lineWidth * 0.38)
                     elide: Text.ElideMiddle
                     color: crumbIdCA.hovered ? Theme.text : Theme.textMuted
                     font.family: Theme.fontMono
@@ -1595,7 +1781,7 @@ FocusScope {
                         id: crumbIdCA
                         objectName: "task-doc-crumb-id-copy"
                         label: I18n.t("taskcard.copyId")
-                        tip: I18n.t("taskcard.copyId.tip")
+                        tip: [root._ticket.issueType, parent.text, I18n.t("taskcard.copyId.tip")].filter(Boolean).join(" · ")
                         activeFocusOnTab: false
                         onActivated: AppController.copyTaskKey(parent.text)
                     }
@@ -1612,10 +1798,11 @@ FocusScope {
                     readonly property var parentIssue: partOfT.rel.parent || partOfT.rel.epic || null
                     Layout.fillWidth: true
                     Layout.maximumWidth: implicitWidth
-                    Layout.minimumWidth: Math.min(implicitWidth, partOfKeyM.advanceWidth)
+                    Layout.minimumWidth: Math.min(implicitWidth, partOfKeyM.advanceWidth, root._lineWidth * 0.42)
                     visible: !!partOfT.parentIssue
                     text: partOfT.parentIssue
-                          ? "·  " + I18n.t("relations.partOf.inline") + " " + partOfT.parentIssue.key + " " + partOfT.parentIssue.summary : ""
+                          ? (root._miniHeader ? "↳ " : "·  " + I18n.t("relations.partOf.inline") + " ")
+                        + partOfT.parentIssue.key + " " + partOfT.parentIssue.summary : ""
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: partOfCA.hovered ? Theme.text : Theme.textMuted
@@ -1639,6 +1826,7 @@ FocusScope {
                 HeadButton {
                     objectName: "task-doc-full"
                     visible: !root._narrowWindow || root.full
+                    iconOnly: root._shortHeader
                     icon: root.full ? "collapse" : "expand"
                     text: root.full ? I18n.t("taskdoc.toPanel") : I18n.t("taskdoc.expand")
                     keyText: "f"
@@ -1647,13 +1835,37 @@ FocusScope {
                 }
                 // Saved, or saving while the typing settles: quiet.
                 Text {
+                    id: saveState
                     objectName: "task-doc-saved"
+                    // Success is feedback for an edit. On first open there
+                    // is no local save or remote publication to announce.
+                    property string editingId: ""
+                    visible: noTitle || writing || failed || draft || publishing ||
+                        (recentSave.running && editingId === root.taskId)
+                    onWritingChanged: {
+                        if (writing) editingId = root.taskId;
+                        else if (editingId && editingId === root.taskId && root.opened) recentSave.restart();
+                    }
+                    Timer { id: recentSave; interval: 2700 }
+                    Layout.minimumWidth: 0
+                    Layout.maximumWidth: Math.max(0, root._lineWidth * (root._miniHeader ? 0.40 : 0.3))
+                    elide: Text.ElideRight
+                    QQC.ToolTip.visible: truncated && saveHover.hovered
+                    QQC.ToolTip.text: text
+                    HoverHandler { id: saveHover }
                     readonly property bool noTitle: root._cleanTitle(titleField.text).length === 0
-                    readonly property bool pending: saveTimer.running || root._dirtyTitle || root._dirtyBody
+                    readonly property bool writing: root._dirtyTitle || root._dirtyBody || root._titleDraftDirty || root._descDirty
+                    readonly property bool failed: writing && !saveTimer.running && !trackerDraftTimer.running
+                    readonly property bool draft: root._titleEdited || root._hasDescDraft
+                    readonly property bool publishing: Object.keys(root._pending).length > 0
                     textFormat: Text.PlainText
                     text: noTitle ? I18n.t("taskdoc.needsTitle")
-                        : pending ? I18n.t("taskdoc.saving") : I18n.t("taskdoc.saved")
-                    color: noTitle ? Theme.warning : Theme.textMuted
+                        : failed ? I18n.t("taskdoc.unsaved")
+                        : writing ? I18n.t("taskdoc.saving")
+                        : !root._isTicket ? I18n.t("taskdoc.saved")
+                        : publishing ? I18n.t("taskdoc.edit.sendingShort")
+                        : draft ? I18n.t("taskdoc.fieldDraft") : I18n.t("taskdoc.savedLocal")
+                    color: noTitle || failed ? Theme.warning : Theme.textMuted
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsXs
                 }
@@ -1661,6 +1873,7 @@ FocusScope {
                 HeadButton {
                     objectName: "task-doc-close"
                     icon: "close"
+                    iconOnly: root._shortHeader
                     text: I18n.t("taskdoc.closePanel")
                     keyText: "Esc"
                     onActivated: root.close()
@@ -1844,14 +2057,15 @@ FocusScope {
                             }
                         }
 
-                        Row {
+                        Flow {
+                            Layout.fillWidth: true
                             visible: root._titleEdited && root._canEdit
                             spacing: Theme.spSm
                             Layout.bottomMargin: Theme.spMd
                             PillButton {
                                 objectName: "task-doc-title-send"
                                 small: true
-                                text: I18n.t("taskdoc.edit.saveTo").arg(root._trackerName)
+                                text: I18n.t("taskdoc.edit.review")
                                 enabled: root._cleanTitle(titleField.text).length > 0
                                 onClicked: root.commitTitle()
                             }
@@ -1945,7 +2159,7 @@ FocusScope {
                                     taskId: root.taskId
                                     current: String(root.task.assignee || "")
                                     onPicked: (who) => root.editTrackerAssignee(who)
-                                    onClosed: assigneeChip.focusChip()
+                                    onClosed: if (!fieldConfirm.visible && assigneeChip.visible) assigneeChip.focusChip()
                                 }
                             }
                             TextChip {
@@ -2048,8 +2262,15 @@ FocusScope {
                                 id: remindChip
                                 objectName: "task-doc-remind"
                                 visible: root._visible("remind")
-                                key: root._key(I18n.t("taskdoc.prop.remind"))
-                                value: root._remindLabel()
+                                key: root._key(I18n.t(root.task.reminder ? "today.reminder" : "taskdoc.prop.remind"))
+                                icon: root.task.reminder ? "bell" : ""
+                                value: root._remindLabel() || (root.task.reminder ? I18n.t("today.someday") : "")
+                                externalEditor: !!root.task.reminder && typeof root.hostWindow?.openScheduleFor === "function"
+                                onOpenRequested: {
+                                    if (!root.opened || root._profileId !== AppController.activeProfileId) return;
+                                    remindChip.focusChip();
+                                    root.hostWindow.openScheduleFor([root.taskId], "scheduled", remindChip);
+                                }
                                 QQC.ToolTip.visible: remindChip._editing
                                 QQC.ToolTip.text: I18n.t("taskdoc.remind.ph")
                                 // Left as it was shown: nothing to read again (a shown
@@ -2065,9 +2286,13 @@ FocusScope {
                             }
                         }
 
-                        // Narrow (Pick-Narrow): what the properties column
-                        // would say, in one line — "MR !341 ○ CI идёт · ● 1 тред
-                        // ждёт тебя · Время 0:00 t · Код, треды, история ▾".
+                        // Keep the entry outside the collapsed metadata at laptop widths.
+                        ColumnLayout {
+                            id: reviewNarrow
+                            visible: !root._sideShown && threadsPanel.liveReview
+                            Layout.fillWidth: true
+                            Layout.topMargin: Theme.spLg
+                        }
                         Flow {
                             id: metaLine
                             objectName: "task-doc-meta-line"
@@ -2077,7 +2302,7 @@ FocusScope {
                             spacing: Theme.spLg
                             Row {
                                 objectName: "task-doc-meta-pr"
-                                visible: root._prNumber > 0
+                                visible: !threadsPanel.liveReview && root._prNumber > 0
                                 spacing: Theme.spXs
                                 Text {
                                     textFormat: Text.PlainText
@@ -2111,7 +2336,7 @@ FocusScope {
                             }
                             Row {
                                 objectName: "task-doc-meta-threads"
-                                visible: threadsPanel.onMeCount > 0
+                                visible: !threadsPanel.liveReview && threadsPanel.onMeCount > 0
                                 spacing: Theme.spXs
                                 Rectangle {
                                     anchors.verticalCenter: parent.verticalCenter
@@ -2127,17 +2352,23 @@ FocusScope {
                                 }
                             }
                             Text {
+                                id: compactTimer
                                 objectName: "task-doc-meta-time"
-                                text: I18n.t("taskdoc.time") + " " + timeBox.clock
-                                      + (Style.keyHints ? "  <font face=\"" + Theme.fontMono + "\">" + root._keyOf("task.timer") + "</font>" : "")
-                                textFormat: Text.StyledText
-                                color: Theme.textMuted
+                                readonly property string action: I18n.t(root.task.isTiming ? "taskdoc.pauseTimer" : "taskcard.startTimer")
+                                readonly property string shortcut: root._keyOf("task.timer")
+                                width: Math.min(metaLine.width, implicitWidth)
+                                text: [action, root.task.isTiming || timeBox.totalMin > 0 ? timeBox.clock : "",
+                                    Style.keyHints && metaLine.width >= Theme.px(245) ? shortcut : ""].filter(Boolean).join("  ")
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: compactTimerAction.hovered || compactTimerAction.keyboardFocused ? Theme.text : Theme.textMuted
                                 font.family: Theme.fontUi
                                 font.pixelSize: Theme.fsSm
                                 ClickArea {
-                                    label: root.task.isTiming ? I18n.t("taskdoc.pause") : I18n.t("taskcard.startTimer")
-                                    activeFocusOnTab: false
-                                    onActivated: root.task.isTiming ? AppController.stopTaskTimer(root.taskId) : AppController.startTaskTimer(root.taskId)
+                                    id: compactTimerAction
+                                    label: compactTimer.action
+                                    tip: [label, timeBox.clock, compactTimer.shortcut].filter(Boolean).join("  ")
+                                    onActivated: TaskTimer.request(root.Window.window, root.taskId, true)
                                 }
                             }
                             Text {
@@ -2151,7 +2382,7 @@ FocusScope {
                             }
                             Text {
                                 objectName: "task-doc-postmortem"
-                                visible: AppController.devTools.errorMemory !== false && root._exists
+                                visible: AppController.devTools.errorMemory !== false && root._exists && root.metaOpen
                                 textFormat: Text.PlainText
                                 text: I18n.t("taskdoc.postMortem")
                                 color: pmCA.hovered ? Theme.accent : Theme.textMuted
@@ -2171,7 +2402,7 @@ FocusScope {
                             Text {
                                 objectName: "task-doc-meta-more"
                                 textFormat: Text.PlainText
-                                text: I18n.t("taskdoc.meta.more") + (root.metaOpen ? " ▴" : " ▾")
+                                text: I18n.t(threadsPanel.liveReview ? "review.details" : "taskdoc.meta.more") + (root.metaOpen ? " ▴" : " ▾")
                                 color: metaCA.hovered || metaCA.keyboardFocused ? Theme.text : Theme.textMuted
                                 font.family: Theme.fontUi
                                 font.pixelSize: Theme.fsSm
@@ -2364,7 +2595,14 @@ FocusScope {
                             taskId: root.taskId
                             rev: root._rev
                             tags: root._localTags
-                            onDone: root._tagsEditing = false
+                            onRevealRequested: item => root.revealInput(item)
+                            onDone: {
+                                root._tagsEditing = false;
+                                if (tagsChip.visible) {
+                                    tagsChip.focusChip();
+                                    root.revealInput(tagsChip);
+                                } else root.focusDocument();
+                            }
                         }
 
                         Text {
@@ -2432,9 +2670,17 @@ FocusScope {
                                 }
                                 wrapMode: Text.WordWrap
                                 // A refused edit is the one that asks for action.
-                                color: editNote.kind === "bad" ? Theme.warning : Theme.textMuted
+                                color: editNote.kind === "bad" ? Theme.warning : editRights.hovered ? Theme.link : Theme.textMuted
                                 font.family: Theme.fontUi
                                 font.pixelSize: Theme.fsXs
+                                font.underline: editRights.hovered
+                                ClickArea {
+                                    id: editRights
+                                    objectName: "task-doc-edit-settings"
+                                    enabled: root._editHint
+                                    label: I18n.t("review.permissions")
+                                    onActivated: root.openPermissions("content")
+                                }
                             }
                             // The tracker switched off in Settings: said instead.
                             Text {
@@ -2473,6 +2719,8 @@ FocusScope {
                         // versions, and which one stays.
                         TrackerEditConflict {
                             id: conflictPanel
+                            taskId: root.taskId
+                            field: root._conflict ? root._conflict.field : ""
                             Layout.fillWidth: true
                             Layout.topMargin: Theme.spLg
                             visible: !!root._conflict
@@ -2587,14 +2835,15 @@ FocusScope {
                                         }
                                     }
                                 }
-                                Row {
+                                Flow {
+                                    Layout.fillWidth: true
                                     spacing: Theme.spSm
                                     PillButton {
                                         objectName: "task-doc-desc-save"
                                         solid: true
                                         small: true
-                                        text: I18n.t("taskdoc.edit.saveTo").arg(root._trackerName)
-                                        keyHint: "Ctrl Enter"
+                                        text: I18n.t("taskdoc.edit.review")
+                                        keyHint: AppController.keyText("Ctrl+Enter")
                                         onClicked: root.saveDescEdit()
                                     }
                                     PillButton {
@@ -2756,7 +3005,7 @@ FocusScope {
                                 areaName: "task-doc-desc-read-all-area"
                                 visible: root._descFolded && !root.descEditing
                                 Layout.topMargin: Theme.spMd
-                                text: I18n.t("taskdoc.desc.readAll").arg(root._screens(Math.max(0, root._descH - root._foldH))) + " ↓"
+                                text: I18n.t("taskdoc.desc.readAll") + " ↓"
                                 onActivated: root.descExpanded = true
                             }
                             // Read whole: "Конец описания · свернуть" under a
@@ -2798,7 +3047,7 @@ FocusScope {
                             id: checkSection
                             objectName: "task-doc-check"
                             Layout.fillWidth: true
-                            visible: smartList.totalCount > 0
+                            visible: smartList.totalCount > 0 || smartList.hasDrafts
                             spacing: 0
                             SectionHead {
                                 objectName: "task-doc-check-head"
@@ -2811,6 +3060,7 @@ FocusScope {
                                 showHead: false
                                 taskId: root.taskId
                                 onEditInvalidated: root._editChanged()
+                                onRevealRequested: item => root.revealInput(item)
                                 // Status, text and a new item to the tracker
                                 // (owner item 16), while it takes edits.
                                 editable: root._canEdit
@@ -2924,9 +3174,10 @@ FocusScope {
                             id: commentsSection
                             objectName: "task-doc-comments-section"
                             Layout.fillWidth: true
-                            // A ticket's: its comments, or at least my draft
-                            // of an answer.
-                            visible: root._isTicket
+                            // Keep permission setup, read errors and old drafts reachable
+                            // without reserving empty space on unsupported tickets.
+                            visible: root._isTicket && (trackerComments.hasAny || commentDraft.configurable
+                                || commentDraft.writable || commentDraft._shown)
                             spacing: 0
                             SectionHead {
                                 objectName: "task-doc-comments-head"
@@ -2949,6 +3200,8 @@ FocusScope {
                                 id: commentDraft
                                 providerId: root._ticket.provider || ""
                                 inactive: root._connection.active === false
+                                unavailable: !!(root._ticket.gone || root._ticket.outOfScope)
+                                    || (!!root._ticket.review && ["merged", "closed", "declined"].includes(String((root._ticket.details || {}).state || "")))
                                 ticketKey: root._ticket.displayKey || root._ticket.key || ""
                                 Layout.fillWidth: true
                                 Layout.topMargin: Theme.spLg
@@ -2963,15 +3216,6 @@ FocusScope {
                             }
                         }
 
-                        // Done, under the text while there is no properties
-                        // column (a narrow window).
-                        DoneButton {
-                            id: doneBottom
-                            objectName: "task-doc-done-bottom"
-                            visible: !root._sideShown
-                            Layout.topMargin: Theme.sp3xl
-                            Layout.fillWidth: true
-                        }
                     }
                 }
 
@@ -3005,6 +3249,28 @@ FocusScope {
                         onActionActivated: root.foldDescription()
                     }
                 }
+            }
+
+            // Use the same fixed position as the wide column. A transient
+            // message can be lifted clear of a fixed button even when the
+            // content happens to end halfway through a toast.
+            RemainingSteps {
+                visible: !root._sideShown && root._unfinished > 0
+                areaName: "task-doc-remaining-bottom"
+            }
+            PublishHint {
+                objectName: "task-doc-publish-bottom"
+                visible: !root._sideShown && root._isTicket && !root._personalStatus && !root._statusLock
+            }
+            DoneButton {
+                id: doneBottom
+                objectName: "task-doc-done-bottom"
+                visible: !root._sideShown
+                Layout.topMargin: Theme.spSm
+                Layout.bottomMargin: Theme.spLg
+                Layout.leftMargin: root._padX
+                Layout.rightMargin: root._padX
+                Layout.fillWidth: true
             }
         }
 
@@ -3042,15 +3308,7 @@ FocusScope {
                     // What has the keyboard here stays in view: a thread
                     // walked with ↑↓, a heading reached with Tab.
                     function keepInView(it) {
-                        if (!it || !root._sideShown) return;
-                        let inside = false;
-                        for (let p = it; p; p = p.parent) if (p === sideContent) { inside = true; break; }
-                        if (!inside) return;
-                        const p = it.mapToItem(sideHolder, 0, 0);
-                        const max = Math.max(0, sideScroll.contentHeight - sideScroll.height);
-                        if (p.y < sideScroll.contentY) sideScroll.contentY = Math.max(0, p.y - Theme.spLg);
-                        else if (p.y + it.height > sideScroll.contentY + sideScroll.height)
-                            sideScroll.contentY = Math.min(max, p.y + it.height - sideScroll.height + Theme.spLg);
+                        if (root._sideShown) DesktopKeys.revealField(sideScroll, it, Theme.spLg);
                     }
                     Connections {
                         target: root.Window.window
@@ -3064,7 +3322,14 @@ FocusScope {
                         spacing: 0
                     }
                 }
-                // Готово d, under the sections, never scrolled away.
+                RemainingSteps {
+                    visible: root._sideShown && root._unfinished > 0
+                    areaName: "task-doc-remaining-side"
+                }
+                PublishHint {
+                    id: sideConfirm
+                    objectName: "task-doc-publish-side"
+                }
                 DoneButton {
                     id: doneSide
                     objectName: "task-doc-done-bold"
@@ -3072,7 +3337,7 @@ FocusScope {
                     Layout.leftMargin: Theme.sp3xl
                     Layout.rightMargin: Theme.sp3xl
                     Layout.bottomMargin: Theme.sp3xl
-                    Layout.topMargin: Theme.spLg
+                    Layout.topMargin: sideConfirm.visible ? Theme.spSm : Theme.spLg
                 }
             }
         }
@@ -3086,14 +3351,37 @@ FocusScope {
             Layout.fillWidth: true
             spacing: 0
 
-            // Код: the branch, the request and its CI, the tracker.
+            ColumnLayout {
+                id: reviewSide
+                visible: root._sideShown && threadsPanel.liveReview
+                Layout.fillWidth: true
+                Layout.bottomMargin: Theme.spXl
+                ReviewEntry {
+                    parent: root._sideShown ? reviewSide : reviewNarrow
+                    visible: threadsPanel.liveReview
+                    Layout.fillWidth: true
+                    target: threadsPanel.target
+                    taskId: root.taskId
+                    ciText: root._ciState === "unknown" ? I18n.t("ci.short.pending")
+                          : root._ciState ? I18n.t("ci.state." + root._ciState) : ""
+                    ciState: root._ciState
+                    cached: taskCi.cached
+                    ciHint: [root._ciWords, root._ciWhen, taskCi.checkedLabel].filter(Boolean).join(" · ")
+                    onRequested: section => threadsPanel.inspect("", section === "ci", section === "conversation")
+                }
+            }
+
+            // Offline and historical requests still expose the saved source and CI.
+
             SideBlock {
                 id: codeBlock
                 objectName: "task-doc-code"
                 kind: "code"
-                title: I18n.t("taskdoc.code")
-                visible: root._hasCode
-                summary: root._ciState.length > 0 ? root._ciShort : root._prNumber > 0 ? "#" + root._prNumber : ""
+                readonly property bool singleSource: threadsPanel.liveReview && root._isTicket && !root.task.branch
+                headed: !singleSource
+                title: I18n.t(threadsPanel.liveReview ? "review.details" : "taskdoc.code")
+                visible: root._hasCode && (!threadsPanel.liveReview || root._isTicket || !!root.task.branch)
+                summary: !codeBlock.open && !threadsPanel.liveReview ? root._ciShort : ""
                 summaryColor: root._ciState === "failed" ? Theme.danger : Theme.textMuted
                 GridLayout {
                     Layout.fillWidth: true
@@ -3114,7 +3402,7 @@ FocusScope {
                         Text {
                             objectName: "task-doc-copy-branch"
                             textFormat: Text.PlainText
-                            text: I18n.t("taskdoc.copyBranch")
+                            text: I18n.t("taskdoc.copyBranchShort")
                             color: copyBranchCA.hovered ? Theme.text : Theme.textDim
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsXs
@@ -3124,60 +3412,38 @@ FocusScope {
                                 label: I18n.t("taskdoc.copyBranch")
                                 onActivated: {
                                     AppController.copyToClipboard(String(root.task.branch || ""));
-                                    AppController.showToast(I18n.t("taskdoc.branch") + ": " + String(root.task.branch || ""));
+                                    AppController.showToast(I18n.t("taskdoc.branchCopied"));
                                 }
                             }
                         }
                     }
-                    SideLabel { visible: root._prNumber > 0; text: root._prWord }
+                    SideLabel { visible: !threadsPanel.liveReview && root._prNumber > 0; text: root._prWord }
                     // "!341  ○ CI идёт 4/9": a ring while it runs, a dot when
                     // it passed (both muted), the danger's dot when it failed.
-                    Row {
-                        id: prRow
+                    SideValue {
                         objectName: "task-doc-pr"
-                        visible: root._prNumber > 0
+                        visible: !threadsPanel.liveReview && root._prNumber > 0
+                        value: String(root._ci.ref || ("#" + root._prNumber)) + " ↗"
+                        link: String(root.task.prUrl || "")
+                    }
+                    SideLabel { visible: root._isTicket && !codeBlock.singleSource; text: I18n.t("taskdoc.tracker") }
+                    RowLayout {
+                        id: ticketLinks
+                        visible: root._isTicket
                         Layout.fillWidth: true
                         spacing: Theme.spSm
-                        readonly property string ref: String(root._ci.ref || "").length > 0 ? root._ci.ref : "#" + root._prNumber
                         SideValue {
-                            value: prRow.ref
-                            link: String(root.task.prUrl || "")
-                            width: Math.min(implicitWidth, prRow.width)
+                            objectName: "task-doc-tracker"
+                            value: root._trackerLabel + " ↗"
+                            link: String(root.task.externalUrl || "")
                         }
-                        Row {
-                            visible: root._ciWords.length > 0
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: Theme.spXs
-                            CiMark { objectName: "task-doc-pr-ci-mark"; anchors.verticalCenter: parent.verticalCenter }
-                            Text {
-                                objectName: "task-doc-pr-ci"
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: root._ciWords
-                                textFormat: Text.PlainText
-                                color: root._ciState === "failed" ? Theme.danger : Theme.textMuted
-                                font.family: Theme.fontUi
-                                font.features: Theme.tabularNums
-                                font.pixelSize: Theme.fsSm
-                            }
+                        PillButton {
+                            objectName: "task-doc-all-fields"
+                            visible: relations.jira
+                            small: true
+                            text: I18n.t("ticketForm.issueFields")
+                            onClicked: relations.viewFields(root.task)
                         }
-                    }
-                    SideLabel { visible: root._prNumber > 0 && root._ciWhen.length > 0; text: "" }
-                    Text {
-                        objectName: "task-doc-pr-ci-when"
-                        visible: root._prNumber > 0 && root._ciWhen.length > 0
-                        text: root._ciWhen
-                        textFormat: Text.PlainText
-                        color: Theme.textMuted
-                        font.family: Theme.fontMono
-                        font.features: Theme.tabularNums
-                        font.pixelSize: Theme.fsXs
-                    }
-                    SideLabel { visible: root._isTicket; text: I18n.t("taskdoc.tracker") }
-                    SideValue {
-                        objectName: "task-doc-tracker"
-                        visible: root._isTicket
-                        value: root._trackerLabel + " ↗"
-                        link: String(root.task.externalUrl || "")
                     }
                 }
                 Text {
@@ -3191,8 +3457,7 @@ FocusScope {
                         if (t.provider === "bitbucket") return I18n.t("settings.int.bitbucket.desc");
                         if (t.provider === "jira") {
                             const sprint = (t.details || {}).sprint || {};
-                            return [String(root.task.trackerSite || "").replace(/^https?:\/\//, ""),
-                                    t.remoteStatus || "", sprint.name || "",
+                            return [sprint.name || "",
                                     sprint.id ? "#" + sprint.id : ""].filter(Boolean).join(" · ");
                         }
                         if (!["trello", "todoist", "asana", "clickup", "redmine"].includes(t.provider)) return "";
@@ -3219,7 +3484,7 @@ FocusScope {
                 Text {
                     objectName: "task-doc-local-only"
                     Layout.fillWidth: true
-                    visible: root._isTicket && root._ticket.provider !== "bitbucket" && !AppController.trackerWriteEnabled(root._ticket.provider || "")
+                    visible: root._isTicket && !threadsPanel.liveReview && root._ticket.provider !== "bitbucket" && !AppController.trackerWriteEnabled(root._ticket.provider || "")
                     textFormat: Text.PlainText
                     text: I18n.t("taskdoc.localOnly").arg(root._badge.name || root._ticket.provider || "")
                     wrapMode: Text.WordWrap
@@ -3240,15 +3505,9 @@ FocusScope {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsXs
                 }
-                PillButton {
-                    objectName: "task-ci-review"
-                    visible: threadsPanel.canInspect
-                    text: I18n.t("review.open")
-                    small: true
-                    onClicked: threadsPanel.inspect("")
-                }
                 TaskCiPanel {
                     id: taskCi
+                    summaryInEntry: threadsPanel.liveReview
                     Layout.fillWidth: true
                     taskId: root.taskId
                     rev: root._rev
@@ -3258,20 +3517,40 @@ FocusScope {
             // Copy deep link (`tabless://task/<id>`) for linking from IDE / notes / chat.
             RowLayout {
                 Layout.fillWidth: true
+                id: localLinkRow
                 Layout.topMargin: Theme.spSm
-                visible: root._exists
+                Layout.bottomMargin: Theme.spLg
+                visible: root._exists && !codeBlock.singleSource
                 spacing: Theme.spMd
-                Text {
+                Item {
+                    parent: codeBlock.singleSource ? ticketLinks : localLinkRow
                     objectName: "task-doc-copy-link"
-                    textFormat: Text.PlainText
-                    text: I18n.t("taskdoc.copyLink")
-                    color: copyLinkCA.hovered ? Theme.text : Theme.textDim
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsXs
-                    font.underline: copyLinkCA.hovered
+                    implicitWidth: localLink.implicitWidth
+                    implicitHeight: Math.max(Theme.px(24), localLink.implicitHeight)
+                    Row {
+                        id: localLink
+                        anchors.centerIn: parent
+                        spacing: Theme.spXs
+                        Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "copy"
+                            size: Theme.px(13)
+                            color: copyLinkCA.hovered ? Theme.text : Theme.textMuted
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: I18n.t(root._isTicket ? "taskdoc.copyLocalLink" : "taskdoc.copyLink")
+                            color: copyLinkCA.hovered ? Theme.text : Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                            font.underline: copyLinkCA.hovered
+                        }
+                    }
                     ClickArea {
                         id: copyLinkCA
-                        label: I18n.t("taskdoc.copyLink")
+                        label: I18n.t("taskdoc.copyLocalHint")
+                        tip: label
                         onActivated: {
                             AppController.copyToClipboard(AppController.taskDeepLink(root.taskId));
                             AppController.showToast(I18n.t("taskdoc.linkCopied"));
@@ -3285,7 +3564,7 @@ FocusScope {
                 objectName: "task-doc-threads"
                 kind: "threads"
                 title: I18n.t("taskdoc.block.threads")
-                visible: threadsPanel.all.length > 0 || threadsPanel.canInspect
+                visible: !threadsPanel.liveReview && (threadsPanel.all.length > 0 || threadsPanel.canInspect)
                 summary: {
                     const bits = [];
                     if (threadsPanel.onMeCount > 0)
@@ -3296,6 +3575,7 @@ FocusScope {
                 // Threads without an answer, mine to answer first.
                 TaskThreadsPanel {
                     id: threadsPanel
+                    showEntry: !threadsPanel.liveReview
                     Layout.fillWidth: true
                     taskId: root.taskId
                     showTitle: false
@@ -3307,7 +3587,7 @@ FocusScope {
                 objectName: "task-doc-owners"
                 kind: "owners"
                 title: I18n.t("taskdoc.block.owners")
-                visible: ownersPanel.known || ownersPanel.reason.length > 0
+                visible: ownersPanel.hasReport
                 summary: ownersPanel.reason === "off" ? I18n.t("taskdoc.block.off")
                        : ownersPanel.toPing.length > 0 ? I18n.t("taskdoc.block.toPing").arg(ownersPanel.toPing.length)
                        : ownersPanel.requirements.length > 0 ? I18n.t("taskdoc.block.allSet") : ""
@@ -3371,7 +3651,10 @@ FocusScope {
                 Layout.bottomMargin: Theme.sp3xl
                 taskId: root.taskId
                 rev: root._rev
+                ticket: root._ticket
                 visible: relations.shown
+                onRevealRequested: item => root.revealInput(item)
+                onReturnToDocument: root.focusDocument()
                 trackerName: root._badge.name || root._ticket.provider || ""
                 onOpenTask: (id) => root.openOther(id)
             }
@@ -3384,7 +3667,7 @@ FocusScope {
                 title: I18n.t("taskdoc.time")
                 readonly property int totalMin: root._timerMin
                 readonly property string clock: Math.floor(totalMin / 60) + ":" + String(totalMin % 60).padStart(2, "0")
-                summary: timeBox.clock
+                summary: timeBox.open ? "" : timeBox.clock
                 RowLayout {
                     spacing: Theme.spLg
                     Text {
@@ -3401,7 +3684,7 @@ FocusScope {
                         text: root.task.isTiming ? I18n.t("taskdoc.pause") : I18n.t("taskcard.startTimer")
                         keyHint: root._keyOf("task.timer")
                         small: true
-                        onClicked: root.task.isTiming ? AppController.stopTaskTimer(root.taskId) : AppController.startTaskTimer(root.taskId)
+                        onClicked: TaskTimer.request(root.Window.window, root.taskId, true)
                     }
                 }
                 // "оценка 4 д · потрачено 3 д".
@@ -3426,6 +3709,8 @@ FocusScope {
                 }
                 // Session by session (APP-251), folded.
                 TaskSessions {
+                    id: sessionList
+                    onRevealRequested: item => root.revealInput(item)
                     Layout.fillWidth: true
                     taskId: root.taskId
                     rev: root._rev
@@ -3457,17 +3742,60 @@ FocusScope {
                 }
             }
 
-            // "Клик по заголовку — свернуть раздел. Свёрнутое запоминается."
-            Text {
-                objectName: "task-doc-block-hint"
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: I18n.t("taskdoc.block.hint")
-                wrapMode: Text.WordWrap
-                lineHeight: 1.2
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+            // The breadcrumb already gives the type and status, and the
+            // comments have their own count. Keep the remaining source
+            // fields beside the host, available offline even without a URL.
+            SideBlock {
+                id: trackerOrigin
+                objectName: "task-doc-origin"
+                kind: "origin"
+                readonly property var facts: {
+                    if (!root._isTicket) return [];
+                    const t = root._ticket;
+                    const rows = [];
+                    const author = String(t.author || "").trim();
+                    const milestone = String(t.milestone || "").trim();
+                    const valid = date => !!(date && date.getTime && !isNaN(date.getTime()));
+                    if (author) rows.push({field: "author", label: I18n.t(t.provider === "jira" ? "ticketForm.reporter" : "ticket.author"), value: author});
+                    if (milestone) rows.push({field: "milestone", label: I18n.t("ticket.milestone"), value: milestone});
+                    if (valid(t.createdAt))
+                        rows.push({field: "created", label: I18n.t("ticket.created"), date: t.createdAt});
+                    if (valid(t.updatedAt) && (!valid(t.createdAt) || t.updatedAt.getTime() !== t.createdAt.getTime()))
+                        rows.push({field: "updated", label: I18n.t("ticket.updated"), date: t.updatedAt});
+                    return rows;
+                }
+                title: I18n.t(trackerOrigin.facts.length ? "editor.details.tracker" : "taskdoc.sourceDetails")
+                visible: root._isTicket && (!!root.task.trackerSite || trackerOrigin.facts.length > 0)
+                Repeater {
+                    model: trackerOrigin.open ? trackerOrigin.facts : []
+                    delegate: RowLayout {
+                        id: fact
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: Theme.spSm
+                        SideLabel {
+                            Layout.preferredWidth: Theme.px(82)
+                            text: fact.modelData.label
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "task-doc-origin-" + fact.modelData.field
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: fact.modelData.date ? I18n.fmtDateTime(fact.modelData.date, "dayMonthYear") : fact.modelData.value
+                            wrapMode: Text.Wrap
+                            color: Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                        }
+                    }
+                }
+                SideValue {
+                    objectName: "task-doc-origin-link"
+                    visible: !!root.task.trackerSite
+                    value: String(root.task.trackerSite || "")
+                    link: /^https?:\/\//i.test(value) ? value : ""
+                }
             }
         }
 
@@ -3644,6 +3972,7 @@ FocusScope {
         spacing: Theme.spLg
         TaskLocalChecklist {
             id: checklist
+            onRevealRequested: item => root.revealInput(item)
             Layout.fillWidth: true
             taskId: root.taskId
             rev: root._rev
@@ -3658,19 +3987,18 @@ FocusScope {
             objectName: "task-doc-step-recovery"
             inputState: checklist.stepInput
         }
-        // "Пишите прямо здесь. / — вставить чек-лист, код, ссылку на задачу."
         Text {
             objectName: "task-doc-slash-hint"
             Layout.fillWidth: true
             Layout.topMargin: Theme.spXs
             visible: body.text.trim().length > 0
-            text: I18n.t("taskdoc.hint.write") + " <b><font face=\"" + Theme.fontMono + "\" color=\"" + Theme.textMuted + "\">/</font></b> "
+            text: I18n.t("taskdoc.hint.write") + " · <b><font face=\"" + Theme.fontMono + "\" color=\"" + Theme.textMuted + "\">/</font></b> "
                   + I18n.t("taskdoc.hint.slash")
             textFormat: Text.StyledText
             wrapMode: Text.WordWrap
             color: Theme.textDim
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsLg
+            font.pixelSize: Theme.fsSm
             // The hint is where the text goes on: a click there types at
             // the end, and "/" opens the insert menu.
             ClickArea {
@@ -3685,10 +4013,14 @@ FocusScope {
 
     // "3 готово · 5 в работе · 11 осталось": words, no colours.
     readonly property string _checkSummary: {
-        const bits = [];
-        if (smartList.doneCount > 0) bits.push(I18n.t("taskdoc.block.done").arg(smartList.doneCount));
+        if (!smartList.totalCount) return "";
+        if (!smartList.closedCount && !smartList.progressCount)
+            return I18n.t("taskdoc.block.left").arg(smartList.totalCount);
+        const bits = [I18n.t("taskdoc.block.done").arg(I18n.t("taskdoc.smart.count")
+                        .arg(smartList.doneCount).arg(smartList.totalCount))];
         if (smartList.progressCount > 0) bits.push(I18n.t("taskdoc.block.progress").arg(smartList.progressCount));
-        bits.push(I18n.t("taskdoc.block.left").arg(smartList.leftCount));
+        if (smartList.closedCount > smartList.doneCount)
+            bits.push(I18n.t("ticket.smart.skipped").arg(smartList.closedCount - smartList.doneCount));
         return bits.join(" · ");
     }
     // "○ CI идёт", "● CI упал": the column's summary and the narrow line.
@@ -3861,11 +4193,13 @@ FocusScope {
         property string summary: ""
         property color summaryColor: Theme.textMuted
         default property alias content: sbBody.data
-        readonly property bool open: root.isOpen(sb.kind)
+        property bool headed: true
+        readonly property bool open: !headed || root.isOpen(sb.kind)
         Layout.fillWidth: true
         Layout.bottomMargin: sb.open ? Theme.px(26) : Theme.spLg
         spacing: 0
         TaskBlockHead {
+            visible: sb.headed
             Layout.fillWidth: true
             kind: sb.kind
             title: sb.title
@@ -3880,8 +4214,8 @@ FocusScope {
             objectName: "task-block-body-" + sb.kind
             visible: sb.open
             Layout.fillWidth: true
-            Layout.topMargin: Theme.spSm
-            Layout.leftMargin: Theme.px(12)
+            Layout.topMargin: sb.headed ? Theme.spSm : 0
+            Layout.leftMargin: sb.headed ? Theme.px(12) : 0
             spacing: Theme.spMd
         }
     }
@@ -3919,6 +4253,7 @@ FocusScope {
     // A button of the sheet's header, only its words: "⤢ На весь экран f".
     component HeadButton: Rectangle {
         id: hb
+        property bool iconOnly: false
         property string icon: ""
         property string text: ""
         property string keyText: ""
@@ -3944,12 +4279,13 @@ FocusScope {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: hb.text
+                visible: !hb.iconOnly
                 color: hbCA.hovered ? Theme.text : Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsXs
             }
             Text {
-                visible: Style.keyHints && hb.keyText.length > 0
+                visible: !hb.iconOnly && Style.keyHints && hb.keyText.length > 0
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: hb.keyText
@@ -3962,8 +4298,8 @@ FocusScope {
             id: hbCA
             objectName: hb.objectName + "-area"
             label: hb.text
-            tip: hb.tip
-            showTip: hb.tip.length > 0
+            tip: hb.tip || (hb.iconOnly ? [hb.text, hb.keyText].filter(Boolean).join("  ") : "")
+            showTip: hb.iconOnly || hb.tip.length > 0
             onActivated: hb.activated()
         }
     }
@@ -4001,6 +4337,7 @@ FocusScope {
         ClickArea {
             id: whyCA
             label: I18n.t("taskdoc.fromTracker.readOnly").arg(root._badge.name || root._ticket.provider || "")
+            onActivated: if (root._editHint) root.openPermissions("content")
         }
         // The first tracker text opened (coach mark): whose text this is,
         // then where the user's own goes.
@@ -4017,22 +4354,47 @@ FocusScope {
         }
     }
 
-    // Готово d: filled neutral in bold (H2-Task), a small outline in quiet.
+    component RemainingSteps: QuietButton {
+        Layout.alignment: Qt.AlignHCenter
+        Layout.topMargin: Theme.spSm
+        verticalAlignment: Text.AlignVCenter
+        Layout.minimumHeight: Theme.px(26)
+        text: I18n.count(root._unfinished, "taskdoc.stepsLeft")
+        onActivated: root.showUnfinished()
+    }
+    component PublishHint: Text {
+        visible: root._isTicket && !root._personalStatus && !root._statusLock
+        Layout.fillWidth: true
+        Layout.leftMargin: Theme.spLg
+        Layout.rightMargin: Theme.spLg
+        Layout.topMargin: Theme.spSm
+        text: I18n.t("taskdoc.statusConfirm").arg(root._badge.name || root._ticket.provider || "")
+        textFormat: Text.PlainText
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
+        color: Theme.textMuted
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+    }
+
     component DoneButton: PillButton {
+        Layout.minimumWidth: 0
         // A control takes Tab itself: without these it left the document for
         // the sidebar (VERIFY-A-1).
         Keys.onTabPressed: (e) => { root._tabWithin(true); e.accepted = true; }
         Keys.onBacktabPressed: (e) => { root._tabWithin(false); e.accepted = true; }
-        text: root._done ? I18n.t("taskmenu.reopen") : I18n.t("taskmenu.done")
+        text: I18n.t(IntegrationActivity.taskCompletionKey(root.task, root._done, false))
+        actionHint: root._isTicket ? text + "\n" + IntegrationActivity.columnHint(root._ticket) : ""
+        enabled: !root._statusLock
         shortcutId: "task.done"
-        keyHint: root._keyOf("task.done")
+        keyHint: root._sideShown || root._lineWidth >= Theme.px(224) ? root._keyOf("task.done") : ""
         solid: true
         // A double click is one Done, not Done and back (IDIOT-DOC-20).
         onClicked: {
             const now = Date.now();
             if (now - root._doneClickAt < 500) return;
             root._doneClickAt = now;
-            AppController.toggleDone([root.taskId]);
+            root.toggleCompletion();
         }
     }
     // A chip whose value is typed: a click turns it into a field.
@@ -4040,7 +4402,27 @@ FocusScope {
         id: tc
         signal committed(string text)
         property bool _editing: false
-        onClicked: { tc._editing = true; tcField.text = tc.value; tcField.forceActiveFocus(); tcField.selectAll(); }
+        property string _initial: ""
+        property string _taskId: ""
+        property string _profile: ""
+        function finishEdit() {
+            if (!tc._editing) return;
+            tc._editing = false;
+            if (tc._initial === tcField.text || tc._taskId !== root.taskId || tc._profile !== AppController.activeProfileId) return;
+            tc.committed(tcField.text);
+        }
+        property bool externalEditor: false
+        signal openRequested()
+        onClicked: {
+            if (tc.externalEditor) { tc.openRequested(); return; }
+            tc._taskId = root.taskId;
+            tc._profile = AppController.activeProfileId;
+            tc._initial = tc.value;
+            tc._editing = true;
+            tcField.text = tc.value;
+            tcField.forceActiveFocus();
+            tcField.selectAll();
+        }
         DesktopField {
             id: tcField
             visible: tc._editing
@@ -4050,8 +4432,8 @@ FocusScope {
             font.pixelSize: Theme.fsSm
             color: Theme.text
             background: Rectangle { radius: Theme.radiusMd; color: Theme.panel2; border.color: Theme.focusRing; border.width: 1 }
-            onAccepted: { tc._editing = false; tc.committed(tcField.text); root.focusDocument(); }
-            onActiveFocusChanged: if (!activeFocus && tc._editing) { tc._editing = false; tc.committed(tcField.text); }
+            onAccepted: { tc.finishEdit(); root.focusDocument(); }
+            onActiveFocusChanged: if (!activeFocus) tc.finishEdit()
             // Hidden, the field kept the keyboard: what was typed went
             // nowhere and Esc no longer closed the document (IDIOT-DOC-6).
             Keys.onEscapePressed: (e) => { tc._editing = false; root.focusDocument(); e.accepted = true; }

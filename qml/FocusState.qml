@@ -42,6 +42,9 @@ QtObject {
         if (state.timeboxMinutes <= 0) state.setTimebox(mins);
         else {
             state.nowMs = Date.now();
+            // After sleep the old deadline may be hours in the past.
+            if (state.endsAt <= state.nowMs)
+                state.timeboxStartedMs = state.nowMs - state.timeboxMinutes * 60000;
             state.timeboxMinutes += mins;
             state.timeboxAlerted = false;
         }
@@ -77,11 +80,46 @@ QtObject {
         return I18n.fmtElapsed(start && start.getTime ? (state.nowMs - start.getTime()) / 1000 : 0);
     }
     function act(action, itemId) {
-        if (!state.taskId) return;
+        if (!state.enabled || !state.taskId) return false;
+        const fresh = AppController.companionData().activeTask;
+        if (!fresh || fresh.id !== state.taskId || fresh.profileId !== state.profileId
+                || fresh.isTiming !== state.task.isTiming
+                || (fresh.isTiming && Number(fresh.startedAt) !== Number(state.task.startedAt))) {
+            state.refresh();
+            AppController.showToast(I18n.t("today.timerChanged"));
+            return false;
+        }
+        if (action === "check") {
+            const old = state.checklist.find(item => item.id === itemId);
+            const item = (fresh.checklist || []).find(item => item.id === itemId);
+            if (!old || !item || item.text !== old.text || item.done !== old.done) {
+                state.refresh();
+                return false;
+            }
+        }
         AppController.focusTaskAction(action, state.taskId, state.profileId, itemId || "");
         state.refresh();
+        return true;
     }
     function toggleTimer() { state.act(state.task.isTiming ? "pause" : "resume"); }
+
+    function currentMeeting() {
+        if (!state.enabled || !state.meeting) return null;
+        const fresh = AppController.companionData().nextMeeting;
+        if (!fresh || fresh.id !== state.meeting.id || fresh.sourceDay !== state.meeting.sourceDay
+                || fresh.start !== state.meeting.start || fresh.url !== state.meeting.url
+                || Number(fresh.date) !== Number(state.meeting.date)) {
+            state.refresh();
+            return null;
+        }
+        return fresh;
+    }
+    function joinMeeting() {
+        const meeting = state.currentMeeting();
+        if (!meeting || !meeting.url) return false;
+        AppController.openExternalLink(meeting.url);
+        return true;
+    }
 
     property Timer clock: Timer {
         // Recompute the agenda when there is a minute to show. A
@@ -113,7 +151,8 @@ QtObject {
             state.changed();
         }
         function onTimerStateChanged() { state.changed(); }
-        function onActiveProfileChanged() { state.changed(); }
+        function onActiveProfileChanged() { state.refresh(); }
+        function onCalendarTimeZoneChanged() { state.changed(); }
         function onTodayChanged() { state.changed(); }
         function onImmersionChanged() {
             if (!AppController.immersion) state.setTimebox(0);

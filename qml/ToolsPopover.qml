@@ -13,9 +13,8 @@ QQC.Popup {
     id: root
     objectName: "tools-popover"
     margins: Theme.spSm
-    width: Math.min(Theme.px(328), parent && parent.Window.window ? parent.Window.window.width - 2 * margins : Theme.px(328))
-    height: Math.min(col.implicitHeight + 2 * padding,
-                     parent && parent.Window.window ? parent.Window.window.height - 2 * margins : Theme.px(540))
+    width: Theme.popupWidth(Theme.px(370), QQC.Overlay.overlay)
+    height: Theme.popupHeight(col.implicitHeight + 2 * (padding + Theme.inset), QQC.Overlay.overlay)
     focus: true
     signal backRequested()
     onAboutToShow: {
@@ -24,30 +23,19 @@ QQC.Popup {
     }
     onOpened: if (AppController.keyboardNavigation) root.move(1)
     property Item currentTool: null
-    function move(step: int) : void {
+    function move(step, edge = false) {
         const rows = [];
         for (const child of col.children)
             if (child instanceof ToolRow && child.visible && child.enabled) rows.push(child);
         if (!rows.length) return;
         const index = rows.indexOf(root.currentTool);
         const first = step > 0 ? 0 : rows.length - 1;
-        const next = index < 0 ? first : (index + step + rows.length) % rows.length;
+        const next = edge || index < 0 ? first : (index + step + rows.length) % rows.length;
         rows[next].takeFocus();
     }
     padding: Theme.spSm
     closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
-    background: PopupSurface {
-        // Vertical accent bar echoing the sidebar lightning anchor.
-        Rectangle {
-            anchors.left: parent.left
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: Theme.spMd
-            width: 3
-            height: Theme.px(24)
-            radius: 2
-            color: Theme.accent
-        }
-    }
+    background: PopupSurface {}
 
     signal commandActivated(string commandId)
 
@@ -63,8 +51,7 @@ QQC.Popup {
             } else {
                 root.x = Math.max(-p.x + Theme.spSm, anchor.width - root.width);
             }
-            const estH = Math.min(Theme.px(540), col.implicitHeight + 2 * Theme.spSm);
-            root.y = Math.max(-p.y + Theme.spSm, anchor.height - estH);
+            root.y = Math.max(-p.y + Theme.spSm, anchor.height - root.height);
         } else {
             root.x = anchor.width + Theme.spXs;
             root.y = 0;
@@ -139,7 +126,7 @@ QQC.Popup {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
                     font.weight: Theme.fwTitle
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                 }
                 Text {
                     Layout.fillWidth: true
@@ -148,7 +135,7 @@ QQC.Popup {
                     color: Theme.textDim
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsXs
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                 }
             }
             KeyHint {
@@ -165,11 +152,14 @@ QQC.Popup {
             onActiveFocusChanged: {
                 if (!activeFocus) return;
                 root.currentTool = tr;
-                if (tr.y < toolsScroll.contentY) toolsScroll.contentY = tr.y;
-                else if (tr.y + tr.height > toolsScroll.contentY + toolsScroll.height)
-                    toolsScroll.contentY = tr.y + tr.height - toolsScroll.height;
+                const top = tr.y + col.y - Theme.inset;
+                const bottom = top + tr.height + 2 * Theme.inset;
+                if (top < toolsScroll.contentY) toolsScroll.contentY = top;
+                else if (bottom > toolsScroll.contentY + toolsScroll.height)
+                    toolsScroll.contentY = Math.min(top, bottom - toolsScroll.height);
             }
             label: tr.title
+            Accessible.description: tr.subtitle
             tip: tr.subtitle
             showTip: false
             onActivated: root._run(tr.commandId)
@@ -184,16 +174,23 @@ QQC.Popup {
         Keys.onLeftPressed: root.backRequested()
         Keys.onDownPressed: root.move(1)
         Keys.onUpPressed: root.move(-1)
+        Keys.onPressed: event => {
+            if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End) return;
+            root.move(event.key === Qt.Key_Home ? 1 : -1, true);
+            event.accepted = true;
+        }
         Keys.onTabPressed: root.move(1)
         Keys.onBacktabPressed: root.move(-1)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
-        contentHeight: col.implicitHeight
+        contentHeight: col.implicitHeight + 2 * Theme.inset
         QQC.ScrollBar.vertical: ThinScrollBar {}
         ColumnLayout {
             id: col
-            width: toolsScroll.width
+            x: Theme.inset
+            y: Theme.inset
+            width: Math.max(0, toolsScroll.width - 2 * Theme.inset)
             spacing: Theme.sp2xs
 
             GroupHead { textValue: I18n.t("tools.group.review") }

@@ -104,6 +104,19 @@ TestCase {
         }
     }
 
+    function test_backup_finds_the_copies_and_restore_opens_history() {
+        for (const word of ["бэкап", "резервное копирование", "backup", "restore", "восстановить"]) {
+            const cmd = openWith(word);
+            const recovery = word === "restore" || word === "восстановить";
+            tryVerify(() => cmd._matches.length > 0);
+            const first = cmd._matches[0];
+            if (recovery) compare(first.commandId, "timeMachine.open", word);
+            else compare((first.settingsItem || {}).key, "settings.data.backups", word);
+            cmd.close();
+            tryCompare(cmd, "opened", false);
+        }
+    }
+
     // A2-32: "end of day" is the command, not "due today".
     function test_a_command_is_found_by_its_own_name() {
         const cmd = openWith("end of day");
@@ -121,6 +134,40 @@ TestCase {
             tryVerify(() => cmd._matches.some(row => row.kind === "note" && row.noteId === id), 2000, text);
             verify(!cmd._parse.expression, text);
         }
+    }
+
+    function test_multiple_sections_share_a_result_and_keyboard_can_open_each_exact_line() {
+        const id = AppController.newNote("Queued changes");
+        tc.notes.push(id);
+        const text = [];
+        for (let i = 0; i < 7; ++i) text.push("## Part " + i + "\n\nerrstamp result " + i);
+        AppController.setNoteBody(id, text.join("\n"));
+        const cmd = openWith("errstamp");
+        const matches = () => cmd._matches.filter(m => m.noteId === id);
+        tryVerify(() => matches().length === 1 && matches()[0].sectionCount === 7);
+        compare(cmd.textTotal, 1);
+        cmd._selectedIdx = cmd._matches.indexOf(matches()[0]);
+        keyClick(Qt.Key_Right);
+        tryVerify(() => matches().length === 5);
+        compare(cmd.textTotal, 7);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => cmd.opened && !cmd._withinDocument);
+        compare(cmd._selectedEntry.noteId, id);
+        const view = findChild(cmd, "cmd-results");
+        const selected = view.itemAtIndex(cmd._rows.indexOf(cmd._selectedEntry));
+        const count = findChild(selected, "cmd-matching-sections");
+        verify(count && count.visible);
+        mouseClick(count);
+        tryVerify(() => matches().length === 5);
+        keyClick(Qt.Key_PageDown, Qt.ControlModifier);
+        tryCompare(cmd, "textOffset", 5);
+        compare(matches().length, 2);
+        keyClick(Qt.Key_Down);
+        compare(cmd._selectedEntry.matchLine, 20);
+        keyClick(Qt.Key_Return);
+        tryCompare(cmd, "visible", false);
+        tryCompare(AppController, "currentView", "notes");
+        tryCompare(AppController, "activeNoteId", id);
     }
 
     function test_search_hits_survive_a_matching_task_and_page_with_the_keyboard() {
@@ -355,6 +402,58 @@ TestCase {
         compare(cmd.memoryTotal, 0);
         compare(cmd._matches.length, 0);
         cmd.close();
+    }
+
+    function test_search_and_switching_profiles_preserve_unrelated_docs_drafts() {
+        const owner = AppController.activeProfileId;
+        const other = AppController.createProfile("Docs target", "");
+        verify(!!other);
+        AppController.activeProfileId = owner;
+        const dest = AppController.newDocPage("Destination");
+        const previous = AppController.newDocPage("Previous");
+        let docs;
+        try {
+            tc.win.showOriginal("docs");
+            tryVerify(() => !!tc.win.activeViewItem()?.startPage);
+            docs = tc.win.activeViewItem();
+            docs.openPage(previous);
+            docs.startPage("", false);
+            const title = findChild(docs, "docs-page-name");
+            tryVerify(() => title.visible);
+            title.text = "In progress";
+            verify(docs.pageDirty);
+            tc.win.routeProfile(other, null);
+            tryCompare(AppController, "activeProfileId", other);
+            verify(docs.docsDirty && !docs.pageDirty);
+            const note = AppController.newNote("For the other profile");
+            tc.win.openKnowledgeAt(other, "note", note, -1);
+            tryCompare(AppController, "currentView", "notes");
+            verify(docs.docsDirty);
+            tc.win.routeProfile(owner, () => tc.win.showOriginal("docs"));
+            tryCompare(AppController, "activeProfileId", owner);
+            tryVerify(() => title.visible);
+            compare(title.text, "In progress");
+
+            tc.win.openKnowledgeAt(owner, "docPage", dest, -1);
+            const ask = findChild(docs, "docs-page-discard");
+            tryCompare(ask, "opened", true);
+            compare(AppController.activeDocPageId, previous);
+            keyClick(Qt.Key_Escape);
+            tryCompare(ask, "visible", false);
+            compare(title.text, "In progress");
+            tc.win.openKnowledgeAt(owner, "docPage", dest, -1);
+            tryCompare(ask, "opened", true);
+            mouseClick(findChild(ask, "draft-discard"));
+            tryCompare(AppController, "activeDocPageId", dest);
+            tryCompare(docs, "pageId", dest);
+            verify(!docs.docsDirty);
+        } finally {
+            AppController.activeProfileId = owner;
+            if (docs && docs.pageDirty) docs._pagePending = false;
+            AppController.deleteDocPage(previous);
+            AppController.deleteDocPage(dest);
+            AppController.deleteProfile(other);
+        }
     }
 
     function test_profile_switch_is_cancelable_while_the_screen_layout_is_dirty() {

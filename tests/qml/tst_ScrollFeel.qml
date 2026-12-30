@@ -105,6 +105,73 @@ TestCase {
         tryCompare(list, "contentY", 3 * tc.notch(), 1000);
     }
 
+    function test_post_layout_pixel_rounding_keeps_the_wheel_destination() {
+        const view = createTemporaryQmlObject('import QtQuick; Flickable { width: 340; height: 300; '
+            + 'contentHeight: 2300; pixelAligned: false; '
+            + 'function snap() { contentY = Math.round(contentY); } '
+            + 'onContentYChanged: if (contentY !== Math.round(contentY)) Qt.callLater(snap) }', host);
+        waitForRendering(view);
+        const duration = ScrollFeel.duration;
+        try {
+            ScrollFeel.duration = 180;
+            for (let i = 0; i < 6; ++i) mouseWheel(view, 100, 100, 0, -120);
+            tryCompare(view, "contentY", Math.round(6 * tc.notch()), 1000);
+        } finally {
+            ScrollFeel.duration = duration;
+        }
+    }
+
+    function test_wheel_yields_to_an_explicit_move_per_axis() {
+        const view = createTemporaryQmlObject('import QtQuick; Flickable { width: 340; height: 300; '
+            + 'contentWidth: 2500; contentHeight: 2300; pixelAligned: false }', host);
+        waitForRendering(view);
+        const duration = ScrollFeel.duration;
+        try {
+            ScrollFeel.duration = 180;
+            mouseWheel(view, 100, 100, 0, -240);
+            mouseWheel(view, 100, 100, -120, 0);
+            wait(24);
+            view.contentY = 433.25;
+            wait(250);
+            fuzzyCompare(view.contentY, 433.25, 0.01);
+            fuzzyCompare(view.contentX, tc.notch(), 0.01);
+            mouseWheel(view, 100, 100, -120, 0);
+            view.contentX = 217.25;
+            // A second wheel event can arrive before the first frame.
+            mouseWheel(view, 100, 100, -120, 0);
+            tryVerify(() => Math.abs(view.contentX - (217.25 + tc.notch())) < 0.01);
+            fuzzyCompare(view.contentY, 433.25, 0.01);
+            view.contentY = 0;
+            view.pixelAligned = true;
+            mouseWheel(view, 100, 100, 0, -240);
+            view.contentHeight = view.height + 38;
+            tryCompare(view, "contentY", 38, 1000);
+            wait(250);
+            compare(view.contentY, 38);
+        } finally {
+            ScrollFeel.duration = duration;
+        }
+    }
+
+    function test_cursor_key_wins_even_before_the_first_wheel_frame() {
+        const list = createTemporaryObject(listComp, host);
+        waitForRendering(list);
+        list.forceActiveFocus(Qt.TabFocusReason);
+        list.currentIndex = 0;
+        const duration = ScrollFeel.duration;
+        try {
+            ScrollFeel.duration = 220;
+            mouseWheel(list, 100, 100, 0, -720);
+            keyClick(Qt.Key_Down, Qt.NoModifier, 0);
+            tryCompare(list, "currentIndex", 1);
+            wait(290);
+            verify(list.currentItem.y >= list.contentY - 0.5);
+            verify(list.currentItem.y + list.currentItem.height <= list.contentY + list.height + 0.5);
+        } finally {
+            ScrollFeel.duration = duration;
+        }
+    }
+
     function test_a_fine_wheel_moves_in_proportion_at_once() {
         const list = createTemporaryObject(listComp, host);
         waitForRendering(list);

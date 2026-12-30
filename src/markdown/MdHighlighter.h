@@ -92,6 +92,11 @@ class MdHighlighter : public QSyntaxHighlighter {
 
   void setTarget(QQuickTextDocument* target);
 
+  // Skip just the block margins and leading around one native text edit.
+  // Called before Undo and after Redo, with the text control retaining
+  // ownership of the user's selection, typing groups and actual edit.
+  Q_INVOKABLE void passLayoutHistory(bool redo);
+
   QVariantMap palette() const {
     return m_palette;
   }
@@ -173,7 +178,7 @@ class MdHighlighter : public QSyntaxHighlighter {
   //   link: at, to (the text of a [link](url), or a bare address)
   //   image: at, src, alt (a line that is only ![alt](src))
   Q_INVOKABLE static QVariantList decorations(const QString& text, const QVariantMap& ticketTitles = {});
-  Q_INVOKABLE QVariantList viewportDecorations(qreal viewportY, qreal viewportHeight, const QVariantList& extraPositions = {}) const;
+  Q_INVOKABLE QVariantList viewportDecorations(qreal viewportY, qreal viewportHeight, const QVariantList& extraPositions = {});
 
   // What a click at pos opens, in MdView's link form: "heap://task/<id>",
   // "heap://note/<target>", "heap://fn/<id>", "heap://tag/<t>",
@@ -309,7 +314,8 @@ class MdHighlighter : public QSyntaxHighlighter {
   // them (or none, off rich): one pass, after the highlighter has run.
   void scheduleBlockLook();
   void applyBlockLook();
-  void ensureDocumentConnected() const;
+  void ensureDocumentConnected();
+  void layoutSizeChanged(const QSizeF& size);
   void bumpDocumentRevision();
   void markDirtyBlocks(int firstBlock, int lastBlock);
   qreal markerWidth(const QFont& font, const QString& text) const;
@@ -338,6 +344,14 @@ class MdHighlighter : public QSyntaxHighlighter {
   bool m_inRevealMoved = false;
   bool m_lookPending = false;
   bool m_applyingLook = false;
+
+  struct LayoutStep {
+    int from;
+    int to;
+  };
+
+  QList<LayoutStep> m_layoutUndo;
+  QList<LayoutStep> m_layoutRedo;
   bool m_lookAllDirty = true;
   int m_dirtyBlockMin = -1;
   int m_dirtyBlockMax = -1;
@@ -350,10 +364,11 @@ class MdHighlighter : public QSyntaxHighlighter {
   // The grids as last laid out (room, widths, heights), to say when they
   // change; the document whose width is watched, and that width.
   QList<qreal> m_gridsLaidOut;
-  mutable QPointer<QTextDocument> m_watchedDoc;
-  mutable QMetaObject::Connection m_contentsWatch;
-  mutable QMetaObject::Connection m_layoutSizeWatch;
-  mutable QSizeF m_lastDocSize;
+  QPointer<QTextDocument> m_watchedDoc;
+  QMetaObject::Connection m_contentsWatch;
+  QMetaObject::Connection m_historyWatch;
+  QMetaObject::Connection m_layoutSizeWatch;
+  QSizeF m_lastDocSize;
   qreal m_lookTextWidth = -1;
   QTextCharFormat m_hidden;  // collapsed: "## ", "**", "[", "](url)"
   QTextCharFormat m_ghost;   // invisible, keeping its width: what a drawn element sits on

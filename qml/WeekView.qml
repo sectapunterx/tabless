@@ -33,8 +33,10 @@ Item {
     property bool chrome: true
     // A task picked in the "Without a date" tray: a click on an empty slot
     // plans it there instead of starting a meeting (APP-264).
-    property string armedTaskId: ""
+    property string armedTaskId: root.chrome ? unscheduledRail.armedId : ""
+    property bool armedFocus: root.chrome && unscheduledRail.focusMode
     signal armedUsed()
+    onArmedUsed: if (root.chrome) unscheduledRail.armedId = ""
     // "сбросить фильтр · Esc" under a search that finds nothing (R4-100).
     signal resetFilterRequested()
 
@@ -56,13 +58,26 @@ Item {
     // ── The short menu on a task block (N/X-Menus-Column, R3-048) ──
     // { id, title, start, end, date } of the block it was opened on.
     property var menuBlock: null
+    readonly property string resizeKeys: [I18n.shortcut("cal.longer"), I18n.shortcut("cal.shorter")].filter(k => k.length > 0).join(" / ")
     function openBlockMenu(b, day) {
-        root.menuBlock = { id: b.id, title: b.title || "", start: b.start, end: b.end, date: day };
+        const t = AppController.taskById(b.id);
+        if (!root.activeView || !t.id || !t.scheduledHasTime || !Resched.sameDay(day, t.scheduledAt)
+                || Math.round(b.start * 60) !== t.scheduledAt.getHours() * 60 + t.scheduledAt.getMinutes()) return;
+        root.menuBlock = { id: b.id, title: b.title || "", start: b.start, end: b.end, date: day,
+                           owner: AppController.activeProfileId, stamp: Resched.planStamp(t) };
         blockMenu.popup();
+    }
+    function currentBlock(expected) {
+        const b = root.menuBlock;
+        if (!b || b !== expected || !root.activeView || b.owner !== AppController.activeProfileId) return false;
+        if (b.stamp === Resched.planStamp(AppController.taskById(b.id))) return true;
+        root.menuBlock = null;
+        AppController.showToast(I18n.t("calendar.resultChanged"));
+        return false;
     }
     function setBlockLength(hours) {
         const b = root.menuBlock;
-        if (!b) return;
+        if (!root.currentBlock(b)) return;
         root._commitBlock(b.id, b.title, b.date, b.start, Math.min(24, b.start + hours), false, null);
     }
     AppMenu {
@@ -75,44 +90,52 @@ Item {
             objectName: "week-block-menu-open"
             text: I18n.t("calmenu.open")
             keyText: "↵"
-            onTriggered: if (root.menuBlock) root.taskClicked(root.menuBlock.id)
+            onTriggered: if (root.currentBlock(root.menuBlock)) root.taskClicked(root.menuBlock.id)
         }
         AppMenuItem {
             objectName: "week-block-menu-done"
-            text: I18n.t("taskmenu.done")
+            text: root.menuBlock ? IntegrationActivity.completionFor([root.menuBlock.id], false) : ""
             shortcutId: "task.done"
-            onTriggered: if (root.menuBlock) { const id = root.menuBlock.id; Qt.callLater(() => AppController.toggleDone([id])); }
+            onTriggered: if (root.currentBlock(root.menuBlock)) AppController.toggleDone([root.menuBlock.id])
         }
         AppMenuItem {
             objectName: "week-block-menu-move"
             text: I18n.t("calmenu.move")
             shortcutId: "task.schedule"
-            onTriggered: if (root.menuBlock) { const id = root.menuBlock.id; Qt.callLater(() => root.scheduleRequested(id)); }
+            onTriggered: if (root.currentBlock(root.menuBlock)) root.scheduleRequested(root.menuBlock.id)
         }
         AppMenuItem {
+            id: chooseBlockLength
             objectName: "week-block-menu-length"
             text: I18n.t("calmenu.length")
-            keyText: "Ctrl Shift J / K"
+            keyText: root.resizeKeys
             listProvider: () => blockLengthMenu
-            onTriggered: Qt.callLater(() => blockLengthMenu.popup())
+            onTriggered: {
+                const expected = root.menuBlock;
+                Qt.callLater(() => { if (root.currentBlock(expected)) blockLengthMenu.showChoices(blockMenu); });
+            }
         }
         AppMenuSeparator {}
         AppMenuItem {
             objectName: "week-block-menu-unplan"
             text: I18n.t("calmenu.unplan")
             note: I18n.t("calmenu.unplan.note")
-            onTriggered: if (root.menuBlock) AppController.clearTaskDate(root.menuBlock.id, "scheduled")
+            onTriggered: if (root.currentBlock(root.menuBlock)) AppController.clearTaskDate(root.menuBlock.id, "scheduled")
         }
     }
     AppMenu {
         id: blockLengthMenu
         objectName: "week-block-menu-lengths"
+        backOnLeft: true
+        onBack: if (root.currentBlock(root.menuBlock)) blockMenu.resumeChoice(chooseBlockLength)
         Instantiator {
             model: [0.25, 0.5, 0.75, 1, 1.5, 2]
             delegate: AppMenuItem {
                 required property real modelData
                 text: I18n.fmtMinutes(modelData * 60)
-                note: !!root.menuBlock && Math.abs(root.menuBlock.end - root.menuBlock.start - modelData) < 1e-6 ? I18n.t("taskmenu.now") : ""
+                enabled: !!root.menuBlock && root.menuBlock.start + modelData <= 24
+                checkable: true
+                checked: !!root.menuBlock && Math.abs(root.menuBlock.end - root.menuBlock.start - modelData) < 1e-6
                 onTriggered: root.setBlockLength(modelData)
             }
             onObjectAdded: (index, object) => blockLengthMenu.insertItem(index, object)
@@ -135,168 +158,34 @@ Item {
     signal dayRequested(date day)
 
     // ── Menus on a meeting and on an empty slot (DG-045, X-Menus-Column) ──
-    // The meeting the menu was opened on: the flat event map.
-    property var menuEvent: null
-    readonly property var _menuOcc: root.menuEvent ? (root.menuEvent.occ || {}) : ({})
-    readonly property bool _menuSeries: String(root._menuOcc.masterId || "").length > 0
-    readonly property bool _menuReadOnly: !!root.menuEvent && AppController.isSubscriptionEvent(root.menuEvent.id)
-    function openEventMenu(ev) {
-        root.menuEvent = ev;
-        eventMenu.popup();
-    }
-    // The menu of the meeting under the cursor (Del on a series or a
-    // calendar's read-only meeting, review 2026-10-19); false when the
-    // cursor is on no meeting.
-    function openCursorEventMenu(): bool {
-        if (!root.cursorVisible || !root.cursorKey.startsWith("event:")) return false;
-        const fe = root.flatEvents;
-        for (let i = 0; i < fe.length; i++) {
-            if (fe[i].dayIndex === root.cursorDay && root._evKey(fe[i]) === root.cursorKey) {
-                root.openEventMenu(fe[i]);
-                return true;
-            }
-        }
-        return false;
-    }
-    // A meeting's duration from the menu: the same as stretching its edge.
-    function setEventLength(hours) {
-        const e = root.menuEvent;
-        if (!e) return;
-        root._commitResize(e.occ, e.start, Math.min(24, e.start + hours), null);
-    }
-    // A single copy on the same day and time; a series is copied as one.
-    function duplicateEvent() {
-        const e = root.menuEvent;
-        if (!e) return;
-        const src = AppController.eventById(String(root._menuOcc.masterId || "") || e.id);
-        const d = AppController.newEventDraft(e.start, e.date);
-        for (const k of ["title", "type", "attendees", "taskId", "profileId", "context", "location", "notes", "url",
-                         "reminderMinutes", "tz"])
-            if (src[k] !== undefined) d[k] = src[k];
-        d.end = e.end;
-        AppController.saveEvent(d);
-    }
-    function deleteEventHere(series) {
-        const e = root.menuEvent;
-        if (!e) return;
-        const o = root._menuOcc;
-        if (root._menuSeries) {
-            if (series) scopeAsk.ask("delete", (scope) => AppController.deleteOccurrence(o.masterId, o.originalDate || e.date, scope), null);
-            else AppController.deleteOccurrence(o.masterId, o.originalDate || e.date, "this");
-        } else {
-            AppController.deleteEvent(e.id);   // undoable, with its toast
-        }
-    }
-
-    AppMenu {
+    signal eventEditRequested(var event, string initialField)
+    readonly property alias meetingMenu: eventMenu
+    CalendarEventMenu {
         id: eventMenu
-        objectName: "week-event-menu"
-        AppMenuItem {
-            enabled: false
-            contentItem: Text {
-                textFormat: Text.PlainText
-                text: root.menuEvent ? root.menuEvent.title + " · "
-                      + root.dowLabelsByJsDow[root.menuEvent.date.getDay()].toLowerCase() + " "
-                      + Theme.fmtHour(root.menuEvent.start) + "–" + Theme.fmtHour(root.menuEvent.end) : ""
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-                leftPadding: Theme.spXl
-                rightPadding: Theme.spXl
-                elide: Text.ElideRight
-            }
-        }
-        AppMenuItem {
-            objectName: "week-event-menu-open"
-            text: I18n.t("calmenu.open")
-            keyText: "↵"
-            onTriggered: if (root.menuEvent) root.eventClicked(root.menuEvent.id, root.menuEvent.occ)
-        }
-        AppMenuItem {
-            objectName: "week-event-menu-join"
-            visible: String(root._menuOcc.joinUrl || "").length > 0
-            height: visible ? implicitHeight : 0
-            text: I18n.t("calmenu.join")
-            onTriggered: {
-                const u = String(root._menuOcc.joinUrl || "").trim();
-                AppController.openExternalLink(/^[a-z]+:\/\//i.test(u) ? u : "https://" + u);
-            }
-        }
-        AppMenuSeparator {}
-        // The panel's "Когда" is where a meeting is moved by words.
-        AppMenuItem {
-            objectName: "week-event-menu-move"
-            text: I18n.t("calmenu.move")
-            enabled: !root._menuReadOnly
-            keyText: "s"
-            onTriggered: if (root.menuEvent) root.eventClicked(root.menuEvent.id, root.menuEvent.occ)
-        }
-        AppMenuItem {
-            objectName: "week-event-menu-length"
-            text: I18n.t("calmenu.length")
-            enabled: !root._menuReadOnly
-            keyText: "Ctrl Shift J / K"
-            listProvider: () => lengthMenu
-            onTriggered: Qt.callLater(() => lengthMenu.popup())
-        }
-        AppMenuItem {
-            objectName: "week-event-menu-duplicate"
-            text: I18n.t("calmenu.duplicate")
-            enabled: !root._menuReadOnly
-            onTriggered: Qt.callLater(root.duplicateEvent)
-        }
-        AppMenuItem {
-            objectName: "week-event-menu-link"
-            text: I18n.t("calmenu.linkTask")
-            enabled: !root._menuReadOnly
-            onTriggered: if (root.menuEvent) root.eventClicked(root.menuEvent.id, root.menuEvent.occ)
-        }
-        AppMenuSeparator {}
-        AppMenuItem {
-            objectName: "week-event-menu-delete"
-            text: I18n.t(root._menuSeries ? "calmenu.deleteOne" : "calmenu.delete")
-            danger: true
-            enabled: !root._menuReadOnly
-            keyText: "Del"
-            onTriggered: Qt.callLater(() => root.deleteEventHere(false))
-        }
-        AppMenuItem {
-            objectName: "week-event-menu-delete-series"
-            visible: root._menuSeries
-            height: visible ? implicitHeight : 0
-            text: I18n.t("calmenu.deleteSeries")
-            // Both delete rows are red, as the sheet has them (b-07).
-            danger: true
-            enabled: !root._menuReadOnly
-            onTriggered: Qt.callLater(() => root.deleteEventHere(true))
-        }
+        viewName: "week"
+        viewActive: root.activeView
+        resizeKeys: root.resizeKeys
+        scopePrompt: scopeAsk
+        onOpenRequested: (event, field) => root.eventEditRequested(event, field)
     }
-    AppMenu {
-        id: lengthMenu
-        objectName: "week-event-menu-lengths"
-        Instantiator {
-            model: [0.25, 0.5, 0.75, 1, 1.5, 2]
-            delegate: AppMenuItem {
-                required property real modelData
-                text: I18n.fmtMinutes(modelData * 60)
-                checkable: true
-                checked: !!root.menuEvent && Math.abs(root.menuEvent.end - root.menuEvent.start - modelData) < 1e-6
-                onTriggered: root.setEventLength(modelData)
-            }
-            onObjectAdded: (index, object) => lengthMenu.insertItem(index, object)
-            onObjectRemoved: (index, object) => lengthMenu.removeItem(object)
-        }
+    function openCursorEventMenu(): bool {
+        const it = root._cursorItem();
+        if (!it || it.kind !== "event") return false;
+        const occ = it.ev.occ;
+        const index = it.bar ? root.strip.bars.findIndex(bar => root._evKey(bar.occ) === root.cursorKey)
+            : root.flatEvents.findIndex(ev => ev.dayIndex === root.cursorDay && root._evKey(ev) === root.cursorKey);
+        const anchor = index >= 0 ? (it.bar ? barRep.itemAt(index) : eventRep.itemAt(index)) : null;
+        return eventMenu.showFor(occ.id, occ.occurrenceDate, anchor || gridHost);
     }
 
     // The empty slot the menu was opened on: { date, hour }.
     property var menuSlot: null
     function openSlotMenu(day, hour) {
-        root.menuSlot = { date: day, hour: hour };
-        root._undated = AppController.undatedTasks("").slice(0, 12);
+        root.menuSlot = { date: day, hour: hour, owner: AppController.activeProfileId };
+        root._hasUndated = AppController.widgetTaskPage(undatedMenu.request, 0, 1).total > 0;
         slotMenu.popup();
     }
-    // What "Поставить из «Без даты»" lists, read when the menu opens.
-    property var _undated: []
+    property bool _hasUndated: false
     AppMenu {
         id: slotMenu
         objectName: "week-slot-menu"
@@ -321,42 +210,85 @@ Item {
         AppMenuItem {
             objectName: "week-slot-menu-task"
             text: I18n.t("calmenu.newTask")
-            keyText: "o"
             onTriggered: if (root.menuSlot)
                 root.taskCaptureRequested(I18n.fmtDate(root.menuSlot.date, "longDay") + " " + Theme.fmtHour(root.menuSlot.hour) + " ")
         }
         AppMenuItem {
             objectName: "week-slot-menu-undated"
             text: I18n.t("calmenu.fromUndated")
-            enabled: root._undated.length > 0
-            listProvider: () => undatedMenu
-            onTriggered: Qt.callLater(() => undatedMenu.popup())
+            enabled: root._hasUndated
+            onTriggered: Qt.callLater(undatedMenu.chooseAt, root.menuSlot)
         }
         AppMenuSeparator {}
         AppMenuItem {
             objectName: "week-slot-menu-day"
             text: I18n.t("calmenu.goToDay")
-            keyText: "↵"
             onTriggered: if (root.menuSlot) root.dayRequested(root.menuSlot.date)
         }
     }
-    AppMenu {
+    WorkItemPicker {
         id: undatedMenu
         objectName: "week-slot-menu-undated-list"
-        Instantiator {
-            model: root._undated
-            delegate: AppMenuItem {
-                required property var modelData
-                text: modelData.title || modelData.id
-                onTriggered: if (root.menuSlot)
-                    AppController.rescheduleTask(String(modelData.id), "scheduled",
-                                                 Resched.atHour(root.menuSlot.date, Math.min(root.menuSlot.hour, 24 - Theme.minEventHours)), true)
-            }
-            onObjectAdded: (index, object) => undatedMenu.insertItem(index, object)
-            onObjectRemoved: (index, object) => undatedMenu.removeItem(object)
+        taskQuery: "is:undated"
+        property var targetSlot: null
+        title: I18n.t("calmenu.fromUndated") + (targetSlot
+            ? " · " + I18n.fmtDate(targetSlot.date, "weekdayDay") + " " + Theme.fmtHour(targetSlot.hour) : "")
+        function chooseAt(slot) {
+            if (!slot || slot !== root.menuSlot || slot.owner !== AppController.activeProfileId || !root.activeView) return;
+            targetSlot = slot;
+            showAt(root);
+            const point = root.mapToItem(parent, root.width / 2, root.height / 2);
+            x = Math.max(margins, Math.min(point.x - width / 2, parent.width - width - margins));
+            y = Math.max(margins, Math.min(point.y - height / 2, parent.height - height - margins));
+        }
+        onPicked: id => {
+            if (targetSlot && targetSlot.owner === AppController.activeProfileId)
+                root.placeTask(id, targetSlot.date, targetSlot.hour, false);
         }
     }
 
+    // Both planning lists provide an explicit owner. A foreign drag or an
+    // old copy of the same ticket must not preview or schedule a local task.
+    function dropTask(source, day, hour) {
+        const task = Resched.draggedTask(AppController, source);
+        if (!task || !root.activeView) return false;
+        return root.placeTask(task.id, day, hour, false, source.bookFocus === true);
+    }
+    function placeTask(id, day, hour, armed, bookFocus) {
+        const t = AppController.taskById(id);
+        if (!t || !t.id || t.archived || t.someday || AppController.statusCategory(t.status) === "done") return false;
+        if (bookFocus ? t.scheduledHasTime || !Resched.valid(t.dueAt)
+                      : Resched.valid(t.scheduledAt) || Resched.valid(t.dueAt)) return false;
+        const start = Math.min(hour, 24 - Theme.minEventHours);
+        return root._commitBlock(t.id, t.title, day, start, Math.min(24, start + t.blockMinutes / 60),
+            true, null, () => { if (armed && root.armedTaskId === id) root.armedUsed(); }, !!bookFocus);
+    }
+
+    function showMore(rows) {
+        if (!rows.length) return;
+        moreMenu.rows = rows;
+        moreMenu.popup();
+    }
+    AppMenu {
+        id: moreMenu
+        objectName: "week-more-menu"
+        property var rows: []
+        onClosed: rows = []
+        Instantiator {
+            model: moreMenu.rows
+            delegate: AppMenuItem {
+                required property var modelData
+                text: (modelData.start !== undefined ? Theme.fmtHour(modelData.start) + "  " : "")
+                    + (modelData.ghost ? root.ghostTitle(modelData) : modelData.title || modelData.id)
+                onTriggered: {
+                    if (modelData.occ) root.eventClicked(modelData.id, modelData.occ);
+                    else root.taskClicked(modelData.id);
+                }
+            }
+            onObjectAdded: (index, object) => moreMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => moreMenu.removeItem(object)
+        }
+    }
 
     // Shift-click anchor + day for range select. Shift across days falls back
     // to single-toggle since the visible-chip order isn't a single flat list.
@@ -365,9 +297,20 @@ Item {
     Connections {
         target: AppController
 
+        function onActiveProfileChanged() {
+            root.cancelDrag();
+            root.clearCursor();
+            root.keyTaskId = ""; root.hoverTaskId = ""; root.shiftAnchorId = "";
+            root.menuBlock = null; root.menuSlot = null;
+            root._hasUndated = false;
+            undatedMenu.targetSlot = null;
+            viewTaskMenu.releaseMenu();
+            for (const menu of [blockMenu, blockLengthMenu, slotMenu, undatedMenu, moreMenu])
+                menu.close();
+            if (scopeAsk.visible) scopeAsk.close();
+        }
         function onCalendarTimeZoneChanged() {
             if (scopeAsk.visible) scopeAsk.close();
-            if (eventMenu.visible) eventMenu.close();
             root.now = new Date();
             eventTick.bump();
         }
@@ -381,7 +324,7 @@ Item {
 
     function _renderedIdsForDay(dayIdx) {
         if (dayIdx < 0 || dayIdx >= days.length) return [];
-        const list = days[dayIdx].tasks.slice(0, root.dayZoom ? 3 : gridHost.dueMaxLines);
+        const list = days[dayIdx].tasks.slice(0, root.visibleChipCount);
         const ids = [];
         for (let i = 0; i < list.length; i++) if (!list[i].ghost) ids.push(list[i].id);
         return ids;
@@ -460,14 +403,15 @@ Item {
         if (showNow) {
             first = Math.min(first, Math.floor(hour));
             const after = Math.min(1, heightInHours / 2);
-            first = Math.max(first, hour + after - heightInHours);
+            // Start on the grid instead of shaving a few pixels off the first title.
+            first = Math.max(first, Math.floor((hour + after - heightInHours) * 4) / 4);
         } else if (!inView && earliest < root.hoursEnd) {
             first = Math.floor(earliest);
         }
         return Math.max(0, first - root.hoursStart);
     }
     function scrollToWorkday() {
-        const flick = hourScroll.contentItem;
+        const flick = hourScroll.viewport;
         if (!flick || flick.height <= 0 || flick.contentHeight <= flick.height) return false;
         const clock = new Date();
         const todayIndex = root.days.findIndex(day => root.isSameDay(day.date, clock));
@@ -515,13 +459,25 @@ Item {
     readonly property int blockRadius: root.dayZoom ? Theme.radius : Theme.radiusMd
     // An event block's floor heights (APP-199): one line of small text, or
     // the time on top of a title.
-    readonly property int eventOneLineH: Math.ceil(Theme.fsXs * 1.4) + 2 * Theme.sp2xs
-    readonly property int eventTwoLineH: Math.ceil((Theme.fsXs + Theme.fsSm) * 1.4) + 2 * Theme.sp2xs
+    FontMetrics { id: eventTitleMetrics; font.family: Theme.fontUi; font.pixelSize: root.dayZoom ? Theme.fsMd : Theme.fsSm; font.weight: Theme.fwHeading }
+    FontMetrics { id: eventSubMetrics; font.family: Theme.fontUi; font.pixelSize: root.dayZoom ? Theme.fsSm : Theme.fsXs }
+    readonly property int eventOneLineH: Math.ceil(eventTitleMetrics.lineSpacing) + Theme.sp2xs
+    readonly property int eventTwoLineH: Math.ceil(eventTitleMetrics.lineSpacing + eventSubMetrics.lineSpacing)
+        + (root.dayZoom ? Theme.spXs + Theme.sp2xs : 2 * Theme.sp2xs)
+    function taskHeight(start, end) {
+        return Math.max(root.eventOneLineH, (end - start) * root.hourH - 2);
+    }
+    function resizeGrip(h) {
+        return Math.max(3, Math.min(Theme.spSm, Math.floor((h - Theme.px(12)) / 2)));
+    }
+    readonly property int visibleChipCount: root.dayZoom
+        ? Math.min(3, Math.max(1, Math.floor((gridHost.dayW - Theme.px(root.chrome ? 440 : 300)) / Theme.px(130))))
+        : gridHost.dueMaxLines
     // The top of a block its time and a title of up to three lines take:
     // a "+N" chip stays below it.
     readonly property int blockTitleH: Math.ceil((Theme.fsXs + 3 * Theme.fsSm) * 1.4) + 2 * Theme.sp2xs
     function eventBlock(start, end) {
-        return Overlap.block(start, end, root.hourH, root.eventOneLineH, root.eventTwoLineH);
+        return Overlap.block(start, end, root.hourH, root.eventOneLineH, root.eventTwoLineH, root.dayZoom);
     }
     // Indexed by JS day-of-week (0=Sun..6=Sat) so the label tracks the actual
     // date regardless of which day the week starts on. Names come from the app
@@ -697,7 +653,7 @@ Item {
                     // Unique per piece: the same event can appear on several
                     // days, and the overlap map is keyed by this. Keying it by
                     // event id would let Tuesday's piece overwrite Monday's.
-                    key: e.id + "@" + k,
+                    key: root._evKey(e) + "@" + k,
                     segFirst: segFirst, segLast: segLast
                 });
             }
@@ -749,7 +705,7 @@ Item {
                         days[schedCol].blocks.push({
                             id: t.id, title: t.title, priority: t.priority, status: t.status,
                             due: dueCol === schedCol,
-                            start: t.schedHour, end: Math.min(24, t.schedHour + Math.max(Theme.minEventHours, len)),
+                            start: t.schedHour, end: Math.min(24, t.schedHour + len),
                             key: "task:" + t.id + "@" + schedCol
                         });
                     }
@@ -848,6 +804,7 @@ Item {
     // True when the visible week has neither task deadlines nor events, so the
     // grid would otherwise read as blank/broken.
     readonly property bool weekEmpty: {
+        if (root.strip.bars.length > 0) return false;
         for (let i = 0; i < days.length; i++)
             if (days[i].tasks.length > 0 || days[i].events.length > 0 || days[i].blocks.length > 0
                     || days[i].reminders.length > 0) return false;
@@ -892,7 +849,7 @@ Item {
         const out = [];
         for (let i = 0; i < days.length; i++)
             for (let j = 0; j < days[i].reminders.length; j++)
-                out.push(Object.assign({ dayIndex: i }, days[i].reminders[j]));
+                out.push(Object.assign({ dayIndex: i, start: days[i].reminders[j].hour }, days[i].reminders[j]));
         return out;
     }
     readonly property var flatReminders: buildFlatReminders()
@@ -903,29 +860,24 @@ Item {
     readonly property alias scopePrompt: scopeAsk
     // `done` runs once the move is made, after the scope answer for a series.
     function _commitMove(occ, deltaHours, cancel, done) {
-        if (!occ || Math.abs(deltaHours) < 1e-9) { if (cancel) cancel(); return; }
-        const at = Number(occ.start) + deltaHours;
-        const days = Math.floor(at / 24);
-        const day = new Date(occ.date.getFullYear(), occ.date.getMonth(), occ.date.getDate() + days);
-        const start = at - days * 24;
-        const duration = Number(occ.end) - Number(occ.start) + 24 * (occ.endDate ? root._daysBetween(occ.date, occ.endDate) : 0);
-        scopeAsk.review(occ, day, start, Math.min(24, start + duration), "move", (scope) => {
-            const savedId = AppController.moveOccurrence(occ, deltaHours, scope);
-            if (!savedId) { if (cancel) cancel(); return; }
-            if (done) done(savedId, day, start);
-        }, cancel);
+        return scopeAsk.reviewMove(occ, deltaHours, cancel, done);
     }
-    function _commitResize(occ, start, end, cancel) {
-        if (!occ) { if (cancel) cancel(); return; }
-        scopeAsk.review(occ, occ.date, start, end, "move",
-            (scope) => AppController.resizeOccurrence(occ, start, end, scope), cancel);
-    }
-    function _commitBlock(id, title, day, start, end, move, cancel) {
+    function _commitBlock(id, title, day, start, end, move, cancel, done, bookFocus) {
+        const before = Resched.planStamp(AppController.taskById(id));
+        if (!before) { if (cancel) cancel(); return false; }
         let changed = false;
         const asked = scopeAsk.review({id, title, isTask: true}, day, start, end, "move", () => {
-            changed = move ? AppController.rescheduleTask(id, "scheduled", Resched.atHour(day, start), true)
-                           : AppController.resizeTaskBlock(id, day, start, end);
+            if (Resched.planStamp(AppController.taskById(id)) === before) {
+                if (bookFocus) {
+                    AppController.scheduleTask(id, start, day);
+                    changed = Resched.planStamp(AppController.taskById(id)) !== before;
+                } else {
+                    changed = move ? AppController.rescheduleTask(id, "scheduled", Resched.atHour(day, start), true)
+                                   : AppController.resizeTaskBlock(id, day, start, end);
+                }
+            }
             if (!changed && cancel) cancel();
+            if (changed && done) done();
         }, cancel);
         return asked || changed;
     }
@@ -963,7 +915,9 @@ Item {
     }
     function beginChipDrag(t) {
         const full = AppController.taskById(t.id);
-        root.chipDrag = { id: t.id, scheduledAt: full.scheduledAt, timed: !!full.scheduledHasTime };
+        if (!full.id || t.ghost || t.remindChip) return;
+        root.chipDrag = { id: t.id, owner: AppController.activeProfileId, before: Resched.planStamp(full),
+                          scheduledAt: full.scheduledAt, timed: !!full.scheduledHasTime };
         root.chipTarget = null;
         dragLayer.begin(t.id, t.title, true);
     }
@@ -981,8 +935,15 @@ Item {
         root.chipDrag = null;
         root.chipTarget = null;
         dragLayer.finish();
-        if (!d || !land) return false;
-        return AppController.rescheduleTask(d.id, "scheduled", land.when, land.timed);
+        if (!d || !land || d.owner !== AppController.activeProfileId) return false;
+        const current = AppController.taskById(d.id);
+        if (d.before !== Resched.planStamp(current)) return false;
+        if (land.timed) {
+            const start = land.when.getHours() + land.when.getMinutes() / 60;
+            return root._commitBlock(d.id, current.title, Resched.dayOf(land.when), start,
+                Math.min(24, start + current.blockMinutes / 60), true, null);
+        }
+        return AppController.rescheduleTask(d.id, "scheduled", land.when, false);
     }
 
     // The task the move keys act on: the chip or block that has the
@@ -1036,7 +997,11 @@ Item {
         const it = root._cursorItem();
         return it && it.kind === "task" ? it.id : "";
     }
-    readonly property bool cardMenuOpen: false
+    readonly property var hostWindow: root.Window.window
+    readonly property bool showHints: root.activeView && !root.cardMenuOpen && !scopeAsk.visible
+        && (!root.hostWindow || !root.hostWindow._layerOpen)
+    readonly property bool cardMenuOpen: viewTaskMenu.menuOpen || eventMenu.visible || eventMenu.lengthsMenu.visible
+        || blockMenu.visible || blockLengthMenu.visible || slotMenu.visible || undatedMenu.visible || moreMenu.visible
     function _evKey(e) {
         return "event:" + e.id + (e.masterId ? "@" + Number(e.occurrenceDate || e.date) : "");
     }
@@ -1044,7 +1009,7 @@ Item {
         if (d < 0 || d >= root.days.length) return [];
         const day = root.days[d];
         const out = [];
-        const chips = day.tasks.slice(0, 4);
+        const chips = day.tasks.slice(0, root.visibleChipCount);
         for (let i = 0; i < chips.length; i++) {
             // A repeat ahead (A2-25) is its own stop: Return opens the task,
             // nothing moves, selects or archives it.
@@ -1052,6 +1017,10 @@ Item {
                 out.push({ kind: "ghost", id: chips[i].id, key: "ghost:" + chips[i].ghostKey + "@" + d, start: -1 });
             else
                 out.push({ kind: "task", id: chips[i].id, key: "task:" + chips[i].id, start: -1 });
+        }
+        for (const bar of root.strip.bars) {
+            if (d >= bar.from && d < bar.from + bar.span)
+                out.push({ kind: "event", id: bar.id, key: root._evKey(bar.occ), start: -1, ev: bar, bar: bar });
         }
         const timed = [];
         for (let i = 0; i < day.events.length; i++) {
@@ -1062,6 +1031,8 @@ Item {
             const b = day.blocks[i];
             timed.push({ kind: "task", id: b.id, key: "task:" + b.id, start: b.start, end: b.end, block: b });
         }
+        for (const r of day.reminders)
+            timed.push({ kind: "reminder", id: r.id, key: r.key, start: r.hour, end: r.hour, reminder: r });
         timed.sort((a, b) => a.start - b.start);
         return out.concat(timed);
     }
@@ -1104,11 +1075,19 @@ Item {
         if (items[at].kind === "task") AppController.markTaskSeen(items[at].id);
     }
     function _revealItem(it) {
-        if (!it || it.start < 0) return;
-        const f = hourScroll.contentItem;
+        if (!it) return;
+        if (it.bar) {
+            const y = it.bar.row * Theme.px(24);
+            if (y < weekStrip.contentY) weekStrip.contentY = y;
+            else if (y + Theme.px(24) + 8 > weekStrip.contentY + weekStrip.height)
+                weekStrip.contentY = Math.max(0, y + Theme.px(24) + 8 - weekStrip.height);
+        }
+        if (it.start < 0) return;
+        const f = hourScroll.viewport;
         if (!f || f.height <= 0) return;
         const top = (it.start - root.hoursStart) * root.hourH;
-        const bottom = (it.end - root.hoursStart) * root.hourH;
+        const bottom = top + (it.kind === "event" ? root.eventBlock(it.start, it.end).height
+            : it.kind === "reminder" ? root.eventOneLineH : root.taskHeight(it.start, it.end));
         if (top < f.contentY) f.contentY = Math.max(0, top - root.hourH / 2);
         else if (bottom > f.contentY + f.height)
             f.contentY = Math.min(Math.max(0, f.contentHeight - f.height), Math.min(top, bottom - f.height + root.hourH / 2));
@@ -1186,7 +1165,7 @@ Item {
     function openCursor() {
         const it = root._cursorItem();
         if (!it) { if (!root.cursorVisible) root.moveCursor(0, 0); return; }
-        if (it.kind === "task" || it.kind === "ghost") root.taskClicked(it.id);
+        if (it.kind !== "event") root.taskClicked(it.id);
         else root.eventClicked(it.id, it.ev.occ);
     }
     function toggleCursorSelection() {
@@ -1195,6 +1174,7 @@ Item {
         if (it.kind === "task") AppController.toggleTaskSelection(it.id);
     }
     function openCursorMenu() {
+        if (root.openCursorEventMenu()) return;
         const id = root._actionCardId();
         if (id) root.openTaskMenu(id);
     }
@@ -1225,14 +1205,13 @@ Item {
         // (IDIOT-CAL-14): Esc left it a day off, on the series' next
         // occurrence, and the next Return opened another meeting.
         const occ = it.ev.occ;
-        root._commitMove(occ, deltaHours, null, (savedId, day, start) => {
+        return root._commitMove(occ, deltaHours, null, (savedId, day, start) => {
             const days = root._daysBetween(occ.date, day);
             root.cursorKey = "";
             root._pendingMove = { id: savedId, date: day, start: start };
             if (days !== 0) root._follow(days);
             root._findMoved();
         });
-        return true;
     }
     // Both an exception and a split can have a new id. A second occurrence
     // of the same series may already be on the destination day. Keep the
@@ -1266,9 +1245,9 @@ Item {
         const end = Math.min(24, it.end + steps * step);
         if (end - it.start < step - 1e-9) return false;
         if (it.kind === "task")
-            return root._commitBlock(it.id, it.title, root.days[root.cursorDay].date, it.start, end, false, null);
-        if (!it.ev.segFirst || !it.ev.segLast) return false;
-        root._commitResize(it.ev.occ, it.start, end, null);
+            return root._commitBlock(it.id, it.block.title, root.days[root.cursorDay].date, it.start, end, false, null);
+            if (it.kind !== "event" || !it.ev.segFirst || !it.ev.segLast || AppController.isSubscriptionEvent(it.id)) return false;
+        scopeAsk.reviewResize(it.ev.occ, it.start, end, null);
         return true;
     }
 
@@ -1281,7 +1260,8 @@ Item {
         const spans = ev.spans;
         const dates = [];
         for (let i = 0; i < ev.days.length; i++) dates.push(ev.days[i].date);
-        const laid = Seg.stripRows(spans, dates);
+        // Repeating all-day events can share a master id, even on adjacent days.
+        const laid = Seg.stripRows(spans.map(e => Object.assign({}, e, { id: root._evKey(e) })), dates);
         const bars = [];
         for (let i = 0; i < spans.length; i++) {
             const e = spans[i];
@@ -1292,10 +1272,13 @@ Item {
                 id: e.id, title: e.title, type: e.type,
                 from: ext.from, span: ext.span,
                 clippedStart: ext.clippedStart, clippedEnd: ext.clippedEnd,
-                row: laid.rows[e.id] || 0,
+                row: laid.rows[root._evKey(e)] || 0,
                 occ: e
             });
         }
+        // Cursor order must follow the assigned rows, even when the source
+        // returns equal-time events in a different order.
+        bars.sort((a, b) => a.row - b.row || a.from - b.from);
         return { bars: bars, rows: laid.count };
     }
     readonly property var strip: buildStrip()
@@ -1316,7 +1299,11 @@ Item {
             }
             for (let j = 0; j < days[i].blocks.length; j++) {
                 const b = days[i].blocks[j];
-                list.push({ id: b.key, start: b.start, end: b.end });
+                list.push({ id: b.key, start: b.start, end: b.start + (root.taskHeight(b.start, b.end) + 2) / root.hourH });
+                }
+                for (const r of days[i].reminders) {
+                    // A bell needs a readable lane. It reserves no work time.
+                    list.push({ id: r.key, start: r.hour, end: r.hour + (root.eventOneLineH + 2) / root.hourH });
             }
             perDay.push(list);
         }
@@ -1359,7 +1346,7 @@ Item {
     // icon, would leave its title less than the sample: then it drops the
     // icon and keeps to the slim padding.
     function slimBlock(w: real, chrome: int): bool {
-        return !root.dayZoom && w < Math.ceil(laneSampleSm.advanceWidth) + chrome + 2;
+        return w < Math.ceil(laneSampleSm.advanceWidth) + chrome + 2;
     }
     // Whether every word of `text` fits `w` px in `fm`: else a wrapped
     // title would cut a long word at the block's edge, so it keeps to one
@@ -1433,7 +1420,7 @@ Item {
                         spacing: Theme.spLg
                         Text {
                             textFormat: Text.PlainText
-                            text: I18n.t("week.number").arg(AppController.isoWeekNumber(weekStart))
+                            text: I18n.t("week.number").arg(AppController.isoWeekNumber(root.weekStart))
                             color: Theme.textDim
                             font.family: Theme.fontUi
                             font.features: Theme.tabularNums
@@ -1441,7 +1428,8 @@ Item {
                         }
                         Text {
                             textFormat: Text.PlainText
-                            text: I18n.relang(AppController.shortDate(weekStart)) + " — " + AppController.shortDate(new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + 6))
+                            text: I18n.relang(AppController.shortDate(root.weekStart)) + " — "
+                                  + AppController.shortDate(Resched.addDays(root.weekStart, 6))
                             color: Theme.text
                             font.pixelSize: Theme.fsLg
                             font.weight: Theme.fwHeading
@@ -1459,7 +1447,7 @@ Item {
                 }
                 PillButton {
                     objectName: "week-rail-toggle"
-                    visible: gridHost.railFits
+                    visible: gridHost.railFits && unscheduledRail.count > 0
                     text: I18n.t("week.rail.toggle")
                     selected: root.railWanted
                     onClicked: root.railWanted = !root.railWanted
@@ -1505,28 +1493,28 @@ Item {
             // minDayW. The old test was a fixed 900px, while dayW refused to go
             // under 120 — so at 1400px the week overflowed its own view and the
             // weekend was cut off behind the rail.
-            readonly property bool railFits: root.chrome && (width - gutterW - 240) / dayCount >= minDayW
-            readonly property bool railVisible: root.chrome && root.railWanted && railFits
-            readonly property int railW: railVisible ? 240 : 0
+            readonly property bool railFits: root.chrome && (width - gutterW - Theme.px(240)) / dayCount >= minDayW
+            readonly property bool railVisible: root.chrome && root.railWanted && railFits && unscheduledRail.count > 0
+            readonly property int railW: railVisible ? Theme.px(240) : 0
             // Never wider than the space there is: every day stays on screen.
             readonly property int dayW: Math.max(40, Math.floor((width - gutterW - railW) / dayCount))
             // The deadline row (DG-041): a flag and a title per line, as tall
             // as the busiest day needs. The day zoom says them in its header
             // line instead (DG-051), so it has no row of its own.
-            readonly property int dueLineH: Theme.px(18)
+            readonly property int dueLineH: Math.max(Theme.px(18), Math.ceil((root.dayZoom ? Theme.fsMd : Theme.fsXs) * 1.4))
             // Deadline lines per day before "+N": four, fewer when they would
             // take more than a fifth of the height (A6-11): at 150% the
             // header ate half the window and the grid showed four hours.
             readonly property int dueMaxLines: Math.max(1, Math.min(4, Math.floor((height * 0.2 - 2 * Theme.spXs - dueLineH) / (dueLineH + Theme.sp2xs))))
+            readonly property bool inlineMore: !root.dayZoom && height < Theme.px(220) && dayW >= Theme.px(78)
             readonly property int dueRowH: {
                 if (root.dayZoom) return 0;
-                const floor = Style.fills ? Theme.px(30) : Theme.px(22);
                 let most = 0;
                 for (let i = 0; i < root.days.length; i++) {
                     const n = root.days[i].tasks.length;
-                    if (n > 0) most = Math.max(most, 2 * Theme.spXs + Math.min(dueMaxLines, n) * (dueLineH + Theme.sp2xs) + (n > dueMaxLines ? dueLineH : 0));
+                    if (n > 0) most = Math.max(most, 2 * Theme.spXs + Math.min(dueMaxLines, n) * (dueLineH + Theme.sp2xs) + (n > dueMaxLines && !inlineMore ? dueLineH : 0));
                 }
-                return Math.max(floor, most);
+                return most;
             }
             // The day header (DG-042): one compact line, "пн 5".
             readonly property int headH: root.dayZoom ? Theme.px(36) : (Style.fills ? Theme.px(38) : Theme.px(26))
@@ -1596,7 +1584,7 @@ Item {
                                 // while the keyboard cursor is in the day
                                 // (DG-041: a hover-only fact fails the keyboard).
                                 readonly property string loadText: root.loadLong(headCol.load)
-                                readonly property bool cursorHere: root.cursorVisible && root.cursorDay === headCol.index
+                                readonly property bool cursorHere: root.cursorVisible && !root.cursorKey && root.cursorDay === headCol.index
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
@@ -1606,7 +1594,8 @@ Item {
                                 // (EYES-7).
                                 ToolTip {
                                     objectName: "week-load-tip"
-                                    visible: (headMA.containsMouse || headMA.cursorHere) && headMA.loadText.length > 0
+                                    visible: root.showHints && (headMA.containsMouse || headMA.cursorHere)
+                                             && headMA.loadText.length > 0
                                     delay: 400
                                     text: headMA.loadText
                                     y: headMA.height + Theme.spXs
@@ -1630,7 +1619,10 @@ Item {
                                 // Bold: a small grey day name and a large
                                 // number; quiet: one small line.
                                 Text {
+                                    id: dayName
                                     objectName: "week-head-dow"
+                                    // CalendarView already names the active date in its title.
+                                    visible: !root.dayZoom || root.chrome
                                     anchors.baseline: dayNumber.baseline
                                     // "пт, 9 октября" (X-Oth-DayMonth).
                                     // Lower case is Russian usage; English keeps "Mon" (A2-16).
@@ -1660,7 +1652,10 @@ Item {
                                     objectName: "week-day-facts"
                                     visible: root.dayZoom && text.length > 0
                                     anchors.baseline: dayNumber.baseline
-                                    leftPadding: Theme.spMd
+                                    leftPadding: root.chrome ? Theme.spMd : 0
+                                    width: Math.min(implicitWidth, Math.max(0, headCol.width - headLine.x - (dayName.visible ? dayName.width + Theme.spMd : 0)
+                                         - (headCol.modelData.tasks.length ? Theme.px(180) : Theme.spXs)))
+                                    elide: Text.ElideRight
                                     textFormat: Text.PlainText
                                     text: root.dayFacts(headCol.modelData)
                                     color: Theme.textDim
@@ -1673,19 +1668,19 @@ Item {
 
                         // The deadlines: under the day names in a week, after
                         // the facts in a day.
-                        Column {
+                        Item {
                             x: root.dayZoom ? headLine.x + headLine.width + Theme.spXs : 0
                             y: root.dayZoom ? Math.round((gridHost.headH - gridHost.dueLineH) / 2) : gridHost.headH + Theme.spXs
-                            width: headCol.width - x
-                            spacing: Theme.sp2xs
+                            width: Math.max(0, headCol.width - x - (root.dayZoom ? Theme.spLg : 0))
+                            height: root.dayZoom ? gridHost.dueLineH : Math.max(0, gridHost.dueRowH - Theme.spXs)
                             clip: true
 
                             Flow {
                                 id: dueFlow
-                                width: parent.width
+                                width: Math.max(0, parent.width - ((root.dayZoom || gridHost.inlineMore) && moreText.visible ? moreText.width + Theme.spSm : 0))
                                 spacing: root.dayZoom ? Theme.spMd : Theme.sp2xs
                                 Repeater {
-                                    model: headCol.modelData.tasks.slice(0, root.dayZoom ? 3 : gridHost.dueMaxLines)
+                                    model: headCol.modelData.tasks.slice(0, root.visibleChipCount)
                                     delegate: Rectangle {
                                         id: dueChip
                                         readonly property string returnKey: "task:" + dueChip.modelData.id
@@ -1754,8 +1749,8 @@ Item {
                                                 id: dueTitle
                                                 // A day's chips share the line and elide (A2-16): a
                                                 // long title ran past the edge cut mid-word.
-                                                width: root.dayZoom ? Math.min(Math.ceil(dueTitleMetrics.advanceWidth), Math.max(Theme.px(60), dueFlow.width / Math.max(1, Math.min(3, headCol.modelData.tasks.length)) - Theme.px(10) - 3 * Theme.spXs - Theme.spMd))
-                                                                    : dueLine.width - Theme.px(10) - Theme.spXs
+                                                width: root.dayZoom ? Math.min(Math.ceil(dueTitleMetrics.advanceWidth), Math.max(0, Math.floor(dueFlow.width / Math.max(1, Math.min(root.visibleChipCount, headCol.modelData.tasks.length))) - Theme.px(10) - 3 * Theme.spXs - Theme.spMd))
+                                                                    : Math.max(0, dueLine.width - Theme.px(10) - Theme.spXs)
                                                 objectName: dueChip.ghost ? "week-ghost-title" : "week-due-title"
                                                 text: dueChip.ghost ? root.ghostTitle(dueChip.modelData) : dueChip.modelData.title
                                                 textFormat: Text.PlainText
@@ -1835,7 +1830,7 @@ Item {
                                             // ClickArea above.
                                             function open() {
                                                 if (AppController.selectionCount > 0) AppController.clearSelection();
-                                                root.taskClicked(modelData.id);
+                                                root.taskClicked(dueChip.modelData.id);
                                             }
                                             onClicked: (mouse) => {
                                                 if (inert) { inert = false; return; }
@@ -1844,28 +1839,37 @@ Item {
                                                 if (dueChip.ghost) {
                                                     chipMA.open();
                                                 } else if (ctrl) {
-                                                    AppController.toggleTaskSelection(modelData.id);
+                                                    AppController.toggleTaskSelection(dueChip.modelData.id);
                                                 } else if (shift) {
-                                                    root._rangeSelect(modelData.id);
+                                                    root._rangeSelect(dueChip.modelData.id);
                                                 } else {
                                                     chipMA.open();
                                                 }
                                             }
                                             // The full title on Tab too (APP-184).
-                                            ToolTip.visible: containsMouse || dueKey.activeFocus
+                                            ToolTip.visible: root.showHints && (containsMouse || dueKey.activeFocus)
                                             ToolTip.delay: 400
-                                            ToolTip.text: dueChip.ghost ? root.ghostTip(modelData) : modelData.title
+                                            ToolTip.text: dueChip.ghost ? root.ghostTip(dueChip.modelData) : dueChip.modelData.title
                                         }
                                     }
                                 }
                             }
-                            // The overflow count selects the day.
+                            // The remaining entries open here, even on the selected day.
                             Text {
-                                readonly property int _shown: root.dayZoom ? 3 : gridHost.dueMaxLines
+                                id: moreText
+                                objectName: "week-due-more-" + headCol.index
+                                x: root.dayZoom || gridHost.inlineMore ? dueFlow.width + Theme.spXs : 0
+                                y: root.dayZoom || gridHost.inlineMore ? 0 : dueFlow.height + Theme.sp2xs
+                                height: gridHost.dueLineH
+                                width: Math.min(implicitWidth, parent.width)
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                                readonly property int _shown: root.visibleChipCount
                                 visible: headCol.modelData.tasks.length > _shown
                                 leftPadding: Theme.spXs
                                 textFormat: Text.PlainText
-                                text: I18n.t("cal.moreN").arg(headCol.modelData.tasks.length - _shown)
+                                text: gridHost.inlineMore ? "+" + (headCol.modelData.tasks.length - _shown)
+                                                          : I18n.t("cal.moreN").arg(headCol.modelData.tasks.length - _shown)
                                 color: moreMA.hovered ? Theme.text : Theme.textDim
                                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                 font.family: Theme.fontUi
@@ -1874,7 +1878,7 @@ Item {
                                 ClickArea {
                                     id: moreMA
                                     label: I18n.t("cal.moreOnDay").arg(headCol.modelData.tasks.length - parent._shown)
-                                    onActivated: AppController.selectedDate = headCol.modelData.date
+                                    onActivated: root.showMore(headCol.modelData.tasks.slice(root.visibleChipCount))
                                 }
                             }
                         }
@@ -1885,15 +1889,21 @@ Item {
             // All-day events. No hours, so no place on the grid; a strip under
             // the header is where every calendar puts them, and it keeps them
             // visible however far the grid is scrolled.
-            Rectangle {
+            Flickable {
                 id: weekStrip
                 objectName: "allday-strip"
                 anchors.top: headerBand.bottom
                 anchors.left: parent.left; anchors.right: parent.right
                 anchors.rightMargin: gridHost.railW
-                height: visible ? (root.strip.rows * Theme.px(24) + 8) : 0
+                readonly property real lineH: Theme.px(24)
+                height: visible ? Math.min(contentHeight,
+                    Math.max(1, Math.floor((gridHost.height * 0.18 - 8) / lineH)) * lineH + 8) : 0
                 visible: root.strip.rows > 0
-                color: Theme.panel
+                contentHeight: root.strip.rows * lineH + 8
+                contentWidth: width
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                 z: 2
 
                 Rectangle {
@@ -1902,6 +1912,7 @@ Item {
                 }
 
                 Repeater {
+                    id: barRep
                     model: root.strip.bars
                     Rectangle {
                         id: weekBar
@@ -1939,9 +1950,14 @@ Item {
                             elide: Text.ElideRight
                         }
 
+                        FocusRing { visible: root.cursorVisible && root.cursorKey === root._evKey(weekBar.modelData.occ) }
                         ClickArea {
+                            id: allDayAction
                             label: weekBar.modelData.title || ""
-                            showTip: false
+                            showTip: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onContextRequested: eventMenu.showFor(weekBar.modelData.id, weekBar.modelData.occ.occurrenceDate)
+                            Keys.onPressed: e => eventMenu.handleKey(e, weekBar.modelData.id, weekBar.modelData.occ.occurrenceDate, allDayAction)
                             onActivated: root.eventClicked(weekBar.modelData.id, weekBar.modelData.occ)
                         }
                     }
@@ -1956,25 +1972,18 @@ Item {
                 anchors.top: parent.top; anchors.bottom: parent.bottom
                 anchors.right: parent.right
                 width: gridHost.railW
-                // From the week's dates alone: read off `root.days`, every
-                // task change handed the rail a new array and it rebuilt
-                // twice, once for the change and once for the array (APP-203).
-                days: {
-                    const out = [];
-                    const ev = root.eventDays.days;
-                    for (let i = 0; i < ev.length; i++) out.push(ev[i].date);
-                    return out;
-                }
-                searchText: root.searchText
-                taskRev: root.taskRev
-                eventRev: root.eventRev
-                onTaskClicked: (id) => root.taskClicked(id)
+                hostVisible: root.activeView && gridHost.railVisible
+                days: gridHost.railFits ? root.days : []
+                reservations: gridHost.railFits ? root.spans : []
+                onTaskOpened: (id) => root.taskClicked(id)
+                onScheduleRequested: (id) => root.scheduleRequested(id)
                 z: 3
             }
 
             // Scrollable hour grid
             ScrollView {
                 id: hourScroll
+                readonly property Flickable viewport: contentItem as Flickable
                 objectName: "week-hour-scroll"
                 // Open on the working day (or the current hour, if that is
                 // earlier), not on midnight.
@@ -1992,7 +2001,7 @@ Item {
                 Item {
                     id: gridContent
                     width: gridHost.width - gridHost.railW
-                    height: (root.hoursEnd - root.hoursStart) * root.hourH + 4
+                    height: (root.hoursEnd - root.hoursStart) * root.hourH + root.eventTwoLineH + root.eventOneLineH
 
                     // Hour-label gutter
                     Item {
@@ -2011,7 +2020,7 @@ Item {
                                 // its label stays whole under the day header
                                 // (Q-Calendar, R4-044/R4-050).
                                 readonly property real _line: index * root.hourH
-                                readonly property real _top: hourScroll.contentItem ? hourScroll.contentItem.contentY : 0
+                                readonly property real _top: hourScroll.viewport ? hourScroll.viewport.contentY : 0
                                 y: _line >= _top ? Math.max(_top, _line - 6) : Math.max(0, _line - 6)
                                 width: gridHost.gutterW - 8
                                 horizontalAlignment: Text.AlignRight
@@ -2109,6 +2118,7 @@ Item {
                             // time-block it. The day grid had this; the week
                             // is where a week's worth of planning happens.
                             DropArea {
+                                id: dayDrop
                                 objectName: "week-drop-" + dayCol.index
                                 anchors.fill: parent
                                 property real hoverY: -1
@@ -2121,27 +2131,19 @@ Item {
                                     : Math.min(root.clampHour(root.snapHour(root.yToHour(hoverY))), 24 - Theme.minEventHours)
                                 readonly property real ghostLen: (dragMinutes > 0 ? dragMinutes : 60) / 60
                                 onEntered: (drag) => {
-                                    const src = drag.source;
-                                    const t = src && src.taskId ? AppController.taskById(String(src.taskId)) : null;
-                                    dragTitle = t ? String(t.title || "") : "";
-                                    dragMinutes = t ? Number(t.blockMinutes || 0) : 0;
+                                    const t = Resched.draggedTask(AppController, drag.source);
+                                    if (!t || !root.activeView) { drag.accepted = false; return; }
+                                    dayDrop.dragTitle = t.title;
+                                    dayDrop.dragMinutes = Number(t.blockMinutes || 0);
                                     hoverY = drag.y;
                                 }
                                 onPositionChanged: (drag) => hoverY = drag.y
                                 onExited: hoverY = -1
                                 onDropped: (drop) => {
                                     hoverY = -1;
-                                    const src = drop.source;
-                                    if (!src || !src.taskId) return;
                                     const h = root.clampHour(root.snapHour(root.yToHour(drop.y)));
-                                    // From the "Without a date" tray: the task
-                                    // is planned for that hour, no extra event.
-                                    if (src.plainSchedule === true)
-                                        AppController.rescheduleTask(String(src.taskId), "scheduled",
-                                                                     Resched.atHour(dayCol.modelData.date, Math.min(h, 24 - Theme.minEventHours)), true);
-                                    else
-                                        AppController.scheduleTask(String(src.taskId), h, dayCol.modelData.date);
-                                    drop.accept(Qt.MoveAction);
+                                    if (root.dropTask(drop.source, dayCol.modelData.date, h))
+                                        drop.accept(Qt.MoveAction);
                                 }
                                 DashedRect {
                                     id: dropGhost
@@ -2161,7 +2163,7 @@ Item {
                                         clip: true
                                         Text {
                                             width: parent.width
-                                            text: dropGhost.parent.dragTitle
+                                            text: dayDrop.dragTitle
                                             textFormat: Text.PlainText
                                             color: Theme.text
                                             font.family: Theme.fontUi
@@ -2171,10 +2173,9 @@ Item {
                                         }
                                         Text {
                                             width: parent.width
-                                            readonly property var dz: dropGhost.parent
                                             textFormat: Text.PlainText
-                                            text: Theme.fmtHour(dz.ghostStart) + "–" + Theme.fmtHour(Math.min(24, dz.ghostStart + dz.ghostLen))
-                                                  + (dz.dragMinutes > 0 ? " · " + I18n.t("week.drop.byEstimate").arg(I18n.fmtMinutes(dz.dragMinutes)) : "")
+                                            text: Theme.fmtHour(dayDrop.ghostStart) + "–" + Theme.fmtHour(Math.min(24, dayDrop.ghostStart + dayDrop.ghostLen))
+                                                  + (dayDrop.dragMinutes > 0 ? " · " + I18n.t("week.drop.byEstimate").arg(I18n.fmtMinutes(dayDrop.dragMinutes)) : "")
                                             color: Theme.textMuted
                                             font.family: Theme.fontUi
                                             font.features: Theme.tabularNums
@@ -2208,14 +2209,14 @@ Item {
                                 onPressed: (mouse) => {
                                     if (mouse.button === Qt.RightButton) {
                                         root.openSlotMenu(dayCol.modelData.date,
-                                                          root.clampHour(root.snapHour(root.yToHour(mouse.y))));
+                                                          Math.min(24 - Theme.minEventHours, root.clampHour(root.snapHour(root.yToHour(mouse.y)))));
                                         return;
                                     }
                                     pressY = mouse.y; currentY = mouse.y; dragging = false;
                                 }
                                 onPositionChanged: (mouse) => {
                                     if (pressY < 0) return;
-                                    currentY = mouse.y;
+                                    currentY = Math.max(0, Math.min(height, mouse.y));
                                     if (!dragging && !root.armedTaskId && Math.abs(currentY - pressY) >= 5) {
                                         dragging = true;
                                         root._activeDrag = createArea;
@@ -2224,13 +2225,11 @@ Item {
                                 function cancel() { pressY = -1; currentY = -1; dragging = false; }
                                 onReleased: {
                                     if (pressY < 0) return;
-                                    const h = root.clampHour(root.snapHour(root.yToHour(pressY)));
-                                    const startH = root.snapHour(root.yToHour(Math.min(pressY, currentY)));
-                                    const endH = root.snapHour(root.yToHour(Math.max(pressY, currentY)));
+                                    const h = Math.min(24 - Theme.minEventHours, root.clampHour(root.snapHour(root.yToHour(pressY))));
+                                    const startH = root.clampHour(root.snapHour(root.yToHour(Math.min(pressY, currentY))));
+                                    const endH = root.clampHour(root.snapHour(root.yToHour(Math.max(pressY, currentY))));
                                     if (root.armedTaskId) {
-                                        AppController.rescheduleTask(root.armedTaskId, "scheduled",
-                                                                     Resched.atHour(dayCol.modelData.date, Math.min(h, 24 - Theme.minEventHours)), true);
-                                        root.armedUsed();
+                                        root.placeTask(root.armedTaskId, dayCol.modelData.date, h, true, root.armedFocus);
                                     } else if (dragging && endH - startH >= Theme.minEventHours) {
                                         root.createRangeRequested(startH, Math.min(endH, 24), dayCol.modelData.date);
                                     } else {
@@ -2284,6 +2283,7 @@ Item {
                     // columns so it sits on top, and uses absolute coords
                     // (dayIndex × dayW) to allow drag between columns.
                     Repeater {
+                        id: eventRep
                         model: root.flatEvents
                         delegate: Rectangle {
                             id: weEv
@@ -2312,7 +2312,8 @@ Item {
                             // narrower than a readable title (VISU-15).
                             readonly property var _lane: Overlap.lane(weEv._col, weEv._cols, root.laneAvail, root.minLaneW, 1)
                             // Folded onto "+N", drawn only under the cursor.
-                            readonly property bool _cursorOn: root.cursorVisible && root.cursorKey === root._evKey(weEv.modelData)
+                            readonly property bool _cursorOn: root.cursorVisible && root.cursorDay === modelData.dayIndex && root.cursorKey === root._evKey(weEv.modelData)
+                            readonly property bool readOnly: AppController.isSubscriptionEvent(modelData.id)
                             visible: !weEv._lane.folded || weEv._cursorOn
                             // Not answered yes: "maybe" and "not answered" sit
                             // fainter; the day panel and Today say which.
@@ -2322,10 +2323,8 @@ Item {
                             x: gridHost.gutterW + weEv.effDayIndex * gridHost.dayW + root.laneInset + weEv._lane.x
                             y: (weEv.effStart - root.hoursStart) * root.hourH + weEv.dragDy
                             width: weEv._lane.w - (weEv._cols > 1 ? 2 : 0)
-                            // Half an hour or more is at least two lines high,
-                            // the time small on top of the title; anything
-                            // shorter is one line (APP-199). A half-hour
-                            // meeting used to be 17px, its title clipped away.
+                            // In a week the clock sits above the title. In
+                            // day mode they can share the same line.
                             readonly property var _block: root.eventBlock(effStart, effEnd)
                             height: weEv._block.height
                             readonly property bool compact: !weEv._block.twoLine
@@ -2419,7 +2418,7 @@ Item {
                                     // The day: the range at the right (DG-051).
                                     Text {
                                         objectName: "week-event-range"
-                                        visible: root.dayZoom
+                                        visible: root.dayZoom && evLine.width - implicitWidth >= Theme.px(84)
                                         textFormat: Text.PlainText
                                         text: weEv._range
                                         color: Theme.textDim
@@ -2432,12 +2431,15 @@ Item {
                                 // lane ends it with "…", not cut by the block's
                                 // edge mid-digit (b-18).
                                 Text {
+                                    id: eventRangeUnder
                                     objectName: "week-event-range-under"
                                     visible: !Style.fills && !root.dayZoom && !weEv.compact
                                     width: parent.width
                                     elide: Text.ElideRight
                                     textFormat: Text.PlainText
-                                    text: weEv._range
+                                    FontMetrics { id: eventRangeMetrics; font: eventRangeUnder.font }
+                                    text: eventRangeMetrics.advanceWidth(weEv._range) <= width
+                                        ? weEv._range : Theme.fmtHour(weEv.effStart)
                                     color: Theme.textDim
                                     font.family: Theme.fontUi
                                     font.features: Theme.tabularNums
@@ -2469,12 +2471,16 @@ Item {
                                 objectName: "week-event-menu-area"
                                 anchors.fill: parent
                                 acceptedButtons: Qt.RightButton
-                                onPressed: (mouse) => { mouse.accepted = true; root.openEventMenu(weEv.modelData); }
+                                onPressed: mouse => {
+                                    mouse.accepted = true;
+                                    eventMenu.showFor(weEv.modelData.id, weEv.modelData.occ.occurrenceDate);
+                                }
                             }
                             ClickArea {
                                 objectName: "week-event-open"
-                                label: weEv.modelData.title
-                                showTip: false
+                                Keys.onPressed: e => eventMenu.handleKey(e, weEv.modelData.id, weEv.modelData.occ.occurrenceDate, weEv)
+                                label: weEv._range + " · " + weEv.modelData.title
+                                showTip: true
                                 acceptedButtons: Qt.NoButton
                                 cursorShape: Qt.ArrowCursor
                                 onActivated: weMove.open()
@@ -2484,8 +2490,6 @@ Item {
                             MouseArea {
                                 id: weMove
                                 anchors.fill: parent
-                                anchors.topMargin: Theme.spSm
-                                anchors.bottomMargin: Theme.spSm
                                 cursorShape: didDrag ? Qt.ClosedHandCursor : Qt.PointingHandCursor
                                 // The ScrollView's Flickable took the vertical
                                 // drag: a move in time or any resize snapped back.
@@ -2509,13 +2513,10 @@ Item {
                                     weEv.dragDx = 0; weEv.dragDy = 0;
                                 }
                                 onPositionChanged: (mouse) => {
+                                    if (!pressed || cancelled || weEv.readOnly) return;
                                     const pt = weMove.mapToItem(gridContent, mouse.x, mouse.y);
                                     const wantX = pt.x - grabX;
-                                    // grabY is weMove-local; its origin sits topMargin below the event
-                                    // top while pt/baseY are gridContent-absolute. Subtract the inset so
-                                    // a still pointer yields dy == 0 (no constant +6px bias). No left
-                                    // margin, so wantX needs no such correction.
-                                    const wantY = pt.y - grabY - weMove.anchors.topMargin;
+                                    const wantY = pt.y - grabY;
                                     const dx = wantX - baseX;
                                     const dy = wantY - baseY;
                                     if (cancelled) return;
@@ -2559,57 +2560,85 @@ Item {
                                 id: weTop
                                 // A piece of an overnight event has no edge of
                                 // its own on this day, as in the day panel.
-                                enabled: weEv.modelData.segFirst && weEv.modelData.segLast
+                                enabled: !weEv.readOnly && weEv.modelData.segFirst && weEv.modelData.segLast
                                 visible: enabled
                                 anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                                height: 6
+                                height: root.resizeGrip(weEv.height)
                                 cursorShape: Qt.SizeVerCursor
                                 preventStealing: true
                                 property bool resizing: false
-                                onPressed: { resizing = true; weEv.pendingStartH = weEv.modelData.start; }
+                                property real pressY: 0
+                                function cancel() {
+                                    resizing = false;
+                                    weEv.pendingStartH = NaN;
+                                    if (root._activeDrag === weTop) root._activeDrag = null;
+                                }
+                                onPressed: (mouse) => {
+                                    pressY = weTop.mapToItem(gridContent, mouse.x, mouse.y).y;
+                                    resizing = true;
+                                    weEv.pendingStartH = weEv.modelData.start;
+                                    root._activeDrag = weTop;
+                                }
                                 onPositionChanged: (mouse) => {
                                     if (!resizing) return;
                                     const pt = weTop.mapToItem(gridContent, mouse.x, mouse.y);
-                                    const h = root.snapHour(root.yToHour(pt.y));
+                                    const delta = pt.y - weTop.pressY;
+                                    if (Math.abs(delta) < 3) { weEv.pendingStartH = weEv.modelData.start; return; }
+                                    const h = root.snapHour(weEv.modelData.start + delta / root.hourH);
                                     const clamped = Math.min(h, weEv.modelData.end - Theme.minEventHours);
                                     weEv.pendingStartH = Math.max(root.hoursStart, clamped);
                                 }
                                 onReleased: {
                                     if (!resizing) return;
                                     resizing = false;
+                                    if (root._activeDrag === weTop) root._activeDrag = null;
                                     const ns = weEv.pendingStartH;
                                     if (Math.abs(ns - weEv.modelData.start) < 1e-9) { weEv.pendingStartH = NaN; return; }
-                                    root._commitResize(weEv.modelData.occ, ns, weEv.modelData.end, () => { if (weEv) weEv.pendingStartH = NaN; });
+                                    scopeAsk.reviewResize(weEv.modelData.occ, ns, weEv.modelData.end, () => { if (weEv) weEv.pendingStartH = NaN; });
                                 }
-                                onCanceled: { resizing = false; weEv.pendingStartH = NaN; }
+                                onCanceled: weTop.cancel()
                             }
 
                             // Bottom resize handle.
                             MouseArea {
                                 id: weBot
-                                enabled: weEv.modelData.segFirst && weEv.modelData.segLast
+                                enabled: !weEv.readOnly && weEv.modelData.segFirst && weEv.modelData.segLast
                                 visible: enabled
                                 anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                                height: 6
+                                height: root.resizeGrip(weEv.height)
                                 cursorShape: Qt.SizeVerCursor
                                 preventStealing: true
                                 property bool resizing: false
-                                onPressed: { resizing = true; weEv.pendingEndH = weEv.modelData.end; }
+                                property real pressY: 0
+                                function cancel() {
+                                    resizing = false;
+                                    weEv.pendingEndH = NaN;
+                                    if (root._activeDrag === weBot) root._activeDrag = null;
+                                }
+                                onPressed: (mouse) => {
+                                    pressY = weBot.mapToItem(gridContent, mouse.x, mouse.y).y;
+                                    resizing = true;
+                                    weEv.pendingEndH = weEv.modelData.end;
+                                    root._activeDrag = weBot;
+                                }
                                 onPositionChanged: (mouse) => {
                                     if (!resizing) return;
                                     const pt = weBot.mapToItem(gridContent, mouse.x, mouse.y);
-                                    const h = root.snapHour(root.yToHour(pt.y));
+                                    const delta = pt.y - weBot.pressY;
+                                    if (Math.abs(delta) < 3) { weEv.pendingEndH = weEv.modelData.end; return; }
+                                    const h = root.snapHour(weEv.modelData.end + delta / root.hourH);
                                     const clamped = Math.max(h, weEv.modelData.start + Theme.minEventHours);
                                     weEv.pendingEndH = Math.min(root.hoursEnd, clamped);
                                 }
                                 onReleased: {
                                     if (!resizing) return;
                                     resizing = false;
+                                    if (root._activeDrag === weBot) root._activeDrag = null;
                                     const ne = weEv.pendingEndH;
                                     if (Math.abs(ne - weEv.modelData.end) < 1e-9) { weEv.pendingEndH = NaN; return; }
-                                    root._commitResize(weEv.modelData.occ, weEv.modelData.start, ne, () => { if (weEv) weEv.pendingEndH = NaN; });
+                                    scopeAsk.reviewResize(weEv.modelData.occ, weEv.modelData.start, ne, () => { if (weEv) weEv.pendingEndH = NaN; });
                                 }
-                                onCanceled: { resizing = false; weEv.pendingEndH = NaN; }
+                                onCanceled: weBot.cancel()
                             }
                         }
                     }
@@ -2623,11 +2652,17 @@ Item {
                             id: wkRemind
                             required property var modelData
                             objectName: "week-reminder-" + wkRemind.modelData.id
-                            x: gridHost.gutterW + wkRemind.modelData.dayIndex * gridHost.dayW + root.laneInset
-                            y: (wkRemind.modelData.hour - root.hoursStart) * root.hourH
-                            width: gridHost.dayW - 2 * root.laneInset
-                            height: Theme.px(18)
-                            z: 6
+                            readonly property var _slot: root.overlaps[modelData.key] || ({ col: 0, cols: 1 })
+                            readonly property var _lane: Overlap.lane(_slot.col, _slot.cols, root.laneAvail, root.minLaneW, 1)
+                            readonly property bool _cursorOn: root.cursorVisible && root.cursorKey === modelData.key
+                            visible: !_lane.folded || _cursorOn
+                            x: gridHost.gutterW + modelData.dayIndex * gridHost.dayW + root.laneInset + _lane.x
+                            y: (modelData.hour - root.hoursStart) * root.hourH
+                            width: _lane.w - (_slot.cols > 1 ? 2 : 0)
+                            height: root.eventOneLineH
+                            z: _lane.folded ? 7 : 6
+                            Rectangle { anchors.fill: parent; visible: wkRemind._lane.folded; color: Theme.panel }
+                            FocusRing { visible: wkRemind._cursorOn }
                             Row {
                                 anchors.left: parent.left
                                 anchors.leftMargin: Theme.spXs
@@ -2642,10 +2677,10 @@ Item {
                                 }
                                 Text {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    width: parent.width - Theme.px(12) - Theme.spXs
+                                    width: Math.max(0, parent.width - Theme.px(12) - Theme.spXs)
                                     elide: Text.ElideRight
                                     textFormat: Text.PlainText
-                                    text: Theme.fmtHour(wkRemind.modelData.hour) + " " + wkRemind.modelData.title
+                                    text: (width >= Theme.px(104) ? Theme.fmtHour(wkRemind.modelData.hour) + " " : "") + wkRemind.modelData.title
                                     color: wkRemindCA.hovered ? Theme.text : Theme.textMuted
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsSm
@@ -2653,7 +2688,7 @@ Item {
                             }
                             ClickArea {
                                 id: wkRemindCA
-                                label: I18n.t("today.reminder") + " · " + wkRemind.modelData.title
+                                label: I18n.t("today.reminder") + " · " + Theme.fmtHour(wkRemind.modelData.hour) + " · " + wkRemind.modelData.title
                                 onActivated: root.taskClicked(wkRemind.modelData.id)
                             }
                         }
@@ -2671,7 +2706,7 @@ Item {
                             objectName: "week-taskblock-" + wkBlock.modelData.id
                             // Moved and stretched like an event (APP-249): the
                             // drag follows the pointer, the drop sets when the
-                            // task is planned, a stretch sets its estimate.
+                            // task is planned. A resize changes its block, never its estimate.
                             property real dragDx: 0
                             property real dragDy: 0
                             property real pendingStartH: NaN
@@ -2689,7 +2724,7 @@ Item {
                             x: gridHost.gutterW + wkBlock.effDayIndex * gridHost.dayW + root.laneInset + wkBlock._lane.x
                             y: (wkBlock.effStart - root.hoursStart) * root.hourH + wkBlock.dragDy
                             width: wkBlock._lane.w - (wkBlock._cols > 1 ? 2 : 0)
-                            height: Math.max(18, (wkBlock.effEnd - wkBlock.effStart) * root.hourH - 2)
+                            height: root.taskHeight(wkBlock.effStart, wkBlock.effEnd)
                             radius: root.blockRadius
                             // A task with a time is an outline; a meeting is
                             // filled (APP-264). The fill only answers the pointer.
@@ -2699,7 +2734,8 @@ Item {
                             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                             border.color: Style.fills && !root.dayZoom ? Theme.borderStrong : Theme.border
                             border.width: 1
-                            readonly property bool oneLine: height < Theme.px(36)
+                            readonly property bool oneLine: height < root.eventTwoLineH
+                            readonly property real grip: root.resizeGrip(height)
                             readonly property string _range: Theme.fmtHour(wkBlock.effStart) + "–" + Theme.fmtHour(wkBlock.effEnd)
                             // Task blocks sit under events (4 < 5), as in the
                             // day grid; a carried one above everything.
@@ -2742,11 +2778,11 @@ Item {
                             // right and the key under it (DG-044, DG-051).
                             // Narrow: no ring, slim padding (F2-REG-2).
                             readonly property bool slim: root.slimBlock(wkBlock.width,
-                                2 * Theme.spSm + (Style.fills ? 0 : Theme.px(10) + Theme.spXs))
+                                2 * (root.dayZoom ? Theme.spLg : Theme.spSm) + (Style.fills && !root.dayZoom ? 0 : Theme.px(10) + Theme.spXs))
                             Column {
                                 anchors.fill: parent
-                                anchors.leftMargin: root.dayZoom ? Theme.spLg : (wkBlock.slim ? root.slimPadL : Theme.spSm)
-                                anchors.rightMargin: root.dayZoom ? Theme.spLg : (wkBlock.slim ? root.slimPadR : Theme.spSm)
+                                anchors.leftMargin: wkBlock.slim ? root.slimPadL : (root.dayZoom ? Theme.spLg : Theme.spSm)
+                                anchors.rightMargin: wkBlock.slim ? root.slimPadR : (root.dayZoom ? Theme.spLg : Theme.spSm)
                                 anchors.topMargin: wkBlock.oneLine ? 0 : (root.dayZoom ? Theme.spXs : Theme.sp2xs)
                                 spacing: root.dayZoom ? Theme.sp2xs : 0
                                 clip: true
@@ -2782,7 +2818,8 @@ Item {
                                         // One line when short: the time first
                                         // in bold, never a title cut through.
                                         textFormat: Text.PlainText
-                                        text: (wkBlock.oneLine && Style.fills && !root.dayZoom ? Theme.fmtHour(wkBlock.effStart) + " " : "")
+                                        text: (wkBlock.oneLine && Style.fills && !root.dayZoom && width - blkTitleFm.advanceWidth("00:00 ") >= Theme.px(64)
+                                               ? Theme.fmtHour(wkBlock.effStart) + " " : "")
                                               + (wkBlock.modelData.title || "")
                                         color: Theme.text
                                         font.family: Theme.fontUi
@@ -2804,7 +2841,7 @@ Item {
                                         FontMetrics { id: blkTitleFm; font: blkTitle.font }
                                     }
                                     Text {
-                                        visible: root.dayZoom
+                                        visible: root.dayZoom && parent.width - implicitWidth >= Theme.px(84)
                                         textFormat: Text.PlainText
                                         text: wkBlock._range
                                         color: Theme.textDim
@@ -2815,12 +2852,15 @@ Item {
                                 }
                                 // Elided in a narrow lane, as an event's (b-18).
                                 Text {
+                                    id: blockRangeUnder
                                     objectName: "week-taskblock-range-under"
                                     visible: !wkBlock.oneLine && !Style.fills && !root.dayZoom
                                     width: parent.width
                                     elide: Text.ElideRight
                                     textFormat: Text.PlainText
-                                    text: wkBlock._range
+                                    FontMetrics { id: blockRangeMetrics; font: blockRangeUnder.font }
+                                    text: blockRangeMetrics.advanceWidth(wkBlock._range) <= width
+                                        ? wkBlock._range : Theme.fmtHour(wkBlock.effStart)
                                     color: Theme.textDim
                                     font.family: Theme.fontUi
                                     font.features: Theme.tabularNums
@@ -2844,8 +2884,8 @@ Item {
                             }
                             ClickArea {
                                 id: wkBlockMA
-                                label: wkBlock.modelData.title || ""
-                                showTip: false
+                                label: wkBlock._range + " · " + (wkBlock.modelData.title || "")
+                                showTip: true
                                 acceptedButtons: Qt.NoButton
                                 cursorShape: Qt.ArrowCursor
                                 onActivated: root.taskClicked(wkBlock.modelData.id)
@@ -2866,8 +2906,8 @@ Item {
                                 id: wkMove
                                 objectName: "week-taskblock-move"
                                 anchors.fill: parent
-                                anchors.topMargin: Theme.spSm
-                                anchors.bottomMargin: Theme.spSm
+                                anchors.topMargin: wkBlock.grip
+                                anchors.bottomMargin: wkBlock.grip
                                 hoverEnabled: true
                                 cursorShape: didDrag ? Qt.ClosedHandCursor : Qt.PointingHandCursor
                                 preventStealing: true
@@ -2922,7 +2962,7 @@ Item {
                                 id: wkTop
                                 objectName: "week-taskblock-top"
                                 anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                                height: Theme.spSm
+                                height: wkBlock.grip
                                 cursorShape: Qt.SizeVerCursor
                                 preventStealing: true
                                 property bool inert: false
@@ -2960,7 +3000,7 @@ Item {
                                 id: wkBot
                                 objectName: "week-taskblock-bottom"
                                 anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                                height: Theme.spSm
+                                height: wkBlock.grip
                                 cursorShape: Qt.SizeVerCursor
                                 preventStealing: true
                                 property bool inert: false
@@ -3000,7 +3040,7 @@ Item {
                     // A6-9): how many, at the first of them; a click opens
                     // the day, where they stand side by side.
                     Repeater {
-                        model: root.dayZoom ? [] : root.foldChips
+                        model: root.foldChips
                         delegate: Rectangle {
                             id: foldChip
                             required property var modelData
@@ -3027,8 +3067,21 @@ Item {
                                 font.weight: Theme.fwHeading
                             }
                             ClickArea {
-                                label: I18n.t("week.foldOpen").arg(foldChip.modelData.n)
-                                onActivated: root.dayRequested(root.days[foldChip.modelData.dayIndex].date)
+                                label: I18n.t(root.dayZoom ? "cal.moreOnDay" : "week.foldOpen").arg(foldChip.modelData.n)
+                                onActivated: {
+                                    const f = foldChip.modelData;
+                                    if (!root.dayZoom) {
+                                        root.dayRequested(root.days[f.dayIndex].date);
+                                        return;
+                                    }
+                                    const day = root.days[f.dayIndex];
+                                    const rows = day.events.concat(day.blocks, day.reminders)
+                                        .filter(it => f.ids.includes(it.key))
+                                        .map(it => ({ id: it.id, title: it.title, occ: it.occ,
+                                                      start: it.start ?? it.hour }))
+                                        .sort((a, b) => a.start - b.start);
+                                    root.showMore(rows);
+                                }
                             }
                         }
                     }
@@ -3040,15 +3093,17 @@ Item {
             // grid while the header counted it. A chip at the edge says how
             // many and the nearest; a click scrolls to it.
             readonly property var offView: {
-                const f = hourScroll.contentItem;
+                const f = hourScroll.viewport;
                 const out = { above: [], below: [] };
                 if (!f || f.height <= 0) return out;
                 const top = f.contentY, bot = f.contentY + f.height;
-                const all = root.flatEvents.concat(root.flatBlocks);
+                const all = root.flatEvents.concat(root.flatBlocks, root.flatReminders);
                 for (let i = 0; i < all.length; i++) {
                     const it = all[i];
                     const y0 = (it.start - root.hoursStart) * root.hourH;
-                    const y1 = Math.max(y0 + 18, (it.end - root.hoursStart) * root.hourH);
+                    const h = it.hour !== undefined ? root.eventOneLineH
+                        : it.occ ? root.eventBlock(it.start, it.end).height : root.taskHeight(it.start, it.end);
+                    const y1 = y0 + h;
                     if (y1 <= top + 2) out.above.push(it);
                     else if (y0 >= bot - 2) out.below.push(it);
                 }
@@ -3057,7 +3112,7 @@ Item {
                 return out;
             }
             function _scrollTo(it) {
-                const f = hourScroll.contentItem;
+                const f = hourScroll.viewport;
                 if (!f || !it) return;
                 const maxY = Math.max(0, f.contentHeight - f.height);
                 f.contentY = Math.max(0, Math.min(maxY, (it.start - root.hoursStart) * root.hourH - root.hourH / 2));
@@ -3066,7 +3121,7 @@ Item {
                 objectName: "week-more-earlier"
                 anchors.top: hourScroll.top
                 // Between the first two hour labels, not on one.
-                anchors.topMargin: Math.round((root.hourH - height) / 2)
+                anchors.topMargin: edgeInset
                 items: parent.offView.above
                 up: true
                 countKey: "week.moreEarlier"
@@ -3075,7 +3130,7 @@ Item {
             EdgeChip {
                 objectName: "week-more-later"
                 anchors.bottom: hourScroll.bottom
-                anchors.bottomMargin: Math.round((root.hourH - height) / 2)
+                anchors.bottomMargin: edgeInset
                 items: parent.offView.below
                 up: false
                 countKey: "week.moreLater"
@@ -3088,6 +3143,16 @@ Item {
     // block: "↑2"; the tooltip and the label say "2 earlier · 07:00 Early sync".
     component EdgeChip: Rectangle {
         id: ec
+        // The scroll offset is rarely an exact hour. Place the control
+        // between the actual gutter labels, including after a wheel scroll.
+        readonly property real edgeInset: {
+            const f = hourScroll.viewport;
+            if (!f || root.hourH <= 0) return 0;
+            const h = root.hourH;
+            const edge = ec.up ? f.contentY : f.contentY + f.height;
+            const center = (h / 2 + (ec.up ? -edge : edge) % h + h) % h;
+            return Math.round((center < height / 2 ? center + h : center) - height / 2);
+        }
         property var items: []
         property bool up: true
         property string countKey: ""
@@ -3137,6 +3202,7 @@ Item {
     // keyboard mid-drag (IDIOT-TASKS-8).
     property var _activeDrag: null
     function cancelDrag() {
+        if (dragLayer.active) { dragLayer.cancel(); return true; }
         if (!root._activeDrag) return false;
         root._activeDrag.cancel();
         root._activeDrag = null;

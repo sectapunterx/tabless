@@ -21,17 +21,59 @@ TestCase {
         return o;
     }
 
-    // Smoke: the whole tree instantiates — MentionAutocomplete, PillButton,
-    // Theme.* / I18n.t(...) bindings and the discard-confirm child popup all
-    // resolve. A renamed property or missing type would return null here.
+    function test_interrupted_breadcrumb_cannot_overwrite_a_newer_note() {
+        const prompt = make('import TodoCpp; ContextBreadcrumbPopup {}');
+        const task = AppController.newTaskDraft("todo");
+        task.title = "Breadcrumb test";
+        task._isNew = true;
+        verify(AppController.saveTask(task));
+        const owner = AppController.activeProfileId;
+        const key = "capture/context/" + task.id;
+        try {
+            AppController.saveContextBreadcrumb(task.id, "old");
+            prompt.promptFor(task.id);
+            tryCompare(prompt, "opened", true);
+            const field = findChild(prompt.contentItem, "context-breadcrumb-input");
+            verify(field);
+            field.text = "pending";
+            keyClick(Qt.Key_Escape);
+            tryCompare(prompt, "visible", false);
+            compare(AppController.captureDraftFor(owner, key).text, "pending");
+            AppController.saveContextBreadcrumb(task.id, "newer");
+            for (let attempt = 0; attempt < 2; ++attempt) {
+                prompt.promptFor(task.id);
+                tryCompare(prompt, "opened", true);
+                compare(field.text, "pending");
+                compare(prompt.original, "old");
+                prompt.commit();
+                verify(prompt.visible, "conflict confirmation " + attempt);
+                verify(prompt.warning.includes("newer"));
+                compare(AppController.contextBreadcrumb(task.id, owner).note, "newer");
+                if (!attempt) {
+                    prompt.close();
+                    tryCompare(prompt, "visible", false);
+                }
+            }
+            prompt.commit();
+            tryCompare(prompt, "visible", false);
+            compare(AppController.contextBreadcrumb(task.id, owner).note, "pending");
+            verify(!AppController.captureDraftFor(owner, key).text);
+        } finally {
+            prompt.close();
+            AppController.saveCaptureDraft(owner, {}, key);
+            AppController.saveContextBreadcrumb(task.id, "");
+            AppController.deleteTask(task.id);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    // Smoke test for the shared picker, mention list and editor.
     function test_smoke_load() {
         const qc = make('import TodoCpp; QuickCaptureNotesPopup { }');
         verify(qc !== null, "QuickCaptureNotesPopup failed to instantiate");
     }
 
-    // Config contract: the popup must stay modal and must NOT auto-close — it
-    // owns all key handling so the Esc→discard-confirm flow can intercept Esc
-    // (source comment, qml/QuickCaptureNotesPopup.qml:19-21).
+    // The popup closes through the draft-aware handler.
     function test_popup_config_contract() {
         const qc = make('import TodoCpp; QuickCaptureNotesPopup { }');
         compare(qc.modal, true, "notes popup must be modal");
@@ -84,8 +126,7 @@ TestCase {
         return walk(qc.contentItem);
     }
 
-    // APP-209: the same keys as the task capture — Enter and Shift+Enter
-    // start a new line, Ctrl+Enter saves.
+    // APP-209: Enter and Shift+Enter start a new line, Ctrl+Enter saves.
     function test_enter_is_a_new_line_and_ctrl_enter_saves() {
         const qc = make('import TodoCpp; QuickCaptureNotesPopup { }');
         let saved = null;
@@ -173,9 +214,84 @@ b");
         const id = AppController.appendNoteEntry("popup target probe", "popprobe");
         qc.label = "popprobe";
         compare(qc._targetText, I18n.t("quickNote.titleInto").arg("popup target probe"));
+        compare(findChild(qc, "quick-note-save").text, I18n.t("quickNote.append"));
         qc.label = "otherprobe";
         compare(qc._targetText, I18n.t("quickNote.titleNew"));
+        compare(findChild(qc, "quick-note-save").text, I18n.t("quickNote.record"));
         AppController.deleteNote(id);
         AppController.clearPendingUndo();
+    }
+
+    function test_click_saves_markdown_with_its_indent_and_line_breaks() {
+        AppController.setQuickNoteDraft("", "");
+        const qc = make('import TodoCpp; QuickCaptureNotesPopup { }');
+        let receipt = null;
+        qc.captured.connect((title, body, task, saved) => { receipt = saved; });
+        qc.open();
+        tryCompare(qc, "opened", true);
+        qc.forceNew = true;
+        qc.attachId = "";
+        const save = findChild(qc, "quick-note-save");
+        verify(save && !save.enabled);
+        const text = "    retry()  \n    again()  ";
+        editorOf(qc).text = text;
+        waitForRendering(save);
+        mouseClick(save);
+        tryVerify(() => !!receipt);
+        try {
+            const stored = AppController.noteBody(receipt.id);
+            verify(stored.endsWith(text));
+            compare(stored.split("\n")[receipt.line], "    retry()  ");
+            verify(!AppController.quickNoteDraft().text);
+        } finally {
+            AppController.deleteNote(receipt.id);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_interruption_restores_only_the_original_profile_and_checks_destination() {
+        const owner = AppController.activeProfileId;
+        const first = AppController.appendNoteEntry("first destination", "resume");
+        const other = AppController.createProfile("Notes interruption", "");
+        let second = "";
+        const qc = make('import TodoCpp; QuickCaptureNotesPopup { }');
+        try {
+            AppController.activeProfileId = owner;
+            AppController.setQuickNoteDraft("", "");
+            qc.open();
+            tryCompare(qc, "opened", true);
+            qc.label = "resume";
+            editorOf(qc).text = "local pending";
+            AppController.activeProfileId = other;
+            tryCompare(qc, "visible", false);
+            qc.open();
+            tryCompare(qc, "opened", true);
+            compare(editorOf(qc).text, "");
+            qc.close();
+            AppController.activeProfileId = owner;
+            compare(AppController.quickNoteDraft().targetId, first);
+            second = AppController.appendNoteEntry("new destination", "different");
+            qc.open();
+            tryCompare(qc, "opened", true);
+            compare(editorOf(qc).text, "local pending");
+            verify(qc._targetMoved);
+            const keepFocus = findChild(qc, "quick-note-save");
+            keepFocus.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            tryCompare(qc, "visible", false);
+            compare(AppController.quickNoteDraft().text, "local pending");
+            compare(AppController.quickNoteDraft().targetId, first);
+            qc.open();
+            tryCompare(qc, "opened", true);
+            verify(qc._targetMoved, "Esc must not acknowledge a change of destination");
+        } finally {
+            qc.close();
+            AppController.activeProfileId = owner;
+            AppController.setQuickNoteDraft("", "");
+            if (second) AppController.deleteNote(second);
+            AppController.deleteNote(first);
+            if (other) AppController.deleteProfile(other);
+            AppController.clearPendingUndo();
+        }
     }
 }

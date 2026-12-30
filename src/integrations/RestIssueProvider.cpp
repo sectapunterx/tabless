@@ -2,12 +2,14 @@
 #include "integrations/ReplyError.h"
 #include "integrations/RestIssueProvider.h"
 #include "integrations/TicketForm.h"
+#include "integrations/TrackerAccess.h"
 #include "net/Backoff.h"
 #include "net/FeatureGate.h"
 #include "net/Network.h"
 
 #include <QElapsedTimer>
 #include <QFutureWatcher>
+#include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -271,6 +273,7 @@ RestIssueProvider::~RestIssueProvider() = default;
 void RestIssueProvider::setConfig(const QVariantMap& cfg) {
   stopWatchingCi();
   m_selfLogin.clear();
+  ++m_configGeneration;
   ++m_reviewGeneration;
   m_reviewPolls.clear();
   m_forgeRetryAt = {};
@@ -1094,32 +1097,104 @@ void RestIssueProvider::forgeRequest(
   });
 }
 
-void RestIssueProvider::forgePage(
-    const QString& path, const QByteArray& verb, const QJsonObject& body, const QString& feature, const PageResult& done) {
-  auto& gate = heap::net::FeatureGate::instance();
-  if(retired() || !isConfigured() || !path.startsWith(QChar('/')) || gate.isPaused(heap::net::features::sync(id())) ||
-     m_forgeRetryAt > QDateTime::currentDateTime() || !gate.allow(feature)) {
-    done({}, QStringLiteral("paused"), nullptr);
-    return;
+namespace {
+
+bool forgeRead(const QString& path, const QByteArray& verb, const QJsonObject& body) {
+  return verb == QByteArrayLiteral("GET") || (verb == QByteArrayLiteral("POST") && path == QLatin1String("/graphql") &&
+                                              body.value(QStringLiteral("query")).toString().startsWith(QLatin1String("query(")));
+}
+
+// Qt considers PUT idempotent and can replay a buffered request if the
+// connection drops before the reply. A thread might already have changed
+// again. Once the payload has left us, only a fresh read may confirm it.
+class SingleUseUpload final : public QIODevice {
+ public:
+  explicit SingleUseUpload(QByteArray data) : m_data(std::move(data)) {
+    open(ReadOnly | Unbuffered);
   }
-  QNetworkRequest req = buildRequest(resolvedBaseUrl() + path);
-  req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-  req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-  const bool get = verb == QByteArrayLiteral("GET");
-  const bool read =
-      get || (path == QLatin1String("/graphql") && body.value(QStringLiteral("query")).toString().startsWith(QLatin1String("query(")));
-  auto* reply = get ? m_nam->get(req) : m_nam->sendCustomRequest(req, verb, QJsonDocument(body).toJson(QJsonDocument::Compact));
-  connect(reply, &QNetworkReply::finished, this, [this, reply, read, feature, done]() {
-    reply->deleteLater();
-    const int http = replyHttpStatus(reply);
-    const auto retryAfter = recordServerDelay(reply);
-    const bool quota = http == 403 && reply->rawHeader("X-RateLimit-Remaining") == "0";
-    heap::net::FeatureGate::instance().report(feature, quota ? 429 : http, reply->url().host(), retryAfter);
-    if(retired() || reply->error() != QNetworkReply::NoError || http < 200 || http >= 300) {
-      done({}, !read && (http < 400 || http == 408 || http >= 500) ? QStringLiteral("ci.unconfirmed") : describeReplyError(reply), reply);
+
+  bool isSequential() const override {
+    return true;
+  }
+
+  bool reset() override {
+    return m_position == 0;
+  }
+
+  qint64 bytesAvailable() const override {
+    return m_data.size() - m_position + QIODevice::bytesAvailable();
+  }
+
+ private:
+  qint64 readData(char* target, qint64 maxSize) override {
+    if(maxSize == 0) {
+      return 0;
+    }
+    // A sequential device returning 0 would tell Qt to wait for more data.
+    if(m_position >= m_data.size()) {
+      return -1;
+    }
+    const auto count = qMin<qint64>(maxSize, m_data.size() - m_position);
+    std::copy_n(m_data.constData() + m_position, count, target);
+    m_position += count;
+    return count;
+  }
+
+  qint64 writeData(const char*, qint64) override {
+    return -1;
+  }
+
+  QByteArray m_data;
+  qint64 m_position = 0;
+};
+
+// setReadBufferSize only throttles Qt. Enforce the budget on the actual
+// decoded bytes, including chunked replies and a final unread tail.
+struct LimitedDownload {
+  static constexpr qint64 chunkSize = 64LL * 1024;
+
+  explicit LimitedDownload(qint64 maximum) : limit(maximum) {
+  }
+
+  qint64 limit;
+  QByteArray data;
+  bool exceeded = false;
+
+  void consume(QNetworkReply* reply) {
+    if(exceeded || !reply->isOpen()) {
       return;
     }
-    const auto raw = reply->readAll();
+    const auto declared = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
+    while(declared > limit || reply->bytesAvailable() > 0) {
+      const auto remaining = limit - data.size();
+      if(declared > limit || reply->bytesAvailable() > remaining) {
+        exceeded = true;
+        data.clear();
+        // abort() can emit finished() synchronously.
+        if(reply->isRunning()) {
+          reply->abort();
+        }
+        return;
+      }
+      const auto chunk = reply->read(qMin<qint64>(chunkSize, remaining));
+      if(chunk.isEmpty()) {
+        return;
+      }
+      data.append(chunk);
+    }
+  }
+};
+
+}  // namespace
+
+void RestIssueProvider::forgePage(
+    const QString& path, const QByteArray& verb, const QJsonObject& body, const QString& feature, const PageResult& done) {
+  const bool read = forgeRead(path, verb, body);
+  forgeBytes(path, verb, body, feature, 0, [done, read](const QByteArray& raw, const QString& error, const QNetworkReply* reply) {
+    if(!error.isEmpty()) {
+      done({}, error, reply);
+      return;
+    }
     if(raw.isEmpty() && !read) {
       done(QJsonObject{}, {}, reply);
       return;
@@ -1131,6 +1206,74 @@ void RestIssueProvider::forgePage(
     }
     done(doc.isArray() ? QJsonValue(doc.array()) : QJsonValue(doc.object()), {}, reply);
   });
+}
+
+void RestIssueProvider::forgeBytes(const QString& path,
+                                   const QByteArray& verb,
+                                   const QJsonObject& body,
+                                   const QString& feature,
+                                   qint64 maxBytes,
+                                   const BytesResult& done) {
+  auto& gate = heap::net::FeatureGate::instance();
+  if(retired() || !isConfigured() || !path.startsWith(QChar('/')) || gate.isPaused(heap::net::features::sync(id())) ||
+     m_forgeRetryAt > QDateTime::currentDateTime() || !gate.allow(feature)) {
+    done({}, QStringLiteral("paused"), nullptr);
+    return;
+  }
+  QNetworkRequest req = buildRequest(resolvedBaseUrl() + path);
+  req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+  req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+  const bool read = forgeRead(path, verb, body);
+  if(read && verb == QByteArrayLiteral("POST")) {
+    req.setAttribute(readOnlyQueryAttribute, true);
+  }
+  QNetworkReply* reply = nullptr;
+  if(verb == QByteArrayLiteral("GET")) {
+    reply = m_nam->get(req);
+  } else if(verb == QByteArrayLiteral("PUT")) {
+    auto* payload = new SingleUseUpload(QJsonDocument(body).toJson(QJsonDocument::Compact));
+    req.setAttribute(QNetworkRequest::DoNotBufferUploadDataAttribute, true);
+    req.setHeader(QNetworkRequest::ContentLengthHeader, payload->bytesAvailable());
+    reply = m_nam->sendCustomRequest(req, verb, payload);
+    payload->setParent(reply);
+  } else {
+    reply = m_nam->sendCustomRequest(req, verb, QJsonDocument(body).toJson(QJsonDocument::Compact));
+  }
+  const auto limited = maxBytes > 0 ? std::make_shared<LimitedDownload>(maxBytes) : nullptr;
+  connect(reply, &QNetworkReply::finished, this, [this, reply, feature, done, limited, read]() {
+    reply->deleteLater();
+    const int http = replyHttpStatus(reply);
+    const auto retryAfter = recordServerDelay(reply);
+    const bool quota = http == 403 && reply->rawHeader("X-RateLimit-Remaining") == "0";
+    heap::net::FeatureGate::instance().report(feature, quota ? 429 : http, reply->url().host(), retryAfter);
+    if(limited) {
+      limited->consume(reply);
+      if(limited->exceeded) {
+        done({}, QStringLiteral("review.fileLimit"), reply);
+        return;
+      }
+    }
+    if(retired() || reply->error() != QNetworkReply::NoError || http < 200 || http >= 300) {
+      if(!read && (http < 400 || http == 408 || http >= 500)) {
+        done({}, QStringLiteral("ci.unconfirmed"), reply);
+        return;
+      }
+      // No response body (possibly code) in a raw diff error.
+      const auto error = limited ? describeHttpError(http, {}, reply->errorString()) : describeReplyError(reply);
+      done({}, error.isEmpty() ? QStringLiteral("ci.invalid") : error, reply);
+      return;
+    }
+    done(limited ? limited->data : reply->readAll(), {}, reply);
+  });
+  if(limited) {
+    reply->setReadBufferSize(LimitedDownload::chunkSize);
+    const auto consume = [reply, limited] {
+      limited->consume(reply);
+    };
+    connect(reply, &QNetworkReply::metaDataChanged, this, consume);
+    connect(reply, &QIODevice::readyRead, this, consume);
+    consume();
+  }
 }
 
 namespace {

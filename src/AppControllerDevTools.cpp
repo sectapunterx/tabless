@@ -33,7 +33,6 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
-#include <QStandardPaths>
 #include <QStringTokenizer>
 #include <QThread>
 #include <QTime>
@@ -47,9 +46,7 @@
 namespace {
 
 QString breadcrumbsPath() {
-  const QString env = qEnvironmentVariable("HEAP_DATA_DIR").trimmed();
-  const QString dir = env.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) : env;
-  return QDir(dir).filePath(QStringLiteral("dev_breadcrumbs.json"));
+  return QDir(heap::paths::dataDir()).filePath(QStringLiteral("dev_breadcrumbs.json"));
 }
 
 QJsonObject loadBreadcrumbsJson() {
@@ -575,8 +572,8 @@ QString AppController::recordIncident(const QString& title,
                                       const QString& cause,
                                       const QString& fix) {
   const bool ru = (m_language == QLatin1String("ru"));
-  const QString noteTitle = ru ? QStringLiteral("Грабли: %1").arg(title.isEmpty() ? taskId : title)
-                               : QStringLiteral("Post-Mortem: %1").arg(title.isEmpty() ? taskId : title);
+  const QString noteTitle = ru ? QStringLiteral("Разбор инцидента · %1").arg(title.isEmpty() ? taskId : title)
+                               : QStringLiteral("Incident review · %1").arg(title.isEmpty() ? taskId : title);
   const UndoScope scope(this, noteTitle);
   const QString id = newNote(noteTitle, folder);
   if(id.isEmpty()) {
@@ -599,7 +596,7 @@ QString AppController::recordIncident(const QString& title,
   refs << QDate::currentDate().toString(Qt::ISODate);
   lines << refs.join(QStringLiteral(" · "));
   lines << QString();
-  lines << (ru ? QStringLiteral("## Симптом / Ошибка") : QStringLiteral("## Symptom / Error"));
+  lines << (ru ? QStringLiteral("## Что произошло") : QStringLiteral("## What happened"));
   if(sym.isEmpty()) {
     lines << QStringLiteral("—");
   } else {
@@ -849,6 +846,15 @@ void AppController::saveContextBreadcrumb(const QString& taskId, const QString& 
   emit contextBreadcrumbChanged(taskId);
 }
 
+namespace {
+
+// The interval offered to the user must be the one reserved on click.
+double focusEnd(double start, double end) {
+  return std::min(end, start + 2.0);
+}
+
+}  // namespace
+
 QVariantMap AppController::deepWorkSummary(const QDate& date) const {
   const QDate day = date.isValid() ? date : QDate::currentDate();
   // The actual occurrences, workweek, lunch, tasks and existing reservations
@@ -869,6 +875,7 @@ QVariantMap AppController::deepWorkSummary(const QDate& date) const {
       slotsOut.append(QVariantMap{
           {QStringLiteral("start"), s},
           {QStringLiteral("end"), e},
+          {QStringLiteral("reserveEnd"), focusEnd(s, e)},
           {QStringLiteral("minutes"), mins},
           {QStringLiteral("label"), QStringLiteral("%1–%2").arg(fmtHour(s), fmtHour(e))},
       });
@@ -903,7 +910,7 @@ bool AppController::protectFocusBlock(const QDate& date, double startHour, doubl
   }
   const double step = snapStepHours();
   startHour = std::round(startHour / step) * step;
-  const double cappedEnd = std::min(std::round(endHour / step) * step, startHour + 2.0);
+  const double cappedEnd = focusEnd(startHour, std::round(endHour / step) * step);
   // Recheck at click time. A sync or another click may have filled the gap.
   const QVariantList gaps = deepWorkSummary(day).value("slots").toList();
   if(cappedEnd <= startHour || std::none_of(gaps.cbegin(), gaps.cend(), [&](const QVariant& v) {

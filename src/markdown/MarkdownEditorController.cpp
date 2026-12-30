@@ -1,5 +1,6 @@
 #include "markdown/LogSyntax.h"
 #include "markdown/MarkdownEditorController.h"
+#include "markdown/MdHighlighter.h"
 #include "markdown/TableOps.h"
 
 #include <QQuickItem>
@@ -112,6 +113,18 @@ void MarkdownEditorController::renumberAfterEdit() {
 
 QTextDocument* MarkdownEditorController::document() const {
   return m_target != nullptr ? m_target->textDocument() : nullptr;
+}
+
+int MarkdownEditorController::lineAtPosition(int pos) const {
+  const auto* doc = document();
+  const auto block = doc && pos >= 0 ? doc->findBlock(pos) : QTextBlock();
+  return block.isValid() ? block.blockNumber() : -1;
+}
+
+QString MarkdownEditorController::linkAtPosition(int pos) const {
+  const auto* doc = document();
+  const auto block = doc && pos >= 0 ? doc->findBlock(pos) : QTextBlock();
+  return block.isValid() ? MdHighlighter::linkAt(block.text(), pos - block.position()) : QString();
 }
 
 void MarkdownEditorController::setCursorPosition(int position) {

@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic as QQC
 import QtQuick.Dialogs
 import "DesktopKeys.js" as DesktopKeys
+import "MarkdownSource.js" as Source
 import TodoCpp
 
 // A markdown document edited where it is drawn (heap 2, APP-265/269): the
@@ -46,6 +47,23 @@ Item {
     // Rich: the ticket the text is of, so a picture in it opens with the
     // ticket's other pictures (MdLivePreview.imageTaskId).
     property string imageTaskId: ""
+    function textHistory(redo: bool): bool {
+        const lp = livePreviewLoader.item as MdLivePreview;
+        return !!lp && lp.textHistory(redo);
+    }
+    function linkAtPosition(pos) {
+        const lp = livePreviewLoader.item as MdLivePreview;
+        if (lp) return lp.linkAtPosition(pos);
+        return view.editHostCode ? "" : mdEditor.linkAtPosition(pos);
+    }
+    function openMarkdownTarget(link) {
+        const lp = livePreviewLoader.item as MdLivePreview;
+        if (lp) lp.open(link);
+        else view._handleLink(link, view.editFirst);
+    }
+    function sourceLine() {
+        return root.editing ? view.editFirst + mdEditor.lineAtPosition(field.selectionStart) : root._lastLine;
+    }
     // Drawn as a tracker's text («C · тише»): see MdLivePreview.quiet.
     property bool quietCode: false
     // The ticket's pictures as its texts show them, for the viewer's
@@ -103,10 +121,10 @@ Item {
         if (AppController.clipboardHasAttachment()) {
             const urls = AppController.clipboardAttachmentUrls();
             if (urls.length > 0) {
-                const body = field.text, line = view.editFirst;
+                const body = field.text, line = view.editFirst, version = root._loadVersion;
                 const start = field.selectionStart, end = field.selectionEnd;
                 blockImport.read(urls, true, false, added => {
-                    if (root.readOnly || line !== view.editFirst || body !== field.text) return false;
+                    if (!root.visible || root.readOnly || version !== root._loadVersion || line !== view.editFirst || body !== field.text) return false;
                     field.select(start, end);
                     field.forceActiveFocus();
                     root.insertRefs(added.map(a => a.ref).join("\n\n"));
@@ -139,6 +157,11 @@ Item {
     property bool _loading: false
     onTextChanged: {
         if (root.text === src.text || root.text === root.rawText) return;
+        root.reload();
+    }
+    // A different document may have the same body. Reset the editor for it
+    // without replacing the binding that supplies the text.
+    function reload() {
         root._leave(false);
         root._lastLine = -1;
         root._setSource(root.text);
@@ -150,20 +173,25 @@ Item {
     // to a space, U+2028 to a line break — and handing its text back
     // rewrote a whole document for a one-letter edit. `edited` carries this.
     property string rawText: ""
-    property string _rawLF: ""
-    property bool _crlf: false
     property string _srcSeen: ""
+    property int _loadVersion: 0
     function _setSource(t) {
+        root._loadVersion++;
+        root._lastCaret = null;
+        if (doc) doc.allowRemoteImages = false;
+        if (slashMenu && slashMenu.visible) {
+            slashMenu.cancelRefocus();
+            slashMenu.slashAt = -1;
+            slashMenu.close();
+        }
         if (findLoader) findLoader.active = false;
-        root._crlf = t.indexOf("\r\n") >= 0;
-        root._rawLF = root._crlf ? t.replace(/\r\n/g, "\n") : t;
         root._loading = true;
-        src.text = root._rawLF;
+        src.text = t.includes("\r\n") ? t.replace(/\r\n/g, "\n") : t;
+        if (src.canUndo || src.canRedo) doc.clearEditorHistory(src.textDocument);
+        if (field && (field.canUndo || field.canRedo)) doc.clearEditorHistory(field.textDocument);
         root._loading = false;
         root._srcSeen = src.text;
-        // Positions map one to one only when the normalising kept lengths.
-        if (root._srcSeen.length !== root._rawLF.length) root._rawLF = root._srcSeen;
-        root.rawText = root._crlf ? root._rawLF.replace(/\n/g, "\r\n") : root._rawLF;
+        root.rawText = t;
         root._openRich();
     }
     readonly property bool _isRich: root.rich && root.wholeDocument
@@ -190,15 +218,9 @@ Item {
     // An edit of the text area, spliced into the raw source: only the span
     // that differs, the rest kept as it was.
     function _takeEdit() {
-        const o = root._srcSeen, n = src.text;
-        let p = 0;
-        const max = Math.min(o.length, n.length);
-        while (p < max && o.charCodeAt(p) === n.charCodeAt(p)) p++;
-        let sfx = 0;
-        while (sfx < max - p && o.charCodeAt(o.length - 1 - sfx) === n.charCodeAt(n.length - 1 - sfx)) sfx++;
-        root._rawLF = root._rawLF.substring(0, p) + n.substring(p, n.length - sfx) + root._rawLF.substring(o.length - sfx);
-        root._srcSeen = n;
-        root.rawText = root._crlf ? root._rawLF.replace(/\n/g, "\r\n") : root._rawLF;
+        const next = src.text;
+        root.rawText = Source.withEdit(root.rawText, root._srcSeen, next);
+        root._srcSeen = next;
     }
 
     // Another text in: a document switched under the editor. Assigning
@@ -220,17 +242,8 @@ Item {
         const anchor = caret === field.selectionStart ? field.selectionEnd : field.selectionStart;
         root.load(t);
         const after = field.text;
-        let start = 0;
-        if (after.startsWith(before)) start = before.length;
-        else {
-            const limit = Math.min(before.length, after.length);
-            while (start < limit && before[start] === after[start]) ++start;
-        }
-        let end = before.length, next = after.length;
-        while (end > start && next > start && before[end - 1] === after[next - 1]) {
-            --end;
-            --next;
-        }
+        const span = Source.changedSpan(before, after);
+        const start = span.first, end = before.length - span.tail, next = after.length - span.tail;
         function shifted(pos) {
             if (pos <= start) return pos;
             if (pos >= end) return next + pos - end;
@@ -242,6 +255,10 @@ Item {
     function flush() { root._commit(); }
 
     readonly property bool finding: findLoader.active && !!findLoader.item && (findLoader.item as NoteFindBar).visible
+    function closeFind() : void {
+        const bar = findLoader.item as NoteFindBar;
+        if (bar && bar.visible) bar.close();
+    }
     function openFind() : void {
         if (!root.visible) return;
         if (!root.finding) {
@@ -301,7 +318,40 @@ Item {
     function focusEditor() {
         if (!root.visible) return;
         if (root.editing) { field.forceActiveFocus(); return; }
-        root.editLine(root._lastLine >= 0 ? root._lastLine : 0, false);
+        if (root._lastLine >= 0) root._resumeLine();
+        else root.editLine(0, false);
+    }
+    // Keep only coordinates and a small fingerprint in memory. An IDE edit
+    // or a document replacement must never restore a stale text selection.
+    property var _lastCaret: null
+    function _markAt(pos) {
+        return Qt.md5(field.getText(Math.max(0, pos - 32), Math.min(field.length, pos + 32)));
+    }
+    function caretMark() {
+        if (root._isRich || root.readOnly) return null;
+        if (!root.editing) return root._lastCaret;
+        const at = field.cursorPosition;
+        return { line: view.editFirst + mdEditor.lineAtPosition(at), first: view.editFirst,
+                 pos: at, length: field.length, stamp: root._markAt(at) };
+    }
+    function restoreCaret(mark) {
+        if (!mark || mark.line < 0 || root.editing || root._isRich || root.readOnly) return false;
+        root._lastLine = mark.line;
+        root._lastCaret = mark;
+        if (root.visible && root.scrolls) Qt.callLater(root._showRememberedLine, root._loadVersion);
+        return true;
+    }
+    function _showRememberedLine(version) {
+        if (root.editing || version !== root._loadVersion || !root.visible || !root._lastCaret) return;
+        const row = doc.rowForLine(root._lastLine);
+        if (row >= 0) view.positionViewAtIndex(row, ListView.Contain);
+    }
+    function _resumeLine() {
+        const mark = root._lastCaret;
+        root.editLine(root._lastLine, false);
+        if (root.editing && mark && mark.first === view.editFirst && mark.length === field.length
+                && mark.pos <= field.length && mark.stamp === root._markAt(mark.pos))
+            field.cursorPosition = mark.pos;
     }
     // The keyboard on the drawn document, no block open: what arriving on a
     // screen does, as on every other view. The keymap's chords are keys here
@@ -399,6 +449,7 @@ Item {
         doc.flush();
         const line = Math.max(0, Math.min(b.first, root._lineCount(src.text) - 1));
         root._lastLine = line;
+        root._lastCaret = null;
         if (wasEditing) root.editLine(line, true);
         else root._holdView();
         return true;
@@ -418,7 +469,7 @@ Item {
     function focusEnd() {
         if (!root.visible) return;
         if (root.editing) { field.forceActiveFocus(); return; }
-        if (root._lastLine >= 0) { root.editLine(root._lastLine, false); return; }
+        if (root._lastLine >= 0) { root._resumeLine(); return; }
         const t = src.text;
         let line = root._lineCount(t) - 1;
         while (line > 0 && t.substring(root._lineStart(t, line), root._lineEnd(t, line)).trim().length === 0) line--;
@@ -519,6 +570,8 @@ Item {
         while (lastLine > first && t.substring(root._lineStart(t, lastLine), root._lineEnd(t, lastLine)).trim().length === 0)
             lastLine--;
         root._lastLine = line;
+        root._lastCaret = null;
+        view.fullSelection = false;
         view.editRow = row;
         view.editFirst = first;
         view.editLast = lastLine;
@@ -598,17 +651,26 @@ Item {
         root._commit();
         const t = src.text;
         first = Math.max(0, Math.min(first, view.editFirst));
-        last = Math.min(root._lineCount(t) - 1, Math.max(last, view.editLast));
-        while (last > first && t.substring(root._lineStart(t, last), root._lineEnd(t, last)).trim().length === 0) last--;
+        const endLine = root._lineCount(t) - 1;
+        last = Math.min(endLine, Math.max(last, view.editLast));
+        // Selecting to the document boundary includes final blank lines.
+        if (selFrom !== t.length && selTo !== t.length) {
+            while (last > first && t.substring(root._lineStart(t, last), root._lineEnd(t, last)).trim().length === 0) last--;
+        }
         const s0 = root._lineStart(t, first);
         view.editRow = root._rowFor(t, first);
         view.editFirst = first;
         view.editLast = last;
+        view.fullSelection = first === 0 && last > 0 && last === endLine;
         root._fieldLoading = true;
         field.text = t.substring(s0, root._lineEnd(t, last));
         root._fieldLoading = false;
         const a = Math.max(0, Math.min(field.length, selFrom - s0));
         const b = Math.max(0, Math.min(field.length, selTo - s0));
+        if (root.scrolls && view.editRow >= 0) {
+            view.forceLayout();
+            view.positionViewAtIndex(view.editRow, ListView.Contain);
+        }
         // select(start, end) puts the caret at `end`: the side being moved.
         if (a === b) field.cursorPosition = a;
         else field.select(a, b);
@@ -638,10 +700,15 @@ Item {
     // Close the open block; with `commit`, take its text in first.
     function _leave(commit) {
         if (!root.editing) return;
+        if (!root._isRich && commit) {
+            root._lastCaret = root.caretMark();
+            root._lastLine = root._lastCaret ? root._lastCaret.line : root.sourceLine();
+        }
         if (commit) root._commit();
         // Rich keeps its one field: leaving only takes the edits in.
         if (root._isRich) return;
         commitTimer.stop();
+        view.fullSelection = false;
         view.editFirst = -1;
         view.editLast = -1;
         view.editRow = -1;
@@ -671,12 +738,62 @@ Item {
     }
     function _reveal() {
         // Not scrolling itself: the scroll around it keeps the caret in view.
-        if (!root.scrolls) return;
+        if (!root.scrolls || !root.editing) return;
+        // Ctrl+End and outline jumps can target a row far outside the loaded
+        // delegates. Its position is unknown until ListView creates it.
+        if (!root.wholeDocument && !view.fullSelection && view.count > 0 && !field._host) {
+            const row = view.editRow >= 0 ? view.editRow : view.count - 1;
+            if (row < view.count && !view.itemAtIndex(row)) {
+                view.positionViewAtIndex(row, ListView.Contain);
+                view.forceLayout();
+            }
+        }
         const rect = field.positionToRectangle(field.cursorPosition);
         const y = field._contentY + rect.y;
-        if (y < view.contentY) view.contentY = Math.max(view.originY, y - Theme.spLg);
+        if (y < view.contentY) DesktopKeys.scrollToY(view, y - Theme.spLg);
         else if (y + rect.height > view.contentY + view.height)
-            view.contentY = y + rect.height - view.height + Theme.spLg;
+            DesktopKeys.scrollToY(view, y + rect.height - view.height + Theme.spLg);
+    }
+    // In live mode the active TextArea covers one block. Page inside it
+    // when possible, otherwise find the row one viewport away. Commit the
+    // previous block first, since an edit may have changed the row map.
+    function _pageBlock(event) {
+        const up = event.key === Qt.Key_PageUp;
+        if ((!up && event.key !== Qt.Key_PageDown) || !root.scrolls || view.height < 1) return false;
+        const mods = event.modifiers & ~Qt.KeypadModifier;
+        if (mods !== Qt.NoModifier && mods !== Qt.ShiftModifier) return false;
+        if (root.wholeDocument || view.count < 2) return DesktopKeys.pageByKey(view, event, field);
+        const caret = field.cursorRectangle;
+        const line = Math.max(1, caret.height);
+        const y = Math.max(0, Math.min(view.height - line, field.mapToItem(view, 0, caret.y).y));
+        const delta = (up ? -1 : 1) * Math.max(line, view.height - line);
+        const hit = field.mapFromItem(view, 0, y + delta + line / 2).y;
+        if ((hit >= 0 && hit < field.height) || (up ? view.editFirst <= 0 : view.editLast >= doc.lastLineOfRow(view.count - 1)))
+            return DesktopKeys.pageByKey(view, event, field);
+
+        root._commit();
+        const anchor = root._lineStart(src.text, view.editFirst)
+                + (field.cursorPosition === field.selectionStart ? field.selectionEnd : field.selectionStart);
+        const target = view.contentY + y + delta + line / 2;
+        root.setScrollPos(root.scrollPos() + delta);
+        view.forceLayout();
+        let row = view.indexAt(view.width / 2, Math.max(view.contentY, Math.min(view.contentY + view.height - 1, target)));
+        if (row < 0) row = up ? 0 : view.count - 1;
+        const first = doc.firstLineOfRow(row);
+        const last = doc.lastLineOfRow(row);
+        if (mods === Qt.ShiftModifier) {
+            const end = up ? root._lineStart(src.text, first) : root._lineEnd(src.text, last);
+            root._extendTo(first, last, anchor, end);
+        } else {
+            root.editLine(first, true);
+            view.forceLayout();
+            const localY = target - field._contentY;
+            field.cursorPosition = localY < 0 ? 0 : localY >= field.height ? field.length
+                                 : Math.max(0, Math.min(field.length, field.positionAt(caret.x, localY)));
+        }
+        Qt.callLater(root._reveal);
+        event.accepted = true;
+        return true;
     }
     // The "/" typed at the caret and the insert menu over it.
     function openSlashMenu() {
@@ -752,8 +869,11 @@ Item {
 
     MdView {
         id: view
+        fromNote: root.fromNote
+        linkDocument: JSON.stringify([root._loadVersion, root.imageTaskId])
         objectName: "md-block-view"
         anchors.fill: parent
+        anchors.topMargin: root.finding ? findLoader.height + 2 * Theme.spMd : 0
         interactive: root.scrolls
         headingRules: root.headingRules
         scrollCue: root.scrollCue
@@ -836,7 +956,8 @@ Item {
             readonly property Item _host: view.editRow >= 0 && view.editHostRow === view.editRow ? view.editHostItem : null
             // The whole document opens at its top; the host row can be
             // missing while the rows are rebuilt, and the field fell to the end.
-            readonly property real _contentY: root.wholeDocument ? 0 : _host ? _host.y : (view.count > 0 && view.itemAtIndex(view.count - 1)
+            readonly property real _contentY: root.wholeDocument ? 0 : view.fullSelection ? view.originY
+                    : _host ? _host.y : (view.count > 0 && view.itemAtIndex(view.count - 1)
                                   ? view.itemAtIndex(view.count - 1).y + view.itemAtIndex(view.count - 1).height : 0)
             // One block open: the field sits where that block is drawn, at its
             // quote and list depth, in its own face — a nested item opened at
@@ -875,17 +996,23 @@ Item {
             }
             // In a table, the menu has its rows and columns too (dogfood
             // 2026-10-20: the task document's tables had no way to grow).
+            property bool contextOpen: false
             QQC.ContextMenu.menu: TextEditMenu {
                 id: fieldMenu
                 editor: field
+                markdown: root
+                markdownDocument: JSON.stringify([root._loadVersion, root.imageTaskId, view.editFirst])
+                fromNote: root.fromNote
                 interceptPaste: root.attachOnPaste
                 onPasteRequested: if (!root.pasteBlock()) field.paste()
                 context: root.menuTitle
                 taskLink: true
                 onAboutToShow: {
+                    field.contextOpen = true;
                     fieldMenu.inTable = field.length > 0 && mdEditor.tableAnchor(field.cursorPosition) === field.cursorPosition;
                     fieldMenu.attachmentId = DesktopKeys.attachmentAt(field);
                 }
+                onClosed: field.contextOpen = false
                 onTableAction: (op) => {
                     mdEditor.setSelection(field.selectionStart, field.selectionEnd);
                     mdEditor.tableOp(op);
@@ -906,18 +1033,21 @@ Item {
             // wheel over the text scrolls the view under it, or it went
             // nowhere. ScrollFeel reads this name.
             readonly property Item wheelScrollTarget: root.wholeDocument ? view : null
+            onCursorPositionChanged: if (field.activeFocus && !root._fieldLoading) Qt.callLater(root._reveal)
             // Not while the "/" menu or its file picker holds the keyboard.
-            onActiveFocusChanged: if (!activeFocus && !blockImport.pending && !slashMenu.opened && slashMenu.slashAt < 0) root._leave(true)
+            onActiveFocusChanged: if (!activeFocus && !field.contextOpen && !blockImport.pending
+                && !slashMenu.opened && slashMenu.slashAt < 0) root._leave(true)
 
             Keys.priority: Keys.BeforeItem
             Keys.onShortcutOverride: (event) => {
-                if (!root.readOnly && mdEditor.claimsShortcut(event.key, event.modifiers)) event.accepted = true;
+                if (!field.inputMethodComposing && !root.readOnly && mdEditor.claimsShortcut(event.key, event.modifiers)) event.accepted = true;
             }
             Keys.onPressed: (event) => {
                 // The caller's list over the caret (Notes' @ # [[) first.
                 event.accepted = false;
+                if (field.inputMethodComposing) return;
                 root.blockKey(event);
-                if (event.accepted) return;
+                if (event.accepted || root._pageBlock(event)) return;
                 const mods = event.modifiers & ~Qt.KeypadModifier;
                 // Read-only text: moving, selecting and copying are the text
                 // area's own; Esc lets go of it. Nothing below may edit.
@@ -932,6 +1062,7 @@ Item {
                     }
                     return;
                 }
+                if (livePreviewLoader.item && (livePreviewLoader.item as MdLivePreview).historyKey(event)) return;
                 // Ctrl+Z past what the block itself can undo: the document's.
                 // Past the document's too: the app's (a deleted note or page,
                 // which the toast offers Ctrl+Z for, IDIOT-KNOW-10).
@@ -1116,11 +1247,21 @@ Item {
                         return;
                     }
                 }
-                if (!root.wholeDocument && mods === Qt.ControlModifier
-                        && (event.key === Qt.Key_Home || event.key === Qt.Key_End)) {
+                if (!root.wholeDocument && (event.matches(StandardKey.MoveToStartOfDocument)
+                        || event.matches(StandardKey.MoveToEndOfDocument)
+                        || event.matches(StandardKey.SelectStartOfDocument)
+                        || event.matches(StandardKey.SelectEndOfDocument))) {
                     root._commit();
-                    if (event.key === Qt.Key_Home) root.editLine(0, true);
-                    else root.editLine(Math.max(0, root._lineCount(src.text) - 1), false);
+                    const start = event.matches(StandardKey.MoveToStartOfDocument) || event.matches(StandardKey.SelectStartOfDocument);
+                    const last = Math.max(0, root._lineCount(src.text) - 1);
+                    if (start ? view.editFirst === 0 : view.editLast >= last) return;
+                    if (event.matches(StandardKey.SelectStartOfDocument) || event.matches(StandardKey.SelectEndOfDocument)) {
+                        const anchor = root._lineStart(src.text, view.editFirst)
+                                + (field.cursorPosition === field.selectionStart ? field.selectionEnd : field.selectionStart);
+                        root._extendTo(start ? 0 : view.editFirst, start ? view.editLast : last,
+                                       anchor, start ? 0 : src.text.length);
+                        Qt.callLater(root._reveal);
+                    } else root.editLine(start ? 0 : last, start);
                     event.accepted = true;
                     return;
                 }
@@ -1153,6 +1294,7 @@ Item {
         sourceComponent: Component {
             MdLivePreview {
                 editor: field
+                controller: mdEditor
                 viewport: root
                 readOnly: root.readOnly
                 imageTaskId: root.imageTaskId
@@ -1225,6 +1367,9 @@ Item {
         onFileRequested: {
             fileDialog.line = view.editFirst;
             fileDialog.at = slashMenu.slashAt;
+            fileDialog.version = root._loadVersion;
+            fileDialog.owner = AppController.activeProfileId;
+            fileDialog.body = field.text;
             fileDialog.open();
         }
     }
@@ -1234,15 +1379,27 @@ Item {
         id: fileDialog
         property int line: -1
         property int at: -1
+        property int version: -1
+        property string owner: ""
+        property string body: ""
+        function sameTarget() {
+            return root.visible && !root.readOnly && owner === AppController.activeProfileId && version === root._loadVersion
+                    && (!root.editing || (line === view.editFirst && body === field.text));
+        }
         fileMode: FileDialog.OpenFiles
         title: I18n.t("md.slash.file")
         onAccepted: {
+            if (!sameTarget()) {
+                AppController.showToast(I18n.t("att.import.changed"));
+                return;
+            }
             const list = [];
             for (let i = 0; i < selectedFiles.length; ++i) list.push(selectedFiles[i]);
             const source = root.rawText;
             blockImport.read(list, true, false, added => {
-                if (root.readOnly || source !== root.rawText) return false;
+                if (!fileDialog.sameTarget() || source !== root.rawText) return false;
                 if (!root.editing && fileDialog.line >= 0) root.editLine(fileDialog.line, false);
+                if (!fileDialog.sameTarget() || field.text.charAt(fileDialog.at) !== "/") return false;
                 slashMenu.slashAt = fileDialog.at;
                 field.cursorPosition = Math.min(Math.max(0, fileDialog.at + 1), field.length);
                 slashMenu.put(added.map(a => a.ref).join("\n\n"));
@@ -1250,6 +1407,7 @@ Item {
             });
         }
         onRejected: {
+            if (!sameTarget()) return;
             slashMenu.slashAt = -1;
             if (!root.editing && fileDialog.line >= 0) root.editLine(fileDialog.line, false);
             else field.forceActiveFocus();

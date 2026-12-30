@@ -70,7 +70,7 @@ TestCase {
     }
 
     // After an unclean exit the splash says so and waits for an answer
-    // (R3-018): the scene being ready does not dismiss it; "Не отправлять" does.
+    // (R3-018): the scene being ready does not dismiss it; "Продолжить" does.
     function test_crash_card_waits_for_answer() {
         AppController.simulateUncleanExitForTest(new Date(2026, 9, 9, 15, 58));
         const s = make('import TodoCpp; SplashScreen { anchors.fill: parent }');
@@ -82,14 +82,46 @@ TestCase {
         const fact = findChild(s, "splash-crash-fact");
         verify(fact.visible);
         verify(fact.text.indexOf("15:58") >= 0, fact.text);
-        // a-34 (N/X-Ntf-Focus): "Данные целы — последнее сохранение 15:58.
-        // Отправить отчёт о сбое разработчику?"
-        compare(fact.text, I18n.t("crash.fact").arg(I18n.fmtTime(new Date(2026, 9, 9, 15, 58))) + " " + I18n.t("crash.ask"));
-        if (I18n.lang === "ru" && I18n.fmtTime(new Date(2026, 9, 9, 15, 58)) === "15:58")
-            compare(fact.text, "Данные целы — последнее сохранение 15:58. Отправить отчёт о сбое разработчику?");
+        compare(fact.text, I18n.t("crash.fact").arg(I18n.fmtDateTime(new Date(2026, 9, 9, 15, 58), "dayMonthYear")) + " " + I18n.t("crash.ask"));
+        verify(!/Данные целы|Your data is safe/i.test(fact.text));
         verify(!findChild(s, "splash-version").visible);
         mouseClick(findChild(s, "splash-crash-skip"));
         compare(fired, 1);
+        verify(!AppController.lastExitUnclean);
+    }
+
+    function test_crash_choices_keep_tab_inside_and_never_submit() {
+        AppController.simulateUncleanExitForTest(new Date(2026, 9, 9, 15, 58));
+        const s = make('import TodoCpp; SplashScreen { anchors.fill: parent }');
+        const report = findChild(s, "splash-crash-report");
+        const skip = findChild(s, "splash-crash-skip");
+        let opened = 0;
+        s.reportRequested.connect(() => opened++);
+        tryVerify(() => s.activeFocus);
+        keyClick(Qt.Key_Tab);
+        verify(report.activeFocus);
+        keyClick(Qt.Key_Tab);
+        verify(skip.activeFocus);
+        keyClick(Qt.Key_Tab);
+        verify(report.activeFocus);
+        keyClick(Qt.Key_Backtab);
+        verify(skip.activeFocus);
+        keyClick(Qt.Key_Escape);
+        verify(!s.waiting);
+        compare(opened, 0);
+        report.clicked();
+        compare(opened, 0);
+    }
+
+    function test_crash_enter_opens_one_report_preview() {
+        AppController.simulateUncleanExitForTest(new Date(2026, 9, 9, 15, 58));
+        const s = make('import TodoCpp; SplashScreen { anchors.fill: parent }');
+        let opened = 0;
+        s.reportRequested.connect(() => opened++);
+        tryVerify(() => s.activeFocus);
+        keyClick(Qt.Key_Return);
+        compare(opened, 1);
+        verify(!s.waiting);
         verify(!AppController.lastExitUnclean);
     }
 

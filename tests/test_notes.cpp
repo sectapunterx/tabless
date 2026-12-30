@@ -146,11 +146,13 @@ TEST_F(NotesAppendTest, TrailingNewlinesAreCollapsedBeforeSeparator) {
   EXPECT_FALSE(app_->notesState().contains(QStringLiteral("\n\n\n----")));
 }
 
-TEST_F(NotesAppendTest, BodyIsTrimmed) {
-  app_->appendNoteEntry(QStringLiteral("\n\n  padded note  \n\n"));
-
-  EXPECT_TRUE(app_->notesState().endsWith(QStringLiteral("padded note")));
-  EXPECT_FALSE(app_->notesState().endsWith(QStringLiteral("\n")));
+TEST_F(NotesAppendTest, MarkdownWhitespaceIsKeptWhenCapturingAndAppending) {
+  const QString body = QStringLiteral("\n    code example\n\nsoft break  \nnext line\t ");
+  app_->appendNoteEntry(body);
+  EXPECT_TRUE(app_->notesState().endsWith(body));
+  app_->appendNoteEntry(QStringLiteral("    second entry  \n"));
+  EXPECT_TRUE(app_->notesState().contains(body + QStringLiteral("\n\n----\n")));
+  EXPECT_TRUE(app_->notesState().endsWith(QStringLiteral("    second entry  \n")));
 }
 
 TEST_F(NotesAppendTest, MultilineBodyIsPreserved) {
@@ -285,6 +287,21 @@ TEST_F(NotesTest, NotesStateIsTheActiveNotesBody) {
   app_->setNotesState(QStringLiteral("typed into the editor"));
 
   EXPECT_EQ(app_->noteBody(id), QStringLiteral("typed into the editor"));
+}
+
+TEST_F(NotesTest, AStaleLinkLeavesTheCurrentEditorAlone) {
+  const auto id = app_->newNote(QStringLiteral("Current"));
+  app_->setNotesState(QStringLiteral("still editing"));
+  const QSignalSpy flush(app_.get(), &AppController::aboutToChangeActiveNote);
+  const QSignalSpy selection(app_.get(), &AppController::activeNoteChanged);
+  app_->setActiveNoteId(QStringLiteral("deleted-note"));
+  EXPECT_EQ(app_->activeNoteId(), id);
+  EXPECT_EQ(app_->notesState(), QStringLiteral("still editing"));
+  EXPECT_TRUE(flush.isEmpty());
+  EXPECT_TRUE(selection.isEmpty());
+  app_->setActiveNoteId({});
+  EXPECT_TRUE(app_->activeNoteId().isEmpty());
+  EXPECT_EQ(app_->noteBody(id), QStringLiteral("still editing"));
 }
 
 // The failure this file exists for: type, switch away, switch back, and find

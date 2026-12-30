@@ -1,6 +1,8 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import TodoCpp
+import "Mention.js" as Mention
 
 // Reusable autocomplete dropdown that floats above a target
 // TextField/TextArea at the caret. Supports two triggers:
@@ -8,7 +10,7 @@ import TodoCpp
 //   @<token>  → AppController.matchPeople (id, a login made of the name —
 //               "r.losev", "roman.losev" — or the name's words, either
 //               script; "@roman losev" may carry one space)
-//   #<token>  → AppController.tasks   (id + title, prefix/substring match)
+//   #<token>  → AppController.matchTasks (id, project key or title)
 //   +<name>   → AppController.profiles (A5-21, capture only: enableProfiles);
 //               the whole name, spaces and all, any case
 //
@@ -25,6 +27,11 @@ Popup {
     objectName: "mention-autocomplete"
 
     property Item target: null
+    readonly property TextInput _single: target as TextInput
+    readonly property TextEdit _multi: target as TextEdit
+    readonly property bool _writable: !!target && target.visible && target.enabled
+        && (_single ? !_single.readOnly && !_single.inputMethodComposing
+                    : !!_multi && !_multi.readOnly && !_multi.inputMethodComposing)
     property int maxRows: 8
     // Which trigger sources to enable. Disable a trigger by setting the
     // corresponding flag to false from the owner.
@@ -53,15 +60,21 @@ Popup {
     parent: Overlay.overlay
     visible: _suggestions.length > 0
     margins: Theme.spSm
-    width: Theme.popupWidth(Theme.px(260), Overlay.overlay)
-    height: Math.min(Math.max(_suggestions.length, 1), maxRows + 1) * Theme.px(30) + 2 * Theme.spXs
+    property var _range: null
+    property string _owner: ""
+    property bool _committing: false
+    readonly property real rowHeight: Theme.px(32)
+    readonly property real desiredHeight: Math.min(Math.max(_suggestions.length, 1), maxRows + 1) * rowHeight + 2 * Theme.spXs
+    property real freeSpace: desiredHeight
+    width: Theme.popupWidth(Theme.px(346), Overlay.overlay)
+    height: Theme.popupHeight(Math.min(desiredHeight, freeSpace), Overlay.overlay)
 
     function _text() {
-        return target ? (target.text || "") : "";
+        return _single ? _single.text : _multi ? _multi.text : "";
     }
 
     function _caret() {
-        return target ? target.cursorPosition : -1;
+        return _single ? _single.cursorPosition : _multi ? _multi.cursorPosition : -1;
     }
 
     // Walks back from the caret across handle chars and returns the active
@@ -143,24 +156,22 @@ Popup {
         // The last row adds the typed word as a person (R2-042, X-Dlg-Small).
         // Not for "@first last": past a space the query is a name being
         // matched, and nobody matching closes the list.
-        if (q.length > 0 && q.indexOf(" ") < 0)
+        if (q.length > 0 && q.indexOf(" ") < 0 && !out.some(p => p.id.toLowerCase() === q))
             out.push({id: "", name: q, role: "", add: true});
         return out;
     }
 
     function _ticketSuggestions(q) {
+        if (q) return AppController.matchTasks(q, maxRows).map(t => ({
+            id: String(t.id), name: String(t.title || ""), key: String(t.key || t.id)
+        }));
         const out = [];
         const tasks = AppController.tasks;
-        for (let i = 0; i < tasks.rowCount(); ++i) {
+        for (let i = 0, count = Math.min(maxRows, tasks.rowCount()); i < count; ++i) {
             const idx = tasks.index(i, 0);
             const id = String(tasks.data(idx, Qt.UserRole + 1) || "");
             const title = String(tasks.data(idx, Qt.UserRole + 2) || "");
-            if (q.length === 0
-                || id.toLowerCase().indexOf(q) >= 0
-                || title.toLowerCase().indexOf(q) >= 0) {
-                out.push({id: id, name: title});
-            }
-            if (out.length >= maxRows) break;
+            out.push({id: id, name: title});
         }
         return out;
     }
@@ -174,15 +185,18 @@ Popup {
     }
 
     function refresh() {
-        if (!target || !target.visible || !target.enabled) {
-            _suggestions = [];
+        if (_committing) return;
+        if (!ac._writable) {
+            dismiss();
             return;
         }
         const r = _currentTriggerRange();
         if (!r) {
-            _suggestions = [];
+            dismiss();
             return;
         }
+        _range = r;
+        _owner = AppController.activeProfileId;
         const q = (r.prefix || "").toLowerCase();
         _trigger = r.trigger;
         _suggestions = (r.trigger === "@") ? _peopleSuggestions(q)
@@ -194,37 +208,49 @@ Popup {
     }
 
     function accept(clicked) {
-        if (!isOpen || !target) return false;
+        if (!isOpen || !ac._writable || _committing) return false;
         const r = _currentTriggerRange();
-        if (!r) return false;
         const pick = _suggestions[_selectedIdx];
-        if (pick.add) {
-            // Enter or Tab on an untouched list never makes a person; the
-            // arrows or a click do.
-            if (!navigated && !clicked) return false;
-            const name = r.prefix.charAt(0).toUpperCase() + r.prefix.slice(1);
-            const draft = AppController.newPersonDraft();
-            draft.name = name;
-            draft.id = AppController.suggestPersonId(name);
-            draft.state = "idle";
-            if (!AppController.savePerson(draft)) return false;
-            pick.id = draft.id;
-            pick.name = name;
+        if (!r || !_range || !pick || _owner !== AppController.activeProfileId
+                || r.trigger !== _range.trigger || r.start !== _range.start
+                || r.end !== _range.end || r.prefix !== _range.prefix) {
+            dismiss();
+            return false;
         }
-        // Notes write a person as @Their_Name (NotesView does the same), task
-        // text as the id the task parser matches.
-        const token = (insertNames && r.trigger === "@") ? String(pick.name || pick.id).replace(/\s+/g, "_")
-                    : r.trigger === "+" ? String(pick.name) : pick.id;
+        const query = r.prefix.toLowerCase();
+        const live = r.trigger === "@" ? _peopleSuggestions(query)
+                   : r.trigger === "+" ? _profileSuggestions(query) : _ticketSuggestions(query);
+        if (!live.some(candidate => candidate.id === pick.id && candidate.name === pick.name && !!candidate.add === !!pick.add)) {
+            refresh();
+            return false;
+        }
+        let id = pick.id, name = pick.name, draft = null;
+        if (pick.add) {
+            // Only a deliberate selection may create a new local contact.
+            if (!navigated && !clicked) return false;
+            name = r.prefix.charAt(0).toUpperCase() + r.prefix.slice(1);
+            id = AppController.suggestPersonId(name);
+            draft = AppController.newPersonDraft();
+            draft.name = name;
+            draft.id = id;
+            draft.state = "idle";
+        }
+        const token = insertNames && r.trigger === "@" ? Mention.personToken(AppController, name, id)
+                    : r.trigger === "+" ? String(name) : id;
+        if (!token) {
+            AppController.showToast(I18n.t("person.staleQuestion"));
+            return false;
+        }
         const insert = r.trigger + token + " ";
-        // Edit in place (remove + insert) rather than reassigning target.text:
-        // a whole-text assignment resets the caret to 0 on a TextArea/TextField,
-        // dropping the user back to the start of the document. (HEAP-65)
-        target.remove(r.start, r.end);
-        target.insert(r.start, insert);
-        target.cursorPosition = r.start + insert.length;
-        _suggestions = [];
-        _trigger = "";
-        return true;
+        if (!Mention.canCommit(target, r.start, r.end, insert)) return false;
+        if (draft && !AppController.savePerson(draft)) return false;
+        _committing = true;
+        try {
+            return Mention.commit(target, r.start, r.end, insert) >= 0;
+        } finally {
+            _committing = false;
+            dismiss();
+        }
     }
 
     function moveSelection(delta) {
@@ -232,27 +258,42 @@ Popup {
         _selectedIdx = Math.max(0, Math.min(_suggestions.length - 1,
             _selectedIdx + delta));
         navigated = true;
+        list.positionViewAtIndex(_selectedIdx, ListView.Contain);
     }
 
     function dismiss() {
         _suggestions = [];
         _trigger = "";
         navigated = false;
+        _range = null;
+        _owner = "";
     }
 
     function _reposition() {
-        if (!target || !visible) return;
-        let originX = 0;
-        let originY = target.height || 24;
-        const cr = target.cursorRectangle;
-        if (cr && cr.height > 0) {
-            originX = cr.x;
-            originY = cr.y + cr.height;
-        }
-        const p = target.mapToItem(Overlay.overlay, originX, originY);
-        x = p.x;
-        y = p.y + 2;
+        const overlay = Overlay.overlay;
+        if (!target || !visible || !overlay || !overlay.width || !overlay.height) return;
+        const rect = _single ? _single.cursorRectangle : _multi ? _multi.cursorRectangle : null;
+        const caret = !!rect && rect.height > 0;
+        const point = target.mapToItem(overlay, caret ? rect.x : 0, caret ? rect.y : 0);
+        const top = point.y - Theme.sp2xs;
+        const bottom = point.y + (caret ? rect.height : target.height) + Theme.sp2xs;
+        const above = Math.max(0, top - margins);
+        const below = Math.max(0, overlay.height - bottom - margins);
+        const down = below >= desiredHeight || below >= above;
+        freeSpace = Math.max(rowHeight + 2 * Theme.spXs, down ? below : above);
+        x = Math.max(margins, Math.min(point.x, overlay.width - width - margins));
+        y = Math.max(margins, Math.min(down ? bottom : top - height, overlay.height - height - margins));
     }
+    Connections {
+        target: ac.parent
+        function onWidthChanged() { ac._reposition(); }
+        function onHeightChanged() { ac._reposition(); }
+    }
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { ac.dismiss(); }
+    }
+    onTargetChanged: ac.dismiss()
 
     onVisibleChanged: if (visible) _reposition()
 
@@ -261,7 +302,12 @@ Popup {
     contentItem: ListView {
         clip: true
         model: ac._suggestions
-        interactive: false
+        id: list
+        currentIndex: ac._selectedIdx
+        interactive: contentHeight + topMargin + bottomMargin > height
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ThinScrollBar {}
+        bottomMargin: Theme.spXs
         topMargin: Theme.spXs
         delegate: Rectangle {
             id: acRow
@@ -270,12 +316,14 @@ Popup {
             readonly property bool on: index === ac._selectedIdx
             x: Theme.spXs
             width: ListView.view.width - 2 * Theme.spXs
-            height: Theme.px(30)
+            height: ac.rowHeight
             radius: Theme.radiusSm
             color: acRow.on ? Theme.panel3 : (rowMA.containsMouse ? Theme.withAlpha(Theme.text, 0.04) : "transparent")
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             // A person: the name, the role on the right (sheet X-Dlg-Small).
             // A task: its id and title. The add row: one dim line.
+            Accessible.role: Accessible.ListItem
+            Accessible.name: [acName.text, acRole.text, acRow.modelData.role].filter(Boolean).join(" · ")
             Text {
                 id: acName
                 anchors.left: parent.left
@@ -285,8 +333,8 @@ Popup {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: acRow.modelData.add ? I18n.t("mention.addPerson").arg(acRow.modelData.name)
-                    : ac._trigger === "#" ? acRow.modelData.id + " · " + acRow.modelData.name
-                    : acRow.modelData.name
+                    : ac._trigger === "#" ? (acRow.modelData.key || acRow.modelData.id) + " · " + acRow.modelData.name
+                    : acRow.modelData.name + (ac._trigger === "@" && acRow.modelData.role ? " · " + acRow.modelData.role : "")
                 color: acRow.modelData.add ? Theme.textMuted : Theme.text
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsMd
@@ -298,7 +346,11 @@ Popup {
                 anchors.rightMargin: Theme.spMd
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
-                text: acRow.modelData.role || ""
+                width: Math.min(implicitWidth, acRow.width * 0.42)
+                elide: Text.ElideMiddle
+                text: ac._trigger === "@" && acRow.modelData.id
+                        ? "@" + acRow.modelData.id
+                        : (acRow.modelData.role || "")
                 color: Theme.textDim
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsXs
@@ -311,9 +363,7 @@ Popup {
                 onClicked: {
                     ac._selectedIdx = acRow.index;
                     ac.accept(true);
-                    if (ac.target && ac.target.forceActiveFocus) {
-                        ac.target.forceActiveFocus();
-                    }
+                    if (ac._writable) ac.target.forceActiveFocus(Qt.OtherFocusReason);
                 }
             }
         }

@@ -1,6 +1,6 @@
 # Packaging and releasing Tabless
 
-For downloads, see the [0.14.1 package list](DISTRIBUTION.md#stable-packages).
+For downloads, see the [0.14.2 package list](DISTRIBUTION.md#stable-packages).
 For a local development build, see [Building Tabless](BUILDING.md).
 
 ## Triggering a release
@@ -8,14 +8,14 @@ For a local development build, see [Building Tabless](BUILDING.md).
 The [Release workflow](../.github/workflows/release.yml) reads the project
 version from [CMakeLists.txt](../CMakeLists.txt). For a stable release, land
 the version change and any highlights in `docs/releases/vX.Y.Z.md` on
-`master`. Tag the reviewed commit with the matching `vX.Y.Z`. For 0.14.1
-the tag is `v0.14.1` and the [notes](releases/v0.14.1.md) come from that
+`master`. Tag the reviewed commit with the matching `vX.Y.Z`. For 0.14.2
+the tag is `v0.14.2` and the [notes](releases/v0.14.2.md) come from that
 revision. The `meta` job rejects a tag whose numeric core differs from CMake.
 
 | Trigger | Result |
 | --- | --- |
 | Push a stable tag | Build all three platforms. Publish a pre-release first, then promote it after the checks below. |
-| Push a hyphenated tag such as `v0.14.1-rc.1` | Publish as a pre-release. Windows and Linux packaging must pass. The macOS package can be absent. The stable updater skips it. |
+| Push a hyphenated tag such as `v0.14.2-rc.1` | Publish as a pre-release. Windows and Linux packaging must pass. The macOS package can be absent. The stable updater skips it. |
 | Run **Release** on a branch with `channel=none` | Build `vX.Y.Z-dev.<short-sha>` artifacts for that workflow run. This creates no tag or release. |
 
 A channel selection can publish files. For a packaging dry run, keep
@@ -71,7 +71,7 @@ bytes, [compare SHA-256](DISTRIBUTION.md#stable-packages). This example
 uses GitHub CLI to check the downloaded DMG's build provenance.
 
 ```sh
-gh attestation verify tabless-v0.14.1-macos.dmg --repo sectapunterx/tabless
+gh attestation verify tabless-v0.14.2-macos.dmg --repo sectapunterx/tabless
 ```
 
 An attestation ties the file to its build. OS publisher requirements still apply.
@@ -122,9 +122,9 @@ or [disable them for one session](DATA.md#disable-background-update-checks).
   schedule the restart, reopen the installed AppImage manually.
 
 The installer comes from **the version you are leaving**. In particular,
-a Mac running 0.13.10 uses that version's installer to reach 0.14.1.
+a Mac running 0.13.10 uses that version's installer to reach 0.14.2.
 [Launch confirmation and rollback](../src/update/UpdateInstall.cpp) apply
-to upgrades started from 0.14.1.
+to upgrades started from 0.14.1 and later.
 
 When the running copy cannot install a matching package, **Download** opens
 the release page. This includes Windows copies under the usual Scoop path.
@@ -133,7 +133,7 @@ package manager for managed copies.
 
 ## Windows signing
 
-The 0.14.1 Windows packages are unsigned. The workflow can use SignPath
+The 0.14.2 Windows packages are unsigned. The workflow can use SignPath
 for approved builds. It requires the `SIGNPATH_API_TOKEN`
 secret, the `SIGNPATH_ORG_ID`, `SIGNPATH_PROJECT_SLUG` and
 `SIGNPATH_POLICY_SLUG` variables, and the [portable and installer artifact
@@ -146,7 +146,7 @@ fail the job. Without the token, a stable build carries an unsigned warning.
 
 ## macOS signing and notarization
 
-The 0.14.1 app is ad hoc signed. It has no Developer ID signature or Apple
+The 0.14.2 app is ad hoc signed. It has no Developer ID signature or Apple
 notarization. The workflow always checks bundle integrity with `codesign`.
 
 For an approved Developer ID build, `MACOS_CERT_P12` enables signing with

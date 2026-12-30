@@ -126,6 +126,108 @@ TestCase {
         viewer.close();
     }
 
+    function test_file_target_includes_icon_and_padding_and_stays_with_its_profile() {
+        const file = AppController.importAttachments([Qt.resolvedUrl("data/run.log")], false)[0];
+        const chips = make('import TodoCpp; AttachmentChips { width: 400 }');
+        chips.model = AppController.markdownAttachments("[run.log](attachments/" + file.id + ")");
+        const chip = chips.chipFor(file.id);
+        tryVerify(() => chip && chip.visible && chip.width > 0);
+        waitForRendering(chip);
+        const menu = chip.ContextMenu.menu;
+        const y = Math.round(chip.height / 2);
+        for (const x of [1, Theme.spMd + 6, Math.floor(chip.width / 2)]) {
+            mouseClick(chip, x, y, Qt.RightButton);
+            tryCompare(menu, "opened", true);
+            compare(menu.attachmentId, file.id);
+            verify(findChild(menu, "attachment-menu-reveal").enabled);
+            keyClick(Qt.Key_Escape);
+            tryCompare(menu, "visible", false);
+            mouseClick(chip, x, y);
+            tryVerify(() => !!chips._viewer && chips._viewer.opened);
+            tryCompare(chips._viewer, "reading", false);
+            compare(chips._viewer.displayName, "run.log");
+            keyClick(Qt.Key_Escape);
+            tryCompare(chips._viewer, "visible", false);
+        }
+        let removed = "";
+        chips.removeRequested.connect(id => { removed = id; });
+        mouseClick(findChild(chip, "att-remove"));
+        compare(removed, file.id);
+        verify(!chips._viewer.visible);
+
+        const home = AppController.activeProfileId;
+        const other = AppController.createProfile("Attachment switch", "");
+        verify(!!other);
+        try {
+            AppController.activeProfileId = home;
+            mousePress(chip, 2, y);
+            AppController.activeProfileId = other;
+            mouseRelease(chip, 2, y);
+            verify(!chips._viewer.visible);
+            AppController.activeProfileId = home;
+            mouseClick(chip, 2, y, Qt.RightButton);
+            tryCompare(menu, "opened", true);
+            AppController.activeProfileId = other;
+            tryCompare(menu, "visible", false);
+            AppController.activeProfileId = home;
+            mouseClick(chip, 2, y);
+            tryCompare(chips._viewer, "opened", true);
+            AppController.activeProfileId = other;
+            tryCompare(chips._viewer, "visible", false);
+            compare(chips._viewer.session, "");
+        } finally {
+            AppController.activeProfileId = home;
+            AppController.deleteProfile(other);
+        }
+    }
+
+    function test_log_palette_change_keeps_the_caret_and_current_find_result() {
+        const viewer = make('import TodoCpp; FileViewerDialog {}');
+        const old = AppController.theme;
+        const marker = "PaymentTrace";
+        const log = "2026-01-03T11:40:00Z INFO response=200 elapsed=84ms\n".repeat(500) + "ERROR " + marker;
+        try {
+            viewer.preview = { kind: "text", text: log, language: "log" };
+            viewer.open();
+            tryCompare(viewer, "opened", true);
+            const area = findChild(viewer.contentItem, "file-viewer-text");
+            const bar = findChild(viewer.contentItem, "file-find-bar");
+            const query = findChild(bar, "note-find-field");
+            area.forceActiveFocus();
+            keySequence(StandardKey.MoveToStartOfDocument);
+            keyClick(Qt.Key_PageDown);
+            tryVerify(() => area.cursorPosition > 0 && area.cursorPosition < area.length);
+            const start = area.cursorPosition;
+            keyClick(Qt.Key_PageDown, Qt.ShiftModifier);
+            compare(area.selectionStart, start);
+            verify(area.selectionEnd > start);
+            keySequence(StandardKey.MoveToStartOfDocument);
+            keyClick(Qt.Key_F, Qt.ControlModifier);
+            tryCompare(query, "activeFocus", true);
+            query.text = marker;
+            tryCompare(bar, "totalMatches", 1);
+            const at = log.indexOf(marker);
+            compare(bar.matches[bar.current], at);
+            area.select(at, at + marker.length);
+            const pos = area.cursorPosition;
+            AppController.theme = old === "dark" ? "light" : "dark";
+            wait(0);
+            compare(query.activeFocus, true);
+            compare(query.text, marker);
+            compare(bar.matches[bar.current], at);
+            compare(area.cursorPosition, pos);
+            compare(area.selectedText, marker);
+            keyClick(Qt.Key_Escape);
+            tryCompare(area, "activeFocus", true);
+            compare(area.selectedText, marker);
+            viewer.preview = { kind: "text", text: "const x = 1;", language: "js" };
+            compare(area.text, "const x = 1;");
+        } finally {
+            viewer.close();
+            AppController.theme = old;
+        }
+    }
+
     function test_log_find_and_visual_caret_boundaries() {
         const viewer = make('import TodoCpp; FileViewerDialog {}');
         viewer.preview = { kind: "text", text: "first line\nsecond line\nlast line", language: "log" };
@@ -266,6 +368,30 @@ TestCase {
 
     // ── Notes ────────────────────────────────────────────────────────
 
+    function test_docs_drop_never_writes_to_a_hidden_note_or_page() {
+        const nv = make('import TodoCpp; NotesView { anchors.fill: parent }');
+        nv.mode = "docs";
+        const before = AppController.notesState;
+        const pages = AppController.docPages.rowCount();
+        const drop = findChild(nv, "notes-file-drop");
+        for (const kind of ["ref", "contact", "snippet"]) {
+            nv.selectDocTab(kind);
+            verify(!drop.enabled);
+            compare(nv.attachUrls([tc.plainFile]), 0);
+        }
+        nv.startPage("", false);
+        const draft = findChild(nv, "docs-page-content");
+        verify(drop.enabled);
+        draft.text = "Review\n";
+        draft.cursorPosition = draft.length;
+        compare(nv.attachUrls([tc.plainFile]), 1);
+        tryVerify(() => draft.text.includes("](attachments/"));
+        compare(AppController.notesState, before);
+        compare(AppController.docPages.rowCount(), pages);
+        draft.undo();
+        compare(draft.text, "Review\n");
+    }
+
     function test_notes_attach_inserts_a_link_and_chip_removes_it() {
         AppController.notesState = "";
         const nv = Qt.createQmlObject('import TodoCpp; NotesView { anchors.fill: parent }', host, "tst_Attachments.notes");
@@ -379,10 +505,12 @@ TestCase {
         verify(a.ref.indexOf("![") === 0, a.ref);
         doc.text = a.ref + "\n";
         tryVerify(function () { return doc.model && doc.model.rowCount() > 0; });
-        // Whichever role carries it, the row points into the attachments folder.
-        // MdBlockModel::ImageSourceRole.
-        const url = String(doc.model.data(doc.model.index(0, 0), Qt.UserRole + 17));
-        compare(url, String(AppController.attachmentUrl(a.id)));
+        // A previous parse can already have an empty row. Wait for this
+        // source to be rendered before checking MdBlockModel::ImageSourceRole.
+        const rendered = () => String(doc.model.data(doc.model.index(0, 0), Qt.UserRole + 17));
+        const expected = String(AppController.attachmentUrl(a.id));
+        verify(expected.length > 0);
+        tryVerify(() => rendered() === expected, 3000, "the image row did not reference its stored attachment");
     }
 
     // ── Settings → Data ──────────────────────────────────────────────
@@ -406,7 +534,9 @@ TestCase {
         const btn = findChild(sv, "att-cleanup-button");
         // Under the Data section's "more" line (DG-090).
         findChild(findChild(sv, "settings-block-data"), "settings-more-toggle").parent.userOpen = true;
-        tryVerify(function () { return btn.visible; }, 2000);
+        tryVerify(function () { return btn.visible; }, 3000);
+        verify(!!AppController.attachmentCleanup.review, AppController.attachmentCleanup.error || "missing preview");
+        compare(String(btn.text), I18n.t("att.cleanup.button"));
         btn.activated();
         verify(AppController.attachmentUrl(stored[0].id).toString().length > 0, "the first press only asks");
         verify(String(btn.text).indexOf(I18n.t("att.cleanup.button")) < 0, "the button now says what it will delete");

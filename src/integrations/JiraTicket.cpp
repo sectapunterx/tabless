@@ -8,6 +8,31 @@ namespace heap::integrations {
 
 // Cloud returns issueTypes/fields, Data Center returns values. A truncated
 // schema must not be used to approve a write with missing required fields.
+namespace {
+
+// Requested only when opening a related issue or the complete field list. Do
+// not persist this potentially large, permission-dependent response on a card.
+QJsonArray previewFields(const QJsonObject& issue) {
+  const auto values = issue.value(QStringLiteral("fields")).toObject();
+  const auto names = issue.value(QStringLiteral("names")).toObject();
+  const auto schemas = issue.value(QStringLiteral("schema")).toObject();
+  QJsonArray rows;
+  for(auto it = values.constBegin(); it != values.constEnd(); ++it) {
+    const auto key = it.key();
+    const auto raw = it.value();
+    const auto type = tickets::fieldType(key, schemas.value(key).toObject());
+    const auto label = names.value(key).toString(key);
+    const auto value = raw.isObject() && tickets::text(raw.toObject(), "type") == QLatin1String("doc")
+                           ? jiraAdfToMarkdown(QJsonDocument(raw.toObject()).toJson(QJsonDocument::Compact))
+                           : tickets::fieldLabel(raw);
+    rows.append(QJsonObject{
+        {QStringLiteral("key"), key}, {QStringLiteral("label"), label}, {QStringLiteral("kind"), type}, {QStringLiteral("value"), value}});
+  }
+  return rows;
+}
+
+}  // namespace
+
 void JiraProvider::createMetadata(const QString& path, const QString& field, const ApiCallback& done, const QJsonArray& previous) {
   send("GET",
        path + QStringLiteral("?maxResults=100&startAt=") + QString::number(previous.size()),
@@ -51,6 +76,13 @@ void JiraProvider::ticketForm(const QJsonObject& input, const FormResult& done) 
   }
   const auto root = QStringLiteral("/issue/createmeta/") + project + QStringLiteral("/issuetypes");
   const auto choose = [this, root, project, input, done](const QJsonArray& choices) {
+    const auto relation = tickets::text(input, "relation");
+    const bool epic = relation == QLatin1String("epic");
+    const bool sub = relation == QLatin1String("subtask");
+    if(!relation.isEmpty() && !epic && !sub) {
+      done({}, tickets::invalid());
+      return;
+    }
     const auto wanted = tickets::text(input, "type");
     QJsonObject selected;
     QJsonArray types;
@@ -62,21 +94,37 @@ void JiraProvider::ticketForm(const QJsonObject& input, const FormResult& done) 
         continue;
       }
       const bool subtask = item.value(QStringLiteral("subtask")).toBool();
+      if((sub && !subtask) || (epic && (subtask || tickets::jiraEpic(item) || item.value(QStringLiteral("hierarchyLevel")).toInt() != 0))) {
+        continue;
+      }
       types.append(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("label"), label}, {QStringLiteral("subtask"), subtask}});
-      if(id == wanted || (wanted.isEmpty() && (selected.isEmpty() || (!subtask && selected.value(QStringLiteral("subtask")).toBool())))) {
+      if(id == wanted || (wanted.isEmpty() && (selected.isEmpty() || (!subtask && selected.value(QStringLiteral("subtask")).toBool()) ||
+                                               (epic && (label.compare(QStringLiteral("task"), Qt::CaseInsensitive) == 0 ||
+                                                         label.compare(QStringLiteral("задача"), Qt::CaseInsensitive) == 0))))) {
         selected = item;
       }
     }
     if(selected.isEmpty()) {
-      done({}, tickets::changed());
+      done({}, types.isEmpty() && !relation.isEmpty() ? QStringLiteral("ticketForm.noChildType") : tickets::changed());
       return;
     }
     const auto type = tickets::text(selected, "id");
-    const auto process = [this, project, input, types, selected, type, done](const QJsonValue& definitions) {
+    const auto process = [this, project, input, types, selected, type, done, epic](const QJsonValue& definitions) {
       bool description = false;
       bool required = false;
+      QString epicField;
+      bool duplicateLink = false;
+      bool hasParent = false;
       bool child = selected.value(QStringLiteral("subtask")).toBool();
       const auto check = [&](const QString& name, const QJsonObject& field) {
+        if(name == QLatin1String("parent")) {
+          hasParent = true;
+        }
+        if(epic && m_deployment == JiraDeployment::Server && (tickets::isEpicField(field) || name == m_epicLinkField) &&
+           name.startsWith(QStringLiteral("customfield_")) && name.mid(12).toULongLong()) {
+          duplicateLink = duplicateLink || !epicField.isEmpty();
+          epicField = name;
+        }
         const bool mandatory = field.value(QStringLiteral("required")).toBool() && !field.value(QStringLiteral("hasDefaultValue")).toBool();
         if(name == QLatin1String("description")) {
           description = true;
@@ -92,7 +140,22 @@ void JiraProvider::ticketForm(const QJsonObject& input, const FormResult& done) 
       for(const auto& f : definitions.toArray()) {
         const auto item = f.toObject();
         const auto key = tickets::text(item, "fieldId");
-        check(key.isEmpty() ? tickets::text(item, "key") : key, item);
+        const auto alias = key.isEmpty() ? tickets::text(item, "key") : key;
+        check(alias.isEmpty() ? tickets::text(item, "id") : alias, item);
+      }
+      const bool server = m_deployment == JiraDeployment::Server;
+      if(epic && (server ? (duplicateLink || epicField.isEmpty() || child) : !hasParent)) {
+        done({}, QStringLiteral("ticketForm.noEpicField"));
+        return;
+      }
+      child = child || epic;
+      auto extras = tickets::fields(definitions, true, server);
+      if(!epicField.isEmpty()) {
+        for(auto i = extras.size(); i > 0; --i) {
+          if(tickets::text(extras.at(i - 1).toObject(), "key") == epicField) {
+            extras.removeAt(i - 1);
+          }
+        }
       }
       QJsonObject form{{QStringLiteral("project"), project},
                        {QStringLiteral("type"), type},
@@ -102,24 +165,29 @@ void JiraProvider::ticketForm(const QJsonObject& input, const FormResult& done) 
                        {QStringLiteral("server"), m_deployment == JiraDeployment::Server},
                        {QStringLiteral("description"), description},
                        {QStringLiteral("requiresBody"), required},
-                       {QStringLiteral("fields"), tickets::fields(definitions, true, m_deployment == JiraDeployment::Server)}};
+                       {QStringLiteral("fields"), extras}};
+      if(epic) {
+        form.insert(QStringLiteral("epicField"), epicField);
+      }
       const auto parent = tickets::text(input, "parent").toUpper();
       if(!child || parent.isEmpty()) {
         done(tickets::stamped(form), {});
         return;
       }
-      if(!tickets::jiraKey(project, parent)) {
+      const auto parentProject = epic ? parent.section(QChar('-'), 0, 0) : project;
+      if(!tickets::jiraKey(parentProject, parent)) {
         done({}, QStringLiteral("ticketForm.parentInvalid"));
         return;
       }
       send("GET",
            QStringLiteral("/issue/") + parent + QStringLiteral("?fields=project,summary,issuetype"),
            {},
-           [done, form, parent, project](const ApiResult& reply) mutable {
+           [done, form, parent, parentProject, epic](const ApiResult& reply) mutable {
              const auto issue = QJsonDocument::fromJson(reply.body).object();
              const auto values = issue.value(QStringLiteral("fields")).toObject();
              if(!reply.ok || tickets::text(issue, "key") != parent || tickets::text(issue, "id").isEmpty() ||
-                tickets::text(values.value(QStringLiteral("project")).toObject(), "key") != project ||
+                tickets::text(values.value(QStringLiteral("project")).toObject(), "key") != parentProject ||
+                (epic && !tickets::jiraEpic(values.value(QStringLiteral("issuetype")).toObject())) ||
                 values.value(QStringLiteral("issuetype")).toObject().value(QStringLiteral("subtask")).toBool()) {
                done({}, reply.ok ? QStringLiteral("ticketForm.parentInvalid") : reply.error);
                return;
@@ -172,21 +240,34 @@ void JiraProvider::lookupTicket(const QJsonObject& input, const TicketResult& do
     ensureDeployment([this, title, project, done]() {
       const auto root = m_deployment == JiraDeployment::Server ? QStringLiteral("/search") : QStringLiteral("/search/jql");
       const auto jql = QStringLiteral("project = ") + project + QStringLiteral(" ORDER BY created DESC");
-      const auto path = root + QStringLiteral("?maxResults=100&fields=summary&jql=") + QString::fromLatin1(QUrl::toPercentEncoding(jql));
-      send("GET", path, {}, [title, done](const ApiResult& reply) {
+      const auto path =
+          root + QStringLiteral("?maxResults=100&fields=summary,created,creator&jql=") + QString::fromLatin1(QUrl::toPercentEncoding(jql));
+      send("GET", path, {}, [title, project, done](const ApiResult& reply) {
         const auto list = QJsonDocument::fromJson(reply.body).object().value(QStringLiteral("issues"));
         if(!reply.ok || !list.isArray()) {
           done({}, {}, reply.ok ? tickets::changed() : reply.error);
           return;
         }
+        QJsonArray matches;
         for(const auto& item : list.toArray()) {
           const auto issue = item.toObject();
-          if(tickets::text(issue.value(QStringLiteral("fields")).toObject(), "summary") == title) {
-            done({}, tickets::text(issue, "key"), {});
+          const auto fields = issue.value(QStringLiteral("fields")).toObject();
+          if(tickets::text(fields, "summary") != title) {
+            continue;
+          }
+          const auto candidate = tickets::text(issue, "key");
+          if(!tickets::jiraKey(project, candidate)) {
+            done({}, {}, tickets::changed());
             return;
           }
+          matches.append(
+              QJsonObject{{QStringLiteral("key"), candidate},
+                          {QStringLiteral("created"), tickets::text(fields, "created")},
+                          {QStringLiteral("author"), tickets::text(fields.value(QStringLiteral("creator")).toObject(), "displayName")}});
         }
-        done({}, {}, QStringLiteral("ticketForm.notFound"));
+        ExternalTask result;
+        result.details.insert(QStringLiteral("candidates"), matches);
+        done(result, {}, matches.isEmpty() ? QStringLiteral("ticketForm.notFound") : QString());
       });
     });
     return;
@@ -195,29 +276,42 @@ void JiraProvider::lookupTicket(const QJsonObject& input, const TicketResult& do
     done({}, {}, tickets::invalid());
     return;
   }
+  const auto preview = input.value(QStringLiteral("preview")).toBool();
+  const auto epicField = tickets::text(input, "relation") == QLatin1String("epic") ? tickets::text(input, "epicField") : QString();
   const auto parent = tickets::text(input, "parent").toUpper();
   send("GET",
-       QStringLiteral("/issue/") + key + QStringLiteral("?expand=transitions"),
+       QStringLiteral("/issue/") + key +
+           (preview ? QStringLiteral("?fields=*all&expand=names,schema") : QStringLiteral("?expand=transitions")),
        {},
-       [this, key, project, parent, done](const ApiResult& r) {
+       [this, key, project, parent, done, epicField, preview](const ApiResult& r) {
          if(!r.ok) {
            done({}, {}, r.error);
            return;
          }
          const auto issue = QJsonDocument::fromJson(r.body).object();
-         const auto actual =
-             tickets::text(issue.value(QStringLiteral("fields")).toObject().value(QStringLiteral("parent")).toObject(), "key");
+         const auto fields = issue.value(QStringLiteral("fields")).toObject();
+         const auto actual = epicField.isEmpty() ? tickets::text(fields.value(QStringLiteral("parent")).toObject(), "key")
+                                                 : fields.value(epicField).toString().trimmed();
          if(!parent.isEmpty() && actual != parent) {
            done({}, {}, QStringLiteral("ticketForm.parentInvalid"));
            return;
          }
-         const auto parsed = parseJiraIssues(
-             QJsonDocument(QJsonObject{{QStringLiteral("issues"), QJsonArray{issue}}}).toJson(QJsonDocument::Compact), m_baseUrl);
+         const auto parsed =
+             parseJiraIssues(QJsonDocument(QJsonObject{{QStringLiteral("issues"), QJsonArray{issue}}}).toJson(QJsonDocument::Compact),
+                             m_baseUrl,
+                             m_sprintField,
+                             m_pointsFields,
+                             m_checklistFields,
+                             epicField.isEmpty() ? m_epicLinkField : epicField);
          if(parsed.size() != 1 || parsed.front().externalId != key || parsed.front().project != project || parsed.front().title.isEmpty()) {
            done({}, {}, tickets::changed());
            return;
          }
-         done(parsed.front(), key, {});
+         auto result = parsed.front();
+         if(preview) {
+           result.details.insert(QStringLiteral("jiraFields"), previewFields(issue));
+         }
+         done(result, key, {});
        });
 }
 
@@ -241,7 +335,12 @@ void JiraProvider::createTicket(const QJsonObject& input, const TicketCurrent& c
         done({}, {}, QStringLiteral("ticketForm.parentInvalid"));
         return;
       }
-      fields.insert(QStringLiteral("parent"), QJsonObject{{QStringLiteral("id"), tickets::text(form, "parentId")}});
+      const auto epicField = tickets::text(form, "epicField");
+      if(epicField.isEmpty()) {
+        fields.insert(QStringLiteral("parent"), QJsonObject{{QStringLiteral("id"), tickets::text(form, "parentId")}});
+      } else {
+        fields.insert(epicField, tickets::text(form, "parent"));
+      }
     }
     const bool server = m_deployment == JiraDeployment::Server;
     const auto body = input.value(QStringLiteral("body")).toString();
@@ -263,7 +362,9 @@ void JiraProvider::createTicket(const QJsonObject& input, const TicketCurrent& c
     // Deployment and the gateway have already been resolved on the metadata
     // GET. Never retry a create, even on a timeout or unknown response.
     const auto payload = QJsonDocument(QJsonObject{{QStringLiteral("fields"), fields}}).toJson(QJsonDocument::Compact);
-    sendOnce("POST", QStringLiteral("/issue"), payload, [this, current, project, done, input](const ApiResult& result) {
+    auto checked = input;
+    checked.insert(QStringLiteral("epicField"), tickets::text(form, "epicField"));
+    sendOnce("POST", QStringLiteral("/issue"), payload, [this, current, project, done, checked](const ApiResult& result) {
       if(!result.ok && result.status >= 400 && result.status < 500 && result.status != 408) {
         done({}, {}, result.error);
         return;
@@ -273,7 +374,7 @@ void JiraProvider::createTicket(const QJsonObject& input, const TicketCurrent& c
         done({}, key, tickets::unknown());
         return;
       }
-      auto check = input;
+      auto check = checked;
       check.insert(QStringLiteral("lookup"), key);
       lookupTicket(check, [done, key](const ExternalTask& task, const QString&, const QString& error) {
         done(task, key, error.isEmpty() ? QString() : tickets::unknown());

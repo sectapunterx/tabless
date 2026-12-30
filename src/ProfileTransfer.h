@@ -28,6 +28,7 @@ class ProfileTransfer : public QObject {
   bool applying() const;
   Q_INVOKABLE bool exportFile(const QUrl& file);
   Q_INVOKABLE bool preview(const QUrl& file);
+  Q_INVOKABLE bool selectRecoveryProfile(const QString& profileId);
   Q_INVOKABLE bool apply(bool merge);
   Q_INVOKABLE void dismiss();
 
@@ -44,6 +45,7 @@ class ProfileTransfer : public QObject {
   void afterSave(const heap::storage::SaveOutcome& outcome);
   void finish(const QString& error);
   bool matchesTarget();
+  bool previewFile(const QUrl& file, const QString& expectedHash, const QString& recoveryId);
   void applyPrepared();
   AppController* m_app;
   std::shared_ptr<Operation> m_review;

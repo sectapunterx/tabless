@@ -6,7 +6,7 @@ export const GITHUB_URL = `https://github.com/${REPO}`;
 export const RELEASES_URL = `${GITHUB_URL}/releases`;
 export const LATEST_URL = `${RELEASES_URL}/latest`;
 // The screenshots and the short tour describe this specific build. Downloads always follow GitHub.
-export const TOUR_VERSION = '0.14.1';
+export const TOUR_VERSION = '0.14.2';
 export const LICENSE_URL = `${GITHUB_URL}/blob/master/LICENSE`;
 
 /** Prefix a site-relative path with the deploy base (`/<repository>/`), keeping the trailing slash policy. */

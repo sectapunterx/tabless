@@ -632,6 +632,8 @@ class TaskModel : public QAbstractListModel {
   // old rank and re-sorting the whole column a moment later (APP-203).
   void setStatus(const QString& id, const QString& status, const QDateTime& changedAt = {}, std::optional<double> rank = {});
   void upsert(const Task& t);
+  // Only local comment and review drafts, never status, title or tracker fields.
+  void setMessageDrafts(const QString& id, const TaskLocal& local);
   void insertAt(int row, const Task& t);
   void removeById(const QString& id);
   // Re-rank many tasks with one dataChanged: rebalancing a column one upsert

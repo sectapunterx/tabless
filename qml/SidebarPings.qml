@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import TodoCpp
+import "ReviewAddress.js" as ReviewAddress
 
 // "Кому написать" in the sidebar (APP-321; the look of dogfood 2026-10-22):
 // who to write to, who I wait for, who answered. A head that folds (the fold
@@ -25,6 +26,7 @@ ColumnLayout {
     objectName: "sidebar-pings"
     spacing: Theme.sp2xs
 
+    signal taskRequested(string id)
     signal personRequested(string id)
     signal personEditRequested(string id)
     signal personAddRequested()
@@ -49,6 +51,11 @@ ColumnLayout {
         target: AppController
         function onMrThreadsChanged() { root._rev++; }
         function onLanguageChanged() { root._rev++; }
+        function onActiveProfileChanged() {
+            root._focusKey = "";
+            root._rev++;
+            root._ownersRev++;
+        }
     }
     // The asks to write, the replies waited for, the replies of the last
     // days (dogfood 2026-10-20 / 10-22).
@@ -70,10 +77,12 @@ ColumnLayout {
     // name, ago, reason, data}], to write first, answered last.
     readonly property var items: {
         const todo = [], pinged = [], replied = [];
-        const listed = {};
+        const listed = new Set(), names = new Map();
+        const waitingFor = root.reviews.length ? AppController.waitingOn : {};
         for (const p of root.people) {
             const st = p.replied ? "replied" : p.waiting ? "pinged" : "todo";
-            if (st !== "replied") listed[p.id] = true;
+            if (st === "pinged") listed.add(p.id);
+            names.set(p.name, (names.get(p.name) || 0) + 1);
             const why = [];
             if (st === "todo" && String(p.when || "").length > 0) why.push(p.when);
             if (String(p.question || "").length > 0) why.push(p.question);
@@ -89,20 +98,45 @@ ColumnLayout {
                         data: o });
         }
         for (const r of root.reviews) {
-            // Already on the list by hand: that row says it.
-            if (String(r.personId || "").length > 0 && listed[r.personId]) continue;
+            // Only a wait tied to this exact task can stand for its review.
+            const link = r.taskId ? waitingFor[r.taskId] : null;
+            if (link && r.personId && link.personId === r.personId && listed.has(r.personId) && r.state === "pinged") continue;
             const it = { kind: "review", key: "r:" + r.key, state: r.state, name: r.name, ago: String(r.ago || ""),
                          reason: r.state === "replied" ? r.ref : I18n.t("pings.review").arg(r.ref), data: r };
             (r.state === "replied" ? replied : pinged).push(it);
         }
-        return root.onlyTodo ? todo.filter(entry => entry.kind === "person" && !entry.data.future) : todo.concat(pinged, replied);
+        const all = root.onlyTodo ? todo.filter(entry => entry.kind === "person" && !entry.data.future) : todo.concat(pinged, replied);
+        for (const it of all) {
+            it.profileId = AppController.activeProfileId;
+            it.sameName = it.kind === "person" && names.get(it.name) > 1;
+        }
+        return all;
     }
     readonly property bool hasAny: root.items.length > 0
     visible: root.inPopover || root.hasAny
-    onVisibleChanged: if (root.inPopover && root.visible) root._rev++
+    onVisibleChanged: {
+        if (root.inPopover && root.visible) root._rev++;
+        if (!root.visible) {
+            root._focusKey = "";
+            personMenu.close();
+        }
+    }
+
+    property var viewer: null
+    Component { id: viewerComponent; ReviewDialog {} }
+    function matches(entry) {
+        const current = root.items.find(it => it.key === entry.key);
+        if (current && current.profileId === entry.profileId && entry.profileId === AppController.activeProfileId
+                && current.state === entry.state && current.name === entry.name
+                && current.data.question === entry.data.question && current.data.replyOwed === entry.data.replyOwed
+                && current.data.taskId === entry.data.taskId && String(current.data.at) === String(entry.data.at)) return true;
+        AppController.showToast(I18n.t(entry.kind === "person" ? "person.staleQuestion" : "waits.changed"));
+        return false;
+    }
 
     // A move made from the keyboard rebuilds the rows; the cursor stays on
     // the person, or on the row that took the place of one that left.
+    property PingRow _lastFocused: null
     property string _focusKey: ""
     property int _focusIndex: -1
     function move(id, index, state, keepFocus) {
@@ -116,6 +150,7 @@ ColumnLayout {
         if (root._focusKey.length === 0) return;
         const key = root._focusKey;
         root._focusKey = "";
+        if (!root.visible || !root.open) return;
         const n = rowsRep.count;
         let at = root.items.findIndex(it => it.key === key);
         if (at < 0) at = Math.min(root._focusIndex, n - 1);
@@ -127,7 +162,14 @@ ColumnLayout {
         // A scheduled ask can become due while the popover is closed.
         running: root.visible && AppController.appActive
         repeat: true
-        onTriggered: root._rev++
+        onTriggered: {
+            if (root._lastFocused && root._lastFocused.hasFocus) {
+                root._focusKey = root._lastFocused.modelData.key;
+                root._focusIndex = root._lastFocused.index;
+            }
+            root._rev++;
+            Qt.callLater(root._settleFocus);
+        }
     }
 
     // Popovers always show the list. The sidebar remembers its last choice.
@@ -224,7 +266,8 @@ ColumnLayout {
         id: rowsRep
         // Keep counts live without building person rows for a closed popover.
         model: root.open && (!root.inPopover || root.visible) ? root.items : []
-        delegate: Rectangle {
+        delegate: PingRow {}
+        component PingRow: Rectangle {
             id: row
             required property var modelData
             required property int index
@@ -240,43 +283,46 @@ ColumnLayout {
             readonly property bool waiting: row.st === "pinged"
             readonly property bool replied: row.st === "replied"
             readonly property bool hasFocus: rowCA.activeFocus
+            onHasFocusChanged: if (row.hasFocus) root._lastFocused = row
             readonly property bool active: rowCA.hovered || rowCA.keyboardFocused || moveButton.hovered || moveButton.visualFocus
             // An answer is done with: the whole row steps back.
-            opacity: row.replied && !row.active ? 0.45 : 1
-            readonly property string sub: I18n.t(row.person && row.d.replyOwed ? "people.owe" : "pings.st." + row.st)
-                                          + (row.modelData.reason.length > 0 ? " · " + row.modelData.reason : "")
+            opacity: row.replied && !row.active ? 0.84 : 1
+            readonly property string displayName: row.modelData.name + (row.modelData.sameName ? " · @" + row.d.id : "")
+            readonly property string address: row.person ? "" : ReviewAddress.fullSource(row.d)
+            readonly property string sub: [I18n.t(row.person && row.d.replyOwed ? "people.owed" : "pings.st." + row.st),
+                row.person ? "" : ReviewAddress.project(row.d), row.modelData.reason].filter(Boolean).join(" · ")
             function primary() {
-                if (row.person) {
-                    if (!row.replied) root.move(row.d.id, row.index, row.waiting ? "replied" : "pinged", row.hasFocus);
-                } else if (row.modelData.kind === "owner") {
-                    AppController.dismissCodeOwnerPing(row.d.key);
-                } else {
-                    row.open();
-                }
+                if (row.person && !row.replied) {
+                    if (!root.matches(row.modelData)) return;
+                    root.move(row.d.id, row.index, row.waiting ? "replied" : "pinged", row.hasFocus);
+                } else row.open();
             }
-            // An answer opened from its row is read: the row goes (dogfood
-            // 2026-10-22: a day, or once read).
-            function markRead() {
-                if (!row.replied) return;
-                if (row.person) AppController.markPingRead("p:" + row.d.id, row.d.stateAt);
-                else if (row.modelData.kind === "review") AppController.markPingRead("r:" + row.d.key, row.d.at);
-            }
-            // "Готово" / Del: my own ask is done with (Undo brings it back);
-            // a code owner's row is dismissed as with Return.
             function done() {
+                if (!root.matches(row.modelData)) return false;
                 if (row.person) AppController.donePersonPing(row.d.id);
                 else if (row.modelData.kind === "owner") AppController.dismissCodeOwnerPing(row.d.key);
                 else return false;
                 return true;
             }
             function open() {
-                row.markRead();
-                if (row.person) root.personRequested(row.d.id);
-                else {
-                    const u = row.modelData.kind === "owner" ? row.d.prUrl : row.d.url;
-                    // The URL comes from the forge's answer: only a web page.
-                    if (root.isWebUrl(u)) AppController.openExternalLink(u);
+                // Capture the data before marking read. That operation can remove
+                // this delegate and rebuild the remaining rows synchronously.
+                const d = row.d, kind = row.modelData.kind, answered = row.replied;
+                if (!root.matches(row.modelData)) return;
+                if (kind === "person") {
+                    if (answered) AppController.markPingRead("p:" + d.id, d.stateAt);
+                    root.personRequested(d.id);
+                    return;
                 }
+                if (kind === "owner" && d.taskId) {
+                    root.taskRequested(d.taskId);
+                    return;
+                }
+                const opened = kind === "review"
+                    ? ReviewAddress.open(AppController, d, root, viewerComponent, null, true)
+                    : root.isWebUrl(d.prUrl) && AppController.openMrThread(d.prUrl);
+                if (!opened) AppController.showToast(I18n.t("waits.changed"));
+                else if (answered) AppController.markPingRead("r:" + d.key, d.at);
             }
             Connections {
                 target: root
@@ -285,14 +331,17 @@ ColumnLayout {
 
             // The whole row: Space opens the person (or the request), Return
             // is the row's main action ("Написал", "Ответил" on a wait; a
-            // code owner's "Написал" hides the row), Backspace puts a wait
+            // code owner opens the task). Backspace puts a wait
             // back on "write", the right button or the menu key the menu.
             ClickArea {
                 id: rowCA
                 objectName: row.person ? "sidebar-ping-open" : row.modelData.kind === "owner" ? "sidebar-owner-ping-open"
                                                                                               : "sidebar-review-ping-open"
-                label: row.modelData.name
-                tip: row.sub
+                anchors.margins: root.inPopover && rowCA.keyboardFocused && AppController.keyboardNavigation ? 4 : 0
+                label: [row.displayName, row.sub].filter(Boolean).join(" · ")
+                tip: [row.address, row.sub].filter(Boolean).join(" · ")
+                showTip: rowCA.hovered && !personMenu.visible && !personMenu.confirmation.visible
+                         && !row.hasFocus && (question.truncated || !!row.address)
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 onActivated: row.open()
                 onContextRequested: if (row.person) personMenu.openFor(row.d)
@@ -307,22 +356,32 @@ ColumnLayout {
                     Qt.callLater(root._settleFocus);
                     return true;
                 }
+                Keys.onShortcutOverride: e => {
+                    if (row.person && e.matches(StandardKey.Copy)) e.accepted = true;
+                }
                 Keys.onPressed: (e) => {
-                    if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
-                        row.primary();
+                    if (row.person && e.matches(StandardKey.Copy)) {
+                        if (!e.isAutoRepeat && root.matches(row.modelData))
+                            personMenu.copyContact(AppController.personById(row.d.id));
+                        e.accepted = true;
+                    } else if (e.key === Qt.Key_Home || e.key === Qt.Key_End) {
+                        root.focusRowRequested(e.key === Qt.Key_Home ? 0 : rowsRep.count - 1);
+                        e.accepted = true;
+                    } else if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
+                        if (!e.isAutoRepeat) row.primary();
                         e.accepted = true;
                     } else if (e.key === Qt.Key_Delete && e.modifiers === Qt.NoModifier) {
-                        if (row.done()) {
+                        if (!e.isAutoRepeat && row.done()) {
                             root._focusKey = "-";
                             root._focusIndex = row.index;
                             Qt.callLater(root._settleFocus);
                         }
                         e.accepted = true;
                     } else if (e.key === Qt.Key_Backspace && row.person && row.waiting) {
-                        root.move(row.d.id, row.index, "todo", row.hasFocus);
+                        if (!e.isAutoRepeat) root.move(row.d.id, row.index, "todo", row.hasFocus);
                         e.accepted = true;
                     } else if (row.person && (e.key === Qt.Key_Menu || (e.key === Qt.Key_F10 && (e.modifiers & Qt.ShiftModifier)))) {
-                        personMenu.openFor(row.d);
+                        if (!e.isAutoRepeat && root.matches(row.modelData)) personMenu.openFor(row.d, row);
                         e.accepted = true;
                     } else if (e.key === Qt.Key_Down && row.index + 1 < rowsRep.count) {
                         root.focusRowRequested(row.index + 1);
@@ -334,14 +393,19 @@ ColumnLayout {
                 }
             }
 
-            RowLayout {
+            GridLayout {
                 id: rowCol
                 anchors.left: parent.left; anchors.right: parent.right
                 anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: Theme.spLg
+                readonly property bool compact: root.inPopover && row.width < Theme.px(216)
+                readonly property bool initialsFit: !compact || row.width >= Theme.px(144)
+                columns: compact ? (initialsFit ? 2 : 1) : 3
+                columnSpacing: compact ? Theme.spSm : Theme.spLg
+                rowSpacing: Theme.spXs
                 // The initials, and the state as a small badge on the corner.
                 Item {
+                    visible: rowCol.initialsFit
                     Layout.alignment: Qt.AlignTop
                     implicitWidth: Theme.px(24); implicitHeight: Theme.px(24)
                     Rectangle {
@@ -402,14 +466,18 @@ ColumnLayout {
                     Layout.minimumWidth: 0
                     spacing: Theme.spXs
                     // The name, and how long it has been so on its right.
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: Theme.spMd
+                        columns: rowCol.compact ? 1 : 2
+                        columnSpacing: Theme.spMd
+                        rowSpacing: Theme.sp2xs
                         Text {
                             objectName: "sidebar-ping-name"
                             Layout.fillWidth: true
-                            text: row.modelData.name
+                            text: row.displayName
                             textFormat: Text.PlainText
+                            wrapMode: row.modelData.sameName || rowCol.compact ? Text.Wrap : Text.NoWrap
+                            maximumLineCount: row.modelData.sameName || rowCol.compact ? 2 : 1
                             elide: Text.ElideRight
                             color: Theme.text
                             font.family: Theme.fontUi
@@ -418,7 +486,7 @@ ColumnLayout {
                         Text {
                             objectName: "sidebar-ping-age"
                             visible: text.length > 0
-                            text: row.modelData.ago
+                            text: row.st === "todo" ? "" : row.modelData.ago
                             textFormat: Text.PlainText
                             color: Theme.textDim
                             font.family: Theme.fontUi
@@ -427,30 +495,16 @@ ColumnLayout {
                         }
                     }
                     Text {
+                        id: question
                         objectName: "sidebar-ping-sub"
                         Layout.fillWidth: true
                         text: row.sub
                         textFormat: Text.PlainText
+                        wrapMode: row.hasFocus || rowCol.compact ? Text.Wrap : Text.NoWrap
+                        maximumLineCount: row.hasFocus ? 3 : rowCol.compact ? 2 : 1
                         elide: Text.ElideRight
                         // An ask whose time has come says so.
                         color: row.person && row.st === "todo" && row.d.overdue ? Theme.danger : Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
-                    }
-                    // The keys of the focused row, so they are found.
-                    Text {
-                        objectName: "sidebar-ping-keys"
-                        Layout.fillWidth: true
-                        visible: rowCA.keyboardFocused && text.length > 0
-                        text: {
-                            const base = !row.person ? (row.modelData.kind === "owner" ? I18n.t("pings.keys.owner") : "")
-                                : row.waiting ? I18n.t("pings.keys.waiting")
-                                : row.replied ? "" : I18n.t("pings.keys.todo");
-                            return row.person ? (base.length > 0 ? base + " · " : "") + I18n.t("pings.keys.done") : base;
-                        }
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        color: Theme.textDim
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsXs
                     }
@@ -459,14 +513,40 @@ ColumnLayout {
                     id: moveButton
                     objectName: "sidebar-ping-action"
                     visible: root.inPopover && row.person && root.showMove
+                    Layout.columnSpan: rowCol.compact ? rowCol.columns : 1
+                    Layout.maximumWidth: rowCol.width
+                    leftPadding: rowCol.compact ? Theme.spXs : Theme.spLg
+                    rightPadding: leftPadding
                     small: true
                     text: {
                         if (row.st === "todo") return I18n.t(row.d.replyOwed ? "people.answered" : "today.wrote");
                         const back = I18n.t("waits.gone.back");
                         return back.charAt(0).toUpperCase() + back.slice(1);
                     }
+                    actionHint: I18n.t("people.localAction")
                     Accessible.name: moveButton.text + " · " + row.modelData.name
-                    onClicked: root.move(row.d.id, row.index, row.st === "todo" ? "pinged" : "todo", moveButton.activeFocus)
+                    onClicked: if (root.matches(row.modelData)) root.move(row.d.id, row.index, row.st === "todo" ? "pinged" : "todo", moveButton.activeFocus)
+                }
+                // Use the focused row's full width. Beside the action button
+                // the last shortcuts disappeared, including how to remove a reminder.
+                Text {
+                    objectName: "sidebar-ping-keys"
+                    Layout.columnSpan: rowCol.columns
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    visible: Style.keyHints && rowCA.keyboardFocused && text.length > 0
+                    text: {
+                        const base = !row.person ? I18n.t(row.modelData.kind === "owner" ? "people.keys.owner" : "people.keys.review")
+                                   : row.waiting ? I18n.t("pings.keys.waiting")
+                                   : row.replied ? I18n.t("people.keys.open")
+                                   : I18n.t(row.d.replyOwed ? "people.keys.reply" : "pings.keys.todo");
+                        return row.person ? (base.length > 0 ? base + " · " : "") + I18n.t("pings.keys.done") : base;
+                    }
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
                 }
             }
         }
@@ -476,6 +556,8 @@ ColumnLayout {
         objectName: "sidebar-pings-add"
         visible: root.open
         Layout.leftMargin: Theme.spMd
+        Layout.maximumWidth: Math.max(1, root.width - 2 * Theme.spMd)
+        wrapMode: Text.Wrap
         Layout.topMargin: root.inPopover ? Theme.spSm : 0
         Layout.bottomMargin: root.inPopover ? Theme.spSm : 0
         textFormat: Text.PlainText

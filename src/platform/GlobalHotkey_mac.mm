@@ -19,10 +19,11 @@ namespace {
 constexpr UInt32 kHotkeyIdBase = 0xB33F;
 constexpr OSType kHotkeySignature = 'heap';
 
-UInt32 toMacMods(int qtMods) {
+// Qt's PortableText "Ctrl" denotes Command on macOS, as in KeyNames::displayKeys.
+constexpr UInt32 toMacMods(int qtMods) {
   UInt32 m = 0;
   if(qtMods & Qt::ControlModifier) {
-    m |= controlKey;
+    m |= cmdKey;
   }
   if(qtMods & Qt::ShiftModifier) {
     m |= shiftKey;
@@ -31,10 +32,13 @@ UInt32 toMacMods(int qtMods) {
     m |= optionKey;
   }
   if(qtMods & Qt::MetaModifier) {
-    m |= cmdKey;
+    m |= controlKey;
   }
   return m;
 }
+
+static_assert(toMacMods(Qt::ControlModifier | Qt::ShiftModifier) == (cmdKey | shiftKey));
+static_assert(toMacMods(Qt::MetaModifier) == controlKey);
 
 // Qt::Key → macOS (Carbon) virtual keycode. The ANSI keycodes are not
 // contiguous, so map explicitly. Returns UINT32_MAX for anything unmapped so
@@ -119,7 +123,7 @@ class MacHotkey : public GlobalHotkey {
     unregister(id);
     int key = 0;
     int mods = 0;
-    if(!decodeSequence(seq, key, mods)) {
+    if(!m_handlerRef || !decodeSequence(seq, key, mods)) {
       return false;
     }
     const UInt32 vk = toMacVk(key);
@@ -133,6 +137,10 @@ class MacHotkey : public GlobalHotkey {
     }
     m_refs.insert(id, ref);
     return true;
+  }
+
+  bool isRegistered(int id) const override {
+    return m_refs.contains(id);
   }
 
   void unregister(int id) override {
@@ -158,14 +166,16 @@ class MacHotkey : public GlobalHotkey {
  private:
   static OSStatus handler(EventHandlerCallRef /*next*/, EventRef event, void* userData) {
     EventHotKeyID hkid{};
-    if(GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, nullptr, sizeof(hkid), nullptr, &hkid) == noErr) {
+    if(GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, nullptr, sizeof(hkid), nullptr, &hkid) == noErr &&
+       hkid.signature == kHotkeySignature) {
       auto* self = static_cast<MacHotkey*>(userData);
       const int id = static_cast<int>(hkid.id) - static_cast<int>(kHotkeyIdBase);
       if(self != nullptr && self->m_refs.contains(id)) {
         self->fire(id);
+        return noErr;
       }
     }
-    return noErr;
+    return eventNotHandledErr;
   }
 
   QHash<int, EventHotKeyRef> m_refs;

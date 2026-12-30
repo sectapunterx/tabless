@@ -52,9 +52,8 @@ TestCase {
             tryCompare(dialog, "opened", true);
             verify(dialog.automatic);
             AppController.setGitSyncFiles(true);
-            confirm.forceActiveFocus(Qt.TabFocusReason);
-            keyClick(Qt.Key_Space);
             tryCompare(dialog, "visible", false);
+            verify(!confirm.enabled && !dialog.stillCurrent());
             verify(!AppController.gitSyncStatus().autoSync);
             AppController.setGitAutoSync(true);
             tryCompare(dialog, "opened", true);
@@ -139,6 +138,28 @@ TestCase {
         compare(merged.calendar.weekStart, sv.defaults.calendar.weekStart);
     }
 
+    function test_auto_scheduling_is_opt_in_and_the_manual_duration_stays_available() {
+        const sv = make();
+        const saved = AppController.appSettingsJson;
+        const defaults = sv._mergeDefaults({ calendar: { focusBlockDuration: 75 } });
+        compare(defaults.calendar.autoFocusBlock, false);
+        sv.settings = defaults;
+        const row = { section: "calendar", key: "settings.cal.focusDuration" };
+        verify(sv.revealItem(row));
+        const automatic = findChild(sv, "settings-cal-auto-focus");
+        const duration = findChild(sv, "settings-cal-focus-duration");
+        tryVerify(() => automatic.visible && duration.visible);
+        compare(automatic.checked, false);
+        compare(duration.value, 75);
+        for (const enabled of [true, false]) {
+            sv.settings = sv._mergeDefaults({ calendar: { autoFocusBlock: enabled, focusBlockDuration: 45 } });
+            compare(automatic.checked, enabled);
+            verify(duration.visible);
+            compare(duration.value, 45);
+        }
+        compare(AppController.appSettingsJson, saved);
+    }
+
     // ─── Integrations: connecting by hand ─────────────────────────────
     // The Connect button was hidden on any card that could do a browser
     // sign-in, so an OAuth-capable provider filled in under Advanced — a
@@ -180,6 +201,31 @@ TestCase {
         return card;
     }
 
+    function test_mattermost_switches_method_without_saving_or_losing_login() {
+        const card = _card(make(), "mattermost", ({}));
+        const mode = findChild(card, "int-login-method-mattermost");
+        const login = findChild(card, "int-login-mattermost-loginId-field");
+        const password = findChild(card, "int-login-mattermost-password-field");
+        const code = findChild(card, "int-login-mattermost-mfaToken-field");
+        const token = findChild(card, "int-field-mattermost-token-field");
+        verify(mode && mode.visible && login && password && code && token);
+        mode.picked("password");
+        tryVerify(() => login.visible && !token.visible);
+        login.text = "synthetic";
+        const before = AppController.appSettingsJson;
+        password.forceActiveFocus();
+        compare(password.echoMode, TextInput.Password);
+        compare(code.echoMode, TextInput.Password);
+        mode.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Right);
+        tryVerify(() => token.visible && !login.visible && !password.visible);
+        compare(token.echoMode, TextInput.Password);
+        keyClick(Qt.Key_Left);
+        tryVerify(() => login.visible && !token.visible);
+        compare(login.text, "synthetic");
+        compare(AppController.appSettingsJson, before);
+    }
+
     function test_mattermost_retry_keeps_only_the_login_and_success_clears_the_form() {
         const card = _card(make(), "mattermost", ({}));
         const login = findChild(card, "int-login-mattermost-loginId-field");
@@ -201,6 +247,38 @@ TestCase {
         compare(login.text, "");
         compare(password.text, "");
         compare(code.text, "");
+    }
+
+    function test_mattermost_login_draft_never_crosses_accounts() {
+        const sv = make();
+        const card = _card(sv, "mattermost", ({}));
+        const inputs = ["loginId", "password", "mfaToken"].map(key =>
+            findChild(card, "int-login-mattermost-" + key + "-field"));
+        for (const field of inputs) field.text = "synthetic";
+        const integrations = Object.assign({}, sv.settings.integrations, {
+            mattermost: Object.assign({}, card.conf, {connectionId: "other"})
+        });
+        sv.settings = Object.assign({}, sv.settings, {integrations});
+        for (const field of inputs) compare(field.text, "");
+    }
+
+    function test_sign_out_confirmation_expires_when_the_server_changes() {
+        const sv = make();
+        const card = _card(sv, "jira", { connected: true, enabled: false, baseUrl: "https://first.invalid",
+            profileId: AppController.activeProfileId });
+        const dialog = findChild(card, "int-access-jira");
+        const link = findChild(card, "int-disconnect-jira");
+        verify(dialog && link && link.visible);
+        const before = AppController.appSettingsJson;
+        link.activated();
+        tryCompare(dialog, "opened", true);
+        verify(dialog.eyebrow.includes("first.invalid"));
+        const integrations = Object.assign({}, sv.settings.integrations, {
+            jira: Object.assign({}, card.conf, {baseUrl: "https://second.invalid"})
+        });
+        sv.settings = Object.assign({}, sv.settings, {integrations});
+        tryCompare(dialog, "visible", false);
+        compare(AppController.appSettingsJson, before);
     }
 
     function test_new_account_gets_empty_fields_and_removal_restores_read_only() {
@@ -334,6 +412,49 @@ TestCase {
         tryCompare(combo, "value", "blocked");
         verify(combo.currentIndex >= 0);
         compare(combo.options[combo.currentIndex].value, "blocked");
+    }
+
+    function test_long_stored_query_is_not_a_pending_truncated_edit_on_blur() {
+        const row = createTemporaryQmlObject('import TodoCpp; SettingsTextRow { objectName:"long-filter"; width:620; label:"JQL"; property int saves:0; onCommitted: ++saves }', host);
+        const query = "project = PAY AND key in (" + "PAY-701,".repeat(4200) + "PAY-924)";
+        row.value = query;
+        const field = findChild(row, "long-filter-field");
+        compare(field.text.length, query.length);
+        field.forceActiveFocus(Qt.TabFocusReason);
+        verify(field.activeFocus);
+        host.forceActiveFocus(Qt.TabFocusReason);
+        compare(row.saves, 0);
+        compare(row.pendingText(), null);
+        verify(field.text.endsWith("PAY-924)"));
+    }
+
+    function test_custom_status_wraps_and_can_go_back_to_automatic_without_losing_focus() {
+        const status = "CAB/" + "ВнутреннийКонтур".repeat(7) + " <финальный этап>";
+        const card = _card(make(), "jira", {
+            connected: true, clientId:"cid", seenStatuses: [status]
+        });
+        const block = findChild(card, "status-map-jira");
+        block.userOpen = true;
+        const row = findChild(card, "status-map-row");
+        const label = findChild(row, "status-map-label");
+        const hint = findChild(row, "status-map-hint");
+        const pick = () => findChild(card, "status-map-combo");
+        tryVerify(() => label.visible && label.lineCount > 1 && hint.visible);
+        compare(label.text, status);
+        verify(!label.truncated && !hint.truncated);
+        tryVerify(() => hint.mapToItem(row, 0, hint.height).y <= row.height + 1);
+        verify(label.mapToItem(row, label.width, 0).x < pick().mapToItem(row, 0, 0).x);
+        pick().forceActiveFocus(Qt.TabFocusReason);
+        const review = pick().options.findIndex(o => o.value === "review");
+        verify(review >= 0);
+        pick().activated(review);
+        tryVerify(() => pick() && pick().value === "review" && pick().activeFocus);
+        const reset = pick().options.findIndex(o => o.value === "");
+        verify(reset >= 0);
+        pick().activated(reset);
+        tryVerify(() => pick() && pick().value === "todo" && pick().activeFocus);
+        verify(!pick().options.some(o => o.value === ""));
+        compare(AppController.statusMappingFor("jira")[0].overridden, false);
     }
 
     // The mapping is open, as the sheet shows it (DG-093), and a status the
@@ -478,6 +599,31 @@ TestCase {
                 "a timeout is not an answer and must not invent an error");
     }
 
+    function test_integration_activity_is_bound_to_the_connection_and_action() {
+        const id = "redmine";
+        const saved = AppController.appSettingsJson;
+        IntegrationActivity.clear(id);
+        try {
+            const cfg = JSON.parse(saved || "{}");
+            cfg.integrations = cfg.integrations || {};
+            cfg.integrations[id] = {connectionId:"A",connected:false};
+            AppController.appSettingsJson = JSON.stringify(cfg);
+            IntegrationActivity.start(id, "sync");
+            IntegrationActivity.finish(id, "sync", false, "Lost access");
+            IntegrationActivity.finish(id, "test", true, "");
+            compare(IntegrationActivity.states[id].error, "Lost access");
+            IntegrationActivity.start(id, "test");
+            cfg.integrations[id].connectionId = "B";
+            AppController.appSettingsJson = JSON.stringify(cfg);
+            tryVerify(() => !IntegrationActivity.states[id]);
+            AppController.integrationActionFinished(id, "test", false, "Old answer");
+            verify(!IntegrationActivity.states[id]);
+        } finally {
+            IntegrationActivity.clear(id);
+            AppController.appSettingsJson = saved;
+        }
+    }
+
     // ─── Settings actions on the keyboard (DES-8) ──────────────────────
     // Export, Import, Restore, Wipe, Report, Logs, Check updates were
     // Rectangle + MouseArea: no Tab stop, no name, no disabled state.
@@ -527,6 +673,33 @@ TestCase {
         verify(imp.activeFocus, "Tab from Backups did not reach Export");
     }
 
+    function test_backup_default_matches_controller_and_escape_cancels_only_restore() {
+        const sv = make();
+        sv.settings = {};
+        sv.openSection("data");
+        let data = null;
+        tryVerify(() => !!(data = findChild(sv, "settings-data-root")) && data.visible);
+        const auto = findChild(sv, "settings-data-auto-backup");
+        const interval = findChild(sv, "settings-data-backup-interval");
+        verify(auto.checked && interval.visible);
+        sv.settings = { data: { autoBackup: false } };
+        tryVerify(() => !auto.checked && !interval.visible);
+        data.backups = [{ fileName: "synthetic-copy.json", sizeKb: 384, mtime: new Date().toISOString() }];
+        let show = null;
+        tryVerify(() => !!(show = findChild(sv, "settings-backups-list-click")));
+        show.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        tryVerify(() => data.backupsOpen);
+        const restore = findChild(sv, "settings-restore-backup");
+        restore.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Space);
+        tryVerify(() => restore.armed);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !restore.armed);
+        compare(sv.activeSection, "data");
+        verify(data.backupsOpen);
+    }
+
     // Design audit DES-16: "Delete everything" asks in a dialog that names
     // the profiles that go, with focus on Cancel; nothing is wiped until the
     // red button in it is pressed.
@@ -543,13 +716,22 @@ TestCase {
         wipe.forceActiveFocus();
         keyClick(Qt.Key_Space);
         tryVerify(function () { return dialog.opened; }, 1000, "Space did not open the wipe dialog");
-        const body = findChild(dialog.contentItem, "settings-wipe-dialog-body");
+        const body = findChild(dialog.contentItem, "small-dialog-fact");
         const firstName = AppController.profiles[0].name;
         verify(body.text.indexOf(firstName) >= 0, "the dialog does not name the profiles: " + body.text);
         const cancel = findChild(dialog.contentItem, "settings-wipe-cancel");
+        const confirm = findChild(dialog.contentItem, "settings-wipe-commit");
+        const review = dialog.ticket;
+        verify(review.length > 0);
+        verify(!confirm.enabled, "test hosts do not own a desktop reset handler");
+        const status = findChild(dialog.contentItem, "small-dialog-eyebrow");
+        tryVerify(() => !!dialog.problem && status.visible && status.text === dialog.problem);
+        verify(status.mapToItem(dialog.contentItem, 0, 0).y < body.mapToItem(dialog.contentItem, 0, 0).y);
         tryVerify(function () { return cancel.activeFocus; }, 1000, "focus is not on Cancel");
         keyClick(Qt.Key_Escape);
         tryVerify(function () { return !dialog.opened; }, 1000);
+        compare(dialog.ticket, "");
+        verify(!AppController.resetToFirstRun(review), "Escape invalidates the review even if a late result arrives");
         compare(AppController.profiles.length, before, "the profiles were touched");
     }
 
@@ -729,7 +911,7 @@ TestCase {
         sv.activeSection = "appearance";
         const appBlock = findChild(sv, "settings-block-appearance");
         const hitText = I18n.t("settings.appearance.reducedMotion");
-        const other = I18n.t("settings.system.startAtLogin");
+        const other = I18n.t("settings.appearance.density");
         tryVerify(() => _row(appBlock, hitText) !== null && _row(appBlock, other) !== null);
         sv.searchText = hitText;
         tryCompare(_row(appBlock, hitText), "searchMark", 1);
@@ -890,6 +1072,36 @@ TestCase {
         }
     }
 
+    function test_dev_hints_follow_custom_alternate_and_unbound_palette_keys() {
+        const sv = make();
+        const lang = AppController.language;
+        const keys = ["palette.open", "palette.open.alt", "devtools.open"];
+        const previous = keys.map(id => AppController.shortcutFor(id));
+        try {
+            sv.openSection("safety");
+            tryVerify(() => !!findChild(sv, "settings-dev-errorMemory"));
+            const memory = findChild(sv, "settings-dev-errorMemory");
+            const utility = findChild(sv, "settings-dev-utils");
+            verify(AppController.setShortcut(keys[0], "Ctrl+F8"));
+            for (const locale of ["ru", "en"]) {
+                AppController.language = locale;
+                tryVerify(() => memory.hint.includes(AppController.keyText("Ctrl+F8")));
+                verify(!memory.hint.includes("%1"));
+                verify(!utility.label.includes("Ctrl+K"));
+            }
+            verify(AppController.setShortcut(keys[0], ""));
+            verify(I18n.shortcut(keys[1]).length > 0);
+            tryVerify(() => memory.hint.includes(I18n.shortcut(keys[1])));
+            verify(AppController.setShortcut(keys[1], ""));
+            tryCompare(memory, "hint", I18n.t("settings.dev.errorMemory.noKey"));
+            verify(AppController.setShortcut(keys[2], ""));
+            tryCompare(utility, "hint", I18n.t("settings.dev.utils.noKey"));
+        } finally {
+            AppController.language = lang;
+            keys.forEach((id, i) => AppController.setShortcut(id, previous[i]));
+        }
+    }
+
     // The row of Settings > Keys that is recording, if any.
     function _recording(sv) {
         const hint = I18n.t("settings.keys.recordHint");
@@ -936,6 +1148,27 @@ TestCase {
         AppController.resetAllShortcuts();
     }
 
+
+    function test_search_opens_the_requested_status_map_and_leaves_its_toggle_working() {
+        const sv = make();
+        const card = _card(sv, "jira", {
+            connected: true, enabled: false, seenStatuses: ["In Progress", "Done"]
+        });
+        const saved = AppController.appSettingsJson;
+        const block = findChild(card, "status-map-jira");
+        const toggle = findChild(card, "status-map-toggle-jira");
+        block.userOpen = false;
+        sv.focusSearch();
+        sv.searchText = "статусы Jira";
+        compare(sv.resultRows[0].objectName, "status-map-jira");
+        keyClick(Qt.Key_Return);
+        tryVerify(() => !sv._reveal && block.open && sv._isInside(sv.Window.activeFocusItem, toggle), 3000);
+        keyClick(Qt.Key_Space);
+        verify(!block.open);
+        keyClick(Qt.Key_Escape);
+        verify(sv.showResults);
+        compare(AppController.appSettingsJson, saved);
+    }
 
     // APP-291: the "statuses → columns" block folds by its heading.
     function test_status_map_folds() {
@@ -989,9 +1222,14 @@ TestCase {
         tryVerify(function () { return findChild(sv, "settings-updates") !== null; }, 2000);
         const row = findChild(sv, "settings-updates");
         sv.set("updates", "autoCheck", false);
-        compare(row.status, sv.updatesHint(AppController.updateStatus, false));
-        compare(sv.updatesHint("", true), I18n.t("settings.about.updates.hint"));
-        compare(sv.updatesHint("", false), I18n.t("settings.about.updates.hint.manual"));
+        compare(row.status, sv.updatesHint(AppController.updateStatus, false, AppController.manualUpdatesOnly, AppController.updatesFromStore));
+        compare(sv.updatesHint("", true), Brand.channelBuild ? I18n.t("settings.about.updates.hint.channel").arg(Brand.channel)
+                                                            : I18n.t("settings.about.updates.hint"));
+        compare(sv.updatesHint("", false), Brand.channelBuild ? I18n.t("settings.about.updates.hint.channelManual").arg(Brand.channel)
+                                                             : I18n.t("settings.about.updates.hint.manual"));
+        compare(sv.updatesHint("", true, true), I18n.t("settings.about.updates.manualOnly"));
+        compare(sv.updatesHint("", true, true, true), I18n.t("settings.about.updates.store"));
+        compare(sv.updatesHint("Checking", true, true), "Checking");
         compare(sv.updatesHint("Up to date", false), "Up to date", "a status in flight wins");
         compare(I18n.dict.en["settings.about.updates.auto"], "Automatically");
         compare(I18n.dict.ru["settings.about.updates.auto"], "Автоматически");
@@ -1033,10 +1271,19 @@ TestCase {
         }
         verify(findChild(sv, "settings-ui-scale").hint.indexOf(AppController.keyText(AppController.shortcutFor("zoom.in"))) >= 0,
                "the scale hint names the zoom key");
-        const tray = findChild(sv, "settings-close-to-tray");
-        verify(!_inside(tray, more), "close to tray is under more");
-        verify(_inside(tray, findChild(sv, "settings-window-group")));
-        verify(I18n.dict.ru["close.ask.body"].indexOf("в Настройках → Внешний вид → Окно и запуск") >= 0);
+        const appearance = findChild(sv, "settings-block-appearance");
+        verify(!_row(appearance, I18n.t("settings.system.startAtLogin")));
+        verify(!_row(appearance, I18n.t("settings.system.closeToTray")));
+        sv.activeSection = "general";
+        tryVerify(() => !!findChild(sv, "settings-general-system"));
+        const group = findChild(sv, "settings-general-system");
+        for (const id of ["settings-general-close-to-tray", "settings-general-start-at-login", "settings-general-start-minimized"])
+            verify(_inside(findChild(sv, id), group), id);
+        for (const lang of ["en", "ru"]) {
+            const words = I18n.dict[lang];
+            verify(words["close.ask.body"].includes(words["settings.section.general.title"] + " → "
+                                                     + words["settings.general.system"]));
+        }
     }
 
     // A7-8: after a key is recorded the focus stays on that key, so Tab

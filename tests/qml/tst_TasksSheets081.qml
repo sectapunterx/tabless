@@ -41,16 +41,16 @@ TestCase {
         AppController.clearSelection();
     }
 
-    // DG-020: "is:open" reads as the sheet's "статус не готово" chip, and
-    // the board names its profile beside it.
-    function test_default_condition_is_a_status_chip() {
+    // Open tasks may be in several local columns and tracker statuses.
+    // The chip names the task set without suggesting a status change.
+    function test_default_condition_names_open_tasks_and_the_profile() {
         Style.apply("bold");
         const bar = createTemporaryQmlObject('import TodoCpp; TopBar { width: 1100; section: "tasks"; view: "board"; profileName: "Example" }', host);
         bar.searchText = "is:open";
         waitForRendering(bar);
         compare(bar.conditions.length, 1);
-        compare(bar.conditions[0].key, I18n.t("query.key.status"));
-        compare(bar.conditions[0].value, I18n.t("query.notDone"));
+        compare(bar.conditions[0].key, I18n.t("query.key.is"));
+        compare(bar.conditions[0].value, I18n.t("query.is.open"));
         const prof = find(bar, "query-chip-profile");
         verify(prof && prof.visible, "the board shows its profile");
         verify(find(bar, "query-save-view").visible, "Save as view is always there");
@@ -118,5 +118,97 @@ TestCase {
         AppController.clearSelection();
         AppController.deleteTask("SHEET-1");
         AppController.clearPendingUndo();
+    }
+
+    function selectionTask(title) {
+        const draft = AppController.newTaskDraft("todo");
+        draft.title = title;
+        draft._isNew = true;
+        verify(AppController.saveTask(draft));
+        return draft.id;
+    }
+
+    function test_narrow_bar_exposes_labels_and_never_redirects_a_draft_to_a_changed_selection() {
+        const ids = [selectionTask("Label first"), selectionTask("Label second"), selectionTask("Replacement")];
+        try {
+            AppController.setSelectedTaskIds(ids.slice(0, 2));
+            const box = createTemporaryQmlObject('import QtQuick; Item { width: 370; height: 560 }', host);
+            const bar = createTemporaryQmlObject('import TodoCpp; SelectionBar { anchors.bottom: parent.bottom }', box);
+            waitForRendering(bar);
+            const more = findChild(bar, "sel-more");
+            verify(more.visible && bar.width < box.width);
+            mouseClick(more, more.width / 2, more.height / 2);
+            const menu = findChild(bar, "selection-overflow");
+            tryCompare(menu, "opened", true);
+            const label = findIn(menu, "sel-more-label");
+            verify(label && label.visible);
+            mouseClick(label, label.width / 2, label.height / 2);
+            const popup = findChild(bar, "sel-label-popup");
+            tryCompare(popup, "opened", true);
+            const field = findChild(popup.contentItem, "sel-label-field");
+            tryCompare(field, "activeFocus", true);
+            field.text = "#ReLeAse";
+            AppController.setSelectedTaskIds([ids[0], ids[2]]);
+            tryCompare(popup, "visible", false);
+            bar.openLabel();
+            tryCompare(popup, "opened", true);
+            compare(field.text, "");
+            keyClick(Qt.Key_Escape);
+            tryCompare(popup, "visible", false);
+            AppController.setSelectedTaskIds([ids[1], ids[0]]);
+            bar.openLabel();
+            tryCompare(popup, "opened", true);
+            compare(field.text, "#ReLeAse");
+            const button = findChild(popup.contentItem, "sel-label-add");
+            mouseClick(button, button.width / 2, button.height / 2);
+            tryCompare(popup, "visible", false);
+            function has(id) { return AppController.taskById(id).labels.some(t => t.id === "ReLeAse"); }
+            verify(has(ids[0]) && has(ids[1]) && !has(ids[2]));
+            bar.openLabel();
+            tryCompare(popup, "opened", true);
+            compare(field.text, "");
+            field.text = "release";
+            keyClick(Qt.Key_Return, Qt.ShiftModifier);
+            tryCompare(popup, "visible", false);
+            verify(!has(ids[0]) && !has(ids[1]));
+            AppController.undo();
+            tryVerify(() => has(ids[0]) && has(ids[1]));
+        } finally {
+            AppController.clearSelection();
+            for (const id of ids) AppController.deleteTask(id);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_more_submenus_open_on_the_keyboard_and_go_back_to_the_same_action() {
+        const id = selectionTask("Check menus");
+        try {
+            AppController.setSelectedTaskIds([id]);
+            const box = createTemporaryQmlObject('import QtQuick; Item { width: 380; height: 570 }', host);
+            const bar = createTemporaryQmlObject('import TodoCpp; SelectionBar { anchors.bottom: parent.bottom }', box);
+            waitForRendering(bar);
+            const more = findChild(bar, "sel-more");
+            const menu = findChild(bar, "selection-overflow");
+            mouseClick(more, more.width / 2, more.height / 2);
+            tryCompare(menu, "opened", true);
+            for (const action of ["priority", "move", "carry"]) {
+                const row = findIn(menu, "sel-more-" + action);
+                verify(!!row && row.visible);
+                for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i) === row) menu.currentIndex = i;
+                keyClick(Qt.Key_Right);
+                const sub = findChild(bar, "sel-" + action + "-menu");
+                tryCompare(sub, "opened", true);
+                keyClick(Qt.Key_Escape);
+                tryCompare(menu, "opened", true);
+                compare(menu.itemAt(menu.currentIndex), row);
+            }
+            keyClick(Qt.Key_Escape);
+            tryCompare(menu, "visible", false);
+            compare(AppController.selectionCount, 1);
+        } finally {
+            AppController.clearSelection();
+            AppController.deleteTask(id);
+            AppController.clearPendingUndo();
+        }
     }
 }

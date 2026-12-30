@@ -20,7 +20,11 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: 0
     margins: Theme.spSm
-    width: Theme.popupWidth(460, Overlay.overlay)
+    readonly property bool compact: !!parent && (parent.width < Theme.px(780) || parent.height < Theme.px(620))
+    readonly property int rowHeight: Theme.px(root.compact ? 46 : 52)
+    width: Theme.popupWidth(Theme.px(root.compact ? 500 : 580), Overlay.overlay)
+    height: Theme.popupHeight(implicitHeight, Overlay.overlay)
+    parent: Overlay.overlay
     anchors.centerIn: Overlay.overlay
 
     Overlay.modal: ModalScrim {}
@@ -36,11 +40,12 @@ Popup {
 
     // Every candidate, as pingCandidates() returned it. Re-read on each open:
     // a Mattermost sync or an edit in Docs may have changed the list since.
+    property string _owner: ""
     property var candidates: []
     property string query: ""
 
     readonly property var matches: {
-        const q = root.query.toLowerCase().trim();
+        const q = root.query.toLowerCase().trim().replace(/^@+/, "");
         const out = [];
         for (let i = 0; i < root.candidates.length; i++) {
             const c = root.candidates[i];
@@ -51,18 +56,17 @@ Popup {
             if (q.length > 0 && c.personId && c.personId !== handle)
                 r = Math.max(r, AppController.personMatchRank(q, c.name || "", c.personId));
             if (r === 0 && ((c.role || "").toLowerCase().indexOf(q) >= 0
+                            || (c.server || "").toLowerCase().indexOf(q) >= 0
                             || (c.channel || "").toLowerCase().indexOf(q) >= 0))
                 r = 1;
             if (r > 0) out.push(Object.assign({}, c, { _rank: r }));
         }
-        // People already on the rail sink to the bottom: the point of this box
-        // is the ones who are not. Then the better match; name breaks the tie
-        // — V4's sort is not stable, so without it the list reshuffles between
-        // openings and the row under the cursor is never the same one twice.
+        // Exact handles beat weak substrings, even for an active question.
         out.sort((a, b) => {
-            if (!!a.active !== !!b.active) return a.active ? 1 : -1;
             if (a._rank !== b._rank) return b._rank - a._rank;
-            return String(a.name || "").localeCompare(String(b.name || ""));
+            if (!!a.active !== !!b.active) return a.active ? 1 : -1;
+            return String(a.name || "").localeCompare(String(b.name || ""))
+                || String(a.server || a.personId || "").localeCompare(String(b.server || b.personId || ""));
         });
         return out;
     }
@@ -75,9 +79,11 @@ Popup {
 
     Connections {
         target: AppController
-        function onActiveProfileChanged() { root.close(); }
+        function onActiveProfileChanged() { root.close(); root.candidates = []; root._owner = ""; }
     }
     function open_() {
+        if (root.opened) { searchField.forceActiveFocus(); return; }
+        root._owner = AppController.activeProfileId;
         candidates = AppController.pingCandidates();
         query = "";
         current = 0;
@@ -87,37 +93,44 @@ Popup {
     }
 
     function _accept(openCard = false) {
-        if (root.pickOnly || openCard) {
-            let draft = null;
-            if (root.current < root.matches.length) {
-                const c = root.matches[root.current];
-                if (c.personId && AppController.personById(c.personId).id) {
-                    root.close();
-                    root.personPicked(c.personId);
-                    return;
-                }
-                draft = AppController.pingDraftFor(c);
-            } else if (root.canCreate) {
-                draft = AppController.newContactDraft(root.query.trim());
+        if (!root.visible || root._owner !== AppController.activeProfileId || root.current < 0 || !root.rowCount) return;
+        let candidate = root.matches[root.current];
+        if (candidate) {
+            // A directory refresh while the picker is open must never turn a
+            // deleted person's row into a new contact or bind a different chat.
+            const listNow = AppController.pingCandidates();
+            const same = listNow.filter(c => candidate.contactKey
+                ? c.contactKey === candidate.contactKey
+                : !c.contactKey && !!candidate.personId && c.personId === candidate.personId);
+            if (same.length !== 1 || ["personId", "name", "source", "server", "handle"].some(k => same[0][k] !== candidate[k])) {
+                root.candidates = listNow;
+                root.current = 0;
+                AppController.showToast(I18n.t("person.staleQuestion"));
+                searchField.forceActiveFocus();
+                return;
             }
-            // Looking up a conversation must not create a pending question.
-            if (draft && draft._isNew) draft.state = openCard ? "idle" : "pinged";
-            if (draft && AppController.savePerson(draft)) {
-                root.close();
-                root.personPicked(draft.id);
-            }
+            candidate = same[0];
+        } else if (!root.canCreate || root.current !== root.matches.length || openCard) return;
+        if ((root.pickOnly || openCard) && candidate && candidate.personId) {
+            const id = candidate.personId;
+            root.close();
+            root.personPicked(id);
             return;
         }
-        if (root.current < root.matches.length) {
-            root.draftRequested(AppController.pingDraftFor(root.matches[root.current]));
+        const draft = candidate ? AppController.pingDraftFor(candidate) : AppController.newContactDraft(root.query.trim());
+        if (!root.pickOnly && !openCard) {
             root.close();
-        } else if (root.canCreate) {
-            root.draftRequested(AppController.newContactDraft(root.query.trim()));
+            root.draftRequested(draft);
+            return;
+        }
+        if (draft._isNew) draft.state = openCard ? "idle" : "pinged";
+        if (AppController.savePerson(draft)) {
             root.close();
+            root.personPicked(draft.id);
         }
     }
-
     function acceptKey(event) {
+        if (searchField.inputMethodComposing) { event.accepted = false; return; }
         event.accepted = true;
         if (event.isAutoRepeat) return;
         const candidate = root.matches[root.current];
@@ -129,7 +142,7 @@ Popup {
     function _move(delta) {
         if (root.rowCount === 0) return;
         current = (current + delta + root.rowCount) % root.rowCount;
-        list.positionViewAtIndex(Math.min(current, list.count - 1), ListView.Contain);
+        if (current < list.count) list.positionViewAtIndex(current, ListView.Contain);
     }
 
     // A shorter query can leave `current` past the end of the list.
@@ -141,6 +154,8 @@ Popup {
         spacing: 0
 
         Text {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.topMargin: Theme.sp2xl
             textFormat: Text.PlainText
             text: root.title
@@ -149,20 +164,29 @@ Popup {
             font.weight: Theme.fwHeading
         }
 
-        TextField {
+        DesktopField {
             id: searchField
-            ContextMenu.menu: TextEditMenu { editor: searchField }
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.topMargin: Theme.spXl
             Layout.fillWidth: true
             placeholderText: I18n.t("people.pick.ph")
             background: FieldFrame {}
             color: Theme.text
             placeholderTextColor: Theme.textDim
-            onTextChanged: { root.query = text; root.current = 0; }
+            onTextChanged: {
+                root.query = text;
+                root.current = 0;
+                list.positionViewAtBeginning();
+            }
+            Keys.onUpPressed: event => { if (!inputMethodComposing) root._move(-1); else event.accepted = false; }
             // Keyboard-first: the field keeps focus and drives the list, the
             // way CommandPalette does.
-            Keys.onDownPressed: root._move(1)
-            Keys.onUpPressed: root._move(-1)
+            Keys.onDownPressed: event => { if (!inputMethodComposing) root._move(1); else event.accepted = false; }
+            Keys.onPressed: event => {
+                if (!inputMethodComposing && (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)) {
+                    event.accepted = true;
+                    if (root.rowCount) root._move(list.destination(event.key, root.rowCount) - root.current);
+                }
+            }
             objectName: "person-picker-search"
             Keys.onReturnPressed: event => root.acceptKey(event)
             Keys.onEnterPressed: event => root.acceptKey(event)
@@ -171,21 +195,23 @@ Popup {
         Text {
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.topMargin: Theme.sp2xl
             visible: root.rowCount === 0
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: I18n.t("people.pick.none")
             color: Theme.textDim
             font.pixelSize: Theme.fsMd
         }
 
-        ListView {
+        ChoiceList {
+            objectName: "person-picker-choices"
             id: list
             Layout.leftMargin: Theme.spLg; Layout.rightMargin: Theme.spLg; Layout.topMargin: Theme.spLg
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(contentHeight, 260)
+            Layout.minimumHeight: 0
+            Layout.preferredHeight: Math.min(contentHeight, root.rowHeight * (root.compact ? 5 : 8))
             visible: count > 0
-            clip: true
             model: root.matches
-            boundsBehavior: Flickable.StopAtBounds
             currentIndex: root.current
 
             delegate: Item {
@@ -193,28 +219,32 @@ Popup {
                 required property var modelData
                 required property int index
                 width: ListView.view ? ListView.view.width : 0
-                height: 42
+                height: root.rowHeight
+                Accessible.role: Accessible.ListItem
+                Accessible.name: [crow.modelData.name, identity.text].filter(Boolean).join(" · ")
+                Accessible.selected: root.current === crow.index
+                Accessible.onPressAction: { root.current = crow.index; root._accept(); }
 
                 Rectangle {
                     anchors.fill: parent
                     anchors.margins: Theme.sp2xs
                     radius: Theme.radius
                     color: Theme.panel3
-                    opacity: root.current === crow.index ? 1.0 : 0.0
+                    opacity: root.current === crow.index ? 1.0 : hover.containsMouse ? 0.45 : 0.0
                 }
 
                 MouseArea {
+                    id: hover
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onEntered: root.current = crow.index
                     onClicked: { root.current = crow.index; root._accept(); }
                 }
 
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: Theme.spLg; anchors.rightMargin: Theme.spLg
-                    spacing: Theme.spLg
+                    spacing: root.compact ? Theme.spSm : Theme.spLg
 
                     Rectangle {
                         implicitWidth: Theme.px(26); implicitHeight: implicitWidth; radius: width / 2
@@ -247,15 +277,17 @@ Popup {
                             elide: Text.ElideRight
                         }
                         Text {
+                            id: identity
                             Layout.fillWidth: true
                             visible: text.length > 0
                             textFormat: Text.PlainText
                             text: {
-                                const bits = [];
-                                if (crow.modelData.role) bits.push(crow.modelData.role);
-                                if (crow.modelData.handle) bits.push(crow.modelData.handle);
-                                if (crow.modelData.channel) bits.push(crow.modelData.channel);
-                                if (crow.modelData.server) bits.push(crow.modelData.server);
+                                const c = crow.modelData, bits = [];
+                                if (c.handle || c.personId) bits.push(c.handle || "@" + c.personId);
+                                if (c.server) bits.push(String(c.server).replace(/^https?:\/\//i, ""));
+                                if (c.role) bits.push(c.role);
+                                if (c.channel) bits.push(c.channel);
+                                if (c.active && conversation.visible) bits.push(I18n.t("people.pick.inrail"));
                                 return bits.join(" · ");
                             }
                             color: Theme.textMuted
@@ -265,11 +297,12 @@ Popup {
                     }
 
                     PillButton {
+                        id: conversation
                         objectName: "person-picker-conversation"
                         visible: !root.pickOnly && crow.modelData.source === "mattermost"
                         small: true
                         text: "Mattermost"
-                        keyHint: "Ctrl+Enter"
+                        keyHint: root.current === crow.index && root.width >= Theme.px(480) ? "Ctrl+Enter" : ""
                         actionHint: I18n.t("people.pick.chat").arg(crow.modelData.name)
                         onClicked: {
                             root.current = crow.index;
@@ -281,13 +314,13 @@ Popup {
                     // reopens their row rather than adding a second one.
                     Rectangle {
                         Layout.alignment: Qt.AlignVCenter
-                        visible: !!crow.modelData.active
+                        visible: !!crow.modelData.active && !conversation.visible
                         radius: Theme.radiusPill
                         color: Theme.bg2
                         border.color: Theme.border
                         border.width: 1
-                        implicitWidth: inRail.implicitWidth + 12
-                        implicitHeight: 18
+                        implicitWidth: inRail.implicitWidth + 2 * Theme.spSm
+                        implicitHeight: inRail.implicitHeight + 2 * Theme.sp2xs
                         Text {
                             id: inRail
                             anchors.centerIn: parent
@@ -306,7 +339,7 @@ Popup {
         Item {
             Layout.leftMargin: Theme.spLg; Layout.rightMargin: Theme.spLg; Layout.topMargin: Theme.sp2xs
             Layout.fillWidth: true
-            Layout.preferredHeight: 40
+            Layout.preferredHeight: Theme.px(40)
             visible: root.canCreate
 
             readonly property bool selected: root.current === root.matches.length
@@ -316,13 +349,13 @@ Popup {
                 anchors.margins: Theme.sp2xs
                 radius: Theme.radius
                 color: Theme.panel3
-                opacity: parent.selected ? 1.0 : 0.0
+                opacity: parent.selected ? 1.0 : addHover.containsMouse ? 0.45 : 0.0
             }
             MouseArea {
+                id: addHover
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onEntered: root.current = root.matches.length
                 onClicked: { root.current = root.matches.length; root._accept(); }
             }
             RowLayout {
@@ -353,6 +386,6 @@ Popup {
             }
         }
 
-        Item { Layout.preferredHeight: 12 }
+        Item { Layout.preferredHeight: Theme.spLg }
     }
 }

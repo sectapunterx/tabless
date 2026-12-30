@@ -21,6 +21,50 @@ TestCase {
         return d;
     }
 
+    function test_narrow_file_options_and_manual_separator() {
+        const d = make();
+        d.width = Theme.px(308);
+        d.preview = {kind:"text", name:"sample.log", canAttach:true, isTable:true, separator:"semicolon",
+                     columns:2, rows:[["a","b"],["1","2"]], lines:2, matched:2, total:1};
+        d.open();
+        tryVerify(() => d.opened);
+        waitForRendering(host);
+        const automatic = findChild(d.contentItem, "table-import-sep-auto");
+        compare(automatic.text, I18n.t("tableImport.sep.auto").arg(I18n.t("tableImport.sepShort.semicolon")));
+        d.separator = "comma";
+        compare(automatic.text, I18n.t("tableImport.sepShort.auto"));
+        for (const name of ["skip", "collapse", "keep-original", "original-only"]) {
+            const option = findChild(d, "table-import-" + name);
+            tryVerify(() => option.visible && option.width > 0 && option.width <= d.availableWidth + 1, 1500, name);
+        }
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !d.visible);
+    }
+
+    function test_table_target_changed_while_preview_was_open() {
+        const note = AppController.newNote("Original target");
+        try {
+            const nv = createTemporaryQmlObject('import TodoCpp; NotesView { anchors.fill: parent }', host);
+            const editor = findChild(nv, "notesEditor");
+            nv.viewMode = "edit";
+            AppController.copyToClipboard("key\tcount\nA\t3\nB\t4");
+            nv.importTable("clipboard");
+            const d = findChild(nv, "table-import");
+            tryVerify(() => d.opened && d.isTable);
+            verify(d.canInsert);
+            d.intoCurrent = true;
+            editor.text = "Concurrent change";
+            d.run(false, false);
+            verify(d.opened && !d.canInsert && !d.intoCurrent);
+            compare(editor.text, "Concurrent change");
+            d.close();
+            nv._flushPending();
+        } finally {
+            AppController.deleteNote(note);
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_a_log_with_pipes_becomes_a_table() {
         AppController.copyToClipboard("trace, build 4411\nslot | ue | cce\n1204 | 17 | 8\n1205 | 3 | 0\n-- end --\n");
         const d = make();

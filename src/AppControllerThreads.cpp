@@ -22,12 +22,10 @@
 #include "net/FeatureGate.h"
 #include "people/PingTime.h"
 
-#include <QDesktopServices>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
-#include <QStandardPaths>
 
 #include <algorithm>
 
@@ -743,6 +741,15 @@ bool AppController::mrWaitSnoozed(const QString& url) const {
 }
 
 void AppController::markPingRead(const QString& key, const QDateTime& at) {
+  if(key.startsWith(QLatin1String("r:"))) {
+    // A row can outlive its profile or connection. The thread preference
+    // address is a compact JSON tuple and the MR URL, separated by LF.
+    const auto address = key.mid(2).section(QLatin1Char('\n'), 0, 1);
+    const auto url = address.section(QLatin1Char('\n'), 1);
+    if(url.isEmpty() || !threadActionCurrent(url, {}) || address != threadPreferenceKey(url)) {
+      return;
+    }
+  }
   const QString readKey = key.startsWith(QLatin1String("p:")) ? m_activeProfileId + QLatin1Char('/') + key : key;
   if(readKey.isEmpty() || !at.isValid()) {
     return;
@@ -827,6 +834,11 @@ QVariantList AppController::mrReviewPings() const {
     }
     const bool gitlab = mr.provider == QLatin1String("gitlab");
     const QString ref = (gitlab ? QStringLiteral("!") : QStringLiteral("#")) + QString::number(mr.number);
+    if(who.isEmpty()) {
+      continue;
+    }
+    const QString taskId = taskIdForMrUrl(mr.url);
+    const QString address = threadPreferenceKey(mr.url);
     for(const QString& h : std::as_const(who)) {
       QDateTime askedAt;
       QDateTime answeredAt;
@@ -858,15 +870,23 @@ QVariantList AppController::mrReviewPings() const {
       }
       const bool answered = answeredAt.isValid() && (!askedAt.isValid() || answeredAt >= askedAt);
       const QDateTime at = answered ? answeredAt : askedAt;
-      const QString key = mr.url + QLatin1Char('|') + h;
+      const QString key = address + QLatin1Char('\n') + h;
       // An answer goes by itself (dogfood 2026-10-22): an approval at
       // once, the rest after a day or once read from the row.
-      if(answered &&
-         !heap::waits::answeredRowStays(answeredAt,
-                                        QDateTime::fromString(m_pingsRead.value(QStringLiteral("r:") + key).toString(), Qt::ISODateWithMs),
-                                        now,
-                                        approved)) {
-        continue;
+      if(answered) {
+        auto readAt = m_pingsRead.value(QStringLiteral("r:") + key).toString();
+        if(readAt.isEmpty()) {
+          // Old marks were r:URL|login. Never borrow one from another
+          // local card, profile or named connection. Old marks expire
+          // through the existing pruneRead path, without rewriting them.
+          const auto old = m_pingsRead.value(QStringLiteral("r:") + mr.url + QLatin1Char('|') + h).toString();
+          if(!old.isEmpty() && ownsLegacyThreadMark(mr.url)) {
+            readAt = old;
+          }
+        }
+        if(!heap::waits::answeredRowStays(answeredAt, QDateTime::fromString(readAt, Qt::ISODateWithMs), now, approved)) {
+          continue;
+        }
       }
       const QString pid = personIdForHandle(h);
       const int prow = pid.isEmpty() ? -1 : m_people.indexOfId(pid);
@@ -883,8 +903,13 @@ QVariantList AppController::mrReviewPings() const {
                             {QStringLiteral("ago"), heap::people::agoShort(at, now, ru)},
                             {QStringLiteral("ref"), ref},
                             {QStringLiteral("url"), mr.url},
+                            {QStringLiteral("profileId"), mr.profileId},
+                            {QStringLiteral("provider"), mr.provider},
+                            {QStringLiteral("scope"), mr.scope},
+                            {QStringLiteral("project"), mr.project},
+                            {QStringLiteral("title"), mr.title},
                             {QStringLiteral("flavor"), gitlab ? QStringLiteral("gitlab") : QStringLiteral("github")},
-                            {QStringLiteral("taskId"), taskIdForMrUrl(mr.url)}};
+                            {QStringLiteral("taskId"), taskId}};
       (answered ? replied : pinged).append(row);
     }
   }
@@ -999,10 +1024,10 @@ bool AppController::openMrThread(const QString& url) {
   if(!u.isValid() || u.host().isEmpty() || (u.scheme() != QLatin1String("https") && u.scheme() != QLatin1String("http"))) {
     return false;
   }
-  m_lastOpenedThreadUrl = url;
-  if(!QStandardPaths::isTestModeEnabled()) {
-    QDesktopServices::openUrl(u);
+  if(!openExternalLink(u.toString(QUrl::FullyEncoded))) {
+    return false;
   }
+  m_lastOpenedThreadUrl = url;
   return true;
 }
 

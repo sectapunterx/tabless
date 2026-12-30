@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
 import "WorkspacePresets.js" as WP
+import "DesktopKeys.js" as DesktopKeys
 
 // User-defined screen with a completely free Dota-profile-style normalized canvas:
 // drag elements anywhere, snap with 8px magnetic smart-alignment guides (or hold Alt
@@ -30,7 +31,9 @@ FocusScope {
 
     signal openTaskRequested(string taskId)
     signal openEventRequested(string eventId, var occurrence)
-    signal openNoteRequested(string noteId)
+    signal openDayRequested(date day)
+    signal openNoteRequested(string noteId, int line)
+    signal internalLinkActivated(string kind, string target)
     signal switchProfileRequested(string profileId)
     signal reviewCaptureRequested(var request)
     signal taskCaptured(string title, string taskId)
@@ -38,29 +41,80 @@ FocusScope {
     signal personAddRequested()
     signal openCustomizerRequested()
     signal originalRequested()
+    function takeFocus() : void {
+        if (root.widgets.length === 0 && customizeButton.visible)
+            customizeButton.forceActiveFocus(AppController.keyboardNavigation ? Qt.TabFocusReason : Qt.OtherFocusReason);
+        else root.forceActiveFocus();
+    }
     readonly property string scrollKey: JSON.stringify([AppController.activeProfileId, root.pageId])
+    // ScrollFeel drives contentY directly on wheel notches. Such movement
+    // has no Flickable.movementEnded, and it can end just before Back.
+    property string _scrollOwner: ""
     function restoreScroll() : void {
         const view = gridScroll.viewport;
         if (!view || !root.visible || !root.pageId || Workspace.editMode) return;
         const maxY = Math.max(0, gridCanvas.height - view.height);
         view.contentY = Math.min(maxY, Number(Workspace.screenOffsets[root.scrollKey] || 0));
+        root._scrollOwner = root.scrollKey;
     }
     function rememberScroll() : void {
-        if (Workspace.editMode || !root.visible || !root.pageId || !gridScroll.viewport) return;
-        Workspace.screenOffsets[root.scrollKey] = Math.max(0, gridScroll.viewport.contentY);
+        const view = gridScroll.viewport;
+        if (!root._scrollOwner || Workspace.editMode || !root.visible || !view || view.contentHeight <= view.height) return;
+        // A shorter page can clamp contentY before the scrollKey binding
+        // updates. Never store that clamp under the outgoing page's key.
+        if (root._scrollOwner !== JSON.stringify([AppController.activeProfileId, root.pageId])) return;
+        Workspace.screenOffsets[root._scrollOwner] = Math.max(0, view.contentY);
     }
     Timer { id: scrollRestore; interval: 0; onTriggered: root.restoreScroll() }
-    onScrollKeyChanged: scrollRestore.restart()
-    onVisibleChanged: if (visible) { root.refreshSoon(); scrollRestore.restart(); }
+    onScrollKeyChanged: {
+        root._scrollOwner = "";
+        if (widgetPopup.visible) widgetPopup.close();
+        scrollRestore.restart();
+    }
+    onVisibleChanged: {
+        root._scrollOwner = "";
+        if (visible) { root.refreshSoon(); scrollRestore.restart(); }
+        else if (widgetPopup.visible) widgetPopup.close();
+    }
     Component.onCompleted: scrollRestore.restart()
     Connections {
         target: gridScroll.viewport
-        function onMovementEnded() { root.rememberScroll(); }
+        function onContentYChanged() { root.rememberScroll(); }
     }
+    // Tabbing into another widget must reveal what will receive input,
+    // including the parsed details beside a quick-add field.
     Connections {
-        target: gridScroll.QQC.ScrollBar.vertical
-        function onPressedChanged() {
-            if (!gridScroll.QQC.ScrollBar.vertical.pressed) root.rememberScroll();
+        target: root.Window.window
+        enabled: root.visible && !Workspace.editMode
+        function onActiveFocusItemChanged() {
+            const focus = root.Window.window ? root.Window.window.activeFocusItem as Item : null;
+            const view = gridScroll.viewport;
+            if (!focus || !view || view.height <= 0) return;
+            let card = focus;
+            const panes = [];
+            while (card && card.parent !== gridCanvas && card !== expandedContent) {
+                const pane = card as Flickable;
+                if (pane && pane !== focus) panes.push(pane);
+                card = card.parent;
+            }
+            if (!card || (card !== expandedContent && !("wData" in card))) return;
+            // Reveal the row within its own list first. Scrolling only the
+            // canvas leaves focus on an invisible task or a clipped pager.
+            for (const pane of panes) {
+                DesktopKeys.revealField(pane, focus, Theme.spXs);
+                if (pane.contentWidth <= pane.width || pane.width <= 0) continue;
+                const x = focus.mapToItem(pane.contentItem, 0, 0).x;
+                const end = x + Math.min(focus.width, pane.width);
+                if (x < pane.contentX || end > pane.contentX + pane.width)
+                    pane.contentX = Math.max(pane.originX, Math.min(pane.originX + pane.contentWidth - pane.width,
+                        x < pane.contentX ? x : end - pane.width));
+            }
+            if (card === expandedContent) return;
+            const pos = focus.mapToItem(gridCanvas, 0, 0);
+            if (pos.y >= view.contentY && pos.y + focus.height <= view.contentY + view.height) return;
+            const y = card.height <= view.height ? card.y : pos.y;
+            view.contentY = Math.max(0, Math.min(y - Theme.spXs, gridCanvas.height - view.height));
+            root.rememberScroll();
         }
     }
     signal openSettingsRequested()
@@ -72,7 +126,9 @@ FocusScope {
     // Coalesce model notifications from bulk updates. Static pages do
     // no background work, even when the editor leaves them instantiated.
     readonly property bool needsSummary: visible && Array.prototype.some.call(widgets, w => ["pulse","progressRing","gitStatus"].includes(w.type))
-    readonly property bool timeDependent: needsSummary || (visible && Array.prototype.some.call(widgets, w => ["dayPlan","waits"].includes(w.type)))
+    readonly property bool timeDependent: needsSummary || (visible && Array.prototype.some.call(widgets, w =>
+        ["dayPlan","waits"].includes(w.type) || (["pinnedTask","statusColumn","queryList","deadlines","inProgress"].includes(w.type)
+            && w.config && w.config.showDue !== false)))
     // qmlcachegen can discard an unused read of _rev and leave saved pages
     // showing the counts from when they were opened.
     readonly property var summary: root.needsSummary && root._rev >= 0
@@ -118,11 +174,14 @@ FocusScope {
     readonly property var widgets: root.page && root.page.widgets ? root.page.widgets : []
     readonly property var selectedWidget: Workspace.selectedWidget(root.pageId)
     readonly property bool singleCol: !Workspace.editMode && root.width < Theme.px(640)
+    function stackedHeight(w) {
+        return Math.max(Theme.px(w.type === "divider" ? 36 : w.type === "actionButton" ? 62 : 120), w.h);
+    }
     readonly property var stackOffsets: {
         const offsets = [0];
         if (root.singleCol) {
             for (const w of root.sortedWidgets)
-                offsets.push(offsets[offsets.length - 1] + Math.max(Theme.px(120), w.h) + root.gap);
+                offsets.push(offsets[offsets.length - 1] + root.stackedHeight(w) + root.gap);
         }
         return offsets;
     }
@@ -140,12 +199,55 @@ FocusScope {
     }
     Connections {
         target: Workspace
+        function onEditModeChanged() {
+            root._scrollOwner = "";
+            if (widgetPopup.visible) widgetPopup.close();
+            // Editing can expose a different order with much taller cards.
+            // Resume at the normal screen's saved position once it lays out.
+            if (!Workspace.editMode && root.visible) scrollRestore.restart();
+        }
         function onSelectedWidgetIdChanged() {
             if (Workspace.selectedWidgetId.length && root.visible) revealSelection.restart();
         }
     }
-    readonly property int pad: Theme.sp2xl
+    readonly property int pad: root.width < Theme.px(720) || root.height < Theme.px(570) ? Theme.spMd : Theme.sp2xl
     readonly property real gridW: Math.max(Theme.px(260), root.width - 2 * root.pad)
+    // The inspector stores widths as fractions, including 8% at the right edge.
+    // Round the two edges alike so neighbours share a boundary at any zoom.
+    readonly property int minGridWidth: Math.max(1, Math.floor(root.gridW * 0.08))
+    function pixelWidth(w) : int {
+        return Math.round((w.x + w.w) * root.gridW) - Math.round(w.x * root.gridW);
+    }
+    // At 8% width even two digits and an action may no longer fit. Offer
+    // the same widget at reading size without growing it over its neighbours.
+    function needsRoom(type, width, height) : bool {
+        if (["actionButton", "divider", "imageWidget", "clock"].includes(type)) return false;
+        if (width < Theme.px(96)) return true;
+        if (["miniBoard", "pinnedTask", "focusTimer", "gitStatus", "pulse"].includes(type))
+            return height < Theme.px(84);
+        if (["miniCalendar", "scratchpad", "note"].includes(type)) return height < Theme.px(60);
+        return height < Theme.px(type === "banner" ? 18 : 34);
+    }
+    QQC.Popup {
+        id: widgetPopup
+        objectName: "ws-widget-popup"
+        property WidgetCard owner: null
+        parent: QQC.Overlay.overlay
+        anchors.centerIn: QQC.Overlay.overlay
+        modal: true
+        focus: true
+        closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
+        QQC.Overlay.modal: ModalScrim {}
+        padding: Theme.spSm
+        width: Theme.popupWidth(Theme.px(480), QQC.Overlay.overlay)
+        height: Theme.popupHeight(Theme.px(Math.max(144, owner
+            ? WP.defaultWidgetPxH(WP.catalogEntry(owner.wData.type)) + 48 : 144)), QQC.Overlay.overlay)
+        background: ModalSurface {}
+        contentItem: Item { id: expandedContent }
+        onOpened: if (owner) owner.focusExpanded()
+        onClosed: owner = null
+        onOwnerChanged: if (!owner && visible) close()
+    }
     readonly property int gap: Theme.spMd
 
     readonly property real maxCanvasH: {
@@ -243,7 +345,7 @@ FocusScope {
         const gw = root.gridW;
         let x = Math.max(0, rx);
         let y = Math.max(0, ry);
-        let w = Math.max(Theme.px(72), Math.min(gw, rw));
+        let w = Math.max(root.minGridWidth, Math.min(gw, rw));
         let h = Math.max(36, Math.min(1800, rh));
         if (x + w > gw) x = Math.max(0, gw - w);
 
@@ -295,7 +397,7 @@ FocusScope {
                         if (Math.abs(rightEdge - xt[i]) < best) { best = Math.abs(rightEdge - xt[i]); target = xt[i]; gx = xt[i]; }
                     }
                     const snRight = best <= thresh ? target : Math.round(rightEdge / 8) * 8;
-                    w = Math.max(Theme.px(72), Math.min(gw - x, snRight - x));
+                w = Math.max(root.minGridWidth, Math.min(gw - x, snRight - x));
                 }
                 if (resizeEdges.indexOf("w") >= 0) {
                     const rightEdge = x + w;
@@ -304,7 +406,7 @@ FocusScope {
                     for (let i = 0; i < xt.length; i++) {
                         if (Math.abs(x - xt[i]) < best) { best = Math.abs(x - xt[i]); target = xt[i]; gx = xt[i]; }
                     }
-                    const snLeft = Math.max(0, Math.min(rightEdge - Theme.px(72), best <= thresh ? target : Math.round(x / 8) * 8));
+                const snLeft = Math.max(0, Math.min(rightEdge - root.minGridWidth, best <= thresh ? target : Math.round(x / 8) * 8));
                     x = snLeft;
                     w = rightEdge - snLeft;
                 }
@@ -336,10 +438,13 @@ FocusScope {
         return { x: x, y: y, w: w, h: h, guideX: gx, guideY: gy };
     }
 
-    function _commitPixelBox(widgetId: string, pxX: real, pxY: real, pxW: real, pxH: real) : void {
+    function _commitPixelBox(widgetId: string, pxX: real, pxY: real, pxW: real, pxH: real, moving: bool) : void {
+        const widget = root.widgets.find(w => w.id === widgetId);
+        if (!widget || !Workspace.editMode || widget.style.locked) return;
         const gw = root.gridW;
-        const nw = WP._round4(Math.max(0.08, Math.min(1.0, pxW / gw)));
-        const nx = WP._round4(Math.max(0, Math.min(1.0 - nw, pxX / gw)));
+        const nw = moving || pxW === root.pixelWidth(widget) ? widget.w : WP._round4(Math.max(0.08, Math.min(1.0, pxW / gw)));
+        const nx = pxX === Math.round(widget.x * gw) && widget.x + nw <= 1
+            ? widget.x : WP._round4(Math.max(0, Math.min(1.0 - nw, pxX / gw)));
         Workspace.updateWidget(root.pageId, widgetId, {
             x: nx,
             y: Math.round(Math.max(0, pxY)),
@@ -354,19 +459,19 @@ FocusScope {
         const st = w.style || WP.DEFAULT_WIDGET_STYLE;
         if (st.locked) return;
         const gw = root.gridW;
-        const curX = Number(w.x || 0) * gw;
-        const curW = Number(w.w || 0.333) * gw;
+        const curX = Math.round(Number(w.x || 0) * gw);
+        const curW = root.pixelWidth(w);
         const curY = Number(w.y || 0);
         const curH = Number(w.h || 200);
         if (resizeMode) {
             const minH = WP.minWidgetPxH(w.type);
-            const nwPx = Math.max(Theme.px(72), Math.min(gw - curX, curW + dxPx));
-            const nhPx = Math.max(minH, Math.min(1600, curH + dyPx));
-            root._commitPixelBox(String(w.id), curX, curY, nwPx, nhPx);
+            const nwPx = Math.max(root.minGridWidth, Math.min(gw - curX, curW + dxPx));
+            const nhPx = Math.max(minH, Math.min(1800, curH + dyPx));
+            root._commitPixelBox(String(w.id), curX, curY, nwPx, nhPx, false);
         } else {
             const nxPx = Math.max(0, Math.min(gw - curW, curX + dxPx));
             const nyPx = Math.max(0, curY + dyPx);
-            root._commitPixelBox(String(w.id), nxPx, nyPx, curW, curH);
+            root._commitPixelBox(String(w.id), nxPx, nyPx, curW, curH, true);
         }
     }
 
@@ -380,7 +485,24 @@ FocusScope {
     function menuKey(e) {
         return e.key === Qt.Key_Menu || (e.key === Qt.Key_F10 && (e.modifiers & Qt.ShiftModifier));
     }
-    Keys.onPressed: (e) => {
+    function focusWidgetAt(index) {
+        const card = widgetCards.itemAt(index) as WidgetCard;
+        if (card && Workspace.editMode) card.selector.forceActiveFocus(Qt.TabFocusReason);
+    }
+    property bool dragCanceled: false
+    Keys.onShortcutOverride: event => {
+        if (root._dragActive && event.key === Qt.Key_Escape) event.accepted = true;
+    }
+    Keys.onPressed: e => root.handleCanvasKey(e)
+    function handleCanvasKey(e) {
+        if (root._dragActive && e.key === Qt.Key_Escape) {
+            root.dragCanceled = true;
+            root._dragActive = false;
+            root._guideX = -1;
+            root._guideY = -1;
+            e.accepted = true;
+            return;
+        }
         if (!Workspace.editMode || !root.selectedWidget) return;
         const focused = root.Window.window ? root.Window.window.activeFocusItem : null;
         if (focused && focused !== root && focused.objectName.indexOf("ws-card-select-") !== 0) return;
@@ -390,8 +512,11 @@ FocusScope {
             e.accepted = true;
             return;
         }
+        if (e.modifiers & (Qt.AltModifier | Qt.MetaModifier)) return;
         const shift = (e.modifiers & Qt.ShiftModifier) !== 0;
         const ctrl = (e.modifiers & Qt.ControlModifier) !== 0;
+        if (ctrl && e.key !== Qt.Key_D) return;
+        const index = root.widgets.findIndex(w => w.id === Workspace.selectedWidgetId);
         const step = shift ? 24 : 8;
         if (e.key === Qt.Key_Left) { root._nudgeSelected(-step, 0, shift); e.accepted = true; }
         else if (e.key === Qt.Key_Right) { root._nudgeSelected(step, 0, shift); e.accepted = true; }
@@ -400,10 +525,15 @@ FocusScope {
         else if (e.key === Qt.Key_Delete || e.key === Qt.Key_Backspace) {
             if (!e.isAutoRepeat) Workspace.removeWidget(root.pageId, String(root.selectedWidget.id));
             e.accepted = true;
+            root.focusWidgetAt(Math.min(index, widgetCards.count - 1));
+            return;
         } else if (ctrl && e.key === Qt.Key_D) {
             if (!e.isAutoRepeat) Workspace.duplicateWidget(root.pageId, String(root.selectedWidget.id));
             e.accepted = true;
-        }
+        } else return;
+        // A geometry change replaces the Repeater's model and its focused row.
+        // Keep subsequent arrow presses on the same widget, including repeats.
+        root.focusWidgetAt(root.widgets.findIndex(w => w.id === Workspace.selectedWidgetId));
     }
 
     // 8-direction resize handle reusable component
@@ -426,13 +556,13 @@ FocusScope {
 
         x: {
             const pw = parent ? parent.width : 0;
-            if (rhRoot.edge.indexOf("w") >= 0) return -Math.round(rhRoot.width * 0.5);
-            if (rhRoot.edge.indexOf("e") >= 0) return pw - Math.round(rhRoot.width * 0.5);
+            if (rhRoot.edge.indexOf("w") >= 0) return Math.max(-rhRoot.widgetBox.x, -Math.round(rhRoot.width * 0.5));
+            if (rhRoot.edge.indexOf("e") >= 0) return Math.min(root.gridW-rhRoot.widgetBox.x-rhRoot.width, pw - Math.round(rhRoot.width * 0.5));
             return Math.round((pw - rhRoot.width) * 0.5);
         }
         y: {
             const ph = parent ? parent.height : 0;
-            if (rhRoot.edge.indexOf("n") >= 0) return -Math.round(rhRoot.height * 0.5);
+            if (rhRoot.edge.indexOf("n") >= 0) return Math.max(-rhRoot.widgetBox.y, -Math.round(rhRoot.height * 0.5));
             if (rhRoot.edge.indexOf("s") >= 0) return ph - Math.round(rhRoot.height * 0.5);
             return Math.round((ph - rhRoot.height) * 0.5);
         }
@@ -457,6 +587,8 @@ FocusScope {
             property real oh: 160
 
             onPressed: (m) => {
+                root.forceActiveFocus();
+                root.dragCanceled = false;
                 const pt = rhMA.mapToItem(gridCanvas, m.x, m.y);
                 startX = pt.x; startY = pt.y;
                 ox = rhRoot.widgetBox.x; oy = rhRoot.widgetBox.y;
@@ -467,12 +599,12 @@ FocusScope {
                 root._dragActive = true;
             }
             onPositionChanged: (m) => {
-                if (!pressed) return;
+                if (!pressed || root.dragCanceled) return;
                 const pt = rhMA.mapToItem(gridCanvas, m.x, m.y);
                 const dx = pt.x - startX;
                 const dy = pt.y - startY;
                 let rx = ox; let ry = oy; let rw = ow; let rh = oh;
-                const minW = Theme.px(72);
+                const minW = root.minGridWidth;
                 const minH = rhRoot.minPxH;
                 if (rhRoot.edge.indexOf("e") >= 0) rw = Math.max(minW, Math.min(root.gridW - ox, ow + dx));
                 if (rhRoot.edge.indexOf("s") >= 0) rh = Math.max(minH, oh + dy);
@@ -498,7 +630,9 @@ FocusScope {
                 root._dragActive = false;
                 root._guideX = -1;
                 root._guideY = -1;
-                root._commitPixelBox(rhRoot.widgetId, root._previewPxX, root._previewPxY, root._previewPxW, root._previewPxH);
+                if (!root.dragCanceled && (root._previewPxX !== ox || root._previewPxY !== oy
+                        || root._previewPxW !== ow || root._previewPxH !== oh))
+                    root._commitPixelBox(rhRoot.widgetId, root._previewPxX, root._previewPxY, root._previewPxW, root._previewPxH, false);
             }
             onCanceled: {
                 root._dragActive = false;
@@ -529,7 +663,8 @@ FocusScope {
             onTriggered: if (widgetCtxMenu.targetWidget) Workspace.setWidgetLayer(root._menuPageId, root._menuWidgetId, "back")
         }
         AppMenuItem {
-            text: I18n.t("ws.menu.toggleLock")
+            text: widgetCtxMenu.targetWidget?.style?.locked ? I18n.t("ws.menu.toggleLock")
+                                                          : I18n.t("ws.insp.locked")
             onTriggered: {
                 const w = widgetCtxMenu.targetWidget;
                 if (!w) return;
@@ -576,8 +711,9 @@ FocusScope {
         anchors.margins: root.pad
         spacing: Theme.spLg
 
-        // Screen header
+        // While editing, the screen name and actions are in StudioTopBar.
         RowLayout {
+            visible: !Workspace.editMode
             Layout.fillWidth: true
             spacing: Theme.spMd
             Icon {
@@ -588,7 +724,6 @@ FocusScope {
             Text {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
-                visible: !Workspace.editMode || !root.page || !!root.page.builtin
                 text: root.page ? (root.page.title || "") : ""
                 color: Theme.text
                 font.family: Theme.fontUi
@@ -596,33 +731,16 @@ FocusScope {
                 font.weight: Theme.fwScreenTitle
                 elide: Text.ElideRight
             }
-            DesktopField {
-                id: titleField
-                objectName: "ws-screen-title"
-                Layout.fillWidth: true
-                visible: Workspace.editMode && !!root.page && !root.page.builtin
-                text: visible ? root.page.title : ""
-                placeholderText: I18n.t("ws.screen.name")
-                Accessible.name: placeholderText
-                selectByMouse: true
-                color: Theme.text
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsLg
-                font.weight: Theme.fwHeading
-                background: FieldFrame {}
-                onTextEdited: {
-                    if (visible && root.pageId) Workspace.updateCustomPage(root.pageId, { title: text });
-                }
-            }
+
             PillButton {
                 objectName: "ws-show-original"
-                visible: !Workspace.editMode && !!root.page && !!root.page.builtin
+                visible: !!root.page && !!root.page.builtin
                 text: I18n.t("ws.openOriginal")
                 onClicked: root.originalRequested()
             }
             PillButton {
+                id: customizeButton
                 objectName: "custom-page-customize"
-                visible: !Workspace.editMode
                 text: I18n.t("ws.customizeBtn")
                 onClicked: root.openCustomizerRequested()
             }
@@ -716,7 +834,7 @@ FocusScope {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
+            QQC.ScrollBar.horizontal.policy: Workspace.editMode ? QQC.ScrollBar.AsNeeded : QQC.ScrollBar.AlwaysOff
 
             Item {
                 id: gridCanvas
@@ -819,8 +937,10 @@ FocusScope {
                 Repeater {
                     id: widgetCards
                     model: root.singleCol ? root.sortedWidgets : root.widgets
-                    delegate: Rectangle {
+                    delegate: WidgetCard {}
+                    component WidgetCard: Rectangle {
                         id: card
+                        readonly property alias selector: selectDragMA
                         required property var modelData
                         required property int index
                         readonly property var wData: card.modelData
@@ -830,9 +950,23 @@ FocusScope {
                         readonly property bool isSelected: Workspace.editMode && Workspace.selectedWidgetId === card.wId
                         readonly property int minH: WP.minWidgetPxH(String(card.wData.type || ""))
                         readonly property real pxX: Math.round(Number(card.wData.x || 0) * root.gridW)
-                        readonly property real pxW: Math.max(Theme.px(72), Math.round(Number(card.wData.w || 0.333) * root.gridW))
+                        readonly property real pxW: root.pixelWidth(card.wData)
                         readonly property real pxY: Math.round(Number(card.wData.y || 0))
                         readonly property real pxH: Math.max(card.minH, Math.round(Number(card.wData.h || 200)))
+                        readonly property bool expanded: widgetPopup.owner === card
+                        readonly property bool showHeading: card.wStyle.showHeader !== false && card.wData.type !== "divider" && card.wData.type !== "actionButton"
+                        readonly property int inset: root._widgetMargin(card.wStyle)
+                        readonly property bool compact: root.needsRoom(card.wData.type,
+                            width - 2 * inset - (card.wStyle.accentBar ? Theme.px(6) : 0),
+                            height - 2 * inset - (showHeading ? heading.implicitHeight + Theme.spSm : 0))
+                        function focusExpanded() {
+                            const input = ["quickAdd", "scratchpad"].includes(card.wData.type);
+                            const target = input ? closeExpanded.nextItemInFocusChain() : closeExpanded;
+                            if (target) target.forceActiveFocus(Qt.TabFocusReason);
+                        }
+                        function leaveExpanded() {
+                            if (card.expanded) widgetPopup.close();
+                        }
                         readonly property color effAccent: (card.wStyle.accentColor && String(card.wStyle.accentColor).length > 0)
                             ? String(card.wStyle.accentColor) : Theme.accentStrong
 
@@ -840,7 +974,7 @@ FocusScope {
                         x: root.singleCol ? 0 : card.pxX
                         y: root.singleCol ? (root.stackOffsets[card.index] || 0) : card.pxY
                         width: root.singleCol ? gridCanvas.width : card.pxW
-                        height: root.singleCol ? Math.max(Theme.px(120), card.pxH) : card.pxH
+                        height: root.singleCol ? root.stackedHeight(card.wData) : card.pxH
                         z: root.singleCol ? 1 : (Number(card.wData.z || (card.index + 1)) + (card.isSelected ? 500 : 0))
                         radius: root._widgetRadius(card.wStyle)
                         color: root._widgetSurfaceColor(card.wStyle)
@@ -869,40 +1003,58 @@ FocusScope {
                             color: card.effAccent
                         }
 
-                        // Floating selection pill bar above selected widget
+                        // Keep actions in the inspector and context menu. A second
+                        // toolbar above the selection covered the preceding widget.
                         Rectangle {
-                            visible: card.isSelected && card.y > height + Theme.spXs && card.x + width <= root.gridW
-                            anchors.bottom: parent.top
-                            anchors.bottomMargin: Theme.sp2xs
-                            anchors.left: parent.left
-                            z: 60
-                            implicitWidth: selToolRow.implicitWidth + 2 * Theme.spXs
-                            implicitHeight: selToolRow.implicitHeight + 4
-                            radius: Theme.radiusMd
-                            color: Theme.panel
-                            border.width: 1
-                            border.color: Theme.accent
-                            RowLayout {
-                                id: selToolRow
+                            visible: card.compact
+                            anchors.fill: parent
+                            color: expandControl.hovered ? Theme.surfaceCardHover : "transparent"
+                            radius: card.radius
+                            clip: true
+                            Column {
                                 anchors.centerIn: parent
-                                spacing: Theme.sp2xs
-                                Text {
-                                    textFormat: Text.PlainText
-                                    text: I18n.t("ws.widget." + String(card.wData.type)) + (card.wStyle.locked ? " 🔒" : "")
-                                    color: Theme.text
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsXs
-                                    font.weight: Theme.fwTitle
+                                width: parent.width - Theme.spXs
+                                spacing: Theme.spXs
+                                Icon {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    name: card.wStyle.icon || WP.catalogEntry(card.wData.type).icon
+                                    size: Theme.fsLg
+                                    color: card.effAccent
                                 }
-                                PillButton { small: true; text: "↑"; actionHint: I18n.t("ws.insp.moveUp"); onClicked: Workspace.setWidgetLayer(root.pageId, card.wId, "up") }
-                                PillButton { small: true; text: "↓"; actionHint: I18n.t("ws.insp.moveDown"); onClicked: Workspace.setWidgetLayer(root.pageId, card.wId, "down") }
-                                PillButton { small: true; text: I18n.t("ws.insp.dupShort"); onClicked: Workspace.duplicateWidget(root.pageId, card.wId) }
-                                PillButton { objectName: "ws-widget-remove"; small: true; text: "×"; actionHint: I18n.t("ws.menu.deleteWidget"); onClicked: Workspace.removeWidget(root.pageId, card.wId) }
+                                Text {
+                                    visible: card.height >= Theme.px(64) && card.width >= Theme.px(42)
+                                    width: parent.width
+                                    text: heading.text
+                                    textFormat: Text.PlainText
+                                    horizontalAlignment: Text.AlignHCenter
+                                    maximumLineCount: 2
+                                    wrapMode: Text.Wrap
+                                    elide: Text.ElideRight
+                                    font.pixelSize: Theme.fsXs
+                                    color: Theme.text
+                                }
+                            }
+                            Icon {
+                                visible: parent.width >= Theme.px(42) && parent.height >= Theme.px(54)
+                                anchors { top: parent.top; right: parent.right; margins: Theme.spXs }
+                                name: "expand"
+                                color: Theme.textMuted
+                                size: Theme.fsXs
+                            }
+                            ClickArea {
+                                id: expandControl
+                                objectName: "ws-widget-expand-" + card.wData.type
+                                enabled: !Workspace.editMode
+                                label: I18n.t("editor.desc.expand") + " · " + heading.text
+                                onActivated: {
+                                    widgetPopup.owner = card;
+                                    widgetPopup.open();
+                                }
                             }
                         }
-
-                        // Clipped content container
                         Item {
+                            parent: card.expanded ? expandedContent : card
+                            visible: !card.compact || card.expanded
                             anchors.fill: parent
                             clip: true
 
@@ -913,7 +1065,7 @@ FocusScope {
                                 spacing: Theme.spSm
 
                                 RowLayout {
-                                    visible: card.wStyle.showHeader !== false && card.wData.type !== "divider" && card.wData.type !== "actionButton"
+                                    visible: card.showHeading || card.expanded
                                     Layout.fillWidth: true
                                     spacing: Theme.spXs
                                     Icon {
@@ -923,6 +1075,7 @@ FocusScope {
                                         color: card.effAccent
                                     }
                                     Text {
+                                        id: heading
                                         Layout.fillWidth: true
                                         textFormat: Text.PlainText
                                         elide: Text.ElideRight
@@ -944,7 +1097,17 @@ FocusScope {
                                         text: "+"
                                         actionHint: I18n.t("sidebar.newTask")
                                         enabled: Array.prototype.some.call(AppController.statuses, status => String(status.id) === String(card.wCfg.statusId || "prog"))
-                                        onClicked: root.newTaskInStatusRequested(String(card.wCfg.statusId || "prog"))
+                                        onClicked: {
+                                            card.leaveExpanded();
+                                            root.newTaskInStatusRequested(String(card.wCfg.statusId || "prog"));
+                                        }
+                                    }
+                                    PillButton {
+                                        id: closeExpanded
+                                        visible: card.expanded
+                                        small: true
+                                        text: I18n.t("common.close")
+                                        onClicked: widgetPopup.close()
                                     }
                                 }
 
@@ -956,21 +1119,26 @@ FocusScope {
                                     Layout.fillHeight: true
                                     pageId: root.pageId
                                     widget: card.wData
+                                    inViewport: root.visible && (card.expanded || card.wData.type !== "note" ||
+                                        (gridScroll.viewport && card.y + card.height > gridScroll.viewport.contentY
+                                         && card.y < gridScroll.viewport.contentY + gridScroll.viewport.height))
                                     rev: root._rev
                                     suppliedSummary: root.summary
                                     fontScale: root._fontScaleVal(card.wStyle)
                                     widgetAccent: card.effAccent
-                                    onOpenTaskRequested: (tid) => root.openTaskRequested(tid)
-                                    onOpenEventRequested: (eid, occ) => root.openEventRequested(eid, occ)
-                                    onOpenNoteRequested: (nid) => root.openNoteRequested(nid)
-                                    onSwitchProfileRequested: (profileId) => root.switchProfileRequested(profileId)
-                                    onReviewCaptureRequested: (request) => root.reviewCaptureRequested(request)
+                                    onOpenTaskRequested: (tid) => { card.leaveExpanded(); root.openTaskRequested(tid); }
+                                    onOpenEventRequested: (eid, occ) => { card.leaveExpanded(); root.openEventRequested(eid, occ); }
+                                    onOpenDayRequested: day => { card.leaveExpanded(); root.openDayRequested(day); }
+                                    onOpenNoteRequested: (nid, line) => { card.leaveExpanded(); root.openNoteRequested(nid, line); }
+                                    onInternalLinkActivated: (kind, target) => { card.leaveExpanded(); root.internalLinkActivated(kind, target); }
+                                    onSwitchProfileRequested: (profileId) => { card.leaveExpanded(); root.switchProfileRequested(profileId); }
+                                    onReviewCaptureRequested: (request) => { card.leaveExpanded(); root.reviewCaptureRequested(request); }
                                     onTaskCaptured: (title, taskId) => root.taskCaptured(title, taskId)
-                                    onPersonEditRequested: id => root.personEditRequested(id)
-                                    onPersonAddRequested: root.personAddRequested()
-                                    onNewTaskInStatusRequested: (sid) => root.newTaskInStatusRequested(sid)
-                                    onRunCommandRequested: (cmd) => root.runCommandRequested(cmd)
-                                    onOpenCustomPageRequested: (pid) => root.openCustomPageRequested(pid)
+                                    onPersonEditRequested: id => { card.leaveExpanded(); root.personEditRequested(id); }
+                                    onPersonAddRequested: { card.leaveExpanded(); root.personAddRequested(); }
+                                    onNewTaskInStatusRequested: (sid) => { card.leaveExpanded(); root.newTaskInStatusRequested(sid); }
+                                    onRunCommandRequested: (cmd) => { card.leaveExpanded(); root.runCommandRequested(cmd); }
+                                    onOpenCustomPageRequested: (pid) => { card.leaveExpanded(); root.openCustomPageRequested(pid); }
                                     onRevBump: root.refreshSoon()
                                 }
                             }
@@ -980,7 +1148,7 @@ FocusScope {
                         MouseArea {
                             id: selectDragMA
                             objectName: "ws-card-select-" + card.wData.type
-                            activeFocusOnTab: visible
+                            activeFocusOnTab: true
                             Accessible.role: Accessible.Button
                             Accessible.name: card.wStyle.title || I18n.t("ws.widget." + card.wData.type)
                             Accessible.onPressAction: Workspace.selectWidget(card.wId)
@@ -997,6 +1165,9 @@ FocusScope {
                                     // Never move or delete the previously selected card.
                                     e.accepted = [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
                                                   Qt.Key_Delete, Qt.Key_Backspace, Qt.Key_D].indexOf(e.key) >= 0;
+                                } else {
+                                    // The parent ScrollView consumes arrows before the canvas.
+                                    root.handleCanvasKey(e);
                                 }
                             }
                             anchors.fill: parent
@@ -1013,6 +1184,7 @@ FocusScope {
 
                             onPressed: (m) => {
                                 root.forceActiveFocus();
+                                root.dragCanceled = false;
                                 if (m.button === Qt.RightButton) {
                                     root.showWidgetMenu(card, m.x, m.y);
                                     return;
@@ -1033,7 +1205,7 @@ FocusScope {
                                 }
                             }
                             onPositionChanged: (m) => {
-                                if (!pressed || card.wStyle.locked || root.singleCol || (m.buttons & Qt.RightButton) !== 0) return;
+                                if (!pressed || root.dragCanceled || card.wStyle.locked || root.singleCol || (m.buttons & Qt.RightButton) !== 0) return;
                                 const pt = selectDragMA.mapToItem(gridCanvas, m.x, m.y);
                                 const dx = pt.x - selectDragMA.startPxX;
                                 const dy = pt.y - selectDragMA.startPxY;
@@ -1056,13 +1228,13 @@ FocusScope {
                             }
                             onReleased: (m) => {
                                 // Opening the inspector on press would move the canvas under the pointer.
-                                if (m.button !== Qt.LeftButton) return;
+                                if (m.button !== Qt.LeftButton || root.dragCanceled) return;
                                 if (!selectDragMA.moved) Workspace.selectWidget(card.wId);
                                 else {
                                     root._dragActive = false;
                                     root._guideX = -1;
                                     root._guideY = -1;
-                                    root._commitPixelBox(card.wId, root._previewPxX, root._previewPxY, card.pxW, card.pxH);
+                                    root._commitPixelBox(card.wId, root._previewPxX, root._previewPxY, card.pxW, card.pxH, true);
                                 }
                             }
                             onCanceled: {

@@ -128,39 +128,33 @@ ColumnLayout {
         if (!rc.active) return false;
         const mods = e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier);
         if (rc.choosing) {
-            if (e.key === Qt.Key_Left || e.key === Qt.Key_Right) {
+            if (mods === 0 && rc.options.length && (e.key === Qt.Key_Left || e.key === Qt.Key_Right)) {
                 const n = rc.options.length;
                 rc.choiceIndex = (rc.choiceIndex + (e.key === Qt.Key_Right ? 1 : n - 1)) % n;
                 e.accepted = true;
                 return true;
             }
             // Esc mid-choice goes back to the line; the next one closes.
-            if (e.key === Qt.Key_Escape || e.key === Qt.Key_Up) {
+            if (e.key === Qt.Key_Escape || (e.key === Qt.Key_Up && mods === 0)) {
                 rc.choosing = false;
                 e.accepted = true;
                 return true;
             }
             if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && mods === 0) {
                 e.accepted = true;
-                rc.submitRequested();
+                if (!e.isAutoRepeat) rc.submitRequested();
                 return true;
             }
-            if (mods === 0 && e.key >= Qt.Key_1 && e.key <= Qt.Key_9) {
+            if (mods === 0 && e.key >= Qt.Key_1 && e.key <= Qt.Key_9 && e.key - Qt.Key_0 < rc.options.length) {
                 e.accepted = true;
-                const i = e.key - Qt.Key_0;
-                if (i < rc.options.length) rc.pick(i);
-                return true;
-            }
-            if (e.key === Qt.Key_Tab || e.key === Qt.Key_Backtab) {
-                rc.choosing = false;
-                e.accepted = true;
+                if (!e.isAutoRepeat) rc.pick(e.key - Qt.Key_0);
                 return true;
             }
             // Anything else is typing: back to the line, the key goes on.
             rc.choosing = false;
             return false;
         }
-        if (e.key === Qt.Key_Down && mods === 0 && rc.asking) {
+        if (e.key === Qt.Key_Down && mods === 0 && rc.asking && rc.options.length) {
             rc.choosing = true;
             rc.choiceIndex = 0;
             e.accepted = true;
@@ -222,17 +216,20 @@ ColumnLayout {
         Rectangle {
             objectName: "reminder-chip"
             visible: rc.active
-            width: chipRow.implicitWidth + 2 * Theme.spMd
-            height: Theme.chipH
+            width: Math.min(rc.width, bell.width + chipRow.spacing + timing.implicitWidth + 2 * Theme.spMd)
+            height: Math.max(Theme.chipH, chipRow.implicitHeight + 2 * Theme.spXs)
             radius: Theme.radiusPill
             color: Theme.accentSoft
             Row {
                 id: chipRow
                 anchors.centerIn: parent
                 spacing: Theme.spSm
-                Icon { name: "bell"; size: Theme.iconSize - 3; color: Theme.accentStrong; anchors.verticalCenter: parent.verticalCenter }
+                Icon { id: bell; name: "bell"; size: Theme.iconSize - 3; color: Theme.accentStrong; anchors.verticalCenter: parent.verticalCenter }
                 Text {
+                    id: timing
                     objectName: "reminder-chip-text"
+                    width: Math.max(1, chipRow.parent.width - bell.width - chipRow.spacing - 2 * Theme.spMd)
+                    wrapMode: Text.Wrap
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: I18n.t(rc.forContact ? "capture.row.contact" : "self.chip") + (rc.info.timed ? " · " + rc.whenText(rc.info.at)
@@ -303,11 +300,10 @@ ColumnLayout {
                 required property int index
                 objectName: "reminder-opt-" + opt.modelData.key
                 small: true
-                focusPolicy: Qt.NoFocus
                 // The one Enter takes: the default, or the one ← → reached.
                 solid: opt.index === (rc.choosing ? rc.choiceIndex : 0)
                 text: rc.optionText(opt.modelData)
-                keyHint: opt.index === 0 ? "↵" : String(opt.index)
+                keyHint: rc.choosing && opt.index > 0 ? String(opt.index) : opt.solid ? "↵" : ""
                 onClicked: rc.pick(opt.index)
             }
         }
@@ -316,14 +312,13 @@ ColumnLayout {
     // The keys, said where they work.
     Text {
         objectName: "reminder-keys"
-        visible: rc.active
+        visible: rc.active && (rc.choosing || rc.asking)
         Layout.fillWidth: true
         textFormat: Text.PlainText
         text: rc.choosing ? I18n.t("self.hint.picking")
-                          : [I18n.t("self.hint.create")]
-                                .concat(rc.asking ? [I18n.t("self.hint.pick")] : []).join(" · ")
+                          : I18n.t("self.hint.pick")
         color: Theme.textDim
-        elide: Text.ElideRight
+        wrapMode: Text.Wrap
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsXs
     }

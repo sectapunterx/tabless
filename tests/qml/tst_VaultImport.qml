@@ -103,6 +103,32 @@ TestCase {
         tryCompare(d, "visible", false);
     }
 
+    function test_choosing_a_team_dismisses_its_old_file_selection_and_report() {
+        const owner = AppController.activeProfileId;
+        const d = make();
+        const request = d.request;
+        const copy = AppController.duplicateProfile(owner, "Other notebook");
+        verify(copy && copy !== owner);
+        try {
+            tryCompare(d, "visible", false);
+            compare(d.request, "");
+            compare(AppController.confirmVaultImport(request, false), "");
+            d.showReport({ profileId: owner, folder: "private-path", skippedFiles: ["first.md"] });
+            verify(!d.visible);
+            AppController.activeProfileId = owner;
+            compare(AppController.confirmVaultImport(request, false), "");
+            d.showReport({ profileId: owner, folder: "private-path", skippedFiles: ["first.md"] });
+            tryCompare(d, "opened", true);
+            compare(d.summary.folder, "private-path");
+            AppController.activeProfileId = copy;
+            tryCompare(d, "visible", false);
+            compare(d.summary.folder || "", "");
+        } finally {
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(copy);
+        }
+    }
+
     function test_onlyMatchesConfirmsOneProject() {
         const d = make();
         const filter = findChild(d.contentItem, "vault-import-search");

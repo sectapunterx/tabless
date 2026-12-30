@@ -62,11 +62,15 @@ const QHash<QString, AttText>& attTable() {
   static const QHash<QString, AttText> table = {
       {"attached.one", {"Attached %1 to %2", "«%1» прикреплён к %2"}},
       {"attached.many", {"Attached %1 files to %2", "К %2 прикреплено файлов: %1"}},
-      {"attached.undo", {"Attachment undone: %1", "Вложение отменено: %1"}},
+      {"attached.undo", {"Undid attaching the file · %1", "Прикрепление файла отменено · %1"}},
       {"removed", {"Detached %1 from %2", "«%1» откреплён от %2"}},
       {"removed.undo", {"Reattached %1 to %2", "«%1» снова прикреплён к %2"}},
-      {"open.failed", {"The system could not open this file.", "Система не смогла открыть файл."}},
-      {"reveal.failed", {"The system could not show the file in its folder.", "Система не смогла показать файл в папке."}},
+      {"open.failed",
+       {"Couldn’t open the file. Check file permissions and the default app for this file type.",
+        "Не удалось открыть файл. Проверьте права доступа и приложение для этого типа файлов."}},
+      {"reveal.failed",
+       {"Couldn’t show this file. Check whether its folder is accessible.",
+        "Не удалось открыть папку с файлом. Проверьте, доступна ли она."}},
       {"missing", {"%1 is no longer in the attachments folder", "«%1» больше нет в папке вложений"}},
       {"pasted", {"pasted-%1.png", "вставка-%1.png"}},
       {"export.omitted",
@@ -75,28 +79,38 @@ const QHash<QString, AttText>& attTable() {
         "Экспорт без вложений: %1 файлов (%2) больше предела %3. Скопируйте папку attachments из папки данных Tabless рядом с "
         "файлом или экспортируйте заметки папкой."}},
       {"import.problems", {"Some attachments were not imported: %1", "Часть вложений не импортирована: %1"}},
-      {"cleanup.done", {"Deleted %1 unused attachments (%2)", "Удалено неиспользуемых вложений: %1 (%2)"}},
+      {"cleanup.done", {"Deleted unused attachments · Files · %1 (%2)", "Неиспользуемые вложения удалены · Файлов — %1 (%2)"}},
       {"cleanup.none", {"No unused attachments", "Неиспользуемых вложений нет"}},
       {"table.cut",
-       {"%1: the first %2 of %3 rows went into the text; the whole file is linked under the table",
-        "%1: в текст вставлены первые %2 из %3 строк; весь файл — по ссылке под таблицей"}},
+       {"%1 · Inserted the first %2 of %3 rows. Open the link below the table for the entire file.",
+        "%1 · Вставлены первые %2 из %3 строк. Весь файл доступен по ссылке под таблицей."}},
       {"table.tooLarge", {"Table files over 64 MiB can only be attached", "Таблицы больше 64 МиБ можно только прикрепить"}},
+      {"table.format",
+       {"Tabless could not recognize an XLSX workbook. Check the file format or export it again.",
+        "Не удалось распознать книгу XLSX. Проверьте формат файла или выгрузите его заново."}},
+      {"table.damaged",
+       {"Tabless could not unpack the XLSX workbook. Try another copy of the file.",
+        "Не удалось распаковать книгу XLSX. Попробуйте другую копию файла."}},
+      {"table.noSheets",
+       {"The XLSX workbook has no readable sheets. Check the sheets before exporting it again.",
+        "В книге XLSX нет доступных для чтения листов. Проверьте листы перед повторной выгрузкой."}},
       {"table.expanded",
-       {"Padding short rows would create a Markdown table over 64 MiB. Attach the original instead.",
-        "Дополнение коротких строк создаст Markdown-таблицу больше 64 МиБ. Прикрепите исходник."}},
-      {"table.unreadable", {"%1 could not be read as a table: %2", "%1 не удалось прочитать как таблицу: %2"}},
+       {"Filling in short rows would make the Markdown table larger than 64 MiB. Attach the original file instead.",
+        "После выравнивания строк таблица Markdown превысит 64 МиБ. Прикрепите исходный файл."}},
+      {"table.unreadable", {"Couldn’t read “%1” as a table. %2", "Не удалось прочитать таблицу «%1». %2"}},
       {"table.lines",
-       {"%1 contains multiline cells. The Markdown preview uses spaces. The attachment keeps line breaks.",
-        "В таблице «%1» есть многострочные ячейки. В Markdown переносы станут пробелами. Во вложении они сохранены."}},
+       {"Some cells in “%1” contain line breaks. The preview uses spaces. The attachment keeps the line breaks.",
+        "В ячейках таблицы «%1» есть переносы строк. В тексте заметки они заменены пробелами. Во вложении они сохранены."}},
       {"table.shortened",
        {"%1 is too large to insert in full. Open the attachment for all cells.",
         "Таблица «%1» слишком велика для вставки целиком. Все ячейки доступны во вложении."}},
       {"import.task", {"Preparing attachments for %1…", "Подготавливаем вложения для %1…"}},
       {"import.busy", {"Files are still being prepared. Try again when ready.", "Файлы ещё обрабатываются. Повторите после завершения."}},
       {"import.changed", {"The destination has changed. Attach the files again.", "Место вставки изменилось. Прикрепите файлы ещё раз."}},
-      {"log.preview", {"%1: preview only. The full log is attached.", "%1: показана часть лога. Полный файл во вложении."}},
+      {"log.preview", {"%1 · Showing part of the log. The full file is attached.", "%1 · Показана часть лога. Полный файл во вложении."}},
       {"log.gap", {"Preview shortened. The full log is attached.", "Показана часть лога. Полный файл во вложении."}},
-      {"log.link", {"%1: preview unavailable. The original is attached.", "%1: предпросмотр недоступен. Исходный файл во вложении."}},
+      {"log.link",
+       {"%1 · Preview unavailable. The original file is attached.", "%1 · Предпросмотр недоступен. Исходный файл во вложении."}},
   };
   return table;
 }
@@ -291,7 +305,19 @@ QList<heap::md::XlsxSheet> tableSheets(
     *original = data;
   }
   if(kindOf(name) == FileKind::Workbook) {
-    return heap::md::readXlsx(data, maxRows, error);
+    auto sheets = heap::md::readXlsx(data, maxRows, error);
+    if(sheets.isEmpty()) {
+      // The reader reports ZIP diagnostics, and can also return no sheets
+      // without a diagnostic. Keep a reason in the reusable import snapshot.
+      if(error->isEmpty()) {
+        *error = QStringLiteral("table.noSheets");
+      } else if(*error == QLatin1String("not a zip archive") || *error == QLatin1String("not an xlsx workbook")) {
+        *error = QStringLiteral("table.format");
+      } else {
+        *error = QStringLiteral("table.damaged");
+      }
+    }
+    return sheets;
   }
   const QString text = decodeText(data);
   const QChar sep = QFileInfo(name).suffix().toLower() == QLatin1String("tsv") ? QLatin1Char('\t') : heap::md::guessSeparator(text);
@@ -316,12 +342,16 @@ QString localPathOf(const QVariant& v) {
   return s;
 }
 
-QString attachmentLabel(const char* key, bool ru) {
-  const auto it = attTable().constFind(QString::fromLatin1(key));
+QString attachmentLabel(const QString& key, bool ru) {
+  const auto it = attTable().constFind(key);
   if(it == attTable().constEnd()) {
-    return QString::fromLatin1(key);
+    return key;
   }
   return QString::fromUtf8(ru ? it->ru : it->en);
+}
+
+QString tableErrorText(const QString& error, bool ru) {
+  return error.startsWith(QLatin1String("table.")) ? attachmentLabel(error, ru) : error;
 }
 
 }  // namespace
@@ -514,8 +544,7 @@ AttachmentBatch prepareAttachments(
       QString error;
       const QList<heap::md::XlsxSheet> sheets = tableSheets(store.pathFor(m.value(QStringLiteral("id")).toString()), name, 0, &error);
       if(sheets.isEmpty()) {
-        batch.warnings
-            << (attText("table.unreadable").arg(name, error == QLatin1String("table.tooLarge") ? attText("table.tooLarge") : error));
+        batch.warnings << attText("table.unreadable").arg(name, tableErrorText(error, ru));
         continue;
       }
       QStringList parts;
@@ -901,7 +930,7 @@ att::AttachmentPages readAttachment(const QString& dir, const QString& id, bool 
     QString error;
     auto sheets = tableSheets(path, id, 0, &error);
     if(sheets.isEmpty()) {
-      out["error"] = error == QLatin1String("table.tooLarge") ? attachmentLabel("table.tooLarge", ru) : error;
+      out["error"] = tableErrorText(error, ru);
     } else {
       pages.setTable(std::move(sheets));
     }
@@ -1245,7 +1274,7 @@ QVariantMap convertTable(ImportSource src, const QVariantMap& options, bool comm
   const bool original = !src.original.isEmpty();
   out["canAttach"] = original;
   if(!src.error.isEmpty() && !(fileOnly && original)) {
-    out["error"] = src.error == "table.tooLarge" ? attachmentLabel("table.tooLarge", ru) : src.error;
+    out["error"] = tableErrorText(src.error, ru);
     if(!commit) {
       out["snapshot"] = QVariant::fromValue(src);
     }

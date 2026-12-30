@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import "DayPlanRows.js" as DayPlanRows
+import "TaskDates.js" as TaskDates
 import "WorkspacePresets.js" as WP
 import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
@@ -15,6 +16,7 @@ Item {
 
     property string pageId: ""
     property var widget: ({})
+    property bool inViewport: visible
     // Use this revision in the result of each controller query. An unused
     // read does not reliably subscribe a compiled binding to changes.
     property int rev: 0
@@ -30,7 +32,9 @@ Item {
 
     signal openTaskRequested(string taskId)
     signal openEventRequested(string eventId, var occurrence)
-    signal openNoteRequested(string noteId)
+    signal openDayRequested(date day)
+    signal openNoteRequested(string noteId, int line)
+    signal internalLinkActivated(string kind, string target)
     signal switchProfileRequested(string profileId)
     signal reviewCaptureRequested(var request)
     signal taskCaptured(string title, string taskId)
@@ -43,6 +47,20 @@ Item {
 
     function fs(basePx: int) : int {
         return Math.max(10, Math.round(basePx * root.fontScale));
+    }
+
+    // Keep an action inside the card even when its translated label needs
+    // two lines. Use the same buttons, focus rings and shortcuts as elsewhere.
+    component WidgetAction: PillButton {
+        id: button
+        small: true
+        actionHint: text
+        Layout.maximumWidth: root.width
+        leftPadding: root.width < Theme.px(175) ? Theme.spXs : small ? Theme.spLg : Theme.spXl
+        rightPadding: leftPadding
+        Binding { target: button.contentItem; property: "wrapMode"; value: Text.Wrap }
+        Binding { target: button.contentItem; property: "maximumLineCount"; value: 2 }
+        Binding { target: button.contentItem; property: "elide"; value: Text.ElideRight }
     }
 
     // Instantiate just the selected body. Hidden widgets must not subscribe
@@ -106,18 +124,46 @@ Item {
         return AppController.widgetTaskPage(options, offset, limit);
     }
 
+    component DueLine: Text {
+        id: deadline
+        required property var task
+        readonly property int days: task && task.dueAt ? TaskDates.daysFrom(task.dueAt, AppController.today) : 1
+        readonly property bool late: !!task && task.category !== "done" && days < 0
+        // The dashboard refreshes on activation and each minute. A passed
+        // hour today is still part of today's deadlines in the daily count.
+        readonly property bool passedToday: days === 0 && task.category !== "done" && !!task.dueHasTime
+                                            && Math.floor(task.dueAt.getTime() / 60000) < Math.floor(Date.now() / 60000)
+        Layout.fillWidth: true
+        visible: root.wCfg.showDue !== false && !!text
+        objectName: "studio-due-" + (task ? task.id : "")
+        textFormat: Text.PlainText
+        text: {
+            if (!task || !task.dueAt) return "";
+            if (passedToday) return I18n.t("ws.deadline.passed").arg(I18n.fmtTime(task.dueAt));
+            const value = TaskDates.cardText(task.dueAt, task.dueHasTime, AppController.today, task.category === "done");
+            return late ? value : I18n.t("list.due").arg(value);
+        }
+        color: late ? Theme.danger : days <= 1 && task && task.category !== "done" ? Theme.warning : Theme.textMuted
+        font.family: Theme.fontUi
+        font.pixelSize: root.fs(Theme.fsXs)
+        wrapMode: Text.Wrap
+    }
+
     component Pager: RowLayout {
         id: pager
         required property int size
         required property int offset
         required property int total
         signal step(int value)
+        readonly property bool compact: width < Theme.px(152)
         Layout.fillWidth: true
         visible: offset > 0 || total > size
         spacing: Theme.spXs
         PillButton {
             small: true
             text: "‹"
+            leftPadding: pager.compact ? Theme.spSm : Theme.spLg
+            rightPadding: leftPadding
             actionHint: I18n.t("ws.widget.previousPage")
             Accessible.name: actionHint
             enabled: pager.offset > 0
@@ -125,7 +171,8 @@ Item {
         }
         Text {
             Layout.fillWidth: true
-            text: Math.min(pager.offset + 1, pager.total) + "–" + Math.min(pager.total, pager.offset + pager.size) + " / " + pager.total
+            text: pager.compact ? (Math.floor(pager.offset / pager.size) + 1) + "/" + Math.ceil(pager.total / pager.size)
+                  : Math.min(pager.offset + 1, pager.total) + "–" + Math.min(pager.total, pager.offset + pager.size) + " / " + pager.total
             elide: Text.ElideRight
             horizontalAlignment: Text.AlignHCenter
             color: Theme.textMuted
@@ -133,7 +180,10 @@ Item {
         }
         PillButton {
             small: true
+            objectName: "studio-page-next"
             text: "›"
+            leftPadding: pager.compact ? Theme.spSm : Theme.spLg
+            rightPadding: leftPadding
             actionHint: I18n.t("ws.widget.nextPage")
             Accessible.name: actionHint
             enabled: pager.offset + pager.size < pager.total
@@ -163,6 +213,11 @@ Item {
             onRequestChanged: offset = 0
             readonly property var result: root.taskPage(request, offset, cap)
             readonly property var taskRows: result.rows || []
+            onResultChanged: if (offset > 0 && result && offset >= result.total)
+                Qt.callLater(listColumn.clampPage)
+            function clampPage() {
+                if (offset >= result.total) offset = Math.floor(Math.max(0, result.total - 1) / cap) * cap;
+            }
 
             Text {
                 Layout.fillWidth: true
@@ -186,61 +241,89 @@ Item {
                     color: tCA.hovered ? Theme.surfaceCardHover : Theme.bg2
                     border.width: 1
                     border.color: tCA.hovered ? Theme.borderStrong : Theme.border
-                    RowLayout {
+                    GridLayout {
                         id: tRow
+                        readonly property bool compact: tItem.width < Theme.px(172)
+                        readonly property bool timer: root.wType === "inProgress" || root.wType === "statusColumn"
                         z: 1
                         anchors.fill: parent
                         anchors.margins: Theme.spSm
-                        spacing: Theme.spSm
+                        readonly property int first: compact ? 0 : 1
+                        columns: first + (timer ? 2 : 1)
+                        columnSpacing: compact ? Theme.spXs : Theme.spSm
+                        rowSpacing: 1
                         StatusRing {
+                            visible: !tRow.compact
+                            Layout.row: 0
+                            Layout.column: 0
+                            Layout.rowSpan: 3
+                            // Software-rendered Shape paths may paint past a
+                            // nested clip. Keep the row layout stable at edges.
+                            opacity: {
+                                const view = listScroll.contentItem as Flickable;
+                                const top = tItem.y + tRow.y + y;
+                                return !view || (top >= view.contentY && top + height <= view.contentY + view.height) ? 1 : 0;
+                            }
                             category: tItem.modelData.category || "todo"
                             subject: tItem.modelData.id
                         }
-                        ColumnLayout {
+                        Text {
+                            Layout.row: 0
+                            Layout.column: tRow.first
                             Layout.fillWidth: true
-                            spacing: 1
-                            Text {
-                                Layout.fillWidth: true
-                                textFormat: Text.PlainText
-                                text: tItem.modelData.title || ""
-                                color: Theme.text
-                                font.family: Theme.fontUi
-                                font.pixelSize: root.fs(Theme.fsSm)
-                                font.weight: Theme.fwTitle
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                visible: text.length > 0
-                                textFormat: Text.PlainText
-                                text: {
-                                    const p = [];
-                                    if (root.wCfg.showKey !== false) p.push(String(tItem.modelData.key || tItem.modelData.id));
-                                    if (root.wCfg.showPriority !== false && tItem.modelData.priority) p.push(tItem.modelData.priority);
-                                    if (root.wCfg.showBranch !== false && tItem.modelData.branch) p.push(tItem.modelData.branch);
-                                    if (root.wCfg.showDue !== false && tItem.modelData.dueAt) p.push(I18n.fmtDate(new Date(tItem.modelData.dueAt), "dayMonth"));
-                                    if (root.wCfg.showChecklist !== false && Number(tItem.modelData.checklistTotal || 0) > 0) {
-                                        p.push(tItem.modelData.checklistDone + "/" + tItem.modelData.checklistTotal);
-                                    }
-                                    return p.join(" · ");
-                                }
-                                color: Theme.textDim
-                                font.family: Theme.fontMono
-                                font.pixelSize: root.fs(Theme.fsXs)
-                                elide: Text.ElideRight
-                            }
+                            textFormat: Text.PlainText
+                            text: tItem.modelData.title || ""
+                            color: Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: root.fs(Theme.fsSm)
+                            font.weight: Theme.fwTitle
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
                         }
                         PillButton {
                             z: 2
-                            visible: root.wType === "inProgress" || root.wType === "statusColumn"
+                            visible: tRow.timer
+                            Layout.row: 0
+                            Layout.column: tRow.first + 1
+                            Layout.rowSpan: tRow.compact ? 1 : 3
                             small: true
+                            leftPadding: tRow.compact ? Theme.spXs : Theme.spLg
+                            rightPadding: leftPadding
                             text: tItem.modelData.isTiming ? "⏸" : "▶"
                             actionHint: I18n.t(tItem.modelData.isTiming ? "taskcard.stopTimer" : "taskcard.startTimer")
                             onClicked: {
-                                if (tItem.modelData.isTiming) AppController.stopTaskTimer(tItem.modelData.id);
-                                else AppController.startTaskTimer(tItem.modelData.id);
+                                TaskTimer.request(tItem.Window.window, tItem.modelData.id, true);
                                 root.revBump();
                             }
+                        }
+                        DueLine {
+                            task: tItem.modelData
+                            Layout.row: 1
+                            Layout.column: tRow.first
+                            Layout.columnSpan: tRow.compact ? tRow.columns : 1
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.row: 2
+                            Layout.column: tRow.first
+                            Layout.columnSpan: tRow.compact ? tRow.columns : 1
+                            visible: text.length > 0
+                            textFormat: Text.PlainText
+                            text: {
+                                const p = [];
+                                if (root.wCfg.showKey !== false) p.push(String(tItem.modelData.key || tItem.modelData.id));
+                                if (root.wCfg.showPriority !== false && tItem.modelData.priority) p.push(tItem.modelData.priority);
+                                if (root.wCfg.showChecklist !== false && Number(tItem.modelData.checklistTotal || 0) > 0) {
+                                    p.push(tItem.modelData.checklistDone + "/" + tItem.modelData.checklistTotal);
+                                }
+                                if (root.wCfg.showBranch !== false && tItem.modelData.branch) p.push(tItem.modelData.branch);
+                                return p.join(" · ");
+                            }
+                            color: Theme.textDim
+                            font.family: Theme.fontMono
+                            font.pixelSize: root.fs(Theme.fsXs)
+                            elide: Text.ElideRight
                         }
                     }
                     TaskHit {
@@ -268,11 +351,25 @@ Item {
         clip: true
         contentHeight: availableHeight
         QQC.ScrollBar.vertical.policy: QQC.ScrollBar.AlwaysOff
-        readonly property var boardCols: WP.sequence(root.wCfg.statuses, ["todo", "prog", "rev"])
+        readonly property var boardCols: WP.boardColumns(root.wCfg.statuses)
         RowLayout {
-            width: Math.max(boardViewport.availableWidth, boardViewport.boardCols.length * Theme.px(136))
+            width: boardViewport.boardCols.length <= 1 ? boardViewport.availableWidth
+                 : Math.max(boardViewport.availableWidth, boardViewport.boardCols.length * Math.min(Theme.px(136), boardViewport.availableWidth)
+                            + spacing * (boardViewport.boardCols.length - 1))
             height: boardViewport.availableHeight
             spacing: Theme.spSm
+            WidgetAction {
+                objectName: "studio-choose-columns"
+                visible: boardViewport.boardCols.length === 0
+                Layout.maximumWidth: boardViewport.availableWidth
+                Layout.alignment: Qt.AlignCenter
+                text: I18n.t("ws.studio.chooseColumns")
+                onClicked: {
+                    const widgetId = root.wId;
+                    Workspace.enterEdit();
+                    Workspace.selectWidget(widgetId);
+                }
+            }
             Repeater {
                 model: boardViewport.boardCols
                 delegate: Rectangle {
@@ -290,6 +387,11 @@ Item {
                     readonly property int cap: Math.max(1, Number(root.wCfg.maxPerCol || 6))
                     readonly property var result: root.taskPage({type: "statusColumn", statusId: modelData}, offset, cap)
                     readonly property var colTasks: result.rows || []
+                    onResultChanged: if (offset > 0 && result && offset >= result.total)
+                        Qt.callLater(mbCol.clampPage)
+                    function clampPage() {
+                        if (offset >= result.total) offset = Math.floor(Math.max(0, result.total - 1) / cap) * cap;
+                    }
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: Theme.spSm
@@ -307,6 +409,8 @@ Item {
                                 return mbCol.modelData;
                             }
                             color: mbCol.result.error ? Theme.warning : root.widgetAccent
+                            wrapMode: Text.Wrap
+                            maximumLineCount: mbCol.result.error ? 4 : 2
                             font.pixelSize: root.fs(Theme.fsXs)
                             font.weight: Theme.fwHeading
                             elide: Text.ElideRight
@@ -324,10 +428,11 @@ Item {
                                 id: mbCard
                                 required property var modelData
                                 width: mbList.width
-                                height: Theme.px(42)
+                                height: Math.max(Theme.px(42), taskLines.implicitHeight + 2 * Theme.spXs)
                                 radius: Theme.radiusSm
                                 color: mbCA.hovered ? Theme.surfaceCardHover : Theme.surfaceCard
                                 Column {
+                                    id: taskLines
                                     anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: Theme.spXs }
                                     Text {
                                         width: parent.width
@@ -342,6 +447,8 @@ Item {
                                         textFormat: Text.PlainText
                                         text: mbCard.modelData.title || ""
                                         color: Theme.text
+                                        maximumLineCount: 2
+                                        wrapMode: Text.Wrap
                                         elide: Text.ElideRight
                                         font.pixelSize: root.fs(Theme.fsSm)
                                     }
@@ -349,7 +456,7 @@ Item {
                                 TaskHit {
                                     id: mbCA
                                     ticket: String(mbCard.modelData.id)
-                                    label: ticket + " · " + String(mbCard.modelData.title || "")
+                                    label: String(mbCard.modelData.key || ticket) + " · " + String(mbCard.modelData.title || "")
                                 }
                             }
                         }
@@ -385,7 +492,7 @@ Item {
             wrapMode: Text.Wrap
             font.pixelSize: root.fs(Theme.fsSm)
         }
-        PillButton {
+        WidgetAction {
             id: pickTask
             objectName: "studio-pin-task"
             Layout.fillWidth: true
@@ -436,8 +543,7 @@ Item {
                         actionHint: I18n.t(ptCol.pt && ptCol.pt.isTiming ? "taskcard.stopTimer" : "taskcard.startTimer")
                         onClicked: {
                             if (!ptCol.pt) return;
-                            if (ptCol.pt.isTiming) AppController.stopTaskTimer(ptCol.tid);
-                            else AppController.startTaskTimer(ptCol.tid);
+                            TaskTimer.request(ptCol.Window.window, ptCol.tid, true);
                             root.revBump();
                         }
                     }
@@ -446,13 +552,14 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     textFormat: Text.PlainText
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     elide: Text.ElideRight
                     text: ptCol.pt ? String(ptCol.pt.title || "") : ""
                     color: Theme.text
                     font.pixelSize: root.fs(Theme.fsMd)
                     font.weight: Theme.fwHeading
                 }
+                DueLine { task: ptCol.pt }
                 Text {
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
@@ -494,10 +601,16 @@ Item {
     }
 
     // ── 4. Quick add ──
-    readonly property Component quickAddBody: RowLayout {
+    readonly property Component quickAddBody: GridLayout {
         id: qa
         anchors.fill: parent
-        spacing: Theme.spSm
+        columns: tight && reading ? 3 : 2
+        rowSpacing: Theme.sp2xs
+        columnSpacing: Theme.spXs
+        readonly property bool tight: height < Theme.px(62) || width < Theme.px(200)
+        property bool literal: false
+        property string interpreted: ""
+        readonly property bool reading: literal || !!interpreted
         property bool submitting: false
         readonly property string address: {
             const owner = AppController.activeProfileId;
@@ -505,10 +618,38 @@ Item {
             return JSON.stringify([owner, profile ? profile.createdAt : "", root.pageId, root.wId]);
         }
         property bool ready: false
+        Timer {
+            id: readLater
+            interval: 110
+            onTriggered: {
+                if (!qa.ready || !qaField.text || qa.literal) return;
+                const raw = qaField.text;
+                const parsed = AppController.captureParse(raw, new Date(), [], AppController.activeProfileId);
+                qa.interpreted = Array.prototype.map.call(parsed.marks || [], mark =>
+                    raw.slice(mark.start, mark.end)).filter(Boolean).join(" · ");
+            }
+        }
+        function storeLine() {
+            if (!qa.ready) return;
+            if (!qaField.text) qa.literal = false;
+            AppController.saveCaptureDraft(AppController.activeProfileId, {text: qaField.text, literal: qa.literal}, qa.address);
+            qa.interpreted = "";
+            if (qaField.text && !qa.literal) readLater.restart();
+            else readLater.stop();
+        }
+        function toggleReading() {
+            qa.literal = !qa.literal;
+            qa.storeLine();
+            qaField.forceActiveFocus(Qt.OtherFocusReason);
+        }
         function restore() {
             qa.ready = false;
-            qaField.text = String(Workspace.widgetDraft(qa.address).text || "");
+            const draft = Workspace.widgetDraft(qa.address);
+            qa.literal = !!draft.literal;
+            qa.interpreted = "";
+            qaField.text = String(draft.text || "");
             qa.ready = true;
+            if (qaField.text && !qa.literal) readLater.restart();
         }
         Component.onCompleted: qa.restore()
         onAddressChanged: if (qa.ready) qa.restore()
@@ -526,9 +667,9 @@ Item {
                 AppController.showToast(I18n.t("ws.widget.changedProfile"));
                 return;
             }
-            const raw = qaField.text.trim();
+            const raw = qaField.text;
             const reference = new Date();
-            const parsed = AppController.captureParse(raw, reference, []);
+            const parsed = AppController.captureParse(raw, reference, [], owner, qa.literal);
             const priority = parsed.priority ? "" : String(root.wCfg.defaultPriority || "");
             // Confirm a different destination in the normal capture window.
             // It owns the profile picker, errors and the eventual change of profile.
@@ -536,7 +677,7 @@ Item {
                 root.reviewCaptureRequested({address: qa.address, owner: owner, text: qaField.text, priority: priority});
                 return;
             }
-            const draft = AppController.quickTaskDraft(raw, reference, []);
+            const draft = AppController.quickTaskDraft(raw, reference, [], qa.literal);
             if (!String(draft.title || "").trim()) {
                 AppController.showToast(I18n.t("quick.hint.onlyDate"));
                 return;
@@ -574,10 +715,7 @@ Item {
             font.family: Theme.fontUi
             font.pixelSize: root.fs(Theme.fsSm)
             background: FieldFrame {}
-            onTextChanged: {
-                if (!qa.ready) return;
-                AppController.saveCaptureDraft(AppController.activeProfileId, {text: text}, qa.address);
-            }
+            onTextChanged: qa.storeLine()
             Keys.onReturnPressed: (e) => {
                 if (qaField.inputMethodComposing) { e.accepted = false; return; }
                 if (!e.isAutoRepeat) qa.submit();
@@ -588,13 +726,49 @@ Item {
             }
         }
         PillButton {
+            objectName: "studio-literal-compact"
+            visible: qa.tight && qa.reading
+            small: true
+            leftPadding: Theme.spXs
+            rightPadding: leftPadding
+            text: "Aa"
+            primary: qa.literal
+            actionHint: I18n.t(qa.literal ? "capture.parseText" : "capture.keepText") + (qa.interpreted ? " · " + qa.interpreted : "")
+            Accessible.name: actionHint
+            onClicked: qa.toggleReading()
+        }
+        PillButton {
             id: qaSubmit
             enabled: !!qaField.text.trim() && !qa.submitting
+            small: qa.width < Theme.px(156)
+            leftPadding: small ? Theme.spSm : Theme.spXl
+            rightPadding: leftPadding
             primary: true
             solid: Style.fills
             text: "+"
             actionHint: I18n.t("sidebar.newTask")
             onClicked: qa.submit()
+        }
+        RowLayout {
+            visible: !qa.tight && qa.reading
+            Layout.columnSpan: 2
+            Layout.fillWidth: true
+            spacing: Theme.spXs
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: qa.interpreted
+                elide: Text.ElideRight
+                color: root.widgetAccent
+                font.family: Theme.fontUi
+                font.pixelSize: root.fs(Theme.fsXs)
+            }
+            PillButton {
+                objectName: "studio-literal"
+                small: true
+                text: I18n.t(qa.literal ? "capture.parseText" : "capture.keepText")
+                onClicked: qa.toggleReading()
+            }
         }
     }
 
@@ -678,14 +852,20 @@ Item {
                 ticket: visible ? String(dRow.block.id || "") : ""
                 label: (stamp.text + " " + subject.text).trim()
             }
-            RowLayout {
+            GridLayout {
                 id: fields
                 anchors.fill: parent
                 anchors.leftMargin: Theme.spSm
                 anchors.rightMargin: Theme.spSm
-                spacing: Theme.spSm
+                readonly property bool stacked: dRow.width < Theme.px(dRow.url ? 300 : 180)
+                columns: stacked ? 1 : 3
+                rowSpacing: Theme.sp2xs
+                columnSpacing: Theme.spSm
                 Text {
                     id: stamp
+                    objectName: "studio-plan-time"
+                    Layout.maximumWidth: fields.width
+                    elide: Text.ElideRight
                     textFormat: Text.PlainText
                     text: dRow.modelData.start >= 0 ? Theme.fmtHour(dRow.modelData.start)
                         : I18n.t(dRow.event ? "today.allDay" : "today.noTime")
@@ -695,16 +875,20 @@ Item {
                 }
                 Text {
                     id: subject
+                    objectName: "studio-plan-title"
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
                     text: dRow.free ? I18n.t("today.free").arg(I18n.fmtMinutes(Math.round((dRow.modelData.end-dRow.modelData.start)*60)))
                                     : String(dRow.block.title || dRow.block.id)
+                    maximumLineCount: fields.stacked ? 2 : 1
+                    wrapMode: Text.Wrap
                     color: dRow.free ? Theme.textMuted : Theme.text
                     font.pixelSize: root.fs(Theme.fsSm)
                     elide: Text.ElideRight
                 }
-                PillButton {
+                WidgetAction {
                     objectName: "studio-join-" + String(dRow.block.id || "")
+                    Layout.maximumWidth: fields.width
                     visible: !!dRow.url
                     small: true
                     text: I18n.t("today.join")
@@ -719,7 +903,14 @@ Item {
         id: clockRoot
         anchors.fill: parent
         property date nowDt: new Date()
-        Timer { interval: root.wCfg.showSeconds ? 1000 : 15000; repeat: true; running: clockRoot.visible && AppController.appActive; onTriggered: clockRoot.nowDt = new Date() }
+        Timer {
+            // Align with minute boundaries and wake immediately after a pause.
+            interval: (root.wCfg.showSeconds ? 1000 : 60000) - clockRoot.nowDt.getTime() % (root.wCfg.showSeconds ? 1000 : 60000)
+            repeat: true
+            running: clockRoot.visible && AppController.appActive
+            onRunningChanged: if (running) clockRoot.nowDt = new Date()
+            onTriggered: clockRoot.nowDt = new Date()
+        }
         ColumnLayout {
             anchors.centerIn: parent
             width: parent.width
@@ -743,6 +934,8 @@ Item {
                 color: root.widgetAccent
                 font.family: Theme.fontMono
                 font.pixelSize: root.fs(28)
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: Theme.fsXs
                 font.weight: Theme.fwHeading
             }
             Text {
@@ -751,6 +944,7 @@ Item {
                 visible: root.wCfg.showDate !== false
                 textFormat: Text.PlainText
                 text: I18n.fmtDate(clockRoot.nowDt, "weekdayDayMonth")
+                elide: Text.ElideRight
                 color: Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: root.fs(Theme.fsSm)
@@ -761,6 +955,7 @@ Item {
                 visible: String(root.wCfg.greeting || "").length > 0
                 textFormat: Text.PlainText
                 text: String(root.wCfg.greeting || "")
+                elide: Text.ElideRight
                 color: Theme.textDim
                 font.family: Theme.fontUi
                 font.pixelSize: root.fs(Theme.fsXs)
@@ -798,19 +993,22 @@ Item {
         }
         Text {
             visible: ftCol.active
+            Layout.fillWidth: true
             textFormat: Text.PlainText
             objectName: "studio-timer-elapsed"
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: Theme.fsXs
             text: ftCol.active ? I18n.fmtElapsed(I18n.elapsedAt(ftCol.rt, ftCol.nowMs)) : ""
             color: root.widgetAccent; font.family: Theme.fontMono; font.pixelSize: root.fs(22); font.weight: Theme.fwHeading
         }
         RowLayout {
             Layout.fillWidth: true; spacing: Theme.spXs
-            PillButton {
+            WidgetAction {
                 visible: ftCol.active; small: true; primary: true; solid: Style.fills
                 text: I18n.t("traymenu.stopTimer")
                 onClicked: { AppController.stopTaskTimer(String(ftCol.rt.id), String(ftCol.rt.profileId || "")); root.revBump(); }
             }
-            PillButton {
+            WidgetAction {
                 visible: !ftCol.active && root.wCfg.showIdlePicker !== false; small: true; primary: true; solid: Style.fills
                 id: startTimer
                 objectName: "studio-start-timer"
@@ -820,7 +1018,7 @@ Item {
                     id: timerPicker
                     openOnly: true
                     onPicked: id => {
-                        AppController.startTaskTimer(id);
+                        TaskTimer.request(ftCol.Window.window, id, false);
                         root.revBump();
                     }
                 }
@@ -831,10 +1029,12 @@ Item {
     }
 
     // ── 8. Week strip ──
-    readonly property Component miniCalendarBody: RowLayout {
+    readonly property Component miniCalendarBody: GridLayout {
         id: strip
         anchors.fill: parent
-        spacing: Theme.sp2xs
+        columns: strip.width < Theme.px(160) ? 4 : 7
+        columnSpacing: Theme.sp2xs
+        rowSpacing: Theme.sp2xs
         readonly property var weekLoads: {
             if (root.rev < 0) return [];
             const t = AppController.today;
@@ -856,9 +1056,23 @@ Item {
                 border.color: isToday || dayHit.hovered ? root.widgetAccent : Theme.border
                 Column {
                     anchors.centerIn: parent
+                    width: parent.width
                     spacing: Theme.sp2xs
                     Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
+                        visible: dayCell.height >= Theme.px(62) && dayCell.width >= Theme.px(25)
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
+                        text: I18n.dayName(dayCell.day.getDay())
+                        color: dayCell.isToday ? root.widgetAccent : Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: root.fs(Theme.fsXs)
+                    }
+                    Text {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: Theme.fsXs
                         text: dayCell.day.getDate()
                         color: dayCell.isToday ? root.widgetAccent : Theme.text
                         font.family: Theme.fontMono
@@ -866,9 +1080,13 @@ Item {
                         font.weight: Theme.fwHeading
                     }
                     Text {
-                        visible: root.wCfg.showDots !== false
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: dayCell.modelData.taskCount || "·"
+                        visible: root.wCfg.showDots !== false && dayCell.height >= Theme.px(40)
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: Math.max(10, Theme.fsXs - 3)
+                        text: dayCell.modelData.taskCount ? String(dayCell.modelData.taskCount) : "·"
+                        elide: Text.ElideRight
                         color: Theme.textDim
                         font.family: Theme.fontMono
                         font.pixelSize: root.fs(Theme.fsXs)
@@ -878,10 +1096,7 @@ Item {
                     id: dayHit
                     objectName: "studio-week-" + Qt.formatDate(dayCell.day, "yyyy-MM-dd")
                     label: I18n.fmtDate(dayCell.day,"dayMonth") + " · " + I18n.t("ws.widget.plannedCount").arg(dayCell.modelData.taskCount || 0)
-                    onActivated: {
-                        AppController.selectedDate = dayCell.day;
-                        AppController.currentView = "day";
-                    }
+                    onActivated: root.openDayRequested(dayCell.day)
                 }
             }
         }
@@ -891,9 +1106,10 @@ Item {
     readonly property Component pulseBody: GridLayout {
         id: pulseGrid
         anchors.fill: parent
-        columns: String(root.wCfg.layoutMode || "grid") === "row" ? Math.max(1, Math.min(5,Math.floor(width/Theme.px(78)))) : 2
+        readonly property bool compact: width < Theme.px(158)
+        columns: compact ? 1 : String(root.wCfg.layoutMode || "grid") === "row" ? Math.max(1, Math.min(5,Math.floor(width/Theme.px(78)))) : 2
         columnSpacing: Theme.spSm
-        rowSpacing: Theme.spSm
+        rowSpacing: compact ? Theme.sp2xs : Theme.spSm
         readonly property var counts: root.summary
         Repeater {
             model: [
@@ -913,24 +1129,32 @@ Item {
                 implicitHeight: Theme.px(44)
                 radius: Theme.radiusMd
                 color: Theme.bg2
-                Column {
+                GridLayout {
                     anchors.centerIn: parent
-                    width: parent.width - Theme.spXs
+                    width: parent.width - 2 * Theme.spXs
+                    columns: pulseGrid.compact ? 2 : 1
+                    columnSpacing: Theme.spXs
+                    rowSpacing: 0
                     Text {
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
+                        Layout.fillWidth: !pulseGrid.compact
+                        Layout.maximumWidth: pulseGrid.compact ? parent.width * 0.47 : parent.width
+                        horizontalAlignment: pulseGrid.compact ? Text.AlignLeft : Text.AlignHCenter
                         text: String(metric.modelData.value || 0)
                         elide: Text.ElideRight
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: Theme.fsXs
                         color: metric.modelData.key === "overdue" && Number(metric.modelData.value) > 0 ? Theme.danger : root.widgetAccent
                         font.family: Theme.fontMono
-                        font.pixelSize: root.fs(Theme.fsLg)
+                        font.pixelSize: root.fs(pulseGrid.compact ? Theme.fsSm : Theme.fsLg)
                         font.weight: Theme.fwHeading
                     }
                     Text {
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
+                        Layout.fillWidth: true
+                        horizontalAlignment: pulseGrid.compact ? Text.AlignRight : Text.AlignHCenter
                         text: I18n.t("ws.pulse." + metric.modelData.key)
                         elide: Text.ElideRight
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: Math.max(10, Theme.fsXs - 2)
                         color: Theme.textDim
                         font.pixelSize: root.fs(Theme.fsXs)
                     }
@@ -951,34 +1175,45 @@ Item {
         readonly property int targetVal: Math.max(1, Number(root.wCfg.target || 5))
         readonly property real pct: Math.max(0.0, Math.min(1.0, currentVal / targetVal))
 
-        RowLayout {
+        GridLayout {
             anchors.centerIn: parent
-            spacing: Theme.spMd
+            readonly property bool vertical: ringItem.width < Theme.px(184) && ringItem.height >= Theme.px(112)
+            columns: vertical ? 1 : 2
+            width: Math.min(ringItem.width, Theme.px(240))
+            rowSpacing: Theme.spXs
+            columnSpacing: Theme.spSm
             Item {
-                Layout.preferredWidth: Theme.px(74); Layout.preferredHeight: Theme.px(74)
+                id: ring
+                visible: ringItem.width >= Theme.px(126) || parent.vertical
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredWidth: Math.min(Theme.px(74), ringItem.height - (parent.vertical ? Theme.px(54) : 0))
+                Layout.preferredHeight: Layout.preferredWidth
+                readonly property real mid: width / 2
                 Shape {
                     anchors.fill: parent
                     preferredRendererType: Shape.CurveRenderer
                     ShapePath {
-                        strokeColor: Theme.border; strokeWidth: 7; fillColor: "transparent"
-                        PathAngleArc { centerX: 37; centerY: 37; radiusX: 30; radiusY: 30; startAngle: -90; sweepAngle: 360 }
+                        strokeColor: Theme.border; strokeWidth: ring.mid * 0.18; fillColor: "transparent"
+                        PathAngleArc { centerX: ring.mid; centerY: ring.mid; radiusX: ring.mid * 0.82; radiusY: ring.mid * 0.82; startAngle: -90; sweepAngle: 360 }
                     }
                     ShapePath {
-                        strokeColor: root.widgetAccent; strokeWidth: 7; fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                        PathAngleArc { centerX: 37; centerY: 37; radiusX: 30; radiusY: 30; startAngle: -90; sweepAngle: Math.round(360 * ringItem.pct) }
+                        strokeColor: root.widgetAccent; strokeWidth: ring.mid * 0.18; fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                        PathAngleArc { centerX: ring.mid; centerY: ring.mid; radiusX: ring.mid * 0.82; radiusY: ring.mid * 0.82; startAngle: -90; sweepAngle: Math.round(360 * ringItem.pct) }
                     }
                 }
                 Text {
                     anchors.centerIn: parent
                     textFormat: Text.PlainText
+                    visible: implicitWidth < ring.width * 0.75
                     text: Math.round(ringItem.pct * 100) + "%"
                     color: Theme.text; font.family: Theme.fontMono; font.pixelSize: root.fs(Theme.fsMd); font.weight: Theme.fwHeading
                 }
             }
             ColumnLayout {
+                Layout.fillWidth: true
                 spacing: Theme.sp2xs
-                Text { textFormat: Text.PlainText; text: ringItem.currentVal + " / " + ringItem.targetVal; color: root.widgetAccent; font.family: Theme.fontMono; font.pixelSize: root.fs(Theme.fsLg); font.weight: Theme.fwHeading }
-                Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.m." + (String(root.wCfg.metric || "doneToday") === "p0p1Open" ? "p0p1" : String(root.wCfg.metric || "doneToday"))); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: root.fs(Theme.fsXs) }
+                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; textFormat: Text.PlainText; text: ringItem.currentVal + " / " + ringItem.targetVal; color: root.widgetAccent; font.family: Theme.fontMono; font.pixelSize: root.fs(Theme.fsLg); font.weight: Theme.fwHeading }
+                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; textFormat: Text.PlainText; text: String(root.wCfg.subtitle || "") || I18n.t("ws.insp.m." + (String(root.wCfg.metric || "doneToday") === "p0p1Open" ? "p0p1" : String(root.wCfg.metric || "doneToday"))); color: Theme.textMuted; font.family: Theme.fontUi; font.pixelSize: root.fs(Theme.fsXs) }
             }
         }
     }
@@ -997,8 +1232,10 @@ Item {
         }
         Text {
             visible: root.wCfg.showBranchCount !== false
+            Layout.fillWidth: true
             textFormat: Text.PlainText
             text: I18n.t("ws.widget.gitBranches").arg(gsCol.branchTasks)
+            wrapMode: Text.Wrap
             color: root.widgetAccent; font.family: Theme.fontUi; font.pixelSize: root.fs(Theme.fsSm)
         }
         Text {
@@ -1012,7 +1249,7 @@ Item {
             color: gsCol.st.syncing ? Theme.textMuted : Theme.warning
             font.pixelSize: root.fs(Theme.fsXs)
         }
-        PillButton {
+        WidgetAction {
             visible: root.wCfg.showSyncBtn !== false
             small: true
             primary: true
@@ -1048,7 +1285,7 @@ Item {
                 Component.onDestruction: scratchBinding.flush()
             }
         }
-        PillButton {
+        WidgetAction {
             visible: root.wCfg.showExtract !== false
             small: true; text: I18n.t("companion.extractTasks")
             onClicked: scratchBinding.extract()
@@ -1072,8 +1309,16 @@ Item {
             const m = AppController.notes;
             return String(m.data(m.index(row,0),m.roleOf("title")) || chosenNoteId);
         }
+        readonly property string source: root.inViewport && root.rev >= 0 && row >= 0
+                                       ? AppController.noteBody(chosenNoteId) : ""
+        readonly property bool repeatsTitle: {
+            if (!source.startsWith("# ") && !source.startsWith("#\t")) return false;
+            const end = source.indexOf("\n");
+            return (end < 0 ? source.slice(2) : source.slice(2, end)).trim() === title.trim();
+        }
         Text {
-            visible: noteWidgetCol.row >= 0
+            objectName: "studio-note-title"
+            visible: noteWidgetCol.row >= 0 && !noteWidgetCol.repeatsTitle
             Layout.fillWidth: true
             elide: Text.ElideRight
             textFormat: Text.PlainText
@@ -1082,28 +1327,66 @@ Item {
             font.weight: Theme.fwHeading
             font.pixelSize: root.fs(Theme.fsSm)
         }
+        Loader {
+            objectName: "studio-note-preview-loader"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: noteWidgetCol.row >= 0
+            active: visible && root.inViewport
+            asynchronous: true
+            sourceComponent: Item {
+                MdDocument {
+                    id: pinnedDoc
+                    allowRemoteImages: false
+                    imageBaseDir: AppController.dataDir + "/attachments"
+                    palette: Theme.mdPalette
+                    ticketTitles: AppController.taskTitles
+                    text: noteWidgetCol.source
+                }
+                MdView {
+                    id: pinnedView
+                    objectName: "studio-note-preview"
+                    width: parent.width / scale
+                    height: parent.height / scale
+                    transformOrigin: Item.TopLeft
+                    scale: Math.max(0.1, root.fontScale)
+                    document: pinnedDoc
+                    headingRules: false
+                    scrollCue: true
+                    onSourceRequested: line => root.openNoteRequested(noteWidgetCol.chosenNoteId, line)
+                    onInternalLinkActivated: (kind, target) => {
+                        if (kind === "note" && target.startsWith("#")) {
+                            const heading = target.slice(1).split("|")[0];
+                            const offset = AppController.noteHeadingOffset(pinnedDoc.text, heading);
+                            if (offset >= 0) pinnedView.positionViewAtIndex(
+                                pinnedDoc.rowForLine(pinnedDoc.lineForPosition(offset)), ListView.Beginning);
+                            else AppController.showToast(I18n.t("notes.link.noNote").arg(target));
+                            return;
+                        }
+                        root.internalLinkActivated(kind, target);
+                    }
+                }
+            }
+        }
         QQC.ScrollView {
             id: noteScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            visible: noteWidgetCol.row >= 0 || !!noteWidgetCol.chosenNoteId
+            visible: noteWidgetCol.row < 0 && !!noteWidgetCol.chosenNoteId
             contentWidth: availableWidth
             QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
             SelectableText {
                 width: noteScroll.availableWidth
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.Wrap
-                text: {
-                    return root.rev >= 0 && noteWidgetCol.row >= 0 ? AppController.noteBody(noteWidgetCol.chosenNoteId)
-                         : noteWidgetCol.elsewhere ? I18n.t("ws.pin.elsewhere").arg(noteWidgetCol.owner.name)
-                                                   : I18n.t("ws.widget.missingNote");
-                }
+                text: noteWidgetCol.elsewhere ? I18n.t("ws.pin.elsewhere").arg(noteWidgetCol.owner.name)
+                                              : I18n.t("ws.widget.missingNote")
                 color: Theme.textMuted
                 font.pixelSize: root.fs(Theme.fsSm)
             }
         }
-        PillButton {
+        WidgetAction {
             id: pinNote
             objectName: "studio-pin-note"
             small: true
@@ -1111,7 +1394,7 @@ Item {
                                          : noteWidgetCol.row >= 0 ? I18n.t("companion.openInNotes") : notePicker.title
             onClicked: {
                 if (noteWidgetCol.elsewhere) root.switchProfileRequested(noteWidgetCol.owner.profileId);
-                else if (noteWidgetCol.row >= 0) root.openNoteRequested(noteWidgetCol.chosenNoteId);
+                else if (noteWidgetCol.row >= 0) root.openNoteRequested(noteWidgetCol.chosenNoteId, -1);
                 else notePicker.showAt(pinNote);
             }
             WorkItemPicker {
@@ -1154,6 +1437,7 @@ Item {
             onPersonRequested: id => AppController.openPersonCard(id)
             onPersonEditRequested: id => root.personEditRequested(id)
             onPersonAddRequested: root.personAddRequested()
+            onTaskRequested: id => root.openTaskRequested(id)
         }
     }
 
@@ -1176,6 +1460,24 @@ Item {
             objectName: "studio-action-button"
             anchors.centerIn: parent
             width: Math.min(parent.width, Math.max(Theme.px(110), implicitWidth))
+            height: Math.min(implicitHeight, parent.height)
+            small: parent.width < Theme.px(158) || parent.height < Theme.px(32)
+            leftPadding: small ? Theme.spXs : Theme.spXl
+            rightPadding: leftPadding
+            readonly property bool iconOnly: width < Theme.px(72)
+            Binding { target: action.contentItem; property: "visible"; value: !action.iconOnly }
+            Binding { target: action.contentItem; property: "elide"; value: Text.ElideRight }
+            Binding { target: action.contentItem; property: "fontSizeMode"; value: Text.HorizontalFit }
+            Binding { target: action.contentItem; property: "minimumPixelSize"; value: Theme.fsXs }
+            Icon {
+                visible: action.iconOnly
+                anchors.centerIn: parent
+                size: Math.min(Theme.fsLg, action.width, action.height)
+                color: action.solid ? Theme.bg : Theme.buttonTextPrimary
+                name: action.kind === "task.new" ? "plus" : action.kind === "dailyNote" ? "pen"
+                    : action.kind === "openUrl" ? "link" : action.kind === "openView" ? "columns"
+                    : action.kind === "sync.git" ? "branch" : action.kind === "theme.toggle" ? "sun" : "info"
+            }
             readonly property string kind: String(root.wCfg.action || "task.new")
             readonly property string destination: {
                 const raw = String(root.wCfg.target || "").trim();
@@ -1189,7 +1491,7 @@ Item {
             primary: root.wCfg.buttonStyle !== "secondary"
             solid: primary && Style.fills
             enabled: valid && !sync.syncing
-            actionHint: valid ? destination || text : I18n.t("ws.links.invalid")
+            actionHint: valid && destination && destination !== text ? text + " · " + destination : text
             text: {
                 if (!valid) return I18n.t("ws.links.invalid");
                 if (sync.syncing) return I18n.t("sidebar.sync.syncing");
@@ -1206,10 +1508,10 @@ Item {
             onClicked: {
                 if (!enabled) return;
                 switch (kind) {
-                case "task.new": root.newTaskInStatusRequested("todo"); break;
+                case "task.new": root.newTaskInStatusRequested(AppController.defaultTaskStatus()); break;
                 case "dailyNote": {
                     const nid = AppController.openDailyNote();
-                    if (nid) root.openNoteRequested(nid);
+                    if (nid) root.openNoteRequested(nid, -1);
                     break;
                 }
                 case "sync.git":
@@ -1241,11 +1543,12 @@ Item {
                     required property var modelData
                     objectName: "studio-link-" + target
                     readonly property string target: String((modelData && modelData.target) || "")
-                    enabled: !!Workspace.linkInfo(target)
+                    readonly property var destination: Workspace.linkInfo(target)
+                    enabled: !!destination
                     width: Math.min(implicitWidth, linksView.availableWidth)
                     small: true
                     text: enabled ? Workspace.linkLabel(modelData) : I18n.t("ws.links.invalid")
-                    actionHint: enabled ? target : I18n.t("ws.links.invalid")
+                    actionHint: destination && destination.label !== text ? destination.label : ""
                     onClicked: root.follow(target)
                 }
             }
@@ -1253,49 +1556,115 @@ Item {
     }
 
     // ── 18. banner ──
-    readonly property Component bannerBody: QQC.TextArea {
-        id: bannerBodyField
-        Keys.onPressed: (event) => { DesktopKeys.atEdge(bannerBodyField, event); }
-        QQC.ContextMenu.menu: TextEditMenu { editor: bannerBodyField }
+    readonly property Component bannerBody: QQC.ScrollView {
+        id: bannerScroll
         anchors.fill: parent
-        readOnly: !Workspace.editMode
-        text: String(root.wCfg.body || "")
-        placeholderText: Workspace.editMode ? I18n.t("ws.widget.banner.bodyPh") : ""
-        placeholderTextColor: Theme.textDim
-        color: Theme.textMuted
-        font.family: Theme.fontUi
-        font.pixelSize: root.fs(Theme.fsMd)
-        wrapMode: TextEdit.Wrap
-        background: Item {}
-        onEditingFinished: Workspace.updateWidget(root.pageId, root.wId, { config: { body: bannerBodyField.text } })
+        clip: true
+        contentWidth: availableWidth
+        QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
+        SelectableText {
+            objectName: "studio-banner-text"
+            width: bannerScroll.availableWidth
+            textFormat: TextEdit.PlainText
+            text: String(root.wCfg.body || "")
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: root.fs(Theme.fsMd)
+            wrapMode: TextEdit.Wrap
+        }
     }
 
     // ── 19. imageWidget ──
     readonly property Component imageWidgetBody: Item {
+        id: imageHost
         anchors.fill: parent
+        readonly property bool circle: !!root.wCfg.circleFrame
         Rectangle {
-            anchors.fill: parent
-            radius: root.wCfg.circleFrame ? Math.min(width, height) / 2 : Theme.radiusMd
+            anchors.centerIn: parent
+            width: imageHost.circle ? Math.min(parent.width, parent.height) : parent.width
+            height: imageHost.circle ? width : parent.height
+            radius: imageHost.circle ? width / 2 : Theme.radiusMd
             color: Theme.bg2
             clip: true
             Image {
                 anchors.fill: parent
                 id: artwork
-                visible: status === Image.Ready
+                visible: status === Image.Ready && !imageHost.circle
                 source: AppController.workspaceImageSource(String(root.wCfg.imageUrl || ""))
                 fillMode: String(root.wCfg.fit || "cover") === "contain" ? Image.PreserveAspectFit : Image.PreserveAspectCrop
                 asynchronous: true
             }
+            // Rectangle.clip clips to a box. Draw a circular crop on demand,
+            // including with the software renderer used for remote desktops.
+            Loader {
+                anchors.fill: parent
+                active: imageHost.circle && artwork.status === Image.Ready
+                sourceComponent: Canvas {
+                    id: circle
+                    objectName: "studio-round-image"
+                    readonly property url source: artwork.source
+                    readonly property bool fit: artwork.fillMode === Image.PreserveAspectFit
+                    onSourceChanged: if (available && source.toString()) loadImage(source)
+                    onAvailableChanged: if (available && source.toString()) loadImage(source)
+                    onImageLoaded: requestPaint()
+                    onFitChanged: requestPaint()
+                    onPaint: {
+                        if (!isImageLoaded(source) || width <= 0 || height <= 0) return;
+                        const ctx = getContext("2d");
+                        const w = artwork.sourceSize.width, h = artwork.sourceSize.height;
+                        if (w <= 0 || h <= 0) return;
+                        ctx.clearRect(0, 0, width, height);
+                        ctx.save();
+                        ctx.beginPath();
+                        ctx.arc(width / 2, height / 2, width / 2, 0, Math.PI * 2);
+                        ctx.clip();
+                        const scale = width / (fit ? Math.max(w, h) : Math.min(w, h));
+                        ctx.drawImage(source, (width - w * scale) / 2, (height - h * scale) / 2, w * scale, h * scale);
+                        ctx.restore();
+                    }
+                }
+            }
             Column {
                 visible: artwork.status === Image.Null || artwork.status === Image.Error
                 anchors.centerIn: parent; spacing: Theme.spXs
-                Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "sun"; size: Theme.px(24); color: Theme.textDim }
-                Text { textFormat: Text.PlainText; width: Math.max(12, parent.parent.width-Theme.spMd); wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; text: I18n.t(artwork.status === Image.Error ? "ws.file.missingWidget" : "ws.widget.pickImageHint"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: root.fs(Theme.fsXs) }
+            Icon {
+                visible: !imageLabel.visible || imageHost.height >= Theme.px(88)
+                anchors.horizontalCenter: parent.horizontalCenter
+                name: "sun"
+                size: Math.min(Theme.px(24), imageHost.width, imageHost.height)
+                color: imageInput.hovered ? Theme.accentStrong : Theme.textDim
+            }
+            Text {
+                id: imageLabel
+                visible: imageHost.width >= Theme.px(84) && imageHost.height >= Theme.px(60)
+                textFormat: Text.PlainText
+                width: Math.max(12, imageHost.width - Theme.spMd)
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                horizontalAlignment: Text.AlignHCenter
+                text: I18n.t(artwork.status === Image.Error || !!root.wCfg.imageUrl ? "ws.file.missingWidget" : "ws.widget.pickImageHint")
+                color: imageInput.hovered ? Theme.accentStrong : Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: root.fs(Theme.fsSm)
+            }
+            }
+            ClickArea {
+                id: imageInput
+                objectName: "studio-set-image"
+                visible: artwork.status === Image.Null || artwork.status === Image.Error
+                enabled: !Workspace.fileBusy && !Workspace.editMode
+            label: imageLabel.text
+            showTip: !imageLabel.visible || imageLabel.truncated
+                onActivated: Workspace.chooseImage(root.pageId, root.wId)
             }
             Rectangle {
                 visible: String(root.wCfg.caption || "").length > 0
                 anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                 height: capT.implicitHeight + 2 * Theme.spXs
+                anchors.leftMargin: imageHost.circle ? parent.width * 0.14 : 0
+                anchors.rightMargin: anchors.leftMargin
+                anchors.bottomMargin: imageHost.circle ? parent.height * 0.16 : 0
                 color: Theme.withAlpha(Theme.scrim, 0.65)
                 Text { id: capT; anchors.centerIn: parent; width: Math.max(12, parent.width-Theme.spSm); horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; textFormat: Text.PlainText; text: String(root.wCfg.caption || ""); color: Theme.textOn(Theme.scrim); font.family: Theme.fontUi; font.pixelSize: root.fs(Theme.fsXs) }
             }
@@ -1316,11 +1685,11 @@ Item {
         Rectangle {
             visible: String(root.wCfg.label || "").length > 0
             anchors.centerIn: parent
-            implicitWidth: divLab.implicitWidth + 2 * Theme.spSm
+            width: Math.min(parent.width, divLab.implicitWidth + 2 * Theme.spSm)
             implicitHeight: divLab.implicitHeight + 2
             radius: Theme.radiusSm
             color: Theme.panel
-            Text { id: divLab; anchors.centerIn: parent; textFormat: Text.PlainText; text: String(root.wCfg.label || ""); color: Theme.textMuted; font.family: Theme.fontUi; font.pixelSize: root.fs(Theme.fsXs) }
+            Text { id: divLab; anchors.centerIn: parent; width: Math.max(1,parent.width-2*Theme.spSm); elide: Text.ElideRight; textFormat: Text.PlainText; text: String(root.wCfg.label || ""); color: Theme.textMuted; font.family: Theme.fontUi; font.pixelSize: root.fs(Theme.fsXs) }
         }
     }
 }

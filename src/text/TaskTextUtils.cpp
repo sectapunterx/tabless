@@ -214,7 +214,7 @@ QString slugifyPersonName(QStringView name) {
     return QString(firstAscii.front()) + QChar('.') + lastAscii;
 }
 
-TaskMeta extractMeta(QStringView raw, bool keepTicketKey) {
+TaskMeta extractMeta(QStringView raw, bool keepTicketKey, bool literal) {
   TaskMeta out;
   QString text = raw.toString();
 
@@ -229,11 +229,21 @@ TaskMeta extractMeta(QStringView raw, bool keepTicketKey) {
   QString rest;
   for(int nl = text.indexOf(QChar(u'\n')); nl >= 0; nl = text.indexOf(QChar(u'\n'))) {
     if(!text.left(nl).trimmed().isEmpty()) {
-      rest = text.mid(nl + 1).trimmed();
+      rest = text.mid(nl + 1);
+      if(!literal) {
+        rest = rest.trimmed();
+      }
       text.truncate(nl);
       break;
     }
     text.remove(0, nl + 1);
+  }
+
+  if(literal) {
+    out.title = text.trimmed();
+    out.head = text;
+    out.desc = rest;
+    return out;
   }
 
   // 1. "// comment" → desc. Split on the first occurrence outside a URL:

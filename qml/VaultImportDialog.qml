@@ -44,6 +44,7 @@ QQC.Dialog {
         root.open();
     }
     function showReport(exported) {
+        if (exported.profileId && exported.profileId !== AppController.activeProfileId) return;
         root.report = true;
         root.choices = ({});
         viewport.contentY = 0;
@@ -64,6 +65,7 @@ QQC.Dialog {
         fileFilter.clear();
         viewport.contentY = 0;
         root.request = AppController.requestVaultPreview(root.folder, root.relocatedFrom);
+        if (!root.request) root.failed(I18n.t("notes.vault.reload"));
     }
     function choose(op: string, path: string): void {
         if (!root.choosing) return;
@@ -160,6 +162,13 @@ QQC.Dialog {
         if (root.request) AppController.cancelVaultRequest(root.request);
         root.request = "";
         root.reading = false;
+    }
+    onClosed: {
+        root.summary = ({});
+        root.folder = "";
+        root.targetProfile = "";
+        root.relocatedFrom = "";
+        fileFilter.clear();
     }
     focus: true
     onOpened: root.focusPicker()

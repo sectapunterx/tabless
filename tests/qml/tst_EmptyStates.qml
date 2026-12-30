@@ -164,6 +164,8 @@ TestCase {
                 const key = findChild(tray, "undated-key-EMPTY-LATER");
                 return key && key.activeFocus;
             }, 2000, "opening from the calendar puts the keyboard on the first task");
+            keyClick(Qt.Key_Return);
+            compare(tray.armedId, "EMPTY-LATER");
             compare(meetings, 1);
         } finally {
             AppController.setShortcut("cal.newEvent", saved);
@@ -172,6 +174,35 @@ TestCase {
             AppController.deleteProfile(pid);
             AppController.activeProfileId = prev;
         }
+    }
+
+    function test_calendar_tray_refresh_keeps_the_task_or_the_search_field_focused() {
+        const tray = make('import TodoCpp; UndatedTray { anchors.fill: parent; includeUndated: false }');
+        const rows = [];
+        for (let i = 0; i < 42; ++i)
+            rows.push({ id: "TRAY-" + i, title: "Handle item " + i, category: "todo" });
+        tray.deadlineItems = rows;
+        const field = findChild(tray, "undated-tray-find");
+        tryVerify(() => field.visible && field.width > 0);
+        verify(tray.focusRow(2));
+        tray.deadlineItems = rows.slice().reverse();
+        const list = findChild(tray, "undated-tray-list");
+        tryVerify(() => {
+            const row = list.currentItem;
+            if (!row || row.taskId !== "TRAY-2" || list.height < row.height) return false;
+            const y = row.mapToItem(list, 0, 0).y;
+            return y >= -1 && y + row.height <= list.height + 1;
+        }, 2000, "the current task should be visible after the first layout");
+        keyClick(Qt.Key_Return);
+        compare(tray.armedId, "TRAY-2", "Enter must act on the original task after a reorder");
+        keyClick(Qt.Key_Down);
+        keyClick(Qt.Key_Return);
+        compare(tray.armedId, "TRAY-1", "Down follows the new row order");
+
+        field.forceActiveFocus();
+        tray.deadlineItems = rows;
+        waitForRendering(tray);
+        verify(field.activeFocus, "a refreshed list cannot take focus out of search");
     }
 
     function test_board() {
@@ -210,6 +241,48 @@ TestCase {
         }
     }
 
+    function test_board_empty_state_reads_the_actual_column_filters() {
+        const owner = AppController.activeProfileId;
+        const blank = AppController.createProfile("Empty filter");
+        const pid = AppController.createProfile("Filtered done");
+        try {
+            const task = AppController.newTaskDraft("done");
+            task.title = "Closed release";
+            task.priority = "P0";
+            verify(AppController.saveTask(task));
+            const b = make('import TodoCpp; KanbanBoard { anchors.fill: parent }');
+            b.searchText = "is:open";
+            b.prioritiesFilter = {P0:true};
+            const empty = findChild(b, "board-empty-state");
+            const done = () => {
+                for (let i = 0; i < AppController.statuses.length; ++i) {
+                    const col = b.columnAt(i);
+                    if (col && col.isDone && col.visibleCount > 0) return col;
+                }
+                return null;
+            };
+            tryVerify(() => !!done());
+            compare(b.nothingFound, false);
+            verify(!empty.visible);
+            b.searchText = "is:open Closed";
+            tryVerify(() => b.nothingFound && empty.visible);
+            b.searchText = "is:done";
+            tryVerify(() => !b.nothingFound && !!done());
+            b.prioritiesFilter = {P1:true};
+            tryVerify(() => b.nothingFound);
+            b.prioritiesFilter = {};
+            tryVerify(() => !b.nothingFound);
+            AppController.activeProfileId = blank;
+            tryVerify(() => b.nothingFound);
+            AppController.activeProfileId = pid;
+            tryVerify(() => !b.nothingFound && !!done());
+        } finally {
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(pid);
+            AppController.deleteProfile(blank);
+        }
+    }
+
     // FUNC-1: a search that hides every card says so once, for the board,
     // like the other views — not "Nothing here yet" in every column, nor an
     // invitation to drag a card into a column the search emptied.
@@ -241,14 +314,11 @@ TestCase {
             })(b);
             verify(cols.length > 0);
             for (const c of cols) verify(!c.parent.visible, "a column still says it is empty");
-            // A search that matches some cards: the board state goes, and the
-            // columns it emptied say nothing matches, with no drag invitation.
+            // The column counts already say zero. No repeated empty messages
+            // under every other column while one matching card is visible.
             b.searchText = "func1 probe";
             tryVerify(() => !s.visible, 2000);
-            for (const c of cols) if (c.parent.visible) {
-                compare(c.title, I18n.t("view.empty.noMatch.title"));
-                compare(c.line, "");
-            }
+            for (const c of cols) verify(!c.parent.visible, "repeated empty result in a filtered column");
         } finally {
             AppController.deleteTask("EMPTY-FUNC1");
             AppController.clearPendingUndo();

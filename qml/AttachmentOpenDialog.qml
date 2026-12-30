@@ -13,16 +13,23 @@ QQC.Dialog {
     onOpened: safeCancel.forceActiveFocus(Qt.TabFocusReason)
     property string attId: ""
     property string attName: ""
+    property string owner: ""
     function ask(id, name) {
+        confirm.owner = AppController.activeProfileId;
         confirm.attId = id;
         confirm.attName = name;
         confirm.open();
+    }
+    Connections {
+        target: AppController
+        enabled: confirm.visible
+        function onActiveProfileChanged() { if (confirm.owner !== AppController.activeProfileId) confirm.close(); }
     }
     modal: true
     QQC.Overlay.modal: ModalScrim {}
     parent: QQC.Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(460, (parent ? parent.width : 460) - 2 * Theme.sp3xl)
+    width: Theme.popupWidth(Theme.px(460), QQC.Overlay.overlay)
     padding: Theme.inset
     title: I18n.t("att.confirm.title")
     background: ModalSurface {}
@@ -56,9 +63,11 @@ QQC.Dialog {
         }
         PillButton {
             objectName: "att-open-confirm-open"
+            enabled: confirm.owner === AppController.activeProfileId && !!confirm.attId
             text: I18n.t("att.confirm.open")
             danger: true
             onClicked: {
+                if (!confirm.visible || confirm.owner !== AppController.activeProfileId) return;
                 confirm.close();
                 AppController.openAttachment(confirm.attId, true, true);
             }

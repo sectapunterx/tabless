@@ -5,15 +5,51 @@
 #include <cstdint>
 #include <string_view>
 
-// Whether a command line is a command-line verb (`heap add …`, `heap now`) or a
-// window launch (`heap`, `heap --view board`). Decided before any Qt object
+// Whether a command line is a command-line verb (`tabless add …`, `tabless now`) or a
+// window launch (`tabless`, `tabless --view board`). Decided before any Qt object
 // exists — a verb runs without a GUI application — and shared with the
 // console front end on Windows (heap-cli.exe, which reads its wide command
 // line), so it is plain C++ over any character type.
 namespace heap::cli {
 
-inline constexpr std::array<std::string_view, 20> kVerbs = {
-    "add", "now", "status", "list", "today", "standup", "done", "open", "sched", "due", "est", "someday", "waits", "next", "timer", "focus", "note", "sync", "help", "version"};
+// One command catalogue for the console shim, process dispatch and IPC.
+enum class Verb : std::uint8_t {
+  Help,
+  Version,
+  Add,
+  Now,
+  Status,
+  List,
+  Today,
+  Standup,
+  Done,
+  Open,
+  Sched,
+  Due,
+  Est,
+  Someday,
+  Waits,
+  Next,
+  Timer,
+  Focus,
+  Note,
+  Log,
+  Seen,
+  Sync
+};
+
+struct VerbName {
+  const char* name;
+  Verb verb;
+};
+
+inline constexpr std::array<VerbName, 22> kVerbNames = {{
+    {"add", Verb::Add},         {"now", Verb::Now},         {"status", Verb::Status}, {"list", Verb::List},   {"today", Verb::Today},
+    {"standup", Verb::Standup}, {"done", Verb::Done},       {"open", Verb::Open},     {"sched", Verb::Sched}, {"due", Verb::Due},
+    {"est", Verb::Est},         {"someday", Verb::Someday}, {"waits", Verb::Waits},   {"next", Verb::Next},   {"timer", Verb::Timer},
+    {"focus", Verb::Focus},     {"note", Verb::Note},       {"log", Verb::Log},       {"seen", Verb::Seen},   {"sync", Verb::Sync},
+    {"help", Verb::Help},       {"version", Verb::Version},
+}};
 
 namespace detail {
 
@@ -34,24 +70,10 @@ bool equalsAscii(std::basic_string_view<CharT> arg, std::string_view ascii) {
 // launch may carry. Their value is never the verb.
 template<typename CharT>
 bool takesValue(std::basic_string_view<CharT> arg) {
-  static constexpr std::array<std::string_view, 17> kValued = {
-      "--data-dir",
-      "--title",
-      "--view",
-      "--profile",
-      "--status",
-      "--format",
-      "-platform",
-      "-platformpluginpath",
-      "-platformtheme",
-      "-plugin",
-      "-style",
-      "-stylesheet",
-      "-session",
-      "-display",
-      "-geometry",
-      "-qwindowgeometry",
-      "-qwindowtitle",
+  static constexpr std::array<std::string_view, 20> kValued = {
+      "--data-dir",  "--title",  "--page",    "--open-task",         "--open-task-profile", "--view",        "--profile",
+      "--status",    "--format", "-platform", "-platformpluginpath", "-platformtheme",      "-plugin",       "-style",
+      "-stylesheet", "-session", "-display",  "-geometry",           "-qwindowgeometry",    "-qwindowtitle",
   };
   return std::any_of(kValued.begin(), kValued.end(), [arg](std::string_view v) {
     return equalsAscii(arg, v);
@@ -62,7 +84,9 @@ bool takesValue(std::basic_string_view<CharT> arg) {
 // launch's mistake, not a mistyped verb.
 template<typename CharT>
 bool windowOnly(std::basic_string_view<CharT> arg) {
-  static constexpr std::array<std::string_view, 5> kWindow = {"--view", "--capture", "--minimized", "--smoke", "--perf-log"};
+  static constexpr std::array<std::string_view, 7> kWindow = {
+      "--view", "--capture", "--minimized", "--smoke", "--perf-log", "--open-task", "--open-task-profile"};
+  arg = arg.substr(0, arg.find(static_cast<CharT>('=')));
   return std::any_of(kWindow.begin(), kWindow.end(), [arg](std::string_view v) {
     return equalsAscii(arg, v);
   });
@@ -116,8 +140,8 @@ Invocation classify(const Range& args) {
     // "unknown command" instead of silently starting the window. A stray
     // word after a window option, a path or a URI stays the window's, which
     // refuses it as an unexpected argument.
-    const bool verb = std::any_of(kVerbs.begin(), kVerbs.end(), [arg](std::string_view v) {
-      return detail::equalsAscii(arg, v);
+    const bool verb = std::any_of(kVerbNames.begin(), kVerbNames.end(), [arg](const VerbName& v) {
+      return detail::equalsAscii(arg, v.name);
     });
     if(verb) {
       return Invocation::Command;

@@ -83,6 +83,34 @@ TestCase {
         compare(AppController.noteBody(noteId), "Approved text");
     }
 
+    function test_heatmap_keyboard_and_a_removed_task() {
+        makeProfile("Review");
+        const key = closeOne("Deployment");
+        const d = dialog();
+        const days = findChild(d, "retro-heatmap");
+        verify(!!days);
+        tryVerify(() => days.cells.length > 1 && days.width > 0);
+        days.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Home);
+        compare(days.current, 0);
+        keyClick(Qt.Key_Right);
+        compare(days.current, 1);
+        keyClick(Qt.Key_End);
+        compare(days.current, days.cells.length - 1);
+        keyClick(Qt.Key_Return);
+        compare(d.detailKind, "date");
+        compare(d.detailDate, days.cells[days.current].date);
+        const chosen = d.closedRows.find(t => t.id === key);
+        verify(!!chosen);
+        let opened = "";
+        d.taskActivated.connect(id => opened = id);
+        AppController.deleteTask(key);
+        d.openRow(chosen);
+        compare(opened, "");
+        verify(d.visible);
+        verify(!d.closedRows.find(t => t.id === key));
+    }
+
     function test_a_recurring_meeting_opens_the_selected_occurrence() {
         const profile = makeProfile("Team");
         const day = new Date();

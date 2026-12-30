@@ -182,6 +182,16 @@ TestCase {
             tryCompare(pop, "opened", true);
             const first = p.runKey;
             compare(pop.runKey, first);
+            const embedded = findChild(pop, "task-ci");
+            verify(embedded && embedded.visible && embedded.inspectFailure);
+            compare(embedded.runKey, first);
+            embedded.inspectedRun = first;
+            pop.close();
+            tryCompare(pop, "visible", false);
+            compare(embedded.inspectedRun, "");
+            pop.openAt(anchor, ids.one);
+            tryCompare(pop, "opened", true);
+            compare(embedded.runKey, first);
             AppController.ciJobsLoaded(ids.one, [{id:"55",name:"test",hasLog:true}], "");
             p.logJob = "55";
             AppController.ciLogLoaded(ids.one, "55", "ERROR old attempt", "");
@@ -211,6 +221,48 @@ TestCase {
             AppController.deleteProfile(imported);
             AppController.clearPendingUndo();
         }
+    }
+
+    function test_ci_excerpt_is_selectable_searchable_and_stays_plain_text() {
+        const panel = createTemporaryQmlObject('import TodoCpp; TaskCiPanel { width: 475; inspectFailure:true }', host);
+        panel.taskId = "fixture";
+        panel.visible = true;
+        AppController.ciJobsLoaded("fixture", [{id:"12",name:"build",hasLog:true}], "");
+        panel.logJob = "12";
+        const text = "running\n".repeat(26) + "FAILED: <input>\nend\n".repeat(4);
+        AppController.ciLogLoaded("fixture", "12", text, "");
+        const log = findChild(panel, "task-ci-log-lines");
+        const scroll = findChild(panel, "task-ci-log-view");
+        const bar = findChild(panel, "task-ci-log-find");
+        tryVerify(() => !!log && log.visible && log.width > 100 && scroll.contentY > 0);
+        compare(log.text, text);
+        compare(log.errorOffset, text.indexOf("FAILED"));
+        log.forceActiveFocus();
+        keySequence(StandardKey.SelectAll);
+        tryCompare(log, "selectedText", text);
+        log.deselect();
+        keySequence(StandardKey.Find);
+        tryCompare(bar, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(bar, "opened", false);
+        compare(panel.logJob, "12");
+        panel.openLog(panel.jobs[0]);
+        compare(panel.logJob, "");
+        compare(log.text, "");
+    }
+
+    function test_selecting_a_summary_ignores_the_previous_jobs_late_log() {
+        const p = createTemporaryQmlObject('import TodoCpp; TaskCiPanel { width: 360 }', host);
+        p.taskId = "fixture";
+        p.jobs = [{id:"12",name:"build",hasLog:true}, {id:"31",name:"lint",hasLog:false,summary:"Trailing whitespace"}];
+        p.logJob = "12";
+        p.logLoading = true;
+        p.openLog(p.jobs[1]);
+        compare(p.logJob, "31");
+        verify(!p.logLoading);
+        AppController.ciLogLoaded("fixture", "12", "other output", "");
+        compare(p.logText, "");
+        compare(p._openJob.summary, "Trailing whitespace");
     }
 
     function test_hidden_without_a_pipeline_and_fills_from_signals() {

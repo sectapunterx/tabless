@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import "DesktopKeys.js" as DesktopKeys
+import "TaskFormDraft.js" as Form
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
@@ -21,6 +22,7 @@ ColumnLayout {
     // Bumped by the document on every change to the tasks.
     property int rev: 0
     signal openTask(string id)
+    signal revealRequested(Item field)
     // Tab / Shift+Tab in the add field: the document moves the keyboard on.
     signal tabOut(bool forward)
 
@@ -28,19 +30,56 @@ ColumnLayout {
     // the editing row mounted across timer ticks and incoming tracker data.
     property var items: []
     property var _rowOrigin: ({})
+    property var _rowForm: null
+    property string _rowDraft: ""
     property bool _finishing: false
     function reloadItems() {
         if (root._editId || root._finishing) return;
         root.items = root.taskId ? AppController.taskChecklist(root.taskId) : [];
     }
     onRevChanged: root.reloadItems()
-    function startEdit(id: string) {
+    function startEdit(id: string, resume) {
         if (!root._here || root._editId) return;
         const row = root.items.find(item => item.id === id);
         if (!row) return;
         root._rowOrigin = Object.assign({}, root.planInput,
             { itemId: id, itemText: row.text, cardId: row.cardId || "" });
+        root._rowForm = Form.context(AppController, root.taskId, "checkrow", id);
+        const draft = Form.snapshot(AppController, root._rowForm);
+        root._rowDraft = draft.text || row.text;
+        const stamp = Qt.md5(JSON.stringify([row.text, row.cardId || ""]));
+        if (draft.origin && draft.origin !== stamp && resume !== stamp) {
+            resumeRow.stamp = stamp;
+            resumeRow.open();
+            return;
+        }
         root._editId = id;
+    }
+    SmallDialog {
+        id: resumeRow
+        objectName: "cl-resume-row"
+        property string stamp: ""
+        title: I18n.t("ticket.step.changed")
+        fact: root._rowDraft
+        buttons: [
+            PillButton {
+                text: I18n.t("ticket.draft.clear")
+                onClicked: {
+                    if (Form.current(AppController, root._rowForm))
+                        Form.clear(AppController, root._rowForm, root._rowDraft);
+                    resumeRow.close();
+                }
+            },
+            PillButton {
+                text: I18n.t("ticket.draft.resume")
+                primary: true
+                onClicked: {
+                    resumeRow.close();
+                    if (Form.current(AppController, root._rowForm))
+                        root.startEdit(root._rowOrigin.itemId, resumeRow.stamp);
+                }
+            }
+        ]
     }
     function finishEdit(text: string, commit: bool): bool {
         if (root._finishing || !root._editId) return false;
@@ -48,7 +87,14 @@ ColumnLayout {
         const original = root._rowOrigin;
         root._editId = "";
         root._rowOrigin = ({});
+        const form = root._rowForm;
+        root._rowForm = null;
+        root._rowDraft = "";
         const ok = !commit || AppController.saveTaskInput(root.taskId, original, text);
+        if ((commit && ok) || text === original.itemText) Form.clear(AppController, form);
+        else if (!commit || !root.planInput.conflict)
+            Form.store(AppController, form, text, Qt.md5(JSON.stringify([original.itemText, original.cardId])));
+        else Form.clear(AppController, form);
         root._finishing = false;
         root.reloadItems();
         return ok;
@@ -93,6 +139,25 @@ ColumnLayout {
         AppController.saveTaskInput(root.taskId, root._stepOrigin, addField.text);
         root.loadStep(AppController.taskInput(root.taskId, "step"));
     }
+    function handleBack() {
+        if (!root._here) return false;
+        if (itemMenu.visible) { itemMenu.close(); return true; }
+        if (root._editId) {
+            root._focusId = root._editId;
+            root.finishEdit(root._rowDraft, false);
+        } else if (root.textMode) {
+            root.saveText();
+            root.textMode = false;
+            tmCA.forceActiveFocus(Qt.OtherFocusReason);
+        } else if (addField.activeFocus || root.adding) {
+            root.saveStep();
+            root._insertAfter = "";
+            root._insertLevel = 1;
+            root.adding = false;
+            root.forceActiveFocus(Qt.OtherFocusReason);
+        } else return false;
+        return true;
+    }
     function flush() {
         if (!root._here) return;
         root.saveText();
@@ -110,10 +175,13 @@ ColumnLayout {
         root._focusId = "";
         root._editId = "";
         root._rowOrigin = ({});
+        root._rowForm = null;
+        root._rowDraft = "";
         root._insertAfter = "";
         root._insertLevel = 1;
         root.adding = false;
         root.textMode = false;
+        resumeRow.close();
         itemMenu.close();
         itemMenu.item = ({});
         root.loadText({});
@@ -136,7 +204,7 @@ ColumnLayout {
             if (r && r.itemId === id) { r.forceActiveFocus(); return; }
         }
     }
-    function focusAdd() { addField.forceActiveFocus(); }
+    function focusAdd() { addField.forceActiveFocus(); root.revealRequested(addField); }
 
     // Drawn as part of the body (DG-062, H2-Task): a "План" heading in the
     // body's type, the steps as checkbox rows, nothing else at rest. Hidden
@@ -146,11 +214,11 @@ ColumnLayout {
                                    || !!addField.text || !!root.planInput.conflict || !!root.stepInput.conflict
     visible: root._shown
     function startAdding() {
+        if (root.textMode) root.handleBack();
         root.adding = true;
         const owner = root._owner;
         Qt.callLater(() => { if (root._here && root.adding && root.taskId === owner) root.focusAdd(); });
     }
-    HoverHandler { id: listHover }
 
     RowLayout {
         Layout.fillWidth: true
@@ -166,13 +234,14 @@ ColumnLayout {
             font.pixelSize: Theme.typeStep(2)
             font.weight: Style.fills ? Theme.fwHeading : Theme.fwTitle
         }
-        // Edit the steps as text: offered on hover, not drawn at rest.
+        // Keep this keyboard action reachable even before a mouse move.
         Text {
             objectName: "cl-text-mode"
-            visible: root.textMode || listHover.hovered || tmCA.activeFocus
+            Layout.minimumHeight: Theme.px(24)
+            verticalAlignment: Text.AlignVCenter
             textFormat: Text.PlainText
             text: root.textMode ? I18n.t("local.checklist.asList") : I18n.t("local.checklist.asText")
-            color: tmCA.hovered ? Theme.text : Theme.textDim
+            color: tmCA.hovered || tmCA.keyboardFocused ? Theme.text : Theme.textMuted
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsXs
@@ -203,6 +272,7 @@ ColumnLayout {
     QQC.TextArea {
         selectByMouse: true
         id: addField
+        onCursorRectangleChanged: if (activeFocus) root.revealRequested(addField)
         Keys.onPressed: (event) => { DesktopKeys.atEdge(addField, event); }
         QQC.ContextMenu.menu: TextEditMenu { editor: addField }
         objectName: "cl-add"
@@ -212,7 +282,7 @@ ColumnLayout {
         textFormat: TextEdit.PlainText
         // No box (the sheet draws none): the next step's line, which says
         // what it is only when pointed at or typed in.
-        placeholderText: addField.activeFocus || listHover.hovered ? I18n.t("local.checklist.addPh") : ""
+        placeholderText: I18n.t("local.checklist.addPh")
         placeholderTextColor: Theme.textDim
         color: Theme.text
         font.family: Theme.fontUi
@@ -230,9 +300,13 @@ ColumnLayout {
             root.saveStep();
             if (root._insertAfter.length > 0) root._insertAfter = id;
         }
-        Keys.onReturnPressed: (e) => { if (e.modifiers & Qt.ShiftModifier) { e.accepted = false; return; } addField.submit(); }
-        Keys.onEnterPressed: addField.submit()
-        Keys.onEscapePressed: { root._insertAfter = ""; addField.text = ""; root.saveStep(); root.adding = false; }
+        function enter(event) {
+            event.accepted = !(event.modifiers & Qt.ShiftModifier) && !addField.inputMethodComposing;
+            if (event.accepted && !event.isAutoRepeat) addField.submit();
+        }
+        Keys.onReturnPressed: (event) => addField.enter(event)
+        Keys.onEnterPressed: (event) => addField.enter(event)
+        Keys.onEscapePressed: root.handleBack()
         // Tab moves on, as on a row: it typed a tab into the field for ever,
         // and Done was out of reach by Tab (F2-REG-1).
         Keys.onTabPressed: (e) => { root.tabOut(true); e.accepted = true; }
@@ -252,6 +326,7 @@ ColumnLayout {
     // ── the list as text ──
     QQC.TextArea {
         id: textArea
+        onCursorRectangleChanged: if (activeFocus) root.revealRequested(textArea)
         Keys.onPressed: (event) => { DesktopKeys.atEdge(textArea, event); }
         QQC.ContextMenu.menu: TextEditMenu { editor: textArea }
         objectName: "cl-text"
@@ -269,10 +344,7 @@ ColumnLayout {
             border.width: 1
             border.color: textArea.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
         }
-        Keys.onEscapePressed: {
-            root.saveText();
-            root.textMode = false;
-        }
+        Keys.onEscapePressed: root.handleBack()
         onActiveFocusChanged: if (!activeFocus) root.saveText()
     }
 
@@ -312,7 +384,10 @@ ColumnLayout {
 
         Component.onCompleted: if (root._focusId === row.itemId)
                                    Qt.callLater(() => { if (row && root._focusId === row.itemId) row.forceActiveFocus(); })
-        onActiveFocusChanged: if (activeFocus) root._focusId = row.itemId
+        onActiveFocusChanged: if (activeFocus) {
+            root._focusId = row.itemId;
+            root.revealRequested(row);
+        }
 
         function act(fn) { root._focusId = row.itemId; fn(); }
         function saveEdit(): bool {
@@ -323,9 +398,10 @@ ColumnLayout {
         // here first): d ticks this item, not the whole task; j / k walk the
         // items, as the arrows do; u undoes (A4-15: d closed the task, j did
         // nothing, u was dead while Ctrl+Z worked).
-        readonly property var claimedKeys: ["task.done", "board.cursorDown", "board.cursorUp", "undo"]
+        readonly property var claimedKeys: ["task.done", "task.rename", "board.cursorDown", "board.cursorUp", "undo"]
         function runClaimed(id) {
             if (row.editing) return false;
+            if (id === "task.rename") { root.startEdit(row.itemId); return true; }
             if (id === "task.done") {
                 row.act(() => AppController.toggleChecklistItem(root.taskId, row.itemId));
                 return true;
@@ -375,13 +451,18 @@ ColumnLayout {
                 AppController.removeChecklistItem(root.taskId, row.itemId);
             } else if (vim && e.key === Qt.Key_C && !e.modifiers) {
                 if (!row.modelData.cardId) row.act(() => AppController.checklistItemToCard(root.taskId, row.itemId));
-            } else if (e.key === Qt.Key_Menu) {
+            } else if (e.key === Qt.Key_Menu || (e.key === Qt.Key_F10 && (e.modifiers & Qt.ShiftModifier))) {
                 itemMenu.item = row.modelData;
                 itemMenu.popup(row, 0, row.height);
             } else return;
             e.accepted = true;
         }
-        onEditingChanged: if (row.editing) { editField.text = row.modelData.text; editField.forceActiveFocus(); }
+        onEditingChanged: if (row.editing) {
+            editField.text = root._rowDraft;
+            editField.forceActiveFocus();
+            editField.cursorPosition = editField.length;
+            root.revealRequested(row);
+        }
 
         Rectangle {
             anchors.fill: parent
@@ -403,7 +484,7 @@ ColumnLayout {
             anchors.leftMargin: Theme.spXl * (row.modelData.level - 1) + Theme.spXs
             spacing: Theme.spMd
 
-            CheckMark {
+            ChecklistMark {
                 objectName: row.modelData.done ? (row.modelData.autoDone ? "cl-check-auto" : "cl-check-manual") : "cl-check-open"
                 done: row.modelData.done
                 auto: row.modelData.autoDone
@@ -460,17 +541,17 @@ ColumnLayout {
                         root._insertLevel = lvl;
                     });
                 }
-                Keys.onEscapePressed: {
-                    root._focusId = row.itemId;
-                    root.finishEdit("", false);
-                }
-                Keys.onTabPressed: {
+                onTextChanged: if (row.editing) root._rowDraft = editField.text
+                Keys.onEscapePressed: root.handleBack()
+                function indent(direction) {
                     if (!root._here || !row.editing) return;
                     const id = row.itemId;
                     if (!row.saveEdit()) return;
                     root._focusId = id;
-                    AppController.indentChecklistItem(root.taskId, id, 1);
+                    AppController.indentChecklistItem(root.taskId, id, direction);
                 }
+                Keys.onTabPressed: editField.indent(1)
+                Keys.onBacktabPressed: editField.indent(-1)
                 onActiveFocusChanged: if (!activeFocus && row.editing) row.saveEdit()
             }
             // An item that became a card: its key, opening it.
@@ -488,52 +569,6 @@ ColumnLayout {
                     enabled: !!row.modelData.cardExists
                     label: parent.text
                     onActivated: root.openTask(row.modelData.cardId)
-                }
-            }
-        }
-    }
-
-    // Open / done by hand / closed because every sub-item is done. Shapes,
-    // not only colours: a square box, a square with a tick, and a round one
-    // with a tick for "closed automatically".
-    component CheckMark: Item {
-        id: cm
-        property bool done: false
-        property bool auto: false
-        implicitWidth: Theme.iconSize
-        implicitHeight: Theme.iconSize
-        onDoneChanged: canvas.requestPaint()
-        onAutoChanged: canvas.requestPaint()
-        Canvas {
-            id: canvas
-            anchors.fill: parent
-            // A ticked box is filled with the accent (H2-Task / Q-Task).
-            property color ink: cm.done ? Theme.accent : Theme.borderStrong
-            property color tick: Theme.bg
-            onInkChanged: requestPaint()
-            onTickChanged: requestPaint()
-            onPaint: {
-                const ctx = getContext("2d");
-                ctx.reset();
-                ctx.lineWidth = 1;
-                ctx.strokeStyle = canvas.ink;
-                ctx.fillStyle = canvas.ink;
-                const w = width, h = height;
-                ctx.beginPath();
-                if (cm.auto) {
-                    ctx.arc(w / 2, h / 2, w / 2 - 0.5, 0, Math.PI * 2);
-                } else {
-                    ctx.roundedRect(0.5, 0.5, w - 1, h - 1, Theme.radiusSm - 1, Theme.radiusSm - 1);
-                }
-                if (cm.done) ctx.fill(); else ctx.stroke();
-                if (cm.done) {
-                    ctx.lineWidth = 1.6;
-                    ctx.strokeStyle = canvas.tick;
-                    ctx.beginPath();
-                    ctx.moveTo(w * 0.25, h * 0.52);
-                    ctx.lineTo(w * 0.43, h * 0.7);
-                    ctx.lineTo(w * 0.76, h * 0.32);
-                    ctx.stroke();
                 }
             }
         }

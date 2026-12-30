@@ -2,7 +2,7 @@
 // Rule for every block (APP-281 B6/B7): a fact you can check in the app, listed in site/PROMISES.md.
 // At most one emotional line per page. The product name is "Tabless", capital T, an ordinary proper
 // noun (it may start a sentence). The tagline "Just makes your day easier." is English on both pages.
-// Commands and file names stay lowercase: tabless, tabless-v0.14.1-….
+// Commands and file names stay lowercase: tabless, tabless-v0.14.2-….
 export type Lang = 'ru' | 'en';
 
 // Qt's AppDataLocation is <organization>/<application>; both are "Tabless" (src/main.cpp,
@@ -43,13 +43,11 @@ const ru = {
   },
   changes: {
     heading: 'Что нового в',
-    draft: 'в поиске задач покажет начатые ответы. Откройте черновик и проверьте адресата перед отправкой.',
-    note: 'Чтобы создать отдельную заметку из терминала, выполните',
-    example: 'Проверить сборку 42',
-    windows: 'В Windows замените имя команды на',
-    theme: 'У Orchid почти чёрный фон и приглушённые красные акценты.',
+    board: 'Добавляйте задачи прямо в колонке. На ноутбуке поиск и действия делят одну строку, оставляя больше места карточкам.',
+    review: 'Откройте «Обсуждения» в связанной задаче GitLab или GitHub. Рядом с комментарием виден фрагмент кода, если его вернул сервис.',
+    draft: 'в поиске задач покажет начатые ответы. Вернитесь к обсуждению из «К разбору», а по Esc продолжите с той же строки.',
     compare: 'Сравнить семь тем на одной доске',
-    notes: 'Подробнее о версии и обновлении',
+    notes: 'Все изменения в версии',
     upgrade: 'Обновляетесь с 0.13.10?',
     save: 'Если Tabless сообщает об ошибке сохранения, оставьте его открытым. Повторите сохранение или экспортируйте изменения в доступную для записи папку и проверьте копию перед перезапуском.',
   },
@@ -265,13 +263,11 @@ const en: typeof ru = {
   },
   changes: {
     heading: 'What’s new in',
-    draft: 'finds tasks with unfinished replies. Open a draft and check the destination before sending.',
-    note: 'To start a separate note from the terminal, run',
-    example: 'Check build 42',
-    windows: 'On Windows, replace the command name with',
-    theme: 'Orchid pairs a near-black background with muted red accents.',
+    board: 'Add tasks right in a column. On laptops, the search field shares the toolbar to leave more room for cards.',
+    review: 'Open Discussions from a linked GitLab or GitHub task. See the relevant lines of code alongside the conversation when available.',
+    draft: 'finds tasks with unfinished replies. When you open a discussion from Inbox, press Esc to return to the same item.',
     compare: 'Compare all seven themes on one board',
-    notes: 'Release notes and upgrade guidance',
+    notes: 'Read the release notes',
     upgrade: 'Updating from 0.13.10?',
     save: 'If Tabless shows a save error, keep it open. Retry saving or export your changes to a writable folder and check the copy before restarting.',
   },

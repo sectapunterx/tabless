@@ -30,7 +30,7 @@ MenuItem {
         color: Theme.textDim
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsXs
-        elide: Text.ElideRight
+        elide: Text.ElideMiddle
     }
     Accessible.role: Accessible.StaticText
     Accessible.name: head.text

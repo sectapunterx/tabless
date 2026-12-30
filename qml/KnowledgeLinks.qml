@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
 import QtQuick.Controls.Basic
 import TodoCpp
 
@@ -11,6 +10,10 @@ Item {
     property bool fromNote: false
     property string documentId: ""
     readonly property string source: JSON.stringify([AppController.activeProfileId, fromNote, documentId])
+    onSourceChanged: {
+        if (noteTargetPicker && noteTargetPicker.visible) noteTargetPicker.close();
+        if (missingLinkPopup && missingLinkPopup.visible) missingLinkPopup.close();
+    }
 
     signal taskFound(var row)
     signal noteFound(var hit)
@@ -52,7 +55,7 @@ Item {
         objectName: "note-target-picker"
         parent: Overlay.overlay
         anchors.centerIn: parent
-        width: Math.min(Theme.px(580), parent ? parent.width - Theme.sp2xl : Theme.px(580))
+        width: Theme.popupWidth(Theme.px(580), parent)
         height: Math.min(choices.contentHeight + 2 * padding, parent ? parent.height * 0.7 : Theme.px(380))
         focus: true
         modal: true
@@ -62,6 +65,7 @@ Item {
         property string heading: ""
         property string origin: ""
         function pick(row) {
+            if (!noteTargetPicker.visible) return;
             noteTargetPicker.close();
             if (!row || noteTargetPicker.origin !== router.source) return;
             if (row.profileId) router.taskFound(row);
@@ -79,25 +83,26 @@ Item {
             id: choices
             clip: true
             keyNavigationWraps: true
-            Keys.onReturnPressed: noteTargetPicker.pick(choices.model[choices.currentIndex])
-            Keys.onEnterPressed: noteTargetPicker.pick(choices.model[choices.currentIndex])
+            Keys.onReturnPressed: event => { if (!event.isAutoRepeat) noteTargetPicker.pick(choices.model[choices.currentIndex]); }
+            Keys.onEnterPressed: event => { if (!event.isAutoRepeat) noteTargetPicker.pick(choices.model[choices.currentIndex]); }
             ScrollBar.vertical: ThinScrollBar {}
             delegate: Rectangle {
                 id: option
                 required property var modelData
                 required property int index
                 width: choices.width
-                height: Theme.px(55)
+                height: Math.max(Theme.px(55), rowText.implicitHeight + 2 * Theme.spSm)
                 radius: Theme.radiusSm
                 color: ListView.isCurrentItem || chooseLink.hovered ? Theme.rowHighlight : "transparent"
                 Column {
+                    id: rowText
                     anchors.verticalCenter: parent.verticalCenter
                     x: Theme.spMd
                     width: parent.width - 2 * Theme.spMd
                     Text {
                         width: parent.width
                         textFormat: Text.PlainText
-                        text: option.modelData.title + " · " + option.modelData.id
+                        text: option.modelData.title + " · " + (option.modelData.key || option.modelData.id)
                         font.pixelSize: Theme.fsMd
                         color: Theme.text
                         elide: Text.ElideMiddle
@@ -113,7 +118,8 @@ Item {
                 }
                 ClickArea {
                     id: chooseLink
-                    label: option.modelData.title + " " + option.modelData.folder
+                    label: option.modelData.title + " " + (option.modelData.key || option.modelData.id)
+                           + " " + (option.modelData.folder || "/")
                     onActivated: noteTargetPicker.pick(option.modelData)
                 }
             }
@@ -127,21 +133,40 @@ Item {
         property string wanted: ""
         property string origin: ""
         modal: true
+        focus: true
         Overlay.modal: ModalScrim {}
         anchors.centerIn: Overlay.overlay
         parent: Overlay.overlay
         padding: Theme.inset
         margins: Theme.spSm
-        width: Theme.popupWidth(400, Overlay.overlay)
+        width: Theme.popupWidth(Theme.px(440), Overlay.overlay)
+        // A simultaneous resize and zoom changes both the footer's wrapping
+        // and the label's line breaks. Measure after layout, never from the
+        // dialog's height binding while Controls is resizing its children.
+        property real measuredHeight: 0
+        height: Theme.popupHeight(measuredHeight, parent)
+        function measure() {
+            measuredHeight = implicitHeaderHeight + implicitFooterHeight
+                + 2 * (padding + spacing) + missingText.implicitHeight;
+        }
+        onAboutToShow: measure()
+        onOpened: measure()
+        onImplicitHeaderHeightChanged: if (visible) Qt.callLater(missingLinkPopup.measure)
+        onImplicitFooterHeightChanged: if (visible) Qt.callLater(missingLinkPopup.measure)
+        onPaddingChanged: if (visible) Qt.callLater(missingLinkPopup.measure)
+        onSpacingChanged: if (visible) Qt.callLater(missingLinkPopup.measure)
         title: I18n.t("notes.link.missingTitle")
+        header: DialogHeader { text: missingLinkPopup.title }
 
         function openFor(target) {
             missingLinkPopup.origin = router.source;
             missingLinkPopup.wanted = target;
+            missingBody.contentY = 0;
             missingLinkPopup.open();
             missingBody.forceActiveFocus();
         }
         function create() {
+            if (!missingLinkPopup.visible) return;
             missingLinkPopup.close();
             if (missingLinkPopup.origin === router.source) router.createRequested(missingLinkPopup.wanted);
         }
@@ -150,22 +175,30 @@ Item {
 
         // Enter writes the note, as the primary button says; it needed the
         // mouse (KNOW-9).
-        contentItem: Text {
+        contentItem: Flickable {
             id: missingBody
             focus: true
-            Keys.onReturnPressed: missingLinkPopup.create()
-            Keys.onEnterPressed: missingLinkPopup.create()
-            textFormat: Text.PlainText
-            text: I18n.t("notes.link.missingBody").arg(missingLinkPopup.wanted)
-            color: Theme.textMuted
-            font.pixelSize: Theme.fsMd
-            wrapMode: Text.Wrap
+            Keys.onReturnPressed: event => { if (!event.isAutoRepeat) missingLinkPopup.create(); }
+            Keys.onEnterPressed: event => { if (!event.isAutoRepeat) missingLinkPopup.create(); }
+            contentHeight: missingText.implicitHeight
+            contentWidth: width
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            ScrollBar.vertical: ThinScrollBar {}
+            Text {
+                id: missingText
+                width: Math.max(0, missingLinkPopup.width - 2 * missingLinkPopup.padding - Theme.spSm)
+                onImplicitHeightChanged: if (missingLinkPopup.visible) Qt.callLater(missingLinkPopup.measure)
+                textFormat: Text.PlainText
+                text: I18n.t("notes.link.missingBody").arg(missingLinkPopup.wanted)
+                color: Theme.textMuted
+                font.pixelSize: Theme.fsMd
+                wrapMode: Text.Wrap
+            }
         }
 
-        footer: RowLayout {
-            spacing: Theme.spMd
-            Layout.margins: Theme.sp2xl
-            Item { Layout.fillWidth: true }
+        footer: DialogFooter {
+            topGap: Theme.spMd
             PillButton { text: I18n.t("common.cancel"); onClicked: missingLinkPopup.close() }
             PillButton {
                 objectName: "missing-link-create"

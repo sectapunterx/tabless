@@ -5,6 +5,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtTest
+import TodoCpp as App
 
 TestCase {
     id: tc
@@ -15,6 +16,19 @@ TestCase {
     height: 300
 
     property int fired: 0
+    property int routed: 0
+
+    App.KeyRouter {
+        id: keys
+        enabled: false
+        layout: "latin"
+        bindings: [{id: "local", sequence: "Ctrl+Alt+E"}]
+        handler: function (ids, dry) {
+            if (ids !== "local") return "";
+            if (!dry) ++tc.routed;
+            return "local";
+        }
+    }
 
     Shortcut {
         sequence: "Ctrl+Alt+E"
@@ -30,6 +44,23 @@ TestCase {
     }
 
     function init() { tc.fired = 0; field.text = ""; area.text = ""; }
+
+    function test_routed_bindings_also_leave_printable_altgr_input_to_the_field() {
+        keys.enabled = true;
+        tc.routed = 0;
+        try {
+            field.forceActiveFocus();
+            keyClick(Qt.Key_E, Qt.ControlModifier | Qt.AltModifier);
+            compare(tc.routed, 0, "an application router took an AltGr character before the field");
+            compare(tc.fired, 0);
+            plain.forceActiveFocus();
+            keyClick(Qt.Key_E, Qt.ControlModifier | Qt.AltModifier);
+            compare(tc.routed, 1);
+            compare(tc.fired, 0);
+        } finally {
+            keys.enabled = false;
+        }
+    }
 
     function test_a_text_field_keeps_the_chord() {
         field.forceActiveFocus();

@@ -39,7 +39,7 @@ class LoopbackReceiver : public QObject {
                // the `#token=…` fragment the server itself never sees (Trello)
   };
 
-  LoopbackReceiver(Mode mode, QByteArray expectedState, QObject* parent = nullptr);
+  LoopbackReceiver(Mode mode, QByteArray expectedState, QObject* parent = nullptr, bool ru = false);
   ~LoopbackReceiver() override;
 
   // Bind 127.0.0.1:<port>; 0 picks a free port (tests). False when it's busy.
@@ -69,6 +69,7 @@ class LoopbackReceiver : public QObject {
   QTcpServer* m_server = nullptr;
   QHash<QTcpSocket*, QByteArray> m_buffers;
   bool m_done = false;
+  bool m_ru = false;
 };
 
 // Runs one browser OAuth flow and emits finished() exactly once.
@@ -108,6 +109,7 @@ class OAuthManager : public QObject {
     quint16 redirectPort = kRedirectPort;
     // Which loopback literal to advertise — see OAuthConfig::redirectHost.
     QString redirectHost = QStringLiteral("127.0.0.1");
+    QString language;
   };
 
   // Fixed loopback port for the OAuth redirect. Users must register

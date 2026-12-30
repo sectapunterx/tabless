@@ -19,7 +19,12 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: Theme.spLg
     margins: Theme.spSm
-    width: Theme.popupWidth(Theme.px(380), Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(408), Overlay.overlay)
+    height: Theme.popupHeight(implicitHeight, Overlay.overlay)
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { root.close(); }
+    }
 
     // The zone set now ("" is local), and the meeting's start on the
     // viewer's clock, for the hour each row shows.
@@ -43,6 +48,7 @@ Popup {
         // The zone set now is under the cursor, so Enter keeps it.
         for (let i = 0; i < root.rows.length; i++)
             if (root.rows[i].id === root.current) { root.index = i; break; }
+            list.positionViewAtIndex(root.index, ListView.Contain);
     }
 
     // Local time is always offered while nothing is typed, or when what is
@@ -105,7 +111,7 @@ Popup {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsXs
         }
-        TextField {
+        DesktopField {
             id: input
             objectName: "zone-input"
             Layout.fillWidth: true
@@ -121,11 +127,24 @@ Popup {
                 border.color: input.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong
             }
             Accessible.name: I18n.t("event.zone.title")
-            ContextMenu.menu: TextEditMenu { editor: input }
-            onTextChanged: { root.query = text; root.index = 0; }
-            onAccepted: root.accept()
-            Keys.onDownPressed: root._move(1)
-            Keys.onUpPressed: root._move(-1)
+            onTextChanged: {
+                root.query = text;
+                root.index = root.query ? 0 : Math.max(0, root.rows.findIndex(row => row.id === root.current));
+                if (!root.index) list.positionViewAtBeginning();
+                else list.positionViewAtIndex(root.index, ListView.Contain);
+            }
+            Keys.onDownPressed: e => { e.accepted = !inputMethodComposing; if (e.accepted) root._move(1); }
+            Keys.onUpPressed: e => { e.accepted = !inputMethodComposing; if (e.accepted) root._move(-1); }
+            Keys.onPressed: e => {
+                if (inputMethodComposing) return;
+                if (e.key === Qt.Key_PageDown || e.key === Qt.Key_PageUp) {
+                    e.accepted = true;
+                    root._move(list.destination(e.key) - root.index);
+                } else if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
+                    e.accepted = true;
+                    if (!e.isAutoRepeat) root.accept();
+                }
+            }
         }
         Text {
             objectName: "zone-none"
@@ -138,16 +157,17 @@ Popup {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
         }
-        ListView {
+        ChoiceList {
             id: list
             objectName: "zone-list"
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(contentHeight, Theme.px(32) * 8)
+            Layout.preferredHeight: Math.min(contentHeight,
+                Math.max(Theme.px(48), Theme.popupHeight(Theme.px(480), Overlay.overlay) - Theme.px(148)))
+            Layout.minimumHeight: Theme.px(48)
+            Layout.fillHeight: true
             visible: count > 0
-            clip: true
             model: root.rows
             currentIndex: root.index
-            boundsBehavior: Flickable.StopAtBounds
             delegate: Item {
                 id: zrow
                 required property var modelData
@@ -155,43 +175,58 @@ Popup {
                 readonly property bool hot: root.index === zrow.index
                 readonly property bool isSet: zrow.modelData.id === root.current
                 width: ListView.view ? ListView.view.width : 0
-                height: Theme.px(32)
+                height: Theme.px(48)
+                Accessible.role: Accessible.ListItem
+                Accessible.name: [modelData.city, modelData.region, modelData.offset, root.hourIn(modelData.id)].filter(Boolean).join(" · ")
+                Accessible.selected: zrow.hot
+                Accessible.onPressAction: { root.index = zrow.index; root.accept(); }
                 Rectangle {
                     anchors.fill: parent
                     radius: Theme.radius
                     color: Theme.panel3
-                    opacity: zrow.hot ? 1.0 : 0.0
+                    opacity: zrow.hot ? 1.0 : pointer.containsMouse ? 0.55 : 0.0
+                    border.width: zrow.hot ? 1 : 0
+                    border.color: Theme.borderStrong
                 }
                 MouseArea {
+                    id: pointer
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onEntered: root.index = zrow.index
+                    ToolTip.visible: containsMouse
+                    ToolTip.delay: 450
+                    ToolTip.text: [zrow.modelData.city, zrow.modelData.id, root.hourIn(zrow.modelData.id)].filter(Boolean).join(" · ")
                     onClicked: { root.index = zrow.index; root.accept(); }
                 }
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: Theme.spMd
                     anchors.rightMargin: Theme.spMd
-                    spacing: Theme.spMd
-                    Text {
-                        textFormat: Text.PlainText
-                        text: zrow.modelData.city
-                        color: Theme.text
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsMd
-                        font.weight: zrow.isSet ? Theme.fwTitle : Theme.fwBody
-                        elide: Text.ElideRight
-                        Layout.maximumWidth: Theme.px(170)
-                    }
-                    Text {
+                    spacing: Theme.spSm
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        textFormat: Text.PlainText
-                        text: zrow.modelData.region || ""
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
-                        elide: Text.ElideRight
+                        Layout.minimumWidth: 0
+                        spacing: Theme.sp2xs
+                        Text {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: zrow.modelData.city
+                            color: Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsMd
+                            font.weight: zrow.isSet ? Theme.fwTitle : Theme.fwBody
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: [zrow.modelData.offset, zrow.modelData.region].filter(Boolean).join(" · ")
+                            color: Theme.textDim
+                            font.family: Theme.fontUi
+                            font.features: Theme.tabularNums
+                            font.pixelSize: Theme.fsXs
+                            elide: Text.ElideRight
+                        }
                     }
                     Text {
                         objectName: "zone-row-hour"
@@ -201,16 +236,8 @@ Popup {
                         font.family: Theme.fontUi
                         font.features: Theme.tabularNums
                         font.pixelSize: Theme.fsSm
-                    }
-                    Text {
-                        textFormat: Text.PlainText
-                        text: zrow.modelData.offset || ""
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.features: Theme.tabularNums
-                        font.pixelSize: Theme.fsXs
-                        Layout.preferredWidth: Theme.px(64)
-                        horizontalAlignment: Text.AlignRight
+                        elide: Text.ElideRight
+                        Layout.maximumWidth: zrow.width * 0.62
                     }
                 }
             }

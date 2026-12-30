@@ -38,6 +38,16 @@ inline bool jiraKey(const QString& project, const QString& key) {
   return match.hasMatch() && match.captured(1) == project;
 }
 
+inline bool isEpicField(const QJsonObject& field) {
+  return text(field.value(QStringLiteral("schema")).toObject(), "custom") == QLatin1String("com.pyxis.greenhopper.jira:gh-epic-link");
+}
+
+inline bool jiraEpic(const QJsonObject& type) {
+  const auto name = text(type, "name").toLower();
+  return type.contains(QStringLiteral("hierarchyLevel")) ? type.value(QStringLiteral("hierarchyLevel")).toInt(-1) == 1
+                                                         : name == QLatin1String("epic") || name == QStringLiteral("эпик");
+}
+
 inline QString stamp(const QJsonObject& form) {
   return QString::fromLatin1(
       QCryptographicHash::hash(QJsonDocument(form).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
@@ -69,6 +79,74 @@ inline QString jiraDateTime(const QDateTime& dt) {
 
 // Jira uses a map in transitions and older create endpoints, an array in
 // newer create endpoints. Keep only the options the user can actually send.
+
+inline QString fieldLabel(const QJsonValue& value, int depth = 0) {
+  if(depth > 5) {
+    return {};
+  }
+  if(value.isUndefined() || value.isNull()) {
+    return {};
+  }
+  if(value.isArray()) {
+    QStringList pieces;
+    for(const auto& item : value.toArray()) {
+      const auto part = fieldLabel(item, depth + 1);
+      if(!part.isEmpty()) {
+        pieces.append(part);
+      }
+    }
+    return pieces.join(QStringLiteral(", "));
+  }
+  if(!value.isObject()) {
+    return value.toVariant().toString();
+  }
+  const auto item = value.toObject();
+  const auto title = text(item.value(QStringLiteral("fields")).toObject(), "summary");
+  if(!title.isEmpty()) {
+    return text(item, "key") + QStringLiteral(" · ") + title;
+  }
+  for(const char* label : {"displayName", "filename", "value", "name", "summary", "key", "accountId"}) {
+    const auto child = item.value(QLatin1String(label));
+    if((child.isString() || child.isDouble()) && !text(item, label).isEmpty()) {
+      const auto caption = text(item, label);
+      const auto sub = depth < 5 ? fieldLabel(item.value(QStringLiteral("child")), depth + 1) : QString();
+      return sub.isEmpty() ? caption : caption + QStringLiteral(" → ") + sub;
+    }
+  }
+  if(item.contains(QStringLiteral("total"))) {
+    return text(item, "total");
+  }
+  if(depth >= 5) {
+    return text(item, "id");
+  }
+  QStringList parts;
+  for(auto it = item.begin(); it != item.end(); ++it) {
+    if(it.key() == QLatin1String("self") || it.key() == QLatin1String("avatarUrls") || it.key() == QLatin1String("iconUrl")) {
+      continue;
+    }
+    const auto part = fieldLabel(it.value(), depth + 1);
+    if(!part.isEmpty()) {
+      parts.append(it.key() + QStringLiteral(" · ") + part);
+    }
+  }
+  return parts.join(QChar('\n'));
+}
+
+inline QString fieldType(const QString& key, const QJsonObject& schema) {
+  const auto type = text(schema, "type");
+  const auto custom = text(schema, "custom");
+  if((type.isEmpty() || type == QLatin1String("any") || type == QLatin1String("string")) &&
+     (key == QLatin1String("duedate") || custom.endsWith(QLatin1String(":datepicker")) ||
+      custom.endsWith(QLatin1String(":jpo-custom-field-baseline-start")) ||
+      custom.endsWith(QLatin1String(":jpo-custom-field-baseline-end")))) {
+    return QStringLiteral("date");
+  }
+  if(type.isEmpty() && (key == QLatin1String("reporter") || key == QLatin1String("assignee"))) {
+    return QStringLiteral("user");
+  }
+  return type;
+}
+
 inline QJsonArray fields(const QJsonValue& value, bool creating, bool server) {
   QJsonArray raw = value.toArray();
   const auto byId = value.toObject();
@@ -93,7 +171,7 @@ inline QJsonArray fields(const QJsonValue& value, bool creating, bool server) {
     }
     const bool required = f.value(QStringLiteral("required")).toBool() && !f.value(QStringLiteral("hasDefaultValue")).toBool();
     const auto schema = f.value(QStringLiteral("schema")).toObject();
-    const auto type = text(schema, "type");
+    const auto type = fieldType(key, schema);
     const auto itemType = type == QLatin1String("array") ? text(schema, "items") : type;
     const bool user = itemType == QLatin1String("user");
     const auto identity = server ? QStringLiteral("name") : QStringLiteral("accountId");
@@ -150,11 +228,14 @@ inline QJsonArray fields(const QJsonValue& value, bool creating, bool server) {
        (f.contains(QStringLiteral("operations")) && !f.value(QStringLiteral("operations")).toArray().contains(QStringLiteral("set")))) {
       kind.clear();
     }
-    if(!required && kind.isEmpty()) {
+    if(!creating && !required && kind.isEmpty()) {
       continue;
     }
     result.append(QJsonObject{{QStringLiteral("key"), key},
                               {QStringLiteral("label"), text(f, "name").isEmpty() ? key : text(f, "name")},
+                              {QStringLiteral("defaultLabel"), fieldLabel(f.value(QStringLiteral("defaultValue")))},
+                              {QStringLiteral("mandatory"), f.value(QStringLiteral("required")).toBool()},
+                              {QStringLiteral("schemaType"), text(schema, "custom")},
                               {QStringLiteral("kind"), kind},
                               {QStringLiteral("required"), required},
                               {QStringLiteral("options"), options}});

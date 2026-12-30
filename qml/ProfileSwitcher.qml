@@ -47,7 +47,7 @@ Item {
 
     // ── Sync in flight (APP-186) ──
     // Bound to the controller; a test can set it by hand.
-    property bool syncing: AppController.syncing
+    property bool syncing: AppController.syncing || root.calendars.some(c => c.busy)
     // How long a sync runs before the dot says so.
     readonly property int syncDotDelay: 400
     property real _syncSince: 0
@@ -82,10 +82,10 @@ Item {
     }
     // The active profile's last good sync, as the health line words it.
     function _syncNote() {
-        const h = AppController.integrationHealth();
-        let best = "";
-        for (let i = 0; i < h.length; i++) if (h[i].lastOk && !best) best = String(h[i].lastOk);
-        return best.length > 0 ? I18n.t("sidebar.profile.synced").arg(best) : "";
+        const local = root.localSources;
+        if (local.length === 1 && !root.calendars.length && local[0].lastOk)
+            return I18n.t("sidebar.profile.synced").arg(String(local[0].lastOk));
+        return "";
     }
 
     // ── The sync indicator (X/N-Ntf-Toasts, R2-048) ──
@@ -94,17 +94,19 @@ Item {
     // marks; quiet says it with the form. No tracker connected: the profile's
     // own dot as before (bold only, DG-006). A click lists every source.
     property var sources: AppController.syncSources
+    property var calendars: IntegrationActivity.calendarSources
+    readonly property var localSources: (root.sources || []).filter(s => IntegrationActivity.inWorkspace(s))
     readonly property int _errors: {
-        let n = 0;
-        for (const s of root.sources || []) if (s.failing && s.kind !== "network" && !s.offline) n++;
+        let n = root.calendars.filter(c => !c.busy && !!c.error).length;
+        for (const s of root.localSources) if (s.failing && s.kind !== "network" && !s.offline) n++;
         return n;
     }
-    readonly property bool _offline: (root.sources || []).some(s => s.offline || s.kind === "network")
-    readonly property string syncState: (root.sources || []).length === 0 ? (root.syncDotShown ? "syncing" : "none")
+    readonly property bool _offline: root.localSources.some(s => s.offline || s.kind === "network")
+    readonly property string syncState: !(root.sources || []).length && !root.calendars.length ? (root.syncDotShown ? "syncing" : "none")
         : root.syncDotShown ? "syncing"
         : root._offline ? "offline"
         : root._errors > 0 ? "error"
-        : "synced"
+        : root.localSources.some(s => s.lastOk) || root.calendars.some(c => c.lastSync) ? "synced" : "waiting"
     readonly property string syncWord: root.syncState === "syncing" ? I18n.t("sync.ind.syncing")
         : root.syncState === "offline" ? I18n.t("sync.ind.offline")
         : root.syncState === "error" ? I18n.count(root._errors, "sync.ind.errors")
@@ -188,8 +190,8 @@ Item {
                 id: syncDotMA
                 objectName: "sidebar-sync-dot-area"
                 enabled: !syncDot.profileDot
-                label: I18n.t("sync.ind.open")
-                tip: root.syncState === "synced" ? root._syncTip() : I18n.t("sync.ind.open")
+                label: [I18n.t("sync.ind.open"), root.syncWord].filter(Boolean).join(" · ")
+                tip: root.syncState === "synced" ? root._syncTip() : label
                 onActivated: root.syncStatusRequested()
             }
         }
@@ -302,13 +304,14 @@ Item {
                 objectName: "sidebar-profile-search"
                 Layout.fillWidth: true
                 placeholderText: I18n.t("sidebar.profile.find")
+                Accessible.name: placeholderText
                 color: Theme.text
                 placeholderTextColor: Theme.textDim
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsMd
                 leftPadding: Theme.spMd
                 background: Rectangle { radius: Theme.radiusMd; color: "transparent"; border.color: search.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border; border.width: 1 }
-                onTextChanged: { picker.filter = text; pickList.currentIndex = 0; }
+                onTextChanged: { picker.filter = text; pickList.currentIndex = picker.matches.length ? 0 : -1; }
                 Keys.onDownPressed: (e) => {
                     if (search.inputMethodComposing) { e.accepted = false; return; }
                     pickList.currentIndex = Math.min(pickList.count - 1, pickList.currentIndex + 1);
@@ -332,6 +335,13 @@ Item {
                 // Shift+Del on the highlighted profile: "Delete profile…",
                 // which asks first (the field keeps Del for its text).
                 Keys.onPressed: (e) => {
+                    if (!search.inputMethodComposing && e.modifiers === Qt.NoModifier
+                            && (e.key === Qt.Key_PageUp || e.key === Qt.Key_PageDown
+                                || (!search.text && (e.key === Qt.Key_Home || e.key === Qt.Key_End)))) {
+                        e.accepted = true;
+                        pickList.currentIndex = pickList.destination(e.key);
+                        return;
+                    }
                     if (e.key !== Qt.Key_Delete || (e.modifiers & ~Qt.KeypadModifier) !== Qt.ShiftModifier) return;
                     if (search.inputMethodComposing || search.selectedText.length) { e.accepted = false; return; }
                     e.accepted = true;
@@ -341,33 +351,42 @@ Item {
                     root.requestDeletion(p.id);
                 }
             }
-            ListView {
+            ChoiceList {
                 id: pickList
+                objectName: "sidebar-profile-list"
+                activeFocusOnTab: false
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.preferredHeight: contentHeight
-                clip: true
                 model: picker.matches
-                boundsBehavior: Flickable.StopAtBounds
                 delegate: AppMenuItem {
                     id: pickRow
                     required property var modelData
                     required property int index
+                    activeFocusOnTab: false
                     width: pickList.width
                     readonly property bool active: pickRow.modelData.id === AppController.activeProfileId
                     text: pickRow.modelData.name
+                    labelElide: Text.ElideMiddle
                     font.weight: pickRow.active ? Theme.fwTitle : Theme.fwBody
                     note: pickRow.active ? picker.syncNote : ""
                     // Ctrl ] goes to the next profile: its key on that row.
                     shortcutId: pickRow.index === (picker.matches.findIndex(p => p.id === AppController.activeProfileId) + 1) % Math.max(1, picker.matches.length)
                                 && !pickRow.active && picker.filter.length === 0 ? "profile.next" : ""
                     highlighted: pickRow.index === pickList.currentIndex
+                    Accessible.selected: highlighted
+                    FocusRing {
+                        anchors.margins: 1
+                        haloInside: true
+                        visible: pickRow.highlighted && search.activeFocus && AppController.keyboardNavigation
+                    }
                     onTriggered: picker.choose(pickRow.index)
                 }
-                ScrollBar.vertical: ThinScrollBar {}
             }
             Text {
                 visible: picker.matches.length === 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
                 Layout.leftMargin: Theme.spMd
                 textFormat: Text.PlainText
                 text: I18n.t("sidebar.profile.none")

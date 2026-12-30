@@ -12,16 +12,21 @@ Switch {
     font.pixelSize: Theme.fsSm
     spacing: Theme.spMd
     Accessible.name: sw.text
+    HoverHandler { enabled: sw.enabled; cursorShape: Qt.PointingHandCursor }
 
     indicator: SwitchTrack {
         x: sw.leftPadding
         y: (sw.height - height) / 2
         checked: sw.checked
+        position: sw.visualPosition
+        dragging: sw.down && sw.visualPosition > 0 && sw.visualPosition < 1
+        opacity: sw.enabled ? 1 : 0.6
         focusShown: sw.visualFocus
     }
     contentItem: Text {
         leftPadding: sw.indicator.width + sw.spacing
         verticalAlignment: Text.AlignVCenter
+        wrapMode: Text.Wrap
         textFormat: Text.PlainText
         text: sw.text
         font: sw.font

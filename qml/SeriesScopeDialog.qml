@@ -3,6 +3,8 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
+import "Reschedule.js" as Resched
+import "Segments.js" as Seg
 
 // "This event, this and following, or all events?" (X-Dlg-Event) — asked
 // when one occurrence of a series is moved, re-ruled or deleted, because
@@ -34,7 +36,8 @@ Popup {
     parent: Overlay.overlay
     padding: 0
     margins: Theme.spSm
-    width: Theme.popupWidth(400, Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(440), Overlay.overlay)
+    height: Theme.popupHeight(implicitHeight, Overlay.overlay)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     // "save" | "delete" | "move" — the title and the main button.
@@ -44,6 +47,12 @@ Popup {
     property var _onAnswer: null
     property var _onCancel: null
     property bool _answered: false
+    property string _owner: ""
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { if (root.visible) root.close(); }
+        function onCalendarTimeZoneChanged() { if (root.visible) root.close(); }
+    }
 
     readonly property string title: root.mode === "conflict" ? I18n.t("calendar.conflict.title")
          : root.mode === "delete" ? I18n.t("repeat.scope.deleteTitle")
@@ -52,6 +61,43 @@ Popup {
 
     // Shared by pointer, keyboard, duration menu and the event editor.
     // The conflict check sees hidden meetings and occupied all-day events.
+    function reviewMove(occ, deltaHours, cancel, done) {
+        if (!occ || AppController.isSubscriptionEvent(occ.id) || !isFinite(deltaHours) || Math.abs(deltaHours) < 1e-9) {
+            if (cancel) cancel();
+            return false;
+        }
+        const at = Number(occ.start) + deltaHours;
+        const days = Math.floor(at / 24);
+        const day = Resched.addDays(Resched.dayOf(occ.date), days);
+        const start = occ.allDay ? 0 : at - days * 24;
+        const span = Resched.valid(occ.endDate) ? Resched.daysBetween(occ.date, occ.endDate) : 0;
+        const duration = occ.allDay ? (span + 1) * 24 : Number(occ.end) - Number(occ.start) + 24 * span;
+        const end = start + duration;
+        const through = Resched.addDays(day, Math.max(0, Math.ceil(end / 24) - 1));
+        const nextDay = !Resched.sameDay(day, through);
+        const fact = (occ.title || "") + " · " + I18n.fmtDate(day, "dayMonthYear")
+            + (occ.allDay ? "" : " " + Theme.fmtHour(start))
+            + (nextDay ? " – " + I18n.fmtDate(through, "dayMonthYear") : "")
+            + (occ.allDay ? " · " + I18n.t("event.allDay") : (nextDay ? " " : "–") + Theme.fmtHour(end % 24 || 24));
+        let applied = false;
+        const asked = root.review(occ, day, start, Math.min(24, end), "move", (scope) => {
+            const id = AppController.moveOccurrence(occ, deltaHours, scope);
+            if (!id) { if (cancel) cancel(); return; }
+            applied = true;
+            if (done) done(id, day, start);
+        }, cancel, fact);
+        return asked || applied;
+    }
+
+    function reviewResize(occ, start, end, cancel) {
+        if (!occ || AppController.isSubscriptionEvent(occ.id) || Seg.multiDay(occ) || occ.allDay) {
+            if (cancel) cancel();
+            return;
+        }
+        root.review(occ, occ.date, start, end, "move",
+            scope => AppController.resizeOccurrence(occ, start, end, scope), cancel);
+    }
+
     function review(event, day, start, end, mode, onAnswer, onCancel, fact) {
         const impact = AppController.calendarChangePreview(event, day, start, end);
         const series = !!event.masterId;
@@ -76,16 +122,21 @@ Popup {
     }
 
     function ask(mode, onAnswer, onCancel, fact) {
+        if (root.visible) { if (onCancel) onCancel(); return; }
+        root._owner = AppController.activeProfileId;
         root.mode = mode;
         root.fact = fact || "";
         root.choice = root.mode === "save" ? "following" : "this";
         root._onAnswer = onAnswer || null;
         root._onCancel = onCancel || null;
         root._answered = false;
+        reviewScroll.contentY = 0;
         root.open();
         okBtn.forceActiveFocus(Qt.TabFocusReason);
     }
     function answer(scope) {
+        if (!root.visible || root._answered || root._owner !== AppController.activeProfileId) return;
+        if (!["this", "following", "all"].includes(scope) || (root.mode === "save" && scope === "this")) return;
         root._answered = true;
         const cb = root._onAnswer;
         root.close();
@@ -93,18 +144,15 @@ Popup {
     }
 
     onClosed: {
-        if (!root._answered && root._onCancel) root._onCancel();
+        const cancel = root._onCancel;
         root._onAnswer = null;
         root._onCancel = null;
+        if (!root._answered && cancel) cancel();
     }
 
-    Shortcut {
-        sequences: ["Return", "Enter"]
-        enabled: root.opened
-        onActivated: root.answer(root.choice)
-    }
-    Shortcut { sequence: "Up"; enabled: root.opened && root.mode !== "conflict"; onActivated: root.choice = root.choice === "all" || root.mode === "save" ? "following" : "this" }
-    Shortcut { sequence: "Down"; enabled: root.opened && root.mode !== "conflict"; onActivated: root.choice = root.choice === "this" ? "following" : "all" }
+    // Return belongs to the focused control, including Cancel.
+    Shortcut { sequence: "Up"; enabled: root.opened && okBtn.activeFocus && root.mode !== "conflict"; onActivated: root.choice = root.choice === "all" || root.mode === "save" ? "following" : "this" }
+    Shortcut { sequence: "Down"; enabled: root.opened && okBtn.activeFocus && root.mode !== "conflict"; onActivated: root.choice = root.choice === "this" ? "following" : "all" }
 
     background: ModalSurface {}
 
@@ -122,17 +170,31 @@ Popup {
             font.weight: Theme.fwHeading
             wrapMode: Text.Wrap
         }
-        Text {
+        Flickable {
+            id: reviewScroll
+            objectName: "series-scope-review"
             visible: root.fact.length > 0
             Layout.topMargin: Theme.spXs
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: root.fact
-            color: Theme.textMuted
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
-            wrapMode: Text.Wrap
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            implicitHeight: reviewText.implicitHeight
+            contentHeight: reviewText.implicitHeight
+            contentWidth: width
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            Text {
+                id: reviewText
+                width: Math.max(0, reviewScroll.width - Theme.spSm)
+                textFormat: Text.PlainText
+                text: root.fact
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+                wrapMode: Text.Wrap
+            }
         }
         ColumnLayout {
             visible: root.mode !== "conflict"

@@ -15,12 +15,20 @@ SmallDialog {
     property string createdAt: ""
     property int taskCount: 0
     property int noteCount: 0
+    property int pageCount: 0
+    property int contactCount: 0
     readonly property bool confirmed: root.profileName.trim().length > 0
                                       && confirmField.text.trim() === root.profileName.trim()
 
     title: I18n.t("profile.delete.title").arg(root.profileName)
-    fact: I18n.t("profile.delete.fact").arg(I18n.count(root.taskCount, "profile.delete.tasks"))
-                                        .arg(I18n.count(root.noteCount, "profile.delete.notes"))
+    fact: {
+        const extra = [];
+        if (pageCount) extra.push(I18n.t("profileImport.docs").arg(pageCount));
+        if (contactCount) extra.push(I18n.t("profileImport.people").arg(contactCount));
+        return I18n.t("profile.delete.fact").arg(I18n.count(taskCount, "profile.delete.tasks"))
+                                            .arg(I18n.count(noteCount, "profile.delete.notes"))
+                + (extra.length ? "\n" + extra.join(" · ") : "");
+    }
 
     function openFor(id) {
         const p = (AppController.profiles || []).find(x => x.id === id);
@@ -31,6 +39,8 @@ SmallDialog {
         root.profileName = p.name || "";
         root.taskCount = p.tasks || 0;
         root.noteCount = p.notes || 0;
+        root.pageCount = p.docs || 0;
+        root.contactCount = p.people || 0;
         confirmField.text = "";
         open();
         confirmField.focusField();
@@ -42,7 +52,8 @@ SmallDialog {
         const p = all.find((item) => item.id === root.profileId);
         if (all.length < 2 || !p || root.ownerId !== AppController.activeProfileId
                 || p.name !== root.profileName || String(p.createdAt || "") !== root.createdAt
-                || p.tasks !== root.taskCount || p.notes !== root.noteCount) {
+                || p.tasks !== root.taskCount || p.notes !== root.noteCount
+                || p.docs !== root.pageCount || p.people !== root.contactCount) {
             root.close();
             AppController.showToast(I18n.t("profile.err.changed"));
             return;

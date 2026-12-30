@@ -73,7 +73,8 @@ Rectangle {
         || root.targetKind === "look"
     )
 
-    readonly property int drawerWidth: Theme.px(338)
+    readonly property int drawerWidth: parent && parent.width > 0
+        ? Math.min(parent.width, Theme.px(parent.width < Theme.px(720) ? 300 : 338)) : Theme.px(338)
     width: root.hasValidTarget ? root.drawerWidth : 0
     visible: width > 0
     clip: true
@@ -96,13 +97,30 @@ Rectangle {
     // Absorb pointer events inside the inspector
     MouseArea { anchors.fill: parent; z: -1 }
 
+    Connections {
+        target: Workspace
+        function onImageRequested(page, widget, enteredEdit) {
+            if (page !== root.pageId) return;
+            assetDialog.requestedPage = page;
+            assetDialog.requestedWidget = widget;
+            assetDialog.requestedSession = Workspace.fileSession;
+            assetDialog.enteredEdit = enteredEdit;
+            assetDialog.open();
+        }
+    }
     FileDialog {
         id: assetDialog
         fileMode: FileDialog.OpenFile
-        nameFilters: ["Images (*.png *.jpg *.jpeg *.webp *.bmp)"]
+        nameFilters: [I18n.t("ws.file.images") + " (*.png *.jpg *.jpeg *.webp *.bmp)"]
         property string requestedPage
         property string requestedWidget
-        onAccepted: Workspace.processFile("asset", selectedFile, requestedPage, requestedWidget)
+        property string requestedSession
+        property bool enteredEdit: false
+        onAccepted: if (requestedSession && requestedSession === Workspace.fileSession)
+            Workspace.processFile("asset", selectedFile, requestedPage, requestedWidget)
+        onRejected: if (enteredEdit && requestedSession === Workspace.fileSession && !Workspace.dirty
+                        && Workspace.selectedWidgetId === requestedWidget)
+            Workspace.cancelDraft()
     }
 
     function _setCfg(patch) : void {
@@ -116,7 +134,7 @@ Rectangle {
     }
 
     function _setGeom(patch) : void {
-        if (!root.wId.length) return;
+        if (!root.wId.length || root.wStyle.locked) return;
         Workspace.updateWidget(root.pageId, root.wId, patch);
     }
 
@@ -137,6 +155,7 @@ Rectangle {
             font.pixelSize: Theme.fsSm
         }
         AppSwitch {
+            Accessible.name: trRoot.label
             checked: trRoot.checked
             onToggled: trRoot.toggled(!trRoot.checked)
         }
@@ -164,10 +183,12 @@ Rectangle {
         PillButton {
             small: true
             text: "−"
+            actionHint: srRoot.label + " −" + srRoot.step
+            enabled: srRoot.value > srRoot.minVal
             onClicked: srRoot.stepped(Math.max(srRoot.minVal, srRoot.value - srRoot.step))
         }
         Text {
-            Layout.preferredWidth: Theme.px(44)
+            Layout.preferredWidth: Math.max(Theme.px(44), implicitWidth)
             horizontalAlignment: Text.AlignHCenter
             textFormat: Text.PlainText
             text: String(srRoot.value) + srRoot.suffix
@@ -178,6 +199,8 @@ Rectangle {
         PillButton {
             small: true
             text: "+"
+            actionHint: srRoot.label + " +" + srRoot.step
+            enabled: srRoot.value < srRoot.maxVal
             onClicked: srRoot.stepped(Math.min(srRoot.maxVal, srRoot.value + srRoot.step))
         }
     }
@@ -198,6 +221,7 @@ Rectangle {
 
             Icon {
                 name: {
+                    if (root.isWidget && root.wStyle.locked) return "lock";
                     if (root.isWidget) return String(WP.catalogEntry(root.wType).icon || "columns");
                     if (root.targetKind === "today") return "today";
                     if (root.targetKind === "look") return "sun";
@@ -215,7 +239,7 @@ Rectangle {
                 elide: Text.ElideRight
                 text: {
                     if (root.isWidget) return I18n.t("ws.widget." + root.wType);
-                    if (root.targetKind === "today") return I18n.t("ws.today.w." + root.targetSubId);
+                    if (root.targetKind === "today") return I18n.t(root.targetSubId === "layout" ? "ws.studio.today" : "ws.today.w." + root.targetSubId);
                     if (root.targetKind === "look") return I18n.t("ws.bar.lookPresets");
                     if (root.targetKind === "tasks") return I18n.t("ws.insp.tasksSection");
                     if (root.targetKind === "sidebarSec") return I18n.t("ws.sec." + root.targetSubId);
@@ -254,6 +278,7 @@ Rectangle {
                 objectName: "ws-insp-close"
                 small: true
                 text: "✕"
+                actionHint: I18n.t("common.close")
                 onClicked: Workspace.clearSelection()
             }
         }
@@ -294,7 +319,11 @@ Rectangle {
             QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
             Connections {
                 target: root
-                function onTargetKindChanged() { inspectorScroll.contentItem.contentY = 0; }
+                function onTargetIdChanged() {
+                    root.activeTab = 0;
+                    inspectorScroll.contentItem.contentY = 0;
+                }
+                function onActiveTabChanged() { inspectorScroll.contentItem.contentY = 0; }
             }
 
             ColumnLayout {
@@ -315,38 +344,12 @@ Rectangle {
                     Layout.fillWidth: true
                     spacing: Theme.spSm
 
-                    PillButton {
-                        objectName: "ws-insp-today-canvas"
-                        Layout.fillWidth: true
-                        primary: true
-                        solid: Style.fills
-                        text: I18n.t("ws.screen.convertToday")
-                        onClicked: Workspace.setTodayCanvasMode(true)
-                    }
-
-                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
-
                     ToggleRow {
-                        visible: root.targetSubId === "timeline"
+                        visible: root.targetSubId === "timeline" || root.targetSubId === "layout"
                         label: I18n.t("ws.today.showTimeline")
                         checked: Workspace.todayShowTimeline
                         onToggled: (n) => Workspace.setTodayShowTimeline(n)
                     }
-                    ToggleRow {
-                        visible: root.targetSubId !== "timeline"
-                        label: I18n.t("ws.insp.visibleBlock")
-                        checked: Workspace.todayWidgetVisible(root.targetSubId)
-                        onToggled: () => Workspace.toggleTodayWidget(root.targetSubId)
-                    }
-                    RowLayout {
-                        visible: root.targetSubId !== "timeline"
-                        Layout.fillWidth: true
-                        spacing: Theme.spXs
-                        PillButton { Layout.fillWidth: true; small: true; text: "↑ " + I18n.t("ws.insp.moveUp"); onClicked: Workspace.moveTodayWidget(root.targetSubId, -1) }
-                        PillButton { Layout.fillWidth: true; small: true; text: "↓ " + I18n.t("ws.insp.moveDown"); onClicked: Workspace.moveTodayWidget(root.targetSubId, 1) }
-                    }
-
-                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
 
                     Text { textFormat: Text.PlainText; text: I18n.t("ws.today.layout"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
                     RowLayout {
@@ -372,15 +375,35 @@ Rectangle {
 
                     Text { textFormat: Text.PlainText; text: I18n.t("ws.today.widgets"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
                     Repeater {
-                        model: Workspace.todayWidgets
+                        model: Workspace.todayWidgets.length
                         delegate: RowLayout {
                             id: tdWRow
-                            required property var modelData
+                            required property int index
+                            readonly property var modelData: Workspace.todayWidgets[index] || ({})
+                            readonly property string title: I18n.t("ws.today.w." + tdWRow.modelData.id)
                             Layout.fillWidth: true
                             spacing: Theme.spXs
-                            Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: I18n.t("ws.today.w." + tdWRow.modelData.id); color: Theme.text; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm }
-                            AppSwitch { checked: !!tdWRow.modelData.visible; onToggled: Workspace.toggleTodayWidget(tdWRow.modelData.id) }
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: tdWRow.title
+                                color: Theme.text
+                                font.family: Theme.fontUi
+                                font.weight: root.targetSubId === tdWRow.modelData.id ? Theme.fwHeading : Theme.fwBody
+                                font.pixelSize: Theme.fsSm
+                                wrapMode: Text.Wrap
+                            }
+                            PillButton { small: true; enabled: tdWRow.index > 0; text: "↑"; actionHint: I18n.t("ws.insp.moveUp") + " · " + tdWRow.title; onClicked: Workspace.moveTodayWidget(tdWRow.modelData.id, -1) }
+                            PillButton { small: true; enabled: tdWRow.index + 1 < Workspace.todayWidgets.length; text: "↓"; actionHint: I18n.t("ws.insp.moveDown") + " · " + tdWRow.title; onClicked: Workspace.moveTodayWidget(tdWRow.modelData.id, 1) }
+                            AppSwitch { Accessible.name: tdWRow.title; checked: !!tdWRow.modelData.visible; onToggled: Workspace.toggleTodayWidget(tdWRow.modelData.id) }
                         }
+                    }
+                    PillButton {
+                        objectName: "ws-insp-today-canvas"
+                        visible: Workspace.todayCanvasWidgets.length === 0
+                        Layout.fillWidth: true
+                        text: I18n.t("ws.studio.todayAdd")
+                        onClicked: Workspace.convertTodayToCustomPage()
                     }
                 }
 
@@ -538,68 +561,80 @@ Rectangle {
                     Layout.fillWidth: true
                     spacing: Theme.spSm
 
-                    // Common header properties
-                    Text {
-                        textFormat: Text.PlainText
-                        text: I18n.t("ws.insp.headerSection")
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
-                    }
-                    DesktopField {
-                        id: customTitleField
-                        objectName: "ws-insp-title"
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        implicitHeight: Theme.px(30)
-                        placeholderText: I18n.t("ws.insp.titlePh")
-                        text: String(root.wStyle.title || "")
-                        color: Theme.text
-                        placeholderTextColor: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
-                        background: FieldFrame {}
-                        onTextEdited: root._setStyle({ title: text })
-                    }
-                    ToggleRow {
-                        label: I18n.t("ws.insp.showHeader")
-                        checked: root.wStyle.showHeader !== false
-                        onToggled: (n) => root._setStyle({ showHeader: n })
-                    }
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: Theme.sp2xs
-                        Repeater {
-                            model: WP.ELEMENT_ICONS
-                            delegate: Rectangle {
-                                id: icChip
-                                required property string modelData
-                                readonly property bool sel: String(root.wStyle.icon || "") === icChip.modelData
-                                width: Theme.px(24); height: Theme.px(24)
-                                radius: Theme.radiusSm
-                                color: icChip.sel ? Theme.accentSoft : (icCA.hovered ? Theme.surfaceCardHover : "transparent")
-                                border.width: icChip.sel ? 1 : 0
-                                border.color: Theme.accent
-                                Text {
-                                    visible: icChip.modelData.length === 0
-                                    anchors.centerIn: parent
-                                    textFormat: Text.PlainText
-                                    text: "∅"
-                                    color: Theme.textDim
-                                    font.pixelSize: Theme.fsXs
-                                }
-                                Icon {
-                                    visible: icChip.modelData.length > 0
-                                    anchors.centerIn: parent
-                                    name: icChip.modelData
-                                    size: Theme.px(13)
-                                    color: icChip.sel ? Theme.accentStrong : Theme.textMuted
-                                }
-                                ClickArea { id: icCA; label: icChip.modelData || "none"; onActivated: root._setStyle({ icon: icChip.modelData }) }
+                        visible: root.wType !== "divider" && root.wType !== "actionButton"
+                        spacing: Theme.spSm
+                        // Common header properties
+                        Text {
+                            textFormat: Text.PlainText
+                            text: I18n.t("ws.insp.headerSection")
+                            color: Theme.textDim
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                        }
+                        DesktopField {
+                            id: customTitleField
+                            objectName: "ws-insp-title"
+                            Layout.fillWidth: true
+                            implicitHeight: Theme.px(30)
+                            placeholderText: I18n.t(root.wType === "banner" ? "ws.widget.banner.headingPh" : "ws.insp.titlePh")
+                            Accessible.name: placeholderText
+                            text: String(root.wStyle.title || root.wCfg.title || (root.wType === "banner" && root.wCfg.heading) || "")
+                            color: Theme.text
+                            placeholderTextColor: Theme.textDim
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                            background: FieldFrame {}
+                            onTextEdited: {
+                                if (root.wType === "banner")
+                                    Workspace.updateWidget(root.pageId, root.wId, {config:{heading:text}, style:{title:""}});
+                                else if (root.wCfg.title)
+                                    Workspace.updateWidget(root.pageId, root.wId, {config:{title:""}, style:{title:text}});
+                                else root._setStyle({title:text});
                             }
                         }
-                    }
+                        ToggleRow {
+                            label: I18n.t("ws.insp.showHeader")
+                            checked: root.wStyle.showHeader !== false
+                            onToggled: (n) => root._setStyle({ showHeader: n })
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: Theme.sp2xs
+                            Repeater {
+                                model: WP.ELEMENT_ICONS
+                                delegate: Rectangle {
+                                    id: icChip
+                                    required property string modelData
+                                    readonly property bool sel: String(root.wStyle.icon || "") === icChip.modelData
+                                    width: Theme.px(24); height: Theme.px(24)
+                                    radius: Theme.radiusSm
+                                    color: icChip.sel ? Theme.accentSoft : (icCA.hovered ? Theme.surfaceCardHover : "transparent")
+                                    border.width: icChip.sel ? 1 : 0
+                                    border.color: Theme.accent
+                                    Text {
+                                        visible: icChip.modelData.length === 0
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: "∅"
+                                        color: Theme.textDim
+                                        font.pixelSize: Theme.fsXs
+                                    }
+                                    Icon {
+                                        visible: icChip.modelData.length > 0
+                                        anchors.centerIn: parent
+                                        name: icChip.modelData
+                                        size: Theme.px(13)
+                                        color: icChip.sel ? Theme.accentStrong : Theme.textMuted
+                                    }
+                                    ClickArea { id: icCA; label: icChip.modelData || I18n.t("ws.studio.noIcon"); onActivated: root._setStyle({ icon: icChip.modelData }) }
+                                }
+                            }
+                        }
 
-                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
+                    }
 
                     // ── Type-specific characteristics ──
                     // statusColumn
@@ -693,24 +728,40 @@ Rectangle {
 
                     // miniBoard
                     ColumnLayout {
+                        id: boardSettings
                         visible: root.wType === "miniBoard"
                         Layout.fillWidth: true
                         spacing: Theme.spSm
+                        readonly property var columns: root.wType === "miniBoard" ? WP.boardColumns(root.wCfg.statuses) : []
+                        readonly property var missing: columns.filter(id => !Array.prototype.some.call(
+                            AppController.statuses, status => String(status.id) === id))
                         Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.boardCols"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                        Repeater {
+                            model: boardSettings.missing
+                            delegate: PillButton {
+                                id: absentColumn
+                                required property string modelData
+                                objectName: "studio-remove-column-" + modelData
+                                Layout.fillWidth: true
+                                small: true
+                                text: I18n.t("ws.studio.removeMissingColumn").arg(modelData)
+                                onClicked: root._setCfg({ statuses: boardSettings.columns.filter(id => id !== absentColumn.modelData) })
+                            }
+                        }
                         Repeater {
                             model: AppController.statuses || []
                             delegate: ToggleRow {
                                 id: mbSt
                                 required property var modelData
-                                readonly property var activeList: WP.sequence(root.wCfg.statuses, ["todo", "prog", "rev"])
+                                objectName: "studio-select-column-" + modelData.id
                                 label: String(mbSt.modelData.name || mbSt.modelData.id)
-                                checked: mbSt.activeList.indexOf(String(mbSt.modelData.id)) >= 0
+                                checked: boardSettings.columns.includes(String(mbSt.modelData.id))
                                 onToggled: (next) => {
                                     const sid = String(mbSt.modelData.id);
-                                    let arr = mbSt.activeList.slice();
+                                    let arr = boardSettings.columns.slice();
                                     if (next && arr.indexOf(sid) < 0) arr.push(sid);
                                     else if (!next) arr = arr.filter(x => x !== sid);
-                                    if (arr.length > 0) root._setCfg({ statuses: arr });
+                                    root._setCfg({ statuses: arr });
                                 }
                             }
                         }
@@ -855,6 +906,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.spSm
                         ToggleRow { label: I18n.t("ws.insp.showIdlePicker"); checked: root.wCfg.showIdlePicker !== false; onToggled: (n) => root._setCfg({ showIdlePicker: n }) }
+                        ToggleRow { label: I18n.t("ws.cardField.checklist"); checked: root.wCfg.showChecklist !== false; onToggled: n => root._setCfg({ showChecklist: n }) }
                     }
                     ColumnLayout {
                         visible: root.wType === "miniCalendar"
@@ -1009,7 +1061,7 @@ Rectangle {
                             Accessible.name: I18n.t("ws.act.openView")
                             currentIndex: {
                                 const raw = String(root.wCfg.target || "");
-                                const t = raw.includes(":") ? raw : "view:" + raw;
+                                const t = Workspace.linkTarget(raw.includes(":") ? raw : "view:" + raw);
                                 return Workspace.linkDestinations.findIndex(entry => entry.target === t);
                             }
                             onActivated: index => root._setCfg({ target: Workspace.linkDestinations[index].target })
@@ -1104,13 +1156,14 @@ Rectangle {
                                     objectName: "studio-link-label-" + linkEditor.index
                                     Layout.fillWidth: true
                                     implicitHeight: Theme.px(30)
-                                    placeholderText: I18n.t("ws.insp.btnLabelPh")
-                                    Accessible.name: placeholderText
+                                    placeholderText: linkEditor.valid && !linkEditor.web
+                                                     ? I18n.t("ws.links.autoName") : I18n.t("ws.insp.btnLabelPh")
+                                    Accessible.name: I18n.t("ws.insp.btnLabelPh")
                                     text: String(linkEditor.entry.label || "")
                                     color: Theme.text
                                     font.pixelSize: Theme.fsSm
                                     background: FieldFrame {}
-                                    onTextEdited: shortcuts.setLink(linkEditor.index,{label:text})
+                                    onTextEdited: shortcuts.setLink(linkEditor.index, { label: text, customLabel: !!text })
                                 }
                                 AppComboBox {
                                     objectName: "studio-link-kind-" + linkEditor.index
@@ -1119,13 +1172,10 @@ Rectangle {
                                     textRole: "label"
                                     valueRole: "target"
                                     Accessible.name: I18n.t("ws.links.destination")
-                                    currentIndex: linkEditor.web ? 0 : shortcuts.options.findIndex(entry => entry.target === linkEditor.address)
+                                    currentIndex: linkEditor.web ? 0 : shortcuts.options.findIndex(entry => entry.target === Workspace.linkTarget(linkEditor.address))
                                     onActivated: i => {
                                         const next = i === 0 ? "" : shortcuts.options[i].target;
-                                        const patch = {target:next};
-                                        if (["Today","Board","Notes"].includes(linkEditor.entry.label) &&
-                                             "view:"+linkEditor.entry.label.toLowerCase() === linkEditor.address) patch.label = "";
-                                        shortcuts.setLink(linkEditor.index,patch);
+                                        shortcuts.setLink(linkEditor.index, { target: next });
                                     }
                                 }
                                 DesktopField {
@@ -1166,21 +1216,9 @@ Rectangle {
                         visible: root.wType === "banner"
                         Layout.fillWidth: true
                         spacing: Theme.spSm
-                        DesktopField {
-                            Layout.fillWidth: true
-                            implicitHeight: Theme.px(30)
-                            placeholderText: I18n.t("ws.widget.banner.headingPh")
-                            text: String(root.wCfg.heading || "")
-                            color: Theme.text
-                            placeholderTextColor: Theme.textDim
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsSm
-                            background: FieldFrame {}
-                            onTextEdited: root._setCfg({ heading: text })
-                        }
                         Rectangle {
                             Layout.fillWidth: true
-                            implicitHeight: Theme.px(72)
+                            implicitHeight: Theme.px(112)
                             radius: Theme.radiusMd
                             color: Theme.bg2
                             border.width: 1
@@ -1188,6 +1226,9 @@ Rectangle {
                             QQC.TextArea {
                                 selectByMouse: true
                                 id: inspectorArea
+                                objectName: "ws-banner-body"
+                                textFormat: TextEdit.PlainText
+                                clip: true
                                 Keys.onPressed: (event) => { DesktopKeys.atEdge(inspectorArea, event); }
                                 QQC.ContextMenu.menu: TextEditMenu { editor: inspectorArea }
                                 anchors.fill: parent
@@ -1200,7 +1241,8 @@ Rectangle {
                                 font.family: Theme.fontUi
                                 font.pixelSize: Theme.fsSm
                                 background: null
-                                onTextChanged: { if (text !== String(root.wCfg.body || "")) root._setCfg({ body: text }); }
+                                onTextChanged: if (activeFocus && visible && root.wType === "banner"
+                                        && text !== String(root.wCfg.body || "")) root._setCfg({ body: text })
                             }
                         }
                     }
@@ -1214,14 +1256,11 @@ Rectangle {
                             Layout.fillWidth: true
                             spacing: Theme.spXs
                             PillButton {
+                                objectName: "ws-choose-image"
                                 small: true
                                 text: I18n.t("ws.look.pickImage")
                                 enabled: !Workspace.fileBusy
-                                onClicked: {
-                                    assetDialog.requestedPage = root.pageId;
-                                    assetDialog.requestedWidget = root.wId;
-                                    assetDialog.open();
-                                }
+                                onClicked: Workspace.chooseImage(root.pageId, root.wId)
                             }
                             PillButton {
                                 visible: String(root.wCfg.imageUrl || "").length > 0
@@ -1238,7 +1277,7 @@ Rectangle {
                                 small: true
                                 primary: String(root.wCfg.fit || "cover") === "cover"
                                 solid: primary && Style.fills
-                                text: "Cover"
+                                text: I18n.t("ws.studio.cover")
                                 onClicked: root._setCfg({ fit: "cover" })
                             }
                             PillButton {
@@ -1246,7 +1285,7 @@ Rectangle {
                                 small: true
                                 primary: String(root.wCfg.fit || "cover") === "contain"
                                 solid: primary && Style.fills
-                                text: "Contain"
+                                text: I18n.t("ws.studio.contain")
                                 onClicked: root._setCfg({ fit: "contain" })
                             }
                         }
@@ -1376,7 +1415,7 @@ Rectangle {
                                     color: Theme.textDim
                                     font.pixelSize: Theme.fsXs
                                 }
-                                ClickArea { id: swCA; label: swBox.modelData || "default"; onActivated: root._setStyle({ accentColor: swBox.modelData }) }
+                                ClickArea { id: swCA; label: swBox.modelData || I18n.t("ws.studio.themeColor"); onActivated: root._setStyle({ accentColor: swBox.modelData }) }
                             }
                         }
                     }
@@ -1393,7 +1432,7 @@ Rectangle {
                                 { id: "sharp",  label: I18n.t("ws.look.corners.sharp") },
                                 { id: "normal", label: I18n.t("ws.look.corners.normal") },
                                 { id: "soft",   label: I18n.t("ws.look.corners.soft") },
-                                { id: "pill",   label: "Pill" }
+                                { id: "pill",   label: I18n.t("ws.studio.pill") }
                             ]
                             delegate: PillButton {
                                 id: radBtn
@@ -1430,7 +1469,8 @@ Rectangle {
                     // Exact Free Geometry & Layers
                     Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.geometry"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
                     StepperRow {
-                        label: "X (%)"
+                        label: I18n.t("ws.studio.left")
+                        enabled: !root.wStyle.locked
                         value: Math.round(Number(root.wData.x || 0) * 100)
                         minVal: 0
                         maxVal: Math.max(0, 100 - Math.round(Number(root.wData.w || 0.333) * 100))
@@ -1439,15 +1479,17 @@ Rectangle {
                         onStepped: (n) => root._setGeom({ x: WP._round4(n / 100.0) })
                     }
                     StepperRow {
-                        label: "Y (px)"
+                        label: I18n.t("ws.studio.top")
+                        enabled: !root.wStyle.locked
                         value: Math.round(Number(root.wData.y || 0))
                         minVal: 0
-                        maxVal: 4000
+                        maxVal: 16777215
                         step: 16
                         onStepped: (n) => root._setGeom({ y: n })
                     }
                     StepperRow {
-                        label: "W (%)"
+                        label: I18n.t("ws.studio.width")
+                        enabled: !root.wStyle.locked
                         value: Math.round(Number(root.wData.w || 0.333) * 100)
                         minVal: 8
                         maxVal: 100
@@ -1461,10 +1503,11 @@ Rectangle {
                         }
                     }
                     StepperRow {
-                        label: "H (px)"
+                        label: I18n.t("ws.studio.height")
+                        enabled: !root.wStyle.locked
                         value: Math.round(Number(root.wData.h || 200))
-                        minVal: 40
-                        maxVal: 1400
+                        minVal: WP.minWidgetPxH(root.wType)
+                        maxVal: 1800
                         step: 16
                         onStepped: (n) => root._setGeom({ h: n })
                     }

@@ -1,9 +1,11 @@
 #include "StateSerializer.h"
 #include "ViewNames.h"
 
+#include "board/ColumnCategory.h"
 #include "cli/CliCore.h"
 #include "git/BranchTaskMatcher.h"
 #include "git/BranchTaskResolve.h"
+#include "local/DisplayDates.h"
 #include "local/Effective.h"
 #include "platform/Brand.h"
 #include "platform/Paths.h"
@@ -29,27 +31,11 @@ namespace heap::cli {
 
 namespace {
 
-struct VerbName {
-  const char* name;
-  Verb verb;
-};
-
-constexpr VerbName kVerbNames[] = {
-    {"add", Verb::Add},         {"now", Verb::Now},         {"status", Verb::Status}, {"list", Verb::List},   {"today", Verb::Today},
-    {"standup", Verb::Standup}, {"done", Verb::Done},       {"open", Verb::Open},     {"sched", Verb::Sched}, {"due", Verb::Due},
-    {"est", Verb::Est},         {"someday", Verb::Someday}, {"waits", Verb::Waits},   {"next", Verb::Next},   {"timer", Verb::Timer},
-    {"focus", Verb::Focus},     {"note", Verb::Note},       {"log", Verb::Log},       {"seen", Verb::Seen},   {"sync", Verb::Sync},
-    {"help", Verb::Help},
-};
-
 std::optional<Verb> verbFromName(const QString& name) {
   for(const VerbName& n : kVerbNames) {
     if(name == QLatin1String(n.name)) {
       return n.verb;
     }
-  }
-  if(name == QLatin1String("version")) {
-    return Verb::Version;
   }
   return std::nullopt;
 }
@@ -68,7 +54,7 @@ QString verbName(Verb v) {
       return QString::fromLatin1(n.name);
     }
   }
-  return v == Verb::Version ? QStringLiteral("version") : QStringLiteral("help");
+  return QStringLiteral("help");
 }
 
 QString helpText() {
@@ -77,6 +63,8 @@ QString helpText() {
              "\n"
              "Usage:\n"
              "  tabless [--view <name>] [--data-dir <dir>] open the window (or bring it forward)\n"
+             "  tabless --capture [--data-dir <dir>]       open quick capture without raising the main window\n"
+             "  tabless --minimized                        start in the tray or minimized\n"
              "  tabless <command> [options]                answer on the command line\n"
              "\n"
              "Commands:\n"
@@ -95,17 +83,20 @@ QString helpText() {
              "                                          tasks in board order (archived left out)\n"
              "  today [--profile <p>] [--json]          overdue first, then today\n"
              "  standup [--profile <p>] [--json]        previous workday, today and blockers\n"
-             "  done <ID>                               move a task to Done\n"
+             "  done <ID>                               complete in Tabless. Tracker updates depend\n"
+             "                                          on the permissions for that connection.\n"
              "  open <ID>                               show the task in the window\n"
-             "  sched <ID> <when>                       plan it for a day: \"tomorrow 14:00\",\n"
-             "                                          \"fri\", \"2026-10-12\"; \"none\" takes it off\n"
-             "  due <ID> <date>                         its due date (a tracker card's: your own\n"
-             "                                          date, the tracker keeps its own); \"none\"\n"
+             "  sched <ID> <when>                       plan work, e.g. \"tomorrow 14:00\", fri,\n"
+             "                                          2026-10-12 or 2026-10-12T16:30:00Z\n"
+             "  due <ID> <date>                         set a deadline in Tabless using the same\n"
+             "                                          formats. The tracker keeps its own date.\n"
+             "                                          Use none to clear either date.\n"
              "  est <ID> <time>                         estimate: 2h, 90m, 1h30m; \"none\" clears\n"
              "  someday <ID> [off]                      park it as someday (or take it back)\n"
              "  waits [--json]                          items waiting on you (PRs, threads, tickets)\n"
              "  next [--json]                           next or ongoing meeting today\n"
-             "  timer [start <ID>|stop|status] [--json] control or inspect the running timer\n"
+             "  timer [start <ID>|stop|status] [--profile <p>] [--json]\n"
+             "                                          control or inspect the running timer\n"
              "  focus [start [<ID>]|stop|status] [--json]\n"
              "                                          control or inspect immersion focus mode\n"
              "  note \"<text>\" [--new] [--profile <p>] [--json]\n"
@@ -115,7 +106,8 @@ QString helpText() {
              "                                          save stdin as a highlighted log note at EOF\n"
              "  log \"<message>\" [--profile <p>] [--json]\n"
              "                                          append a timestamped debug log line to the active task\n"
-             "  seen \"<error>\" [--page N] [--json]     search past notes, docs and tasks for a similar error\n"
+             "  seen \"<error>\" [--page N] [--profile <p>] [--json]\n"
+             "                                          search past notes, docs and tasks for a similar error\n"
              "  sync [--all-profiles] [--json]          sync all profiles, notes, Docs, drafts and calendar to Git\n"
              "                                          --all-profiles approves records for this run only\n"
              "                                          attachment bytes require prior approval in Settings\n"
@@ -155,13 +147,30 @@ ParsedArgs parseArgs(const QStringList& args) {
   const QCommandLineOption newNote(QStringLiteral("new"), QString());
   const QCommandLineOption title(QStringLiteral("title"), QString(), QStringLiteral("name"));
   const QCommandLineOption page(QStringLiteral("page"), QString(), QStringLiteral("number"));
-  // Window-launch switches that may ride along with --help/--version; known
-  // here so they are not refused, and otherwise ignored.
+  // Window switches may accompany help/version. Never let a flag intended
+  // to summon the UI silently turn into a command that changes data.
+  const QCommandLineOption view(QStringLiteral("view"), QString(), QStringLiteral("name"));
+  const QCommandLineOption smoke(QStringLiteral("smoke"), QString());
   const QCommandLineOption perfLog(QStringLiteral("perf-log"), QString());
   const QCommandLineOption capture(QStringLiteral("capture"), QString());
   const QCommandLineOption minimized(QStringLiteral("minimized"), QString());
-  parser.addOptions(
-      {help, version, dataDir, profile, status, format, json, allProfiles, fromPipe, newNote, title, page, perfLog, capture, minimized});
+  parser.addOptions({help,
+                     version,
+                     dataDir,
+                     profile,
+                     status,
+                     format,
+                     json,
+                     allProfiles,
+                     fromPipe,
+                     newNote,
+                     title,
+                     page,
+                     perfLog,
+                     capture,
+                     minimized,
+                     view,
+                     smoke});
 
   QStringList withProgram = args;
   withProgram.prepend(QLatin1String(heap::brand::kName));
@@ -172,6 +181,9 @@ ParsedArgs parseArgs(const QStringList& args) {
   ParsedArgs out;
   out.dataDirSet = parser.isSet(dataDir);
   out.dataDir = parser.value(dataDir);
+  if(parser.values(dataDir).size() > 1) {
+    return fail(QStringLiteral("supply only one --data-dir"));
+  }
   // `--data-dir ""` (an unset shell variable) must never mean "the real
   // profile" — keeping a run away from it is what the flag is for (PLAT-22).
   if(out.dataDirSet && out.dataDir.trimmed().isEmpty()) {
@@ -223,6 +235,11 @@ ParsedArgs parseArgs(const QStringList& args) {
   if(refuse(version)) {
     return notFor(QStringLiteral("version"));
   }
+  for(const auto* option : {&view, &capture, &minimized, &smoke, &perfLog}) {
+    if(refuse(*option)) {
+      return notFor(option->names().front());
+    }
+  }
   if(parser.isSet(allProfiles)) {
     if(r.verb != Verb::Sync) {
       return notFor(QStringLiteral("all-profiles"));
@@ -243,6 +260,9 @@ ParsedArgs parseArgs(const QStringList& args) {
   }
   if(parser.isSet(title) && !parser.isSet(fromPipe)) {
     return fail(QStringLiteral("--title requires note --stdin"));
+  }
+  if(parser.values(title).size() > 1) {
+    return fail(QStringLiteral("supply only one --title"));
   }
   if(parser.isSet(page)) {
     if(r.verb != Verb::Seen) {
@@ -403,6 +423,9 @@ ParsedArgs parseArgs(const QStringList& args) {
           r.value = sub;
           if(positional.size() == 1) {
             r.taskId = positional.constFirst().trimmed();
+            if(r.taskId.isEmpty()) {
+              return fail(QStringLiteral("supply a task id or omit it to start focus without a task"));
+            }
           }
         } else {
           return fail(QStringLiteral("focus expects 'start [<ID>]', 'stop' or 'status', not '%1'").arg(sub));
@@ -515,6 +538,7 @@ QByteArray encodeRequest(const Request& r) {
   put("branch", r.branch);
   put("worktree", r.worktree);
   put("stdinOwner", r.stdinOwner);
+  put("stdinOwnerCreated", r.stdinOwnerCreated);
   put("stdinAttachment", r.stdinAttachment);
   if(r.json) {
     o.insert(QStringLiteral("json"), true);
@@ -558,6 +582,7 @@ std::optional<Request> decodeRequest(const QByteArray& line) {
   r.newNote = newNote;
   r.queryNoteTarget = queryNoteTarget;
   r.stdinOwner = o.value(QStringLiteral("stdinOwner")).toString();
+  r.stdinOwnerCreated = o.value(QStringLiteral("stdinOwnerCreated")).toString();
   r.stdinAttachment = o.value(QStringLiteral("stdinAttachment")).toString();
   r.text = o.value(QStringLiteral("text")).toString();
   r.taskId = o.value(QStringLiteral("id")).toString();
@@ -576,6 +601,9 @@ QByteArray encodeResponse(const Response& r) {
   o.insert(QStringLiteral("exit"), r.exitCode);
   o.insert(QStringLiteral("out"), r.out);
   o.insert(QStringLiteral("err"), r.err);
+  if(!r.stdinOwnerCreated.isEmpty()) {
+    o.insert(QStringLiteral("stdinOwnerCreated"), r.stdinOwnerCreated);
+  }
   return QJsonDocument(o).toJson(QJsonDocument::Compact);
 }
 
@@ -589,6 +617,7 @@ std::optional<Response> decodeResponse(const QByteArray& line) {
   r.exitCode = o.value(QStringLiteral("exit")).toInt();
   r.out = o.value(QStringLiteral("out")).toString();
   r.err = o.value(QStringLiteral("err")).toString();
+  r.stdinOwnerCreated = o.value(QStringLiteral("stdinOwnerCreated")).toString();
   return r;
 }
 
@@ -604,7 +633,7 @@ Snapshot snapshotFromProfiles(const QVector<Profile>& profiles,
   s.language = language == QLatin1String("ru") ? language : QStringLiteral("en");
   s.profiles.reserve(profiles.size());
   for(const Profile& p : profiles) {
-    s.profiles.append({p.id, p.name, p.tasks, p.statuses, p.statusLog});
+    s.profiles.append({p.id, p.name, p.tasks, p.statuses, p.statusLog, p.createdAt.toUTC().toString(Qt::ISODateWithMs)});
   }
   return s;
 }
@@ -627,7 +656,7 @@ std::optional<Snapshot> snapshotFromState(QJsonObject root, QString* error) {
       continue;
     }
     const Profile p = heap::state::profileFromJson(v.toObject());
-    s.profiles.append({p.id, p.name, p.tasks, p.statuses, p.statusLog});
+    s.profiles.append({p.id, p.name, p.tasks, p.statuses, p.statusLog, p.createdAt.toUTC().toString(Qt::ISODateWithMs)});
   }
   s.activeProfileId = root.value(QStringLiteral("activeProfileId")).toString();
   const bool activeExists = std::any_of(s.profiles.cbegin(), s.profiles.cend(), [&s](const ProfileData& p) {
@@ -825,19 +854,6 @@ QString statusName(const QVariantList& statuses, const QString& statusId) {
   return statusId;
 }
 
-bool isDoingStatus(const QVariantList& statuses, const QString& statusId) {
-  if(statusId == QLatin1String("prog")) {
-    return true;
-  }
-  for(const QVariant& v : statuses) {
-    const QVariantMap m = v.toMap();
-    if(m.value(QStringLiteral("id")).toString() == statusId) {
-      return m.value(QStringLiteral("doing")).toBool();
-    }
-  }
-  return false;
-}
-
 QString findStatus(const QVariantList& statuses, const QString& wanted) {
   const QString key = wanted.trimmed();
   for(const QVariant& v : statuses) {
@@ -855,20 +871,6 @@ QString findStatus(const QVariantList& statuses, const QString& wanted) {
     }
   }
   return {};
-}
-
-QString doneStatus(const QVariantList& statuses) {
-  if(!findStatus(statuses, QStringLiteral("done")).isEmpty() || statuses.isEmpty()) {
-    return QStringLiteral("done");
-  }
-  // Else a column of the "done" kind, whatever its id (DATA-6).
-  for(const QVariant& v : statuses) {
-    const QVariantMap m = v.toMap();
-    if(m.value(QStringLiteral("category")).toString() == QLatin1String("done")) {
-      return m.value(QStringLiteral("id")).toString();
-    }
-  }
-  return statuses.constLast().toMap().value(QStringLiteral("id")).toString();
 }
 
 namespace {
@@ -940,24 +942,12 @@ QVector<int> listTasks(const ProfileData& p, const QString& statusId) {
   return rows;
 }
 
-namespace {
-
-bool isOverdue(const Task& t, const QDate& today) {
-  const QDateTime due = heap::local::effectiveDueAt(t);
-  return due.isValid() && due.date() < today;
-}
-
-}  // namespace
-
 QVector<int> overdueTasks(const ProfileData& p, const QDate& today) {
-  const QString done = doneStatus(p.statuses);
+  const auto done = heap::board::doneColumnIds(p.statuses);
   QVector<int> rows;
   for(qsizetype i = 0; i < p.tasks.size(); ++i) {
     const Task& t = p.tasks.at(i);
-    if(t.archived || t.status == done || t.status == QLatin1String("done")) {
-      continue;
-    }
-    if(isOverdue(t, today)) {
+    if(heap::local::overdueOn(t, today, done.contains(t.status))) {
       rows << static_cast<int>(i);
     }
   }
@@ -966,17 +956,20 @@ QVector<int> overdueTasks(const ProfileData& p, const QDate& today) {
 }
 
 QVector<int> todayTasks(const ProfileData& p, const QDate& today) {
-  const QString done = doneStatus(p.statuses);
+  const auto stages = heap::board::columnStages(p.statuses);
   QVector<int> rows;
   for(qsizetype i = 0; i < p.tasks.size(); ++i) {
     const Task& t = p.tasks.at(i);
-    if(t.archived || t.status == done || t.status == QLatin1String("done") || isOverdue(t, today)) {
+    const auto stage = heap::board::stageFor(stages, t.status);
+    if(t.archived || stage.category == QLatin1String("done")) {
       continue;
     }
-    const bool doing = isDoingStatus(p.statuses, t.status);
-    const bool planned = !t.someday && ((t.scheduledAt.isValid() && t.scheduledAt.date() == today) ||
-                                        (heap::local::effectiveDueAt(t).isValid() && heap::local::effectiveDueAt(t).date() == today));
-    if(doing || planned) {
+    const auto due = heap::local::displayDueAt(t);
+    if(due.isValid() && due.date() < today) {
+      continue;  // already in the overdue group
+    }
+    const bool planned = !t.someday && (heap::local::displayScheduledAt(t).date() == today || (due.isValid() && due.date() == today));
+    if(stage.doing || planned || heap::local::displayReminderAt(t).date() == today) {
       rows << static_cast<int>(i);
     }
   }
@@ -1005,6 +998,11 @@ QJsonObject taskJson(const ProfileData& p, const Task& t, const QDateTime& now) 
   const QString due = isoOrEmpty(heap::local::effectiveDueAt(t), heap::local::effectiveDueHasTime(t));
   o.insert(QStringLiteral("scheduledAt"), scheduled.isEmpty() ? QJsonValue() : QJsonValue(scheduled));
   o.insert(QStringLiteral("dueAt"), due.isEmpty() ? QJsonValue() : QJsonValue(due));
+  if(t.local.reminder) {
+    o.insert(QStringLiteral("reminder"), true);
+    const auto at = isoOrEmpty(t.local.remindAt, true);
+    o.insert(QStringLiteral("remindAt"), at.isEmpty() ? QJsonValue() : QJsonValue(at));
+  }
   QJsonArray labels;
   for(const Label& l : t.labels) {
     labels.append(l.id);
@@ -1024,7 +1022,7 @@ QJsonObject taskJson(const ProfileData& p, const Task& t, const QDateTime& now) 
   return o;
 }
 
-QString taskLines(const ProfileData& p, const QVector<int>& rows) {
+QString taskLines(const ProfileData& p, const QVector<int>& rows, const QString& language, qsizetype overdueCount) {
   qsizetype idWidth = 0;
   qsizetype statusWidth = 0;
   for(const int r : rows) {
@@ -1032,15 +1030,37 @@ QString taskLines(const ProfileData& p, const QVector<int>& rows) {
     statusWidth = std::max(statusWidth, statusName(p.statuses, p.tasks.at(r).status).size() + 2);
   }
   QString out;
-  for(const int r : rows) {
-    const Task& t = p.tasks.at(r);
+  if(overdueCount > 0) {
+    out = cliText(QStringLiteral("overdue"), language) + QChar('\n');
+  }
+  for(qsizetype i = 0; i < rows.size(); ++i) {
+    if(overdueCount > 0 && i == overdueCount) {
+      out += QChar('\n') + cliText(QStringLiteral("today"), language) + QChar('\n');
+    }
+    const Task& t = p.tasks.at(rows.at(i));
     QString line = shownKey(t).leftJustified(idWidth) + QStringLiteral("  ") +
                    (QChar('[') + statusName(p.statuses, t.status) + QChar(']')).leftJustified(statusWidth) + QStringLiteral("  ") +
                    heap::local::effectivePriority(t).leftJustified(2) + QStringLiteral("  ") + t.title;
-    if(heap::local::effectiveDueAt(t).isValid()) {
-      line += QStringLiteral("  (due %1)").arg(humanWhen(heap::local::effectiveDueAt(t), heap::local::effectiveDueHasTime(t)));
-    } else if(t.scheduledAt.isValid()) {
-      line += QStringLiteral("  (%1)").arg(humanWhen(t.scheduledAt, t.scheduledHasTime));
+    // Imported titles can contain line breaks. A task still owns one
+    // line, and never spills into the next group. JSON keeps the source.
+    line.replace(QStringLiteral("\r\n"), QStringLiteral(" ")).replace(QChar('\n'), QChar(' ')).replace(QChar('\r'), QChar(' '));
+    if(t.local.reminder) {
+      const auto at = heap::local::displayReminderAt(t);
+      line += at.isValid() ? cliText(QStringLiteral("listReminder"), language).arg(humanWhen(at, true))
+                           : cliText(QStringLiteral("listReminderUntimed"), language);
+    }
+    const auto plan = heap::local::displayScheduledAt(t);
+    const auto due = heap::local::displayDueAt(t);
+    const bool dueTimed = heap::local::effectiveDueHasTime(t);
+    if(plan.isValid() && plan == due && t.scheduledHasTime == dueTimed) {
+      line += cliText(QStringLiteral("listBoth"), language).arg(humanWhen(due, dueTimed));
+    } else {
+      if(plan.isValid()) {
+        line += cliText(QStringLiteral("listPlan"), language).arg(humanWhen(plan, t.scheduledHasTime));
+      }
+      if(due.isValid()) {
+        line += cliText(QStringLiteral("listDue"), language).arg(humanWhen(due, dueTimed));
+      }
     }
     out += line + QChar('\n');
   }
@@ -1216,22 +1236,12 @@ Response answer(const Snapshot& s, const Request& r, const QDateTime& now) {
       }
       resp.out = jsonText(QJsonDocument(arr));
     } else if(overdue.isEmpty()) {
-      resp.out = taskLines(p, rows);
+      resp.out = taskLines(p, rows, s.language);
     } else {
       // Two groups, each under its heading; the columns line up across both.
       QVector<int> all = overdue;
       all += rows;
-      const QStringList lines = taskLines(p, all).split(QChar('\n'), Qt::SkipEmptyParts);
-      resp.out = cliText(QStringLiteral("overdue"), s.language) + QChar('\n');
-      for(qsizetype i = 0; i < overdue.size(); ++i) {
-        resp.out += lines.at(i) + QChar('\n');
-      }
-      if(!rows.isEmpty()) {
-        resp.out += QChar('\n') + cliText(QStringLiteral("today"), s.language) + QChar('\n');
-        for(qsizetype i = overdue.size(); i < lines.size(); ++i) {
-          resp.out += lines.at(i) + QChar('\n');
-        }
-      }
+      resp.out = taskLines(p, all, s.language, overdue.size());
     }
     return resp;
   }
@@ -1255,22 +1265,36 @@ QString cliText(const QString& key, const QString& language) {
       {QStringLiteral("added"), {"Added %1: %2", "Добавлено %1: %2"}},
       {QStringLiteral("addedTo"), {"Added %1 to %2: %3", "Добавлено %1 в «%2»: %3"}},
       {QStringLiteral("profileWins"), {"+%1 not followed: --profile %2 was given", "+%1 не учтён: указан --profile %2"}},
-      {QStringLiteral("done"), {"Done %1: %2", "Готово %1: %2"}},
-      {QStringLiteral("alreadyDone"), {"Already done %1: %2", "Уже готово %1: %2"}},
+      {QStringLiteral("done"), {"Done %1 · %2", "Задача %1 выполнена · %2"}},
+      {QStringLiteral("doneTracked"), {"Done %1 in Tabless · %2", "Задача %1 выполнена в Tabless · %2"}},
+      {QStringLiteral("alreadyDone"), {"Already done %1 · %2", "Задача %1 уже выполнена · %2"}},
+      {QStringLiteral("alreadyDoneTracked"), {"Already done %1 in Tabless · %2", "Задача %1 уже выполнена в Tabless · %2"}},
+      {QStringLiteral("doneReminder"), {"Completed reminder %1 · %2", "Напоминание %1 завершено · %2"}},
+      {QStringLiteral("alreadyDoneReminder"), {"Reminder %1 already completed · %2", "Напоминание %1 уже завершено · %2"}},
+      {QStringLiteral("doneFailed"), {"Could not complete %1.", "Не удалось завершить %1."}},
+      {QStringLiteral("resultMissing"), {"Could not verify the status of %1.", "Не удалось проверить статус задачи %1."}},
+      {QStringLiteral("noDoneColumn"),
+       {"Set a column to the Done stage on this board before completing a task.",
+        "Чтобы завершить задачу, назначьте одной из колонок этой доски этап «Готово»."}},
       {QStringLiteral("opened"), {"Opened %1", "Открыто %1"}},
       {QStringLiteral("opening"), {"Opening %1", "Открываю %1"}},
-      {QStringLiteral("sched"), {"%1: when → %2", "%1: когда → %2"}},
-      {QStringLiteral("schedCleared"), {"%1: no longer planned for a day", "%1: больше не запланировано на день"}},
-      {QStringLiteral("due"), {"%1: due → %2", "%1: срок → %2"}},
-      {QStringLiteral("dueCleared"), {"%1: due date removed", "%1: срок снят"}},
-      {QStringLiteral("dueMine"), {"your date; the tracker keeps its own", "ваш срок; в трекере остаётся свой"}},
+      {QStringLiteral("listPlan"), {"  (planned %1)", "  (план %1)"}},
+      {QStringLiteral("listReminder"), {"  (reminder %1)", "  (напоминание %1)"}},
+      {QStringLiteral("listReminderUntimed"), {"  (reminder without a time)", "  (напоминание без времени)"}},
+      {QStringLiteral("listDue"), {"  (due %1)", "  (срок %1)"}},
+      {QStringLiteral("listBoth"), {"  (planned and due %1)", "  (план и срок %1)"}},
+      {QStringLiteral("sched"), {"%1: Planned for %2", "%1: В плане на %2"}},
+      {QStringLiteral("schedCleared"), {"%1: Removed the planned date", "%1: Дата в плане снята"}},
+      {QStringLiteral("due"), {"%1: Due %2", "%1: Срок — %2"}},
+      {QStringLiteral("dueCleared"), {"%1: Due date removed", "%1: Срок снят"}},
+      {QStringLiteral("dueMine"), {"in Tabless only", "только в Tabless"}},
       {QStringLiteral("est"), {"%1: estimate %2", "%1: оценка %2"}},
       {QStringLiteral("estCleared"), {"%1: estimate removed", "%1: оценка снята"}},
       {QStringLiteral("someday"), {"%1: someday", "%1: когда-нибудь"}},
       {QStringLiteral("somedayOff"), {"%1: no longer someday", "%1: больше не «когда-нибудь»"}},
       {QStringLiteral("column"), {" → %1", " → %1"}},
       {QStringLiteral("stays"), {" (stays in %1)", " (остаётся в «%1»)"}},
-      {QStringLiteral("unchanged"), {"%1: already so", "%1: уже так"}},
+      {QStringLiteral("unchanged"), {"%1: No changes", "%1: Без изменений"}},
   };
   const auto it = kTable.constFind(key);
   if(it == kTable.constEnd()) {

@@ -216,6 +216,14 @@ TEST_F(DocPageTest, DeletingAPageLeavesItsSiblingsAlone) {
   EXPECT_EQ(childIdsOf(QString()), QStringList{b});
 }
 
+TEST_F(DocPageTest, AStaleLinkCannotReplaceAnOpenPage) {
+  const auto page = app_->newDocPage(QStringLiteral("Current"));
+  app_->setActiveDocPageId(QStringLiteral("gone"));
+  EXPECT_EQ(app_->activeDocPageId(), page);
+  app_->setActiveDocPageId({});
+  EXPECT_TRUE(app_->activeDocPageId().isEmpty());
+}
+
 TEST_F(DocPageTest, DeletingTheOpenPageOpensAnother) {
   const QString a = app_->newDocPage(QStringLiteral("A"));
   const QString b = app_->newDocPage(QStringLiteral("B"));

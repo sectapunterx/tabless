@@ -244,6 +244,18 @@ TestCase {
     // Dogfood 2026-10-22: the chip opens what failed under the card, the
     // board's key opens the same, Esc closes it. While it is up the card
     // counts as a menu (the board holds its keys back).
+    function test_the_ci_indicator_opens_the_same_reader_without_hovering() {
+        const card = make(mr({pipeline:"failed"}));
+        const icon = dots(card).ci;
+        tryVerify(() => icon.visible && icon.width > 0);
+        waitForRendering(card);
+        mouseClick(icon);
+        tryVerify(() => card.menuOpen);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !card.menuOpen);
+        card.destroy();
+    }
+
     function test_the_ci_chip_opens_the_popover() {
         const card = make(mr({ pipeline: "failed" }), { cursored: true });
         tryVerify(() => findChild(card, "tc-ci-chip").visible, 2000, "no chip");

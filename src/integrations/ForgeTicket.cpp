@@ -63,14 +63,25 @@ void RestIssueProvider::lookupTicket(const QJsonObject& input, const TicketResul
                      done({}, {}, error.isEmpty() ? tickets::changed() : error);
                      return;
                    }
+                   QJsonArray matches;
                    for(const auto& item : value.toArray()) {
                      const auto issue = item.toObject();
-                     if(!issue.contains(QStringLiteral("pull_request")) && tickets::text(issue, "title") == title) {
-                       done({}, tickets::text(issue, lab ? "iid" : "number"), {});
+                     if(issue.contains(QStringLiteral("pull_request")) || tickets::text(issue, "title") != title) {
+                       continue;
+                     }
+                     const auto candidate = tickets::text(issue, lab ? "iid" : "number");
+                     if(candidate.toULongLong() == 0 || QString::number(candidate.toULongLong()) != candidate) {
+                       done({}, {}, tickets::changed());
                        return;
                      }
+                     const auto actor = issue.value(lab ? QStringLiteral("author") : QStringLiteral("user")).toObject();
+                     matches.append(QJsonObject{{QStringLiteral("key"), candidate},
+                                                {QStringLiteral("created"), tickets::text(issue, "created_at")},
+                                                {QStringLiteral("author"), tickets::text(actor, lab ? "username" : "login")}});
                    }
-                   done({}, {}, QStringLiteral("ticketForm.notFound"));
+                   ExternalTask result;
+                   result.details.insert(QStringLiteral("candidates"), matches);
+                   done(result, {}, matches.isEmpty() ? QStringLiteral("ticketForm.notFound") : QString());
                  });
     return;
   }

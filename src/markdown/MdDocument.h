@@ -160,6 +160,10 @@ class MdDocument : public QObject {
   // Ctrl+Z take back only the insert and blank the block (KNOW-1).
   Q_INVOKABLE bool replaceRange(QQuickTextDocument* target, int start, int end, const QString& text);
 
+  // The text may be identical after switching document or profile. TextEdit
+  // can skip an equal assignment and keep the previous document's undo.
+  Q_INVOKABLE void clearEditorHistory(QQuickTextDocument* target);
+
  signals:
   void textChanged();
   void paletteChanged();

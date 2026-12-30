@@ -9,6 +9,7 @@
 // The formats are read back off the QTextDocument rather than mocked, so these
 // cases exercise the real QSyntaxHighlighter pass.
 
+#include "markdown/LinkHighlighter.h"
 #include "markdown/MdHighlighter.h"
 
 #include <QAbstractTextDocumentLayout>
@@ -30,6 +31,44 @@
 #include <limits>
 
 namespace {
+
+TEST(LinkHighlighter, RecolorsOnlyAnchorsAndLeavesTheSelectionAndCopiedTextAlone) {
+  QTextDocument doc;
+  doc.setMarkdown(QStringLiteral("Open [issue](https://git.example/project/1) and `issue`.\n\nHi [@alice](person:alice)."));
+  doc.documentLayout();
+  // Importing Markdown itself can contribute undo steps on Qt 6.11.
+  const int undoSteps = doc.availableUndoSteps();
+  const QString original = doc.toMarkdown();
+  const QTextCursor selection = doc.find(QStringLiteral("issue"));
+  ASSERT_FALSE(selection.isNull());
+  const QString href = selection.charFormat().anchorHref();
+  ASSERT_EQ(href, QStringLiteral("https://git.example/project/1"));
+  const auto ranges = [&doc](int line) {
+    return doc.findBlockByNumber(line).layout()->formats();
+  };
+  LinkHighlighter links;
+  links.setDocument(&doc);
+  for(const QColor& color : {QColor("#82bdff"), QColor("#1941a1")}) {
+    links.setColor(color);
+    const auto first = ranges(0);
+    const auto second = ranges(1);
+    ASSERT_EQ(first.size(), 1);
+    EXPECT_EQ(first.front().start, 5);
+    EXPECT_EQ(first.front().length, 5);
+    EXPECT_EQ(first.front().format.foreground().color(), color);
+    EXPECT_TRUE(first.front().format.fontUnderline());
+    ASSERT_EQ(second.size(), 1);
+    EXPECT_EQ(second.front().start, 3);
+    EXPECT_EQ(second.front().length, 6);
+    EXPECT_EQ(second.front().format.foreground().color(), color);
+    EXPECT_EQ(selection.selectedText(), QStringLiteral("issue"));
+    EXPECT_EQ(selection.charFormat().anchorHref(), href);
+    EXPECT_EQ(doc.toMarkdown(), original);
+    EXPECT_EQ(doc.availableUndoSteps(), undoSteps);
+  }
+  links.setDocument(nullptr);
+  EXPECT_TRUE(ranges(0).isEmpty());
+}
 
 // The highlighter reaches its document through a QQuickTextDocument in the app.
 // A test drives the QTextDocument directly, which is the same thing the
@@ -250,6 +289,21 @@ TEST(MdHighlighterLive, LinkAtSaysWhatAClickOpens) {
   EXPECT_EQ(MdHighlighter::linkAt(QStringLiteral("plain words"), 3, {}), QString());
 }
 
+TEST(MdHighlighterLive, LinkActionsKeepBalancedPathsAndTheRightAdjacentDestination) {
+  using heap::md::MdHighlighter;
+  const QString first = QStringLiteral("[Runbook](https://kb.test/Payments_(EU_(v2)) \"Title\")");
+  const QString second = QStringLiteral("[Runbook](tabless://doc/backup?profile=alpha&line=12)");
+  const QString note = first + second + QStringLiteral("\n`[Runbook](https://private.test)`\n");
+  EXPECT_EQ(MdHighlighter::linkAt(note, 0, {}), QStringLiteral("https://kb.test/Payments_(EU_(v2))"));
+  EXPECT_EQ(MdHighlighter::linkAt(note, static_cast<int>(first.size()), {}), QStringLiteral("tabless://doc/backup?profile=alpha&line=12"));
+  EXPECT_TRUE(MdHighlighter::linkAt(note, static_cast<int>(note.lastIndexOf(QStringLiteral("Runbook"))), {}).isEmpty());
+  EXPECT_EQ(MdHighlighter::linkAt(QStringLiteral("[v2\\]](<https://kb.test/release notes>)"), 1, {}),
+            QStringLiteral("https://kb.test/release notes"));
+  EXPECT_EQ(MdHighlighter::linkAt(QStringLiteral("[API](https://kb.test/Pay\\(EU\\))"), 1, {}), QStringLiteral("https://kb.test/Pay(EU)"));
+  EXPECT_EQ(MdHighlighter::linkAt(QStringLiteral("see (https://kb.test/Pay(EU))"), 6, {}), QStringLiteral("https://kb.test/Pay(EU)"));
+  EXPECT_EQ(MdHighlighter::linkAt(QStringLiteral("http://[::1]:8080/run"), 9, {}), QStringLiteral("http://[::1]:8080/run"));
+}
+
 TEST(MdHighlighterLive, AKnownTaskIsDrawnAsItsTitle) {
   using heap::md::MdHighlighter;
   const QVariantMap titles{{QStringLiteral("jira-TEL-1"), QStringLiteral("Fix the  thing")}};
@@ -439,6 +493,46 @@ class Rich {
 };
 
 }  // namespace
+
+TEST(MdHighlighterRich, LayoutBetweenEditsDoesNotEatUndoOrRedo) {
+  Rich r(QStringLiteral("Deploy"));
+  auto& doc = r.m_doc;
+  QTextCursor cursor(&doc);
+  cursor.movePosition(QTextCursor::End);
+  cursor.insertText(QStringLiteral("x"));
+  const int typed = doc.availableUndoSteps();
+  for(int leading : {2, 3}) {
+    r.m_hl.setMetrics({{"body", 15}, {"leading", leading}});
+    r.settle();
+  }
+  ASSERT_GT(doc.availableUndoSteps(), typed);
+  r.m_hl.passLayoutHistory(false);
+  EXPECT_EQ(doc.availableUndoSteps(), typed);
+  doc.undo(&cursor);
+  r.settle();
+  EXPECT_EQ(doc.toPlainText(), "Deploy");
+  EXPECT_FALSE(doc.isUndoAvailable());
+  ASSERT_TRUE(doc.isRedoAvailable());
+  // Even switching the look with a redo pending must not replace that redo.
+  r.m_hl.setMetrics({{"body", 15}, {"leading", 1.5}});
+  r.settle();
+  doc.redo(&cursor);
+  r.m_hl.passLayoutHistory(true);
+  r.settle();
+  EXPECT_EQ(doc.toPlainText(), "Deployx");
+  EXPECT_FALSE(doc.isRedoAvailable());
+
+  r.m_hl.passLayoutHistory(false);
+  doc.undo(&cursor);
+  r.settle();
+  cursor.insertText(QStringLiteral("y"));
+  r.settle();
+  EXPECT_FALSE(doc.isRedoAvailable());
+  EXPECT_EQ(doc.toPlainText(), "Deployy");
+  r.m_hl.passLayoutHistory(false);
+  doc.undo(&cursor);
+  EXPECT_EQ(doc.toPlainText(), "Deploy");
+}
 
 TEST(MdHighlighterRich, MovingThroughLongCodePreservesSyntaxAndRevealsBothFences) {
   const QString body = QStringLiteral("int number = 42; // comment\n").repeated(500);

@@ -34,7 +34,9 @@ QString meetingType(QStringView text);
 // never the start of a comment. With `keepTicketKey` a tracker key is still
 // reported in ticketKey but stays in the title: the caller cannot make it the
 // task's id (another task holds it), so it is the only trace of the ticket.
-TaskMeta extractMeta(QStringView raw, bool keepTicketKey = false);
+// Literal capture still separates a multiline description, but treats the
+// entire first line as the title (including URLs, //, keys and labels).
+TaskMeta extractMeta(QStringView raw, bool keepTicketKey = false, bool literal = false);
 
 // Generate a human-readable slug for a person's name, of the form
 // "<first-initial>.<last-name>" with Cyrillic transliterated to Latin.

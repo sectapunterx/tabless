@@ -6,6 +6,7 @@
 #include "storage/AsyncSaver.h"
 #include "storage/Attachments.h"
 
+#include <QDir>
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QThread>
@@ -88,6 +89,12 @@ QString AppController::addImportedProfile(Profile imported, QVector<CalEvent> im
   }
 
   if(activate) {
+    // Import can switch teams without taking a snapshot first. Finish
+    // pending input and remember the outgoing note just as a manual switch
+    // does, while the current models and chosen capture target still agree.
+    clearSelection();
+    emit flushEditorsRequested();
+    emit aboutToChangeActiveNote();
     snapshotActiveProfile();
   }
   // Before the profile joins the list, and with the events it brought, whose
@@ -240,6 +247,35 @@ bool ProfileTransfer::applying() const {
   return m_pending != nullptr;
 }
 
+namespace {
+
+// QFileInfo compares canonical names. Two files that do not exist yet
+// can both have an empty canonical name, especially before the first save.
+QString exportIdentity(const QString& path) {
+  const QFileInfo file(path);
+  if(file.exists()) {
+    return file.canonicalFilePath();
+  }
+  if(file.isSymbolicLink()) {
+    return {};  // QSaveFile follows links. Never guess where a broken one leads.
+  }
+  const auto parent = file.dir().canonicalPath();
+  return parent.isEmpty() ? QString() : QDir(parent).absoluteFilePath(file.fileName());
+}
+
+bool safeProfileDestination(const QString& path, const QString& statePath) {
+  const auto output = exportIdentity(path);
+  const auto state = exportIdentity(statePath);
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+  constexpr auto sensitivity = Qt::CaseInsensitive;
+#else
+  constexpr auto sensitivity = Qt::CaseSensitive;
+#endif
+  return !output.isEmpty() && !state.isEmpty() && output.compare(state, sensitivity) != 0;
+}
+
+}  // namespace
+
 bool ProfileTransfer::exportFile(const QUrl& file) {
   if(busy() || !file.isLocalFile() || file.toLocalFile().isEmpty()) {
     return false;
@@ -259,7 +295,7 @@ bool ProfileTransfer::exportFile(const QUrl& file) {
                                   statePath = m_app->stateFilePath(),
                                   path,
                                   result]() {
-    if(QFileInfo(path) == QFileInfo(statePath)) {
+    if(!safeProfileDestination(path, statePath)) {
       return;
     }
     *result = heap::profiles::pack(profile, calendar, directory, version);
@@ -288,6 +324,23 @@ bool ProfileTransfer::exportFile(const QUrl& file) {
 }
 
 bool ProfileTransfer::preview(const QUrl& file) {
+  return previewFile(file, {}, {});
+}
+
+bool ProfileTransfer::selectRecoveryProfile(const QString& profileId) {
+  if(busy() || !m_review || profileId.isEmpty() || m_review->hash.isEmpty() || m_review->target.id != m_app->m_activeProfileId) {
+    return false;
+  }
+  const auto choices = m_review->summary.value("recoveryProfiles").toList();
+  for(const auto& choice : choices) {
+    if(choice.toMap().value("id").toString() == profileId) {
+      return previewFile(QUrl::fromLocalFile(m_review->path), m_review->hash, profileId);
+    }
+  }
+  return false;
+}
+
+bool ProfileTransfer::previewFile(const QUrl& file, const QString& expectedHash, const QString& recoveryId) {
   if(m_pending || m_exporting || !file.isLocalFile()) {
     return false;
   }
@@ -301,8 +354,8 @@ bool ProfileTransfer::preview(const QUrl& file) {
   op->path = file.toLocalFile();
   op->target = m_app->m_profiles.at(index);
   op->calendar = m_app->m_events.items();
-  auto* worker = QThread::create([op]() {
-    auto incoming = heap::profiles::read(op->path);
+  auto* worker = QThread::create([op, expectedHash, recoveryId]() {
+    auto incoming = heap::profiles::read(op->path, expectedHash, recoveryId);
     if(incoming.errorKey.isEmpty()) {
       heap::profiles::inspect(incoming, op->target, op->calendar);
       op->summary = incoming.summary;
@@ -358,12 +411,16 @@ bool ProfileTransfer::apply(bool merge) {
   op->merge = merge;
   m_pending = op;
   emit busyChanged();
+  if(m_app->m_saveBlocked || m_app->m_storageRecoveryBusy || m_app->m_storageState == QLatin1String("writeFailed")) {
+    finish(m_app->tr_("profileImport.storageBlocked"));
+    return true;
+  }
   if(!matchesTarget()) {
     finish(m_app->tr_("profileImport.changed"));
     return true;
   }
   auto* worker = QThread::create([op, directory = m_app->attachmentsDir(), ru = m_app->m_language == QLatin1String("ru")]() {
-    op->incoming = heap::profiles::read(op->path, op->hash);
+    op->incoming = heap::profiles::read(op->path, op->hash, op->summary.value("recoveryId").toString());
     if(op->incoming.errorKey.isEmpty()) {
       op->warnings = heap::profiles::unpack(op->incoming, directory, ru);
     }

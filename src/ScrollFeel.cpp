@@ -59,6 +59,57 @@ Span span(const QQuickItem* f, bool horizontal) {
   return {lo, std::max(lo, hi)};
 }
 
+// A key, a drag or a new layout may have moved this axis since the last
+// wheel frame. Never rewind that move with an older wheel destination.
+class WheelAnimation final : public QVariantAnimation {
+ public:
+  WheelAnimation(QQuickItem* view, bool horizontal) :
+      QVariantAnimation(view), view_(view), horizontal_(horizontal), property_(horizontal ? "contentX" : "contentY") {
+  }
+
+  bool ownsPosition() const {
+    if(view_.isNull() || !view_->isVisible()) {
+      return false;
+    }
+    const double position = num(view_, property_);
+    // ListView may snap the last frame to the nearest pixel while laying out
+    // newly visible delegates. That is still our frame, even when the snap
+    // happens after setProperty returns. A real move cancels the animation.
+    return std::abs(position - applied_) < 0.0001 || std::abs(position - std::round(applied_)) < 0.0001;
+  }
+
+ protected:
+  void updateState(State current, State previous) override {
+    if(current == Running && !view_.isNull()) {
+      applied_ = num(view_, property_);
+    }
+    QVariantAnimation::updateState(current, previous);
+  }
+
+  void updateCurrentValue(const QVariant& value) override {
+    if(state() != Running) {
+      return;
+    }
+    if(!ownsPosition()) {
+      stop();
+      return;
+    }
+    const Span bounds = span(view_, horizontal_);
+    const double next = heap::scroll::clampScroll(value.toDouble(), bounds.lo, bounds.hi);
+    view_->setProperty(property_, next);
+    // Read back the stored value. A pixel-aligned view may round a frame.
+    if(!view_.isNull()) {
+      applied_ = num(view_, property_);
+    }
+  }
+
+ private:
+  QPointer<QQuickItem> view_;
+  bool horizontal_;
+  const char* property_;
+  double applied_ = 0;
+};
+
 // Flickable.flickableDirection: AutoFlickDirection 0, HorizontalFlick 1,
 // VerticalFlick 2, HorizontalAndVerticalFlick 3.
 bool allows(const QQuickItem* f, bool horizontal) {
@@ -289,6 +340,18 @@ bool ScrollFeel::eventFilter(QObject* watched, QEvent* event) {
       return true;
     case QEvent::KeyPress:
       if(auto_.isNull() && !eat_key_) {
+        // A cursor key may land on a row still in view, with no change in
+        // contentY yet. Don't let an in-flight wheel hide it a frame later.
+        if(!latched_.isNull() && watched == latched_->window()) {
+          const int key = static_cast<QKeyEvent*>(event)->key();
+          const bool sideways = key == Qt::Key_Left || key == Qt::Key_Right;
+          if(sideways || key == Qt::Key_Up || key == Qt::Key_Down || key == Qt::Key_PageUp || key == Qt::Key_PageDown ||
+             key == Qt::Key_Home || key == Qt::Key_End) {
+            if(auto* anim = (sideways ? anim_x_ : anim_y_).value(latched_.data())) {
+              anim->stop();
+            }
+          }
+        }
         return false;
       }
       stopAutoscroll();
@@ -376,7 +439,12 @@ double ScrollFeel::scrollBase(QQuickItem* flick, bool horizontal) const {
   const auto& anims = horizontal ? anim_x_ : anim_y_;
   const auto it = anims.constFind(flick);
   if(it != anims.cend() && (*it)->state() == QAbstractAnimation::Running) {
-    return (*it)->endValue().toDouble();
+    auto* anim = static_cast<WheelAnimation*>(*it);
+    if(anim->ownsPosition()) {
+      const Span bounds = span(flick, horizontal);
+      return heap::scroll::clampScroll(anim->endValue().toDouble(), bounds.lo, bounds.hi);
+    }
+    anim->stop();
   }
   return num(flick, horizontal ? "contentX" : "contentY");
 }
@@ -386,15 +454,8 @@ QVariantAnimation* ScrollFeel::animation(QQuickItem* flick, bool horizontal) {
   if(auto* existing = anims.value(flick)) {
     return existing;
   }
-  auto* anim = new QVariantAnimation(flick);
+  auto* anim = new WheelAnimation(flick, horizontal);
   anim->setEasingCurve(QEasingCurve::OutQuad);
-  const char* prop = horizontal ? "contentX" : "contentY";
-  QPointer<QQuickItem> guard(flick);
-  connect(anim, &QVariantAnimation::valueChanged, this, [guard, prop](const QVariant& v) {
-    if(!guard.isNull()) {
-      guard->setProperty(prop, v);
-    }
-  });
   connect(anim, &QObject::destroyed, this, [this, flick, horizontal]() {
     (horizontal ? anim_x_ : anim_y_).remove(flick);
   });

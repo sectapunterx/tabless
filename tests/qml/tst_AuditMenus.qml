@@ -329,6 +329,24 @@ TestCase {
         findChild(menu, "text-edit-cut").triggered();
         compare(f.text, "");
         verify(findChild(menu, "text-edit-undo").enabled);
+        const count = menu.count;
+        menu.close();
+        tryCompare(menu, "visible", false);
+
+        // A second opening reuses the rows, in the same keyboard order,
+        // with the field's current state and a single handler per command.
+        menu.open();
+        tryVerify(() => menu.opened);
+        compare(menu.count, count);
+        const order = [];
+        for (let n = 0; n < menu.count; ++n) {
+            const row = menu.itemAt(n);
+            if (names.includes(row.objectName)) order.push(row.objectName);
+        }
+        compare(order.join(","), names.join(","));
+        verify(!findChild(menu, "text-edit-cut").enabled);
+        findChild(menu, "text-edit-undo").triggered();
+        compare(f.text, "hello world");
         menu.close();
     }
 
@@ -343,7 +361,8 @@ TestCase {
         // after count is known: on the Windows CI runner itemAtIndex was null.
         tryVerify(() => lv.itemAtIndex(0) !== null && lv.itemAtIndex(1) !== null);
         const row = lv.itemAtIndex(1);
-        compare(row.height, 28);
+        compare(row.height, Theme.px(28), "the menu row must follow the interface scale");
+        verify(row.height >= row.contentItem.implicitHeight);
         verify(row.current, "the current choice is not marked");
         verify(!lv.itemAtIndex(0).current);
         compare(box.popup.background.radius, Theme.radiusLg);

@@ -102,7 +102,10 @@ Page readPage() {
   static const QRegularExpression strings(QStringLiteral(R"re("(?:[^"\\]|\\.)*")re"));
   static const QRegularExpression braces(QStringLiteral(R"re((?:\b([A-Z]\w*)\s*)?\{|\})re"));
   static const QRegularExpression sectionId(QStringLiteral(R"re(^\s*id:\s*section([A-Z]\w*)\s*$)re"));
-  static const QRegularExpression titleProp(QStringLiteral(R"re(^\s*(label|title):\s*I18n\.t\("([^"]+)"\))re"));
+  // A shared provider row can have two literal names, e.g. PRs on
+  // GitHub, MRs on GitLab. Both names must be searchable.
+  static const QRegularExpression titleProp(
+      QStringLiteral(R"re(^\s*(label|title):\s*I18n\.t\((?:[^?\n]+\?\s*"([^"]+)"\s*:\s*)?"([^"]+)"\))re"));
 
   Page page;
   QStringList stack;  // element type per open brace, "" for a non-element block
@@ -120,7 +123,10 @@ Page readPage() {
       const bool titled =
           m.captured(1) == QStringLiteral("title") && (top == QStringLiteral("SettingsGroup") || top == QStringLiteral("DangerRow"));
       if(rowLabel || titled) {
-        page.titles.insert({section, m.captured(2)});
+        if(m.hasCaptured(2)) {
+          page.titles.insert({section, m.captured(2)});
+        }
+        page.titles.insert({section, m.captured(3)});
       }
     }
     QString code = line;

@@ -7,6 +7,8 @@
 // o.width            the board's width
 // o.gap              the space between two columns
 // o.minWidth         the narrowest an open column gets
+// o.preferredWidth   optional, shrink folded Done first if that alone
+//                    would allow every open column to reach this width
 // o.stripWidth       a folded column, a strip with its name run down it
 // o.doneFoldedWidth  a folded Done at rest: wider, it says "Show"
 // o.columns          [{ id, done, empty, folded }], left to right; `empty`:
@@ -44,7 +46,16 @@ function fit(o) {
         return w;
     }
     function fits() { return total() <= o.width; }
-    if (fits()) return { strips: strips, overflow: false };
+    if (fits()) {
+        if (o.preferredWidth > o.minWidth) {
+            const need = total() + openCount() * (o.preferredWidth - o.minWidth) - o.width;
+            if (need > 0 && need <= o.doneFoldedWidth - o.stripWidth) {
+                const done = cols.find(c => c.done && c.folded && !keep[c.id]);
+                if (done) strips[done.id] = true;
+            }
+        }
+        return { strips: strips, overflow: false };
+    }
     // The board keeps one column open, whatever the width: a row of strips
     // and nothing to read helps nobody, so then it scrolls.
     function openCount() {
@@ -57,15 +68,26 @@ function fit(o) {
         strips[c.id] = true;
     }
 
-    // 1. Done, open or folded wide.
+    // 1. Done, unless it contains a search match. In that case
+    // prefer it to empty columns, then apply the same width budget
+    // as to any other result. Pinning every match breaks narrow boards.
     for (let i = 0; i < n && !fits(); i++) {
         const c = cols[i];
-        if (c.done && !keep[c.id]) fold(c);
+        if (c.done && (!o.searching || c.folded || c.empty) && !keep[c.id]) fold(c);
     }
     // 2. Empty columns: none of their cards on screen, or none at all.
     for (let i = 0; i < n && !fits(); i++) {
         const c = cols[i];
         if (!c.done && !c.folded && c.empty && !keep[c.id]) fold(c);
+    }
+    // If even the matching columns cannot fit, keep the same preference
+    // for actionable work as the unfiltered board. Done is still reachable
+    // through its labelled strip or by moving the keyboard cursor onto it.
+    if (o.searching && !fits()) {
+        for (let i = 0; i < n && !fits(); i++) {
+            const c = cols[i];
+            if (c.done && !c.folded && !strips[c.id] && !keep[c.id]) fold(c);
+        }
     }
     // 3. The outermost open ones, farthest from the cursor first.
     if (!fits()) {

@@ -2,16 +2,10 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import TodoCpp
+import "TaskDates.js" as TaskDates
 
-// The first run (APP-271): instead of a tour, an empty Today with the one
-// input right on the page — one line, one task, the date, time and priority
-// read from it the way Ctrl N reads them — the keys to know, and where tasks
-// that already exist elsewhere come from. The example is a profile of its
-// own; nothing here touches the person's tasks.
-//
-// Bold (H2-First): a heading, an emphasized box, three key cards, buttons.
-// Quiet (Q-First, DG-111): a label, an underline input, two hint lines and
-// three text links.
+// Today doubles as the first task editor. Use the same parser as quick
+// capture, including literal text and review of another profile's task.
 Item {
     id: root
     objectName: "first-run"
@@ -20,6 +14,7 @@ Item {
     signal reviewRequested(string raw, var rejected)
     signal connectRequested()
     signal importRequested()
+    signal keysRequested()
     signal exampleRequested()
 
     readonly property bool quiet: !Style.fills
@@ -30,41 +25,50 @@ Item {
     // Hidden (the example opened, the first task made), the input lets go of
     // the keyboard: its FocusScope handed it straight back, and what was typed
     // went into an invisible field, Return making a hidden task (VERIFY-B-1).
-    onVisibleChanged: if (!visible) input.focus = false
-
-    function _keys(id) {
-        return I18n.shortcut(id);
-    }
-    readonly property string helpKey: root._keys("hotkeys.open.alt") || root._keys("hotkeys.open")
-    readonly property string paletteKey: root._keys("palette.open")
-    readonly property var keyCards: ([
-        { keys: root.paletteKey, text: I18n.t("first.key.palette") },
-        { keys: root._keys("task.done"), text: I18n.t("first.key.done") },
-        { keys: root.helpKey, text: I18n.t("first.key.keys") }
-    ].filter(k => k.keys.length > 0))
-    function _keyHtml(text) {
-        const safe = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-        return "<font face=\"" + Theme.fontMono + "\" color=\"" + Theme.textMuted + "\">" + safe + "</font>";
+    onVisibleChanged: {
+        if (visible) return;
+        input.focus = false;
+        if (sources.visible) sources.close();
     }
 
-    // Keep an unfinished line with its owner on a trip to the sample or
-    // another empty workspace. Never let a new profile submit the old text.
+    // One profile may be empty while another already has work. A partially
+    // typed task must survive trying the sample or restarting the application.
     property string _owner: ""
-    property var _drafts: ({})
+    property bool _restoring: true
+    property bool _literal: false
     property var _rejected: []
     property string _error: ""
     property var _preview: ({})
+    property var _reminder: ({})
     property string _shown: ""
+    readonly property bool _anotherProfile: !!_preview.profileAmbiguous
+        || (!!_preview.profileId && _preview.profileId !== _owner)
+    readonly property bool _needsTitle: !!_shown && !String(_preview.title || "").trim() && !_anotherProfile
+    readonly property bool _hasDate: _valid(_preview.when) || _valid(_preview.due) || _valid(_preview.remind)
+    readonly property string _details: [
+        _preview.ticketKey && !_preview.keyOnly && !_preview.ticketTaken ? _preview.ticketKey : "",
+        _preview.priority || "", (_preview.labels || []).map(x => "#" + x).join(" "),
+        _preview.recurrence ? TaskDates.recurrenceText(_preview.recurrence) : ""
+    ].filter(Boolean).join(" · ")
+    readonly property bool _canKeepText: _literal || (!_anotherProfile && !!_shown &&
+        (_needsTitle || _hasDate || !!_details || !!_reminder.found || !!_preview.ticketTaken
+         || !!(_preview.spans || []).length))
+    function _saveDraft() {
+        if (_restoring || !_owner || _owner !== AppController.activeProfileId) return;
+        AppController.saveCaptureDraft(_owner, { text: input.text, rejected: _rejected, literal: _literal }, "first");
+    }
     function _switchDraft() {
         const next = AppController.activeProfileId;
-        if (root._owner === next) return;
-        if (root._owner) root._drafts["p:" + root._owner] = { text: input.text, rejected: root._rejected };
-        root._owner = next;
-        const saved = root._drafts["p:" + next] || {};
+        if (_owner === next) return;
+        _restoring = true;
+        _owner = next;
+        const saved = AppController.captureDraftFor(next, "first");
         input.text = saved.text || "";
-        root._rejected = saved.rejected || [];
-        root._error = "";
-        root._refresh();
+        _rejected = saved.rejected || [];
+        _literal = !!saved.literal;
+        _error = "";
+        _restoring = false;
+        _refresh();
     }
     Component.onCompleted: root._switchDraft()
     Connections {
@@ -74,8 +78,10 @@ Item {
     Timer { id: readLine; interval: 90; onTriggered: root._refresh() }
     function _refresh(at) {
         readLine.stop();
-        root._shown = root._withoutLead(input.text.trim());
-        root._preview = root._shown ? AppController.captureParse(root._shown, at || new Date(), root._rejected) : {};
+        root._shown = input.text.trim();
+        const now = at || new Date();
+        root._preview = root._shown ? AppController.captureParse(root._shown, now, root._rejected, root._owner, root._literal) : {};
+        root._reminder = root._shown && !root._literal ? AppController.reminderCapture(root._shown, now, root._rejected) : {};
     }
     function _valid(d) { return !!d && !!d.getTime && !isNaN(d.getTime()); }
     function _date(d, clock) {
@@ -93,22 +99,19 @@ Item {
         const span = (root._preview.spans || []).find(s => s.kind === kind);
         if (!span) return;
         root._rejected = root._rejected.concat([span.text]);
+        root._saveDraft();
         root._error = "";
         root._refresh();
         root.focusInput();
     }
 
-    // The placeholder's lead word ("например:"), when the example was typed
-    // out as shown: it is not part of the task (A5-9).
-    function _withoutLead(raw) {
-        for (const key of ["first.placeholder", "first.q.placeholder"]) {
-            const ph = I18n.t(key);
-            const cut = ph.indexOf(":");
-            if (cut <= 0) continue;
-            const lead = ph.slice(0, cut + 1).toLowerCase();
-            if (raw.toLowerCase() === ph.toLowerCase()) return raw.slice(lead.length).trim();
-        }
-        return raw;
+    function toggleLiteral() {
+        if (input.inputMethodComposing || !input.text.trim()) return;
+        _literal = !_literal;
+        _error = "";
+        _saveDraft();
+        _refresh();
+        focusInput();
     }
 
     function _refuse(reason) {
@@ -126,19 +129,22 @@ Item {
         const raw = root._shown;
         const parsed = root._preview;
         if (!raw) return root._refuse("quick.hint.empty");
-        if (raw === shown && (before.profileId !== parsed.profileId
-                || root._dateChanged(before.when, parsed.when, before.whenHasTime, parsed.whenHasTime)
-                || root._dateChanged(before.due, parsed.due, before.dueHasTime, parsed.dueHasTime))) {
-            return root._refuse("capture.reviewChanges");
-        }
-        // The global capture has a profile selector and validates a named
-        // destination. saveTask alone would strip the +Name and write here.
-        if (parsed.profileAmbiguous || (parsed.profileId && parsed.profileId !== root._owner)) {
+        // A reminder's time is not a work plan. Quick Capture already
+        // handles reminder options and existing tickets, including matches
+        // across accounts. Always carry the original words there for review.
+        if (root._anotherProfile || parsed.ticketTaken || root._reminder.found) {
             root.reviewRequested(raw, root._rejected);
             return "";
         }
-        const draft = AppController.quickTaskDraft(raw, now, root._rejected);
-        if (!String(draft.title || "").trim()) return root._refuse("quick.hint.empty");
+        if (raw === shown && (before.profileId !== parsed.profileId
+                || root._dateChanged(before.when, parsed.when, before.whenHasTime, parsed.whenHasTime)
+                || root._dateChanged(before.remind, parsed.remind, true, true)
+                || root._dateChanged(before.due, parsed.due, before.dueHasTime, parsed.dueHasTime))) {
+            return root._refuse("capture.reviewChanges");
+        }
+        if (root._needsTitle) return root._refuse(root._hasDate ? "first.dateOnly" : "first.titleMissing");
+        const draft = AppController.quickTaskDraft(raw, now, root._rejected, root._literal);
+        if (!String(draft.title || "").trim()) return root._refuse("first.titleMissing");
         draft._profileId = root._owner;
         if (!AppController.saveCapturedTask(draft, {})) return root._refuse("first.notSaved");
         AppController.markWelcomeSeen();
@@ -152,7 +158,7 @@ Item {
     ColumnLayout {
         id: col
         anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.min(parent.width, Theme.px(root.quiet ? 560 : 640))
+        width: Math.min(parent.width, Theme.px(root.quiet ? 600 : 680))
         spacing: 0
 
         Text {
@@ -168,14 +174,14 @@ Item {
             Accessible.role: Accessible.Heading
             Accessible.name: text
         }
-        // The one thing to start with: the global capture key, read from
-        // the keymap (Settings → Hotkeys can rebind or clear it).
         Text {
             objectName: "first-run-sub"
-            readonly property string captureKey: I18n.shortcut("quick-capture")
+            visible: !root._error
             Layout.fillWidth: true
             Layout.topMargin: Theme.spSm
-            text: captureKey.length > 0 ? I18n.t("first.sub").arg(captureKey) : I18n.t("first.subNoKey")
+            text: root._reminder.found ? I18n.t("first.reminderReview")
+                : root._preview.keyOnly && !root._preview.ticketTaken && !root._anotherProfile
+                ? I18n.t("first.localKey") : I18n.t("first.subNoKey")
             textFormat: Text.PlainText
             color: root.quiet ? Theme.textDim : Theme.textMuted
             font.family: Theme.fontUi
@@ -217,16 +223,22 @@ Item {
                     color: Theme.text
                     font.family: Theme.fontUi
                     font.pixelSize: root.quiet ? Theme.fsXl : Theme.px(16)
-                    placeholderText: I18n.t(root.quiet ? "first.q.placeholder" : "first.placeholder")
-                    // Bold draws its own two-tone placeholder below (R4-007).
-                    placeholderTextColor: root.quiet ? Theme.textDim : "transparent"
+                    placeholderText: I18n.t("first.placeholder")
+                    placeholderTextColor: Theme.textDim
                     selectByMouse: true
                     Accessible.name: I18n.t("first.title")
                     onTextChanged: {
                         root._error = "";
                         // Keep a dismissed date literal while the surrounding title is edited.
                         root._rejected = root._rejected.filter((part) => input.text.indexOf(part) >= 0);
-                        readLine.restart();
+                        if (!input.text.length) root._literal = false;
+                        root._saveDraft();
+                        if (!input.text.trim()) root._refresh();
+                        else readLine.restart();
+                    }
+                    Keys.onPressed: event => {
+                        if (event.isAutoRepeat && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter))
+                            event.accepted = true;
                     }
                     onAccepted: root.submit()
                     // Esc leaves the field for page shortcuts after composition.
@@ -235,28 +247,15 @@ Item {
                         e.accepted = true;
                         root.forceActiveFocus();
                     }
-                    // H2-First: "например:" muted, the example brighter.
-                    Text {
-                        objectName: "first-run-placeholder"
-                        visible: !root.quiet && input.text.length === 0 && !input.preeditText
-                        anchors.left: parent.left
-                        anchors.leftMargin: input.leftPadding
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        readonly property string _all: I18n.t("first.placeholder")
-                        readonly property int _cut: _all.indexOf(":") + 1
-                        text: "<font color=\"" + Theme.textDim + "\">" + _all.slice(0, _cut) + "</font>" + _all.slice(_cut)
-                        textFormat: Text.StyledText
-                        elide: Text.ElideRight
-                        color: Theme.textMuted
-                        font: input.font
-                        Accessible.ignored: true
-                    }
                 }
                 PillButton {
                     objectName: "first-run-add"
-                    text: root._preview.profileAmbiguous || (root._preview.profileId && root._preview.profileId !== root._owner)
-                          ? I18n.t("first.review") : I18n.t("common.add")
+                    enabled: !!input.text.trim() && !input.inputMethodComposing
+                    text: root._anotherProfile ? I18n.t("first.review")
+                        : root._reminder.found ? I18n.t("first.reviewTime")
+                        : root._preview.ticketTaken ? I18n.t("first.reviewTicket") : I18n.t("common.add")
+                    primary: true
+                    solid: Style.fills
                     small: true
                     onClicked: root.submit()
                 }
@@ -280,193 +279,155 @@ Item {
             Layout.fillWidth: true
             Layout.topMargin: Theme.spSm
             spacing: Theme.spXs
-            visible: root._valid(root._preview.when) || root._valid(root._preview.due)
-                     || (!!root._preview.profileName && root._preview.profileId !== root._owner)
+            visible: root._canKeepText || root._anotherProfile
             PropertyChip {
                 objectName: "first-run-when"
-                visible: root._valid(root._preview.when)
+                visible: !root._reminder.found && root._valid(root._preview.when)
                 removable: true
                 key: I18n.t("capture.when")
                 value: root._date(root._preview.when, root._preview.whenHasTime)
+                    + (root._preview.whenPast ? " · " + I18n.t("capture.past") : "")
+                onClicked: root._reject("when")
                 onRemoved: root._reject("when")
             }
             PropertyChip {
                 objectName: "first-run-due"
-                visible: root._valid(root._preview.due)
+                visible: !root._reminder.found && root._valid(root._preview.due)
                 removable: true
                 key: I18n.t("capture.due")
                 value: root._date(root._preview.due, root._preview.dueHasTime)
+                    + (root._preview.duePast ? " · " + I18n.t("capture.past") : "")
+                onClicked: root._reject("due")
                 onRemoved: root._reject("due")
+            }
+            PropertyChip {
+                objectName: "first-run-remind"
+                visible: root._reminder.found ? !!root._reminder.timed : root._valid(root._preview.remind)
+                removable: !root._reminder.found
+                key: I18n.t("capture.remind")
+                value: root._date(root._reminder.found ? root._reminder.at : root._preview.remind, true)
+                onClicked: root._reminder.found ? root.submit() : root._reject("remind")
+                onRemoved: root._reject("remind")
+            }
+            PropertyChip {
+                objectName: "first-run-estimate"
+                visible: !root._reminder.found && root._preview.estimateMinutes > 0
+                removable: true
+                key: I18n.t("capture.estimate")
+                value: I18n.fmtMinutes(root._preview.estimateMinutes)
+                onClicked: root._reject("estimate")
+                onRemoved: root._reject("estimate")
+            }
+            Text {
+                objectName: "first-run-details"
+                visible: !root._reminder.found && !!root._details
+                width: Math.min(implicitWidth, parent.width)
+                height: Math.max(implicitHeight, Theme.chipH)
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: root._details
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
             }
             PropertyChip {
                 visible: !!root._preview.profileName && root._preview.profileId !== root._owner
                 value: String(root._preview.profileName || "")
                 onClicked: root.submit()
             }
-        }
-
-        // Quiet: two lines of hints instead of the cards.
-        Text {
-            visible: root.quiet
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.spLg
-            textFormat: Text.PlainText
-            text: I18n.t("first.q.hintSave")
-            color: Theme.textDim
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
-            lineHeight: 1.5
-            wrapMode: Text.WordWrap
-        }
-        // "? — все клавиши" (a-17, Q-First, DG-110): the cheat sheet's page
-        // key, the one the bold cards name too, not Ctrl /.
-        Text {
-            objectName: "first-run-q-keys"
-            visible: root.quiet && root.paletteKey.length > 0 && root.helpKey.length > 0
-            Layout.fillWidth: true
-            text: I18n.t("first.q.hintKeys").arg(root._keyHtml(root.paletteKey)).arg(root._keyHtml(root.helpKey))
-            textFormat: Text.StyledText
-            color: Theme.textDim
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
-            lineHeight: 1.5
-            wrapMode: Text.WordWrap
-        }
-
-        // Show only commands that still have a binding in the current preset.
-        Text {
-            objectName: "first-run-keys-where"
-            visible: !root.quiet && root.keyCards.length > 0
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.sp2xl
-            textFormat: Text.PlainText
-            text: I18n.t("first.keys.outside")
-            color: Theme.textDim
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
-            wrapMode: Text.WordWrap
-        }
-        GridLayout {
-            visible: !root.quiet && root.keyCards.length > 0
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.spMd
-            columns: width < Theme.px(450) ? 1 : 3
-            rowSpacing: Theme.spMd
-            columnSpacing: Theme.spLg
-            Repeater {
-                model: root.keyCards
-                delegate: Rectangle {
-                    id: keyCard
-                    required property var modelData
-                    objectName: "first-run-key"
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.preferredWidth: 1
-                    implicitHeight: keyCol.implicitHeight + 2 * (Theme.spLg + Theme.spXs)
-                    radius: Theme.radiusLg
-                    color: Theme.surfaceCard
-                    ColumnLayout {
-                        id: keyCol
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: Theme.spLg + Theme.spXs
-                        spacing: Theme.spSm
-                        Text {
-                            textFormat: Text.PlainText
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: keyCard.modelData.keys
-                            color: Theme.text
-                            font.family: Theme.fontMono
-                            font.pixelSize: Theme.fsMd
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            textFormat: Text.PlainText
-                            text: keyCard.modelData.text
-                            color: Theme.textMuted
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsSm
-                            lineHeight: 1.2
-                            wrapMode: Text.WordWrap
-                        }
-                    }
-                }
+            ActionLink {
+                objectName: "first-run-literal"
+                visible: root._canKeepText
+                text: I18n.t(root._literal ? "capture.parseText" : "capture.keepText")
+                onActivated: root.toggleLiteral()
             }
         }
 
-        Rectangle {
-            visible: !root.quiet
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.sp2xl
-            implicitHeight: 1
-            color: Theme.border
-        }
-
-        Text {
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.spXl
-            textFormat: Text.PlainText
-            text: I18n.t("first.elsewhere")
-            color: Theme.textDim
-            font.family: Theme.fontUi
-            font.pixelSize: root.quiet ? Theme.fsMd : Theme.fsSm
-            wrapMode: Text.WordWrap
-        }
         Flow {
             Layout.fillWidth: true
-            Layout.topMargin: Theme.spMd
-            spacing: Theme.spMd
-            PillButton {
-                objectName: "first-run-connect"
-                visible: !root.quiet
-                text: I18n.t("first.connect")
-                onClicked: root.connectRequested()
-            }
-            PillButton {
-                objectName: "first-run-import"
-                visible: !root.quiet
-                text: I18n.t("first.import")
-                onClicked: root.importRequested()
-            }
-            QuietLink { visible: root.quiet; text: I18n.t("first.q.connect"); onActivated: root.connectRequested() }
-            QuietLink { visible: root.quiet; text: I18n.t("first.q.import"); onActivated: root.importRequested() }
-            QuietLink { visible: root.quiet; text: I18n.t("first.q.example"); onActivated: root.exampleRequested() }
-        }
-        Flow {
-            Layout.fillWidth: true
-            visible: !root.quiet
             Layout.topMargin: Theme.spLg
             spacing: Theme.spXl
-            QuietLink {
-                objectName: "first-run-example"
-                text: I18n.t("first.example")
-                color: Theme.textMuted
-                onActivated: root.exampleRequested()
+            ActionLink {
+                id: sourceLink
+                objectName: "first-run-sources"
+                text: I18n.t("first.elsewhere")
+                dropdown: true
+                onActivated: {
+                    sourceLink.takeFocus();
+                    sources.popup(sourceLink, 0, sourceLink.height);
+                    sources.currentIndex = 0;
+                }
             }
-            QuietLink {
-                objectName: "first-run-find-repos"
-                text: I18n.t("first.findRepos")
-                color: Theme.textMuted
-                onActivated: repoPicker.find()
+            ActionLink {
+                objectName: "first-run-keys"
+                readonly property string binding: I18n.shortcut("hotkeys.open")
+                text: I18n.t("first.key.keys") + (binding ? "  " + binding : "")
+                onActivated: root.keysRequested()
             }
         }
     }
 
+    AppMenu {
+        id: sources
+        objectName: "first-run-source-menu"
+        AppMenuItem {
+            objectName: "first-run-connect"
+            text: I18n.t("first.connect")
+            onTriggered: root.connectRequested()
+        }
+        AppMenuItem {
+            objectName: "first-run-import"
+            text: I18n.t("first.import")
+            onTriggered: root.importRequested()
+        }
+        AppMenuItem {
+            objectName: "first-run-find-repos"
+            text: I18n.t("first.findRepos")
+            onTriggered: repoPicker.find()
+        }
+        AppMenuSeparator {}
+        AppMenuItem {
+            objectName: "first-run-example"
+            text: I18n.t("first.example")
+            onTriggered: root.exampleRequested()
+        }
+    }
     GitRepoPicker { id: repoPicker }
 
-    component QuietLink: Text {
-        id: ql
+    component ActionLink: Item {
+        id: link
         signal activated()
-        color: Theme.textDim
-        font.family: Theme.fontUi
-        font.pixelSize: root.quiet ? Theme.fsMd : Theme.fsSm
-        font.underline: true
+        required property string text
+        property bool dropdown: false
+        function takeFocus() { area.forceActiveFocus(Qt.TabFocusReason); }
+        implicitHeight: Math.max(label.implicitHeight, Theme.px(28))
+        implicitWidth: label.implicitWidth + (dropdown ? Theme.spXs + Theme.fsSm : 0)
+        Text {
+            id: label
+            anchors.verticalCenter: parent.verticalCenter
+            text: link.text
+            textFormat: Text.PlainText
+            color: area.hovered || area.keyboardFocused ? Theme.text : Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            font.underline: root.quiet || area.hovered || area.keyboardFocused
+        }
+        Icon {
+            visible: link.dropdown
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            name: "chevron-down"
+            color: label.color
+            size: Theme.fsSm
+        }
         ClickArea {
-            label: ql.text
-            role: Accessible.Link
-            onActivated: ql.activated()
+            id: area
+            objectName: link.objectName + "-click"
+            label: link.text
+            showTip: false
+            role: link.dropdown ? Accessible.Button : Accessible.Link
+            onActivated: link.activated()
         }
     }
 }

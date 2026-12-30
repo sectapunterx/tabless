@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls.Basic
-import QtQuick.Layouts
 import TodoCpp
 
 // A distinct approval for each status change. A second move, account
@@ -8,74 +7,66 @@ import TodoCpp
 SmallDialog {
     id: root
     objectName: "trackerWriteAsk"
+    property var controller: AppController
     property string taskId: ""
     property string key: ""
     property string issueTitle: ""
     property string tracker: ""
-    property string providerId: ""
+    property bool outside: false
     property string from: ""
     property string to: ""
     property string address: ""
     property string issueUrl: ""
     property string account: ""
-    function ask(taskId, key, title, tracker, providerId, from, to) {
+    function ask(taskId, key, title, tracker, from, to) {
         root.taskId = taskId;
         root.key = key;
         root.issueTitle = title;
         root.tracker = tracker;
-        root.providerId = providerId;
         root.from = from;
         root.to = to;
-        root.address = AppController.trackerStatusKey(taskId);
-        root.issueUrl = AppController.externalUrlFor(taskId).toString();
+        root.address = root.controller.trackerStatusKey(taskId);
+        root.issueUrl = root.controller.externalUrlFor(taskId).toString();
         root.open();
     }
     function _answer(send) {
         if (!root.opened) return;
         const id = root.taskId;
+        const address = root.address;
         root.close();
-        if (send) AppController.confirmTrackerPush(id, root.address, false);
-        else if (root.address === AppController.trackerStatusKey(id)) AppController.discardTrackerPush(id);
+        if (!address || address !== root.controller.trackerStatusKey(id)) return;
+        if (send) root.controller.confirmTrackerPush(id, address, root.outside);
+        else root.controller.discardTrackerPush(id);
     }
     Connections {
-        target: AppController
+        target: root.controller
         function onActiveProfileChanged() { root.close(); }
     }
 
-    width: Theme.popupWidth(428, Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(500), Overlay.overlay)
     title: I18n.t("tracker.ask.title").arg(root.tracker)
     eyebrow: [root.account, root.issueUrl].filter(Boolean).join("\n")
-    fact: root.key + " · " + root.issueTitle
+    fact: [root.key, root.issueTitle].filter(Boolean).join(" · ")
+          + (root.to ? "\n" + [root.from, root.to].filter(Boolean).join(" → ") : "")
     factColor: Theme.textMuted
     onOpened: keepBtn.forceActiveFocus(Qt.TabFocusReason)
     onAccepted: root._answer(false)
 
-    Text {
-        objectName: "trackerWriteAskMove"
-        Layout.fillWidth: true
-        visible: root.to.length > 0
-        textFormat: Text.PlainText
-        text: (root.from.length > 0 ? root.from + " → " : "") + root.to
-        color: Theme.textMuted
-        font.family: Theme.fontUi
-        font.pixelSize: Theme.fsMd
-        elide: Text.ElideRight
-    }
     buttons: [
         PillButton {
             id: keepBtn
-            objectName: "trackerWriteAskKeep"
-            text: I18n.t("tracker.ask.keep")
+            objectName: root.outside ? "trackerPushConfirmCancel" : "trackerWriteAskKeep"
+            text: I18n.t(root.outside ? "tracker.notMine.keep" : "tracker.ask.keep")
+            primary: root.outside
+            solid: primary && Style.fills
             onClicked: root._answer(false)
         },
         PillButton {
-            id: sendBtn
-            objectName: "trackerWriteAskSend"
-            text: I18n.t("tracker.ask.send")
-            primary: true
-            solid: Style.fills
-            Keys.onReturnPressed: root._answer(true)
-            Keys.onEnterPressed: root._answer(true)
+            objectName: root.outside ? "trackerPushConfirmSend" : "trackerWriteAskSend"
+            text: I18n.t(root.outside ? "tracker.confirm.send" : "tracker.ask.send")
+            primary: !root.outside
+            solid: primary && Style.fills
+            enabled: !!root.address
             onClicked: root._answer(true)
         }
     ]

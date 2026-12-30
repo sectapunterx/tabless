@@ -66,10 +66,10 @@ TestCase {
         }
         compare(shown, ["tc-menu-edit", "tc-menu-open", "tc-menu-done", "tc-menu-priority", "tc-menu-due",
                         "tc-menu-schedule", "tc-menu-status", "tc-menu-timer", "tc-menu-copylink", "tc-menu-refresh",
-                        "tc-menu-branch", "tc-menu-copybranch", "tc-menu-repeat", "tc-menu-delete", "tc-menu-delete-off"]);
-        let off = null;
-        for (let i = 0; i < m.count; i++) if (m.itemAt(i).objectName === "tc-menu-delete-off") off = m.itemAt(i);
-        verify(!off.enabled);
+                        "tc-menu-branch", "tc-menu-copybranch", "tc-menu-repeat", "tc-menu-delete"]);
+        const hide = m.itemAt(m.count - 1);
+        compare(hide.text, I18n.t("taskmenu.hide"));
+        compare(hide.noteTip, I18n.t("taskmenu.why.trackerDelete"));
         m.close();
     }
     function test_issue_keeps_personal_moves_and_read_only_reviews_show_the_reason() {
@@ -116,10 +116,11 @@ TestCase {
         for (let i = 0; i < m.count; i++) if (m.itemAt(i).objectName === "tc-menu-done") done = m.itemAt(i);
         verify(done !== null);
         compare(done.hint, AppController.shortcutText("task.done"));
-        h.markDone();
-        compare(AppController.taskById(id).status, AppController.doneColumn());
-        h.markDone();
-        compare(AppController.taskById(id).status, "todo", "a second Done puts it back");
+        done.triggered();
+        tryVerify(() => AppController.taskById(id).status === AppController.doneColumn());
+        h.contextMenu();
+        done.triggered();
+        tryVerify(() => AppController.taskById(id).status === "todo", 1000, "a second Done puts it back");
     }
 
     function test_a_missing_branch_says_why() {
@@ -136,5 +137,95 @@ TestCase {
             return;
         }
         fail("no copy-branch row");
+    }
+
+    function test_recycling_the_delegate_cannot_complete_its_replacement() {
+        const first = mkTask("Open invoice");
+        const next = mkTask("Review invoice");
+        const h = createTemporaryQmlObject('import TodoCpp; TaskMenuHost {}', host);
+        h.anchorItem = host;
+        h.taskId = first;
+        h.openMenu();
+        tryCompare(h.menu, "opened", true);
+        const action = findChild(h.menu.contentItem, "tc-menu-done");
+        verify(!!action);
+        action.triggered();
+        h.taskId = next;
+        tryVerify(() => AppController.taskById(first).status === AppController.doneColumn());
+        compare(AppController.taskById(next).status, "todo");
+    }
+
+    function test_status_enter_on_current_column_does_not_reorder_the_card() {
+        const id = mkTask("Keep my place");
+        mkTask("Card after mine");
+        const h = createTemporaryQmlObject('import TodoCpp; TaskMenuHost {}', host);
+        h.anchorItem = host;
+        h.taskId = id;
+        let moves = 0;
+        h.statusPicked.connect(() => ++moves);
+        h.openSubMenu("status");
+        tryCompare(h.statusList, "opened", true);
+        keyClick(Qt.Key_Return);
+        tryCompare(h.statusList, "opened", false);
+        compare(moves, 0);
+    }
+
+    function test_existing_done_name_never_reassigns_an_unrelated_column() {
+        const owner = AppController.activeProfileId;
+        const profile = AppController.createProfile("Missing stage " + Date.now(), "");
+        verify(profile && profile !== owner);
+        try {
+            tryCompare(AppController, "activeProfileId", profile);
+            const dlg = createTemporaryQmlObject('import TodoCpp; DoneColumnDialog {}', host);
+            const choices = createTemporaryQmlObject('import TodoCpp; TaskColumns { watching: false; profileId: "" }', host);
+            const original = AppController.doneColumn();
+            verify(!!original);
+            AppController.setStatusCategory(original, "todo");
+            AppController.renameStatus(original, dlg.name.toUpperCase());
+            AppController.addStatus("Finance review", "");
+            const count = AppController.statuses.length;
+            verify(!AppController.doneColumn());
+            verify(!choices.names.includes("Finance review"), "the hidden picker does not watch every edit");
+            choices.watching = true;
+            tryVerify(() => choices.names.includes("Finance review"));
+
+            let picked = 0;
+            dlg.pickStageRequested.connect(() => ++picked);
+            dlg.open();
+            tryCompare(dlg, "opened", true);
+            verify(dlg.duplicate);
+            verify(!dlg.buttons[0].visible);
+            verify(dlg.buttons[1].activeFocus);
+            keyClick(Qt.Key_Return);
+            tryCompare(dlg, "visible", false);
+            compare(picked, 1);
+            compare(AppController.statuses.length, count);
+            verify(!AppController.doneColumn());
+
+            AppController.renameStatus(original, "Needs verification");
+            dlg.open();
+            tryCompare(dlg, "opened", true);
+            verify(dlg.buttons[0].activeFocus);
+            AppController.activeProfileId = owner;
+            tryCompare(dlg, "visible", false);
+            dlg.create();
+            AppController.activeProfileId = profile;
+            tryCompare(AppController, "activeProfileId", profile);
+            compare(AppController.statuses.length, count);
+            verify(!AppController.doneColumn());
+
+            dlg.open();
+            tryCompare(dlg, "opened", true);
+            keyClick(Qt.Key_Return);
+            tryCompare(dlg, "visible", false);
+            verify(!!AppController.doneColumn());
+            compare(AppController.statuses.length, count + 1);
+            AppController.undo();
+            tryVerify(() => !AppController.doneColumn());
+            compare(AppController.statuses.length, count);
+        } finally {
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(profile);
+        }
     }
 }

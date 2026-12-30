@@ -20,10 +20,15 @@ function summary(spent, estimate, provider) {
 
 // A card's model row: my estimate, else the tracker's original one; the
 // tracker's logged time plus my timer's.
-function ofCard(task) {
-    if (!task) return summary(0, 0, "");
+function totals(task) {
+    if (!task) return { estimate: 0, spent: 0, provider: "" };
     const ticket = task.ticket || {};
     const est = (task.estimateMinutes || 0) > 0 ? task.estimateMinutes : (ticket.originalMinutes || 0);
     const spent = (ticket.spentMinutes || 0) + Math.round((task.trackedSeconds || 0) / 60);
-    return summary(spent, est, ticket.provider || "");
+    return { estimate: est, spent: spent, provider: ticket.provider || "" };
+}
+
+function ofCard(task) {
+    const amount = totals(task);
+    return summary(amount.spent, amount.estimate, amount.provider);
 }

@@ -76,6 +76,40 @@ TestCase {
         verify(!find(card, "int-review-role-github-author").on);
     }
 
+    function test_jump_to_review_roles_uses_the_named_provider_without_enabling_it() {
+        connect(["jira", "github", "gitlab"]);
+        const sv = createTemporaryQmlObject('import TodoCpp; SettingsView { width: 770; height: 480 }', host);
+        sv.pickedTracker = "jira";
+        const entry = {section: "integrations", provider: "github", key: "settings.int.review.prRoles"};
+        verify(sv.revealItem(entry));
+        tryCompare(sv, "_reveal", null, 3000);
+        compare(sv.pickedTracker, "github");
+        const pull = find(sv, "int-review-pull-github");
+        verify(pull.visible && pull.activeFocus && !pull.checked);
+        keyClick(Qt.Key_Space);
+        tryVerify(() => conf("github").pullRequests === true);
+        verify(sv.revealItem(entry));
+        tryCompare(sv, "_reveal", null, 3000);
+        const author = find(sv, "int-review-role-github-author-click");
+        verify(author.activeFocus && !author.checked);
+        compare(author.Accessible.role, Accessible.CheckBox);
+        keyClick(Qt.Key_Space);
+        tryVerify(() => conf("github").prRoles === "assignee,reviewer,author");
+        const list = find(sv, "settings-body-scroll");
+        for (const role of ["author", "assignee", "reviewer"]) {
+            const chip = find(sv, "int-review-role-github-" + role);
+            const pos = chip.mapToItem(list, 0, 0);
+            verify(pos.x >= 0 && pos.x + chip.width <= list.width, role);
+        }
+        sv.searchText = "мои mr";
+        verify(sv._openFirstMatch());
+        tryCompare(sv, "_reveal", null, 3000);
+        compare(sv.pickedTracker, "gitlab");
+        verify(find(sv, "int-review-role-gitlab-author-click").activeFocus);
+        verify(!find(sv, "int-review-role-gitlab-author").on);
+        verify(conf("gitlab").mrRoles === undefined);
+    }
+
     function test_gitlab_roles_and_movable_are_written_to_its_config() {
         const card = openCard("gitlab");
         verify(!find(card, "int-review-pull-gitlab").visible, "GitLab has no on/off key: its requests come by roles");

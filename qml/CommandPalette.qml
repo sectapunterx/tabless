@@ -11,6 +11,7 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
 import "PaletteMatch.js" as Match
+import "TaskDates.js" as TaskDates
 import "QueryWords.js" as QueryWords
 import "SettingsIndex.js" as SettingsIdx
 
@@ -42,6 +43,7 @@ Popup {
     Overlay.modal: ModalScrim {}
 
     signal openTask(string taskId)
+    signal scheduleRequested(var ids, string field)
     signal openMemoryHit(var hit)
     // The host settles unsaved work before opening another profile.
     property var profileRoute: null
@@ -64,6 +66,7 @@ Popup {
     signal queryRequested(string query, string mode, bool includeArchived)
     // "Nothing found · create «…»": the task input with the words in it.
     signal createRequested(string text)
+    signal resumeDraft(var draft)
     // "Перенести в профиль…" for the task(s) the line opened on (A5-14).
     signal moveToProfileRequested(var ids)
 
@@ -72,6 +75,8 @@ Popup {
     // group acts on them.
     property var contextProvider: null
     property var _context: []
+    property bool _allDone: false
+    property bool _hasArchived: false
 
     property var _settingIndex: null
     property var _entries: []           // cached full list
@@ -84,10 +89,68 @@ Popup {
     property int textOffset: 0
     property int textTotal: 0
     readonly property int textPageSize: 5
+    // Only the active profile's in-progress captures. Don't put draft
+    // contents in the search index, recents, or another profile's results.
+    property var _drafts: []
+    function _snapshotDrafts() {
+        const owner = AppController.activeProfileId;
+        const task = AppController.captureDraftFor(owner);
+        const drafts = [];
+        function remember(d, note, index) {
+            if (!d || !d.text || !d.text.trim()) return;
+            drafts.push({owner, note, index, text: d.text, folded: Match.fold(d.text)});
+        }
+        remember(AppController.quickNoteDraft(), true, 0);
+        remember(task, false, 0);
+        (task.previous || []).forEach((draft, index) => remember(draft, false, index + 1));
+        root._drafts = drafts;
+    }
+    function _addDrafts(rows, words) {
+        if (words.length < 2 || !root._drafts.length) return;
+        const parts = Match.fold(words).trim().split(/\s+/).filter(Boolean);
+        if (!parts.length) return;
+        let found = false;
+        for (const draft of root._drafts) {
+            if (draft.owner !== AppController.activeProfileId || !parts.every(part => draft.folded.includes(part))) continue;
+            if (!found) rows.push({ header: true, label: I18n.t("cmd.draft.title") });
+            found = true;
+            const key = parts.find(part => part.length >= 2) || parts[0];
+            rows.push({ kind: "action", action: "resumeDraft", draft,
+                        label: I18n.t(draft.note ? "cmd.draft.note" : "cmd.draft.task"),
+                        _snippet: root._snippetFor(draft.text, key) || root._escapeHtml(draft.text.slice(0, 72)) });
+        }
+    }
+
+    property var _withinDocument: null
+    function _docKey(e) {
+        const id = e.catalogKey || e.noteId || e.pageId;
+        return id ? JSON.stringify([e.profileId, e.kind, id]) : "";
+    }
+    function _showSections(e) {
+        if (!e || !e.sectionCount) return;
+        root._withinDocument = { kind: e.kind, id: e.catalogKey || e.noteId || e.pageId,
+                                 profileId: e.profileId, label: e.label, query: root._textQuery, page: root.textOffset,
+                                 key: root._docKey(e) };
+        root.textOffset = 0;
+        root._rebuild();
+        searchField.forceActiveFocus();
+    }
+    function _leaveSections() {
+        const within = root._withinDocument;
+        if (!within) return;
+        root._withinDocument = null;
+        root.textOffset = within.page;
+        root._rebuild();
+        const at = root._matches.findIndex(row => root._docKey(row) === within.key);
+        if (at >= 0) root._selectedIdx = at;
+        searchField.forceActiveFocus();
+    }
+    property string _textQuery: ""
     function _textMatches(words) {
         const query = String(words || "").trim();
         if (query.length < 2) return {total: 0, rows: []};
-        const page = AppController.paletteTextPage(query, root.textOffset, root.textPageSize);
+        root._textQuery = query;
+        const page = AppController.paletteTextPage(query, root.textOffset, root.textPageSize, root._withinDocument || {});
         const first = query.split(/\s+/)[0];
         page.rows = page.rows.map(entry => {
             const row = Object.assign({}, entry);
@@ -103,7 +166,9 @@ Popup {
         const first = root.textOffset + 1;
         const last = root.textOffset + page.rows.length;
         const range = page.total > page.rows.length ? first + "–" + last + " / " + page.total : String(page.total);
-        rows.push({ header: true, label: I18n.t("cmd.group.inText").arg(range) });
+        rows.push({ header: true, label: root._withinDocument
+            ? I18n.t("cmd.text.within").arg(root._withinDocument.label).arg(range)
+            : I18n.t("cmd.group.inText").arg(range) });
         for (const hit of page.rows) rows.push(hit);
         if (last < page.total)
             rows.push({ kind: "action", action: "pageText", offset: last, label: I18n.t("cmd.text.next"),
@@ -147,9 +212,7 @@ Popup {
     }
     function _toggleSelectedTimer(taskId) {
         if (!root._localTask(taskId)) return;
-        const t = AppController.taskById(taskId);
-        if (t && t.isTiming) AppController.stopTaskTimer(taskId);
-        else AppController.startTaskTimer(taskId);
+        TaskTimer.request(root.contentItem.Window.window, taskId, true);
         root._previewRev++;
     }
 
@@ -176,7 +239,7 @@ Popup {
     // Catalog actions that only mean something on a surface, with a cursor or
     // a selection — offered by the palette they would do nothing. A second
     // key of an action (".alt") is the same command.
-    readonly property var _contextual: ["palette.open", "palette.commands", "task.openExternal", "undo", "redo"]
+    readonly property var _contextual: ["palette.open", "task.openExternal", "undo", "redo"]
     // How many undo steps the palette lists ("Отменить: …").
     readonly property int undoListed: 5
     function _isContextual(id) {
@@ -210,7 +273,61 @@ Popup {
         return _paletteKeywords[id] ? I18n.t(_paletteKeywords[id]) : (id === "settings:data" ? I18n.t("palette.kw.data") : "");
     }
 
+    // The title describes the action. Search also understands what the
+    // person calls it, in either keyboard language, without putting long
+    // lists of synonyms in the title or matching across unrelated names.
+    readonly property var _actionNames: ({
+        "task.new": "задача|новая задача|создать задачу|добавить задачу|тикет|new task|create task|add task|new issue",
+        "section.today": "сегодня|план дня|мой день|план на день|today|my day|daily plan",
+        "section.tasks": "задачи|мои задачи|tasks|issues",
+        "section.knowledge": "заметки|мои заметки|блокнот|notes|notebook",
+        "section.calendar": "календарь|встречи|мои встречи|расписание|calendar|agenda|meetings",
+        "view.timeline": "список|список задач|задачи списком|list|task list",
+        "view.board": "канбан|доска|доска задач|канбан доска|kanban|kanban board|board",
+        "view.week": "неделя|план недели|week",
+        "view.month": "месяц|month",
+        "view.docs": "доки|документы|ссылки|docs|documents|bookmarks",
+        "view.archive": "архив|archive",
+        "view.settings": "настройки|параметры|settings|preferences",
+        "palette.commands": "команды|команда|командная строка|палитра команд|commands|command palette",
+        "capture.daily": "заметка дня|заметка на сегодня|дневник|daily note|journal",
+        "capture.reminder": "напоминание|напомни|напомнить|новое напоминание|reminder|remind me|new reminder",
+        "quick-capture-notes": "быстрая заметка|записать|записать мысль|записать заметку|quick note|jot down",
+        "quick-capture": "быстрый ввод|добавить быстро|quick capture",
+        "event.new": "новая встреча|создать встречу|добавить встречу|новое событие|запланировать встречу|new meeting|new event|add event|create meeting",
+        "standup.draft": "стендап|стендап отчет|дейли|что делал вчера|чем занимался|standup|daily standup|standup draft",
+        "recap.open": "итоги недели|отчет за неделю|недельная сводка|weekly recap|weekly report|week in review",
+        "endOfDay.open": "конец дня|завершить день|итоги дня|подвести итоги|end of day|finish day|daily recap",
+        "retro.open": "ретро|ретроспектива|итоги года|годовой отчет|retro|year in review|annual recap|retrospective",
+        "people.open": "люди|контакты|адресная книга|people|contacts",
+        "pings.open": "кому написать|жду ответа|ответы|follow up|waiting for|follow ups",
+        "waits.open": "ждут меня|нужен ответ|waiting on me|my turn",
+        "reviews.open": "ревью|обзор кода|пулл реквесты|мр|пр|mr|pr|review|reviews|code review|pull requests|merge requests",
+        "inbox.open": "к разбору|входящие|уведомления|inbox|notifications",
+        "log.open": "журнал|история действий|журнал событий|история событий|event log|activity log|events log",
+        "timeMachine.open": "машина времени|восстановить|восстановление|restore|time machine",
+        "focus.immersion": "фокус|погружение|сосредоточиться|режим погружения|focus|focus mode|deep work|помидор|помодоро|pomodoro|таймер фокуса|focus timer",
+        "companion.open": "компаньон|мини-панель|маленькое окно|мини окно|компактный режим|companion|mini window|mini panel",
+        "devtools.open": "инструменты разработчика|конвертер|утилиты|dev tools|devtools|dev utils|converter",
+        "workspace.customize": "изменить экран|настроить экран|редактор экрана|виджеты|конструктор|widgets|customize|edit screen|workspace studio",
+        "hotkeys.open": "горячие клавиши|шорткаты|сочетания клавиш|keyboard shortcuts|shortcuts|hotkeys",
+        "hotkeys.edit": "изменить клавиши|назначить клавиши|edit shortcuts|edit hotkeys",
+        "settings:git": "синхронизация|синк|git sync|sync settings",
+        "settings:integrations": "трекеры|подключения|интеграции|trackers|integrations|connections",
+        "settings:data": "импорт|экспорт|сохранить мои данные|import|export|export data",
+        "sync.all": "обновить задачи|синхронизировать|обновить трекеры|refresh|refresh tasks|sync now",
+        "vault.import": "импорт заметок|импорт markdown|import markdown|import notes",
+        "vault.export": "экспорт заметок|экспорт markdown|export notes|export markdown",
+        "profile.open": "профиль|профили|сменить профиль|выбрать профиль|switch profile|profiles"
+    })
+    function _aliasRank(q, entry) {
+        if (!entry._names || q.length < 2) return 0;
+        if (entry._names.includes(q)) return 400;
+        return q.length >= 3 && entry._names.some(name => name.startsWith(q)) ? 115 : 0;
+    }
+
     readonly property var _paletteLabels: ({
+        "palette.commands":  "palette.cmd.commands",
         "workspace.customize": "ws.cmd.customize",
         "timeMachine.open": "palette.cmd.timeMachine",
         "standup.draft":    "palette.cmd.standupDraft",
@@ -252,8 +369,6 @@ Popup {
                            label: AppController.immersion ? I18n.t("palette.cmd.immersionOff") : c.label });
                 continue;
             }
-            // The standup draft (APP-170), once Settings → Safety net turns it on.
-            if (c.id === "standup.draft" && !(AppController.safety && AppController.safety.standupDraft)) continue;
             if (c.id === "retro.open" && AppController.devTools.retrospective === false) continue;
             if (c.id === "devtools.open" && AppController.devTools.devUtils === false) continue;
             // The 0.6 tools read clearer in the palette with what they do.
@@ -305,9 +420,11 @@ Popup {
             for (const cc of ["color", "archive", "doing"])
                 out.push({ kind: "command", commandId: "column:" + cc, label: I18n.t("palette.cmd.column." + cc), sub: "",
                            keywords: root._enOf("palette.cmd.column." + cc) });
-        // Integrations health (APP-164) lives at the top of that section.
-        out.push({ kind: "setting", commandId: "settings:integrations", label: I18n.t("palette.cmd.integrationsHealth"),
-                   sub: I18n.t("health.hint"), keywords: root._enOf("palette.cmd.integrationsHealth") });
+        // The same destinations are available from the sidebar and Today.
+        for (const [commandId, key] of [["inbox.open", "eventLog.tab.inbox"], ["reviews.open", "palette.cmd.reviews"],
+                ["waits.open", "waits.title"], ["pings.open", "today.people"], ["capture.daily", "notes.daily"],
+                ["capture.reminder", "palette.cmd.newReminder"]])
+            out.push({ kind: "command", commandId, label: I18n.t(key), sub: "", keywords: root._enOf(key) });
         for (let j = 0; j < _settingsSections.length; j++) {
             const id = _settingsSections[j];
             // "Стабильная 0.9.5" / "Feature-сборка · …": which build, as the
@@ -320,6 +437,12 @@ Popup {
                        sub: id === "about" ? sub.replace("%1", Brand.buildLine()) : sub,
                        keywords: root._withEnglish(root._keywordsFor("settings:" + id),
                                                    enTitle ? I18n.tLang("en", "palette.cmd.settings").arg(enTitle) : "") });
+        }
+        for (const entry of out) {
+            const names = _actionNames[entry.commandId];
+            if (names) entry._names = names.split("|");
+            if (entry.commandId === "settings:integrations")
+                entry.keywords += " " + I18n.t("palette.cmd.integrationsHealth") + " " + root._enOf("palette.cmd.integrationsHealth");
         }
         return out;
     }
@@ -435,6 +558,7 @@ Popup {
         const out = [];
         const firstWord = trimmed.split(/\s+/)[0];
         const ql = trimmed.toLowerCase();
+        const name = Match.fold(trimmed).replace(/\s+/g, " ");
         const foldedTerms = trimmed.length >= 2 ? Match.fold(trimmed).split(/\s+/).filter(w => w.length > 0) : [];
         const noteHits = new Map();
         if (!commandsOnly && !bodyNotesOnly && foldedTerms.length > 0) {
@@ -447,6 +571,7 @@ Popup {
             if (skipActiveTasks && e.kind === "task" && e.profileId === activeProf) continue;
             if (e._headText === undefined) e._headText = e.label + " " + (e.sub || "");
             let score = _fuzzyScore(trimmed, e._headText);
+            if (e._names) score = Math.max(score, root._aliasRank(name, e) || -1);
             if (e.viewName && Match.fold(e.viewName) === Match.fold(trimmed)) score = 10000;
             // A command's other names: whole words only, no typo tolerance.
             if (e.keywords && Match.bodyHit(trimmed, e.keywords)) score = Math.max(score, 60);
@@ -488,11 +613,12 @@ Popup {
         if (trimmed.length >= 3 && trimmed.length <= 100) {
             if (!root._settingIndex)
                 root._settingIndex = SettingsIdx.build(I18n, I18n.lang,
-                    SettingsIdx.visibleProviders(AppController.integrationCatalog(), false), []);
+                    SettingsIdx.visibleProviders(AppController.integrationCatalog(), false), [],
+                    SettingsIdx.statusProviders(AppController.appSettings.integrations), AppController.trayAvailable());
             for (const hit of SettingsIdx.destinations(root._settingIndex, trimmed)) {
                 const item = hit.item;
-                out.push({entry: {kind: "setting", commandId: "setting:" + item.id,
-                                settingsItem: item, label: item.title,
+                out.push({entry: {kind: "setting", commandId: "setting:" + item.id, _exact: hit.exact,
+                                settingsItem: item, label: item.addressedTitle || item.title,
                                 sub: I18n.t("palette.cmd.settings").arg(I18n.t("settings.section." + item.section + ".title")),
                                 keywords: (item.aliases || []).concat(item.titleEn || "").join(" ")},
                           score: hit.exact ? (item.provider ? 210 : 95) : 45, snippet: "", bodyOnly: false});
@@ -561,9 +687,6 @@ Popup {
                 root.openTask(entry.taskId);
             } else if (entry.kind === "person") {
                 root.openPerson(entry.personId);
-            } else if (entry.kind === "dailyNote") {
-                AppController.currentView = "notes";
-                AppController.openDailyNote();
             } else if (entry.kind === "event") {
                 root.close();
                 root.openMeeting(entry.eventId);
@@ -594,7 +717,6 @@ Popup {
             case "person":    return "P";
             case "note":      return "N";
             case "docPage":   return "¶";
-            case "dailyNote": return "☼";
             case "event":     return "E";
             case "template":  return "✚";
             case "command":   return "›";
@@ -607,7 +729,7 @@ Popup {
     function _kindLabel(kind) {
         const k = "palette.kind." + kind;
         const t = I18n.t(k);
-        return t === k ? kind : t;
+        return t === k ? "" : t;
     }
 
     // "сегодня", "завтра", "вчера", else "9 окт" ("" for no date).
@@ -659,6 +781,7 @@ Popup {
         if (ws.length === 0) return false;
         if ((e.kind === "person" || e.kind === "contact")
             && AppController.personMatchRank(String(words), e.label, e.personId || "") > 0) return true;
+        if (e._exact || root._aliasRank(ws.join(" "), e)) return true;
         if (e.keywords && Match.bodyHit(String(words), e.keywords)) return true;
         // A command may carry other names for itself ("потом", "park" for
         // → Someday): those count as its name, not as a body hit (A1-15).
@@ -706,6 +829,15 @@ Popup {
             return false;
         }
         if (!all && !/\s$/.test(raw)) return false;
+        // A date inside a name or reminder is not a leading task chip.
+        // Keep the words in input order for paste, typing and Tab alike.
+        if (!root.chips.length && /^(?:напомни(?:ть|те)?|remind)(?:\s|$)/i.test(raw.trim())) return false;
+        if (!root.chips.length && raw.length >= 2 && raw.length <= 100 && !/[:="]/.test(raw)) {
+            const phrase = Match.fold(raw).trim().replace(/\s+/g, " ");
+            if (Object.values(root._actionNames).some(aliases => aliases.split("|").includes(phrase))) return false;
+            if (!root._statusCatalog) root._statusCatalog = AppController.taskFilterValues();
+            if (QueryWords.matchingRemoteStatuses(root._statusCatalog, phrase).length) return false;
+        }
         const catalog = root._catalogFor(raw);
         if (!all && QueryWords.awaitingStatusWord(raw, catalog)) return false;
         const p = AppController.commandLine(QueryWords.completeStatuses(raw, catalog), -1);
@@ -718,6 +850,8 @@ Popup {
         return true;
     }
     function removeChip(i) {
+        root._withinDocument = null;
+        root.textOffset = 0;
         const list = root.chips.slice();
         list.splice(i, 1);
         root.chips = list;
@@ -740,12 +874,6 @@ Popup {
     }
 
     // The task actions, for the task the line opened on or for what it found.
-    // A column's name as the target of "→": the default "В работе" reads
-    // "В работу" there (H2-Command, R3-106); a column the user named stays
-    // as written.
-    function _toStatus(name) {
-        return String(name) === I18n.t("cmd.status.progName") ? I18n.t("cmd.status.progTo") : String(name);
-    }
     function _taskAction(action, ids, labelKey, keyId, extra) {
         return Object.assign({ kind: "action", action: action, ids: ids, label: I18n.t(labelKey),
                                keys: keyId ? I18n.shortcut(keyId) : "", sub: "" }, extra || {});
@@ -755,18 +883,22 @@ Popup {
         if (ids.length === 0) return [];
         const t = AppController.taskById(ids[0]);
         if (!t || !t.id) return [];
-        const done = AppController.statusCategory(t.status) === "done";
+        const done = ids.length > 1 ? root._allDone : AppController.statusCategory(t.status) === "done";
+        const archived = ids.length > 1 ? root._hasArchived : t.archived;
         const url = String((t.ticket && t.ticket.url) || t.externalUrl || "");
         const out = [
-            root._taskAction("done", ids, done ? "taskmenu.reopen" : "taskmenu.done", "task.done"),
-            root._taskAction("schedule", ids, "taskmenu.schedule", "task.schedule"),
+            root._taskAction("done", ids, IntegrationActivity.taskCompletionKey(ids.length === 1
+                ? t : AppController.estimateSummary(ids), done, ids.length > 1), "task.done"),
+            root._taskAction("schedule", ids, ids.length === 1 && t.reminder ? "taskmenu.reminderTime" : "taskmenu.schedule", "task.schedule"),
             root._taskAction("due", ids, "taskmenu.due", "task.due"),
-            root._taskAction("timer", ids, t.isTiming ? "taskcard.stopTimer" : "taskcard.startTimer", "task.timer"),
             root._taskAction("copyId", ids, "taskcard.copyId", "task.copyId"),
-            root._taskAction("branch", ids, "taskcard.createBranch", "task.createBranch"),
-            root._taskAction("archive", ids, t.archived ? "taskcard.unarchive" : "taskcard.archive", "board.archive")
+            root._taskAction("archive", ids, archived ? "taskcard.unarchive" : "taskcard.archive", "board.archive")
         ];
-        if (url.length > 0) out.splice(5, 0, root._taskAction("external", ids, "cmd.openInTracker", "task.openExternal"));
+        if (ids.length === 1) {
+            out.splice(3, 0, root._taskAction("timer", ids, t.isTiming ? "taskcard.stopTimer" : "taskcard.startTimer", "task.timer"));
+            out.splice(5, 0, root._taskAction("branch", ids, "taskcard.createBranch", "task.createBranch"));
+            if (url.length > 0) out.splice(5, 0, root._taskAction("external", ids, "cmd.openInTracker", "task.openExternal"));
+        }
         if ((AppController.profiles || []).length > 1)
             out.push(root._taskAction("moveProfile", ids, "taskmenu.moveProfile", "task.moveProfile"));
         const q = String(filter || "").trim();
@@ -887,6 +1019,17 @@ Popup {
         const rows = [];
         const header = function (label) { rows.push({ header: true, label: label }); };
         const free = raw.trim();
+        if (root._withinDocument) {
+            const matches = root._textMatches(root._withinDocument.query);
+            if (matches.total) {
+                root.textTotal = matches.total;
+                root._addTextMatches(rows, matches);
+                root._setRows(rows, free);
+                return;
+            }
+            root.textOffset = 0;
+            root._withinDocument = null;
+        }
         if (root.memoryMode) {
             root._parse = { tokens: [], text: "", tasks: [], total: 0, query: "" };
             root._queueMemory(rows, raw.replace(/^\s*(?:seen(?:\s+|:)|было:)/i, "").trim());
@@ -902,7 +1045,7 @@ Popup {
             // ":" and a date goes to that date (HOTKEYS.md): ":fri",
             // ":20.10", ":завтра" found a setting or nothing (SHELL-1).
             const when = q.length > 0 ? AppController.parseDateTime(q, new Date()) : null;
-            const named = cmds.some(c => Match.fold(c.viewName || c.label) === Match.fold(q));
+            const named = cmds.some(c => Match.fold(c.viewName || c.label) === Match.fold(q) || root._aliasRank(Match.fold(q), c) === 400);
             if (!named && when && when.ok && when.start && !isNaN(when.start.getTime())
                 && (String(when.consumed || "").trim().toLowerCase() === q.toLowerCase() ||
                     (when.startOffset === 0 && when.endOffset === q.length)))
@@ -924,7 +1067,7 @@ Popup {
         } else {
             // Instant offline developer utilities at the very top of Ctrl+K.
             if (AppController.devTools.devUtils !== false && free.length > 0 && root.chips.length === 0) {
-                const utils = AppController.evaluateDevUtils(free);
+                const utils = AppController.evaluateDevUtils(raw);
                 if (utils && utils.length > 0) {
                     header(I18n.t("cmd.group.devutils"));
                     for (let ui = 0; ui < utils.length; ui++) {
@@ -965,12 +1108,37 @@ Popup {
             // asked for: "save" opened a task that mentions saving, the
             // command "Save current view" third (PERSONA-24).
             const lw = Match.fold(words).trim();
-            const lf = Match.fold(lineText);
+            const lf = Match.fold(lineText).replace(/\s+/g, " ");
+            // The preview and the editor use the same local parser. Never
+            // schedule or save on a palette search, including pasted text.
+            const reminder = !p.expression && lf.length >= 7 && lf.length <= 2048
+                && (lf.includes("напомни") || lf.includes("remind"))
+                ? AppController.reminderCapture(lineText, new Date(), []) : null;
+            const captureText = reminder && reminder.found && reminder.phraseStart === 0;
+            if (captureText) {
+                cmds = cmds.filter(e => e.commandId !== "capture.reminder");
+                header(I18n.t("cmd.group.commands"));
+                rows.push({kind: "action", action: "create", text: lineText + (reminder.title ? "" : " "),
+                    label: reminder.title ? I18n.t("palette.cmd.remind").arg(reminder.title)
+                                          : I18n.t("palette.cmd.newReminder"), keys: "", sub: ""});
+            }
+            // An unqualified tracker status is an offer, never a rewrite
+            // of a literal note or task search. Keep both sets of results.
+            if (!p.expression && !root.chips.length && lf.length >= 2 && lf.length <= 100 && !/[:="]/.test(lf)) {
+                if (!root._statusCatalog) root._statusCatalog = AppController.taskFilterValues();
+                const statuses = QueryWords.matchingRemoteStatuses(root._statusCatalog, lf);
+                if (statuses.length) header(I18n.t("cmd.group.withFilter"));
+                for (const match of statuses) {
+                    rows.push({kind: "action", action: "byStatus", query: "remote:" + QueryWords.quote(QueryWords.statusWord(match)),
+                        label: I18n.t("palette.cmd.status").arg(match), keys: "", sub: ""});
+                }
+            }
             const leadCmds = cmds.filter(e => (lw.length >= 2 && Match.fold(e.label).indexOf(lw) === 0)
                                            || (lf.length >= 2 && Match.fold(e.label).indexOf(lf) === 0)
-                                           || (e.keywords && Match.bodyHit(lineText, e.keywords)));
+                                           || root._aliasRank(lf, e) || e._exact
+                || (e.keywords && Match.bodyHit(lineText, e.keywords)));
             if (leadCmds.length > 0) {
-                header(I18n.t("cmd.group.commands"));
+                if (!captureText) header(I18n.t("cmd.group.commands"));
                 for (const e of leadCmds) rows.push(root._cmdRow(e));
             }
             // The tasks found.
@@ -980,7 +1148,8 @@ Popup {
             for (const t of (page.total ? p.tasks.slice(0, 4) : p.tasks)) {
                 // The row ends with when it is due or planned (H2-Command).
                 const full = AppController.taskById(t.id);
-                const when = full && full.id ? root._dayWord(full.dueAt || full.scheduledAt) : "";
+                const day = full && full.id ? root._dayWord(full.dueAt || full.scheduledAt) : "";
+                const when = day ? I18n.t(full.dueAt ? "cmd.found.due" : "cmd.found.plan").arg(day) : "";
                 found.push({ kind: "task", taskId: t.id, profileId: AppController.activeProfileId, label: (t.key || t.id) + " · " + t.title,
                              sub: root._quiet ? "" : (t.archived ? I18n.t("cmd.archived") : when),
                              archived: t.archived, category: t.category, keys: "" });
@@ -993,19 +1162,25 @@ Popup {
                     rows.push({ kind: "more", label: I18n.t("cmd.more").arg(p.total - found.length),
                                 keys: AppController.keyText("Ctrl+Return"), sub: "" });
             }
+            root._addDrafts(rows, words);
             root._addTextMatches(rows, page);
             // Never mutate an arbitrary first page or an incomplete filter.
             if (found.length > 0 && found.length === p.total && !AppController.searchProblems(p.query).length) {
                 const open = found.filter(e => e.category !== "done" && !e.archived).map(e => e.taskId);
                 const acts = [];
-                if (open.length > 0)
-                    acts.push(root._taskAction("doneFound", open, "cmd.doneFound", "task.done",
-                                               { sub: root._quiet ? "" : I18n.count(open.length, "cmd.n.tasks") }));
+                const hasTracker = open.length > 0 && !!AppController.estimateSummary(open).tracked;
+                if (open.length > 0) {
+                    const key = hasTracker ? "cmd.doneFoundHere" : "cmd.doneFound";
+                    acts.push(root._taskAction("doneFound", open, key, "task.done",
+                                               { label: I18n.count(open.length, key) }));
+                }
                 const allBlocked = found.length > 0 && found.every(e => e.category === "blocked" && !e.archived);
                 const prog = AppController.statuses.find(st => AppController.statusCategory(st.id) === "prog");
                 if (allBlocked && prog)
                     acts.push({ kind: "action", action: "unblock", ids: found.map(e => e.taskId), status: prog.id,
-                                label: root._quiet ? I18n.t("cmd.unblockQuiet") : I18n.t("cmd.unblock").arg(root._toStatus(prog.name)), keys: "", sub: "" });
+                                label: I18n.count(found.length, hasTracker ? "cmd.found.unblockHere"
+                                                                           : "cmd.found.unblock").arg(prog.name),
+                                keys: "", sub: "" });
                 if (acts.length > 0) {
                     header(root._quiet ? I18n.t(found.length === 1 ? "cmd.group.withIt" : "cmd.group.withThem")
                                        : I18n.t("cmd.group.withFound"));
@@ -1044,11 +1219,18 @@ Popup {
             if (restCmds.length + extra.length > 0) header(I18n.t("cmd.group.commands"));
             for (const e of extra) rows.push(e);
             for (const e of restCmds) rows.push(root._cmdRow(e));
-            const textKeys = new Set(page.rows.map(hit => root._key(hit)));
+            const textKeys = new Set(page.rows.map(hit => root._docKey(hit)));
+            function newDocument(e) {
+                const key = root._docKey(e);
+                if (!key) return true;
+                if (textKeys.has(key)) return false;
+                textKeys.add(key);
+                return true;
+            }
             // Only what matches by name (DG-081): a word met somewhere in a
             // doc's body is not a result of the line.
             const other = scored.filter(e => e.kind !== "command" && e.kind !== "setting" && !e._bodyOnly && root._nameHit(words, e)
-                                             && !textKeys.has(root._key(e))
+                                             && newDocument(e)
                                              && !(e.kind === "task" && e.profileId === AppController.activeProfileId))
                 .slice(0, 20);
             // Another profile's tasks under a header that says so, not under
@@ -1068,7 +1250,7 @@ Popup {
             if (offerNotes) {
                 rows.push({ kind: "action", action: "searchNotes", text: words, keys: "", sub: "",
                             label: I18n.t("cmd.searchHere").arg(words) });
-                if (!found.length && !rows.some(r => r.kind === "devutil")) rows.push({ kind: "action", action: "create", text: typed, keys: "", sub: "",
+                if (!captureText && !found.length && !rows.some(r => r.kind === "devutil")) rows.push({ kind: "action", action: "create", text: typed, keys: "", sub: "",
                             label: I18n.t("cmd.createRow").arg(typed) });
             }
             if (meetings.length > 0) header(I18n.t("cmd.group.meetings"));
@@ -1136,23 +1318,33 @@ Popup {
         switch (e.action) {
         case "done": case "doneFound": AppController.toggleDone(ids); break;
         case "unblock": for (const id of ids) AppController.moveTaskTo(id, e.status, ""); break;
-        case "schedule": for (const id of ids) AppController.scheduleTaskAtNextFreeSlot(id, AppController.selectedDate); break;
-        case "due": if (ids.length > 0) root.openTask(ids[0]); break;
-        case "timer":
-            for (const id of ids) {
-                const t = AppController.taskById(id);
-                if (t && t.isTiming) AppController.stopTaskTimer(id); else AppController.startTaskTimer(id);
-            }
+        case "schedule": case "due":
+            root.scheduleRequested(ids, e.action === "due" ? "due" : "scheduled");
             break;
-        case "copyId": AppController.copyToClipboard(ids.join(", ")); AppController.showToast(I18n.t("settings.theme.copied")); break;
+        case "timer":
+            if (ids.length === 1) TaskTimer.request(root.contentItem.Window.window, ids[0], true);
+            break;
+        case "copyId":
+            AppController.copyToClipboard(ids.map(id => AppController.displayKey(id)).join(", "));
+            AppController.showToast(I18n.t("settings.theme.copied"));
+            break;
         case "external": if (ids.length > 0) AppController.openTaskExternal(ids[0]); break;
         case "branch": if (ids.length > 0) AppController.createBranchForTask(ids[0]); break;
         case "archive":
-            for (const id of ids) {
-                const t = AppController.taskById(id);
-                AppController.setArchived(id, !(t && t.archived));
+            if (ids.length > 1) {
+                const current = Array.from(AppController.selectedTaskIds);
+                if (ids.length !== current.length || !ids.every((id, i) => current[i] === id)
+                        || root._hasArchived !== (AppController.selectedArchivedCount() > 0)) {
+                    AppController.showToast(I18n.t("cmd.resultsChanged"));
+                    break;
+                }
+                AppController.setSelectedTasksArchived(!root._hasArchived);
+            } else if (ids.length === 1) {
+                const t = AppController.taskById(ids[0]);
+                if (t && t.id) AppController.setArchived(t.id, !t.archived);
             }
             break;
+        case "byStatus": root.queryRequested(e.query, "list", false); break;
         case "saveView": root.requestQuery("save"); break;
         case "openBoard": root.requestQuery("board"); break;
         case "openList": root.requestQuery("list"); break;
@@ -1168,6 +1360,12 @@ Popup {
     function activateSelected() {
         const e = root._matches[root._selectedIdx];
         if (!e || e.off) return;
+        if (e.action === "resumeDraft") {
+            const draft = e.draft;
+            root.close();
+            Qt.callLater(() => root.resumeDraft(draft));
+            return;
+        }
         if (e.action === "pageText") { root._pageText(e.offset); return; }
         if (e.action === "pageMemory") { root._pageMemory(e.offset); return; }
         if (e.action === "allMemory") { root.openWith("seen " + root._memoryQuery); return; }
@@ -1216,8 +1414,15 @@ Popup {
     onAboutToShow: {
         root.textOffset = 0;
         root._statusCatalog = null;
-        root._context = root.contextProvider ? root.contextProvider() : [];
+        const provider = root.contextProvider;
+        root._context = Array.from(typeof provider === "function" ? provider() : []);
+        root._allDone = root._context.length > 0 && root._context.every(id => {
+            const t = AppController.taskById(id);
+            return t && t.id && AppController.statusCategory(t.status) === "done";
+        });
+        root._hasArchived = root._context.length > 1 && AppController.selectedArchivedCount() > 0;
         root._entries = AppController.commandPaletteEntries().concat(root._commands());
+        root._snapshotDrafts();
         root._sync = true;
         root.chips = [];
         searchField.text = root._initial;
@@ -1239,7 +1444,10 @@ Popup {
     onClosed: {
         root._settingIndex = null;
         root._cancelMemory();
-        if (root.memoryMode || root._matches.some(row => row.kind === "devutil" || row.kind === "seen")) {
+        root._drafts = [];
+        root._withinDocument = null;
+        root._textQuery = "";
+        if (root.memoryMode || root._matches.some(row => row.draft || row.kind === "devutil" || row.kind === "seen")) {
             root._sync = true;
             searchField.clear();
             root._sync = false;
@@ -1295,9 +1503,17 @@ Popup {
                     anchors.leftMargin: root._quiet ? Theme.px(18) : Theme.sp2xl
                     anchors.rightMargin: Theme.sp2xl
                     spacing: Theme.spMd
+                    PillButton {
+                        objectName: "cmd-back-to-results"
+                        visible: !!root._withinDocument
+                        small: true
+                        text: "‹ " + I18n.t("cmd.text.allResults")
+                        keyHint: "Esc"
+                        onClicked: root._leaveSections()
+                    }
                     Icon {
                         objectName: "cmd-prompt"
-                        visible: !root._quiet || root._commandsOnly()
+                        visible: !root._withinDocument && (!root._quiet || root._commandsOnly())
                         name: "chevron-right"
                         size: Theme.iconSize - 2
                         color: Theme.textMuted
@@ -1345,6 +1561,7 @@ Popup {
                             selectByMouse: true
                             onTextChanged: {
                                 if (root._sync) return;
+                                root._withinDocument = null;
                                 root.textOffset = 0;
                                 if (!root.commitTokens(false)) root._rebuild();
                             }
@@ -1355,6 +1572,19 @@ Popup {
                                 event.accepted = true;
                             }
                             Keys.onPressed: (event) => {
+                                if (root._withinDocument && (event.key === Qt.Key_Escape
+                                        || (event.key === Qt.Key_Left && event.modifiers === Qt.AltModifier))) {
+                                    root._leaveSections();
+                                    event.accepted = true;
+                                    return;
+                                }
+                                if (event.key === Qt.Key_Right && root._selectedEntry && root._selectedEntry.sectionCount
+                                        && (event.modifiers === Qt.AltModifier || (event.modifiers === Qt.NoModifier
+                                            && !searchField.selectedText && searchField.cursorPosition === searchField.length))) {
+                                    root._showSections(root._selectedEntry);
+                                    event.accepted = true;
+                                    return;
+                                }
                                 const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
                                 if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
                                     const step = event.key === Qt.Key_PageUp ? -1 : 1;
@@ -1469,6 +1699,8 @@ Popup {
                         anchors.left: parent.left; anchors.leftMargin: Theme.sp2xl
                         anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.spXs
                         textFormat: Text.PlainText
+                        anchors.right: parent.right; anchors.rightMargin: Theme.sp2xl
+                        elide: Text.ElideRight
                         text: rowItem.modelData.header ? rowItem.modelData.label : ""
                         color: root._quiet ? Theme.textDim : Theme.textMuted
                         font.family: Theme.fontUi
@@ -1491,6 +1723,7 @@ Popup {
                             color: Theme.focusRing
                         }
                         RowLayout {
+                            z: 1
                             anchors.fill: parent
                             anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
                             spacing: Theme.spMd
@@ -1537,11 +1770,22 @@ Popup {
                                 visible: !!rowItem.modelData.kind && rowItem.modelData.kind !== "task"
                                          && rowItem.modelData.kind !== "action" && rowItem.modelData.kind !== "command"
                                          && rowItem.modelData.kind !== "more" && rowItem.modelData.kind !== "create"
+                                         && rowItem.modelData.kind !== "note" && rowItem.modelData.kind !== "docPage"
+                                         && rowItem.modelData.kind !== "event"
                                 textFormat: Text.PlainText
                                 text: rowItem.modelData.kind ? root._kindLabel(rowItem.modelData.kind) : ""
                                 color: Theme.textDim
                                 font.family: Theme.fontUi
                                 font.pixelSize: Theme.fsXs
+                            }
+                            PillButton {
+                                objectName: "cmd-matching-sections"
+                                visible: Number(rowItem.modelData.sectionCount || 0) > 1
+                                small: true
+                                text: visible ? I18n.count(rowItem.modelData.sectionCount, "cmd.text.sections") + " ›" : ""
+                                actionHint: I18n.t("cmd.text.sectionsTip")
+                                keyHint: "→"
+                                onClicked: root._showSections(rowItem.modelData)
                             }
                             // The key column: right-aligned, as wide as "Ctrl S".
                             Text {
@@ -1551,7 +1795,7 @@ Popup {
                                 text: root._k(rowItem.modelData.keys
                                               || (rowItem.modelData.kind === "task" && (rowItem.selected || !root._quiet)
                                                   ? AppController.keyText("Return") : ""))
-                                visible: text.length > 0 || !root._quiet
+                                visible: !rowItem.modelData.sectionCount && (text.length > 0 || !root._quiet)
                                 color: root._quiet ? Theme.textDim : Theme.textMuted
                                 font.family: Theme.fontMono
                                 font.pixelSize: Theme.fsXs
@@ -1665,7 +1909,9 @@ Popup {
                                                : false
                 Text {
                     textFormat: Text.PlainText
-                    text: prevCol.isTask ? I18n.t("cmd.preview.task") : I18n.t("cmd.preview.note")
+                    text: prevCol.taskData.reminder ? I18n.t("eventLog.src.reminder") + " · "
+                          + TaskDates.reminderText(prevCol.taskData.remindAt, AppController.today)
+                        : prevCol.isTask ? I18n.t("cmd.preview.task") : I18n.t("cmd.preview.note")
                     color: Theme.textDim
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsXs
@@ -1750,7 +1996,17 @@ Popup {
                             objectName: "cmd-preview-step-" + pvStep.index
                             Layout.fillWidth: true
                             textFormat: Text.PlainText
-                            text: (pvStep.modelData.done ? "☑ " : "☐ ") + (pvStep.modelData.text || "")
+                            text: pvStep.modelData.text || ""
+                            leftPadding: previewMark.width + Theme.spSm
+                            font.strikeout: !!pvStep.modelData.done
+                            ChecklistMark {
+                                id: previewMark
+                                objectName: "cmd-preview-mark-" + pvStep.index
+                                anchors.left: parent.left
+                                anchors.verticalCenter: parent.verticalCenter
+                                done: !!pvStep.modelData.done
+                                size: Theme.fsXs
+                            }
                             color: pvStep.modelData.done ? Theme.textDim : Theme.textMuted
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsXs
@@ -1784,7 +2040,7 @@ Popup {
                     PillButton {
                         visible: prevCol.isTask
                         small: true
-                        text: prevCol.isDone ? I18n.t("cmd.preview.reopen") : I18n.t("cmd.preview.done")
+                        text: I18n.t(IntegrationActivity.taskCompletionKey(prevCol.taskData, prevCol.isDone, true))
                         onClicked: root._toggleSelectedDone(prevCol.entry.taskId)
                     }
                     PillButton {

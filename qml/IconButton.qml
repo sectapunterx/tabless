@@ -57,9 +57,15 @@ Rectangle {
         enabled: btn.shown
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
+        onPressed: btn._tipDismissed = true
         onClicked: btn.activated()
     }
-    ToolTip.visible: btn.visible && (ma.containsMouse || (btn.activeFocus && AppController.keyboardNavigation)) && btn.label.length > 0
+    property bool _tipDismissed: false
+    readonly property bool _tipTarget: btn.visible && btn.shown && btn.enabled
+        && (ma.containsMouse || (btn.activeFocus && AppController.keyboardNavigation))
+    on_TipTargetChanged: _tipDismissed = false
+    onActivated: _tipDismissed = btn._tipTarget
+    ToolTip.visible: btn._tipTarget && !btn._tipDismissed && btn.label.length > 0
     ToolTip.delay: 500
     ToolTip.text: btn.label
     FocusRing {}

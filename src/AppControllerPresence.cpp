@@ -7,11 +7,13 @@
 #include "cal/Occurrences.h"
 #include "cal/OutlookDesktop.h"
 #include "cal/Reminders.h"
+#include "local/DisplayDates.h"
 #include "local/Effective.h"
 #include "notify/NotificationCenter.h"
 #include "people/PingTime.h"
 #include "platform/Autostart.h"
 #include "platform/BuildInfo.h"
+#include "platform/GlobalHotkey.h"
 #include "platform/Paths.h"
 #include "text/LocaleFormat.h"
 
@@ -21,6 +23,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QTextBoundaryFinder>
 
 #include <algorithm>
 
@@ -65,6 +68,34 @@ bool isAppointment(const QString& kind) {
   return kind == QStringLiteral("meeting") || kind == QStringLiteral("standup");
 }
 
+// QAction outlives the model snapshot the user saw. Keep a reproducible
+// address, including a timer restart on the very same task.
+QString timerAction(const QVariantMap& timer) {
+  const QJsonArray target{
+      timer.value("profileId").toString(), timer.value("id").toString(), timer.value("startedAt").toDateTime().toMSecsSinceEpoch()};
+  return QStringLiteral("stopTimer:") + QString::fromUtf8(QJsonDocument(target).toJson(QJsonDocument::Compact));
+}
+
+QString dndAction(const QDateTime& until, const QDateTime& now) {
+  return until.isValid() && now < until ? QStringLiteral("dnd:off:%1").arg(until.toMSecsSinceEpoch()) : QStringLiteral("dnd:on");
+}
+
+QString shortTrayTitle(const QString& raw) {
+  QString title = raw.simplified();
+  if(title.size() <= 22) {
+    return title;
+  }
+  QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme, title);
+  for(int n = 0; n < 21; ++n) {
+    if(boundary.toNextBoundary() < 0) {
+      return title;
+    }
+  }
+  const auto cut = boundary.position();
+  const auto next = boundary.toNextBoundary();
+  return next >= 0 && next < title.size() ? title.left(cut).trimmed() + QChar(0x2026) : title;
+}
+
 }  // namespace
 
 bool AppController::trayAvailable() const {
@@ -79,7 +110,7 @@ void AppController::refreshTray() {
   QVector<heap::notify::NotificationCenter::TrayItem> items;
   for(const QVariant& v : trayItemsAt(QDateTime::currentDateTime(), &tip)) {
     const QVariantMap m = v.toMap();
-    items.append({m.value(QStringLiteral("id")).toString(),
+    items.append({m.value(QStringLiteral("action")).toString(),
                   m.value(QStringLiteral("text")).toString(),
                   m.value(QStringLiteral("hint")).toString(),
                   m.value(QStringLiteral("enabled")).toBool()});
@@ -95,25 +126,28 @@ QVariantList AppController::trayMenuItems() {
 QVariantList AppController::trayItemsAt(const QDateTime& now, QString* tooltip) {
   using Item = heap::notify::NotificationCenter::TrayItem;
   QVector<Item> items;
-  items.append({QStringLiteral("companion"), tr_(QStringLiteral("tray.companion")), shortcutText(QStringLiteral("companion.open")), true});
-  items.append({QStringLiteral("capture"), tr_(QStringLiteral("tray.newTask")), shortcutText(QStringLiteral("quick-capture")), true});
-  items.append({QStringLiteral("note"), tr_(QStringLiteral("tray.quickNote")), shortcutText(QStringLiteral("quick-capture-notes")), true});
+  const auto hint = [this](int id) {
+    return m_globalHotkey && m_globalHotkey->isRegistered(id) ? shortcutText(globalHotkeyAction(id)) : QString();
+  };
+  const QString captureKey = hint(HotkeyQuickCapture);
+  items.append({QStringLiteral("companion"), tr_("tray.companion"), hint(HotkeyCompanion), true});
+  items.append({QStringLiteral("capture"), tr_("tray.newTask"), captureKey, true});
+  items.append({QStringLiteral("note"), tr_("tray.quickNote"), hint(HotkeyQuickCaptureNotes), true});
   const QVariantMap timer = runningTimer();
   QString timerText;
   if(!timer.isEmpty()) {
-    const int secs = timer.value(QStringLiteral("seconds")).toInt();
+    const auto secs = timer.value(QStringLiteral("seconds")).toLongLong();
     timerText = QStringLiteral("%1:%2").arg(secs / 3600).arg((secs / 60) % 60, 2, 10, QLatin1Char('0'));
-    QString title = timer.value(QStringLiteral("title")).toString();
-    if(title.size() > 22) {
-      title = title.left(21).trimmed() + QChar(0x2026);
-    }
+    QString title = shortTrayTitle(timer.value(QStringLiteral("title")).toString());
     if(!timer.value("profile").toString().isEmpty()) {
-      title.prepend(timer.value("profile").toString() + QStringLiteral(" · "));
+      title.prepend(shortTrayTitle(timer.value("profile").toString()) + QStringLiteral(" · "));
     }
-    timerText = title + QStringLiteral("  ") + timerText;
+    timerText += QStringLiteral("  ") + title;
   }
-  // The next meeting today, as a line of facts.
+  // An active meeting takes precedence. Keep the original day of a moved
+  // occurrence so the editor opens the chosen instance, not its series.
   QString next;
+  QString meetingAction;
   {
     const QDate today = now.date();
     const double h = now.time().hour() + (now.time().minute() / 60.0);
@@ -121,8 +155,12 @@ QVariantList AppController::trayItemsAt(const QDateTime& now, QString* tooltip) 
     for(const CalEvent& e : heap::cal::expandedEvents(m_events.items(), today, today)) {
       if(heap::cal::isMeeting(e) && e.date == today && e.end > h && e.start < best) {
         best = e.start;
-        next = heap::text::formatTime(heap::cal::hourToTime(e.start), twelveHourClock()) + QLatin1Char(' ') +
-               (e.title.isEmpty() ? tr_(QStringLiteral("event.newDefault")) : e.title);
+        const QString label = heap::text::formatTime(heap::cal::hourToTime(e.start), twelveHourClock()) + QStringLiteral(" · ") +
+                              (e.title.trimmed().isEmpty() ? tr_("event.newDefault") : e.title.simplified());
+        next = tr_(e.start <= h ? "tray.ongoing" : "tray.next").arg(label);
+        const auto day = e.originalDate.isValid() ? e.originalDate : e.date;
+        const QJsonArray target{m_activeProfileId, e.id, day.toString(Qt::ISODate)};
+        meetingAction = QStringLiteral("next:") + QString::fromUtf8(QJsonDocument(target).toJson(QJsonDocument::Compact));
       }
     }
   }
@@ -132,7 +170,7 @@ QVariantList AppController::trayItemsAt(const QDateTime& now, QString* tooltip) 
       items.append({QStringLiteral("stopTimer"), tr_(QStringLiteral("tray.stopTimer")), timerText, true});
     }
     if(!next.isEmpty()) {
-      items.append({QStringLiteral("next"), tr_(QStringLiteral("tray.next")).arg(next), {}, false});
+      items.append({meetingAction, next, {}, true});
     }
   }
   items.append(Item{});
@@ -141,17 +179,18 @@ QVariantList AppController::trayItemsAt(const QDateTime& now, QString* tooltip) 
   const QDateTime dndUntil = QDateTime::fromString(
       settingsMap().value(QStringLiteral("notifications")).toMap().value(QStringLiteral("dndUntil")).toString(), Qt::ISODate);
   const bool muted = dndUntil.isValid() && now < dndUntil;
-  items.append({QStringLiteral("dnd"),
-                muted ? tr_(QStringLiteral("tray.dndUntil")).arg(heap::text::formatTime(dndUntil.time(), twelveHourClock()))
-                      : tr_(QStringLiteral("tray.dnd")),
-                {},
-                true});
+  const auto localUntil = dndUntil.toLocalTime();
+  QString untilText;
+  if(muted) {
+    untilText = localUntil.date() == now.date() ? heap::text::formatTime(localUntil.time(), twelveHourClock())
+                                                : dateTimeLabel(localUntil, "dayMonth");
+  }
+  items.append({dndAction(dndUntil, now), muted ? tr_("tray.dndUntil").arg(untilText) : tr_("tray.dnd"), {}, true});
   items.append(Item{});
   items.append({QStringLiteral("quit"), tr_(QStringLiteral("tray.quit")), {}, true});
   if(tooltip) {
     // Idle: the name and the capture key it answers to, as Settings →
     // Hotkeys has it; just the name when that key is cleared.
-    const QString captureKey = shortcutText(QStringLiteral("quick-capture"));
     if(!timer.isEmpty()) {
       *tooltip = heap::build::productTitle() + QStringLiteral(" · ") + timerText;
     } else if(!captureKey.isEmpty()) {
@@ -162,7 +201,8 @@ QVariantList AppController::trayItemsAt(const QDateTime& now, QString* tooltip) 
   }
   QVariantList out;
   for(const Item& it : items) {
-    out.append(QVariantMap{{QStringLiteral("id"), it.id},
+    out.append(QVariantMap{{QStringLiteral("id"), it.id.section(QLatin1Char(':'), 0, 0)},
+                           {QStringLiteral("action"), it.id == QLatin1String("stopTimer") ? timerAction(timer) : it.id},
                            {QStringLiteral("text"), it.text},
                            {QStringLiteral("hint"), it.hint},
                            {QStringLiteral("enabled"), it.enabled}});
@@ -171,25 +211,46 @@ QVariantList AppController::trayItemsAt(const QDateTime& now, QString* tooltip) 
 }
 
 void AppController::onTrayItem(const QString& id) {
+  const auto stale = [this]() {
+    emit showWindowRequested();
+    emit toast(tr_("tray.changed"), QStringLiteral("warning"));
+  };
   if(id == QLatin1String("companion")) {
     onGlobalHotkey(HotkeyCompanion);
   } else if(id == QLatin1String("capture")) {
     onGlobalHotkey(HotkeyQuickCapture);
   } else if(id == QLatin1String("note")) {
     onGlobalHotkey(HotkeyQuickCaptureNotes);
-  } else if(id == QLatin1String("stopTimer")) {
+  } else if(id.startsWith(QLatin1String("stopTimer:"))) {
     const auto timer = runningTimer();
     const QString taskId = timer.value(QStringLiteral("id")).toString();
-    if(!taskId.isEmpty()) {
+    if(!taskId.isEmpty() && id == timerAction(timer)) {
       stopTaskTimer(taskId, timer.value(QStringLiteral("profileId")).toString());
+    } else {
+      stale();
     }
-  } else if(id == QLatin1String("dnd")) {
+  } else if(id.startsWith(QLatin1String("next:"))) {
+    const auto target = QJsonDocument::fromJson(id.mid(5).toUtf8()).array();
+    const auto sourceDay = QDate::fromString(target.at(2).toString(), Qt::ISODate);
+    const auto item = target.at(0).toString() == m_activeProfileId && sourceDay.isValid()
+                          ? resolveEventOccurrence(target.at(1).toString(), sourceDay)
+                          : QVariantMap();
+    if(item.isEmpty()) {
+      stale();
+    } else {
+      emit openEventRequested(item.value("id").toString(), item.value("date").toDate(), sourceDay);
+    }
+  } else if(id.startsWith(QLatin1String("dnd:"))) {
     // The same "do not disturb for an hour" Settings and the app use; a
     // second pick lifts it.
     const QDateTime now = QDateTime::currentDateTime();
     const QDateTime until = QDateTime::fromString(
         settingsMap().value(QStringLiteral("notifications")).toMap().value(QStringLiteral("dndUntil")).toString(), Qt::ISODate);
-    doNotDisturbFor(until.isValid() && now < until ? 0 : 60, now);
+    if(id == dndAction(until, now)) {
+      doNotDisturbFor(until.isValid() && now < until ? 0 : 60, now);
+    } else {
+      stale();
+    }
   }
   refreshTray();
 }
@@ -328,7 +389,7 @@ QVector<heap::notify::NotificationAction> AppController::reminderActions(const Q
   // A reminder to self (dogfood 2026-10-22): it is done, a quarter of an
   // hour later, or the next working day.
   if(kind == QStringLiteral("selfRemind")) {
-    return {{QString::fromLatin1(hn::kDone), tr_(QStringLiteral("notify.action.done"))},
+    return {{QString::fromLatin1(hn::kDone), tr_(QStringLiteral("notify.action.completeReminder"))},
             {QString::fromLatin1(hn::kSnoozeBlock), tr_(QStringLiteral("notify.action.plus15"))},
             {QString::fromLatin1(hn::kTomorrow), tr_(QStringLiteral("notify.action.tomorrow"))}};
   }
@@ -413,7 +474,10 @@ void AppController::snoozeReminderAt(const QString& notificationId, int minutes,
   if(m_notifier) {
     m_notifier->dismiss(notificationId);
   }
-  emit toast(tr_(QStringLiteral("notify.snoozedUntil")).arg(heap::text::formatTime(s.fireAt.time(), twelveHourClock())));
+  const auto when = now.date() == s.fireAt.date()
+                        ? heap::text::formatTime(s.fireAt.time(), twelveHourClock())
+                        : heap::text::formatDateTime(s.fireAt, QStringLiteral("dayMonth"), m_language, twelveHourClock());
+  emit toast(tr_(QStringLiteral("notify.snoozedUntil")).arg(when));
 }
 
 void AppController::fireDueSnoozes(const QDateTime& now) {
@@ -696,7 +760,7 @@ bool AppController::currentTaskSignal(const QString& kind, const QString& ref) c
     if(!settingsMap().value("notifications").toMap().value("deadlineReminders", true).toBool()) {
       return false;
     }
-    when = heap::local::effectiveDueAt(t);
+    when = heap::local::displayDueAt(t);
     if(when.isValid() && !heap::local::effectiveDueHasTime(t)) {
       when.setTime(QTime(23, 59));
     }

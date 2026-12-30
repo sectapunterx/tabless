@@ -9,10 +9,10 @@
 #include "integrations/IntegrationTypes.h"
 #include "integrations/SecretStore.h"
 #include "notify/EventLog.h"
+#include "platform/Paths.h"
 #include "update/Updater.h"
 
 #include <QApplication>
-#include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
@@ -75,6 +75,8 @@ TEST(EventLog, TheSameThingSaidAgainIsCounted) {
 class SyncVisibility : public ::testing::Test {
  protected:
   void SetUp() override {
+    ASSERT_TRUE(sandbox_.isValid());
+    heap::paths::setDataDir(sandbox_.path());
     app_ = std::make_unique<::AppController>();
     app_->tasks()->reset({});
     app_->setLanguage(QStringLiteral("en"));
@@ -82,6 +84,9 @@ class SyncVisibility : public ::testing::Test {
   }
 
   void TearDown() override {
+    if(!app_) {
+      return;
+    }
     app_->setAppSettingsJson(QStringLiteral("{}"));
     app_->setIntegrationSecret(QStringLiteral("gitea"), QStringLiteral("token"), QString());
     app_.reset();
@@ -102,6 +107,7 @@ class SyncVisibility : public ::testing::Test {
     return app_->mergeExternalTasks(QStringLiteral("github"), QStringLiteral("gh-"), issues, false);
   }
 
+  QTemporaryDir sandbox_;
   std::unique_ptr<::AppController> app_;
 };
 
@@ -152,6 +158,9 @@ TEST_F(SyncVisibility, NewCardsOfALaterSyncAreUnseen_TheFirstImportIsNot) {
 }
 
 TEST_F(SyncVisibility, IsNewFiltersToTheLatestSyncsCards) {
+  const QString view = app_->saveView(QStringLiteral("Latest"), {{QStringLiteral("query"), QStringLiteral("is:new")}});
+  ASSERT_FALSE(view.isEmpty());
+  EXPECT_EQ(app_->savedViewCounts().value(view).toInt(), 0);
   merge({issue("1")});
   app_->syncProvider(QStringLiteral("nobody"));  // starts a run, finds no tracker
   merge({issue("1"), issue("2"), issue("3")});
@@ -160,10 +169,26 @@ TEST_F(SyncVisibility, IsNewFiltersToTheLatestSyncsCards) {
   ids.sort();
   EXPECT_EQ(ids, (QStringList{QStringLiteral("gh-2"), QStringLiteral("gh-3")}));
   EXPECT_TRUE(app_->searchProblems(QStringLiteral("is:new")).isEmpty());
+  const auto listed = [this]() {
+    QStringList out;
+    for(const auto& row : app_->taskListRows(QStringLiteral("is:new"), {}, false, QStringLiteral("flat"))) {
+      out << row.toMap().value(QStringLiteral("id")).toString();
+    }
+    out.sort();
+    return out;
+  };
+  EXPECT_EQ(listed(), ids);
+  EXPECT_EQ(app_->savedViewCounts().value(view).toInt(), 2);
 
   // Seeing a card does not take it out of the filter under the user's eyes.
   app_->markTaskSeen(QStringLiteral("gh-2"));
   EXPECT_EQ(app_->compileSearch(QStringLiteral("is:new")).value(QStringLiteral("ids")).toStringList().size(), 2);
+  EXPECT_EQ(listed(), ids);
+  EXPECT_EQ(app_->savedViewCounts().value(view).toInt(), 2);
+  app_->syncProvider(QStringLiteral("nobody"));
+  merge({issue("1"), issue("2"), issue("3"), issue("4")});
+  EXPECT_EQ(listed(), QStringList{QStringLiteral("gh-4")});
+  EXPECT_EQ(app_->savedViewCounts().value(view).toInt(), 1);
 }
 
 TEST_F(SyncVisibility, ASecondProfileWithTheSameTicketIdHasItsOwnLogAndNewMarkers) {
@@ -182,8 +207,27 @@ TEST_F(SyncVisibility, ASecondProfileWithTheSameTicketIdHasItsOwnLogAndNewMarker
   EXPECT_GT(changed.count(), 0);
   EXPECT_FALSE(app_->isTaskUnseen(duplicate));
   EXPECT_TRUE(app_->syncNewTaskIds().isEmpty());
-  merge({issue("12", "Other server")});
+  // The first import bound this connection to the original profile. A late
+  // result from it must not be used to seed another client's board.
+  ASSERT_TRUE(merge({issue("12", "Other server")}).addedIds.isEmpty());
+  ASSERT_EQ(app_->tasks()->rowCount(), 0);
+  const QJsonObject source{{"profileId", second}, {"connected", false}};
+  const QJsonObject settings{{"integrations", QJsonObject{{"github", source}}}};
+  app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
+  ASSERT_EQ(merge({issue("12", "Other server")}).addedIds, fresh);
   EXPECT_FALSE(app_->isTaskUnseen(duplicate));
+  app_->syncProvider(QStringLiteral("nobody"));
+  ASSERT_EQ(merge({issue("12", "Other server"), issue("13")}).addedIds, QStringList{QStringLiteral("gh-13")});
+  ASSERT_EQ(app_->syncNewTaskIds(), QStringList{QStringLiteral("gh-13")});
+  // The same key exists in both workspaces. Only one received it in the latest run.
+  QStringList owners;
+  for(const auto& row : app_->taskListRows(QStringLiteral("is:new"), {}, false, QStringLiteral("profile"))) {
+    const auto item = row.toMap();
+    if(item.value(QStringLiteral("id")).toString() == duplicate) {
+      owners << item.value(QStringLiteral("profileId")).toString();
+    }
+  }
+  EXPECT_EQ(owners, QStringList{original});
   app_->logEvent("warning", "recheck the ticket", fresh);
   const auto secondRow = app_->eventLog().first().toMap();
   EXPECT_EQ(secondRow.value("count").toInt(), 1);
@@ -198,7 +242,7 @@ TEST_F(SyncVisibility, ASecondProfileWithTheSameTicketIdHasItsOwnLogAndNewMarker
   EXPECT_NE(row.value("id"), secondRow.value("id"));
 }
 
-TEST_F(SyncVisibility, TheToastNamesThreeNewTicketsAndCountsTheRest) {
+TEST_F(SyncVisibility, NotificationSummarizesCountsAndLogNamesTheFirstThreeTickets) {
   merge({issue("1")});
   QVector<ExternalTask> batch{issue("1")};
   for(int i = 2; i <= 6; ++i) {
@@ -214,15 +258,15 @@ TEST_F(SyncVisibility, TheToastNamesThreeNewTicketsAndCountsTheRest) {
   ASSERT_EQ(news.count(), 1);
   EXPECT_EQ(toasts.count(), 0) << "one message per sync, not a toast and a news line";
   const QString msg = news.at(0).at(0).toString();
-  EXPECT_EQ(msg, QStringLiteral("GitHub: 5 new — #2 Ticket number 2, #3 Ticket number 3, #4 Ticket number 4, 2 more · 1 updated"))
-      << msg.toStdString();
+  EXPECT_EQ(msg, QStringLiteral("GitHub · New tasks (5) · Updated (1)")) << msg.toStdString();
   EXPECT_EQ(news.at(0).at(1).toStringList().size(), 5);
 
   const QVariantList log = app_->eventLog();
   ASSERT_FALSE(log.isEmpty());
   const QVariantMap entry = log.first().toMap();
   EXPECT_EQ(entry.value(QStringLiteral("kind")).toString(), QStringLiteral("sync"));
-  EXPECT_EQ(entry.value(QStringLiteral("message")).toString(), msg);
+  EXPECT_EQ(entry.value(QStringLiteral("message")).toString(),
+            QStringLiteral("GitHub · New tasks (5) — #2 Ticket number 2, #3 Ticket number 3, #4 Ticket number 4, 2 more · Updated (1)"));
   EXPECT_EQ(entry.value(QStringLiteral("taskIds")).toStringList().size(), 5);
 }
 
@@ -238,7 +282,9 @@ TEST_F(SyncVisibility, ALongTitleIsCutAndRussianSaysEshche) {
   QSignalSpy news(app_.get(), &AppController::syncNews);
   app_->reportSync(QStringLiteral("GitHub"), stats, false);
   ASSERT_EQ(news.count(), 1);
-  const QString msg = news.at(0).at(0).toString();
+  EXPECT_EQ(news.at(0).at(0).toString(), QStringLiteral("GitHub · Новые задачи (4)"));
+  ASSERT_FALSE(app_->eventLog().isEmpty());
+  const QString msg = app_->eventLog().first().toMap().value(QStringLiteral("message")).toString();
   EXPECT_TRUE(msg.contains(QStringLiteral("#2 ") + QString(39, QChar('x')) + QChar(0x2026))) << msg.toStdString();
   EXPECT_TRUE(msg.contains(QStringLiteral("ещё 1"))) << msg.toStdString();
 }
@@ -253,7 +299,7 @@ TEST_F(SyncVisibility, NothingNewIsAPlainToast) {
   app_->reportSync(QStringLiteral("GitHub"), stats, false);
   EXPECT_EQ(news.count(), 0);
   ASSERT_EQ(toasts.count(), 1);
-  EXPECT_EQ(toasts.at(0).at(0).toString(), QStringLiteral("GitHub: 0 new · 1 updated"));
+  EXPECT_EQ(toasts.at(0).at(0).toString(), QStringLiteral("GitHub · Updated tasks (1)"));
 }
 
 TEST_F(SyncVisibility, ErrorsRefusalsAndUndoableActionsAreLogged) {
@@ -362,12 +408,6 @@ int main(int argc, char** argv) {
   qputenv("XDG_DATA_HOME", scratch.path().toUtf8());
 
   QApplication qapp(argc, argv);
-
-  const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-  if(!appData.isEmpty()) {
-    QFile::remove(appData + QStringLiteral("/state.json"));
-    QFile::remove(appData + QStringLiteral("/secrets.json"));
-  }
 
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

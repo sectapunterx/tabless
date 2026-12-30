@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
 import "DesktopKeys.js" as DesktopKeys
+import "PopupStack.js" as PopupStack
 
 // The editable fields are the entire payload. Nothing from a log or a
 // ticket is read until its box is checked. Copy never opens a browser.
@@ -17,8 +18,10 @@ Popup {
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
     width: Theme.popupWidth(Theme.px(554), Overlay.overlay)
-    height: Theme.popupHeight(form.implicitHeight + 2 * Theme.inset, Overlay.overlay)
-    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    height: Theme.popupHeight(implicitHeight, Overlay.overlay)
+    closePolicy: Popup.NoAutoClose
+    Overlay.onPressed: if (PopupStack.isTopmost(root, Overlay.overlay)
+        && PopupStack.pressedOutside(root, AppController.lastPressGlobalPos())) root.dismissTop()
     Overlay.modal: ModalScrim {}
     background: ModalSurface {}
 
@@ -28,16 +31,23 @@ Popup {
     property bool failed: false
     property bool opening: false
     property string owner: ""
+    property string ownerKey: ""
+    property var drafts: ({})
+    property string originalDiagnostics: ""
+    property string originalTitles: ""
     property bool readTitles: false
     property bool readDiagnostics: false
     readonly property string preview: [message.value, withDiagnostics ? diagnostics.value : "",
                                         withTitles ? titles.value : ""].filter(s => s.trim().length).join("\n\n")
     readonly property bool fits: AppController.issueReportFits(root.preview)
     readonly property bool current: root.owner.length > 0 && root.owner === AppController.activeProfileId
+    onPreviewChanged: root.failed = false
     function showNow() {
         if (root.visible) return;
-        if (root.owner !== AppController.activeProfileId) message.value = "";
         root.owner = AppController.activeProfileId;
+        const profile = AppController.profileById(root.owner);
+        root.ownerKey = JSON.stringify([root.owner, String(profile.createdAt || "")]);
+        message.value = root.drafts[root.ownerKey] || "";
         root.failed = false;
         root.opening = false;
         root.resetExtras();
@@ -50,12 +60,54 @@ Popup {
         root.readTitles = false;
         diagnostics.value = "";
         titles.value = "";
+        root.originalDiagnostics = "";
+        root.originalTitles = "";
+    }
+    // Keep only the user's message for this session. Diagnostics and task
+    // titles always require a new opt-in. Warn before dropping manual edits.
+    function dismissTop() {
+        if (!root.opened || discardExtras.visible) return false;
+        if (diagnostics.value !== root.originalDiagnostics || titles.value !== root.originalTitles)
+            discardExtras.open();
+        else root.close();
+        return true;
     }
     onOpened: {
         reportScroll.contentItem.contentY = 0;
         message.edit();
     }
-    onClosed: root.resetExtras()
+    onAboutToHide: {
+        if (root.ownerKey) {
+            if (message.value.trim()) root.drafts[root.ownerKey] = message.value;
+            else delete root.drafts[root.ownerKey];
+        }
+        discardExtras.close();
+    }
+    onClosed: {
+        root.resetExtras();
+        message.value = "";
+    }
+    SmallDialog {
+        id: discardExtras
+        objectName: "report-extras-discard"
+        title: I18n.t("report.extraDiscard")
+        fact: I18n.t("report.extraLocal")
+        onOpened: keepEditing.forceActiveFocus(Qt.TabFocusReason)
+        onAccepted: discardExtras.close()
+        buttons: [
+            PillButton { id: keepEditing; text: I18n.t("common.cancel"); onClicked: discardExtras.close() },
+            PillButton {
+                objectName: "report-extra-discard-button"
+                text: I18n.t("report.discardExtras")
+                danger: true
+                onClicked: {
+                    if (!discardExtras.opened) return;
+                    discardExtras.close();
+                    root.close();
+                }
+            }
+        ]
+    }
     Connections {
         target: AppController
         function onActiveProfileChanged() {
@@ -108,124 +160,153 @@ Popup {
         }
     }
 
-    contentItem: ScrollView {
-        id: reportScroll
-        contentWidth: availableWidth
-        contentHeight: form.implicitHeight + 2 * Theme.inset
-        clip: true
-        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-        ColumnLayout {
-            id: form
-            y: Theme.inset
-            width: reportScroll.availableWidth
-            spacing: Theme.spMd
-            Text {
-                Layout.fillWidth: true
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                textFormat: Text.PlainText
-                text: I18n.t("report.title")
-                wrapMode: Text.Wrap
-                color: Theme.text
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsLg
-                font.weight: Theme.fwHeading
+    contentItem: ColumnLayout {
+        spacing: Theme.spMd
+        Keys.onShortcutOverride: event => { if (event.key === Qt.Key_Escape) event.accepted = true; }
+        Keys.onEscapePressed: event => { if (!event.isAutoRepeat) root.dismissTop(); }
+        ScrollView {
+            id: reportScroll
+            objectName: "report-issue-scroll"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            Layout.preferredHeight: form.implicitHeight + Theme.inset
+            contentWidth: availableWidth
+            contentHeight: form.implicitHeight + Theme.inset
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            function reveal() {
+                if (!root.opened || height <= 0) return;
+                let item = reportScroll.Window.activeFocusItem;
+                while (item && item.parent !== form) item = item.parent;
+                if (!item || !item.visible) return;
+                const flick = contentItem as Flickable;
+                if (!flick) return;
+                const top = item.mapToItem(flick.contentItem, 0, 0).y;
+                const y = flick.contentY;
+                const bottom = top + Math.min(item.height, height - 2 * Theme.spSm);
+                flick.contentY = Math.max(0, Math.min(flick.contentHeight - height,
+                    top - Theme.spSm, Math.max(y, bottom + Theme.spSm - height)));
             }
-            Part {
-                id: message
-                name: "report-issue-preview"
-                label: I18n.t("report.title")
-                hint: I18n.t("report.placeholder")
+            onHeightChanged: if (root.opened) Qt.callLater(reportScroll.reveal)
+            Connections {
+                target: reportScroll.Window.window
+                function onActiveFocusItemChanged() { if (root.opened) Qt.callLater(reportScroll.reveal); }
             }
-            Check {
-                objectName: "report-issue-diag"
-                text: I18n.t("report.diag")
-                checked: root.withDiagnostics
-                onToggled: {
-                    if (!root.current) return;
-                    if (!root.readDiagnostics) {
-                        diagnostics.value = AppController.issueReportBody();
-                        root.readDiagnostics = true;
-                    }
-                    root.withDiagnostics = !root.withDiagnostics;
+            ColumnLayout {
+                id: form
+                y: Theme.inset
+                width: reportScroll.availableWidth
+                spacing: Theme.spMd
+                Text {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    textFormat: Text.PlainText
+                    text: I18n.t("report.title")
+                    wrapMode: Text.Wrap
+                    color: Theme.text
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsLg
+                    font.weight: Theme.fwHeading
                 }
-            }
-            Part {
-                id: diagnostics
-                name: "report-issue-log"
-                label: I18n.t("report.diag")
-                mono: true
-                visible: root.withDiagnostics
-            }
-            Check {
-                objectName: "report-issue-titles"
-                text: I18n.t("report.titles").arg(AppController.profileById(root.owner).name || root.owner)
-                checked: root.withTitles
-                onToggled: {
-                    if (!root.current) return;
-                    if (!root.readTitles) {
-                        const list = AppController.todayData(AppController.today, false).inProgress || [];
-                        titles.value = list.length ? I18n.t("report.titlesHead") + "\n"
-                            + list.map(t => "- " + (t.title || t.id)).join("\n") : "";
-                        root.readTitles = true;
-                    }
-                    root.withTitles = !root.withTitles;
+                Part {
+                    id: message
+                    name: "report-issue-preview"
+                    label: I18n.t("report.title")
+                    hint: I18n.t("report.placeholder")
                 }
-            }
-            Part {
-                id: titles
-                name: "report-issue-task-list"
-                label: I18n.t("report.titlesHead")
-                hint: I18n.t("report.noTitles")
-                visible: root.withTitles
-            }
-            Text {
-                objectName: "report-issue-warning"
-                Layout.fillWidth: true
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                text: root.failed ? I18n.t("report.failed") : !root.fits ? I18n.t("report.long")
-                    : root.preview.length ? I18n.t("report.review") : I18n.t("report.local")
-                color: root.failed || !root.fits ? Theme.warning : Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
-            }
-            Flow {
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.spSm
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                spacing: Theme.spSm
-                PillButton {
-                    objectName: "report-issue-open"
-                    text: I18n.t("report.open")
-                    primary: true
-                    solid: Style.fills
-                    enabled: root.current && root.fits && !root.opening
-                    onClicked: {
-                        if (!enabled) return;
-                        root.opening = true;
-                        if (AppController.openIssueReport(root.preview)) {
-                            message.value = "";
-                            root.close();
-                        } else {
-                            root.failed = true;
-                            root.opening = false;
+                Check {
+                    objectName: "report-issue-diag"
+                    text: I18n.t("report.diag")
+                    checked: root.withDiagnostics
+                    onToggled: {
+                        if (!root.current) return;
+                        if (!root.readDiagnostics) {
+                            root.originalDiagnostics = AppController.issueReportBody();
+                            diagnostics.value = root.originalDiagnostics;
+                            root.readDiagnostics = true;
                         }
+                        root.withDiagnostics = !root.withDiagnostics;
                     }
                 }
-                PillButton {
-                    objectName: "report-issue-copy"
-                    text: I18n.t("report.copy")
-                    enabled: root.current && root.preview.length > 0
-                    onClicked: {
-                        AppController.copyToClipboard(root.preview);
-                        root.noticeRequested(I18n.t("report.copied"));
+                Part {
+                    id: diagnostics
+                    name: "report-issue-log"
+                    label: I18n.t("report.diag")
+                    mono: true
+                    visible: root.withDiagnostics
+                }
+                Check {
+                    objectName: "report-issue-titles"
+                    text: I18n.t("report.titles").arg(AppController.profileById(root.owner).name || root.owner)
+                    checked: root.withTitles
+                    onToggled: {
+                        if (!root.current) return;
+                        if (!root.readTitles) {
+                            const list = AppController.todayData(AppController.today, false).inProgress || [];
+                            root.originalTitles = list.length ? I18n.t("report.titlesHead") + "\n"
+                                + list.map(t => "- " + (t.title || t.id)).join("\n") : "";
+                            titles.value = root.originalTitles;
+                            root.readTitles = true;
+                        }
+                        root.withTitles = !root.withTitles;
                     }
                 }
-                PillButton {
-                    text: I18n.t("common.close")
-                    onClicked: root.close()
+                Part {
+                    id: titles
+                    name: "report-issue-task-list"
+                    label: I18n.t("report.titlesHead")
+                    hint: I18n.t("report.noTitles")
+                    visible: root.withTitles
                 }
+            }
+        }
+        Text {
+            objectName: "report-issue-warning"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            text: root.failed ? I18n.t("report.failed") : !root.fits ? I18n.t("report.long")
+                : root.preview.length ? I18n.t("report.review") : I18n.t("report.local")
+            color: root.failed || !root.fits ? Theme.warning : Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+        }
+        Flow {
+            Layout.fillWidth: true
+            Layout.bottomMargin: Theme.inset
+            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+            spacing: Theme.spSm
+            PillButton {
+                objectName: "report-issue-open"
+                text: I18n.t("report.open")
+                primary: true
+                solid: Style.fills
+                enabled: root.current && root.fits && root.preview.length > 0 && !root.opening
+                onClicked: {
+                    if (!enabled) return;
+                    root.opening = true;
+                    if (AppController.openIssueReport(root.preview)) {
+                        root.close();
+                    } else {
+                        root.failed = true;
+                        root.opening = false;
+                    }
+                }
+            }
+            PillButton {
+                objectName: "report-issue-copy"
+                text: I18n.t("report.copy")
+                enabled: root.current && root.preview.length > 0
+                onClicked: {
+                    AppController.copyToClipboard(root.preview);
+                    root.noticeRequested(I18n.t("report.copied"));
+                }
+            }
+            PillButton {
+                text: I18n.t("common.close")
+                onClicked: root.dismissTop()
             }
         }
     }
@@ -237,7 +318,7 @@ Popup {
         signal toggled()
         Layout.fillWidth: true
         Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-        implicitHeight: Math.max(box.height, label.implicitHeight)
+        implicitHeight: Math.max(Theme.px(26), label.implicitHeight)
         Rectangle {
             id: box
             anchors.verticalCenter: parent.verticalCenter

@@ -17,16 +17,19 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QScopedValueRollback>
 #include <QSet>
+#include <QTemporaryFile>
 #include <QThread>
 #include <QTimer>
 #include <QUuid>
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
 #include <type_traits>
 #include <utility>
@@ -122,14 +125,11 @@ QVariantMap itemRow(const QString& kind,
 // schema first, so the settings it is given are read at the version they were
 // written in. Only `demoActive` comes from the snapshot: it says whether the
 // restored profiles are the seeded demo.
-QByteArray withCurrentSettings(const QByteArray& snapshot, const QByteArray& current, const QDateTime& at, const QVector<Profile>& live) {
-  const QJsonObject now = QJsonDocument::fromJson(current).object();
-  QJsonObject root = QJsonDocument::fromJson(snapshot).object();
-  heap::state::migrateState(root, root.value(QStringLiteral("schemaVersion")).toInt(1));
+void applyCurrentSettings(QJsonObject& root, const QJsonObject& now, const QDateTime& at, const QVector<Profile>& live) {
   heap::profiles::prepareRestoredState(root, at, live);
   if(!now.value(QStringLiteral("settings")).isObject()) {
     heap::sync::resetRestoredScope(root);
-    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+    return;
   }
   const QJsonObject then = root.value(QStringLiteral("settings")).toObject();
   QJsonObject settings = now.value(QStringLiteral("settings")).toObject();
@@ -141,7 +141,6 @@ QByteArray withCurrentSettings(const QByteArray& snapshot, const QByteArray& cur
   }
   root.insert(QStringLiteral("settings"), settings);
   heap::sync::resetRestoredScope(root);
-  return QJsonDocument(root).toJson(QJsonDocument::Compact);
 }
 
 }  // namespace
@@ -150,15 +149,15 @@ QString AppController::historyDirPath() const {
   return heap::history::dirFor(heap::paths::dataDir());
 }
 
-QVariantList AppController::listSnapshots() const {
+namespace {
+QVariantList snapshotRows(const QString& dir, bool twelveHour) {
   QVariantList out;
-  const QString dir = historyDirPath();
   for(const heap::history::SnapshotFile& f : heap::history::list(dir)) {
     const QJsonObject s = heap::history::readSummary(dir + QLatin1Char('/') + f.name);
     out.append(QVariantMap{{QStringLiteral("name"), f.name},
                            {QStringLiteral("at"), f.at.toString(Qt::ISODate)},
                            {QStringLiteral("day"), f.at.date().toString(Qt::ISODate)},
-                           {QStringLiteral("time"), heap::text::formatTime(f.at.time(), twelveHourClock())},
+                           {QStringLiteral("time"), heap::text::formatTime(f.at.time(), twelveHour)},
                            {QStringLiteral("sizeKb"), qMax<qint64>(1, f.bytes / 1024)},
                            {QStringLiteral("tag"), f.tag},
                            {QStringLiteral("profiles"), s.value(QStringLiteral("profiles")).toInt()},
@@ -169,6 +168,338 @@ QVariantList AppController::listSnapshots() const {
                            {QStringLiteral("events"), s.value(QStringLiteral("events")).toInt(-1)}});
   }
   return out;
+}
+
+int nextTicket(int previous) {
+  return previous == std::numeric_limits<int>::max() ? 1 : previous + 1;
+}
+
+struct SnapshotStamp {
+  QString path;
+  qint64 size = -1;
+  QDateTime modified;
+
+  bool operator==(const SnapshotStamp&) const = default;
+
+  static SnapshotStamp capture(const QString& path) {
+    const QFileInfo file(path);
+    if(!file.isFile() || file.isSymLink() || file.isJunction()) {
+      return {};
+    }
+    return {file.canonicalFilePath(), file.size(), file.lastModified()};
+  }
+};
+
+QJsonObject snapshotDocument(const QString& dir, const QString& name, QByteArray& hash, QString& errorKey) {
+  if(!heap::history::parseName(name) || name.contains(QLatin1Char('/')) || name.contains(QChar(0x5C))) {
+    errorKey = QStringLiteral("history.notFound");
+    return {};
+  }
+  bool over = false;
+  const auto bytes = heap::history::read(dir + QLatin1Char('/') + name, nullptr, &over);
+  const auto doc = QJsonDocument::fromJson(bytes);
+  if(bytes.isEmpty() || !doc.isObject() || !heap::storage::validateShape(doc.object())) {
+    errorKey = over ? QStringLiteral("tm.tooLarge") : QStringLiteral("history.damaged");
+    return {};
+  }
+  auto root = doc.object();
+  const int schema = root.value(QStringLiteral("schemaVersion")).toInt(1);
+  if(schema < 3 || schema > heap::state::kSchemaVersion) {
+    errorKey = schema < 3 ? QStringLiteral("history.damaged") : QStringLiteral("history.newer");
+    return {};
+  }
+  hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+  heap::state::migrateState(root, schema);
+  return root;
+}
+}  // namespace
+
+namespace {
+// Export the actual text of local drafts, never editor options, links to
+// server actions or connection settings. The destination profile has new
+// IDs, so on import draft text becomes notes rather than pending actions.
+QJsonArray recoveryDrafts(const QJsonObject& drafts) {
+  QJsonArray rows;
+  for(auto it = drafts.constBegin(); it != drafts.constEnd(); ++it) {
+    if(it.key() == QLatin1String("chain")) {
+      continue;
+    }
+    const auto item = it.value().toObject();
+    const auto append = [&](const QJsonObject& row) {
+      const QString text = row.value("text").toString();
+      if(!text.trimmed().isEmpty()) {
+        rows.append(text);
+      }
+    };
+    append(item);
+    const auto previous = item.value("previous").toArray();
+    for(const auto& row : previous) {
+      append(row.toObject());
+    }
+  }
+  return rows;
+}
+
+bool validCopyTarget(const QString& directory, const QString& path) {
+  const QFileInfo target(path);
+  const auto parent = target.dir().canonicalPath();
+  const auto root = QDir(directory).canonicalPath();
+  const auto matches = [](const QString& base, const QString& location) {
+    return !base.isEmpty() &&
+           (location.compare(base, Qt::CaseInsensitive) == 0 || location.startsWith(base + QLatin1Char('/'), Qt::CaseInsensitive));
+  };
+#ifdef Q_OS_WIN
+  if(target.fileName().contains(QLatin1Char(':'))) {
+    return false;  // alternate data stream
+  }
+#endif
+  return target.isAbsolute() && !target.exists() && !target.isSymLink() && !target.isJunction() && !parent.isEmpty() &&
+         !matches(root, parent) && !matches(QDir(directory).absolutePath(), target.absolutePath()) &&
+         target.suffix().compare(QStringLiteral("json"), Qt::CaseInsensitive) == 0;
+}
+
+bool matchesCopy(QIODevice& input, const QByteArray& digest) {
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  return hash.addData(&input) && hash.result() == digest;
+}
+
+struct RecoveryCopy {
+  QString error;
+  QByteArray digest;
+  SnapshotStamp stamp;
+  bool canImport = false;
+};
+
+void writeRecovery(RecoveryCopy& result, const QString& directory, const QString& path, const QByteArray& bytes) {
+  if(!validCopyTarget(directory, path)) {
+    result.error = QStringLiteral("storage.recovery.newFile");
+    return;
+  }
+  if(bytes.isEmpty() || bytes.size() > heap::history::kMaxSnapshotBytes) {
+    result.error = QStringLiteral("storage.recovery.tooLarge");
+    return;
+  }
+  result.digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+  QTemporaryFile out(QFileInfo(path).dir().filePath(QStringLiteral(".tabless-copy-XXXXXX")));
+  if(!out.open() || out.write(bytes) != bytes.size() || !out.flush() || !out.seek(0) || !matchesCopy(out, result.digest) ||
+     !validCopyTarget(directory, path) || !out.rename(path)) {
+    result.error = QStringLiteral("storage.recovery.writeFailed");
+    return;
+  }
+  out.setAutoRemove(false);
+  out.close();
+  result.stamp = SnapshotStamp::capture(path);
+}
+}  // namespace
+
+QVariantMap AppController::storageRecovery() const {
+  return {{"busy", m_storageRecoveryBusy},
+          {"edited", m_editsWhileBlocked},
+          {"path", QDir::toNativeSeparators(m_recoveryCopyPath)},
+          {"key", m_recoveryCopyKey}};
+}
+
+void AppController::clearRecoveryCopy() {
+  m_recoveryCopyPath.clear();
+  m_recoveryCopyKey.clear();
+  m_recoveryCopyHash.clear();
+}
+
+void AppController::endStorageRecovery() {
+  m_storageRecoveryBusy = false;
+  emit storageRecoveryChanged();
+  emit storageRecoveryFinished();
+}
+
+bool AppController::saveStateCopyTo(const QUrl& fileUrl) {
+  if(m_loading || m_storageRecoveryBusy || m_exitStage != ExitStage::Idle || m_snapshotRestore || !fileUrl.isLocalFile() ||
+     !fileUrl.host().isEmpty()) {
+    emit toast(tr_("storage.recovery.newFile"), QStringLiteral("warning"));
+    return false;
+  }
+  emit flushEditorsRequested();
+  snapshotActiveProfile();
+  const auto path = fileUrl.toLocalFile();
+  const auto revision = m_storageRevision;
+  const auto owner = m_activeProfileId;
+  const auto statePath = stateFilePath();
+  const auto copy = std::make_shared<RecoveryCopy>();
+  // Only portable content goes into a recovery file. In particular do not
+  // serialize the whole settings tree, which can include private endpoints.
+  const QJsonObject header{{"kind", "tabless.recovery"},
+                           {"schemaVersion", heap::state::kSchemaVersion},
+                           {"activeProfileId", owner},
+                           {"appVersion", appVersion()},
+                           {"exportedAt", QDateTime::currentDateTime().toString(Qt::ISODate)}};
+  auto* worker = QThread::create([copy,
+                                  path,
+                                  dir = dataDir(),
+                                  head = header,
+                                  profiles = m_profiles,
+                                  events = m_events.items(),
+                                  drafts = m_settingsExtra.value("quickNotes").toObject(),
+                                  history = m_history]() mutable {
+    QJsonArray rows;
+    for(auto& profile : profiles) {
+      heap::state::dropPassThrough(profile);
+      auto row = heap::state::profileToJson(profile);
+      const auto texts = recoveryDrafts(drafts.value(profile.id).toObject());
+      if(!texts.isEmpty()) {
+        row["recoveryDrafts"] = texts;
+      }
+      rows.append(row);
+    }
+    heap::state::dropPassThrough(events);
+    head["profiles"] = rows;
+    head["events"] = heap::state::eventsToJson(events);
+    if(!history.isEmpty()) {
+      head["taskHistory"] = history.toJson();
+    }
+    copy->canImport = heap::profiles::validRecoveryProfiles(head);
+    writeRecovery(*copy, dir, path, QJsonDocument(head).toJson(QJsonDocument::Compact));
+  });
+  m_storageRecoveryBusy = true;
+  emit storageRecoveryChanged();
+  connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+  connect(worker, &QThread::finished, this, [this, copy, path, revision, owner, statePath] {
+    emit flushEditorsRequested();
+    const auto display = QDir::toNativeSeparators(path);
+    if(!copy->error.isEmpty()) {
+      emit toast(tr_(copy->error), QStringLiteral("warning"));
+    } else if(copy->stamp.path.isEmpty() || copy->stamp != SnapshotStamp::capture(path)) {
+      emit toast(tr_("storage.recovery.copyChanged"), QStringLiteral("warning"));
+    } else if(!copy->canImport) {
+      emit toast(tr_("storage.recovery.reviewFailed").arg(display), QStringLiteral("warning"));
+    } else if(revision != m_storageRevision || owner != m_activeProfileId || statePath != stateFilePath()) {
+      emit toast(tr_("storage.recovery.earlier").arg(display), QStringLiteral("warning"));
+    } else {
+      if(m_editsWhileBlocked || m_storageState == QLatin1String("writeFailed")) {
+        m_recoveryCopyPath = path;
+        m_recoveryCopyKey = QUuid::createUuid().toString(QUuid::Id128);
+        m_recoveryCopyHash = copy->digest;
+      }
+      emit toast(tr_("storage.copySaved").arg(display));
+    }
+    endStorageRecovery();
+  });
+  worker->start(QThread::LowPriority);
+  return true;
+}
+
+void AppController::requestStorageReload(bool automatic, const QString& reviewedCopy) {
+  if(m_storageState != QLatin1String("unreadable") || m_loading || m_storageRecoveryBusy || m_exitStage != ExitStage::Idle) {
+    return;
+  }
+  emit flushEditorsRequested();
+  if(m_editsWhileBlocked && (automatic || reviewedCopy.isEmpty() || reviewedCopy != m_recoveryCopyKey)) {
+    if(!automatic) {
+      emit toast(tr_("storage.recovery.saveFirst"), QStringLiteral("warning"));
+    }
+    return;
+  }
+
+  struct Reload {
+    SnapshotStamp source;
+    SnapshotStamp copy;
+    PreparedSnapshot prepared;
+    QString error;
+  };
+
+  auto result = std::make_shared<Reload>();
+  const auto source = stateFilePath();
+  const auto owner = m_activeProfileId;
+  const auto revision = m_storageRevision;
+  const auto copyPath = m_recoveryCopyPath;
+  auto* worker = QThread::create([result, source, copyPath, digest = m_recoveryCopyHash] {
+    if(!copyPath.isEmpty()) {
+      result->copy = SnapshotStamp::capture(copyPath);
+      QFile copy(copyPath);
+      if(result->copy.path.isEmpty() || !copy.open(QIODevice::ReadOnly) || !matchesCopy(copy, digest)) {
+        result->error = QStringLiteral("storage.recovery.copyChanged");
+        return;
+      }
+    }
+    result->source = SnapshotStamp::capture(source);
+    if(result->source.path.isEmpty()) {
+      result->error = QStringLiteral("storage.stillLocked");
+      return;
+    }
+    const auto read = heap::storage::readWithRetry(source, {});
+    if(read.kind != heap::storage::ReadResult::Ok) {
+      result->error = QStringLiteral("storage.stillLocked");
+      return;
+    }
+    auto& ready = result->prepared;
+    ready.root = QJsonDocument::fromJson(read.bytes).object();
+    const auto schema = ready.root.value("schemaVersion").toInt(1);
+    if(!heap::storage::validateShape(ready.root) || schema < 1 || schema > heap::state::kSchemaVersion) {
+      result->error = QStringLiteral("storage.recovery.unsupported");
+      return;
+    }
+    if(schema == heap::state::kSchemaVersion) {
+      if(!heap::profiles::validRecoveryProfiles(ready.root)) {
+        result->error = QStringLiteral("storage.recovery.unsupported");
+        return;
+      }
+      for(const auto& item : ready.root.value("profiles").toArray()) {
+        if(item.isObject()) {
+          ready.profiles.append(heap::state::profileFromJson(item.toObject()));
+        }
+      }
+      ready.events = heap::state::eventsFromJson(ready.root.value("events").toArray());
+    }
+  });
+  m_storageRecoveryBusy = true;
+  emit storageRecoveryChanged();
+  connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+  connect(worker, &QThread::finished, this, [this, result, source, owner, revision, copyPath, reviewedCopy, automatic] {
+    emit flushEditorsRequested();
+    if(m_exitStage != ExitStage::Idle || m_storageState != QLatin1String("unreadable") || m_activeProfileId != owner ||
+       revision != m_storageRevision || stateFilePath() != source || (m_editsWhileBlocked && reviewedCopy != m_recoveryCopyKey)) {
+      result->error = QStringLiteral("storage.recovery.changed");
+    } else if(result->error == QLatin1String("storage.recovery.copyChanged") ||
+              (!copyPath.isEmpty() && result->copy != SnapshotStamp::capture(copyPath))) {
+      clearRecoveryCopy();
+      result->error = QStringLiteral("storage.recovery.copyChanged");
+    } else if(result->error.isEmpty() && result->source != SnapshotStamp::capture(source)) {
+      result->error = QStringLiteral("storage.stillLocked");
+    }
+    if(result->error.isEmpty()) {
+      // Use exactly the document reviewed on the worker. A missing file on
+      // retry is never a first launch and cannot seed an empty workspace.
+      reloadStateFromDisk(&result->prepared);
+      if(m_storageState == QLatin1String("ok")) {
+        emit toast(tr_("storage.reopened"));
+      }
+    } else if(!automatic) {
+      emit toast(tr_(result->error), QStringLiteral("warning"));
+    }
+    endStorageRecovery();
+  });
+  worker->start(QThread::LowPriority);
+}
+
+QVariantList AppController::listSnapshots() const {
+  return snapshotRows(historyDirPath(), twelveHourClock());
+}
+
+int AppController::requestSnapshotList() {
+  if(m_listingSnapshots) {
+    return m_snapshotListTicket;
+  }
+  m_listingSnapshots = true;
+  m_snapshotListTicket = nextTicket(m_snapshotListTicket);
+  const auto rows = std::make_shared<QVariantList>();
+  auto* worker = QThread::create([rows, dir = historyDirPath(), twelveHour = twelveHourClock()] {
+    *rows = snapshotRows(dir, twelveHour);
+  });
+  connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+  connect(worker, &QThread::finished, this, [this, rows]() {
+    m_listingSnapshots = false;
+    emit snapshotListReady(m_snapshotListTicket, *rows);
+  });
+  worker->start(QThread::LowPriority);
+  return m_snapshotListTicket;
 }
 
 // A copy before an import or an update replaces what is there (Settings →
@@ -218,6 +549,7 @@ QString AppController::takeSnapshotNow(const QString& tag) {
 // controller itself across threads. Qt containers share unchanged values.
 struct AppController::SnapshotReview {
   QString name;
+  QString owner;
   QString errorKey;
   QByteArray hash;
   QVector<Profile> pastProfiles;
@@ -231,29 +563,10 @@ struct AppController::SnapshotReview {
 };
 
 bool AppController::SnapshotReview::read(const QString& dir) {
-  // Names come from listSnapshots(); anything with a path in it is not one.
-  if(!heap::history::parseName(name) || name.contains(QLatin1Char('/')) || name.contains(QChar(0x5C))) {
-    errorKey = QStringLiteral("history.notFound");
+  const auto root = snapshotDocument(dir, name, hash, errorKey);
+  if(root.isEmpty()) {
     return false;
   }
-  const QByteArray bytes = heap::history::read(dir + QLatin1Char('/') + name);
-  const QJsonDocument doc = QJsonDocument::fromJson(bytes);
-  if(bytes.isEmpty() || !doc.isObject() || !heap::storage::validateShape(doc.object())) {
-    errorKey = QStringLiteral("history.damaged");
-    return false;
-  }
-  QJsonObject root = doc.object();
-  const int schema = root.value(QStringLiteral("schemaVersion")).toInt(1);
-  if(schema > heap::state::kSchemaVersion) {
-    errorKey = QStringLiteral("history.newer");
-    return false;
-  }
-  if(schema < 3) {
-    // History began at v11; a v1/v2 document here was put here by hand.
-    errorKey = QStringLiteral("history.damaged");
-    return false;
-  }
-  heap::state::migrateState(root, schema);
   QVector<Profile> profiles;
   const QVector<CalEvent> events = heap::state::eventsFromJson(root.value(QStringLiteral("events")).toArray());
   const QJsonArray profilesArr = root.value(QStringLiteral("profiles")).toArray();
@@ -263,7 +576,6 @@ bool AppController::SnapshotReview::read(const QString& dir) {
     profiles.append(heap::state::profileFromJson(v.toObject()));
     heap::profiles::freezeTimers(profiles.last(), captured);
   }
-  hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
   pastProfiles = std::move(profiles);
   pastEvents = events;
   return true;
@@ -477,6 +789,7 @@ QVariantMap AppController::previewSnapshot(const QString& name, const QString& f
   const auto review = m_snapshotReview;
   emit flushEditorsRequested();
   snapshotActiveProfile();
+  review->owner = m_activeProfileId;
   review->liveProfiles = m_profiles;
   review->liveEvents = m_events.items();
   review->compared = true;
@@ -489,7 +802,7 @@ int AppController::requestSnapshotPreview(const QString& name, const QString& fi
   }
   // At most one read and the newest pending request, even if the user
   // holds an arrow key or filters a large history on a slow disk.
-  m_snapshotTicket = m_snapshotTicket == std::numeric_limits<int>::max() ? 1 : m_snapshotTicket + 1;
+  m_snapshotTicket = nextTicket(m_snapshotTicket);
   m_snapshotQueuedName = name;
   m_snapshotQueuedQuery = filter;
   if(!m_readingSnapshot) {
@@ -502,7 +815,7 @@ void AppController::releaseSnapshotPreview(int ticket) {
   if(!ticket || ticket != m_snapshotTicket) {
     return;
   }
-  m_snapshotTicket = ticket == std::numeric_limits<int>::max() ? 1 : ticket + 1;
+  m_snapshotTicket = nextTicket(ticket);
   m_snapshotQueuedName.clear();
   m_snapshotQueuedQuery.clear();
   m_snapshotReview.reset();
@@ -521,6 +834,7 @@ void AppController::startSnapshotPreview() {
   }
   emit flushEditorsRequested();
   snapshotActiveProfile();
+  data->owner = m_activeProfileId;
   data->liveProfiles = m_profiles;
   data->liveEvents = m_events.items();
   data->compared = true;
@@ -566,7 +880,7 @@ bool AppController::reviewStillApplies(const QString& name, const QString& kind,
   };
   bool valid = false;
   if(kind.isEmpty()) {
-    valid = review->liveProfiles == m_profiles && review->liveEvents == m_events.items();
+    valid = review->owner == m_activeProfileId && review->liveProfiles == m_profiles && review->liveEvents == m_events.items();
   } else if(kind == QLatin1String("event")) {
     valid = unchanged(review->liveEvents, m_events.items());
   } else {
@@ -602,43 +916,221 @@ bool AppController::revealSnapshot(const QString& name) const {
   return QFile::exists(path) && heap::attachments::shell(path, true);
 }
 
-bool AppController::restoreSnapshot(const QString& name) {
-  QString error;
-  if(!loadSnapshot(name, &error)) {
-    emit toast(error, QStringLiteral("warning"));
-    return false;
-  }
-  const auto review = m_snapshotReview;
-  if(!reviewStillApplies(name)) {
-    return false;
-  }
-  const QByteArray bytes = heap::history::read(historyDirPath() + QLatin1Char('/') + name);
-  if(bytes.isEmpty() || QCryptographicHash::hash(bytes, QCryptographicHash::Sha256) != review->hash) {
-    emit toast(tr_("history.damaged"), QStringLiteral("warning"));
-    return false;
-  }
-  // The state being replaced goes into history first, so this restore can be
-  // taken back from the same list. If that copy cannot be made, nothing moves.
-  if((!m_saveBlocked || QFile::exists(stateFilePath())) && takeSnapshotNow(QStringLiteral("pre")).isEmpty()) {
-    emit toast(tr_("backup.snapshotFailed"), QStringLiteral("warning"));
-    return false;
-  }
-  QByteArray current;
-  if(QFile f(stateFilePath()); f.open(QIODevice::ReadOnly)) {
-    current = f.readAll();
-  }
-  // replaceStateFile keeps the task id counter from going back (TM-2).
+struct AppController::SnapshotRestore {
+  // The UI owns admission and the final rename. Only the saver worker ever
+  // populates the prepared data, before it publishes this generation's result.
+  QString name;
+  QString owner;
+  QString statePath;
+  QString sourcePath;
+  QByteArray expectedHash;
+  QVector<Profile> liveProfiles;
+  QVector<CalEvent> liveEvents;
+  int ticket = 0;
+  int previewTicket = 0;
+  quint64 generation = 0;
+  std::atomic_bool canceled = false;
+  bool saved = false;
+  QString errorKey;
+  SnapshotStamp source;
+  SnapshotStamp state;
+  SnapshotStamp recovery;
   QDateTime at;
-  heap::history::parseName(name, &at);
-  if(!replaceStateFile(withCurrentSettings(bytes, current, at, m_profiles))) {
+  PreparedSnapshot prepared;
+  QByteArray bytes;
+};
+
+bool AppController::canRestoreSnapshot() const {
+  return !m_loading && !m_saveBlocked && !m_storageRecoveryBusy && !m_gitSyncRunning && m_exitStage == ExitStage::Idle &&
+         (!m_profileTransfer || !m_profileTransfer->busy()) && m_storageState != QLatin1String("writeFailed");
+}
+
+std::shared_ptr<AppController::SnapshotRestore> AppController::beginSnapshotRestore(const QString& name) {
+  if(m_snapshotRestore || !canRestoreSnapshot()) {
+    emit toast(tr_(m_saveBlocked || m_storageState == QLatin1String("writeFailed") ? "backup.snapshotFailed" : "tm.restoreBusy"),
+               QStringLiteral("warning"));
+    return {};
+  }
+  if(!heap::history::parseName(name)) {
+    emit toast(tr_("history.notFound"), QStringLiteral("warning"));
+    return {};
+  }
+  auto request = std::make_shared<SnapshotRestore>();
+  request->owner = m_activeProfileId;
+  request->name = name;
+  request->previewTicket = m_snapshotTicket;
+  request->statePath = stateFilePath();
+  request->sourcePath = historyDirPath() + QLatin1Char('/') + name;
+  request->source = SnapshotStamp::capture(request->sourcePath);
+  if(request->source.path.isEmpty()) {
+    emit toast(tr_("history.notFound"), QStringLiteral("warning"));
+    return {};
+  }
+  if(m_snapshotReview && m_snapshotReview->name == name) {
+    request->expectedHash = m_snapshotReview->hash;
+  }
+  if(!reviewStillApplies(name)) {
+    return {};
+  }
+  if(m_snapshotRestore || !canRestoreSnapshot() || request->owner != m_activeProfileId || request->previewTicket != m_snapshotTicket) {
+    emit toast(tr_("history.changed"), QStringLiteral("warning"));
+    return {};
+  }
+  if(m_saveTimer) {
+    m_saveTimer->stop();
+  }
+  snapshotActiveProfile();
+  request->liveProfiles = m_profiles;
+  request->liveEvents = m_events.items();
+  request->generation = m_saveGeneration + 1;
+  request->ticket = m_snapshotRestoreTicket = nextTicket(m_snapshotRestoreTicket);
+  m_snapshotRestore = request;
+  saveStateNow();
+  return request;
+}
+
+int AppController::requestSnapshotRestore(const QString& name, int previewTicket) {
+  const bool recovering = !previewTicket && (m_storageState == QLatin1String("damaged") || m_storageState == QLatin1String("recovered"));
+  const bool reviewed = previewTicket > 0 && previewTicket == m_snapshotTicket && !m_readingSnapshot && m_snapshotReview &&
+                        m_snapshotReview->compared && m_snapshotReview->name == name;
+  if(!reviewed && !recovering) {
+    emit toast(tr_("history.changed"), QStringLiteral("warning"));
+    return 0;
+  }
+  const auto request = beginSnapshotRestore(name);
+  return request ? request->ticket : 0;
+}
+
+void AppController::cancelSnapshotRestore(int ticket) {
+  if(m_snapshotRestore && m_snapshotRestore->ticket == ticket) {
+    m_snapshotRestore->canceled.store(true);
+    m_snapshotRestore.reset();
+    emit snapshotRestoreFinished(ticket, false);
+  }
+}
+
+std::shared_ptr<AppController::SnapshotRestore> AppController::pendingSnapshotRestore() const {
+  return m_snapshotRestore && m_snapshotRestore->generation == m_saveGeneration + 1 ? m_snapshotRestore : nullptr;
+}
+
+void AppController::prepareSnapshotRestore(
+    SnapshotRestore& request, const QByteArray& current, const QJsonObject& root, const QString& dir, const QVector<Profile>& profiles) {
+  if(request.canceled.load()) {
+    return;
+  }
+  if(current.size() > heap::history::kMaxSnapshotBytes) {
+    request.errorKey = QStringLiteral("tm.currentTooLarge");
+    return;
+  }
+  request.state = SnapshotStamp::capture(request.statePath);
+  if(request.state.path.isEmpty() || request.state.size != current.size() || request.source != SnapshotStamp::capture(request.sourcePath)) {
+    request.errorKey = QStringLiteral("history.changed");
+    return;
+  }
+  QByteArray hash;
+  auto& ready = request.prepared;
+  ready.root = snapshotDocument(dir, request.name, hash, request.errorKey);
+  if(!request.errorKey.isEmpty() || request.canceled.load()) {
+    return;
+  }
+  if(!request.expectedHash.isEmpty() && hash != request.expectedHash) {
+    request.errorKey = QStringLiteral("history.changed");
+    return;
+  }
+  heap::history::parseName(request.name, &request.at);
+  applyCurrentSettings(ready.root, root, request.at, profiles);
+  request.bytes = QJsonDocument(ready.root).toJson(QJsonDocument::Compact);
+  if(request.bytes.isEmpty() || request.bytes.size() > heap::history::kMaxSnapshotBytes) {
+    request.errorKey = QStringLiteral("tm.currentTooLarge");
+    return;
+  }
+  const auto rows = ready.root.value("profiles").toArray();
+  for(const auto& row : rows) {
+    if(request.canceled.load()) {
+      return;
+    }
+    if(row.isObject()) {
+      ready.profiles.append(heap::state::profileFromJson(row.toObject()));
+    }
+  }
+  ready.events = heap::state::eventsFromJson(ready.root.value("events").toArray());
+  if(request.canceled.load()) {
+    return;
+  }
+  QFile persisted(request.statePath);
+  if(!persisted.open(QIODevice::ReadOnly) || persisted.read(current.size() + 1) != current) {
+    request.errorKey = QStringLiteral("history.changed");
+    return;
+  }
+  persisted.close();
+  // The replacement is never attempted unless the exact saved state comes
+  // back from its recovery file. This verification also stays off the GUI.
+  const auto name = heap::history::write(dir, current, heap::history::summarize(root), QDateTime::currentDateTime(), QStringLiteral("pre"));
+  const auto path = dir + QLatin1Char('/') + name;
+  request.recovery = SnapshotStamp::capture(path);
+  if(name.isEmpty() || request.recovery.path.isEmpty() || heap::history::read(path) != current) {
+    request.errorKey = QStringLiteral("backup.snapshotFailed");
+  }
+}
+
+void AppController::snapshotRestoreSaved(const heap::storage::SaveOutcome& outcome) {
+  const auto request = m_snapshotRestore;
+  if(!request || outcome.generation < request->generation) {
+    return;
+  }
+  // A newer coalesced save may supersede this one before it starts. Never
+  // install the replacement inside AsyncSaver::flush (shutdown/import/reset).
+  request->saved = outcome.generation == request->generation && outcome.ok;
+  QMetaObject::invokeMethod(
+      this,
+      [this, request] {
+        finishSnapshotRestore(request);
+      },
+      Qt::QueuedConnection);
+}
+
+bool AppController::finishSnapshotRestore(const std::shared_ptr<SnapshotRestore>& request) {
+  if(m_snapshotRestore != request) {
     return false;
   }
-  emit toast(tr_("history.restored").arg(dateTimeLabel(at, QStringLiteral("dayMonth"))));
-  return true;
+  emit flushEditorsRequested();
+  snapshotActiveProfile();
+  if(m_snapshotRestore != request) {
+    return false;
+  }
+  m_snapshotRestore.reset();
+  bool ok = false;
+  const bool changed = request->generation != m_saveGeneration || request->previewTicket != m_snapshotTicket ||
+                       request->owner != m_activeProfileId || (m_saveTimer && m_saveTimer->isActive()) ||
+                       request->statePath != stateFilePath() || request->liveProfiles != m_profiles ||
+                       request->liveEvents != m_events.items();
+  if(!changed && (!request->saved || !canRestoreSnapshot() || request->bytes.isEmpty() || !request->errorKey.isEmpty())) {
+    emit toast(tr_(request->errorKey.isEmpty() ? QStringLiteral("backup.snapshotFailed") : request->errorKey), QStringLiteral("warning"));
+  } else if(changed || request->state != SnapshotStamp::capture(request->statePath) ||
+            request->source != SnapshotStamp::capture(request->sourcePath) ||
+            request->recovery != SnapshotStamp::capture(request->recovery.path)) {
+    emit toast(tr_("history.changed"), QStringLiteral("warning"));
+  } else if(replaceStateFile(request->bytes, &request->prepared)) {
+    ok = true;
+    emit toast(tr_("history.restored").arg(dateTimeLabel(request->at, QStringLiteral("dayMonthYear"))));
+  }
+  emit snapshotRestoreFinished(request->ticket, ok);
+  return ok;
+}
+
+bool AppController::restoreSnapshot(const QString& name) {
+  // Synchronous C++ counterpart to previewSnapshot. UI callers always use
+  // requestSnapshotRestore, including the damaged-file recovery dialog.
+  const auto request = beginSnapshotRestore(name);
+  if(!request) {
+    return false;
+  }
+  m_saver->flush();
+  return finishSnapshotRestore(request);
 }
 
 QString AppController::restoreSnapshotProfile(const QString& name, const QString& profileId) {
-  if(m_saveBlocked || m_loading || m_storageState == QLatin1String("writeFailed")) {
+  if(m_snapshotRestore || m_saveBlocked || m_loading || m_storageState == QLatin1String("writeFailed")) {
     emit toast(tr_("backup.snapshotFailed"), QStringLiteral("warning"));
     return {};
   }
@@ -688,6 +1180,10 @@ QString AppController::restoreSnapshotProfile(const QString& name, const QString
 }
 
 bool AppController::restoreSnapshotItem(const QString& name, const QString& kind, const QString& profileId, const QString& itemId) {
+  if(m_snapshotRestore) {
+    emit toast(tr_("tm.restoreBusy"), QStringLiteral("warning"));
+    return false;
+  }
   QString error;
   if(!loadSnapshot(name, &error)) {
     emit toast(error, QStringLiteral("warning"));

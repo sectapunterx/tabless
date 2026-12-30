@@ -49,6 +49,9 @@ Item {
     // user arrived. Only focus paint and tooltip hints depend on modality.
     readonly property bool keyboardFocused: ca.activeFocus
 
+    // Snapshot while firing activated(). Keyboard and accessibility
+    // activations never inherit modifiers from the previous click.
+    property int clickModifiers: Qt.NoModifier
     signal activated()
     // A double click: `activated` has already fired for its first click.
     signal doubleActivated()
@@ -90,7 +93,9 @@ Item {
             }
             // Reached with the mouse although it has a key (APP-166).
             if (ca.shortcutId.length > 0) AppController.noteMouseAction(ca.shortcutId);
+            ca.clickModifiers = mouse.modifiers;
             ca.activated();
+            ca.clickModifiers = Qt.NoModifier;
         }
         onDoubleClicked: (mouse) => { if (mouse.button === Qt.LeftButton) ca.doubleActivated(); }
     }
@@ -104,7 +109,14 @@ Item {
     // and key show, as they do under the pointer.
     // Not once the area is hidden: the example link's tip floated over Today
     // after a click took the hero away (PERSONA-4).
-    ToolTip.visible: ca.showTip && ca.visible && (ma.containsMouse || (ca.keyboardFocused && AppController.keyboardNavigation)) && ca._tipText.length > 0
+    // A popup can appear under a stationary pointer. Dismiss its opener's
+    // help immediately and wait for a fresh hover or keyboard focus.
+    property bool _tipDismissed: false
+    readonly property bool _tipTarget: ca.visible && ca.enabled && (ca.hovered || (ca.keyboardFocused && AppController.keyboardNavigation))
+    on_TipTargetChanged: _tipDismissed = false
+    onPressedChanged: if (pressed) _tipDismissed = true
+    onActivated: _tipDismissed = ca._tipTarget
+    ToolTip.visible: ca.showTip && ca._tipTarget && !ca._tipDismissed && ca._tipText.length > 0
     ToolTip.delay: 500
     ToolTip.text: ca._tipText
 

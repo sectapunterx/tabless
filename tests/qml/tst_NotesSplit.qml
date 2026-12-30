@@ -75,6 +75,79 @@ TestCase {
                   "preview " + preview.width + " vs source " + source.width);
     }
 
+    function test_find_reveals_the_same_long_document_section_in_both_panes() {
+        AppController.appSettingsJson = JSON.stringify({ notes: { view: "edit" } });
+        const body = "# Context\n\n" + "## Detail\n\n- [ ] Check the gateway\n\n".repeat(75)
+            + "## Outcome\n\nFinalReference";
+        const nv = open(body);
+        const source = find(nv, "notesEditor");
+        const preview = find(nv, "notesPreview");
+        source.forceActiveFocus();
+        source.cursorPosition = source.length;
+        waitForRendering(source);
+        nv._switchNoteMode("split");
+        tryVerify(() => preview.visible && preview.count > 30);
+        source.forceActiveFocus();
+        nv.focusSearch();
+        const bar = findChild(nv, "note-find-bar");
+        const field = findChild(bar, "note-find-field");
+        field.text = "FinalReference";
+        tryCompare(bar, "totalMatches", 1);
+        const last = preview.count - 1;
+        tryVerify(() => {
+            const item = preview.itemAtIndex(last);
+            if (!item) return false;
+            const p = item.mapToItem(preview, 0, 0);
+            return p.y >= -1 && p.y < preview.height;
+        });
+        field.text = "Context";
+        tryVerify(() => preview.atYBeginning);
+        compare(source.text, body);
+        verify(nv.handleBack());
+        tryCompare(source, "selectedText", "Context");
+    }
+
+    function test_modes_are_reachable_with_the_pointer_and_keep_unsaved_input() {
+        AppController.appSettingsJson = JSON.stringify({ notes: { view: "rich" } });
+        const nv = open("# First\n");
+        const source = find(nv, "notesEditor");
+        const actions = find(nv, "notes-actions");
+        const menu = findChild(nv, "notes-actions-menu");
+        source.insert(source.length, "Pending change");
+        for (const mode of ["split", "edit", "rich"]) {
+            mouseClick(actions);
+            tryCompare(menu, "opened", true);
+            const item = findChild(menu, "notes-mode-" + mode);
+            tryVerify(() => !!item && item.visible && item.width > 0);
+            mouseClick(item);
+            tryCompare(menu, "visible", false);
+            compare(nv.viewMode, mode);
+            compare(source.text, "# First\nPending change");
+            compare(AppController.notesState, source.text);
+        }
+    }
+
+    function test_find_close_and_back_restore_the_match_to_the_editor() {
+        AppController.appSettingsJson = JSON.stringify({ notes: { view: "edit" } });
+        const nv = open("# Find\nA unique needle.\n");
+        const source = find(nv, "notesEditor");
+        source.forceActiveFocus();
+        for (const mouse of [true, false]) {
+            // Main routes Ctrl+F to this method. The isolated view has no key router.
+            nv.focusSearch();
+            const bar = findChild(nv, "note-find-bar");
+            tryCompare(bar, "visible", true);
+            const field = findChild(bar, "note-find-field");
+            field.text = "needle";
+            tryVerify(() => bar.current >= 0);
+            if (mouse) mouseClick(findChild(bar, "note-find-close"));
+            else verify(nv.handleBack());
+            tryCompare(bar, "visible", false);
+            tryCompare(source, "activeFocus", true);
+            compare(source.selectedText, "needle");
+        }
+    }
+
     function test_ctrl_shift_m_steps_rich_split_edit() {
         AppController.appSettingsJson = JSON.stringify({ notes: { view: "rich" } });
         const nv = open("text");

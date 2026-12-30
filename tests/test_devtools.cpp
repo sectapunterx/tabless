@@ -105,6 +105,23 @@ TEST(DevUtilsTest, SizeAndTextModesPreserveIntentAndRejectBrokenInput) {
   }
 }
 
+TEST(DevUtilsTest, ExplicitTextCommandsKeepWhitespaceAfterTheSeparator) {
+  using heap::devtools::evaluate;
+  EXPECT_EQ(evaluate("b64  a ").value(0).value, QStringLiteral("IGEg"));
+  EXPECT_EQ(evaluate(" b64E  a ").value(0).value, QStringLiteral("IGEg"));
+  EXPECT_EQ(evaluate(" b64d IGEg ").value(0).value, QStringLiteral(" a "));
+  EXPECT_EQ(evaluate("url  a ").value(0).value, QStringLiteral("%20a%20"));
+  EXPECT_EQ(evaluate("form  a ").value(0).value, QStringLiteral("+a+"));
+  EXPECT_EQ(evaluate("urld %20a%20").value(0).value, QStringLiteral(" a "));
+  EXPECT_EQ(evaluate("formd +a+").value(0).value, QStringLiteral(" a "));
+  EXPECT_EQ(evaluate("url a\nb\n").value(0).value, QStringLiteral("a%0Ab%0A"));
+  EXPECT_EQ(evaluate("  1 + 1 ").value(0).value, QStringLiteral("2"));
+  EXPECT_EQ(evaluate(QStringLiteral("url x") + QString(65532, ' ')).value(0).kind, QStringLiteral("error"));
+  for(const QString input : {"url ", "form ", "b64 ", "urltitle a", "b64data a", "formatted time"}) {
+    EXPECT_TRUE(evaluate(input).isEmpty()) << input.toStdString();
+  }
+}
+
 TEST(DevUtilsTest, KeepsTraceTimesAndLargeIntegerArithmeticExactForCopy) {
   const auto check = [](const QString& input, const QString& expected) {
     const auto row = heap::devtools::evaluate(input).value(0);
@@ -615,6 +632,25 @@ TEST(AppControllerDevToolsTest, ErrorMemoryFindsTailOfLongTraceAndCentresLongLin
   EXPECT_EQ(app.noteBody(id), body);
 }
 
+TEST(AppControllerDevToolsTest, ContextBreadcrumbUsesTheSelectedDataDirectoryInsteadOfTheFallbackEnvironment) {
+  const ControllerDir fallback;
+  const QTemporaryDir chosen;
+  ASSERT_TRUE(fallback.isValid());
+  ASSERT_TRUE(chosen.isValid());
+  const auto original = heap::paths::dataDir();
+  heap::paths::setDataDir(chosen.path());
+  {
+    AppController app;
+    app.saveContextBreadcrumb("TASK-1", "Paused in pool.cpp");
+    EXPECT_EQ(app.contextBreadcrumb("TASK-1").value("note").toString(), "Paused in pool.cpp");
+    EXPECT_TRUE(QFile::exists(chosen.filePath("dev_breadcrumbs.json")));
+    EXPECT_FALSE(QFile::exists(original + "/dev_breadcrumbs.json"));
+  }
+  heap::paths::setDataDir(original);
+  const AppController app;
+  EXPECT_TRUE(app.contextBreadcrumb("TASK-1").isEmpty());
+}
+
 TEST(AppControllerDevToolsTest, DefaultsAndWorkflows) {
   const ControllerDir dir;
   ASSERT_TRUE(dir.isValid());
@@ -720,6 +756,42 @@ TEST(PerfOptimizations0131, I18nCatalogLookupFallbackAndDict) {
   const QVariantMap ruDict = app.i18nDict(QStringLiteral("ru"));
   EXPECT_GT(enDict.size(), 3000);
   EXPECT_EQ(enDict.size(), ruDict.size());
+}
+
+TEST(FullTextNavigation, GroupsByProfileAndDocumentAndStillPagesEveryMatchingSection) {
+  const heap::search::FullTextIndex index;
+  Profile p;
+  p.id = "work";
+  p.name = "Work";
+  Note note;
+  note.id = "same";
+  note.title = "Handoff";
+  for(int n = 0; n < 37; ++n) {
+    note.body += QStringLiteral("## Test %1\n\ntrace-6049 returned\n").arg(n);
+  }
+  p.notes.append(note);
+  Profile other = p;
+  other.id = "personal";
+  other.name = "Home";
+  int total = 0;
+  const auto page = [&](int skip, const heap::search::FullTextIndex::PaletteScope& scope) {
+    return index.search({p, other}, "trace-6049", 5, "Notes", "Docs", true, skip, &total, &scope);
+  };
+  auto hits = page(0, {});
+  ASSERT_EQ(total, 2);
+  ASSERT_EQ(hits.size(), 2);
+  EXPECT_EQ(hits.first().toMap().value("label").toString(), "Handoff");
+  EXPECT_EQ(hits.first().toMap().value("sectionCount").toInt(), 37);
+  hits = page(1, {});
+  ASSERT_EQ(hits.size(), 1);
+  EXPECT_EQ(hits.first().toMap().value("profileId").toString(), "personal");
+  hits = page(35, {"personal", "note", "same"});
+  EXPECT_EQ(total, 37);
+  ASSERT_EQ(hits.size(), 2);
+  EXPECT_EQ(hits.last().toMap().value("profileId").toString(), "personal");
+  EXPECT_EQ(hits.last().toMap().value("matchLine").toInt(), 36 * 3 + 2);
+  EXPECT_TRUE(page(0, {"personal", "docPage", "same"}).isEmpty());
+  EXPECT_EQ(total, 0);
 }
 
 TEST(FullTextNavigation, CountsAllSectionsAndReturnsOnlyTheRequestedSliceAtTheExactLine) {

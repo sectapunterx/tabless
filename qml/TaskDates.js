@@ -2,9 +2,24 @@
 // Not a library: it uses the I18n and AppController singletons of the file
 // that imports it.
 
+// A tracker's date-only string is a local calendar day. Parsing that same
+// string as a UTC instant would show the day before west of Greenwich.
+function fieldDate(kind, raw) {
+    const value = String(raw || "");
+    if (kind === "date") {
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+        if (m) return I18n.fmtDate(new Date(+m[1], +m[2] - 1, +m[3]), "dayMonthYear");
+    }
+    if (kind === "datetime") {
+        const when = new Date(value);
+        if (!isNaN(when.getTime())) return I18n.fmtDateTime(when, "dayMonthYear");
+    }
+    return value;
+}
+
 // Whole days from `today` to `d` (negative = past); NaN for no date.
 function daysFrom(d, today) {
-    if (!d || !d.getTime || isNaN(d.getTime())) return NaN;
+    if (!d || !d.getTime || isNaN(d.getTime()) || !today || !today.getTime || isNaN(today.getTime())) return NaN;
     const a = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
     const b = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
     return Math.round((b - a) / 86400000);
@@ -28,6 +43,17 @@ function cardText(d, hasTime, today, plan) {
     return I18n.fmtDate(d, "dayMonth") + clock;
 }
 
+// A standalone alarm can be moved or have its time cleared. Its clock
+// is never an overdue flag, even if the alarm fired on an earlier day.
+function reminderText(d, today) {
+    return cardText(d, true, today, true) || I18n.t("today.someday");
+}
+
+function reminderAction(d, today, title) {
+    const action = I18n.t("taskmenu.reminderTime").replace(/…$/, "");
+    return [action, title, reminderText(d, today)].filter(Boolean).join(" · ");
+}
+
 // Calendar forecasts have no independent task yet. Name the displayed
 // timestamp, especially when work and its deadline fall on different days.
 function projectedTitle(g, showClock) {
@@ -40,8 +66,11 @@ function projectedTitle(g, showClock) {
     } else if (g.repeatKind === "reminder") {
         label = I18n.t("today.reminder") + (clock ? " " + clock : "");
     } else if (g.repeatKind === "both") {
-        const deadline = showClock && g.dueHasTime ? I18n.fmtTime(g.dueAt) : "";
-        label = clock === deadline ? I18n.t("list.sameDate").arg(clock).trim()
+        const valid = g.dueAt && g.dueAt.getTime && !isNaN(g.dueAt.getTime());
+        const same = !!g.hasTime === !!g.dueHasTime && (!g.hasTime
+            || (valid && Math.round(g.hour * 60) === g.dueAt.getHours() * 60 + g.dueAt.getMinutes()));
+        const deadline = showClock && g.dueHasTime && valid ? I18n.fmtTime(g.dueAt) : "";
+        label = same ? I18n.t("list.sameDate").arg(clock).trim()
               : I18n.t("list.plan").arg(clock).trim() + " · " + I18n.t("list.due").arg(deadline).trim();
     } else if (g.dueAt && g.dueAt.getTime && !isNaN(g.dueAt.getTime())) {
         label = I18n.t("list.plan").arg(clock).trim();
@@ -50,6 +79,7 @@ function projectedTitle(g, showClock) {
 }
 
 function projectedTip(g) {
+    if (!g) return "";
     return I18n.t("cal.ghost.tip").arg(projectedTitle(g, true)).arg(repeatText(g.recurrence));
 }
 
@@ -113,6 +143,7 @@ function intervalTitle(r) {
 }
 
 function recurrenceText(r) {
+    if (!r) return "";
     const keys = {
         "every:day": "daily", "every:week": "weekly", "every:weekday": "weekdays",
         "every:mon": "everyMon", "every:tue": "everyTue", "every:wed": "everyWed",
@@ -128,6 +159,6 @@ function recurrenceText(r) {
         return l.charAt(0).toLowerCase() + l.slice(1);
     }
     // Mid-sentence: "Повтор: по будням", not "Повтор: По будням".
-    const label = keys[r] ? I18n.t("editor.recur." + keys[r]) : r;
+    const label = keys[r] ? I18n.t("editor.recur." + keys[r]) : String(r);
     return label.charAt(0).toLowerCase() + label.slice(1);
 }

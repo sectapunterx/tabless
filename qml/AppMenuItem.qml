@@ -9,6 +9,7 @@ MenuItem {
     id: item
     // A text glyph shown before the label ("↗", "⎘" …).
     property string glyph: ""
+    property int labelElide: Text.ElideRight
     // A stage ring in the glyph column (the column's "Этап колонки" list).
     property string ring: ""
     // Marks the current choice without making the row a toggle — a list of
@@ -38,9 +39,12 @@ MenuItem {
     // What the note means, on hover or keyboard focus ("the tracker is not
     // changed: writing to it is off").
     property string noteTip: ""
-    ToolTip.visible: item.noteTip.length > 0 && (item.hovered || item.highlighted)
+    readonly property bool _clippedText: (!!labelText && labelText.truncated) || noteText.truncated || hintText.truncated
+    ToolTip.visible: item.visible && ((item.noteTip.length > 0 && (item.hovered || item.highlighted))
+        || (item._clippedText && item.hovered && !item.opensList && !item.subMenu))
     ToolTip.delay: 500
-    ToolTip.text: item.noteTip
+    ToolTip.text: item.noteTip || [item.text, item.note, item.hint].filter(Boolean).join(" · ")
+    Accessible.description: [item.note, item.hint].filter(Boolean).join(" · ")
     // A key that works in this menu only — a column's number in Status.
     property string keyText: ""
     // The digit that runs this row while its menu is open (1–4 in Priority).
@@ -78,18 +82,39 @@ MenuItem {
     // the menu and its rows do not chase each other (VISP-5).
     // A row that brings its own contentItem is measured by that.
     readonly property real _arrowW: item._arrow && arrowText ? Theme.spMd + arrowText.implicitWidth : 0
+    // Do not change wrapMode from the same label's implicitWidthChanged.
+    // Zooming through the wrap threshold would re-enter its text layout.
+    TextMetrics {
+        id: noteMetrics
+        font: noteText.font
+        text: item.note
+    }
+    readonly property real _noteWidth: item.note ? Math.ceil(noteMetrics.advanceWidth) : 0
     readonly property real _hintW: (item.hint.length > 0 ? Theme.sp2xl + hintText.implicitWidth : 0)
-                                   + (item.note.length > 0 ? Theme.sp2xl + noteText.implicitWidth : 0)
+                                   + (item.note.length > 0 ? Theme.sp2xl + item._noteWidth : 0)
     readonly property real naturalWidth: labelRow && item.contentItem === labelRow
         ? item.leftPadding + item._colW + labelText.implicitWidth + item._hintW + item._arrowW + item.rightPadding
         : item.implicitWidth
+
+    // Keep an ordinary menu on one line. A long tracker explanation goes
+    // below the command instead of covering it or the actual shortcut.
+    readonly property real _bodyWidth: Math.max(0, item.availableWidth - item._colW - item._arrowW)
+    readonly property bool _below: item.note.length > 0 && item.width > 0
+        && !!labelRow && item.contentItem === labelRow && item.naturalWidth > item.width + 1
+    readonly property real _extra: item._below ? noteText.implicitHeight + Theme.spXs : 0
+    readonly property real _budget: Math.max(0, item._bodyWidth - Math.min(labelText ? labelText.implicitWidth : 0, item._bodyWidth * 0.48))
+    readonly property real _hintDisplay: item.hint ? Math.min(hintText.implicitWidth, Math.max(0, _budget - Theme.spLg)) : 0
+    readonly property real _noteDisplay: _below ? _bodyWidth : item.note ? Math.min(item._noteWidth, Math.max(0, _budget
+        - (item.hint ? item._hintDisplay + Theme.spLg : 0) - Theme.spLg)) : 0
+    readonly property real _notesWidth: (item.hint ? item._hintDisplay + Theme.spLg : 0)
+        + (item.note && !item._below ? item._noteDisplay + Theme.spLg : 0)
 
     implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
                             implicitContentWidth + leftPadding + rightPadding)
     implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
                              implicitContentHeight + topPadding + bottomPadding)
     topPadding: Theme.spSm
-    bottomPadding: item.isBack ? Theme.spXs : Theme.spSm
+    bottomPadding: (item.isBack ? Theme.spXs : Theme.spSm) + item._extra
     leftPadding: Theme.spLg
     rightPadding: Theme.spLg
     font.family: Theme.fontUi
@@ -99,18 +124,6 @@ MenuItem {
     // list that came from a row goes back to the menu it came from.
     Keys.onRightPressed: (event) => {
         if (item.opensList && item.enabled) { item.triggered(); event.accepted = true; }
-        else event.accepted = false;
-    }
-    Keys.onLeftPressed: (event) => {
-        const m = item.menu as AppMenu;
-        if (m && m.backOnLeft) { m.goBack(); event.accepted = true; }
-        else event.accepted = false;
-    }
-    // Esc in such a list goes back to the menu it came from; the menu's own
-    // Esc then closes everything.
-    Keys.onEscapePressed: (event) => {
-        const m = item.menu as AppMenu;
-        if (m && m.backOnLeft) { m.goBack(); event.accepted = true; }
         else event.accepted = false;
     }
     Keys.onPressed: (event) => {
@@ -124,6 +137,7 @@ MenuItem {
         visible: item._arrow
         x: item.width - width - item.rightPadding
         anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenterOffset: -item._extra / 2
         textFormat: Text.PlainText
         text: "›"
         color: Theme.textDim
@@ -136,6 +150,8 @@ MenuItem {
         // The check column is there whenever a row of the menu uses it, so
         // checked and unchecked rows start their labels in the same place.
         Item {
+            id: marker
+            readonly property string category: item.ring
             visible: item._col
             width: Theme.fsMd
             height: Math.max(glyphText.implicitHeight, Theme.statusRingSize)
@@ -152,10 +168,19 @@ MenuItem {
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
-            StatusRing {
+            // Most menu items only need text. Skip the shape and animation
+            // objects until a row actually displays a task status.
+            Loader {
+                id: ringSlot
                 anchors.centerIn: parent
-                visible: item.ring.length > 0
-                category: item.ring.length > 0 ? item.ring : "todo"
+                source: "StatusRing.qml"
+                active: marker.category.length > 0
+                Binding {
+                    target: ringSlot.item
+                    property: "category"
+                    when: ringSlot.item !== null
+                    value: marker.category || "todo"
+                }
             }
         }
         Text {
@@ -163,7 +188,7 @@ MenuItem {
             // Never wider than the row leaves it: a row in a menu at its
             // widest elides instead of running under the panel's edge.
             width: Math.max(0, Math.min(implicitWidth,
-                item.availableWidth - item._colW - item._hintW - item._arrowW))
+                item.availableWidth - item._colW - item._notesWidth - item._arrowW))
             anchors.verticalCenter: parent.verticalCenter
             text: item.text
             textFormat: Text.PlainText
@@ -174,7 +199,7 @@ MenuItem {
                  : item.labelColor.a > 0 ? item.labelColor
                  : Theme.text
             font: item.font
-            elide: Text.ElideRight
+            elide: item.labelElide
         }
     }
 
@@ -182,8 +207,11 @@ MenuItem {
         id: hintText
         objectName: "menu-row-hint"
         visible: item.hint.length > 0
+        width: item._hintDisplay
+        elide: Text.ElideRight
         x: item.width - width - item.rightPadding - item._arrowW
         anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenterOffset: -item._extra / 2
         text: item.hint
         textFormat: Text.PlainText
         color: Theme.textDim
@@ -195,9 +223,13 @@ MenuItem {
         id: noteText
         objectName: "menu-row-note"
         visible: item.note.length > 0
-        x: item.width - width - item.rightPadding - item._arrowW
-           - (item.hint.length > 0 ? hintText.implicitWidth + Theme.spLg : 0)
-        anchors.verticalCenter: parent.verticalCenter
+        width: item._noteDisplay
+        maximumLineCount: item._below ? 2 : 1
+        wrapMode: item._below ? Text.Wrap : Text.NoWrap
+        elide: Text.ElideRight
+        x: item._below ? item.leftPadding + item._colW : item.width - width - item.rightPadding - item._arrowW
+           - (item.hint.length > 0 ? item._hintDisplay + Theme.spLg : 0)
+        y: item._below ? item.height - height - Theme.spSm : Math.round((item.height - height) / 2)
         text: item.note
         textFormat: Text.PlainText
         color: Theme.textDim
@@ -206,8 +238,8 @@ MenuItem {
     }
 
     background: Rectangle {
-        implicitWidth: 180
-        implicitHeight: 28
+        implicitWidth: Theme.px(180)
+        implicitHeight: Theme.px(28)
         radius: Theme.radiusSm
         color: !item.enabled ? "transparent"
              : (item.down || item.highlighted) ? Theme.rowHighlight

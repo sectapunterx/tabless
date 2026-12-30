@@ -41,6 +41,7 @@ Button {
     function _pressByKey(event) {
         event.accepted = true;
         if (!root.enabled || event.isAutoRepeat) return;
+        root._tipDismissed = true;
         if (root.checkable) root.toggle();
         root.clicked();
     }
@@ -48,7 +49,11 @@ Button {
     property string actionHint: ""
     readonly property string shortcutHint: root.keyHint || (root.shortcutId ? I18n.shortcut(root.shortcutId) : "")
     Accessible.name: root.actionHint || root.text
-    ToolTip.visible: root.visible && (root.hovered || root.visualFocus)
+    property bool _tipDismissed: false
+    readonly property bool _tipTarget: root.visible && root.enabled && (root.hovered || root.visualFocus)
+    on_TipTargetChanged: _tipDismissed = false
+    onPressedChanged: if (pressed) _tipDismissed = true
+    ToolTip.visible: root._tipTarget && !root._tipDismissed
                      && (root.actionHint.length > 0 || (root.shortcutId.length > 0 && root.shortcutHint.length > 0))
     ToolTip.delay: 500
     ToolTip.text: (root.actionHint || root.text) + (root.shortcutHint ? "  " + root.shortcutHint : "")

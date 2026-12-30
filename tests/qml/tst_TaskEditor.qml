@@ -107,58 +107,77 @@ TestCase {
         te.close();
     }
 
-    // ── Mirrored tracker issue (HEAP-117) ──
-    // The editor edits heap's copy; the strip says whose issue it is, and warns
-    // that the next sync overwrites the fields above it.
-    function test_ticket_strip_shows_only_for_a_mirrored_issue() {
-        const te = make('import TodoCpp; TaskEditor { }');
-        const strip = findChild(te, "te-ticket-strip");
-        verify(strip !== null, "te-ticket-strip not found");
-
-        te.showFor({ id: "LTE-2700", title: "local work", _isNew: false, ticket: ({}) });
-        verify(!strip.visible, "a local task grew a ticket strip");
-
-        te.showFor({
-            id: "github-1234",
-            title: "Fix the crash",
-            _isNew: false,
-            ticket: {
-                provider: "github",
-                key: "#1234",
-                url: "https://github.com/acme/web/issues/1234",
-                assignee: "ada",
-                author: "grace",
-                issueType: "Bug",
-                project: "acme/web",
-                milestone: "v2",
-                commentCount: 4
-            }
-        });
-        verify(strip.visible, "a mirrored issue has no ticket strip");
-        verify(findChild(te, "te-ticket-open").visible, "no open-in-tracker button");
-
-        // Every fact the tracker gave is listed, and nothing it did not.
-        const facts = te._ticketFacts;
-        const values = facts.map(f => String(f.value));
-        // heap mirrors your own issues, so the assignee is left out.
-        verify(values.indexOf("ada") < 0, "the assignee is listed");
-        verify(values.indexOf("grace") >= 0, "the reporter is missing");
-        verify(values.indexOf("Bug") >= 0, "the issue type is missing");
-        verify(values.indexOf("v2") >= 0, "the milestone is missing");
-        verify(values.indexOf("4") >= 0, "the comment count is missing");
-        te.close();
-    }
-
-    // -1 is "the provider did not say", which must not render as a count.
-    function test_unknown_comment_count_is_not_listed() {
-        const te = make('import TodoCpp; TaskEditor { }');
-        te.showFor({
-            id: "github-1", title: "t", _isNew: false,
-            ticket: { provider: "github", key: "#1", url: "https://x.invalid/1", commentCount: -1 }
-        });
-        const values = te._ticketFacts.map(f => String(f.value));
-        verify(values.indexOf("-1") < 0, "an unknown comment count was rendered");
-        te.close();
+    // Existing issues open in TaskDocument. Serve a real imported task
+    // locally, without connecting an account or writing to the tracker.
+    function test_tracker_details_follow_the_document_and_profile() {
+        const original = AppController.activeProfileId;
+        const settings = AppController.appSettingsJson;
+        const doc = make('import TodoCpp; TaskDocument { width: parent.width; height: parent.height }');
+        doc.windowWidth = host.width;
+        let imported = "";
+        try {
+            const s = JSON.parse(settings || "{}");
+            delete s.taskBlocksFolded;
+            AppController.appSettingsJson = JSON.stringify(s);
+            const project = "tracker-details";
+            AppController.importProfileFromJson(JSON.stringify({profile:{
+                id: project, name: "Tracker details", color: "#5cc2dd",
+                statuses:[{id:"todo",name:"To Do",color:"#888888"},{id:"done",name:"Done",color:"#888888"}],
+                tasks:[{id:"TE-1", title:"Source facts", status:"todo", priority:"P2",
+                        externalId:"EDT-1", externalProvider:"jira",
+                        externalUrl:"https://jira.example.invalid/browse/EDT-1",
+                        externalMeta:{author:"Grace Hopper", issueType:"Bug", milestone:"v2", commentCount:4,
+                                      remoteCreatedAt:"2026-03-01T10:20:00Z", remoteUpdatedAt:"2026-03-02T10:20:00Z"}},
+                       {id:"TE-2", title:"Sparse facts", status:"todo", priority:"P2",
+                        externalId:"EDT-2", externalProvider:"jira",
+                        externalMeta:{author:"Fred", commentCount:-1}}]
+            }}), true);
+            verify(AppController.activeProfileId !== original);
+            imported = AppController.activeProfileId;
+            const m = AppController.tasks;
+            const idOf = title => {
+                for (let i = 0; i < m.rowCount(); ++i)
+                    if (m.data(m.index(i, 0), m.roleOf("title")) === title)
+                        return m.data(m.index(i, 0), m.roleOf("id"));
+                return "";
+            };
+            const first = idOf("Source facts");
+            const second = idOf("Sparse facts");
+            verify(!!first && !!second);
+            doc.open(first);
+            const source = findChild(doc, "task-doc-origin");
+            verify(!!source && !source.open && !source.visible);
+            doc.toggleMeta();
+            tryCompare(source, "visible", true);
+            verify(doc._trackerLabel.includes("EDT-1"));
+            verify(!findChild(doc, "task-doc-origin-author"));
+            // Type, status and comment count already have a place.
+            compare(source.facts.map(f => f.field).join(), "author,milestone,created,updated");
+            doc.openBlock("origin");
+            tryVerify(() => !!findChild(doc, "task-doc-origin-author"));
+            verify(findChild(doc, "task-doc-origin-author").visible);
+            compare(findChild(doc, "task-doc-origin-author").text, "Grace Hopper");
+            compare(findChild(doc, "task-doc-origin-milestone").text, "v2");
+            verify(findChild(doc, "task-doc-origin-created").text.length > 0);
+            verify(findChild(doc, "task-doc-origin-updated").text.length > 0);
+            doc.width = 1600 * Theme.scale;
+            doc.windowWidth = doc.width;
+            doc.open(second);
+            tryCompare(source, "visible", true);
+            tryCompare(source, "open", true);
+            compare(source.facts.map(f => f.field).join(), "author");
+            tryVerify(() => !findChild(doc, "task-doc-origin-milestone"));
+            compare(findChild(doc, "task-doc-origin-author").text, "Fred");
+            AppController.activeProfileId = original;
+            tryCompare(doc, "opened", false);
+            compare(source.facts.length, 0);
+            verify(!source.visible);
+        } finally {
+            if (doc.opened) doc.close();
+            AppController.activeProfileId = original;
+            if (imported) AppController.deleteProfile(imported);
+            AppController.appSettingsJson = settings;
+        }
     }
 
     // A mirrored issue is known by its tracker key, not the id the merge made.
@@ -310,6 +329,24 @@ TestCase {
     // Ctrl N reads a date, a length and a repeat from the title the way quick
     // capture does, shows it as chips while typing, and Enter creates the
     // task (A1-4, A5-1, A3-19, A2-11, A5-2).
+    function test_footer_cancel_keeps_the_same_draft_guard_as_escape() {
+        const te = make('import TodoCpp; TaskEditor { }');
+        te.showFor(AppController.newTaskDraft("todo"));
+        te.open();
+        tryCompare(te, "opened", true);
+        const title = findChild(te, "te-title");
+        title.text = "Review the failing checkout";
+        verify(te.isDirty());
+        findChild(te, "te-cancel").clicked();
+        const guard = findChild(te, "te-discard-prompt");
+        tryCompare(guard, "opened", true);
+        guard.keep();
+        compare(title.text, "Review the failing checkout");
+        verify(te.opened);
+        te.close();
+        te.destroy();
+    }
+
     function test_ctrl_n_reads_the_whole_line_and_enter_creates() {
         const te = make('import TodoCpp; TaskEditor { }');
         te.showFor(AppController.newTaskDraft("todo"));
@@ -343,9 +380,46 @@ TestCase {
         AppController.deleteTask(made.id);
     }
 
-    // The box says the priority the title will give, so the chip and the box
-    // never disagree; a pick by hand wins, even of the box's own default
-    // (EYE-10).
+    function test_form_keeps_lower_controls_reachable_and_priority_is_one_tab_stop() {
+        // Force overflow even with compact controls and small system fonts.
+        const te = make('import TodoCpp; TaskEditor { height: Math.min(_maxH, 430) }');
+        te.showFor(AppController.newTaskDraft("todo"));
+        tryVerify(() => te.opened);
+        const area = findChild(te, "te-body");
+        const visibleInForm = it => {
+            const at = it.mapToItem(area, 0, 0);
+            return at.y >= -1 && at.y + it.height <= area.height + 1;
+        };
+        const status = findChild(te, "te-status");
+        const priority = findChild(te, "te-priority");
+        verify(status && priority);
+        const focusName = () => (host.Window.activeFocusItem || {}).objectName;
+        status.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Tab);
+        tryCompare(priority, "displayText", "P2");
+        tryVerify(() => focusName() === "te-priority-P2");
+        keyClick(Qt.Key_Left);
+        compare(priority.currentText, "P1");
+        compare(focusName(), "te-priority-P1");
+        keyClick(Qt.Key_Tab);
+        tryVerify(() => findChild(te, "te-deadline").activeFocus);
+        const details = findChild(te, "te-details-toggle");
+        te.detailsOpen = true;
+        waitForRendering(area);
+        tryVerify(() => area.contentItem.contentHeight > area.height);
+        const id = findChild(te, "te-id");
+        details.forceActiveFocus(Qt.TabFocusReason);
+        tryVerify(() => visibleInForm(details));
+        keyClick(Qt.Key_Tab);
+        tryVerify(() => id.activeFocus && visibleInForm(id));
+        tryVerify(() => area.contentItem.contentY > 0 && visibleInForm(id));
+        const title = findChild(te, "te-title");
+        title.forceActiveFocus(Qt.BacktabFocusReason);
+        tryVerify(() => visibleInForm(title));
+        te.close();
+    }
+
+    // A pick by hand wins, even if it matches the box's default.
     function test_the_priority_box_follows_the_title() {
         const te = make('import TodoCpp; TaskEditor { }');
         te.showFor(AppController.newTaskDraft("todo"));

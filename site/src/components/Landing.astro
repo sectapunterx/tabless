@@ -323,9 +323,10 @@ const name = (i: number) => t.sections[i];
     <details class="changes" id="changes">
       <summary>{t.changes.heading} {TOUR_VERSION}</summary>
       <div>
+        <p>{t.changes.board}</p>
+        <p>{t.changes.review}</p>
         <p><code>has:draft</code> {t.changes.draft}</p>
-        <p>{t.changes.note} <code>tabless note --new "{t.changes.example}"</code>. {t.changes.windows} <code>tabless-cli.exe</code>.</p>
-        <p>{t.changes.theme} <a href="#styles" data-scroll="#styles">{t.changes.compare}</a></p>
+        <p><a href="#styles" data-scroll="#styles">{t.changes.compare}</a></p>
         <a class="notes-link" href={notesUrl}>{t.changes.notes} ↗</a>
       </div>
     </details>

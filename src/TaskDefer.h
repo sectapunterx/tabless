@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Models.h"
+#include "local/DisplayDates.h"
 
 #include <QDate>
 #include <QString>
@@ -15,7 +15,7 @@ inline bool isSomeday(const Task& t) {
 }
 
 inline bool isScheduledForToday(const Task& t, const QDate& today) {
-  return !t.someday && t.scheduledAt.isValid() && t.scheduledAt.date() <= today;
+  return !t.someday && t.scheduledAt.isValid() && heap::local::displayScheduledAt(t).date() <= today;
 }
 
 // "today" | "scheduled" | "anytime" | "someday"
@@ -26,7 +26,7 @@ inline QString deferState(const Task& t, const QDate& today) {
   if(!t.scheduledAt.isValid()) {
     return QStringLiteral("anytime");
   }
-  return t.scheduledAt.date() <= today ? QStringLiteral("today") : QStringLiteral("scheduled");
+  return heap::local::displayScheduledAt(t).date() <= today ? QStringLiteral("today") : QStringLiteral("scheduled");
 }
 
 }  // namespace heap::model

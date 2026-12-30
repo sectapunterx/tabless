@@ -203,6 +203,25 @@ TestCase {
         verify(!valid(t.remindAt), "\"no time\" got a time");
     }
 
+    function test_reminder_selection_does_not_eat_text_navigation_or_a_missing_choice() {
+        const qc = openCapture();
+        const input = type(qc, "напомни мне selfrem проверить статус");
+        const rc = findChild(qc, "reminder-capture");
+        try {
+            keyClick(Qt.Key_Down);
+            verify(rc.choosing);
+            keyClick(Qt.Key_9);
+            verify(!rc.choosing && input.text.endsWith("9"));
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Left, Qt.ShiftModifier);
+            compare(input.selectedText, "9");
+            verify(!rc.choosing && qc.opened);
+        } finally {
+            input.clear();
+            qc.close();
+        }
+    }
+
     function test_arrows_and_enter_pick_in_the_row() {
         const qc = openCapture();
         const spy = spyOn(qc);
@@ -343,13 +362,26 @@ TestCase {
         title.text = "напомни мне проверить пайплайн selfrem через 20 минут";
         const rc = findChild(te, "reminder-capture");
         tryVerify(() => rc.visible, 1000, "no reminder preview in the editor");
-        verify(!findChild(te, "te-title-read").visible);
+        // The shared row keeps the reversible literal action, without
+        // repeating the reminder as an ordinary task schedule.
+        const preview = findChild(te, "te-title-read");
+        verify(!Array.from(preview.children).some(c => c.visible && c.objectName.startsWith("te-read-")));
+        const literal = findChild(te, "te-literal");
+        verify(literal.visible);
+        mouseClick(literal);
+        tryCompare(rc, "visible", false);
+        compare(title.text, "напомни мне проверить пайплайн selfrem через 20 минут");
+        mouseClick(literal);
+        tryCompare(rc, "visible", true);
+        tryCompare(title, "activeFocus", true);
+        findChild(te, "te-checklist-add").text = "Сверить последние логи";
         keyClick(Qt.Key_Return);
         tryVerify(() => !te.opened);
         tc.made.push(id);
         const t = AppController.taskById(id);
         compare(t.title, "проверить пайплайн selfrem");
         verify(t.reminder);
+        compare(AppController.taskChecklistText(id), "- Сверить последние логи");
         const mins = (new Date(t.remindAt).getTime() - Date.now()) / 60000;
         verify(mins > 15 && mins <= 21, "not in 20 minutes: " + mins);
     }

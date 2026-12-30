@@ -12,7 +12,7 @@ MenuSeparator {
     leftPadding: Theme.spSm
     rightPadding: Theme.spSm
     contentItem: Rectangle {
-        implicitWidth: 160
+        implicitWidth: Theme.px(160)
         implicitHeight: 1
         color: Theme.border
     }

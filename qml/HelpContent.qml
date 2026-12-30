@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
+import "KeyRules.js" as KeyRules
 
 // The guide ("С чего начать", Settings → Help; Ctrl K "welcome.replay"),
 // rebuilt after dogfood 2026-10-20 #12: it was a wall of paragraphs and not
@@ -24,7 +25,8 @@ FocusScope {
 
     implicitWidth: Theme.px(760)
     implicitHeight: Theme.px(600)
-    readonly property bool compact: width < Theme.px(490)
+    readonly property bool compact: width < Theme.px(555)
+    readonly property bool shortPage: height < Theme.px(535)
     focus: true
 
     // The guide is written in both languages side by side; the one shown
@@ -45,14 +47,14 @@ FocusScope {
           keys: [ { id: "section.today", w: ["today", "сегодня"] },
                   { id: "task.new", w: ["new task", "новая задача"] },
                   { id: "palette.open", w: ["find it again", "найти снова"] } ],
-          bullets: [ ["On the first screen type “Review login tomorrow 10:00 p1 #api”.",
-                      "На первом экране введите «Проверить вход завтра 10:00 p1 #api»."],
-                     ["Check the date. Remove it with × to keep the words in the title. Press Enter to save.",
-                      "Сверьте дату. Крестик вернёт слова в название. Нажмите Enter, чтобы сохранить задачу."],
-                     ["Open the task from the confirmation to adjust the plan or add a checklist.",
-                      "Откройте задачу из уведомления о создании, чтобы изменить план или добавить чек-лист."],
-                     ["After restarting, find “Review login” by title in the command line.",
-                      "После перезапуска найдите «Проверить вход» по названию в командной строке."] ] },
+          bullets: [ ["Type “Check sign-in tomorrow at 10:00”. Check the date, then press Enter.",
+                      "Введите «Проверить вход завтра в 10:00». Сверьте дату и нажмите Enter."],
+                     ["To keep a date in the title, choose Keep as text. A lone key like PAY-211 creates a local task.",
+                      "Чтобы оставить дату в названии, нажмите «Оставить текстом». Ключ PAY-211 создаст локальную задачу."],
+                     ["Open your first undated task by its title. You can schedule it or show it on the board.",
+                      "Откройте первую задачу без даты по названию, запланируйте её или перейдите на доску."],
+                     ["You can also connect a tracker, import Markdown or try the example in a separate profile.",
+                      "В разделе «Другие способы начать» можно подключить трекер, импортировать Markdown или открыть пример в отдельном профиле."] ] },
         { anchor: "help-tasks", show: "board",
           title: ["Tasks", "Задачи"],
           line: ["The same tasks as a board or a list.",
@@ -60,10 +62,10 @@ FocusScope {
           keys: [ { id: "section.tasks", w: ["tasks", "задачи"] },
                   { id: "view.board", w: ["board", "доска"] },
                   { id: "view.timeline", w: ["list", "список"] } ],
-          bullets: [ ["Board columns are statuses; drag a card between them.",
-                      "Колонки доски — статусы, карточку можно перетащить."],
-                     ["Select a task to open it, mark it done or change its scheduled time.",
-                      "Выберите задачу, чтобы открыть её, завершить или изменить время в плане."],
+          bullets: [ ["Drag a card to move it to another column on your board.",
+                      "Перетащите карточку в нужную колонку на своей доске."],
+                     ["“Complete in Tabless” moves the task to your completed column. A tracker update needs separate confirmation.",
+                      "«Завершить в Tabless» переносит задачу в колонку выполненных. Смену статуса в трекере нужно подтвердить отдельно."],
                      ["Check your current keyboard shortcuts under Settings → Keys.",
                       "Проверьте сочетания клавиш в разделе «Настройки → Клавиши»."],
                      ["The archive is the list with is:archived.", "Архив — это список с запросом is:archived."] ] },
@@ -111,13 +113,13 @@ FocusScope {
                       "Перед импортом папки Markdown из Obsidian проверьте список файлов и вложений."] ] },
         { anchor: "help-docs", show: "docs",
           title: ["Docs", "Доки"],
-          line: ["Long documents and a reference of snippets and contacts.",
-                 "Длинные документы и справочник: сниппеты и контакты."],
+          line: ["Write a page or save a link to an existing document.",
+                 "Создайте страницу или сохраните ссылку на готовый документ."],
           keys: [ { id: "view.docs", w: ["docs", "доки"] } ],
-          bullets: [ ["Pages are a tree of markdown documents.", "Страницы — дерево markdown-документов."],
+          bullets: [ ["Pages hold Markdown text. You can nest them inside other pages.", "На страницах можно писать в Markdown. Одну страницу можно вложить в другую."],
                      ["The reference holds sections, code snippets and contact cards.",
                       "В справочнике — разделы, сниппеты кода и карточки контактов."],
-                     ["The command line searches all of it.", "Командная строка ищет по всему этому."] ] },
+                     ["Use Search and commands to find a page or reference.", "Найти страницу или запись справочника можно через «Поиск и команды»."] ] },
         { anchor: "help-people", show: "people.open",
           title: ["People", "Люди"],
           line: ["Who you need to reply to or write to.", "Кому нужно ответить или написать."],
@@ -128,16 +130,16 @@ FocusScope {
                       "Назначьте напоминание или откройте подключённую переписку Mattermost для ответа."],
                      ["Check the recipient and confirm the message. A private question stays local.",
                       "Проверьте адресата и подтвердите отправку. Личный вопрос останется в приложении."] ] },
-        { anchor: "help-search", show: "palette.open",
-          title: ["Search and the command line", "Поиск и командная строка"],
+        { anchor: "help-find", show: "palette.open",
+          title: ["Search and commands", "Поиск и команды"],
           line: ["One box for commands, tasks, notes and people.",
                  "Одно поле для команд, задач, заметок и людей."],
-          keys: [ { id: "palette.open", w: ["command line", "командная строка"] },
+          keys: [ { id: "palette.open", w: ["search and commands", "поиск и команды"] },
                   { id: "search.focus", w: ["filter the view", "фильтр вида"] } ],
           bullets: [ ["Enter part of a title or a phrase from a note. Check the profile before opening the result.",
                       "Введите часть названия или фразу из заметки. Проверьте профиль перед открытием результата."],
-                     ["Filter tasks by status:, priority:, #tag, due: or is:archived.",
-                      "Фильтруйте задачи по status:, priority:, #метке, due: или is:archived."],
+                     ["In Tasks, type remote:\"On Hold\" OR priority:P0 to find tickets on hold or with the highest priority.",
+                      "В «Задачах» введите remote:\"On Hold\" OR priority:P0. В списке останутся тикеты со статусом On Hold или с приоритетом P0."],
                      ["Save a frequently used task filter as a view.", "Сохраните частый фильтр задач как вид."] ] },
         { anchor: "help-profiles", show: "profile.open",
           title: ["Profiles", "Профили"],
@@ -146,60 +148,64 @@ FocusScope {
           keys: [ { id: "profile.open", w: ["switch", "сменить"] },
                   { id: "profile.next", w: ["next", "следующий"] },
                   { id: "profile.prev", w: ["previous", "предыдущий"] } ],
-          bullets: [ ["“Open the example” shows a separate profile with sample data.",
-                      "«Открыть пример» покажет учебные данные в отдельном профиле."],
+          bullets: [ ["Open the example to explore Tabless in a separate profile.",
+                      "Откройте пример, чтобы попробовать Tabless в отдельном профиле."],
                      ["Choose “Leave example” on Today. Your changes stay in that profile.",
                       "На экране «Сегодня» выберите «Выйти из примера». Изменения сохранятся в профиле с примером."],
-                     ["Use “Switch profile” in the command line to return to another workspace.",
-                      "Команда «Сменить профиль» открывает выбор рабочего пространства."],
+                     ["To change profiles, select the profile name in the sidebar.",
+                      "Чтобы сменить профиль, нажмите на его название в боковой панели."],
                      ["Before deleting a profile, export its JSON in Settings → Data and check the attachments.",
                       "Перед удалением профиля экспортируйте JSON в разделе «Настройки → Данные» и проверьте вложения."] ] },
         { anchor: "help-integrations", show: "settings:integrations",
           title: ["Trackers", "Трекеры"],
-          line: ["Issues from GitHub, GitLab, Jira and others, as cards in your profile.",
-                 "Задачи из GitHub, GitLab, Jira и других — карточками в профиле."],
+          line: ["Bring issues from Jira, GitLab and GitHub onto your board.",
+                 "Добавьте на доску тикеты из Jira, GitLab и GitHub."],
           keys: [ { id: "sync.all", w: ["sync", "синхронизировать"] } ],
-          bullets: [ ["Choose the service in Settings → Trackers. Check the company server address before signing in.",
-                      "В «Настройки → Трекеры» выберите сервис и проверьте адрес сервера компании до входа."],
+          bullets: [ ["In Settings → Trackers, select the service. Check the server address before signing in.",
+                      "В разделе «Настройки → Трекеры» выберите сервис. Перед входом проверьте адрес сервера."],
                      ["Choose the profile and project scope. Check the last successful refresh.",
                       "Выберите профиль и область загрузки. Сверьте время последнего успешного обновления."],
-                     ["Writes are off by default. Allow actions separately, even with a token that permits writes.",
-                      "По умолчанию запись выключена. Даже с правами токена разрешите нужные действия отдельно."],
-                     ["A local change can precede a server refusal. Check the service response.",
-                      "Сервер может отклонить локальное изменение. Проверьте ответ сервиса."] ] },
+                     ["Read-only by default. Allow comments to reply in threads or reviews to approve changes.",
+                      "По умолчанию доступно чтение. Для ответов разрешите комментарии, для одобрения изменений — ревью."],
+                     ["Check the account and destination before confirming. Wait for the service to confirm the change.",
+                      "Перед отправкой проверьте, от чьего имени и куда уйдут изменения. Дождитесь подтверждения сервера."] ] },
         { anchor: "help-git", show: "settings:git",
           title: ["Git", "Git"],
           line: ["Switch a branch and its task comes up.", "Переключили ветку — её задача уже под рукой."],
           keys: [],
-          bullets: [ ["Pick the repositories in Settings → Git.", "Репозитории выбираются в Настройки → Git."],
-                     ["Check the pull request status on the linked task.",
-                      "Посмотрите статус пул-реквеста в связанной задаче."],
+          bullets: [ ["Select your repositories in Settings → Git.", "Выберите репозитории в разделе «Настройки → Git»."],
+                     ["Open Changes or Discussions from a linked task. Select a line number in a discussion to see the code.",
+                      "В связанной задаче откройте «Изменения» или «Обсуждения». Нажмите на номер строки в обсуждении, чтобы перейти к коду."],
                      ["When offered a status change, review the task before accepting it.",
                       "Если приложение предложит сменить статус, проверьте задачу перед подтверждением."] ] },
         { anchor: "help-retro", show: "retro.open",
           title: ["Retrospective", "Ретроспектива"],
-          line: ["Your quarter, half-year or year: heatmap, focus vs meetings and a Brag Doc.",
-                 "Квартал, полгода или год: карта активности, код и встречи, Brag Doc."],
+          line: ["Review your activity, time in focus and meetings, and a summary of your achievements.",
+                 "Карта активности, время в фокусе и на встречах, отчёт о достижениях."],
           keys: [ { id: "retro.open", w: ["open retro", "открыть ретро"] },
                   { id: "recap.open", w: ["weekly recap", "итоги недели"] } ],
-          bullets: [ ["Switch Quarter, Half-year, Year or All time; view your 365-day heatmap.",
-                      "Переключайте квартал, полгода, год или всё время и смотрите карту за 365 дней."],
-                     ["Tracks focus vs meetings, estimate calibration and task cycle time.",
-                      "Считает код против встреч, точность оценок и cycle time задач."],
+          bullets: [ ["Choose a quarter, six months, a year or all time to see your work for that period.",
+                      "Выберите квартал, полгода, год или всё время, чтобы посмотреть итоги за этот период."],
+                     ["Compare focus time with time in meetings. See how long tasks took compared with your estimates.",
+                      "Сравните время в фокусе и на встречах. Посмотрите, сколько заняли задачи и где разошлись план и факт."],
                      ["Copy or save a Markdown Brag Document for 1:1 and performance reviews.",
-                      "Копирует или сохраняет Markdown Brag Document для 1:1 и ревью."] ] },
+                      "Сохраните отчёт о достижениях в Markdown для встречи с руководителем или оценки работы."] ] },
         { anchor: "help-devtools", show: "devtools.open",
           title: ["Dev utilities", "Утилиты разработчика"],
-          line: ["Convert a value locally. Enable Dev utilities in Settings to use the quick window.",
-                 "Преобразуйте значение локально. Для быстрого окна включите утилиты в настройках."],
+          line: ["Calculate and convert values in a local window.",
+                 "Расчёты и преобразования в отдельном окне на вашем компьютере."],
           keys: [ { id: "devtools.open", w: ["quick window", "окно утилит"] },
-                  { id: "palette.open", w: ["command line", "командная строка"] } ],
-          bullets: [ ["Paste a Unix timestamp, hex number, Base64 value or URL into the utility.",
-                      "Вставьте Unix-время, шестнадцатеричное число, Base64 или URL в окно утилит."],
-                     ["Check the result before copying it. Do not paste private access tokens.",
-                      "Перед копированием проверьте результат. Не вставляйте секретные токены доступа."] ] },
+                  { id: "palette.open", w: ["search and commands", "поиск и команды"] } ],
+          bullets: [ ["Pick an example or type a value such as 1 MiB, 0xff or a Unix timestamp.",
+                      "Выберите пример или введите 1 MiB, 0xff или метку времени Unix."],
+                     ["Try b64 Tabless for Base64, urld a%20b for URL decoding, or uuid for a new ID.",
+                      "Попробуйте b64 Tabless для Base64, urld a%20b для URL или uuid для нового ID."],
+                     ["Click a result to copy it, or select it with the arrow keys and press Enter.",
+                      "Щёлкните по результату, чтобы скопировать его, или выберите стрелками и нажмите Enter."],
+                     ["Check what you paste. The window does not verify signatures.",
+                      "Перед вставкой уберите секретные данные. Окно не проверяет подписи."] ] },
         { anchor: "help-debug-memory", show: "palette.open",
-          title: ["Error memory and debug log", "Память граблей и отладка"],
+          title: ["Similar errors and debug log", "Похожие ошибки и журнал отладки"],
           line: ["Find errors you solved before and keep hypotheses right on the task.",
                  "Ищите ошибки, которые уже чинили, и ведите гипотезы прямо в задаче."],
           keys: [ { id: "palette.open", w: ["search error", "найти ошибку"] },
@@ -259,8 +265,10 @@ FocusScope {
                  "Опишите ошибку и уберите из отчёта закрытые данные перед отправкой."],
           keys: [ { id: "app.report", w: ["feedback", "обратная связь"] },
                   { id: "app.quit", w: ["quit", "выйти"] } ],
-          bullets: [ ["“Show” opens the report form. You choose whether to share it.",
-                      "«Показать» откроет форму отчёта. Вы сами решите, отправлять ли его."],
+          bullets: [ ["“Show” opens the form. Review any logs or task titles before sharing them.",
+                      "«Показать» откроет форму отчёта. Проверьте содержимое журналов и названия задач перед отправкой."],
+                     ["Open GitHub puts the draft in the URL. Publish the issue on GitHub when you are ready.",
+                      "«Открыть GitHub» передаст черновик в адресе страницы. Опубликовать его можно на самом GitHub."],
                      ["If closing the window leaves Tabless in the tray, use Quit to stop the app.",
                       "Если при закрытии окна Tabless остаётся в трее, завершите работу командой выхода."] ] }
     ]
@@ -279,6 +287,7 @@ FocusScope {
                           || (p.anchor === "help-debug-memory" && tools.errorMemory === false && tools.debugLog === false);
             const keys = disabled ? [] : p.keys.map((k) => ({
                 keys: k.id ? (hasBindings ? root.kbd(k.id) : "") : k.k,
+                sequence: k.id && hasBindings ? AppController.shortcutFor(k.id) : k.k || "",
                 word: ru ? k.w[1] : k.w[0]
             })).filter((k) => k.keys.length > 0);
             const hay = [p.title[0], p.title[1], p.line[0], p.line[1]]
@@ -300,12 +309,13 @@ FocusScope {
     // The contents: {anchor, label}.
     readonly property var tocModel: sections.map((s) => ({ anchor: s.anchor, label: s.title }))
 
-    property string query: ""
+    property alias query: searchField.text
+    readonly property var keyFilter: KeyRules.keyFilter(root.query)
+    readonly property var words: root.query.toLowerCase().replace(/ё/g, "е").split(/\s+/).filter(Boolean)
     // Every word of the query, in any order (as Settings search reads it).
     function matches(s) {
-        const words = root.query.toLowerCase().replace(/ё/g, "е").split(/\s+/).filter((w) => w.length > 0);
-        for (const w of words) if (s.hay.indexOf(w) < 0) return false;
-        return true;
+        if (root.keyFilter && KeyRules.filterMatches(root.keyFilter, s.keys.map(key => key.sequence))) return true;
+        return root.words.every(word => s.hay.includes(word));
     }
     readonly property var visibleSections: sections.filter((s) => root.matches(s))
     readonly property bool nothingFound: visibleSections.length === 0
@@ -335,7 +345,9 @@ FocusScope {
     // Open on a part (or the top), search cleared, the contents focused.
     function reset(anchor) {
         root.query = "";
-        root.currentAnchor = anchor && anchor.length > 0 ? anchor : (sections.length > 0 ? sections[0].anchor : "");
+        const target = anchor === "help-search" ? "help-find" : anchor;
+        root.currentAnchor = sections.some(section => section.anchor === target)
+            ? target : (sections.length > 0 ? sections[0].anchor : "");
         toc.forceActiveFocus();
         Qt.callLater(() => root.scrollToAnchor(root.currentAnchor));
     }
@@ -347,10 +359,8 @@ FocusScope {
         if (!name || name.length === 0) { content.contentY = 0; return; }
         const target = root._sectionItem(name);
         if (!target || !target.visible) return;
-        root._driving = true;
         const p = target.mapToItem(contentCol, 0, 0);
         content.contentY = Math.max(0, Math.min(p.y, content.contentHeight - content.height));
-        root._driving = false;
     }
     // Step the contents' cursor and bring the part into view.
     function move(step) {
@@ -365,6 +375,7 @@ FocusScope {
     function page(dir) {
         const maxY = Math.max(0, content.contentHeight - content.height);
         content.contentY = Math.max(0, Math.min(maxY, content.contentY + dir * content.height * 0.9));
+        root._followScroll();
     }
     // Enter: the part's screen, if it has one.
     function openCurrent() {
@@ -374,7 +385,6 @@ FocusScope {
         if (s.show.length > 0) root.showRequested(s.show);
     }
 
-    property bool _driving: false
     function _sectionItem(name) {
         for (let i = 0; i < partsRep.count; i++) {
             const it = partsRep.itemAt(i);
@@ -385,7 +395,10 @@ FocusScope {
     function _scrollToCurrent() { root.scrollToAnchor(root.currentAnchor); }
     // Scrolling the text moves the contents' cursor to the part at the top.
     function _followScroll() {
-        if (root._driving) return;
+        if (content.atYEnd && !content.atYBeginning && root.visibleSections.length) {
+            root.currentAnchor = root.visibleSections[root.visibleSections.length - 1].anchor;
+            return;
+        }
         let best = "";
         for (let i = 0; i < partsRep.count; i++) {
             const it = partsRep.itemAt(i);
@@ -396,6 +409,10 @@ FocusScope {
     }
 
     // "/" and Ctrl+F search from anywhere in the guide; Esc clears, then closes.
+    Keys.onShortcutOverride: event => {
+        if (!searchField.inputMethodComposing && (event.key === Qt.Key_Escape
+                || (event.key === Qt.Key_F && event.modifiers & Qt.ControlModifier))) event.accepted = true;
+    }
     Keys.onPressed: (event) => {
         if (searchField.inputMethodComposing) return;
         if ((event.key === Qt.Key_F && (event.modifiers & Qt.ControlModifier))
@@ -403,6 +420,7 @@ FocusScope {
             root.focusSearch();
             event.accepted = true;
         } else if (event.key === Qt.Key_Escape) {
+            if (event.isAutoRepeat) { event.accepted = true; return; }
             if (root.query.length > 0) {
                 root.query = "";
                 toc.forceActiveFocus();
@@ -444,12 +462,15 @@ FocusScope {
 
         // Title and the search field, as Settings has them.
         GridLayout {
-            columns: root.compact ? 1 : 3
+            columns: root.compact ? 2 : 3
             Layout.fillWidth: true
             columnSpacing: Theme.spLg
             rowSpacing: Theme.spSm
             Text {
                 objectName: "help-title"
+                Layout.row: 0
+                Layout.column: 0
+                Layout.fillWidth: true
                 textFormat: Text.PlainText
                 text: root.tr2("Getting started", "С чего начать")
                 color: Theme.text
@@ -459,8 +480,10 @@ FocusScope {
                 Accessible.role: Accessible.Heading
                 Accessible.name: text
             }
-            Item { Layout.fillWidth: true; visible: !root.compact }
             Rectangle {
+                Layout.row: root.compact ? 1 : 0
+                Layout.column: root.compact ? 0 : 1
+                Layout.columnSpan: root.compact ? 2 : 1
                 Layout.preferredWidth: Theme.px(260)
                 Layout.fillWidth: root.compact
                 Layout.preferredHeight: Theme.px(30)
@@ -474,15 +497,13 @@ FocusScope {
                     ContextMenu.menu: TextEditMenu { editor: searchField }
                     anchors.fill: parent
                     leftPadding: Theme.spLg
-                    rightPadding: slashHint.visible ? slashHint.width + Theme.spMd : Theme.spMd
+                    rightPadding: (slashHint.visible ? slashHint.width : resetSearch.visible ? resetSearch.width : 0) + Theme.spMd
                     verticalAlignment: TextInput.AlignVCenter
                     placeholderText: root.tr2("Search the guide", "Поиск по справке")
                     color: Theme.text
                     placeholderTextColor: Theme.textDim
                     background: Item {}
                     font.pixelSize: Theme.fsSm
-                    text: root.query
-                    onTextChanged: root.query = text
                     Accessible.name: placeholderText
                     // Enter or ↓: into the contents, on the first part found.
                     function focusResult() {
@@ -498,6 +519,7 @@ FocusScope {
                     }
                     Keys.onEscapePressed: (event) => {
                         if (inputMethodComposing) { event.accepted = false; return; }
+                        if (event.isAutoRepeat) { event.accepted = true; return; }
                         if (text.length > 0) root.query = "";
                         else root.closeRequested();
                         event.accepted = true;
@@ -511,22 +533,47 @@ FocusScope {
                     visible: !searchField.activeFocus && root.query.length === 0
                     keys: "/"
                 }
+                IconButton {
+                    id: resetSearch
+                    objectName: "help-search-clear"
+                    visible: !!root.query.length
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.spXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    label: I18n.t("settings.search.clear")
+                    glyph: "×"
+                    onActivated: {
+                        searchField.clear();
+                        root.focusSearch();
+                    }
+                }
+            }
+            IconButton {
+                objectName: "help-close"
+                Layout.row: 0
+                Layout.column: root.compact ? 1 : 2
+                Layout.preferredWidth: Theme.px(26)
+                Layout.preferredHeight: Theme.px(26)
+                label: I18n.t("common.close")
+                glyph: "×"
+                onActivated: root.closeRequested()
             }
         }
 
         GridLayout {
-            columns: root.compact ? 1 : 2
+            columns: root.compact || root.nothingFound ? 1 : 2
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.topMargin: Theme.spXl
-            columnSpacing: Theme.sp2xl
+            Layout.topMargin: root.shortPage ? Theme.spMd : Theme.spXl
+            columnSpacing: root.shortPage ? Theme.spLg : Theme.sp2xl
             rowSpacing: Theme.spMd
 
             // ── Contents ──
             FocusScope {
                 id: toc
                 objectName: "help-toc"
-                Layout.preferredWidth: Theme.px(190)
+                visible: !root.nothingFound
+                Layout.preferredWidth: Theme.px(root.width > Theme.px(845) ? 238 : 195)
                 Layout.preferredHeight: root.compact ? Math.min(Theme.px(84), tocFlick.contentHeight) : -1
                 Layout.fillHeight: !root.compact
                 Layout.fillWidth: root.compact
@@ -566,7 +613,7 @@ FocusScope {
                                 readonly property bool current: modelData.anchor === root.currentAnchor
                                 objectName: "help-toc-" + modelData.anchor
                                 width: tocCol.width
-                                height: Theme.px(28)
+                                height: Math.max(Theme.px(28), tocLabel.implicitHeight + 2 * Theme.spSm)
                                 radius: Theme.radiusMd
                                 color: tocCA.hovered ? Theme.panel : "transparent"
                                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -583,7 +630,7 @@ FocusScope {
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsMd
                                     font.weight: tocRow.current ? Theme.fwHeading : Theme.fwBody
-                                    elide: Text.ElideRight
+                                    wrapMode: Text.Wrap
                                     CursorBar {
                                         shown: tocRow.current
                                         anchors.left: parent.left
@@ -592,7 +639,11 @@ FocusScope {
                                     }
                                 }
                                 // The contents' keyboard cursor, while it has the keys.
-                                FocusRing { target: toc; visible: toc.activeFocus && tocRow.current }
+                                FocusRing {
+                                    anchors.margins: 0
+                                    haloInside: true
+                                    visible: toc.activeFocus && tocRow.current && AppController.keyboardNavigation
+                                }
                                 ClickArea {
                                     id: tocCA
                                     activeFocusOnTab: false
@@ -622,12 +673,17 @@ FocusScope {
                 contentWidth: width
                 contentHeight: contentCol.implicitHeight + Theme.sp3xl
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ThinScrollBar {}
-                onContentYChanged: root._followScroll()
+                ScrollBar.vertical: ThinScrollBar { id: readerBar }
+                // Reflow after End may briefly clamp contentY to a previous
+                // section, especially on a short screen. Follow the reader's
+                // own scroll, never a layout correction.
+                onContentYChanged: if (moving || readerBar.pressed) root._followScroll()
+                onMovementEnded: root._followScroll()
 
                 ColumnLayout {
                     id: contentCol
-                    width: content.width - Theme.spLg
+                    x: Theme.inset
+                    width: Math.max(0, content.width - Theme.spLg - Theme.inset)
                     spacing: Theme.sp2xl
 
                     Repeater {
@@ -711,15 +767,20 @@ FocusScope {
                                 ClickArea {
                                     id: showCA
                                     label: showLink.text + " " + part.modelData.title
-                                    onKeyboardFocusedChanged: {
-                                        if (!keyboardFocused || !showLink.visible) return;
+                                    role: Accessible.Link
+                                    onActiveFocusChanged: {
+                                        if (!activeFocus || !showLink.visible) return;
                                         const y = showLink.mapToItem(contentCol, 0, 0).y;
-                                        if (y < content.contentY || y + showLink.height > content.contentY + content.height) {
-                                            content.contentY = Math.max(0, y + showLink.height - content.height + Theme.spSm);
-                                        }
+                                        const maxY = Math.max(0, content.contentHeight - content.height);
+                                        content.contentY = Math.max(0, Math.min(maxY, y - Theme.spSm,
+                                            Math.max(content.contentY, y + showLink.height - content.height + Theme.spSm)));
+                                        root.currentAnchor = part.modelData.anchor;
                                     }
                                     showTip: false
-                                    onActivated: root.showRequested(part.modelData.show)
+                                    onActivated: {
+                                        root.currentAnchor = part.modelData.anchor;
+                                        root.showRequested(part.modelData.show);
+                                    }
                                 }
                             }
                         }
@@ -732,8 +793,7 @@ FocusScope {
                         Layout.topMargin: Theme.sp2xl
                         compact: true
                         title: root.tr2("Nothing found", "Ничего не нашлось")
-                        line: root.tr2("Try another word, or Esc to clear the search.",
-                                       "Попробуйте другое слово или Esc, чтобы сбросить поиск.")
+                        line: I18n.t("settings.search.emptyLine")
                     }
                 }
             }

@@ -3,13 +3,8 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 import TodoCpp
 
-// The storage line (X/N-Err-Storage, R2-037): the one place Tabless insists,
-// because data is at stake. A full-width line over the content for as long
-// as the last save did not land, state.json cannot be read, or it was
-// written by a newer Tabless — never put away by itself and never by the user
-// while the problem lasts. A write failure keeps retrying every 30 s; the
-// one button saves the whole state elsewhere meanwhile. What startup found
-// in a damaged file is the DamagedFileDialog, not this line.
+// The last save failed, or the data file was unavailable at launch.
+// One way out per state. Never replace local edits by retrying a read.
 Item {
     id: banner
     objectName: "storage-banner"
@@ -17,6 +12,18 @@ Item {
     // Bound to the controller; a test or a preview can set them by hand.
     property string state_: AppController.storageState
     property string reason: AppController.storageReason
+    property var recovery: AppController.storageRecovery
+    readonly property bool needsCopy: recovery.edited && (!recovery.key || state_ === "tooNew")
+
+    function chooseCopy() {
+        if (!recovery.busy && !copyDialog.visible) copyDialog.open();
+    }
+
+    onRecoveryChanged: {
+        if (confirmReload && confirmReload.visible && confirmReload.copyKey !== recovery.key)
+            confirmReload.close();
+    }
+
     readonly property bool shown: state_ === "writeFailed" || state_ === "unreadable" || state_ === "tooNew"
 
     visible: shown
@@ -35,71 +42,140 @@ Item {
         border.width: 1
         border.color: Style.urgency ? Theme.danger : Theme.borderStrong
 
-        RowLayout {
+        GridLayout {
             id: row
+            readonly property bool stacked: width < Theme.px(500)
+            columns: stacked ? 1 : 3
             anchors.fill: parent
+            anchors.topMargin: Theme.spMd
+            anchors.bottomMargin: Theme.spMd
             anchors.leftMargin: Theme.spLg
             anchors.rightMargin: Theme.spMd
-            spacing: Theme.spLg
+            columnSpacing: Theme.spLg
+            rowSpacing: Theme.spSm
 
             Icon {
+                visible: !row.stacked
                 Layout.alignment: Qt.AlignVCenter
                 name: "info"
                 color: Style.urgency ? Theme.danger : Theme.text
             }
-            Text {
-                objectName: "storage-banner-title"
-                Layout.alignment: Qt.AlignVCenter
-                text: banner.state_ === "writeFailed"
-                      ? (banner.reason.length > 0
-                         ? I18n.t("storage.strip.title").arg(banner.reason)
-                         : I18n.t("storage.strip.unwritable"))
-                      : I18n.t("storage.strip.readOnly")
-                textFormat: Text.PlainText
-                color: Theme.text
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
-                font.weight: Theme.fwTitle
-            }
-            Text {
-                objectName: "storage-banner-text"
+            GridLayout {
                 Layout.fillWidth: true
-                Layout.alignment: Qt.AlignVCenter
-                text: banner.state_ === "writeFailed" ? I18n.t("storage.strip.detail") : AppController.storageMessage
-                textFormat: Text.PlainText
-                color: Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
-                // Never elided: the end says which backup is shown (PLAT-8).
-                wrapMode: Text.WordWrap
+                columns: width < title.implicitWidth + detail.implicitWidth + Theme.spMd ? 1 : 2
+                columnSpacing: Theme.spMd
+                rowSpacing: Theme.sp2xs
+                Text {
+                    id: title
+                    objectName: "storage-banner-title"
+                    // The initial read error already identifies read-only mode.
+                    visible: banner.state_ === "writeFailed" || banner.recovery.edited
+                    Layout.fillWidth: parent.columns === 1
+                    text: banner.state_ === "writeFailed"
+                          ? (banner.reason.length > 0
+                             ? I18n.t("storage.strip.title").arg(banner.reason)
+                             : I18n.t("storage.strip.unwritable"))
+                          : I18n.t("storage.strip.readOnly")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: Theme.text
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    font.weight: Theme.fwTitle
+                }
+                Text {
+                    id: detail
+                    objectName: "storage-banner-text"
+                    Layout.fillWidth: true
+                    text: banner.recovery.key ? I18n.t("storage.recovery.saved")
+                          : banner.state_ === "writeFailed" ? I18n.t("storage.strip.detail")
+                          : banner.needsCopy ? I18n.t("storage.recovery.saveFirst")
+                          : AppController.storageMessage
+                    textFormat: Text.PlainText
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    // The end says which backup is shown (PLAT-8).
+                    wrapMode: Text.Wrap
+                }
             }
             PillButton {
                 objectName: "storage-banner-copy"
-                visible: banner.state_ === "writeFailed"
+                Layout.alignment: row.stacked ? Qt.AlignLeft : Qt.AlignVCenter
+                visible: banner.state_ === "writeFailed" || banner.needsCopy
+                enabled: !banner.recovery.busy
                 text: I18n.t("storage.strip.saveCopy")
                 primary: true
                 solid: Style.fills
                 small: true
-                onClicked: copyDialog.open()
+                onClicked: banner.chooseCopy()
             }
             PillButton {
+                id: retry
                 objectName: "storage-banner-retry"
-                visible: banner.state_ === "unreadable"
-                text: I18n.t("storage.retry")
+                Layout.alignment: row.stacked ? Qt.AlignLeft : Qt.AlignVCenter
+                visible: banner.state_ === "unreadable" && !banner.needsCopy
+                enabled: !banner.recovery.busy
+                text: I18n.t(banner.recovery.key ? "storage.recovery.reload" : "storage.retry")
                 primary: true
                 solid: Style.fills
                 small: true
-                onClicked: AppController.retryStorage()
+                onClicked: {
+                    if (!banner.recovery.key) {
+                        AppController.retryStorage();
+                        return;
+                    }
+                    confirmReload.copyKey = banner.recovery.key;
+                    confirmReload.copyPath = banner.recovery.path;
+                    confirmReload.open();
+                }
             }
         }
+    }
+
+    SmallDialog {
+        id: confirmReload
+        objectName: "storage-reload-confirmation"
+        property string copyKey: ""
+        property string copyPath: ""
+        title: I18n.t("storage.recovery.reloadTitle")
+        fact: I18n.t("storage.recovery.reloadBody").arg(copyPath)
+        onOpened: cancelReload.forceActiveFocus(Qt.TabFocusReason)
+        onClosed: {
+            copyKey = "";
+            copyPath = "";
+            if (retry.visible && retry.enabled) retry.forceActiveFocus(Qt.TabFocusReason);
+        }
+        buttons: [
+            PillButton {
+                id: cancelReload
+                objectName: "storage-reload-cancel"
+                text: I18n.t("common.cancel")
+                onClicked: confirmReload.close()
+            },
+            PillButton {
+                objectName: "storage-reload-accept"
+                text: I18n.t("storage.recovery.reload")
+                enabled: !banner.recovery.busy && !!confirmReload.copyKey
+                         && banner.recovery.key === confirmReload.copyKey
+                onClicked: {
+                    const proof = confirmReload.copyKey;
+                    confirmReload.close();
+                    AppController.retryStorage(proof);
+                }
+            }
+        ]
     }
 
     FileDialog {
         id: copyDialog
         fileMode: FileDialog.SaveFile
-        nameFilters: ["Tabless (*.json)", "All files (*)"]
+        // Existing files are always refused, including the original state file.
+        // The flag is inherited from QFileDialogOptions and missing from Qt 6.9's QML type file.
+        options: FileDialog.DontConfirmOverwrite // qmllint disable missing-property
+        nameFilters: ["Tabless (*.json)"]
         defaultSuffix: "json"
-        title: I18n.t("storage.strip.saveCopy")
+        title: I18n.t("storage.recovery.copyTitle")
         onAccepted: AppController.saveStateCopyTo(selectedFile)
     }
 }

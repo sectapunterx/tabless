@@ -150,6 +150,8 @@ TestCase {
         const ru = Idx.build(I18n, I18n.lang, [], AppController.shortcuts);
         const enName = ru.filter(it => it.id === "shortcuts:key:palette.open")[0].titleEn;
         verify(enName.length > 0);
+        for (const phrase of ["Command line", "Command palette", "Командная строка"])
+            verify(Idx.search(ru, phrase).some(it => it.id === "shortcuts:key:palette.open"), phrase);
         verify(Idx.search(ru, enName).some(it => it.id === "shortcuts:key:palette.open"), "the English name in a Russian UI");
         AppController.language = "en";
         // The key in the scheme that is on: Del finds the note's delete in Classic.
@@ -182,9 +184,12 @@ TestCase {
         AppController.currentView = "settings";
         tryVerify(function () { return byName("settings-keys-search") !== null; }, 3000);
         const field = byName("settings-keys-search");
-        field.text = "Command line";
-        wait(50);
-        verify(byName("settings-key-palette.open") !== null, "found by the English name");
+        for (const phrase of ["Command line", "Командная строка", "Search and commands", "Быстрая заметка"]) {
+            field.text = phrase;
+            wait(50);
+            const id = phrase === "Быстрая заметка" ? "quick-capture-notes" : "palette.open";
+            verify(byName("settings-key-" + id) !== null, "found by " + phrase);
+        }
         field.text = "ctrl k";
         wait(50);
         verify(byName("settings-key-palette.open") !== null, "found by the key");

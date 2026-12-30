@@ -43,7 +43,8 @@ TestCase {
         compare(login.font.family, Theme.fontMono);
         const date = findChild(first, "task-doc-comment-date");
         verify(date.visible && date.text.length > 0);
-        verify(date.x > login.x, "the date is not after the name");
+        verify(date.text.includes(I18n.fmtTime(at)));
+        verify(date.mapToItem(first, 0, 0).x > login.mapToItem(first, 0, 0).x, "the date is not after the name");
         // No picture: the initials, on the quiet grey.
         compare(findChild(first, "task-doc-comment-initials").text, "PB");
         verify(!findChild(first, "task-doc-comment-avatar-pic").visible);
@@ -74,6 +75,10 @@ TestCase {
         verify(!findChild(card, "task-doc-comment-login").visible, "the login is not shown beside the address");
         verify(email.x > findChild(card, "task-doc-comment-author").x);
 
+        c.width = Theme.px(312);
+        waitForRendering(c);
+        verify(email.visible, "the second line frees space for the address");
+        verify(email.mapToItem(card, email.width, 0).x <= card.width + 1);
         c.width = 230;
         waitForRendering(c);
         verify(!email.visible, "the address gave way first");
@@ -89,8 +94,10 @@ TestCase {
         waitForRendering(c);
         const body = findChild(findChild(c, "task-doc-comment-0"), "task-doc-comment-body");
         verify(body.text.indexOf("person:z.unknownson") >= 0);
-        c.followBodyLink("person:z.unknownson");
-        verify(c._personEditor !== null, "no offer to add them");
+        const pos = body.positionToRectangle(7);
+        compare(body.linkAt(pos.x + 1, pos.y + pos.height / 2), "person:z.unknownson");
+        mouseClick(body, pos.x + 1, pos.y + pos.height / 2);
+        tryVerify(() => c._personEditor !== null, 1500, "no offer to add them");
         tryCompare(c._personEditor, "opened", true);
         compare(c._personEditor.draft.name, "Zed Unknownson");
         compare(c._personEditor.draft.login, "z.unknownson");
@@ -127,5 +134,298 @@ TestCase {
         compare(String(findChild(c, "task-doc-comment-0").color), String(Theme.taskCommentMine));
         compare(findChild(c, "task-doc-comment-1").color.a, 0, "a card around someone else's comment");
         verify(Theme.taskCommentMine.a > 0 && Theme.taskCommentMine.a < 0.1, "mine is more than a tint");
+    }
+
+    // No network, clipboard, browser or task data. The stand-in records
+    // individual reads and the exact message that crossed the publish gate.
+    Component {
+        id: fakeComponent
+        QtObject {
+            property string activeProfileId: "work"
+            property string account: "payments"
+            property string address: "https://jira.example.test/browse/PAY-211"
+            property var appSettings: ({integrations:{jira:{connected:true,profileId:"work"}}})
+            property var disabledTrackers: []
+            property var pausedFeatures: []
+            property bool allowed: false
+            property int mrRevision: 0
+            property var cache: ({})
+            property bool stale: false
+            property var requests: []
+            property var drafts: ({})
+            property var published: []
+            property string route: ""
+            property string copied: ""
+            property var contacts: []
+            property string direct: ""
+            property string openedContact: ""
+            function personIdForAuthor(login, email, name, task) { return direct; }
+            function trackerAuthorOptions(task, login, email, name) { return {scope: account, choices: contacts}; }
+            function openPersonCard(id) { openedContact = id; }
+            signal activeProfileChanged()
+            signal aboutToChangeActiveNote()
+            signal ticketCommentPosted(string id, bool sent, string message)
+            signal trackerImagesChanged()
+            signal ticketCommentsLoaded(string id, var comments, string error)
+            signal ticketCommentPageLoaded(string id, int cursor, var page, string error)
+            function taskById(id) { return {externalProvider:"jira",externalUrl:address}; }
+            function taskTrackerConnection(id) { return {active:activeProfileId === "work"}; }
+            function taskInput(id, field) {
+                return {taskId:id,field:field,owner:account,kind:"issue",address:address,
+                    value:drafts[activeProfileId + "." + id] || ""};
+            }
+            function saveTaskInput(id, original, value) {
+                if (original.owner !== account || original.taskId !== id || original.address !== address) return false;
+                drafts[activeProfileId + "." + id] = value;
+                ++mrRevision;
+                return true;
+            }
+            function ticketComments(id) { return cache; }
+            function ticketCommentsStale(id) { return stale; }
+            function fetchTicketComments(id, cursor) { requests = requests.concat([cursor]); }
+            function canPostTicketComment(id) { return allowed; }
+            function postingTicketComment(id) { return false; }
+            function ticketCommentPreview(id) {
+                if (!allowed) return {};
+                return {key:account + "." + id,profile:activeProfileId,account:account,url:address,head:"",body:taskInput(id,"comment").value};
+            }
+            function postTicketComment(id, payload) { published = published.concat([payload]); }
+            function clearTaskCommentDraft(id) { saveTaskInput(id,taskInput(id,"comment"),""); }
+            function copyCommentDraft(id) { copied = taskInput(id,"comment").value; }
+            function trackerSettingsRequested(provider, row) { route = provider + "|" + row; }
+        }
+    }
+    function makeFixture(type) {
+        const box = createTemporaryQmlObject("import TodoCpp; " + type + " { width: 540; trackerName: \"Jira\" }", host);
+        box.api = createTemporaryObject(fakeComponent, box);
+        if (type === "TaskCommentDraft") {
+            box.providerId = "jira";
+            box.ticketKey = "PAY-211";
+        }
+        box.taskId = "pay";
+        return box;
+    }
+
+    function test_shared_login_requires_an_explicit_contact() {
+        const c = make([
+            {author:"Anna One", login:"anna", email:"one@example.test", body:"one"},
+            {author:"Anna Two", login:"anna", email:"two@example.test", body:"two"},
+            {author:"Anna Two", login:"anna", email:"two@example.test", body:"three"}
+        ]);
+        c.openMention("ANNA");
+        const choose = findChild(c, "comment-author-choose");
+        tryCompare(choose, "opened", true);
+        verify(c._personEditor === null);
+        const picker = findChild(choose, "comment-author-list");
+        compare(picker.count, 2);
+        compare(picker.currentIndex, -1);
+        const open = findChild(choose, "comment-author-open");
+        verify(!open.enabled);
+        picker.currentIndex = 1;
+        open.clicked();
+        tryVerify(() => c._personEditor && c._personEditor.opened);
+        compare(c._personEditor.draft.email, "two@example.test");
+        c._personEditor.close();
+    }
+
+    function test_weak_matches_offer_separate_contacts_and_check_for_replacements() {
+        const c = makeFixture("TaskTrackerComments");
+        const fake = c.api;
+        const existing = {id:"local-anna", author:"Anna Lee", role:"QA", email:"", login:""};
+        fake.contacts = [existing];
+        fake.cache = {comments:[{author:"Anna Lee", login:"anna", body:"Hello"}]};
+        c.reload();
+        const pick = findChild(c, "comment-author-choose");
+        c.openAuthor("anna", "anna@work.example", "Anna Lee");
+        tryCompare(pick, "opened", true);
+        compare(fake.openedContact, "");
+        verify(!c._personEditor);
+        const open = findChild(pick, "comment-author-open");
+        verify(open.enabled);
+        fake.contacts = [Object.assign({}, existing, {email:"other@example.test"})];
+        open.clicked();
+        tryCompare(pick, "visible", false);
+        compare(fake.openedContact, "", "do not open a changed contact");
+        fake.contacts = [existing];
+        c.openAuthor("anna", "anna@work.example", "Anna Lee");
+        tryCompare(pick, "opened", true);
+        open.clicked();
+        tryCompare(fake, "openedContact", "local-anna");
+        fake.openedContact = "";
+        c.openAuthor("anna", "anna@work.example", "Anna Lee");
+        tryCompare(pick, "opened", true);
+        findChild(pick, "comment-author-new").clicked();
+        tryVerify(() => c._personEditor && c._personEditor.opened);
+        compare(fake.openedContact, "");
+        compare(c._personEditor.draft._trackerAuthorScope, fake.account);
+        compare(c._personEditor.draft._editorOrigin, c.taskId);
+        compare(c._personEditor.draft.email, "anna@work.example");
+        c._personEditor.close();
+        tryCompare(c._personEditor, "visible", false);
+        fake.direct = "known-account";
+        c.openAuthor("anna", "anna@work.example", "Anna Lee");
+        compare(fake.openedContact, "known-account");
+        verify(!pick.visible);
+    }
+
+    function test_failed_first_read_can_retry_and_older_pages_keep_different_authors() {
+        const c = makeFixture("TaskTrackerComments");
+        const fake = c.api;
+        fake.stale = true;
+        c.active = true;
+        tryCompare(c, "_loading", true);
+        fake.ticketCommentsLoaded("pay", {}, "VPN");
+        verify(c.hasAny && c.visible && !!c._error);
+        const refresh = findChild(c, "task-doc-comments-refresh");
+        verify(refresh.visible && refresh.enabled);
+        refresh.clicked();
+        compare(fake.requests.length, 2);
+        verify(!refresh.enabled);
+        fake.stale = false;
+        const one = {url:fake.address, login:"one", author:"One", body:"ack", createdAt:new Date()};
+        const two = Object.assign({}, one, {login:"two", author:"Two"});
+        fake.cache = {comments:[one],total:40,older:3,fetchedAt:new Date()};
+        fake.ticketCommentsLoaded("pay", fake.cache, "");
+        const more = findChild(c, "task-doc-comments-older");
+        verify(more.visible);
+        more.clicked();
+        compare(fake.requests[2], 3);
+        fake.ticketCommentPageLoaded("pay", 4, {comments:[two]}, "");
+        compare(c._comments.length, 1);
+        fake.ticketCommentPageLoaded("pay", 3, {}, "offline");
+        verify(more.visible && more.enabled);
+        verify(c._error.includes("offline"));
+        more.clicked();
+        fake.ticketCommentPageLoaded("pay", 3, {comments:[one,two],older:3}, "");
+        compare(c._comments.length, 2);
+        compare(c._comments[1].author, "Two");
+        compare(c.older, 0);
+        verify(!!c._error && refresh.visible);
+        fake.cache = {};
+        fake.activeProfileId = "home";
+        fake.activeProfileChanged();
+        compare(c._comments.length, 0);
+        verify(!c.connected && !c.visible);
+        fake.ticketCommentPageLoaded("pay", 3, {comments:[one]}, "");
+        compare(c._comments.length, 0);
+        compare(fake.requests.length, 4);
+    }
+
+    function test_comment_grant_does_not_unblock_filtered_tickets_or_closed_reviews() {
+        const d = makeFixture("TaskCommentDraft");
+        d._open = true;
+        d.editor.text = "Keep this locally";
+        const route = findChild(d, "task-doc-draft-settings");
+        verify(route.visible);
+        d.unavailable = true;
+        verify(!route.visible);
+        route.clicked();
+        compare(d.api.route, "");
+        d.api.allowed = true;
+        d.askToSend();
+        verify(!d.writable && !d.confirming && d.api.published.length === 0);
+        d.api.allowed = false;
+        d.unavailable = false;
+        d.api.appSettings = {integrations:{jira:{connected:true,profileId:"work",writeComments:true}}};
+        verify(!route.visible);
+        d.api.disabledTrackers = ["jira"];
+        verify(route.visible);
+        route.clicked();
+        compare(d.api.route, "jira|int-enable-jira");
+        compare(d.api.drafts["work.pay"], "Keep this locally");
+    }
+
+    function test_permission_link_is_exact_and_archived_provider_preserves_its_draft() {
+        const d = makeFixture("TaskCommentDraft");
+        verify(!d.writable && d.configurable);
+        d._open = true;
+        d.editor.text = "Follow up";
+        const route = findChild(d, "task-doc-draft-settings");
+        verify(route.visible);
+        route.clicked();
+        compare(d.api.route, "jira|int-write-comments-jira");
+        compare(d.api.drafts["work.pay"], "Follow up");
+        d.inactive = true;
+        route.clicked();
+        compare(d.api.route, "jira|int-connection-jira");
+        d.askToSend();
+        verify(!d.confirming && d.api.published.length === 0);
+        d.providerId = "legacy";
+        verify(d.editor.readOnly && !route.visible);
+        findChild(d, "task-doc-draft-copy").clicked();
+        compare(d.api.copied, "Follow up");
+        d.taskId = "other";
+        verify(!findChild(d, "task-doc-draft-start").visible);
+        verify(!d.editor.visible);
+        d.taskId = "pay";
+        compare(d.editor.text, "Follow up");
+    }
+
+    function test_publication_requires_a_second_action_and_retains_failed_drafts() {
+        const d = makeFixture("TaskCommentDraft");
+        const fake = d.api;
+        const dialog = findChild(d, "task-doc-draft-confirm");
+        fake.allowed = true;
+        ++fake.mrRevision;
+        d._open = true;
+        d.editor.forceActiveFocus(Qt.TabFocusReason);
+        d.editor.text = "Investigate the 504.\n".repeat(75) + "<last>";
+        keyClick(Qt.Key_Return, Qt.ControlModifier);
+        tryCompare(dialog, "opened", true);
+        verify(dialog.fact.endsWith("<last>"));
+        verify(dialog.eyebrow.includes(fake.address) && dialog.eyebrow.includes(fake.account));
+        const viewport = findChild(dialog, "small-dialog-scroll");
+        tryVerify(() => viewport.contentHeight > viewport.height);
+        keyClick(Qt.Key_PageDown);
+        tryVerify(() => viewport.contentY > 0);
+        keyClick(Qt.Key_Escape);
+        tryCompare(dialog, "visible", false);
+        tryCompare(d.editor, "activeFocus", true);
+        compare(fake.published.length, 0);
+        d.editor.text = "Publish exactly this.";
+        d.askToSend();
+        tryCompare(dialog, "opened", true);
+        d.publish();
+        d.publish();
+        compare(fake.published.length, 1);
+        compare(fake.published[0].body, "Publish exactly this.");
+        verify(d.sending && d.editor.readOnly);
+        fake.ticketCommentPosted("pay", false, "VPN");
+        verify(!d.sending && !d.editor.readOnly && d.lastError === "VPN");
+        compare(d.editor.text, fake.published[0].body);
+        tryCompare(dialog, "visible", false);
+        d.askToSend();
+        tryCompare(dialog, "opened", true);
+        d.publish();
+        fake.clearTaskCommentDraft("pay");
+        fake.ticketCommentPosted("pay", true, "");
+        compare(d.editor.text, "");
+        verify(!d.sending && !d.editor.visible && !d.lastError);
+    }
+
+    function test_profile_changes_and_replaced_addresses_invalidate_preview() {
+        const d = makeFixture("TaskCommentDraft");
+        const fake = d.api;
+        const dialog = findChild(d, "task-doc-draft-confirm");
+        fake.allowed = true;
+        ++fake.mrRevision;
+        d._open = true;
+        d.editor.text = "Work draft";
+        d.askToSend();
+        tryCompare(dialog, "opened", true);
+        fake.address = "https://jira.example.test/browse/PAY-212";
+        d.publish();
+        tryCompare(dialog, "visible", false);
+        compare(fake.published.length, 0);
+        verify(!!d.lastError);
+        fake.address = "https://jira.example.test/browse/PAY-211";
+        d.askToSend();
+        tryCompare(dialog, "opened", true);
+        fake.activeProfileId = "home";
+        fake.activeProfileChanged();
+        tryCompare(dialog, "visible", false);
+        compare(d.editor.text, "");
+        compare(fake.drafts["work.pay"], "Work draft");
+        compare(fake.published.length, 0);
     }
 }

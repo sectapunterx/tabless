@@ -5,6 +5,7 @@
 #include "AppController.h"
 
 #include "board/ColumnCategory.h"
+#include "local/DisplayDates.h"
 #include "local/Effective.h"
 #include "local/IssueIndex.h"
 #include "views/SavedViewMatch.h"
@@ -107,15 +108,6 @@ QVariantList AppController::taskListRows(const QString& query,
   v.priorities = priorities;
   v.archived = showArchived;
   const QDate today = m_today.isValid() ? m_today : QDate::currentDate();
-  heap::savedviews::CompiledView c = heap::savedviews::compile(v, today, m_statuses);
-  // `is:blocked` is a fact about other rows, as on the board: without the set
-  // the list showed nothing the board did (IDIOT-TASKS-13).
-  if(c.query.usesBlocked()) {
-    c.query.setBlockedIds(heap::query::openlyBlockedIds(m_tasks.items(), [&c](const Task& t) {
-      return c.query.isDone(t);
-    }));
-  }
-
   QStringList order;
   for(const QVariant& s : m_statuses) {
     order << s.toMap().value(QStringLiteral("id")).toString();
@@ -124,16 +116,49 @@ QVariantList AppController::taskListRows(const QString& query,
   struct Src {
     const Task* task;
     QString profile;
+    QString profileId;
     bool own;
+    QString category;
+    QString statusName;
   };
 
   QVector<Src> src;
-  const QVector<Task>& own = m_tasks.items();
-  for(int row = 0; row < own.size(); ++row) {
-    if(heap::savedviews::accepts(c, own.at(row), m_tasks.searchTextAt(row))) {
-      src.append({&own.at(row), QString(), true});
+  // The same column id can mean "done" on one board and "open" on
+  // another. A blocker with a matching key belongs to its own profile too.
+  const auto appendProfile = [&](const QVector<Task>& tasks, const QVariantList& statuses, const QString& id, const QString& name) {
+    if(tasks.isEmpty()) {
+      return;
     }
-  }
+    const bool active = id == m_activeProfileId;
+    auto c = heap::savedviews::compile(v, today, statuses, m_profileNews.value(id).latest);
+    if(c.query.usesBlocked()) {
+      c.query.setBlockedIds(heap::query::openlyBlockedIds(tasks, [&c](const Task& t) {
+        return c.query.isDone(t);
+      }));
+    }
+    const auto stages = heap::board::columnStages(statuses);
+    QHash<QString, QString> names;
+    for(const auto& item : statuses) {
+      const auto column = item.toMap();
+      names.insert(column.value(QStringLiteral("id")).toString(), column.value(QStringLiteral("name")).toString());
+    }
+    for(int row = 0; row < tasks.size(); ++row) {
+      const Task& t = tasks.at(row);
+      // Other profiles have no search cache. Pure filters need no text,
+      // and the query builds it lazily for a nested or negated word.
+      QString hay;
+      if(active) {
+        hay = m_tasks.searchTextAt(row);
+      } else if(!c.freeText.isEmpty()) {
+        hay = TaskModel::searchTextOf(t);
+      }
+      if(heap::savedviews::accepts(c, t, hay)) {
+        src.append({&t, name, id, active, heap::board::stageFor(stages, t.status).category, names.value(t.status, t.status)});
+      }
+    }
+  };
+  const QVector<Task>& own = m_tasks.items();
+  appendProfile(own, m_statuses, m_activeProfileId, {});
   QString activeName;
   // "By profile" lists every profile's tasks through the same query, the
   // active one first.
@@ -152,39 +177,36 @@ QVariantList AppController::taskListRows(const QString& query,
       if(p.id == m_activeProfileId) {
         continue;
       }
-      for(const Task& t : p.tasks) {
-        if(heap::savedviews::accepts(c, t, TaskModel::searchTextOf(t))) {
-          src.append({&t, p.name, false});
-        }
-      }
+      appendProfile(p.tasks, p.statuses, p.id, p.name);
     }
   }
   QHash<QString, int> profileIndex;
-  profileIndex.insert(activeName, 0);
+  profileIndex.insert(m_activeProfileId, 0);
   for(int i = 0; i < snapshot.size(); ++i) {
     if(snapshot.at(i).id != m_activeProfileId) {
-      profileIndex.insert(snapshot.at(i).name, i + 1);
+      profileIndex.insert(snapshot.at(i).id, i + 1);
     }
   }
 
   QVector<heap::tasklist::Item> items;
   items.reserve(src.size());
-  QStringList categories;
   for(const Src& s : std::as_const(src)) {
     const Task& t = *s.task;
-    const QString cat = s.own ? statusCategory(t.status) : heap::board::defaultCategoryFor(t.status);
-    categories << cat;
     heap::tasklist::Item it;
     it.id = t.id;
-    it.when = t.scheduledAt.isValid() ? t.scheduledAt.date() : QDate();
-    const QDateTime due = heap::local::effectiveDueAt(t);
-    it.due = due.isValid() ? due.date() : QDate();
-    it.done = cat == QStringLiteral("done");
+    it.when = heap::local::displayScheduledAt(t).date();
+    if(!it.when.isValid()) {
+      it.when = heap::local::displayReminderAt(t).date();
+    }
+    it.due = heap::local::displayDueAt(t).date();
+    it.done = t.archived || s.category == QStringLiteral("done");
     it.status = t.status;
     it.statusIndex = s.own ? std::max(0, static_cast<int>(order.indexOf(t.status))) : order.size();
     it.priority = heap::local::effectivePriority(t);
-    it.profile = s.profile;
-    it.profileIndex = profileIndex.value(s.profile, 0);
+    // A name can be changed or shared. Selection, grouping and returning to a
+    // row must all use its owner, even for equal ticket keys in two profiles.
+    it.profile = s.profileId;
+    it.profileIndex = profileIndex.value(s.profileId, 0);
     it.changed = t.statusChangedAt.isValid() ? t.statusChangedAt.date() : QDate();
     items.append(it);
   }
@@ -208,6 +230,9 @@ QVariantList AppController::taskListRows(const QString& query,
       head[QStringLiteral("name")] = si >= 0 ? m_statuses.at(si).toMap().value(QStringLiteral("name")).toString() : g.value;
       head[QStringLiteral("category")] = si >= 0 ? statusCategory(g.value) : heap::board::defaultCategoryFor(g.value);
     }
+    if(g.key == QStringLiteral("profile") && !g.members.isEmpty()) {
+      head[QStringLiteral("value")] = src.at(g.members.first()).profile;
+    }
     const QString groupId = g.key + QLatin1Char(':') + g.value;
     head[QStringLiteral("groupId")] = groupId;
     if(!ungrouped) {
@@ -222,26 +247,31 @@ QVariantList AppController::taskListRows(const QString& query,
                     {QStringLiteral("key"), key.isEmpty() ? t.id : key},
                     {QStringLiteral("title"), t.title},
                     {QStringLiteral("status"), t.status},
-                    {QStringLiteral("category"), categories.at(i)},
+                    {QStringLiteral("category"), src.at(i).category},
                     {QStringLiteral("priority"), items.at(i).priority},
                     {QStringLiteral("label"), t.labels.isEmpty() ? QString() : t.labels.first().id},
-                    {QStringLiteral("when"), dateOrNull(t.scheduledAt)},
+                    {QStringLiteral("when"), dateOrNull(heap::local::displayScheduledAt(t))},
                     {QStringLiteral("whenHasTime"), t.scheduledHasTime},
-                    {QStringLiteral("due"), dateOrNull(heap::local::effectiveDueAt(t))},
+                    {QStringLiteral("due"), dateOrNull(heap::local::displayDueAt(t))},
                     {QStringLiteral("dueHasTime"), heap::local::effectiveDueHasTime(t)},
                     {QStringLiteral("repeats"), !t.recurrence.isEmpty()},
                     {QStringLiteral("archived"), t.archived},
                     {QStringLiteral("changed"), dateOrNull(t.statusChangedAt)},
                     {QStringLiteral("own"), src.at(i).own},
+                    {QStringLiteral("profileId"), src.at(i).profileId},
                     {QStringLiteral("profile"), src.at(i).profile}};
+      if(t.local.reminder) {
+        r[QStringLiteral("reminder")] = true;
+        r[QStringLiteral("remindAt")] = dateOrNull(heap::local::displayReminderAt(t));
+      }
       r[QStringLiteral("provider")] = t.externalProvider;
-      r[QStringLiteral("statusName")] = src.at(i).own ? columnDisplayName(t.status) : t.status;
+      r[QStringLiteral("statusName")] = src.at(i).statusName;
       r[QStringLiteral("remoteStatus")] = t.externalMeta.status;
       if(t.externalProvider == QStringLiteral("jira")) {
         const auto parent = t.externalMeta.details.value(QStringLiteral("parent")).toObject();
         const auto type = parent.value(QStringLiteral("issueType")).toString().toLower();
-        if(!parent.isEmpty() && type != QStringLiteral("epic") && type != QStringLiteral("эпик")) {
-          if(tree) {
+        if(!parent.isEmpty()) {
+          if(tree && type != QStringLiteral("epic") && type != QStringLiteral("эпик")) {
             if(!issues) {
               issues.emplace(own);
             }

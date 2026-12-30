@@ -101,7 +101,7 @@ Rectangle {
                     anchors.fill: parent; anchors.leftMargin: Theme.px(5); anchors.rightMargin: Theme.px(5); spacing: Theme.spXs
                     Icon { name: "search"; size: 9; color: Theme.accentStrong }
                     Text {
-                        textFormat: Text.PlainText; text: "is:open p0"
+                        textFormat: Text.PlainText; text: "is:open"
                         color: Theme.textDim; font.family: Theme.fontMono; font.pixelSize: Theme.px(8)
                     }
                     Item { Layout.fillWidth: true }
@@ -346,7 +346,7 @@ Rectangle {
                 model: [
                     { v: "3", c: Theme.accent },
                     { v: "9", c: Theme.success },
-                    { v: "45m", c: Theme.warning }
+                    { v: I18n.fmtMinutes(45), c: Theme.warning }
                 ]
                 delegate: Rectangle {
                     id: pStat
@@ -392,7 +392,7 @@ Rectangle {
             Icon { name: "branch"; size: 14; color: Theme.success }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: Theme.px(3)
-                Text { textFormat: Text.PlainText; text: "main • synced"; color: Theme.text; font.family: Theme.fontMono; font.pixelSize: Theme.px(10); font.weight: Theme.fwTitle }
+                Text { textFormat: Text.PlainText; text: "main  ✓"; color: Theme.text; font.family: Theme.fontMono; font.pixelSize: Theme.px(10); font.weight: Theme.fwTitle }
                 Rectangle { Layout.preferredWidth: 64; Layout.preferredHeight: 4; radius: 2; color: root.lineSoft }
             }
             Rectangle { Layout.preferredWidth: 22; Layout.preferredHeight: 14; radius: 4; color: root.tintSoft }
@@ -441,7 +441,7 @@ Rectangle {
                     Layout.fillWidth: true; spacing: Theme.spXs
                     Icon { name: "clock"; size: 9; color: Theme.warning }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 5; radius: 2; color: root.lineStrong }
-                    Text { textFormat: Text.PlainText; text: wRow.index === 0 ? "3d" : "1d"; color: Theme.warning; font.family: Theme.fontMono; font.pixelSize: Theme.px(8) }
+                    Text { textFormat: Text.PlainText; text: I18n.t("tm.keep.days").arg(wRow.index === 0 ? 3 : 1); color: Theme.warning; font.family: Theme.fontMono; font.pixelSize: Theme.px(8) }
                 }
             }
         }
@@ -475,7 +475,7 @@ Rectangle {
                 RowLayout {
                     anchors.centerIn: parent; spacing: Theme.px(5)
                     Icon { name: "bolt"; size: 11; color: Theme.bg }
-                    Text { textFormat: Text.PlainText; text: "Action"; color: Theme.bg; font.family: Theme.fontUi; font.pixelSize: Theme.px(10); font.weight: Theme.fwHeading }
+                    Text { textFormat: Text.PlainText; text: I18n.t("ws.act.newTask"); color: Theme.bg; font.family: Theme.fontUi; font.pixelSize: Theme.px(10); font.weight: Theme.fwHeading }
                 }
             }
         }
@@ -486,7 +486,7 @@ Rectangle {
         Flow {
             spacing: Theme.spXs
             Repeater {
-                model: ["Today", "Board", "Notes", "Docs"]
+                model: ["sidebar.today", "siderail.board", "siderail.notes", "siderail.docs"].map(key => I18n.t(key))
                 delegate: Rectangle {
                     id: qlChip
                     required property string modelData
@@ -539,7 +539,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width; spacing: Theme.spSm
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 2; color: root.lineSoft }
-                Text { textFormat: Text.PlainText; text: "SECTION"; color: Theme.textDim; font.family: Theme.fontMono; font.pixelSize: Theme.px(8) }
+                Text { textFormat: Text.PlainText; text: I18n.t("docs.field.section"); color: Theme.textDim; font.family: Theme.fontMono; font.pixelSize: Theme.px(8) }
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 2; color: root.lineSoft }
             }
         }

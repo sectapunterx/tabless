@@ -314,6 +314,94 @@ TestCase {
         for (const id of ["BK-0"].concat(many)) compare(AppController.taskById(id).id, id);
     }
 
+    function chooseCardAction(id, name) {
+        const host = createTemporaryQmlObject('import TodoCpp; TaskMenuHost {}', tc.win.contentItem);
+        host.taskId = id;
+        host.anchorItem = tc.win._taskItem(id) || tc.win.contentItem;
+        host.openMenu();
+        const menu = host.menu;
+        tryCompare(menu, "opened", true);
+        for (let i = 0; i < menu.count; ++i) {
+            const row = menu.itemAt(i);
+            if (!row || row.objectName !== name || !row.visible) continue;
+            verify(row.enabled, name);
+            menu.currentIndex = i;
+            keyClick(Qt.Key_Return);
+            tryCompare(menu, "visible", false);
+            return;
+        }
+        fail(name);
+    }
+
+    function test_card_menu_date_targets_one_card_and_bar_previews_the_selection() {
+        boardWithCursor("BK-0");
+        const selected = ["BK-1", "BK-2"];
+        AppController.setSelectedTaskIds(selected);
+        const popup = dataByName("schedule-popup");
+        for (const pair of [["tc-menu-due", "due"], ["tc-menu-schedule", "scheduled"]]) {
+            chooseCardAction("BK-0", pair[0]);
+            tryCompare(popup, "opened", true);
+            compare(popup.field, pair[1]);
+            compare(popup.taskIds.length, 1);
+            compare(popup.taskIds[0], "BK-0");
+            tryCompare(findChild(popup.contentItem, "schedule-input"), "activeFocus", true);
+            keyClick(Qt.Key_Escape);
+            tryCompare(popup, "visible", false);
+            compare(AppController.selectionCount, 2);
+            verify(!AppController.taskById("BK-0")[pair[1] + "HasTime"]);
+        }
+        const schedule = byName(tc.win.contentItem, "sel-schedule");
+        tryCompare(schedule, "visible", true);
+        mouseClick(schedule, schedule.width / 2, schedule.height / 2);
+        tryCompare(popup, "opened", true);
+        compare(popup.taskIds.length, 2);
+        for (const id of selected) {
+            verify(popup.taskIds.includes(id));
+            verify(!AppController.taskById(id).scheduledHasTime);
+        }
+        keyClick(Qt.Key_Escape);
+        tryCompare(popup, "visible", false);
+    }
+
+    function test_card_menu_deletion_checks_the_linked_meeting_and_keeps_other_cards_selected() {
+        boardWithCursor("BK-0");
+        const meeting = AppController.newEventDraft(10, AppController.today);
+        meeting.title = "Payment review";
+        meeting.type = "meeting";
+        meeting.taskId = "BK-0";
+        meeting.profileId = AppController.activeProfileId;
+        AppController.saveEvent(meeting);
+        try {
+            compare(AppController.eventById(meeting.id).taskId, "BK-0");
+            AppController.setSelectedTaskIds(["BK-1", "BK-2"]);
+            const dialog = dataByName("bulk-delete-dialog");
+            for (const step of ["cancel", "changed", "accept"]) {
+                chooseCardAction("BK-0", "tc-menu-delete");
+                tryCompare(dialog, "opened", true);
+                compare(dialog.preview.detached, 1);
+                compare(dialog.preview.count, 1);
+                verify(dialog.fact.includes("bkprobe card 0"));
+                if (step === "changed") {
+                    meeting.title = "Changed while the prompt was open";
+                    AppController.saveEvent(meeting);
+                }
+                keyClick(step === "cancel" ? Qt.Key_Escape : Qt.Key_Return);
+                tryCompare(dialog, "visible", false);
+                compare(AppController.selectionCount, 2);
+                verify(AppController.isTaskSelected("BK-1") && AppController.isTaskSelected("BK-2"));
+                if (step !== "accept") compare(AppController.taskById("BK-0").id, "BK-0");
+            }
+            verify(!AppController.taskById("BK-0").id);
+            verify(!AppController.eventById(meeting.id).taskId);
+            AppController.undo();
+            tryVerify(() => AppController.taskById("BK-0").id === "BK-0");
+            compare(AppController.eventById(meeting.id).taskId, "BK-0");
+            compare(AppController.eventById(meeting.id).title, meeting.title);
+        } finally {
+            AppController.deleteEvent(meeting.id);
+        }
+    }
+
     // A1-27: a saved view's key from Today opens it; only on screen does it
     // turn it off.
     function test_a_saved_view_key_opens_it_from_today() {

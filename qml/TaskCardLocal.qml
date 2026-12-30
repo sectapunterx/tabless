@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC
 import TodoCpp
+import "Effort.js" as Effort
 
 // What a card shows of my own layer (APP-236…241, 251), kept out of
 // TaskCard so the card's layout stays its own: the next step of the
@@ -23,17 +24,20 @@ ColumnLayout {
     readonly property string nextStep: String(root._cl.next || "")
     readonly property var _tags: root._local.tags || []
     readonly property bool _marks: !!root._local.notes || !!root._local.draft || root._tags.length > 0 || !!root._local.trackerChanged
-    readonly property bool hasContent: (showStep && root.nextStep.length > 0) || root._marks
+    readonly property bool _showStep: showStep && root.nextStep.length > 0 && Workspace.cardField("nextStep")
+    readonly property bool _showMarks: root._marks && Workspace.cardField("marks")
+    readonly property bool hasContent: root._showStep || root._showMarks
     // Facts for the card's tooltip: estimate against time spent, links.
     readonly property string tip: {
         if (!root.task) return "";
         const parts = [];
-        const est = root.task.estimateMinutes || 0;
-        const spent = Math.round((root.task.trackedSeconds || 0) / 60);
+        const totals = Effort.totals(root.task);
+        const est = totals.estimate;
+        const spent = totals.spent;
         if (est > 0 || spent > 0) {
             const bits = [];
             // The estimate chip's units ("1ч 30м", in the tracker's day).
-            const prov = root.task.ticket ? String(root.task.ticket.provider || "") : "";
+            const prov = totals.provider;
             if (est > 0) bits.push(I18n.t("local.card.estimate").arg(AppController.formatDuration(est, prov)));
             if (spent > 0) bits.push(I18n.t("local.card.spent").arg(AppController.formatDuration(spent, prov)));
             parts.push(bits.join(" · "));
@@ -58,31 +62,39 @@ ColumnLayout {
         objectName: "tc-next-step"
         readonly property string nextId: String(root._cl.nextId || "")
         Layout.fillWidth: true
-        visible: root.showStep && root.nextStep.length > 0 && Workspace.cardField("nextStep")
-        text: (nextId.length > 0 && nextHover.hovered ? "☐ " : "→ ") + root.nextStep
+        visible: root._showStep
+        text: (nextId.length > 0 ? "" : "→ ") + root.nextStep
+        leftPadding: nextMark.visible ? nextMark.width + Theme.spSm : 0
+        ChecklistMark {
+            id: nextMark
+            visible: nextStepText.nextId.length > 0 && nextStepText.visible
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            size: Theme.fsXs
+        }
         textFormat: Text.PlainText
         elide: Text.ElideRight
         maximumLineCount: 1
-        color: nextId.length > 0 && nextHover.hovered ? Theme.text : Theme.textMuted
+        color: nextAction.hovered || nextAction.keyboardFocused ? Theme.text : Theme.textMuted
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsXs
-        HoverHandler {
-            id: nextHover
-            cursorShape: nextStepText.nextId.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+        ClickArea {
+            id: nextAction
+            objectName: "tc-next-step-action"
+            enabled: nextStepText.nextId.length > 0 && !!root.task && !!root.task.id
+            visible: enabled
+            label: I18n.t("local.card.completeStep").arg(root.nextStep)
+            onActivated: AppController.toggleChecklistItem(root.task.id, nextStepText.nextId)
         }
-        TapHandler {
-            enabled: nextStepText.nextId.length > 0 && !!root.task
-            onTapped: AppController.toggleChecklistItem(root.task.id, nextStepText.nextId)
-        }
-        QQC.ToolTip.visible: nextHover.hovered && (truncated || nextStepText.nextId.length > 0)
-        QQC.ToolTip.text: nextStepText.nextId.length > 0
-                          ? I18n.t("local.card.completeStep").arg(root.nextStep)
-                          : root.nextStep
+        HoverHandler { id: nextHover; enabled: !nextAction.enabled && nextStepText.truncated }
+        QQC.ToolTip.visible: nextHover.hovered
+        QQC.ToolTip.text: root.nextStep
     }
 
     Flow {
+        id: marks
         Layout.fillWidth: true
-        visible: root._marks && Workspace.cardField("marks")
+        visible: root._showMarks
         spacing: Theme.spMd
         Text {
             objectName: "tc-has-notes"
@@ -138,11 +150,18 @@ ColumnLayout {
                     border.color: tag.modelData.color || Theme.textDim
                 }
                 Text {
+                    id: caption
+                    objectName: "tc-local-tag-caption"
+                    width: Math.max(0, Math.min(implicitWidth, marks.width - Theme.spSm - tag.spacing))
+                    elide: Text.ElideRight
                     text: tag.modelData.id
                     textFormat: Text.PlainText
                     color: Theme.textMuted
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsXs
+                    HoverHandler { id: tagHover; enabled: caption.truncated }
+                    QQC.ToolTip.visible: tagHover.hovered
+                    QQC.ToolTip.text: text
                 }
             }
         }

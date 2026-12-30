@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
+import "KeyRules.js" as KeyRules
 
 // What "/" inserts (R2-024, sheet X/N-Oth-Knowledge): the six rows, the
 // markdown each one types on the right. One menu for the task document's
@@ -73,12 +74,61 @@ AppMenu {
     minWidth: Theme.px(280)
     // Where the typed "/" is; a pick replaces it.
     property int slashAt: -1
+    property string _command: ""
+
+    // Keep what the user typed in the editor. "/log" and "/hyp" are stable
+    // names across languages. Paths, "//" and date words such as "/today"
+    // should stay literal once there is no matching command.
+    textKeyHandler: event => {
+        if (menu.slashAt < 0 || !menu.live || menu.holding) return false;
+        if (menu._command && (event.key === Qt.Key_Space || event.key === Qt.Key_Tab)) {
+            const row = menu.itemAt(menu.currentIndex) as AppMenuItem;
+            if (row && row.enabled && row.visible && row.keyText === "/" + menu._command.toLowerCase()) {
+                row.triggered();
+                menu.close();
+                return true;
+            }
+        }
+        const back = event.key === Qt.Key_Backspace;
+        if (!back && (!event.text || /[\x00-\x1f\x7f]/.test(event.text))) return false;
+        const pos = menu.slashAt + 1 + menu._command.length;
+        if (back) {
+            if (!menu._command) {
+                menu.close();
+                return true;
+            }
+            menu.field.remove(pos - 1, pos);
+            menu._command = menu._command.slice(0, -1);
+        } else {
+            menu.field.insert(pos, event.text);
+            menu._command += event.text;
+        }
+        menu.field.cursorPosition = menu.slashAt + 1 + menu._command.length;
+        const labels = [];
+        const aliases = [];
+        for (let i = 0; i < menu.count; ++i) {
+            const row = menu.itemAt(i) as AppMenuItem;
+            const usable = row && row.enabled && row.visible;
+            labels.push(usable ? row.text : "");
+            aliases.push(usable && row.keyText.startsWith("/") ? row.keyText.slice(1) : "");
+        }
+        let match = menu._command ? KeyRules.typeAheadMatch(aliases, menu._command, 0) : 0;
+        if (match < 0) match = KeyRules.typeAheadMatch(labels, menu._command, 0);
+        if (match >= 0) menu.moveCursor(match, 1, false);
+        else {
+            menu.slashAt = -1;
+            menu.close();
+            menu.field.forceActiveFocus();
+        }
+        return true;
+    }
     property bool _refocusCancelled: false
     function cancelRefocus() { menu._refocusCancelled = true; }
 
     // The "/" typed at the caret and the menu under it.
     function openAtCaret() {
         menu._refocusCancelled = false;
+        menu._command = "";
         const at = menu.field.cursorPosition;
         menu.field.insert(at, "/");
         menu.field.cursorPosition = at + 1;
@@ -91,8 +141,9 @@ AppMenu {
     function dropSlash() {
         const at = menu.slashAt;
         menu.slashAt = -1;
-        if (at >= 0 && menu.field.text.charAt(at) === "/") {
-            menu.field.remove(at, at + 1);
+        const token = "/" + menu._command;
+        if (at >= 0 && menu.field.getText(at, at + token.length) === token) {
+            menu.field.remove(at, at + token.length);
             menu.field.cursorPosition = at;
         }
     }
@@ -158,6 +209,7 @@ AppMenu {
     AppMenuItem { objectName: "md-slash-ref"; text: I18n.t("md.slash.reference"); onTriggered: menu.put("[](https://)", 11) }
     AppMenuItem {
         objectName: "md-slash-hyp"
+        height: visible ? implicitHeight : 0
         visible: AppController.devTools.debugLog !== false
         text: I18n.t("md.slash.hypothesis")
         keyText: "/hyp"
@@ -165,6 +217,7 @@ AppMenu {
     }
     AppMenuItem {
         objectName: "md-slash-log"
+        height: visible ? implicitHeight : 0
         visible: AppController.devTools.debugLog !== false
         text: I18n.t("md.slash.debugLog")
         keyText: "/log"

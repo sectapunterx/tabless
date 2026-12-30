@@ -1,8 +1,13 @@
 #include "platform/DeepLink.h"
 
+#include <QEvent>
+#include <QFileOpenEvent>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QUrl>
 #include <QUrlQuery>
+
+#include <utility>
 
 #ifdef Q_OS_WIN
 #include <QDir>
@@ -30,7 +35,7 @@ bool hasControlChars(const QString& s, bool allowNewlines) {
 }
 
 bool isSafeId(const QString& id) {
-  if(id.isEmpty() || id.size() > kMaxDeepLinkIdLen) {
+  if(id.isEmpty() || id == QLatin1String(".") || id.size() > kMaxDeepLinkIdLen) {
     return false;
   }
   if(hasControlChars(id, false)) {
@@ -49,7 +54,10 @@ bool isSafeId(const QString& id) {
 
 std::optional<DeepLink> parseDeepLink(const QString& rawUri) {
   const QString trimmed = rawUri.trimmed();
-  if(trimmed.isEmpty() || trimmed.size() > kMaxDeepLinkTargetLen + 128) {
+  // The text limit applies after decoding. A single UTF-16 code unit can
+  // occupy nine ASCII characters when percent-encoded as UTF-8.
+  constexpr auto maxEncodedLength = 9 * kMaxDeepLinkTargetLen + 128;
+  if(trimmed.isEmpty() || trimmed.size() > maxEncodedLength) {
     return std::nullopt;
   }
   const QUrl url(trimmed, QUrl::StrictMode);
@@ -107,7 +115,7 @@ std::optional<DeepLink> parseDeepLink(const QString& rawUri) {
       return std::nullopt;
     }
     for(const auto& part : id.split(QLatin1Char('/'))) {
-      if(!isSafeId(part) || part == QLatin1String(".")) {
+      if(!isSafeId(part)) {
         return std::nullopt;
       }
     }
@@ -121,15 +129,26 @@ std::optional<DeepLink> parseDeepLink(const QString& rawUri) {
     return DeepLink{host == QLatin1String("note") ? DeepLink::Kind::Note : DeepLink::Kind::DocPage, path, profile, line};
   }
 
+  // No address may be silently dropped. In particular, do not put text
+  // meant for a named profile into whichever profile happens to be active.
+  if(!path.isEmpty() || url.hasFragment()) {
+    return std::nullopt;
+  }
   if(host == QLatin1String("capture")) {
-    const QUrlQuery q(url);
-    const QString text = q.queryItemValue(QStringLiteral("text"), QUrl::FullyDecoded).trimmed();
+    const auto items = QUrlQuery(url).queryItems(QUrl::FullyDecoded);
+    if(items.size() > 1 || (!items.isEmpty() && items.front().first != QLatin1String("text"))) {
+      return std::nullopt;
+    }
+    const QString text = items.isEmpty() ? QString() : items.front().second;
     if(text.size() > kMaxDeepLinkTargetLen || hasControlChars(text, true)) {
       return std::nullopt;
     }
     return DeepLink{DeepLink::Kind::Capture, text, {}};
   }
 
+  if(url.hasQuery()) {
+    return std::nullopt;
+  }
   if(host == QLatin1String("companion")) {
     return DeepLink{DeepLink::Kind::Companion, {}, {}};
   }
@@ -173,18 +192,18 @@ QString noteDeepLink(const QString& noteId, const QString& profile, int line) {
 }
 
 QString captureDeepLink(const QString& text) {
-  QUrl url(QStringLiteral("tabless://capture"));
-  if(!text.trimmed().isEmpty()) {
-    QUrlQuery q;
-    q.addQueryItem(QStringLiteral("text"), text.trimmed());
-    url.setQuery(q);
+  QString uri = QStringLiteral("tabless://capture");
+  if(!text.isEmpty()) {
+    // Code, pasted URLs and logs can themselves contain literal %2F or %23.
+    // QUrlQuery treats those as already escaped, so encode the raw bytes once.
+    uri += QStringLiteral("?text=") + QString::fromLatin1(QUrl::toPercentEncoding(text));
   }
-  return url.toString(QUrl::FullyEncoded);
+  return uri;
 }
 
 bool registerDeepLinkScheme(const QString& exePath) {
 #ifdef Q_OS_WIN
-  if(exePath.isEmpty()) {
+  if(QStandardPaths::isTestModeEnabled() || exePath.isEmpty()) {
     return false;
   }
   const QString nativeExe = QDir::toNativeSeparators(exePath);
@@ -199,6 +218,55 @@ bool registerDeepLinkScheme(const QString& exePath) {
   Q_UNUSED(exePath);
   return true;
 #endif
+}
+
+DesktopLinks::DesktopLinks(QObject* eventTarget) : QObject(eventTarget) {
+  if(eventTarget) {
+    eventTarget->installEventFilter(this);
+  }
+}
+
+void DesktopLinks::setLaunchUri(const QString& uri) {
+  if(!parseDeepLink(uri)) {
+    return;
+  }
+  m_launch = QUrl(uri, QUrl::StrictMode).toString(QUrl::FullyEncoded);
+  // Finder and a launcher can represent the same opening request twice.
+  m_pending.removeOne(m_launch);
+  m_pending.prepend(m_launch);
+}
+
+QString DesktopLinks::firstPending() const {
+  return m_pending.value(0);
+}
+
+void DesktopLinks::start(Handler handler, bool firstForwarded) {
+  m_handler = std::move(handler);
+  m_launch.clear();
+  QStringList pending;
+  pending.swap(m_pending);
+  if(firstForwarded && !pending.isEmpty()) {
+    pending.removeFirst();
+  }
+  for(const auto& uri : std::as_const(pending)) {
+    m_handler(uri);
+  }
+}
+
+bool DesktopLinks::eventFilter(QObject* watched, QEvent* event) {
+  if(event->type() != QEvent::FileOpen || watched != parent()) {
+    return false;
+  }
+  const QString uri = static_cast<QFileOpenEvent*>(event)->url().toString(QUrl::FullyEncoded);
+  if(!parseDeepLink(uri)) {
+    return false;
+  }
+  if(m_handler) {
+    m_handler(uri);
+  } else if(uri != m_launch) {
+    m_pending.append(uri);
+  }
+  return true;
 }
 
 }  // namespace heap::platform

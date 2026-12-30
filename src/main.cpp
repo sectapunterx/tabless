@@ -22,6 +22,7 @@
 #include "platform/Paths.h"
 #include "platform/SingleInstance.h"
 #include "platform/Sound.h"
+#include "storage/LocalReset.h"
 #include "storage/StateIO.h"
 #ifdef Q_OS_MACOS
 #include "update/UpdateInstall.h"
@@ -32,26 +33,30 @@
 #include <QCommandLineParser>
 #include <QDateTime>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QImageReader>
+#include <QLocale>
 #include <QMessageBox>
+#include <QPointer>
 #include <QQmlApplicationEngine>
-#include <QQmlContext>
 #include <QQmlError>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -190,8 +195,11 @@ CliOptions parseCommandLine(const QStringList& args) {
     opts.deepLinkUri = positional.takeFirst().trimmed();
   }
   if(!positional.isEmpty()) {
-    usageError(parser,
-               QStringLiteral("unexpected argument '%1' (commands: add, now, list, today, done, open, help)").arg(positional.constFirst()));
+    if(positional.constFirst().startsWith(QLatin1String("tabless://capture"), Qt::CaseInsensitive) ||
+       positional.constFirst().startsWith(QLatin1String("heap://capture"), Qt::CaseInsensitive)) {
+      usageError(parser, QStringLiteral("invalid Tabless link. Check its target, profile and text."));
+    }
+    usageError(parser, QStringLiteral("unexpected argument '%1' (see tabless help)").arg(positional.constFirst()));
   }
 
   opts.initialView = parser.value(viewOption);
@@ -212,6 +220,9 @@ CliOptions parseCommandLine(const QStringList& args) {
   }
   // `--data-dir ""` (an unset shell variable) must never mean "the real
   // profile" — keeping a run away from it is what the flag is for (PLAT-22).
+  if(parser.values(dataDirOption).size() > 1) {
+    usageError(parser, QStringLiteral("supply only one --data-dir"));
+  }
   if(opts.dataDirSet && opts.dataDir.trimmed().isEmpty()) {
     usageError(parser, QStringLiteral("--data-dir needs a directory"));
   }
@@ -308,6 +319,11 @@ int main(int argc, char* argv[]) {
 #endif
   heap::perf::markProcessStart();
   QApplication app(argc, argv);
+#ifdef Q_OS_MACOS
+  heap::platform::DesktopLinks desktopLinks(&app);
+#else
+  heap::platform::DesktopLinks desktopLinks;
+#endif
   // lowkey since 0.8.0 (APP-280); a 0.7.x data folder moves over below.
   QApplication::setOrganizationName(QLatin1String(heap::brand::kName));
   QApplication::setOrganizationDomain(QStringLiteral("tabless.local"));
@@ -322,6 +338,12 @@ int main(int argc, char* argv[]) {
   }
 
   const CliOptions cli = parseCommandLine(QApplication::arguments());
+  if(cli.smoke) {
+    // Keep package checks out of the user's tray, credentials and hotkeys.
+    QStandardPaths::setTestModeEnabled(true);
+  } else {
+    desktopLinks.setLaunchUri(cli.deepLinkUri);
+  }
   if(cli.perfLog) {
     heap::perf::setEnabled(true);
   }
@@ -366,6 +388,21 @@ int main(int argc, char* argv[]) {
     }
   }
   heap::paths::setDataDir(dataDir);
+  const auto pendingReset = heap::storage::interruptedReset(heap::paths::dataDir());
+  if(!pendingReset.isEmpty()) {
+    const auto text = QLocale::system().language() == QLocale::Russian
+                          ? QStringLiteral(
+                                "Очистка Tabless прервалась. Чтобы не смешать старые и новые данные, запуск остановлен. "
+                                "Сохраните копию папки данных и проверьте оставшиеся файлы перед повторным запуском.")
+                          : QStringLiteral(
+                                "A local reset was interrupted. Tabless stopped to keep old and new data separate. "
+                                "Back up the data folder and check the remaining files before opening Tabless again.");
+    QMessageBox notice(QMessageBox::Warning, QStringLiteral("Tabless"), text, QMessageBox::Ok);
+    notice.setTextFormat(Qt::PlainText);
+    notice.setInformativeText(QDir::toNativeSeparators(pendingReset));
+    notice.exec();
+    return 1;
+  }
 
   // lowkey → Tabless (APP-283), heap → lowkey (APP-280): the first launch
   // copies the old data folder into the new one. Only for the user's own
@@ -408,28 +445,51 @@ int main(int argc, char* argv[]) {
   // One heap per data directory (PLAT-2): a second launch brings the running
   // window forward (switching view if --view was given) and exits.
   heap::platform::SingleInstance instance(heap::paths::dataDir());
+#ifdef Q_OS_MACOS
+  // Service the queued Apple URL event before deciding what to forward.
+  QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+#endif
+  const QString launchLink = desktopLinks.firstPending();
+  heap::cli::Request launchTask;
+  launchTask.verb = heap::cli::Verb::Open;
+  launchTask.taskId = cli.openTask;
+  launchTask.profile = cli.openTaskProfile;
   if(!cli.smoke) {
     // A login start that finds heap already running leaves its window alone;
     // a notification click is the running heap's to act on.
     QByteArray hello = cli.capture ? QByteArrayLiteral("capture") : cli.minimized ? QByteArray("ping") : QByteArray("activate");
     if(clicked.ok) {
       hello = "notify " + cli.notifyUri.toUtf8();
-    } else if(!cli.deepLinkUri.isEmpty()) {
-      hello = "deeplink " + cli.deepLinkUri.toUtf8();
+    } else if(!launchLink.isEmpty()) {
+      hello = "deeplink " + launchLink.toUtf8();
+    } else if(!cli.openTask.isEmpty()) {
+      // Another launch can win the lock after the CLI has resolved a task
+      // but before its detached process starts. Preserve the exact address.
+      hello = "open " + heap::cli::encodeRequest(launchTask);
     } else if(!cli.minimized && !cli.initialView.isEmpty()) {
       hello += " view=" + cli.initialView.toUtf8();
     }
-    switch(instance.acquire(hello)) {
+    switch(instance.acquire(hello, /*waitForHandlers=*/true)) {
       case heap::platform::SingleInstance::Result::Primary:
         break;
       case heap::platform::SingleInstance::Result::Forwarded:
+#ifdef Q_OS_MACOS
+        // A second process can receive FileOpen while the first is taking
+        // the lock. Forward the remaining URLs once, in arrival order.
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        desktopLinks.start(
+            [](const QString& uri) {
+              heap::platform::SingleInstance::forwardOnly(heap::paths::dataDir(), "deeplink " + uri.toUtf8());
+            },
+            !clicked.ok && !launchLink.isEmpty());
+#endif
         return 0;
       case heap::platform::SingleInstance::Result::Busy:
-        fputs("tabless: another Tabless is using this data directory and is not responding\n", stderr);
+        static_cast<void>(fputs("tabless: another Tabless is using this data directory and did not confirm the request\n", stderr));
         QMessageBox::warning(nullptr,
                              QStringLiteral("Tabless"),
-                             QStringLiteral("Tabless is already running with this data folder, but it is not responding:\n%1\n\n"
-                                            "Close it (or end it in the task manager) and start Tabless again.")
+                             QStringLiteral("Tabless has not confirmed the request for this data folder.\n%1\n\n"
+                                            "Wait for the other window and check whether the action went through before trying again.")
                                  .arg(QDir::toNativeSeparators(heap::paths::dataDir())));
         return 1;
     }
@@ -470,6 +530,11 @@ int main(int argc, char* argv[]) {
   std::signal(SIGINT, quitOnSignal);
   std::signal(SIGTERM, quitOnSignal);
 
+  // Main owns the explicit exit flow, including the no-tray fallback. A
+  // temporary capture or utility can be the last visible window while Main
+  // is in the tray. Its native close must not end the background session.
+  QGuiApplication::setQuitOnLastWindowClosed(false);
+
   // Qt Quick draws text from distance fields by default: no hinting, so at
   // 100% scale the small UI sizes come out soft and smeared. Native rendering
   // uses the platform rasterizer (DirectWrite / CoreText / FreeType), but with
@@ -485,18 +550,25 @@ int main(int argc, char* argv[]) {
   }
   // Late frames and GUI-thread stalls to a file, when HEAP_FRAME_LOG is set (APP-203).
   heap::frame::installFromEnvironment();
-  QQmlApplicationEngine engine;
+  using Reset = heap::storage::LocalReset;
+  std::shared_ptr<const Reset> reset;
+  QHash<Reset::Status, QString> resetMessages;
+  auto engineOwner = std::make_unique<QQmlApplicationEngine>();
+  auto& engine = *engineOwner;
   // Pictures in notes are fetched by the engine: through Settings → Network
   // like every other request. The factory outlives the engine.
   heap::net::Network::instance();  // created on the GUI thread, not a loader's
   static heap::net::QmlNetworkFactory qmlNetworkFactory;
   engine.setNetworkAccessManagerFactory(&qmlNetworkFactory);
-  engine.rootContext()->setContextProperty("INITIAL_VIEW", cli.initialView);
   // A snooze clicked while heap was closed starts it in the tray: the click
   // asked for the reminder later, not for the window.
   const bool clickWantsWindow = !clicked.ok || clicked.actionId == QLatin1String(heap::notify::kDefaultAction) ||
                                 clicked.actionId == QLatin1String(heap::notify::kOpen);
-  engine.rootContext()->setContextProperty("START_MINIMIZED", (cli.minimized || !clickWantsWindow) && !cli.smoke);
+  // A desktop shortcut should focus the capture surface without first opening
+  // the board over the user's IDE, including on the first launch.
+  const bool captureAtLaunch = cli.capture && !clicked.ok && launchLink.isEmpty() && cli.openTask.isEmpty();
+  engine.setInitialProperties({{QStringLiteral("initialViewAtLaunch"), cli.initialView},
+                               {QStringLiteral("_startHidden"), (cli.minimized || !clickWantsWindow || captureAtLaunch) && !cli.smoke}});
   QList<QQmlError> smokeWarnings;
   if(cli.smoke) {
     QObject::connect(&engine, &QQmlEngine::warnings, &app, [&smokeWarnings](const QList<QQmlError>& warnings) {
@@ -513,6 +585,22 @@ int main(int argc, char* argv[]) {
       Qt::QueuedConnection);
   engine.load(QUrl(QStringLiteral("qrc:/qt/qml/TodoCpp/qml/Main.qml")));
   heap::perf::log(QStringLiteral("startup qml-loaded"), heap::perf::sinceProcessStart());
+  if(!cli.smoke && instance.ownsLock() && !engine.rootObjects().isEmpty()) {
+    if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
+      controller->setLocalResetHandler([controller, &reset, &resetMessages](std::shared_ptr<const Reset> plan) {
+        if(reset) {
+          return;
+        }
+        resetMessages = {{Reset::Status::Clean, controller->tr_("settings.data.wipe.clean")},
+                         {Reset::Status::Refused, controller->tr_("settings.data.wipe.refused")},
+                         {Reset::Status::RolledBack, controller->tr_("settings.data.wipe.rolledBack")},
+                         {Reset::Status::Incomplete, controller->tr_("settings.data.wipe.incomplete")},
+                         {Reset::Status::Residue, controller->tr_("settings.data.wipe.residue")}};
+        reset = std::move(plan);
+        QCoreApplication::exit(0);
+      });
+    }
+  }
 
   // The first frame the main window presents, measured from main() (APP-161).
   // frameSwapped may come from the render thread; logging there is safe.
@@ -538,57 +626,92 @@ int main(int argc, char* argv[]) {
   }
 #endif
 
+  const auto openLaunchTask = [&engine](const heap::cli::Request& request) {
+    if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
+      // This address was resolved by the CLI. A removed profile id must not
+      // fall through to a different profile whose display name matches it.
+      const bool missing = !request.profile.isEmpty() && controller->profileById(request.profile).isEmpty();
+      if(missing || heap::cli::execute(*controller, request, QDateTime::currentDateTime()).exitCode != heap::cli::kExitOk) {
+        emit controller->showWindowRequested();
+        const auto id = request.taskId.startsWith(QLatin1String("id:")) ? request.taskId.mid(3) : request.taskId;
+        emit controller->toast(controller->tr_("notes.link.noTask").arg(id), QStringLiteral("warning"));
+      }
+    }
+  };
+
   // A second launch forwarded here: bring the window forward, the same way
   // the tray's "Show" does (it also restores a window hidden to the tray).
-  QObject::connect(&instance, &heap::platform::SingleInstance::messageReceived, &app, [&engine](const QByteArray& message) {
-    const QList<QObject*> roots = engine.rootObjects();
-    if(roots.isEmpty() || message == "ping") {
-      return;
-    }
-    // A notification click: the controller decides whether the window comes
-    // forward (Open does, a snooze does not).
-    if(message.startsWith("notify ")) {
-      if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
-        controller->handleNotificationUri(QString::fromUtf8(message.mid(7)));
-      }
-      return;
-    }
-    if(message.startsWith("deeplink ")) {
-      if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
-        controller->handleDeepLink(QString::fromUtf8(message.mid(9)));
-      }
-      return;
-    }
-    // `heap --capture` from a desktop shortcut: the capture popup, the way
-    // the global hotkey opens it, without raising the whole window.
-    if(message.startsWith("capture")) {
+  QObject::connect(
+      &instance, &heap::platform::SingleInstance::messageReceived, &engine, [&engine, openLaunchTask](const QByteArray& message) {
+        const QList<QObject*> roots = engine.rootObjects();
+        if(roots.isEmpty() || message == "ping") {
+          return;
+        }
+        // A notification click: the controller decides whether the window comes
+        // forward (Open does, a snooze does not).
+        if(message.startsWith("open ")) {
+          const auto request = heap::cli::decodeRequest(message.mid(5));
+          if(request && request->verb == heap::cli::Verb::Open) {
+            openLaunchTask(*request);
+          }
+          return;
+        }
+        if(message.startsWith("notify ")) {
+          if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
+            controller->handleNotificationUri(QString::fromUtf8(message.mid(7)));
+          }
+          return;
+        }
+        if(message.startsWith("deeplink ")) {
+          if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
+            controller->handleDeepLink(QString::fromUtf8(message.mid(9)));
+          }
+          return;
+        }
+        // `tabless --capture` from a desktop shortcut: the capture popup, the way
+        // the global hotkey opens it, without raising the whole window.
+        if(message == "capture" || message.startsWith("capture view=")) {
+          if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
+            if(message.startsWith("capture view=")) {
+              controller->setCurrentView(QString::fromUtf8(message.mid(13)).trimmed());
+            }
+            emit controller->quickCaptureRequested();
+          }
+          return;
+        }
+        const qsizetype at = message.indexOf("view=");
+        if(at >= 0) {
+          if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
+            controller->setCurrentView(QString::fromUtf8(message.mid(at + 5)).trimmed());
+          }
+        }
+        QMetaObject::invokeMethod(roots.constFirst(), "_summon");
+      });
+
+  // Started by a notification click: act on it once the UI is up.
+  if(captureAtLaunch && !cli.smoke) {
+    QTimer::singleShot(0, &engine, [&engine]() {
       if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
         emit controller->quickCaptureRequested();
       }
-      return;
-    }
-    const qsizetype at = message.indexOf("view=");
-    if(at >= 0) {
-      if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
-        controller->setCurrentView(QString::fromUtf8(message.mid(at + 5)).trimmed());
-      }
-    }
-    QMetaObject::invokeMethod(roots.constFirst(), "_summon");
-  });
-
-  // Started by a notification click: act on it once the UI is up.
+    });
+  }
   if(clicked.ok && !cli.smoke) {
-    QTimer::singleShot(0, &app, [&engine, uri = cli.notifyUri]() {
+    QTimer::singleShot(0, &engine, [&engine, uri = cli.notifyUri]() {
       if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
         controller->handleNotificationUri(uri);
       }
     });
   }
-  if(!cli.deepLinkUri.isEmpty() && !cli.smoke) {
-    QTimer::singleShot(0, &app, [&engine, uri = cli.deepLinkUri]() {
-      if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
-        controller->handleDeepLink(uri);
-      }
+  if(!cli.smoke) {
+    QTimer::singleShot(0, &engine, [&desktopLinks, window = QPointer<QQmlApplicationEngine>(&engine)]() {
+      desktopLinks.start([window](const QString& uri) {
+        if(window) {
+          if(auto* controller = window->singletonInstance<AppController*>("TodoCpp", "AppController")) {
+            controller->handleDeepLink(uri);
+          }
+        }
+      });
     });
   }
   if(!cli.smoke && !QStandardPaths::isTestModeEnabled()) {
@@ -636,6 +759,7 @@ int main(int argc, char* argv[]) {
       controller->flushSave();
       if(controller->storageState() != QLatin1String("ok")) {
         response.exitCode = heap::cli::kExitData;
+        response.out.clear();
         response.err += QStringLiteral("tabless: the change was not saved: %1\n").arg(controller->storageMessage());
       }
     }
@@ -643,15 +767,9 @@ int main(int argc, char* argv[]) {
   });
 
   // Started by `tabless open <id>` with no window open: show that task.
-  if(!cli.openTask.isEmpty()) {
-    QTimer::singleShot(0, &app, [&engine, id = cli.openTask, profile = cli.openTaskProfile]() {
-      if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
-        heap::cli::Request request;
-        request.verb = heap::cli::Verb::Open;
-        request.taskId = id;
-        request.profile = profile;
-        heap::cli::execute(*controller, request, QDateTime::currentDateTime());
-      }
+  if(!cli.openTask.isEmpty() && !cli.smoke && !clicked.ok && launchLink.isEmpty()) {
+    QTimer::singleShot(0, &engine, [openLaunchTask, launchTask]() {
+      openLaunchTask(launchTask);
     });
   }
 
@@ -661,5 +779,41 @@ int main(int argc, char* argv[]) {
     });
   }
 
-  return QApplication::exec();
+  const int status = QApplication::exec();
+  if(!reset || status != 0) {
+    return status;
+  }
+
+  // Stop accepting requests, release QML settings and let all controller
+  // writers finish before the transaction. SingleInstance still owns the
+  // data directory until after the final result has been shown.
+  instance.declineRequests(heap::cli::encodeResponse(
+      {heap::cli::kExitData,
+       {},
+       QStringLiteral("tabless: local reset in progress. Nothing changed by this command. Reopen Tabless before retrying.\n")}));
+  engineOwner.reset();
+  // Large attachment caches can take time to remove. Answer other launches
+  // with an explicit refusal while the worker holds the reviewed plan.
+  Reset::Result result;
+  QEventLoop cleanup;
+  {
+    const std::unique_ptr<QThread> worker(QThread::create([&result, reset] {
+      result = reset->apply();
+    }));
+    QObject::connect(worker.get(), &QThread::finished, &cleanup, &QEventLoop::quit);
+    worker->start(QThread::LowPriority);
+    cleanup.exec();
+    worker->wait();
+  }
+  const bool clean = result.status == Reset::Status::Clean;
+  QMessageBox receipt(clean ? QMessageBox::Information : QMessageBox::Warning,
+                      QStringLiteral("Tabless"),
+                      resetMessages.value(result.status),
+                      QMessageBox::Ok);
+  receipt.setTextFormat(Qt::PlainText);
+  if(!clean) {
+    receipt.setInformativeText(QDir::toNativeSeparators(result.folder));
+  }
+  receipt.exec();
+  return clean ? 0 : 1;
 }

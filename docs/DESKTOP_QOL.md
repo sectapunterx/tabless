@@ -33,7 +33,7 @@ Check `Ctrl+/` for your bindings on other systems or with a custom keymap.
   other profile is unchanged.
 - [ ] Edit a Docs page, begin switching profiles and cancel the switch at
   the prompt. Verify the draft is intact. Save, switch and open the same-named
-  task through the Command line. Check which profile owns the result.
+  task through **Search and commands**. Check which profile owns the result.
 - [ ] In Calendar week view, drag a task and resize it. Check its target start,
   reserved time, estimate and due date. Undo the resize and then the move.
   Only the last two edits should be reversed.
@@ -43,7 +43,7 @@ Check `Ctrl+/` for your bindings on other systems or with a custom keymap.
 
 ## Close and return
 
-- [ ] Check **Settings → Appearance → Window and startup**. Where a tray is
+- [ ] Check **Settings → General → Window and startup**. Where a tray is
   available, try **Ask**, choose **Keep in tray** and restore the window.
   Without a tray, closing must leave a reachable exit path.
 - [ ] With unsaved Studio changes, use **Quit**. Cancel and check the layout.

@@ -23,6 +23,18 @@ TestCase {
         ed.cursorPosition = 0;
     }
 
+    function test_invalid_or_too_long_splice_keeps_the_entire_input() {
+        const field = createTemporaryQmlObject('import QtQuick.Controls; TextField { maximumLength: 10 }', ed);
+        field.text = "@jo detail";
+        for (const range of [[-1, 3], [3, 1], [1, 15], [0, 3]]) {
+            compare(Mention.commit(field, range[0], range[1], "@john_doe "), -1);
+            compare(field.text, "@jo detail");
+        }
+        field.readOnly = true;
+        compare(Mention.commit(field, 0, 3, "J"), -1);
+        compare(field.text, "@jo detail");
+    }
+
     // @person mid-text: caret after the inserted name+space, not at 0.
     function test_caret_after_person_mention() {
         ed.text = "hi @jo there";

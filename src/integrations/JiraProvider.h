@@ -37,7 +37,8 @@ QVector<ExternalTask> parseJiraIssues(const QByteArray& json,
                                       const QString& baseUrl,
                                       const QString& sprintField = QString(),
                                       const QStringList& pointsFields = {},
-                                      const QStringList& checklistFields = {});
+                                      const QStringList& checklistFields = {},
+                                      const QString& epicLinkField = {});
 
 // A site's story-point fields, read from a /field response: Jira Software's
 // own "Story point estimate" (schema.custom …:jsw-story-points) first, then a
@@ -60,6 +61,7 @@ QVector<ExternalStatusChange> parseJiraStatusChanges(const QByteArray& searchJso
 // The sprint custom field of a site, read from a /field response: the one
 // whose schema.custom is com.pyxis.greenhopper.jira:gh-sprint. Empty when the
 // site has no Jira Software (APP-255). Pure.
+QString parseJiraEpicLinkField(const QByteArray& fieldsJson);
 QString parseJiraSprintField(const QByteArray& fieldsJson);
 
 // The sprint an issue is in now, from its sprint field's value (APP-255):
@@ -399,6 +401,7 @@ class JiraProvider : public IntegrationProvider {
   // /field: read once a day per site (JiraSiteCache, it outlives this
   // provider — AppController rebuilds providers on every settings write);
   // a lookup that fails leaves them empty and the pull goes on without.
+  QString m_epicLinkField;
   QString m_sprintField;
   QStringList m_pointsFields;
   QStringList m_checklistFields;

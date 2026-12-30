@@ -71,6 +71,31 @@ If a refresh is delayed, report its last known state honestly.
   light backgrounds. [Brand assets](../design/brand-export/README.md) cover
   the logo and app icons.
 
+## Review the whole window
+
+Before adding a control, identify the decision a developer is making and where
+that decision is already available. Look at the parent window as well as the
+component. A useful local change can repeat a nearby action or obscure a more
+important one.
+
+- A ticket identifies the work. Its review entry opens changes, discussions
+  and CI directly. Keep the actual discussion in one place. The person, the
+  lines they commented on and the reply belong together there.
+- Show the signal first. A failed check needs its job and diagnostic. Keep
+  polling details and connection addresses available on demand. Before a
+  remote write, show the full destination, action and affected version.
+- Size each surface for the question it answers. A short CI result should
+  leave the task visible around it. A diff or discussion can use the space.
+- Check the composed window with zero, one and many results, a long name,
+  unavailable data, a stale revision, a failed request and a pending edit.
+  Confirm that keyboard focus, notifications and newly visible actions leave
+  the primary path usable.
+
+On Windows, include 1920 × 1080 at 125% with the usable height reduced by
+the system chrome. Also check a 1366 × 768 laptop at 125%, normal desktop
+scale and a live resize across each layout change. Test the actual Qt scale
+factor and the app's own text setting, since they affect layout differently.
+
 ## Regression checks
 
 The [layout tests](../tests/qml/tst_DesignGaps094Tasks.qml) cover clipped

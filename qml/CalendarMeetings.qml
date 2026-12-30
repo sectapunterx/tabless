@@ -16,8 +16,8 @@ Popup {
     focus: true
     padding: Theme.inset
     margins: Theme.spSm
-    width: Theme.popupWidth(560, Overlay.overlay)
-    height: Math.min(Theme.px(500), (parent ? parent.height : Theme.px(500)) - Theme.spSm * 2)
+    width: Theme.popupWidth(Theme.px(590), Overlay.overlay)
+    height: Theme.popupHeight(Theme.px(500), Overlay.overlay)
     background: ModalSurface {}
     Overlay.modal: ModalScrim {}
     PopupArrival { popup: root }
@@ -29,6 +29,7 @@ Popup {
     property var records: []
     Connections {
         target: AppController
+        function onActiveProfileChanged() { if (root.visible) root.close(); }
         function onCalendarTimeZoneChanged() { if (root.visible) root._load(); }
     }
     readonly property var matches: {
@@ -80,13 +81,25 @@ Popup {
     function _load() {
         const rows = AppController.eventOccurrences(root.firstDay, root.lastDay);
         const data = [];
-        const profiles = {};
+        const profiles = {}, sources = new Map(), repeated = new Set(), labels = new Set();
         for (const p of AppController.profiles) profiles[p.id] = p.name;
+        for (const entry of [...AppController.profiles, ...AppController.calendarSubscriptions]) {
+            if (labels.has(entry.name)) repeated.add(entry.name);
+            labels.add(entry.name);
+        }
         for (const o of rows) {
             if (root.seriesId && o.masterId !== root.seriesId) continue;
-            const source = AppController.subscriptionNameOf(o.id) || profiles[o.profileId] || I18n.t("calendar.shared");
+            if (!sources.has(o.id)) sources.set(o.id, AppController.subscriptionNameOf(o.id));
+            const feed = sources.get(o.id);
+            const label = feed || profiles[o.profileId] || I18n.t("calendar.shared");
+            const sub = feed && repeated.has(label)
+                ? AppController.calendarSubscriptions.find(s => o.id.startsWith("sub:" + s.id + ":")) : null;
+            const qualifier = sub ? sub.user || sub.id : o.profileId;
+            const source = repeated.has(label) && qualifier ? label + " · " + qualifier : label;
             const iso = Qt.formatDate(o.date, "yyyy-MM-dd");
-            const clock = o.allDay ? I18n.t("event.allDay") : Theme.fmtHour(o.start) + "–" + Theme.fmtHour(o.end);
+            const last = o.endDate && o.endDate > o.date ? I18n.fmtDate(o.endDate, "weekdayDay") : "";
+            const clock = o.allDay ? I18n.t("event.allDay") + (last ? " → " + last : "")
+                : Theme.fmtHour(o.start) + "–" + (last ? last + " " : "") + Theme.fmtHour(o.end);
             const zone = o.srcTz ? Theme.fmtHour(o.srcStart) + " " + o.srcTz : "";
             const date = I18n.fmtDate(o.date, "weekdayDay");
             const subtitle = [date, clock, source, zone, o.location, o.attendees].filter(Boolean).join(" · ");
@@ -120,7 +133,9 @@ Popup {
         const old = root.matches[index].item;
         const next = AppController.resolveEventOccurrence(old.id, old.occurrenceDate);
         if (!next.id || old.id !== next.id || old.profileId !== next.profileId || old.title !== next.title
-                || old.date.getTime() !== next.date.getTime() || old.start !== next.start) {
+            || old.date.getTime() !== next.date.getTime() || old.start !== next.start || old.end !== next.end
+            || old.taskId !== next.taskId || old.allDay !== next.allDay
+            || Number(old.endDate || 0) !== Number(next.endDate || 0)) {
             root._changed();
             return;
         }
@@ -132,7 +147,7 @@ Popup {
         root._selectNearest();
         query.forceActiveFocus();
     }
-    onClosed: root.records = []
+    onClosed: { picker.close(); root.records = []; query.clear(); }
 
     contentItem: ColumnLayout {
         spacing: Theme.spSm
@@ -181,13 +196,13 @@ Popup {
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spXs
-            PillButton { small: true; text: "‹"; onClicked: root._step(-1) }
+            PillButton { small: true; text: "‹"; actionHint: I18n.t("month.prev"); onClicked: root._step(-1) }
             PillButton {
                 small: true
                 text: I18n.monthName(root.anchorDay.getMonth()) + " " + root.anchorDay.getFullYear() + " ▾"
                 onClicked: picker.openAt(root.anchorDay, root.parent)
             }
-            PillButton { small: true; text: "›"; onClicked: root._step(1) }
+            PillButton { small: true; text: "›"; actionHint: I18n.t("month.next"); onClicked: root._step(1) }
             Text {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
@@ -232,6 +247,8 @@ Popup {
                 height: rowText.implicitHeight + 2 * Theme.spSm
                 radius: Theme.radiusMd
                 color: row.ListView.isCurrentItem ? Theme.panel3 : rowHit.hovered ? Theme.panel : "transparent"
+                border.width: row.ListView.isCurrentItem ? 1 : 0
+                border.color: Theme.focusRing
                 Column {
                     id: rowText
                     anchors.verticalCenter: parent.verticalCenter

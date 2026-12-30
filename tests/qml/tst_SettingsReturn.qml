@@ -57,6 +57,7 @@ TestCase {
         wait(30);
     }
     function cleanup() {
+        if (tc.win._eventLog && tc.win._eventLog.visible) tc.win._eventLog.close();
         closeAll();
         AppController.currentView = "board";
         for (let i = 0; i < tc.seeded.length; i++) AppController.deleteTask(tc.seeded[i]);
@@ -119,6 +120,53 @@ TestCase {
     function focusInside(item) {
         for (let p = tc.win.activeFocusItem; p; p = p.parent) if (p === item) return true;
         return false;
+    }
+
+    function openInboxSettings(provider) {
+        const log = tc.win.ensureEventLog();
+        log.showInbox("reviews");
+        tryCompare(log, "opened", true);
+        const panel = log.currentInbox;
+        verify(!!panel);
+        panel.reviewRole = "author";
+        const search = byName(panel, "inbox-review-search");
+        verify(!!search);
+        search.text = "review-queue-17";
+        panel.configureSource(provider);
+        tryCompare(log, "opened", false);
+        tryCompare(AppController, "currentView", "settings");
+        tryVerify(() => tc.win.activeViewItem() && tc.win.activeViewItem().pickedTracker === provider, 4000);
+        return log;
+    }
+
+    function test_review_settings_return_keeps_queue_role_and_query() {
+        const log = openInboxSettings("gitlab");
+        tc.win.leaveSettings();
+        tryCompare(AppController, "currentView", "board");
+        tryCompare(log, "opened", true);
+        const panel = log.currentInbox;
+        compare(panel.filter, "reviews");
+        compare(panel.reviewRole, "author");
+        compare(panel.query, "review-queue-17");
+        tryVerify(() => focusInside(panel), 1000);
+    }
+
+    function test_review_settings_return_does_not_restore_another_profiles_queue() {
+        const log = openInboxSettings("github");
+        const owner = AppController.activeProfileId;
+        const other = AppController.createProfile("SettingsReturnOther");
+        try {
+            verify(!!other && owner !== other);
+            AppController.activeProfileId = other;
+            tryCompare(AppController, "activeProfileId", other);
+            compare(tc.win._settingsReturn, null);
+            tc.win.leaveSettings();
+            wait(50);
+            verify(!log.visible && !log.currentInbox);
+        } finally {
+            AppController.activeProfileId = owner;
+            if (other && owner !== other) AppController.deleteProfile(other);
+        }
     }
 
     // ── the rule itself, with fixed times ──

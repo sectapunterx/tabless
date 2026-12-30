@@ -106,6 +106,40 @@ TestCase {
         tryVerify(() => link.visible, 2000, "no Show with a done card");
     }
 
+    function test_query_reveals_matches_without_changing_the_saved_fold() {
+        const done = AppController.doneColumn();
+        const id = add({ title: "review-in-fold", status: done });
+        const board = makeBoard();
+        verify(board.isFolded(done));
+        const settings = JSON.stringify(AppController.appSettings.boardDoneShown || []);
+        board.searchText = "id:" + id;
+        tryVerify(() => !board.isFolded(done) && !board.isAutoStrip(done));
+        board.toggleCollapsed(done);
+        verify(board.isFolded(done));
+        board.toggleCollapsed(done);
+        verify(!board.isFolded(done));
+        board.searchText = "is:open";
+        tryVerify(() => board.isFolded(done));
+        compare(JSON.stringify(AppController.appSettings.boardDoneShown || []), settings);
+    }
+
+    function test_quiet_done_header_opens_without_a_show_link() {
+        const doneId = AppController.doneColumn();
+        add({id: "H2B-Q", title: "Completed task", status: doneId});
+        Style.apply("quiet");
+        const board = makeBoard();
+        const header = allByName(board, "column-done-folded-name", [])[0];
+        verify(!!header && board.isFolded(doneId));
+        verify(!allByName(board, "column-done-show", []).length);
+        try {
+            waitForRendering(board);
+            mouseClick(header, header.width / 2, header.height / 2);
+            tryVerify(() => !board.isFolded(doneId), 1000);
+        } finally {
+            if (!board.isFolded(doneId)) board.toggleCollapsed(doneId);
+        }
+    }
+
     function test_show_opens_done_and_is_remembered() {
         const board = makeBoard();
         const doneId = AppController.doneColumn();
