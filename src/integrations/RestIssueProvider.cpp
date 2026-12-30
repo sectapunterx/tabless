@@ -1151,6 +1151,8 @@ class SingleUseUpload final : public QIODevice {
 // setReadBufferSize only throttles Qt. Enforce the budget on the actual
 // decoded bytes, including chunked replies and a final unread tail.
 struct LimitedDownload {
+  static constexpr qint64 chunkSize = 64LL * 1024;
+
   explicit LimitedDownload(qint64 maximum) : limit(maximum) {
   }
 
@@ -1174,7 +1176,7 @@ struct LimitedDownload {
         }
         return;
       }
-      const auto chunk = reply->read(qMin<qint64>(64 * 1024, remaining));
+      const auto chunk = reply->read(qMin<qint64>(chunkSize, remaining));
       if(chunk.isEmpty()) {
         return;
       }
@@ -1264,7 +1266,7 @@ void RestIssueProvider::forgeBytes(const QString& path,
     done(limited ? limited->data : reply->readAll(), {}, reply);
   });
   if(limited) {
-    reply->setReadBufferSize(64 * 1024);
+    reply->setReadBufferSize(LimitedDownload::chunkSize);
     const auto consume = [reply, limited] {
       limited->consume(reply);
     };

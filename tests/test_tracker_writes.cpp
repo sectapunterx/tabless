@@ -1938,7 +1938,7 @@ TEST_F(TrackerWrites, GithubSummaryStaysLocalToTheExactPullAndSurvivesOnlyPartia
   const auto initial = read(whole).value("summaryId").toString();
   ASSERT_FALSE(initial.isEmpty());
   const QString body = QStringLiteral(" Review\r\nsummary ");
-  QSignalSpy changed(app_.get(), &AppController::mrRevisionChanged);
+  const QSignalSpy changed(app_.get(), &AppController::mrRevisionChanged);
   app_->saveReviewDraft(card, key, whole, head, body);
   const auto revision = read(whole).value("summaryId").toString();
   ASSERT_FALSE(revision.isEmpty());
@@ -2871,7 +2871,7 @@ TEST_F(TrackerWrites, ACollapsedReviewFileIsASeparateReadScopedToItsConnectionHe
   ASSERT_FALSE(target.value("canComment").toBool());
   app_->saveReviewDraft(id, key, "thread", "abc", "local draft");
   QSignalSpy files(app_.get(), &AppController::reviewFileReady);
-  QSignalSpy pages(app_.get(), &AppController::reviewPageReady);
+  const QSignalSpy pages(app_.get(), &AppController::reviewPageReady);
   QVariantMap request{{"requestId", "a"},
                       {"head", "abc"},
                       {"base", "base"},
@@ -2948,13 +2948,13 @@ TEST_F(TrackerWrites, ReviewRevisionCheckpointsAreExplicitLocalPrivateAndScopedT
   server.route(mr + "/diffs", {200, R"([{"new_path":"new","old_path":"old","diff":"@@ -7 +7 @@\n-old\n+new\n"}])", {}});
   const auto switchHead = [&](const QString& commit) {
     review.details.insert("headSha", commit);
-    QJsonObject metadata{{"id", 100},
-                         {"iid", 17},
-                         {"state", "opened"},
-                         {"sha", commit},
-                         {"target_branch", "main"},
-                         {"web_url", review.url},
-                         {"diff_refs", QJsonObject{{"head_sha", commit}, {"base_sha", base}, {"start_sha", base}}}};
+    const QJsonObject metadata{{"id", 100},
+                               {"iid", 17},
+                               {"state", "opened"},
+                               {"sha", commit},
+                               {"target_branch", "main"},
+                               {"web_url", review.url},
+                               {"diff_refs", QJsonObject{{"head_sha", commit}, {"base_sha", base}, {"start_sha", base}}}};
     server.route(mr, {200, QJsonDocument(metadata).toJson(), {}});
     app_->mergeExternalTasks("gitlab", "gitlab-", {review}, false);
   };
@@ -3268,14 +3268,14 @@ TEST_F(ReviewLineWrites, GitlabCanExplicitlyApproveWithoutPublishingTheCurrentGe
   const auto endpoint = "POST " + subject.mid(4) + "/approve";
   server.route("GET /api/v4/user", {200, R"({"id":7,"username":"me"})", {}});
   server.route(endpoint, {201, R"({"id":100,"iid":17,"approved_by":[{"user":{"id":7,"username":"me"}}]})", {}});
-  QVariantMap approval{{"action", "approve"},
-                       {"head", head},
-                       {"base", base},
-                       {"start", base},
-                       {"target", "main"},
-                       {"thread", ""},
-                       {"body", ""},
-                       {"keepDraft", true}};
+  const QVariantMap approval{{"action", "approve"},
+                             {"head", head},
+                             {"base", base},
+                             {"start", base},
+                             {"target", "main"},
+                             {"thread", ""},
+                             {"body", ""},
+                             {"keepDraft", true}};
   QSignalSpy spy(app_.get(), &AppController::reviewFinished);
   const auto result = [&](bool ok) {
     ASSERT_TRUE(heap::testing::waitUntil([&] {

@@ -3176,8 +3176,14 @@ struct ReviewFileCase {
   const QByteArray diff = subject + "/diffs";
   const QByteArray raw = subject + "/changes";
   const QByteArray collapsed = R"([{"new_path":"new.cpp","old_path":"old.cpp","collapsed":true,"renamed_file":true,"diff":""}])";
-  QJsonObject metadata;
-  QJsonObject response;
+  const QString url = server.base() + "/acme/app/-/merge_requests/8";
+  QJsonObject metadata = {{"iid", 8},
+                          {"state", "opened"},
+                          {"sha", "abc"},
+                          {"target_branch", "main"},
+                          {"web_url", url},
+                          {"diff_refs", QJsonObject{{"head_sha", "abc"}, {"base_sha", "base"}, {"start_sha", "start"}}}};
+  QJsonObject response = metadata;
   QJsonObject options{{"requestId", "read-1"},
                       {"path", "new.cpp"},
                       {"oldPath", "old.cpp"},
@@ -3189,19 +3195,12 @@ struct ReviewFileCase {
                       {"target", "main"}};
 
   ReviewFileCase() {
-    review.url = server.base() + "/acme/app/-/merge_requests/8";
+    review.url = url;
     review.providerId = "gitlab";
     review.project = "acme/app";
     review.externalId = "!8";
     review.details = QJsonObject{{"kind", "mr"}, {"headSha", "abc"}};
     provider.setConfig({{"host", server.base()}, {"token", "tok"}});
-    metadata = {{"iid", 8},
-                {"state", "opened"},
-                {"sha", "abc"},
-                {"target_branch", "main"},
-                {"web_url", review.url},
-                {"diff_refs", QJsonObject{{"head_sha", "abc"}, {"base_sha", "base"}, {"start_sha", "start"}}}};
-    response = metadata;
     response["changes"] =
         QJsonArray{QJsonObject{{"old_path", "unrelated.txt"}, {"new_path", "unrelated.txt"}, {"diff", "@@ -8 +8 @@\n-private\n+else"}},
                    QJsonObject{{"old_path", "old.cpp"}, {"new_path", "new.cpp"}, {"diff", "@@ -3 +3 @@\n-old\n+new\n"}}};
@@ -3331,13 +3330,13 @@ TEST_F(PagingWalk, ReviewFileRejectsAnAmbiguousRenameAndAForeignOrChangedReview)
 }
 
 TEST_F(PagingWalk, ReviewFileDoesNotResumeAnExpiredRequestOrFollowRedirects) {
-  for(int stop : {3, 4, 5}) {
+  for(const int stop : {3, 4, 5}) {
     ReviewFileCase c;
     c.read("review.changed", stop);
     EXPECT_EQ(c.server.requests().size(), stop);
     EXPECT_EQ(c.rawReads(), stop > 3 ? 1 : 0);
   }
-  for(int status : {302, 413, 429, 503}) {
+  for(const int status : {302, 413, 429, 503}) {
     ReviewFileCase c;
     c.server.route(c.raw, {status, R"({"message":"do not display private code"})", {{"Location", "/elsewhere"}}});
     c.read("HTTP " + QString::number(status));
@@ -3408,8 +3407,8 @@ struct RevisionCase {
   const QString base = QString(40, QChar('c'));
   const QString date = QStringLiteral("2026-03-05T13:40:00Z");
   const QString patch = QStringLiteral("@@ -3 +3 @@\n-old\n+new\n");
-  QByteArray repo;
-  QByteArray subject;
+  QByteArray repo = lab ? "GET /internal/api/v4/projects/corp%2Facme%2Fapp" : "GET /repos/acme/app";
+  QByteArray subject = repo + (lab ? "/merge_requests/8" : "/pulls/8");
   QByteArray compare;
   QByteArray one;
   QJsonObject metadata;
@@ -3426,8 +3425,6 @@ struct RevisionCase {
     review.url = host + "/" + review.project + (lab ? "/-/merge_requests/8" : "/pull/8");
     review.externalId = lab ? "!8" : "8";
     review.details = QJsonObject{{"kind", lab ? "mr" : "pr"}, {"headSha", head}};
-    repo = lab ? "GET /internal/api/v4/projects/corp%2Facme%2Fapp" : "GET /repos/acme/app";
-    subject = repo + (lab ? "/merge_requests/8" : "/pulls/8");
     if(lab) {
       metadata = {{"iid", 8},
                   {"id", 44},
@@ -3460,8 +3457,8 @@ struct RevisionCase {
                     {"files", QJsonArray{diff}}};
       route(one, QJsonObject{{"sha", second}, {"files", QJsonArray{diff}}});
     }
+    QString parent = base;
     for(const auto& sha : {first, second, head}) {
-      const auto parent = sha == first ? base : sha == second ? first : second;
       if(lab) {
         commits.append(QJsonObject{{"id", sha},
                                    {"title", "Fix retries"},
@@ -3479,6 +3476,7 @@ struct RevisionCase {
         const QJsonObject details{{"message", "Fix retries\n\nprivate body"}, {"author", QJsonObject{{"name", "Dev"}, {"date", date}}}};
         commits.append(QJsonObject{{"sha", sha}, {"commit", details}, {"parents", QJsonArray{QJsonObject{{"sha", parent}}}}});
       }
+      parent = sha;
     }
     route(subject, metadata);
     route(subject + "/commits", commits);
@@ -3791,7 +3789,7 @@ TEST_F(PagingWalk, ReviewRevisionGitlabRechecksThePinnedPageBeforeFollowingAnOld
 }
 
 TEST_F(PagingWalk, ReviewRevisionFailsClosedOnRedirectDeletedShaOrLargeResponse) {
-  for(int status : {302, 404, 413}) {
+  for(const int status : {302, 404, 413}) {
     RevisionCase c(false);
     c.server.route(c.one, {status, "private code", {{"Location", "/different"}}});
     auto options = c.options("commit");
@@ -4012,7 +4010,7 @@ TEST_F(PagingWalk, ReviewDecisionGithubAcknowledgesTheExactPullAndBody) {
 }
 
 TEST_F(PagingWalk, ReviewDecisionGeneralCommentCannotBeConfirmedOnAnotherRequest) {
-  for(bool lab : {true, false}) {
+  for(const bool lab : {true, false}) {
     BatchCase c(lab);
     const QByteArray post = lab ? "POST " + c.subject.mid(4) + "/notes" : QByteArray("POST /repos/acme/app/issues/8/comments");
     const QJsonObject draft{{"action", "comment"}, {"head", c.head}, {"body", c.summary}};
@@ -4151,7 +4149,7 @@ TEST_F(PagingWalk, ReviewThreadGithubDeniedQueryIsNotADeniedMutationOnTheSameEnd
   c.server.routeSequence(endpoint, {denied, {200, queryResult, {}}, denied});
   QVector<bool> revoked;
   QVector<bool> revokedDuringPull;
-  QObject watcher;
+  const QObject watcher;
   const auto managers = c.provider.findChildren<QNetworkAccessManager*>();
   ASSERT_FALSE(managers.isEmpty());
   for(auto* manager : managers) {

@@ -210,10 +210,14 @@ TestCase {
         const ed = makeEditor();
         const odd = "FREQ=WEEKLY;BYDAY=MO,WE,FR;INTERVAL=3";
 
-        ed.showForOccurrence({ id: "x", title: "t", type: "sync", start: 9, end: 10,
-                               date: probeDay(830), rrule: odd, masterId: "m",
-                               occurrenceDate: probeDay(830) });
-
+        const day = probeDay(830);
+        day.setDate(day.getDate() + (8 - day.getDay()) % 7); // Monday
+        clearRange(day, day);
+        const id = addSeries(day, odd);
+        const occurrence = occurrenceOn(day);
+        verify(occurrence !== null);
+        ed.showForOccurrence(occurrence);
+        compare(ed.masterId, id);
         compare(ed.rule, odd, "the rule survives being displayed");
         compare(ed.repeatKindOf(odd), "custom");
         ed.close();

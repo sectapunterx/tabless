@@ -146,7 +146,12 @@ QVariantList AppController::taskListRows(const QString& query,
       const Task& t = tasks.at(row);
       // Other profiles have no search cache. Pure filters need no text,
       // and the query builds it lazily for a nested or negated word.
-      const auto hay = active ? m_tasks.searchTextAt(row) : c.freeText.isEmpty() ? QString() : TaskModel::searchTextOf(t);
+      QString hay;
+      if(active) {
+        hay = m_tasks.searchTextAt(row);
+      } else if(!c.freeText.isEmpty()) {
+        hay = TaskModel::searchTextOf(t);
+      }
       if(heap::savedviews::accepts(c, t, hay)) {
         src.append({&t, name, id, active, heap::board::stageFor(stages, t.status).category, names.value(t.status, t.status)});
       }

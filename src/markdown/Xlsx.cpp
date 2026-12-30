@@ -8,6 +8,9 @@
 #include <algorithm>
 #include <cmath>
 
+#ifndef ZLIB_CONST
+#define ZLIB_CONST
+#endif
 #include <zlib.h>
 
 namespace heap::md {
@@ -41,7 +44,7 @@ bool inflateRaw(const QByteArray& in, qsizetype expected, QByteArray* out) {
     return false;
   }
   out->resize(std::max<qsizetype>(expected, 1));
-  s.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.constData()));
+  s.next_in = reinterpret_cast<const Bytef*>(in.constData());
   s.avail_in = static_cast<uInt>(in.size());
   s.next_out = reinterpret_cast<Bytef*>(out->data());
   s.avail_out = static_cast<uInt>(out->size());

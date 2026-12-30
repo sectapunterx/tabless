@@ -845,7 +845,7 @@ TEST(MrThreadWatchRequests, GithubInterruptedOrInconsistentWalkPreservesTheConfi
 
 TEST(MrThreadWatchRequests, GithubLowQuotaAndRepeatedCursorStopWithoutLooping) {
   for(const bool limited : {false, true}) {
-    ManualClock clock;
+    const ManualClock clock;
     FakeHttpServer server;
     server.routeSequence("POST /api/graphql",
                          {{200, ghPage(1, 305, limited ? 20 : 1000), {}}, {200, ghPage(2, 305).replace("cursor2", "cursor1"), {}}});
@@ -862,7 +862,7 @@ TEST(MrThreadWatchRequests, GithubLowQuotaAndRepeatedCursorStopWithoutLooping) {
 }
 
 TEST(MrThreadWatchRequests, GithubLargeRequestHasAPageCeilingAndSharedFollowupBudget) {
-  ManualClock clock;
+  const ManualClock clock;
   FakeHttpServer server;
   QList<FakeHttpServer::Response> sequence;
   for(int n = 1; n <= 10; ++n) {
@@ -898,7 +898,7 @@ TEST(MrThreadWatchRequests, GithubLargeRequestHasAPageCeilingAndSharedFollowupBu
 }
 
 TEST(MrThreadWatchRequests, GitlabRepeatingPageDoesNotDuplicateThreadsOrKeepPolling) {
-  ManualClock clock;
+  const ManualClock clock;
   FakeHttpServer server;
   server.route("GET " + kDiscussions, {200, kGitlabPage1, {{"X-Next-Page", "2"}}});
   ForgeApi api;
@@ -914,7 +914,7 @@ TEST(MrThreadWatchRequests, GitlabRepeatingPageDoesNotDuplicateThreadsOrKeepPoll
 }
 
 TEST(MrThreadWatchRequests, GitlabFailedSecondPageRetainsVisibleDiscussionsAndMarksTheListPartial) {
-  ManualClock clock;
+  const ManualClock clock;
   FakeHttpServer server;
   server.routeSequence("GET " + kDiscussions, {{200, kGitlabPage1, {{"X-Next-Page", "2"}}}, {503, "{}", {}}});
   ForgeApi api;

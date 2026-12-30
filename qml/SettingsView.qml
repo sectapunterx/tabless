@@ -4596,6 +4596,7 @@ Item {
                 for (const row of keysRoot.catalog) {
                     if (q.length > 0 && !Idx.textMatches(q, row.label, row.labelEn)
                             && !Idx.textMatches(q, row.description, "")
+                            && !Idx.shortcutAliases(row.id).some(term => Idx.textMatches(q, term, ""))
                             && !(filter ? KeyRules.filterMatches(filter, row.keys)
                                         : row.keys.some(s => String(AppController.keyText(s)).toLowerCase().indexOf(q) >= 0)))
                         continue;

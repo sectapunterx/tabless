@@ -52,13 +52,11 @@ bool sameInput(const QVariantMap& draft, const QJsonObject& attempted) {
      draft.value("page").toInt() != attempted.value("page").toInt()) {
     return false;
   }
-  for(const auto* field : {"oldPath", "base", "start", "target"}) {
+  static constexpr const char* fields[] = {"oldPath", "base", "start", "target"};
+  return std::all_of(std::begin(fields), std::end(fields), [&](const char* field) {
     const auto key = QLatin1String(field);
-    if(draft.contains(key) && draft.value(key).toString() != attempted.value(key).toString()) {
-      return false;
-    }
-  }
-  return true;
+    return !draft.contains(key) || draft.value(key).toString() == attempted.value(key).toString();
+  });
 }
 
 bool sameCoordinates(const QJsonObject& a, const QJsonObject& b) {
@@ -71,7 +69,7 @@ bool atCurrentLines(const QHash<QString, QString>& patches, const QHash<QString,
   // but both endpoints must be changed lines of one side and one hunk.
   for(auto it = patches.constBegin(); it != patches.constEnd(); ++it) {
     const auto patch = it.value().isEmpty() ? QString::fromUtf8(expanded.value(it.key())) : it.value();
-    ReviewText index(patch);
+    const ReviewText index(patch);
     for(const auto& item : rows) {
       const auto row = item.toObject();
       if(row.value("path").toString() != it.key()) {
@@ -210,16 +208,13 @@ struct AppController::ReviewBatch : std::enable_shared_from_this<ReviewBatch> {
       return;
     }
     using heap::integrations::RequestStage;
-    const auto stage = checking ? RequestStage::Verify : started ? RequestStage::Write : RequestStage::BeforeSend;
+    const auto writeStage = started ? RequestStage::Write : RequestStage::BeforeSend;
+    const auto stage = checking ? RequestStage::Verify : writeStage;
     const auto message = heap::integrations::providerMessage(*app.data(), error, stage, QLatin1String("review."));
     if(single) {
       const bool ok = sent.size() == 1 && changed.isEmpty() && error.isEmpty();
-      emit app->reviewFinished(taskId,
-                               key,
-                               ok                  ? app->tr_("review.linePosted")
-                               : message.isEmpty() ? app->tr_("review.batchEdited")
-                                                   : message,
-                               ok);
+      const auto failure = message.isEmpty() ? app->tr_("review.batchEdited") : message;
+      emit app->reviewFinished(taskId, key, ok ? app->tr_("review.linePosted") : failure, ok);
       return;
     }
     QStringList remaining;
@@ -268,14 +263,11 @@ struct AppController::ReviewBatch : std::enable_shared_from_this<ReviewBatch> {
         return false;
       }
     }
-    for(const auto& item : inFlight) {
+    return std::all_of(inFlight.cbegin(), inFlight.cend(), [&](const QJsonValue& item) {
       const auto row = item.toObject();
       const auto saved = app->reviewDraft(taskId, key, row.value("thread").toString());
-      if(!sameInput(saved, row) || saved.value("pendingLine").toMap() != row.toVariantMap()) {
-        return false;
-      }
-    }
-    return true;
+      return sameInput(saved, row) && saved.value("pendingLine").toMap() == row.toVariantMap();
+    });
   }
 
   void received(const QJsonValue& value, const QString& error) {
@@ -310,7 +302,8 @@ struct AppController::ReviewBatch : std::enable_shared_from_this<ReviewBatch> {
     }
     inFlight = {};
     if(!checking && (!error.isEmpty() || !unknown.isEmpty() || !changed.isEmpty())) {
-      finish(!unknown.isEmpty() ? unconfirmed() : !error.isEmpty() ? error : QStringLiteral("review.batchEdited"));
+      const auto problem = error.isEmpty() ? QStringLiteral("review.batchEdited") : error;
+      finish(unknown.isEmpty() ? problem : unconfirmed());
       return;
     }
     if(!checking && queue.isEmpty()) {
@@ -410,7 +403,7 @@ struct AppController::ReviewBatch : std::enable_shared_from_this<ReviewBatch> {
       return;
     }
     const auto digest = together ? heap::review::summary::digest(summary) : QString();
-    do {
+    while(!queue.isEmpty()) {
       auto row = queue.takeFirst();
       row["id"] = token();
       row["group"] = group;
@@ -425,7 +418,10 @@ struct AppController::ReviewBatch : std::enable_shared_from_this<ReviewBatch> {
         return;
       }
       inFlight.append(row);
-    } while(together && !queue.isEmpty());
+      if(!together) {
+        break;
+      }
+    }
     persist();
   }
 

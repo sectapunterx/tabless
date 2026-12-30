@@ -25,6 +25,6 @@ struct ReviewTree {
 };
 
 enum class TreeAction { Inspect, Create, Remove };
-ReviewTree reviewTree(ReviewTree input, TreeAction action, const std::shared_ptr<std::atomic_bool>& cancelled = {});
+ReviewTree reviewTree(ReviewTree tree, TreeAction action, const std::shared_ptr<std::atomic_bool>& cancelled = {});
 
 }  // namespace heap::git

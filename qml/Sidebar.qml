@@ -416,10 +416,16 @@ Rectangle {
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsMd
             }
+            // Measure the full label independently of the right anchor that the hint moves.
+            TextMetrics {
+                id: findMetrics
+                font: findLabel.font
+                text: findLabel.text
+            }
             KeyHint {
                 id: findKey
                 visible: root.wide && !root.narrow && keys.length > 0 && root._hints
-                         && findLabel.x + findLabel.implicitWidth + Theme.spSm < x
+                         && searchMark.width + 3 * Theme.spMd + findMetrics.advanceWidth + Theme.spSm + implicitWidth < findEverywhere.width
                 anchors.right: parent.right; anchors.rightMargin: Theme.spMd
                 anchors.verticalCenter: parent.verticalCenter
                 keys: AppController.shortcuts.length >= 0 ? root.prettyKeys(AppController.shortcutFor("palette.open")) : ""

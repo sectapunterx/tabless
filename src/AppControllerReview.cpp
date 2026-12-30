@@ -847,9 +847,14 @@ void AppController::publishReview(const QString& taskId, const QString& targetKe
             m_threadWatch->invalidate(url);
             syncMrThreads();
           }
-          const auto message = reply && unknown        ? tr_("review.replyUnknown")
-                               : resolution && unknown ? tr_("review.threadUnknown")
-                                                       : providerMessage(*this, reason, *stage, QLatin1String("review."));
+          QString message;
+          if(reply && unknown) {
+            message = tr_("review.replyUnknown");
+          } else if(resolution && unknown) {
+            message = tr_("review.threadUnknown");
+          } else {
+            message = providerMessage(*this, reason, *stage, QLatin1String("review."));
+          }
           emit reviewFinished(taskId, targetKey, message, false);
           return;
         }
@@ -909,13 +914,18 @@ void AppController::publishReview(const QString& taskId, const QString& targetKe
           m_threadWatch->invalidate(url);
           syncMrThreads();
         }
-        const auto message = action == QLatin1String("approve")
-                                 ? (request.value("keepDraft").toBool() ? tr_("review.approvedKept") : tr_("review.approved"))
-                             : action == QLatin1String("requestChanges") ? tr_("review.changesRequested")
-                             : action == QLatin1String("resolve")        ? tr_("review.resolved")
-                             : action == QLatin1String("reopen")         ? tr_("review.reopened")
-                             : reply                                     ? tr_("review.answered")
-                                                                         : tr_("review.posted");
+        QString message;
+        if(action == QLatin1String("approve")) {
+          message = tr_(request.value("keepDraft").toBool() ? "review.approvedKept" : "review.approved");
+        } else if(action == QLatin1String("requestChanges")) {
+          message = tr_("review.changesRequested");
+        } else if(action == QLatin1String("resolve")) {
+          message = tr_("review.resolved");
+        } else if(action == QLatin1String("reopen")) {
+          message = tr_("review.reopened");
+        } else {
+          message = tr_(reply ? "review.answered" : "review.posted");
+        }
         emit reviewFinished(taskId, targetKey, message, true);
       };
   const auto start = [this, taskId, request, provider, thread, checking, prior, current, unchanged, beforeWrite, done](bool savedOk) {

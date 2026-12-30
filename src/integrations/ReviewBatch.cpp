@@ -220,7 +220,8 @@ struct RestIssueProvider::ReviewLineCheck : std::enable_shared_from_this<ReviewL
       }
     }
     const QJsonObject result{{"confirmed", sent}, {"reviewId", reviewId}};
-    done(result, !failure.isEmpty() ? failure : sent.size() == attempts.size() ? QString() : unknown());
+    const bool incomplete = sent.size() != attempts.size();
+    done(result, failure.isEmpty() && incomplete ? unknown() : failure);
   }
 
   void verifyGroup() {

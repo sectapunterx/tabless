@@ -167,6 +167,7 @@ class KeyRouter : public QObject, public QQmlParserStatus {
   // window (dogfood 2026-10-21 #6). The press and its release are taken;
   // during middle-click autoscroll they are left to end it.
   void navButton(int direction);
+  void altHeldChanged(bool held);
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -220,4 +221,5 @@ class KeyRouter : public QObject, public QQmlParserStatus {
   int m_takenKey = 0;
   // The press whose ShortcutOverride was seen and left alone.
   int m_seenKey = 0;
+  bool m_altHeld = false;
 };

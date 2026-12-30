@@ -335,7 +335,7 @@ class JiraEditNetwork : public ::testing::Test {
 
 TEST(JiraTicketFields, DefaultsAreScopedAndDoNotReplaceMoreRecentEdits) {
   namespace prefs = heap::integrations::jiraFields;
-  QTemporaryDir tmp;
+  const QTemporaryDir tmp;
   ASSERT_TRUE(tmp.isValid());
   const auto scope = prefs::scope("profile-a/site-a/user-a", "PAY", "7");
   const auto values = QJsonDocument::fromJson(R"({"reporter":{"kind":"user","value":"max"},"labels":{"hidden":true}})").object();
@@ -613,7 +613,7 @@ TEST_F(JiraEditNetwork, EpicChildUsesServerFieldOrCloudParentAndReadsBackTheRela
         serverMode
             ? R"({"fieldId":"customfield_17981","name":"Programme","required":true,"schema":{"custom":"com.pyxis.greenhopper.jira:gh-epic-link","type":"any"}})"
             : R"({"key":"parent","required":false})";
-    server.route(meta + "/9", {200, "{\"values\":[{\"fieldId\":\"summary\"}," + field + "]}", {}});
+    server.route(meta + "/9", {200, R"({"values":[{"fieldId":"summary"},)" + field + "]}", {}});
     server.route(
         get + "ROAD-15",
         {200,

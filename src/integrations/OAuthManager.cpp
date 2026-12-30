@@ -51,7 +51,7 @@ QByteArray base64Url(const QByteArray& raw) {
   return raw.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
 }
 
-enum class Landing { Waiting, Returned, Denied, Failed };
+enum class Landing : quint8 { Waiting, Returned, Denied, Failed };
 
 // Only local captions and a fresh CSP nonce reach the page. A callback
 // delivers credentials to Tabless. Only the app can confirm the sign-in.

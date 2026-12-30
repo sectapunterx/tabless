@@ -676,7 +676,7 @@ struct MrThreadWatch::GithubWalk {
   QSet<QString> ids;
   QJsonArray identity;
   qsizetype bytes = 0;
-  static constexpr qsizetype maxBytes = 16 * 1024 * 1024;
+  static constexpr qsizetype maxBytes = qsizetype{16} * 1024 * 1024;
   static constexpr int maxPages = 10;
 
   // Opening the same PR twice in one minute can exhaust the local page

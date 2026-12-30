@@ -1100,13 +1100,13 @@ bool AppController::finishSnapshotRestore(const std::shared_ptr<SnapshotRestore>
   }
   m_snapshotRestore.reset();
   bool ok = false;
-  if(request->generation != m_saveGeneration || request->previewTicket != m_snapshotTicket || request->owner != m_activeProfileId ||
-     (m_saveTimer && m_saveTimer->isActive()) || request->statePath != stateFilePath() || request->liveProfiles != m_profiles ||
-     request->liveEvents != m_events.items()) {
-    emit toast(tr_("history.changed"), QStringLiteral("warning"));
-  } else if(!request->saved || !canRestoreSnapshot() || request->bytes.isEmpty() || !request->errorKey.isEmpty()) {
+  const bool changed = request->generation != m_saveGeneration || request->previewTicket != m_snapshotTicket ||
+                       request->owner != m_activeProfileId || (m_saveTimer && m_saveTimer->isActive()) ||
+                       request->statePath != stateFilePath() || request->liveProfiles != m_profiles ||
+                       request->liveEvents != m_events.items();
+  if(!changed && (!request->saved || !canRestoreSnapshot() || request->bytes.isEmpty() || !request->errorKey.isEmpty())) {
     emit toast(tr_(request->errorKey.isEmpty() ? QStringLiteral("backup.snapshotFailed") : request->errorKey), QStringLiteral("warning"));
-  } else if(request->state != SnapshotStamp::capture(request->statePath) ||
+  } else if(changed || request->state != SnapshotStamp::capture(request->statePath) ||
             request->source != SnapshotStamp::capture(request->sourcePath) ||
             request->recovery != SnapshotStamp::capture(request->recovery.path)) {
     emit toast(tr_("history.changed"), QStringLiteral("warning"));

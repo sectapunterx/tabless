@@ -26,9 +26,13 @@ TestCase {
     // createTemporaryQmlObject return null. Also pins the two knobs every
     // caller relies on: AsNeeded (auto-hide) and the minimum thumb size.
     function test_smoke_load() {
-        const sb = make('import TodoCpp; ThinScrollBar { }');
+        const sb = make('import TodoCpp; ThinScrollBar { height: 900; size: 0.1 }');
         compare(sb.policy, ScrollBar.AsNeeded, "callers rely on the auto-hide policy");
         fuzzyCompare(sb.minimumSize, 0.06, 0.001);
+        sb.height = 120;
+        fuzzyCompare(sb.minimumSize * sb.availableHeight, Theme.px(20), 0.01);
+        sb.height = 12;
+        fuzzyCompare(sb.minimumSize, 0.8, 0.001);
     }
 
     // The design-prototype thumb: 6px rounded rectangle, idle color is
@@ -42,9 +46,10 @@ TestCase {
         verify(!sb.pressed, "standalone bar must not start pressed");
         verify(!sb.hovered, "cursor parked away — bar must not be hovered");
 
-        compare(sb.contentItem.implicitWidth, 6);
-        compare(sb.contentItem.implicitHeight, 6);
-        compare(sb.contentItem.radius, 3);
+        compare(sb.contentItem.implicitWidth, Theme.px(6));
+        compare(sb.contentItem.implicitHeight, Theme.px(6));
+        sb.size = 0.4;
+        compare(sb.contentItem.radius, Theme.px(6) / 2);
 
         const c = sb.contentItem.color;
         fuzzyCompare(c.a, 0.18, 0.01);
@@ -74,7 +79,15 @@ TestCase {
         sb.policy = ScrollBar.AsNeeded;
         tryCompare(sb.contentItem, "opacity", 0.0);
 
+        sb.size = 1;
         sb.active = true;
+        wait(Theme.durPop + 32);
+        compare(sb.contentItem.opacity, 0.0, "no thumb for content that fits");
+        sb.size = 0.4;
+        tryCompare(sb.contentItem, "opacity", 1.0);
+        sb.active = false;
+        tryCompare(sb.contentItem, "opacity", 0.0);
+        sb.cue = true;
         tryCompare(sb.contentItem, "opacity", 1.0);
     }
 

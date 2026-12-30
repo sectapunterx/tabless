@@ -254,7 +254,8 @@ Popup {
         if (root.createdRows.length > 0) parts.push(I18n.count(root.createdRows.length, "recap.createdN"));
         if (root.movedRows.length > 0) parts.push(I18n.count(root.movedRows.length, "recap.movedN"));
         // "встречи 9 · 6 ч 30 мин"
-        if (root.meetings.length > 0) parts.push(I18n.t("recap.meetingsN").arg(root.meetingsSummary()));
+        if (root.meetings.length > 0)
+            parts.push(I18n.count(root.meetings.length, "recap.meetingsN") + " (" + I18n.fmtMinutes(root.meetingMinutes) + ")");
         else if (root.meetingMinutes > 0)
             parts.push(I18n.t("recap.meetings").arg(I18n.fmtMinutes(root.meetingMinutes)));
         return parts.join(" · ");

@@ -306,6 +306,7 @@ var SYNONYMS = {
     "settings.dev.deepWork": ["deep work", "фокус", "бюджет", "слоты"],
     "settings.dev.branchTodos": ["todo", "fixme", "diff", "ветка", "git"],
     "settings.keys.scheme": ["хоткеи", "хоткей", "сочетания клавиш", "сочетание клавиш", "shortcuts", "shortcut", "горячие клавиши", "горячая клавиша", "шорткаты", "шорткат", "vim", "classic", "keymap", "hotkeys", "hotkey"],
+    "palette.open": ["командная строка", "палитра команд", "command line", "command palette"],
     "quick-capture": ["быстрый ввод", "быстрое создание задачи", "быстрый захват", "quick capture", "quick task", "quick add"],
     "quick-capture-notes": ["быстрая заметка", "quick note", "quick capture note"],
     "settings.net.proxyMode": ["прокси", "proxy", "http", "socks", "vpn"]
@@ -391,12 +392,16 @@ function fieldText(i18n, provider, field, placeholder, language) {
 }
 
 // The same row as Settings → Keys, including its alternate shortcuts.
+function shortcutAliases(id) {
+    return SYNONYMS[id] || [];
+}
+
 function shortcutItems(shortcuts) {
     return KeyRules.shortcutRows(shortcuts).map(a => ({
         id: "shortcuts:key:" + a.id, section: "shortcuts", kind: "key", key: "",
         objectName: "settings-key-" + a.id,
         title: a.label, titleEn: a.labelEn, hint: a.description, hintEn: "", keys: a.keys,
-        aliases: SYNONYMS[a.id] || [], also: (SYNONYMS[a.id] || []).join(" ")
+        aliases: shortcutAliases(a.id), also: shortcutAliases(a.id).join(" ")
     }));
 }
 

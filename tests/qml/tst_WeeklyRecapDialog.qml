@@ -447,7 +447,7 @@ TestCase {
         d.meetings = ms;
         d.meetingMinutes = 210;
         compare(findChild(d.contentItem, "recap-facts").text,
-                [I18n.t("recap.noneClosed"), I18n.count(5, "recap.chainsN"), I18n.t("recap.meetingsN").arg("7 · " + I18n.fmtMinutes(210))].join(" · "));
+                [I18n.t("recap.noneClosed"), I18n.count(5, "recap.chainsN"), I18n.count(7, "recap.meetingsN") + " (" + I18n.fmtMinutes(210) + ")"].join(" · "));
         verify(findChild(d.contentItem, "recap-section-inWork").visible);
         verify(findChild(d.contentItem, "recap-inWork-1") !== null);
         verify(d.inWorkMeta(d.inWorkRows[0]).indexOf(I18n.fmtMinutes(320)) > 0, d.inWorkMeta(d.inWorkRows[0]));
@@ -470,7 +470,9 @@ TestCase {
         verify(findChild(d.contentItem, "recap-all-meetings").visible);
         // The Markdown has the sections in the dialog's order.
         const md = d.markdown();
-        const a = md.indexOf(I18n.t("recap.inWork")), b = md.indexOf(I18n.t("recap.chains")), c = md.indexOf(I18n.t("recap.meetingsTitle"));
+        const a = md.indexOf("### " + I18n.t("recap.inWork"));
+        const b = md.indexOf("### " + I18n.t("recap.chains"));
+        const c = md.indexOf("### " + I18n.t("recap.meetingsTitle"));
         verify(a > 0 && b > a && c > b, md);
         verify(md.indexOf("TEL-1 t1: In Progress → Code review → Done") > 0, md);
         verify(md.indexOf("meet 6") > 0, "every meeting, not only the five shown");

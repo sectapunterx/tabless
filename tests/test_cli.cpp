@@ -1240,9 +1240,9 @@ TEST_F(CliHeadlessTest, ChangeLinesNameATrackerCardByItsKey) {
   EXPECT_EQ(resp.out, QStringLiteral("INC-100: estimate 2h\n"));
   r.verb = Verb::Sched;
   r.value = QStringLiteral("tomorrow");
-  EXPECT_EQ(execute(c, r, now).out, QStringLiteral("INC-100 · Planned for Wed, Oct 7\n"));
+  EXPECT_EQ(execute(c, r, now).out, QStringLiteral("INC-100: Planned for Wed, Oct 7\n"));
   r.verb = Verb::Due;
-  EXPECT_EQ(execute(c, r, now).out, QStringLiteral("INC-100 · Due Wed, Oct 7 · in Tabless only\n"));
+  EXPECT_EQ(execute(c, r, now).out, QStringLiteral("INC-100: Due Wed, Oct 7 · in Tabless only\n"));
   r.verb = Verb::Done;
   r.value.clear();
   resp = execute(c, r, now);
@@ -1733,13 +1733,13 @@ TEST_F(CliHeadlessTest, SchedDueEstSomedayChangeTheTask) {
     r.value = QStringLiteral("tomorrow 14:00");
     Response resp = execute(c, r, now);
     EXPECT_EQ(resp.exitCode, kExitOk) << qPrintable(resp.err);
-    EXPECT_EQ(resp.out, QStringLiteral("TASK-1 · Planned for Wed, Oct 7, 14:00\n"));
-    EXPECT_EQ(execute(c, r, now).out, QStringLiteral("TASK-1 · No changes\n"));
+    EXPECT_EQ(resp.out, QStringLiteral("TASK-1: Planned for Wed, Oct 7, 14:00\n"));
+    EXPECT_EQ(execute(c, r, now).out, QStringLiteral("TASK-1: No changes\n"));
 
     r.verb = Verb::Due;
     r.value = QStringLiteral("2026-10-09");
     resp = execute(c, r, now);
-    EXPECT_EQ(resp.out, QStringLiteral("TASK-1 · Due Fri, Oct 9\n")) << qPrintable(resp.err);
+    EXPECT_EQ(resp.out, QStringLiteral("TASK-1: Due Fri, Oct 9\n")) << qPrintable(resp.err);
 
     r.verb = Verb::Est;
     r.value = QStringLiteral("1h30m");
@@ -1788,7 +1788,7 @@ TEST_F(CliHeadlessTest, DotFollowsTheBranchAndNoneClears) {
   r.value = QStringLiteral("none");
   r.branch = QStringLiteral("feature/TASK-1-login");
   const Response resp = execute(c, r, now);
-  EXPECT_EQ(resp.out, QStringLiteral("TASK-1 · Removed the planned date\n")) << qPrintable(resp.err);
+  EXPECT_EQ(resp.out, QStringLiteral("TASK-1: Removed the planned date\n")) << qPrintable(resp.err);
   EXPECT_FALSE(c.taskById(QStringLiteral("TASK-1")).value(QStringLiteral("scheduledAt")).toDateTime().isValid());
 
   r.branch = QStringLiteral("main");
@@ -1799,7 +1799,7 @@ TEST_F(CliHeadlessTest, DotFollowsTheBranchAndNoneClears) {
   r.verb = Verb::Someday;
   r.taskId = QStringLiteral("TASK-1");
   r.value = QStringLiteral("off");
-  EXPECT_EQ(execute(c, r, now).out, QStringLiteral("TASK-1 · No changes\n"));
+  EXPECT_EQ(execute(c, r, now).out, QStringLiteral("TASK-1: No changes\n"));
 }
 
 TEST_F(CliHeadlessTest, SyncRepliesOnlyAfterTheWorkerAndSaveFinish) {

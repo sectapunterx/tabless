@@ -173,10 +173,7 @@ TestCase {
 
         tc.win.focusActiveView();
         tryVerify(function () { return !tc.win._viewKeysBlocked; }, 2000);
-        // Day keys wait 400 ms after a popup let the keyboard go
-        // (IDIOT-KNOW-12). On Windows the dimmer's fade outlasted that; on
-        // macOS the key came inside it and was dropped, as designed.
-        tryVerify(function () { return !tc.win._popupJustClosed; }, 2000);
+        // The next independent keystroke works immediately after closing the popup.
         keyClick(Qt.Key_Left, Qt.AltModifier);
         compare(Qt.formatDate(AppController.selectedDate, "yyyy-MM-dd"), "2031-05-13", "Alt+Left from the view");
     }
@@ -184,7 +181,10 @@ TestCase {
 
     // IDIOT-KNOW-12: the Alt of Alt+Left closes an open card menu by itself;
     // the Left that follows does not page the day behind it.
-    function test_alt_left_over_a_card_menu_keeps_the_day() {
+    function test_alt_left_over_a_card_menu_keeps_the_day_data() {
+        return [{tag: "popup", row: false}, {tag: "focused menu item", row: true}];
+    }
+    function test_alt_left_over_a_card_menu_keeps_the_day(data) {
         const d = AppController.newTaskDraft("todo");
         d._isNew = true;
         d.id = "FOCUSFLOW-1";
@@ -200,11 +200,17 @@ TestCase {
         compare(String(v.cursorKey), "task:" + d.id);
         keyClick(Qt.Key_M);
         tryVerify(function () { return tc.win._focusInPopup; }, 2000, "the card menu has the keyboard");
+        if (data.row) {
+            keyClick(Qt.Key_Down);
+            tryVerify(() => tc.win.activeFocusItem && tc.win.activeFocusItem.objectName === "tc-menu-edit");
+        }
         keyPress(Qt.Key_Alt, Qt.AltModifier);
+        if (data.row) wait(470);
         keyPress(Qt.Key_Left, Qt.AltModifier);
         keyRelease(Qt.Key_Left, Qt.AltModifier);
         keyRelease(Qt.Key_Alt);
         compare(Qt.formatDate(AppController.selectedDate, "yyyy-MM-dd"), Qt.formatDate(td, "yyyy-MM-dd"));
+        verify(!tc.win._popupAltHeld, "releasing Alt ends the menu gesture");
         AppController.deleteTask(d.id);
         AppController.clearPendingUndo();
     }

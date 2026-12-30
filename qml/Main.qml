@@ -1033,7 +1033,7 @@ ApplicationWindow {
     // Return in a board dialog: IDIOT-TASKS-6). Return stands down for a
     // moment after focus leaves any popup.
     property real _returnGuardUntil: 0
-    property bool _focusOnMenu: false
+    property bool _popupAltHeld: false
     onActiveFocusItemChanged: {
         const it = win.activeFocusItem;
         if (!it) return;
@@ -1049,9 +1049,6 @@ ApplicationWindow {
         let inPopup = false;
         for (let p = it; p; p = p.parent)
             if (p === Overlay.overlay) { inPopup = true; break; }
-        // A menu holds the keyboard on its own item, a dialog in a field.
-        const wasMenu = win._focusOnMenu;
-        win._focusOnMenu = it.parent === Overlay.overlay;
         if (inPopup) {
             win._focusWasInPopup = true;
             // A card dragged while the palette opens does not land behind it
@@ -1059,10 +1056,6 @@ ApplicationWindow {
             const dv = win.activeViewItem();
             if (dv && typeof dv.cancelDrag === "function") dv.cancelDrag();
             return;
-        }
-        if (wasMenu) {
-            win._popupJustClosed = true;
-            popupClosedTimer.restart();
         }
         if (win._focusWasInPopup) {
             win._focusWasInPopup = false;
@@ -1178,7 +1171,7 @@ ApplicationWindow {
     }
     // A view-local key (board cursor, calendar paging, Esc on the selection,
     // Delete, the bare-letter shortcuts) stands down while any of this holds.
-    readonly property bool _viewKeysBlocked: win.shortcutRecording || _overlayOpen || _typing || _focusInPopup || _dimmerShown
+    readonly property bool _viewKeysBlocked: win.shortcutRecording || _overlayOpen || _typing || _focusInPopup || _popupAltHeld || _dimmerShown
                                              || _focusOnControl || _panelOpen || splash.waiting
     // A side panel — the task document or a meeting — is open over the view.
     // The view behind it is under a scrim and takes no keys: Delete deleted
@@ -1209,7 +1202,7 @@ ApplicationWindow {
         || _focusInPopup || _dimmerShown
         // The crash card waits for an answer over the whole window (A7-2).
         || splash.waiting
-    readonly property bool _globalKeysOn: !win.shortcutRecording && !_modalOpen
+    readonly property bool _globalKeysOn: !win.shortcutRecording && !_modalOpen && !_popupAltHeld
     // A key pressed here may be news about the keymap: not inside a popup
     // or behind a modal one, where the key never reached the app.
     readonly property bool _keyNoticeLive: _globalKeysOn && !_focusInPopup
@@ -4044,6 +4037,7 @@ ApplicationWindow {
             if (win._keyNoticeLive && AppController.hasKeymapNotice()) AppController.noteKeyPressed(chord);
         }
         onNavButton: (direction) => win.mouseNav(direction)
+        onAltHeldChanged: held => win._popupAltHeld = held && win._focusInPopup
         Component.onCompleted: {
             win._navCur = AppController.currentView;
             win._navPlace = win._place(win._navCur, false);
@@ -4543,14 +4537,12 @@ ApplicationWindow {
     // confirm, Alt+← moved the day from the header search (SHELL-3).
     component DayKey: Shortcut {
         context: Qt.WindowShortcut
-        enabled: sequences.length > 0 && !win._viewKeysBlocked && !win._popupJustClosed
+        enabled: sequences.length > 0 && !win._viewKeysBlocked
             && ["today", "board", "list", "day", "week", "month"].indexOf(AppController.currentView) >= 0
     }
     // The Alt of Alt+← closes an open menu on its own, and the ← that
     // followed paged the day behind it (IDIOT-KNOW-12): a day key just after
     // a menu let the keyboard go waits a moment.
-    property bool _popupJustClosed: false
-    Timer { id: popupClosedTimer; interval: 400; onTriggered: win._popupJustClosed = false }
     DayKey {
         sequences: [win._kbd("cal.today")]
         onActivated: AppController.selectedDate = AppController.today

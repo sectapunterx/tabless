@@ -137,11 +137,10 @@ QDate AppController::spawnNext(TaskModel& tasks, const QVariantList& statuses, c
         }
       }
     }
-    QString newId;
-    int n = 1;
-    do {
-      newId = prefix + QString::number(n++);
-    } while(tasks.indexOfId(newId) >= 0 || reserved.contains(newId));
+    QString newId = prefix + QLatin1Char('1');
+    for(int n = 2; tasks.indexOfId(newId) >= 0 || reserved.contains(newId); ++n) {
+      newId = prefix + QString::number(n);
+    }
     copy.id = newId;
     copy.status = nextColumn;
     bool hasTail = false;
@@ -449,7 +448,7 @@ QVariantMap AppController::completeTaskInProfile(const QString& profileId, const
   if(found == items.cend() || found->archived) {
     return reject(QStringLiteral("notFound"));
   }
-  const Task before = *found;
+  const Task& before = *found;
   if(heap::board::doneColumnIds(statuses).contains(before.status)) {
     return {{"count", 0}, {"alreadyDone", true}};
   }
@@ -508,12 +507,14 @@ QVariantMap AppController::completeTaskInProfile(const QString& profileId, const
   undo.tasks = heap::undo::diff(items, tasks.items(), [](const Task& t) {
     return t.id;
   });
+  // Replacing the inactive profile's tasks invalidates references into the old list.
+  const auto from = before.status;
+  const auto keys = checklistKeys(before, tasks.items());
   auto& profile = m_profiles[index];
   profile.tasks = tasks.items();
-  profile.statusLog.append({.taskId = taskId, .from = before.status, .to = destination, .at = now});
+  profile.statusLog.append({.taskId = taskId, .from = from, .to = destination, .at = now});
   trimStatusHistory(profile.statusLog);
 
-  const auto keys = checklistKeys(before, profile.tasks);
   for(int n = 0; n < profile.notes.size(); ++n) {
     const auto& note = profile.notes.at(n);
     const auto body = checkedNoteBody(note, keys, true);

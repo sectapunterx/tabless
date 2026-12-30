@@ -62,7 +62,8 @@ bool samePage(const QJsonObject& a, const QJsonObject& b) {
 }
 
 QJsonObject historyItem(const QJsonObject& row, bool lab, bool versions, const QString& reviewId, int page) {
-  const auto sha = row.value(versions ? "head_commit_sha" : lab ? "id" : "sha").toString();
+  const char* const commitKey = lab ? "id" : "sha";
+  const auto sha = row.value(versions ? "head_commit_sha" : commitKey).toString();
   const auto id = versions ? number(row.value("id")) : sha;
   if(!validReviewSha(sha) || id.isEmpty() || (versions && number(row.value("merge_request_id")) != reviewId)) {
     return {};
@@ -140,7 +141,7 @@ struct RestIssueProvider::RevisionRead : std::enable_shared_from_this<RevisionRe
            !heap::net::FeatureGate::instance().isPaused(heap::net::features::mrThreads());
   }
 
-  void fail(const QString& error) {
+  void fail(const QString& error) const {
     done({}, error.isEmpty() ? changed() : error);
   }
 

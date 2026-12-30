@@ -16,6 +16,7 @@
 #include <QUrl>
 #include <QUrlQuery>
 
+#include <algorithm>
 #include <memory>
 
 namespace heap::integrations {
@@ -72,18 +73,14 @@ bool confirmsApproval(const QJsonObject& result, const ExternalTask& review, con
   const auto viewer = text(info, "viewer");
   const auto login = text(info, "login");
   const auto people = result.value("approved_by").toArray();
-  for(const auto& item : people) {
+  return std::any_of(people.cbegin(), people.cend(), [&](const QJsonValue& item) {
     const auto user = object(item.toObject(), "user");
     const auto id = numberOf(user.value("id"));
     if(!viewer.isEmpty() && !id.isEmpty()) {
-      if(viewer == id) {
-        return true;
-      }
-    } else if(!login.isEmpty() && login.compare(text(user, "username"), Qt::CaseInsensitive) == 0) {
-      return true;
+      return viewer == id;
     }
-  }
-  return false;
+    return !login.isEmpty() && login.compare(text(user, "username"), Qt::CaseInsensitive) == 0;
+  });
 }
 
 // Scan backwards to the exact note displayed before sending. Keep ids and
@@ -935,7 +932,7 @@ void RestIssueProvider::submitReview(
                   const auto status = state.confirmedState();
                   confirmed = text(result, "id") == thread && status.isBool() && status.toBool() == !reopen;
                 } else {
-                  const auto mutation = reopen ? "unresolveReviewThread" : "resolveReviewThread";
+                  const char* const mutation = reopen ? "unresolveReviewThread" : "resolveReviewThread";
                   const auto checked = object(object(object(result, "data"), mutation), "thread");
                   const auto state = checked.value("isResolved");
                   confirmed = text(checked, "id") == thread && state.isBool() && state.toBool() == !reopen &&

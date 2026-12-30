@@ -81,7 +81,7 @@ QString dndAction(const QDateTime& until, const QDateTime& now) {
 }
 
 QString shortTrayTitle(const QString& raw) {
-  const QString title = raw.simplified();
+  QString title = raw.simplified();
   if(title.size() <= 22) {
     return title;
   }

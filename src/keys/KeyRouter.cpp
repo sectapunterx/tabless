@@ -80,6 +80,10 @@ void KeyRouter::setEnabled(bool on) {
   if(!on) {
     cancel();
     m_seenKey = m_takenKey = 0;
+    if(m_altHeld) {
+      m_altHeld = false;
+      emit altHeldChanged(false);
+    }
   }
   emit enabledChanged();
   if(!m_navigationEnabled.has_value()) {
@@ -533,11 +537,26 @@ bool KeyRouter::eventFilter(QObject* watched, QEvent* event) {
     const int direction = navButtonDirection(static_cast<QMouseEvent*>(event)->button());
     // Any button only ends a middle-click autoscroll (ScrollFeel).
     if(direction != 0 && !ScrollFeel::instance()->autoscrolling()) {
-      if(type == QEvent::MouseButtonPress && !(pending && direction < 0)) {
+      if(type == QEvent::MouseButtonPress && (!pending || direction >= 0)) {
         emit navButton(direction);
       }
       return true;
     }
+  }
+  // A menu can close on Alt itself, before the next key in the same gesture.
+  // Remember where the press began, even if Qt transfers focus mid-chord.
+  if(m_enabled && (type == QEvent::ShortcutOverride || type == QEvent::KeyPress || type == QEvent::KeyRelease)) {
+    const auto* key = static_cast<QKeyEvent*>(event);
+    if(key->key() == Qt::Key_Alt && !key->isAutoRepeat() && belongsToWindow(watched)) {
+      const bool held = type != QEvent::KeyRelease;
+      if(held != m_altHeld) {
+        m_altHeld = held;
+        emit altHeldChanged(held);
+      }
+    }
+  } else if(m_altHeld && type == QEvent::WindowDeactivate && belongsToWindow(watched)) {
+    m_altHeld = false;
+    emit altHeldChanged(false);
   }
   if(!m_enabled || (type != QEvent::ShortcutOverride && type != QEvent::KeyPress)) {
     return QObject::eventFilter(watched, event);

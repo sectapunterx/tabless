@@ -124,21 +124,22 @@ QVariantMap ReviewText::row(int index) const {
     return {};
   }
   const auto& r = m_rows.at(index);
-  const bool added = r.prefix == u'+';
-  const bool removed = r.prefix == u'-';
+  QString side;
+  int line = 0;
+  if(r.prefix == u'+') {
+    side = QStringLiteral("RIGHT");
+    line = r.newNumber;
+  } else if(r.prefix == u'-') {
+    side = QStringLiteral("LEFT");
+    line = r.oldNumber;
+  }
   QString text = slice(index, index + 1);
   if(!r.prefix.isNull()) {
     text.prepend(r.prefix);
   }
   return {{QStringLiteral("text"), text},
-          {QStringLiteral("side"),
-           added     ? QStringLiteral("RIGHT")
-           : removed ? QStringLiteral("LEFT")
-                     : QString()},
-          {QStringLiteral("line"),
-           added     ? r.newNumber
-           : removed ? r.oldNumber
-                     : 0},
+          {QStringLiteral("side"), side},
+          {QStringLiteral("line"), line},
           {QStringLiteral("oldNumber"), r.oldNumber},
           {QStringLiteral("newNumber"), r.newNumber},
           {QStringLiteral("group"), r.group}};

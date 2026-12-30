@@ -10,6 +10,7 @@
 #include <QSaveFile>
 #include <QTemporaryDir>
 
+#include <ranges>
 #include <utility>
 
 namespace heap::platform::legacy {
@@ -194,9 +195,9 @@ bool mergeIntoExisting(const QDir& dest, const QDir& staging, const QStringList&
     const bool ready = safeTarget(dest, relative) && QDir().mkpath(QFileInfo(path).absolutePath()) && safeTarget(dest, relative);
     if(!ready || !(relative == kState ? QDir().rename(staging.filePath(relative), path) : QFile::copy(staging.filePath(relative), path))) {
       fail(r, path);
-      for(auto it = installed.crbegin(); it != installed.crend(); ++it) {
-        const auto copied = dest.filePath(*it);
-        if(!safeTarget(dest, *it) || !sameBytes(staging.filePath(*it), copied) || !QFile::remove(copied)) {
+      for(const auto& name : std::views::reverse(std::as_const(installed))) {
+        const auto copied = dest.filePath(name);
+        if(!safeTarget(dest, name) || !sameBytes(staging.filePath(name), copied) || !QFile::remove(copied)) {
           r->error += QStringLiteral("\nCheck the remaining files in %1").arg(QDir::toNativeSeparators(dest.path()));
           break;
         }

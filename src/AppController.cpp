@@ -21889,7 +21889,8 @@ void AppController::noteKeyPressed(const QString& chord) {
     return;
   }
   const QString unbound = tr_("keymap.notice.free");
-  const auto action = current.isEmpty() ? (prefix ? tr_("keymap.notice.prefix") : unbound) : current.join(QStringLiteral(" / "));
+  const auto fallback = prefix ? tr_("keymap.notice.prefix") : unbound;
+  const auto action = current.isEmpty() ? fallback : current.join(QStringLiteral(" / "));
   const auto now = tr_("keymap.notice.moved").arg(keyText(seq), action);
   emit toast(now + QLatin1Char('\n') + former + QStringLiteral(" · ") + (replacement.isEmpty() ? unbound : replacement));
 }
@@ -22862,7 +22863,7 @@ void AppController::setSelectedTasksArchived(bool archived) {
   }
   // Same as the bulk move above: this recorded nothing before, so archiving
   // the wrong selection meant restoring each ticket by hand.
-  const auto inverse = archived ? "selection.toast.unarchived" : "selection.toast.archived";
+  const char* const inverse = archived ? "selection.toast.unarchived" : "selection.toast.archived";
   UndoScope scope(this, tr_(inverse).arg(m_selectedTaskIdsList.size()));
   QSet<QString> changed;
   const auto selected = m_selectedTaskIdsList;

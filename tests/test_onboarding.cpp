@@ -489,9 +489,9 @@ TEST_F(OnboardingTest, ResetReceiptKeepsTheLockAndRefusesCommandsAndActivations)
     Instance owner(path);
     ASSERT_EQ(owner.acquire("activate", true), Instance::Result::Primary);
     ASSERT_TRUE(owner.ownsLock());
-    QSignalSpy activations(&owner, &Instance::messageReceived);
+    const QSignalSpy activations(&owner, &Instance::messageReceived);
     int commands = 0;
-    owner.setRequestHandler([&](const QByteArray&, Instance::Reply send) {
+    owner.setRequestHandler([&](const QByteArray&, const Instance::Reply& send) {
       ++commands;
       send("handled");
     });
@@ -521,7 +521,9 @@ TEST_F(OnboardingTest, ResetReceiptKeepsTheLockAndRefusesCommandsAndActivations)
     owner.declineRequests(heap::cli::encodeResponse({heap::cli::kExitData, {}, "reset in progress"}));
     for(const auto& message : {"activate", "capture", "open {}", "{}"}) {
       const auto reply = heap::cli::decodeResponse(request(message));
-      ASSERT_TRUE(reply);
+      if(!reply) {
+        FAIL() << "Missing refusal for " << message;
+      }
       EXPECT_EQ(reply->exitCode, heap::cli::kExitData);
       EXPECT_EQ(reply->err, "reset in progress");
     }

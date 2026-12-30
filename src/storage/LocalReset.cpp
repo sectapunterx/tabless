@@ -17,6 +17,7 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <ranges>
 #include <utility>
 
 namespace heap::storage {
@@ -46,7 +47,7 @@ QString safeRoot(const QString& path) {
      link(folder) || !folder.isDir() || !folder.isReadable() || !folder.isWritable()) {
     return {};
   }
-  const auto root = folder.canonicalFilePath();
+  auto root = folder.canonicalFilePath();
   const auto requested = QDir::cleanPath(folder.absoluteFilePath());
 #ifdef Q_OS_WIN
   const bool direct = requested.compare(root, Qt::CaseInsensitive) == 0;
@@ -317,9 +318,9 @@ LocalReset::Result LocalReset::apply(const Check& check) const {
     if(newScope) {
       ok = within(m_root, QFileInfo(scope)) && readBounded(scope, 64) == id && QFile::remove(scope);
     }
-    for(auto it = moved.crbegin(); it != moved.crend(); ++it) {
-      const auto original = holding.filePath(*it);
-      if(!allowed(Step::Rollback, *it) || !within(stage, QFileInfo(original)) || !moveEntry(original, root.filePath(*it))) {
+    for(const auto& name : std::views::reverse(std::as_const(moved))) {
+      const auto original = holding.filePath(name);
+      if(!allowed(Step::Rollback, name) || !within(stage, QFileInfo(original)) || !moveEntry(original, root.filePath(name))) {
         ok = false;
       }
     }
@@ -364,12 +365,9 @@ LocalReset::Result LocalReset::apply(const Check& check) const {
     // A file that appeared after staging must never be attached to a fresh
     // profile with the same default ID. Check both sides of the commit.
     const auto entries = QDir(m_root).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
-    for(const auto& name : entries) {
-      if(name != kScope && (recognized(name, true) || recognized(name, false) || name.startsWith(".stdin-") || name == ".git")) {
-        return false;
-      }
-    }
-    return true;
+    return std::ranges::none_of(entries, [](const QString& name) {
+      return name != kScope && (recognized(name, true) || recognized(name, false) || name.startsWith(".stdin-") || name == ".git");
+    });
   };
   if(!allowed(Step::Replace, kState) || !isolated() || !unchanged() || !writeAtomically(current, m_replacement)) {
     return rollback();
@@ -386,17 +384,17 @@ LocalReset::Result LocalReset::apply(const Check& check) const {
     return {Status::Incomplete, stage};
   }
   const QDir old(residue);
-  for(auto it = m_entries.crbegin(); it != m_entries.crend(); ++it) {
-    const auto path = old.filePath(it->name);
+  for(const auto& entry : std::views::reverse(std::as_const(m_entries))) {
+    const auto path = old.filePath(entry.name);
     const QFileInfo original(path);
-    if(!allowed(Step::Cleanup, it->name) || !within(residue, original)) {
+    if(!allowed(Step::Cleanup, entry.name) || !within(residue, original)) {
       return {Status::Residue, residue};
     }
-    if(it->size < 0) {
+    if(entry.size < 0) {
       if(!original.isDir() || !QDir().rmdir(path)) {
         return {Status::Residue, residue};
       }
-    } else if(!original.isFile() || original.size() != it->size || original.lastModified() != it->modified || !QFile::remove(path)) {
+    } else if(!original.isFile() || original.size() != entry.size || original.lastModified() != entry.modified || !QFile::remove(path)) {
       return {Status::Residue, residue};
     }
   }

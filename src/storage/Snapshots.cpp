@@ -13,6 +13,9 @@
 #include <algorithm>
 #include <utility>
 
+#ifndef ZLIB_CONST
+#define ZLIB_CONST
+#endif
 #include <zlib.h>
 
 namespace heap::history {
@@ -25,7 +28,7 @@ constexpr int kMagicLen = sizeof(kMagic) - 1;
 // several times faster than the default 6 (measured in test_snapshots).
 constexpr int kCompressionLevel = 1;
 // Includes the summary line and zlib's worst-case framing overhead.
-constexpr qint64 kMaxFileBytes = kMaxSnapshotBytes + 1024 * 1024;
+constexpr qint64 kMaxFileBytes = kMaxSnapshotBytes + 1024LL * 1024;
 
 bool newer(const SnapshotFile& a, const SnapshotFile& b) {
   if(a.at != b.at) {
@@ -256,13 +259,13 @@ bool decode(const QByteArray& fileBytes, QByteArray* stateJson, QJsonObject* sum
   // qUncompress treats that length as an allocation hint and can grow past
   // it. Inflate in chunks so neither a forged small nor a huge hint wins.
   z_stream stream{};
-  stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(packed + 4));
+  stream.next_in = reinterpret_cast<const Bytef*>(packed + 4);
   stream.avail_in = static_cast<uInt>(fileBytes.size() - eol - 5);
   if(!declared || inflateInit(&stream) != Z_OK) {
     return false;
   }
   QByteArray out;
-  QByteArray block(64 * 1024, Qt::Uninitialized);
+  QByteArray block(qsizetype{64} * 1024, Qt::Uninitialized);
   int result = Z_OK;
   while(result == Z_OK) {
     stream.next_out = reinterpret_cast<Bytef*>(block.data());

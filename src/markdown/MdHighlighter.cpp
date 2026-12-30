@@ -310,37 +310,50 @@ void MdHighlighter::markDirtyBlocks(int firstBlock, int lastBlock) {
   m_dirtyBlockMax = std::max(m_dirtyBlockMax, lastBlock);
 }
 
-void MdHighlighter::ensureDocumentConnected() const {
+void MdHighlighter::ensureDocumentConnected() {
   QTextDocument* doc = document();
   if(doc != m_watchedDoc) {
     disconnect(m_contentsWatch);
     disconnect(m_historyWatch);
     disconnect(m_layoutSizeWatch);
-    auto* self = const_cast<MdHighlighter*>(this);
-    self->m_layoutUndo.clear();
-    self->m_layoutRedo.clear();
+    m_layoutUndo.clear();
+    m_layoutRedo.clear();
     m_watchedDoc = doc;
     m_lastDocSize = QSizeF();
     if(doc != nullptr) {
       // Reusing a control for identical text may clear its native history
       // without changing a single character.
-      m_historyWatch = connect(doc, &QTextDocument::undoAvailable, self, [self](bool available) {
+      m_historyWatch = connect(doc, &QTextDocument::undoAvailable, this, [this](bool available) {
         if(!available) {
-          self->m_layoutUndo.clear();
+          m_layoutUndo.clear();
         }
       });
-      m_contentsWatch = connect(doc, &QTextDocument::contentsChange, self, [self, doc](int from, int charsRemoved, int charsAdded) {
-        if(self->m_applyingLook || self->m_inRevealMoved) {
+      m_contentsWatch = connect(doc, &QTextDocument::contentsChange, this, [this, doc](int from, int charsRemoved, int charsAdded) {
+        if(m_applyingLook || m_inRevealMoved) {
           return;
         }
         if(!doc->isRedoAvailable()) {
-          self->m_layoutRedo.clear();
+          m_layoutRedo.clear();
         }
         if(from == 0 && charsRemoved > 0 && charsAdded > 0) {
-          self->m_lookAllDirty = true;
+          m_lookAllDirty = true;
         }
-        self->bumpDocumentRevision();
+        bumpDocumentRevision();
       });
+    }
+  }
+}
+
+void MdHighlighter::layoutSizeChanged(const QSizeF& size) {
+  QTextDocument* doc = document();
+  if(doc != nullptr && std::abs(doc->textWidth() - m_lookTextWidth) > 0.5) {
+    m_lookAllDirty = true;
+    scheduleBlockLook();
+  }
+  if(std::abs(size.width() - m_lastDocSize.width()) > 0.5 || std::abs(size.height() - m_lastDocSize.height()) > 0.5) {
+    m_lastDocSize = size;
+    if(!m_applyingLook) {
+      bumpDocumentRevision();
     }
   }
 }
@@ -1599,7 +1612,7 @@ QTextBlock stepBackToMultiLineOpen(QTextBlock first) {
 
 }  // namespace
 
-QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportHeight, const QVariantList& extraPositions) const {
+QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportHeight, const QVariantList& extraPositions) {
   if(!m_livePreview || document() == nullptr) {
     return {};
   }
@@ -1612,21 +1625,8 @@ QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportH
 
   QAbstractTextDocumentLayout* layout = doc->documentLayout();
   if(layout != nullptr && !m_layoutSizeWatch) {
-    auto* self = const_cast<MdHighlighter*>(this);
     m_lastDocSize = layout->documentSize();
-    m_layoutSizeWatch = connect(layout, &QAbstractTextDocumentLayout::documentSizeChanged, self, [self](const QSizeF& sz) {
-      QTextDocument* d = self->document();
-      if(d != nullptr && std::abs(d->textWidth() - self->m_lookTextWidth) > 0.5) {
-        self->m_lookAllDirty = true;
-        self->scheduleBlockLook();
-      }
-      if(std::abs(sz.width() - self->m_lastDocSize.width()) > 0.5 || std::abs(sz.height() - self->m_lastDocSize.height()) > 0.5) {
-        self->m_lastDocSize = sz;
-        if(!self->m_applyingLook) {
-          self->bumpDocumentRevision();
-        }
-      }
-    });
+    m_layoutSizeWatch = connect(layout, &QAbstractTextDocumentLayout::documentSizeChanged, this, &MdHighlighter::layoutSizeChanged);
   }
 
   QVariantList out;
@@ -2890,19 +2890,7 @@ void MdHighlighter::applyBlockLook() {
   m_applyingLook = false;
   if(QAbstractTextDocumentLayout* layout = doc->documentLayout(); layout != nullptr && !m_layoutSizeWatch) {
     m_lastDocSize = QSizeF(-1.0, -1.0);
-    m_layoutSizeWatch = connect(layout, &QAbstractTextDocumentLayout::documentSizeChanged, this, [this](const QSizeF& sz) {
-      QTextDocument* d = document();
-      if(d != nullptr && std::abs(d->textWidth() - m_lookTextWidth) > 0.5) {
-        m_lookAllDirty = true;
-        scheduleBlockLook();
-      }
-      if(std::abs(sz.width() - m_lastDocSize.width()) > 0.5 || std::abs(sz.height() - m_lastDocSize.height()) > 0.5) {
-        m_lastDocSize = sz;
-        if(!m_applyingLook) {
-          bumpDocumentRevision();
-        }
-      }
-    });
+    m_layoutSizeWatch = connect(layout, &QAbstractTextDocumentLayout::documentSizeChanged, this, &MdHighlighter::layoutSizeChanged);
   }
   if(changed) {
     bumpDocumentRevision();

@@ -132,7 +132,7 @@ bool SingleInstance::ownsLock() const {
 
 void SingleInstance::declineRequests(QByteArray response) {
   m_declining = true;
-  setRequestHandler([response = std::move(response)](const QByteArray&, Reply send) {
+  setRequestHandler([response = std::move(response)](const QByteArray&, const Reply& send) {
     send(response);
   });
 }

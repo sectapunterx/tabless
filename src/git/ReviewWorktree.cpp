@@ -314,7 +314,7 @@ ReviewWorktree::~ReviewWorktree() {
 }
 
 bool ReviewWorktree::busy() const {
-  return bool(m_cancelled);
+  return m_cancelled != nullptr;
 }
 
 QVariantMap ReviewWorktree::plan() const {
@@ -402,7 +402,8 @@ void ReviewWorktree::launch(heap::git::TreeAction action) {
     const auto done = m_tree.error.isEmpty();
     emit changed();
     if(done) {
-      emit finished(action == TreeAction::Inspect ? "inspect" : action == TreeAction::Create ? "create" : "remove");
+      const char* const change = action == TreeAction::Create ? "create" : "remove";
+      emit finished(action == TreeAction::Inspect ? "inspect" : change);
     }
   });
   const auto promise = std::make_shared<QPromise<ReviewTree>>();
