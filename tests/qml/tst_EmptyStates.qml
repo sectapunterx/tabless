@@ -164,6 +164,8 @@ TestCase {
                 const key = findChild(tray, "undated-key-EMPTY-LATER");
                 return key && key.activeFocus;
             }, 2000, "opening from the calendar puts the keyboard on the first task");
+            keyClick(Qt.Key_Return);
+            compare(tray.armedId, "EMPTY-LATER");
             compare(meetings, 1);
         } finally {
             AppController.setShortcut("cal.newEvent", saved);
@@ -172,6 +174,35 @@ TestCase {
             AppController.deleteProfile(pid);
             AppController.activeProfileId = prev;
         }
+    }
+
+    function test_calendar_tray_refresh_keeps_the_task_or_the_search_field_focused() {
+        const tray = make('import TodoCpp; UndatedTray { anchors.fill: parent; includeUndated: false }');
+        const rows = [];
+        for (let i = 0; i < 42; ++i)
+            rows.push({ id: "TRAY-" + i, title: "Handle item " + i, category: "todo" });
+        tray.deadlineItems = rows;
+        const field = findChild(tray, "undated-tray-find");
+        tryVerify(() => field.visible && field.width > 0);
+        verify(tray.focusRow(2));
+        tray.deadlineItems = rows.slice().reverse();
+        const list = findChild(tray, "undated-tray-list");
+        tryVerify(() => {
+            const row = list.currentItem;
+            if (!row || row.taskId !== "TRAY-2" || list.height < row.height) return false;
+            const y = row.mapToItem(list, 0, 0).y;
+            return y >= -1 && y + row.height <= list.height + 1;
+        }, 2000, "the current task should be visible after the first layout");
+        keyClick(Qt.Key_Return);
+        compare(tray.armedId, "TRAY-2", "Enter must act on the original task after a reorder");
+        keyClick(Qt.Key_Down);
+        keyClick(Qt.Key_Return);
+        compare(tray.armedId, "TRAY-1", "Down follows the new row order");
+
+        field.forceActiveFocus();
+        tray.deadlineItems = rows;
+        waitForRendering(tray);
+        verify(field.activeFocus, "a refreshed list cannot take focus out of search");
     }
 
     function test_board() {

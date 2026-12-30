@@ -96,14 +96,13 @@ Rectangle {
         else e.accepted = false;
     }
 
-    // Down / Up (j / k) walk the rows' key stops, so S on any of them asks
-    // when: the list's own arrows put focus on a bare row, where S was the
-    // calendar's "go to date" (F2-NEW-1).
-    signal rowFocusRequested(int index)
+    // ListView owns the current delegate even before the first layout. Its
+    // focus scope passes the keys on to the task whenever that delegate is built.
     function focusRow(i: int): bool {
-        if (i < 0 || i >= list.count) return false;
+        if (!list.visible || i < 0 || i >= list.count) return false;
+        list.currentIndex = i;
         list.positionViewAtIndex(i, ListView.Contain);
-        root.rowFocusRequested(i);
+        list.forceActiveFocus(Qt.TabFocusReason);
         return true;
     }
 
@@ -221,19 +220,27 @@ Rectangle {
             onClicked: { findField.clear(); root.focusSearch(); }
         }
 
-        ListView {
+        ChoiceList {
             id: list
             objectName: "undated-tray-list"
             visible: !clearSearch.visible
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.topMargin: root.compact ? 0 : Theme.spSm
-            clip: true
-            model: root.shown
-            boundsBehavior: Flickable.StopAtBounds
+            // Replacing a JS snapshot rebuilds the delegates and resets the
+            // current row. Keep the same task across reordering, without moving
+            // keyboard focus away from the search field or another control.
+            readonly property var rows: root.shown
+            onRowsChanged: {
+                const previousId = list.activeFocus ? list.model?.[list.currentIndex]?.id : "";
+                list.model = list.rows;
+                if (previousId) {
+                    const index = list.rows.findIndex(t => t.id === previousId);
+                    if (index >= 0) list.currentIndex = index;
+                }
+            }
             keyNavigationEnabled: false
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-            delegate: Item {
+            delegate: FocusScope {
                 id: row
                 required property var modelData
                 required property int index
@@ -246,12 +253,6 @@ Rectangle {
                 readonly property bool wide: root.across && row.width >= Theme.px(360)
                 height: Theme.px(root.focusMode && !row.wide ? 50 : 34)
                 readonly property bool armed: root.armedId === row.modelData.id
-                Connections {
-                    target: root
-                    function onRowFocusRequested(i: int) {
-                        if (i === row.index) rowKey.forceActiveFocus(Qt.TabFocusReason);
-                    }
-                }
 
                 Rectangle {
                     anchors.fill: parent
@@ -306,6 +307,12 @@ Rectangle {
                 // No other calendar cursor should handle the same press.
                 ClickArea {
                     id: rowKey
+                    focus: true
+                    onActiveFocusChanged: {
+                        // Mouse and Tab can reach a row without using focusRow().
+                        if (activeFocus && row.index >= 0 && row.index !== list.currentIndex)
+                            list.currentIndex = row.index;
+                    }
                     objectName: "undated-key-" + row.modelData.id
                     label: row.modelData.title + (row.deadline ? " · " + I18n.t("cal.dueColon") + " " + row.deadline : "")
                     showTip: false

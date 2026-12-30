@@ -186,7 +186,17 @@ TestCase {
         compare(tc.win.commits, 0);
     }
 
-    function test_manual_scroll_is_kept_until_a_cursor_key_is_pressed() {
+    function test_manual_scroll_is_kept_until_a_cursor_key_is_pressed_data() {
+        return [{tag: "wheel", resizeFirst: false}, {tag: "pending-resize", resizeFirst: true}];
+    }
+
+    function test_manual_scroll_is_kept_until_a_cursor_key_is_pressed(data) {
+        if (data.resizeFirst) {
+            const settings = JSON.parse(AppController.appSettingsJson || "{}");
+            settings.appearance = Object.assign({}, settings.appearance || {}, {reducedMotion: true});
+            AppController.appSettingsJson = JSON.stringify(settings);
+            tryCompare(ScrollFeel, "duration", 0);
+        }
         const page = createTemporaryQmlObject('import TodoCpp; ChoicePopup { objectName:"page"; pageTitle:"Feature"; choices:[]; selectedIds:[] }', tc.win.box);
         const source = [];
         for (let i = 0; i < 80; ++i) source.push({id:"v"+i, label:"Feature "+i});
@@ -199,12 +209,21 @@ TestCase {
         checkGeometry(page, values);
         waitForPolish(values);
         mouseMove(values, 80, 80);
+        if (data.resizeFirst) {
+            // A wheel step before the next layout pass wins over the old
+            // cursor. With reduced motion all three steps finish immediately.
+            const before = values.width;
+            page.width -= 6;
+            page.contentItem.ensurePolished();
+            verify(values.width < before);
+        }
         for (let i = 0; i < 3; ++i) mouseWheel(values, 80, 80, 0, -240);
         tryVerify(() => values.contentY > 80);
         wait(ScrollFeel.duration + 50);
         compare(values.currentIndex, 0);
+        verify(values.contentY > values.currentItem.height, "pending layout undid the wheel movement");
         shrink();
-        verify(values.contentY > values.currentItem.height);
+        verify(values.contentY > values.currentItem.height, "resize returned to the keyboard cursor");
         keyClick(Qt.Key_Down);
         tryCompare(values, "currentIndex", 1);
         checkGeometry(page, values);

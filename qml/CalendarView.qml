@@ -133,9 +133,7 @@ Item {
         } else {
             tray._wantsFocus = false;
             root.setTrayOpen(true);
-            Qt.callLater(() => {
-                if (tray.visible && tray.count > 0) tray.focusRow(0);
-            });
+            tray.focusRow(0);
         }
     }
     // The event model invalidates the calendar on the next change tick.

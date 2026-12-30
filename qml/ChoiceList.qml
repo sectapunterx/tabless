@@ -29,25 +29,33 @@ ListView {
     }
 
     property bool _scrolledAway: false
-    property bool _reflow: false
     readonly property real uiScale: Theme.scale
-    function scheduleReveal() {
-        if (!visible || _reflow) return;
-        _reflow = true;
-        Qt.callLater(view.revealAfterResize);
+
+    // A pending resize must not undo the next wheel step. ScrollFeel writes
+    // contentY directly, and a geometry update can also change contentY, so
+    // remember the gesture itself. Leave scrolling to the normal handler.
+    WheelHandler {
+        target: null
+        blocking: false
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        acceptedModifiers: Qt.NoModifier
+        onWheel: event => {
+            event.accepted = false;
+            const dy = event.pixelDelta.y || event.angleDelta.y;
+            if ((dy < 0 && !view.atYEnd) || (dy > 0 && !view.atYBeginning))
+                view._scrolledAway = true;
+        }
     }
-    // ScrollFeel writes contentY directly, so moving can stay false even
-    // during a wheel gesture. Sample it after pending geometry changes.
-    function recordScroll() {
-        if (_reflow || !visible || currentIndex < 0 || !currentItem) return;
-        const row = currentItem;
-        _scrolledAway = row.y + row.height <= contentY || row.y >= contentY + height;
+    onContentYChanged: {
+        if (visible && (bar.pressed || dragging || ScrollFeel.autoscrolling))
+            _scrolledAway = true;
     }
     onCurrentIndexChanged: { _scrolledAway = false; scheduleReveal(); }
     onVisibleChanged: { _scrolledAway = false; scheduleReveal(); }
-    onContentYChanged: if (visible && !_reflow) Qt.callLater(view.recordScroll)
+    function scheduleReveal() {
+        if (visible) Qt.callLater(view.revealAfterResize);
+    }
     function revealAfterResize() {
-        _reflow = false;
         if (!visible || _scrolledAway || moving || bar.pressed || height <= 0
                 || currentIndex < 0 || currentIndex >= count) return;
         forceLayout();
