@@ -87,7 +87,9 @@ TestCase {
         ed.cursorPosition = ed.length;
         keyClick(Qt.Key_V, Qt.ControlModifier);
         compare(ed.text, "Before\n\n```log\n" + log + "\n```\n");
-        ed.undo();
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        // Exercise the same history path as the user. Native TextEdit.undo()
+        // also traverses the highlighter's private layout-only changes.
         compare(ed.text, "Before");
         ed.cursorPosition = ed.length;
         keyClick(Qt.Key_V, Qt.ControlModifier | Qt.ShiftModifier);
@@ -132,9 +134,9 @@ TestCase {
         compare(ed.text, "Before\n\n| Name | Type |\n| --- | --- |\n| id | int |\n");
         // One undo step leaves the plain paste (review 2026-10-19), the next
         // takes that back too.
-        ed.undo();
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
         compare(ed.text, "BeforeName\tType\nid\tint\n");
-        ed.undo();
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
         compare(ed.text, "Before");
     }
 

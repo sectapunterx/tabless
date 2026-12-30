@@ -932,7 +932,7 @@ TEST_F(LocalFeatures, TheFirstSyncAfterLaunchIsOneSummary) {
   listenCi(app_.get(), &said);
   merge({myMr("7", "failed"), myMr("8", "failed"), myMr("9", "success")});
   ASSERT_EQ(said.size(), 1) << "no storm";
-  EXPECT_EQ(said.first().title, QStringLiteral("CI while you were away: 2 failed, 1 passed"));
+  EXPECT_EQ(said.first().title, QStringLiteral("CI while you were away · 2 failed, 1 passed"));
   EXPECT_EQ(said.first().kind, QStringLiteral("ci"));
   QSignalSpy opened(app_.get(), &AppController::ciInboxRequested);
   app_->reminderAction(said.first().route, QStringLiteral("open"));

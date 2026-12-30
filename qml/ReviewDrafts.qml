@@ -221,7 +221,7 @@ ColumnLayout {
                             wrapMode: Text.NoWrap
                             elide: Text.ElideMiddle
                             color: row.current ? Theme.segmentSelectedText : Theme.text
-                            font.weight: Font.DemiBold
+                            font.weight: Theme.fwTitle
                         }
                         Label {
                             id: excerpt

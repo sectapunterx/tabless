@@ -171,7 +171,8 @@ Item {
         id: copyDialog
         fileMode: FileDialog.SaveFile
         // Existing files are always refused, including the original state file.
-        options: FileDialog.DontConfirmOverwrite
+        // The flag is inherited from QFileDialogOptions and missing from Qt 6.9's QML type file.
+        options: FileDialog.DontConfirmOverwrite // qmllint disable missing-property
         nameFilters: ["Tabless (*.json)"]
         defaultSuffix: "json"
         title: I18n.t("storage.recovery.copyTitle")

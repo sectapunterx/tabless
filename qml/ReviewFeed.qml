@@ -163,7 +163,7 @@ ListView {
     }
     function historyArrived(thread) {
         const i = feed.ordered.findIndex(t => t.id === thread.id);
-        const card = i < 0 ? null : feed.itemAtIndex(i);
+        const card = i < 0 ? null : feed.itemAtIndex(i) as ThreadCard;
         if (card && card.thread.id === thread.id && card.controlsInView())
             feed.showPage(thread, card.oldestPage);
     }
@@ -210,7 +210,8 @@ ListView {
         font.pixelSize: Theme.fsSm
     }
 
-    delegate: Rectangle {
+    delegate: ThreadCard {}
+    component ThreadCard: Rectangle {
         id: card
         required property int index
         required property var modelData

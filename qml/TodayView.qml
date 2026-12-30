@@ -2709,11 +2709,12 @@ FocusScope {
             ? IntegrationActivity.completionFor([dr.b.id], false) : ""
         readonly property bool ownAlarm: !!dr.b.reminder && !root._isOther(dr.b) && dr.b.ownerId === AppController.activeProfileId
         readonly property string markLabel: dr.ownAlarm ? TaskDates.reminderAction(dr.b.remindAt, AppController.today, dr.b.title) : dr.completionLabel
+        readonly property var hostWindow: root.Window.window
         function activateMark() {
             if (dr.meeting || root._isOther(dr.b)) return;
             if (!dr.b.reminder) { AppController.toggleDone([dr.b.id]); return; }
             if (!dr.ownAlarm) return;
-            const host = root.Window.window;
+            const host = dr.hostWindow;
             if (typeof host?.openScheduleFor === "function") host.openScheduleFor([dr.b.id], "scheduled", dr);
             else root._chooseReminderTime(dr.b, root.day);
         }
