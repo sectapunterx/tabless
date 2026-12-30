@@ -190,6 +190,7 @@ Rectangle {
         if (root._activeView && viewsList.visible) {
             const index = root._savedViews.findIndex(v => v.id === root.activeSavedViewId);
             if (index >= 0 && index < viewsList.count) {
+                viewsList.forceLayout();
                 viewsList.positionViewAtIndex(index, ListView.Contain);
                 return viewsList.itemAtIndex(index) || viewsHead;
             }
@@ -867,6 +868,11 @@ Rectangle {
             boundsBehavior: Flickable.StopAtBounds
             interactive: contentHeight > height
             model: visible ? root._savedViews : []
+            // The actions above can wrap after the shortcut, moving this
+            // viewport without resizing the outer Flickable. Follow layout
+            // changes, never the user's own scrolling.
+            onYChanged: if (root._activeView) Qt.callLater(root.showCurrent)
+            onHeightChanged: if (root._activeView) Qt.callLater(root.showCurrent)
             onVisibleChanged: Qt.callLater(root.showCurrent)
             ScrollBar.vertical: ThinScrollBar { objectName: "sidebar-views-scrollbar" }
             delegate: ViewRow {}
