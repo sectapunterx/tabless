@@ -101,13 +101,20 @@ Rectangle {
             color: Theme.textDim
             size: Theme.fsMd
         }
+        // On the first reveal, laying out the elided label can change its
+        // own implicit width. Measure the uncut prefix independently.
+        TextMetrics {
+            id: prefixSize
+            font: localHint.font
+            text: branch.prefix
+        }
         Text {
             id: localHint
             visible: !!branch.prefix
             anchors.left: branchIcon.right
             anchors.leftMargin: Theme.spSm
             anchors.verticalCenter: parent.verticalCenter
-            width: visible ? Math.max(0, Math.min(implicitWidth, branch.width / 3)) : 0
+            width: visible ? Math.max(0, Math.min(Math.ceil(prefixSize.advanceWidth), branch.width / 3)) : 0
             elide: Text.ElideRight
             text: branch.prefix
             color: Theme.textMuted

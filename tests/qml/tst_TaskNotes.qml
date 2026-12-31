@@ -90,10 +90,23 @@ TestCase {
         if (tc.owner && tc.owner !== tc.home) AppController.deleteProfile(tc.owner);
     }
 
+    // The result signal precedes layout. A copy can also close the task
+    // and restore the Notes pane in this same frame. Click the rendered
+    // target once, after its containing layout has positioned it.
+    function clickInWindow(item) {
+        tryVerify(() => item && item.visible && item.enabled && item.width > 0 && item.height > 0);
+        waitForPolish(item.parent);
+        waitForRendering(item, 350);
+        waitForPolish(item.parent);
+        const p = item.mapToItem(tc.win.contentItem, item.width / 2, item.height / 2);
+        verify(p.x > 0 && p.y > 0 && p.x < tc.win.width && p.y < tc.win.height, item.objectName + " " + p);
+        mouseClick(item, item.width / 2, item.height / 2);
+    }
+
     function test_disclosure_shows_existing_notes_and_keyboard_cannot_delete_regular_note() {
         const group = findChild(tc.panel, "task-notes-toggle");
         tryVerify(() => group && group.visible && !tc.panel.tasksExpanded);
-        mouseClick(group);
+        clickInWindow(group);
         tryVerify(() => tc.panel.tasksExpanded);
         tc.panel.enterResults(false);
         tryVerify(() => tc.panel.listFocused && !!tc.panel.taskCursor);
@@ -148,8 +161,7 @@ TestCase {
         compare(b.instance, "second.example.invalid");
         compare(b.excerpt, "Check the runner");
         const row = findChild(tc.panel, "task-note-row-" + tc.other);
-        tryVerify(() => row && row.visible && row.height > 0);
-        mouseClick(row);
+        clickInWindow(row);
         tryCompare(tc.doc, "taskId", tc.other);
         const field = findChild(tc.doc, "task-doc-notes-editor").editor;
         tryCompare(field, "selectedText", "Check");
@@ -174,8 +186,7 @@ TestCase {
         field.deselect();
         field.insert(field.text.length, " log");
         const copy = findChild(tc.doc, "task-doc-notes-to-note-area");
-        tryVerify(() => copy.visible && copy.width > 0 && copy.height > 0);
-        mouseClick(copy);
+        clickInWindow(copy);
         tryVerify(() => !tc.doc.opened);
         tryCompare(tc.panel, "filter", "");
         compare(tc.panel.taskCursor, "");

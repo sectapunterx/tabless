@@ -239,6 +239,20 @@ TestCase {
         }
     }
 
+    function test_first_reveal_reserves_space_for_the_local_branch_label() {
+        const card = createTemporaryObject(entryFixture, host, {
+            width:356, visible:false, localBranchName:"fix/PAY-278-timeout"
+        });
+        const remote = findChild(card, "review-branch-name");
+        const local = findChild(card, "review-local-branch");
+        verify(local && remote && !local.visible);
+        card.localBranchName = "feature/PAY-278";
+        card.visible = true;
+        tryVerify(() => local.visible && local.width > 0 && local.x > remote.x + Theme.spSm);
+        card.localBranchName = card.target.branch;
+        tryVerify(() => !local.visible && remote.visible);
+    }
+
     function test_entry_keeps_local_and_remote_branches_and_click_targets_apart() {
         const card = createTemporaryObject(entryFixture, host, {width:362});
         const branch = findChild(card, "review-branch-name");
