@@ -36,7 +36,7 @@ TestCase {
             {id:"TN-1", title:"Auth timeout", desc:"DescriptionOnly", local:{notes:tc.original}},
             {id:"TN-2", title:"Server", externalProvider:"jira", externalId:"PAY-491",
              externalUrl:"https://first.example.invalid/browse/PAY-491", desc:"Shared body", local:{notes:"Check the queue"}},
-            {id:"TN-3", title:"Server", externalProvider:"jira", externalId:"PAY-491",
+            {id:"TN-3", title:"Server #181 | API/backend", externalProvider:"jira", externalId:"PAY-491",
              externalUrl:"https://second.example.invalid/browse/PAY-491", desc:"Keep this intact", local:{notes:"Check the runner"}},
             {id:"TN-4", title:"Empty", desc:"not a note", local:{notes:"  \n "}}
         ];
@@ -161,6 +161,34 @@ TestCase {
         compare(AppController.taskLocalNotes(tc.other), "");
         compare(AppController.taskById(tc.other).desc, "Keep this intact");
         compare(AppController.taskLocalNotes(tc.jira), "Check the queue");
+    }
+
+    function test_copy_opens_the_new_note_even_from_a_filtered_task_list() {
+        const before = AppController.notes.rowCount();
+        tc.panel.focusFilter();
+        tc.panel.setFilter("runner");
+        keyClick(Qt.Key_Return);
+        tryCompare(tc.doc, "taskId", tc.other);
+        const field = findChild(tc.doc, "task-doc-notes-editor").editor;
+        tryCompare(field, "selectedText", "runner");
+        field.deselect();
+        field.insert(field.text.length, " log");
+        const copy = findChild(tc.doc, "task-doc-notes-to-note-area");
+        tryVerify(() => copy.visible && copy.width > 0 && copy.height > 0);
+        mouseClick(copy);
+        tryVerify(() => !tc.doc.opened);
+        tryCompare(tc.panel, "filter", "");
+        compare(tc.panel.taskCursor, "");
+        compare(AppController.notes.rowCount(), before + 1);
+        const id = AppController.activeNoteId;
+        verify(id && id !== tc.regular);
+        verify(AppController.noteBody(id).includes("Server #181 | API/backend"));
+        verify(AppController.noteBody(id).includes("Check the runner log"));
+        AppController.setNoteBody(id, "Independent copy");
+        compare(AppController.taskLocalNotes(tc.other), "Check the runner log");
+        compare(AppController.taskById(tc.other).desc, "Keep this intact");
+        AppController.activeNoteId = tc.regular;
+        AppController.deleteNote(id);
     }
 
     function test_new_query_and_profile_invalidate_pending_hits() {

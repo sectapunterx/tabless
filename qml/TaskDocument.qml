@@ -2474,8 +2474,8 @@ FocusScope {
                                     label: I18n.t("taskdoc.postMortem")
                                     activeFocusOnTab: false
                                     onActivated: {
-                                        const nid = AppController.savePostMortemNote(root.taskId, "", "", "");
-                                        if (nid && nid.length > 0) root.internalLinkActivated("note", nid);
+                                        root.flush();
+                                        AppController.savePostMortemNote(root.taskId, "", "", "");
                                     }
                                 }
                             }
@@ -3264,8 +3264,7 @@ FocusScope {
                                         label: parent.text
                                         onActivated: {
                                             root.flush();
-                                            const title = AppController.copyTaskNotesToNote(root.taskId);
-                                            if (title.length > 0) root.internalLinkActivated("note", title);
+                                            AppController.copyTaskNotesToNote(root.taskId);
                                         }
                                     }
                                 }

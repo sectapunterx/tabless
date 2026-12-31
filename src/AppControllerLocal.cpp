@@ -173,6 +173,8 @@ QString AppController::copyTaskNotesToNote(const QString& id) {
   m_notes.upsert(n);
   scheduleSave();
   emit toast(tr_("local.notesCopied").arg(title));
+  // Titles can contain link syntax (e.g. "Auth #181") or a folder path.
+  emit openNoteRequested(n.id);
   return title;
 }
 

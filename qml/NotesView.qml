@@ -120,6 +120,7 @@ Item {
                 if (hit.line >= 0) pageEditor.revealLine(hit.line, hit);
                 else pageEditor.focusDocument();
             } else if (hit.kind === "note" && !root.docs && hit.id === AppController.activeNoteId) {
+                notesList.clearTaskSelection();
                 notesList.setFilter("");
                 root.pageId = "";
                 if (root._loadedNoteId !== hit.id || root._loadedProfileId !== hit.profileId)

@@ -1291,6 +1291,9 @@ ApplicationWindow {
                 });
                 return;
             }
+            // A task opened from Notes can link back into the same view.
+            // No section change will dismiss its sheet in that case.
+            if (taskDoc.opened) taskDoc.close();
             if (page) AppController.activeDocPageId = id;
             else if (!catalog) AppController.activeNoteId = id;
             win.showOriginal(page || catalog ? "docs" : "notes");
@@ -1435,9 +1438,7 @@ ApplicationWindow {
             win._summon();
         }
         function onOpenNoteRequested(noteId) {
-            win._summon();
-            AppController.activeNoteId = noteId;
-            win.showOriginal("notes");
+            win.openCapturedNote(AppController.activeProfileId, noteId, -1);
         }
         function onTerminalLogSaved(message, profileId, noteId) {
             toast.showWithAction(message, I18n.t("notes.menu.open"), 10, () => win.openCapturedNote(profileId, noteId, -1));

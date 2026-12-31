@@ -129,7 +129,7 @@ Rectangle {
 
     signal noteActivated(string id)
     signal taskNoteRequested(var hit)
-    onNoteActivated: root.taskCursor = ""
+    onNoteActivated: root.clearTaskSelection()
     signal noteMatchActivated(string id, int offset)
     signal copyNoteLinkRequested(string id, string title, string folder)
     // A note's "Экспорт в .md" (R2-062): where to, then one file.
@@ -658,6 +658,7 @@ Rectangle {
     onVisibleChanged: root.refreshTaskNotes(true)
     Connections {
         target: AppController
+        function onActiveNoteChanged() { root.clearTaskSelection(); }
         function onActiveProfileChanged() {
             root.taskChoice = -1;
             root._reclaim = false;
@@ -675,6 +676,10 @@ Rectangle {
                 || roles.includes(AppController.tasks.roleOf("title")) || roles.includes(AppController.tasks.roleOf("archived")))
                 root.refreshTaskNotes(false);
         }
+    }
+    function clearTaskSelection() {
+        if (root.taskCursor) root._reclaim = false;
+        root.taskCursor = "";
     }
     function toggleTaskNotes() {
         root.taskChoice = root.tasksExpanded ? 0 : 1;
@@ -903,7 +908,7 @@ Rectangle {
     }
 
     function openNoteHit(note) {
-        root.taskCursor = "";
+        root.clearTaskSelection();
         if (note.id !== AppController.activeNoteId || root.openPageId.length > 0) root.noteActivated(note.id);
         if (root.filter.trim().length && note.offset !== undefined)
             root.noteMatchActivated(note.id, note.offset);
