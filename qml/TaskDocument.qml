@@ -3352,8 +3352,10 @@ FocusScope {
                                 entryHost: commentsSection.width >= Theme.px(470) ? draftButtonHost : null
                                 providerId: root._ticket.provider || ""
                                 inactive: root._connection.active === false
-                                unavailable: !!(root._ticket.gone || root._ticket.outOfScope)
-                                    || (!!root._ticket.review && ["merged", "closed", "declined"].includes(String((root._ticket.details || {}).state || "")))
+                                review: !!root._ticket.review
+                                gone: !!root._ticket.gone
+                                outsideFilter: !!root._ticket.outOfScope
+                                closedReview: commentDraft.review && ["merged", "closed", "declined"].includes(String((root._ticket.details || {}).state || ""))
                                 ticketKey: root._ticket.displayKey || root._ticket.key || ""
                                 Layout.fillWidth: true
                                 Layout.bottomMargin: commentDraft.implicitHeight > 0 ? Theme.spMd : 0

@@ -17,7 +17,7 @@ TestCase {
 
     SignalSpy { id: settings; target: AppController; signalName: "trackerSettingsRequested" }
 
-    function test_draft_opens_comment_permissions_in_the_right_connection() {
+    function test_draft_without_a_connection_opens_the_right_tracker_before_permissions() {
         const view = createTemporaryQmlObject('import TodoCpp; TaskCommentDraft { width: 440; providerId: "gitlab"; taskId: "unknown" }', host);
         view._open = true;
         const button = findChild(view, "task-doc-draft-settings");
@@ -27,7 +27,7 @@ TestCase {
         button.clicked();
         compare(settings.count, 1);
         compare(settings.signalArguments[0][0], "gitlab");
-        compare(settings.signalArguments[0][1], "int-write-comments-gitlab");
+        compare(settings.signalArguments[0][1], "int-card-gitlab");
     }
 
     function test_ticket_keyboard_command_stops_at_confirmation_and_preserves_the_body() {

@@ -66,6 +66,21 @@ QtObject {
         return status + (activity.columnLock(ticket)
                 || I18n.t(activity.canPublishStatus(ticket) ? "ticket.publishAfterReview" : "ticket.localColumn"));
     }
+    // Only an actual pause record is evidence of a failed request. A
+    // missing grant or a local copy says nothing about network health.
+    function postingPause(api: var, provider: string, review: bool): var {
+        const pauses = api?.pausedFeatures || [];
+        return pauses.find(p => p.id === "edit:" + provider)
+            || pauses.find(p => p.id === "sync:" + provider)
+            || (review && pauses.find(p => p.id === "mrThreads")) || null;
+    }
+    function postingPauseText(p: var, name: string): string {
+        if (p.kind === "noAccess" && p.status > 0) return I18n.t("posting.denied").arg(name).arg(p.status);
+        if (p.status > 0) return I18n.t("posting.error").arg(name).arg(p.status);
+        if (p.status < 0) return I18n.t("posting.command");
+        return I18n.t("posting.noResponse").arg(name);
+    }
+
     // There is no useful permission switch until this account is active.
     function connectionRow(api: var, provider: string, inactive: bool): string {
         const cfg = ((api.appSettings || {}).integrations || {})[provider] || {};

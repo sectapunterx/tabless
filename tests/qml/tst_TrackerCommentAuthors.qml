@@ -379,13 +379,34 @@ TestCase {
         compare(d.api.published.length, 0);
     }
 
+    function test_posting_uses_the_actual_failure_for_this_tracker_only() {
+        const d = makeFixture("TaskCommentDraft");
+        const hint = findChild(d, "task-doc-comment-access");
+        d.api.pausedFeatures = [{id:"edit:github",kind:"noAccess",status:403},
+                                {id:"mrThreads",kind:"errors",status:503}];
+        verify(hint.message.includes(I18n.t("settings.trk.writeComments")));
+        d.api.pausedFeatures = [{id:"edit:jira",kind:"noAccess",status:403}];
+        compare(hint.message, I18n.t("posting.denied").arg("Jira").arg(403));
+        hint.button.clicked();
+        compare(d.api.route, "jira|int-card-jira");
+        d.api.pausedFeatures = [{id:"sync:jira",kind:"errors",status:0}];
+        compare(hint.message, I18n.t("posting.noResponse").arg("Jira"));
+        d.api.pausedFeatures = [{id:"edit:jira",kind:"errors",status:503}];
+        compare(hint.message, I18n.t("posting.error").arg("Jira").arg(503));
+        d.api.pausedFeatures = [];
+        verify(hint.message.includes(I18n.t("settings.trk.writeComments")));
+        compare(d.api.published.length, 0);
+    }
+
     function test_comment_grant_does_not_unblock_filtered_tickets_or_closed_reviews() {
         const d = makeFixture("TaskCommentDraft");
         d._open = true;
         d.editor.text = "Keep this locally";
         const route = findChild(d, "task-doc-draft-settings");
         verify(route.visible);
-        d.unavailable = true;
+        d.closedReview = true;
+        const hint = findChild(d, "task-doc-comment-access");
+        compare(hint.message, I18n.t("local.draft.closedReview"));
         verify(!route.visible);
         route.clicked();
         compare(d.api.route, "");
@@ -393,7 +414,15 @@ TestCase {
         d.askToSend();
         verify(!d.writable && !d.confirming && d.api.published.length === 0);
         d.api.allowed = false;
-        d.unavailable = false;
+        d.closedReview = false;
+        d.outsideFilter = true;
+        compare(hint.message, I18n.t("local.draft.outsideFilter").arg("Jira"));
+        verify(!route.visible);
+        d.outsideFilter = false;
+        d.gone = true;
+        compare(hint.message, I18n.t("taskcard.gone.tip"));
+        verify(!route.visible);
+        d.gone = false;
         d.api.appSettings = {integrations:{jira:{connected:true,profileId:"work",writeComments:true}}};
         verify(!route.visible);
         d.api.disabledTrackers = ["jira"];

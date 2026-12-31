@@ -91,8 +91,20 @@ QQC.Popup {
     readonly property bool canConfigure: root.target.writeAvailable === true && (!root.target.canComment || !root.target.canReview)
     readonly property bool postingOff: !target.canComment && !(root.editing && root.decisionText)
     readonly property bool decisionsOff: !target.canReview && !root.editing && !root.draftsOpen
+    readonly property string trackerName: String((AppController.providerBadges[root.target.provider] || {}).name || root.target.provider || "")
+    readonly property var postingPause: root.visible && !root.target.writeAvailable
+        ? IntegrationActivity.postingPause(AppController, root.target.provider || "", true) : null
     readonly property string readReason: {
-        if (!root.canConfigure) return I18n.t("review.writesUnavailable");
+        if (!root.trackerName) return I18n.t("review.draftsLocal");
+        if (root.moved) return I18n.t("review.changed");
+        if (root.postingPause) return IntegrationActivity.postingPauseText(root.postingPause, root.trackerName);
+        if (root.localOnly && root.target.connected && !root.target.open) return I18n.t("local.draft.closedReview");
+        if (!root.target.writeAvailable) {
+            const row = IntegrationActivity.connectionRow(AppController, root.target.provider, false);
+            if (row.startsWith("int-enable-")) return I18n.t("local.draft.disabled").arg(root.trackerName);
+            if (row.startsWith("int-profile-")) return I18n.t("local.draft.otherProfile").arg(root.trackerName);
+            return I18n.t("review.localCopy").arg(root.trackerName);
+        }
         if (root.editing || root.draftsOpen) return I18n.t("review.localOnly");
         if (root.readOnly) return I18n.t("review.readOnly");
         return I18n.t(root.postingOff ? "review.commentsOff" : "review.decisionsOff");
@@ -170,6 +182,7 @@ QQC.Popup {
     property string jumpToDraft: ""
     readonly property var saved: root.draftRows[draftBox.currentIndex] || ({})
     readonly property var target: root.visible && root.taskId && AppController.mrRevision >= 0 && AppController.mrThreadsRevision >= 0
+        && AppController.pausedFeatures.length >= 0
         ? AppController.reviewTarget(root.taskId) : ({})
     readonly property bool busy: versions.waiting || root.loading || !!root.pendingFile || root.target.reviewBusy === true
     readonly property string head: String(root.version.head || "")
@@ -242,10 +255,10 @@ QQC.Popup {
         if (root.comparing || root.moved || root.localOnly || root.ciOpen || draftBox.blocked) return;
         root.finishInput();
         const window = root.hostWindow;
-        if (!window || !window.configureReviewAccess || !root.canConfigure || root.busy || root.target.key !== root.targetKey) return;
+        if (!window || !window.configureReviewAccess || (!root.canConfigure && !root.postingPause) || root.busy || root.target.key !== root.targetKey) return;
         window.configureReviewAccess(root, {
             taskId:root.taskId, address:root.target.returnAddress, provider:root.target.provider,
-            permission:root.postingOff ? "comments" : "reviews",
+            permission:root.postingPause ? "" : root.postingOff ? "comments" : "reviews",
             drafts:root.draftsOpen, savedThread:root.draftsOpen ? draftBox.saved.thread : "",
             inThread:root.inThread, thread:root.inThread ? root.threadId || root.lineDiscussion : "",
             lineDiscussion:root.lineDiscussion,
@@ -2114,6 +2127,7 @@ QQC.Popup {
                             alongside: root.splitDiscussion
                             waits: root.waits
                             target: root.target
+                            postingHint: root.readReason
                             selected: root.threadId
                             contextFor: (thread, expanded) => root.threadContext(thread, expanded)
                             history: root.earlier
@@ -2314,14 +2328,15 @@ QQC.Popup {
             id: writeAccess
             objectName: "review-write-access"
             visible: !root.localOnly && !root.ciOpen && !root.comparing && !root.moved
-                     && root.target.connected === true && root.target.open === true
+                     && (root.target.connected === true || !!root.postingPause) && root.target.open === true
                      && (root.postingOff || root.decisionsOff)
                      && (!root.draftsOpen || (!draftBox.saved.localKey && !!root.original))
             message: root.readReason
             actionName: "review-permissions"
-            actionText: root.canConfigure && AppController.currentView !== "settings"
+            actionText: (root.canConfigure || !!root.postingPause) && AppController.currentView !== "settings"
                         && root.hostWindow && root.hostWindow.configureReviewAccess
-                        ? I18n.t(root.readOnly && !root.editing && !root.draftsOpen ? "review.permissions"
+                        ? I18n.t(root.postingPause ? "local.draft.connection"
+                                 : root.readOnly && !root.editing && !root.draftsOpen ? "review.permissions"
                                  : root.postingOff ? "local.draft.settings" : "review.configureDecisions") : ""
             actionEnabled: !root.busy && !draftBox.blocked && root.target.key === root.targetKey
             onConfigure: root.openAccess()

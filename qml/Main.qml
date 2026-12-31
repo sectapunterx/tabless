@@ -2663,7 +2663,7 @@ ApplicationWindow {
         reader.close();
         if (queue) log.close();
         win.openSettingsItem({section:"integrations", provider:point.provider, objectName:"int-card-" + point.provider,
-                              focusName:"int-write-" + point.permission + "-" + point.provider});
+                              focusName:point.permission ? "int-write-" + point.permission + "-" + point.provider : "int-card-" + point.provider});
         win._rememberReviewReturn(queue, reader, point);
     }
     function _rememberReviewReturn(queue, reader, point) {

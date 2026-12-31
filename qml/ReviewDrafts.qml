@@ -306,7 +306,8 @@ ColumnLayout {
         objectName: "review-batch-status"
         visible: !!text
         text: box.request ? I18n.t("review.verifying")
-              : box.review.localOnly || box.saved.localKey ? I18n.t("review.draftsLocal")
+              : box.saved.localKey ? I18n.t("review.draftsLocal")
+              : box.review.localOnly ? box.review.readReason
               : box.review.loading ? I18n.t("review.loading")
               : box.unconfirmed && box.saved.checked ? I18n.t("review.checkMissing")
               : box.result || (box.unconfirmed ? I18n.t("review.batchUnknown")
