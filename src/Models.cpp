@@ -1012,10 +1012,12 @@ void skipExcerptFence(QStringView& rest, QStringView marker) {
   rest = QStringView{};
 }
 
+}  // namespace
+
 // Read the first meaningful line without copying the document or passing
 // a multi-megabyte line to Markdown's regular expressions. Search and the
 // editor still read the complete body.
-QString excerptOf(const QString& body, const QString& title) {
+QString markdownExcerpt(const QString& body, const QString& title) {
   QStringView rest(body);
   if(body.startsWith(QStringLiteral("---\n")) || body.startsWith(QStringLiteral("---\r\n"))) {
     excerptLine(rest);
@@ -1050,12 +1052,6 @@ QString excerptOf(const QString& body, const QString& title) {
   return {};
 }
 
-QString pageExcerpt(const DocPage& p) {
-  return excerptOf(p.body, p.title);
-}
-
-}  // namespace
-
 QVariant DocPageModel::data(const QModelIndex& idx, int role) const {
   if(!idx.isValid() || idx.row() < 0 || idx.row() >= m_items.size()) {
     return {};
@@ -1075,7 +1071,7 @@ QVariant DocPageModel::data(const QModelIndex& idx, int role) const {
     case UpdatedRole:
       return p.updated;
     case ExcerptRole:
-      return pageExcerpt(p);
+      return markdownExcerpt(p.body, p.title);
   }
   return {};
 }
@@ -1174,17 +1170,6 @@ int NoteModel::roleOf(const QString& name) const {
   return -1;
 }
 
-namespace {
-
-// The first line of a note that is not its own title and not markdown
-// punctuation, so a list row says something about the note rather than
-// repeating its heading back.
-QString noteExcerpt(const Note& n) {
-  return excerptOf(n.body, n.title);
-}
-
-}  // namespace
-
 QVariant NoteModel::data(const QModelIndex& idx, int role) const {
   if(!idx.isValid() || idx.row() < 0 || idx.row() >= m_items.size()) {
     return {};
@@ -1204,7 +1189,7 @@ QVariant NoteModel::data(const QModelIndex& idx, int role) const {
     case UpdatedRole:
       return n.updated;
     case ExcerptRole:
-      return noteExcerpt(n);
+      return markdownExcerpt(n.body, n.title);
   }
   return {};
 }

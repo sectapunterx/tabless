@@ -2102,14 +2102,7 @@ ApplicationWindow {
                         function onInboxRequested() { win.runCommand("inbox.open"); }
                         function onCalendarRequested() { win.showOriginal("week"); }
                         function onInboxEntryRequested(entry) { win.showInboxEntry(entry); }
-                        function onTaskNoteRequested(id, profile) {
-                            if (!id || profile !== AppController.activeProfileId) return;
-                            win.openTask(id);
-                            Qt.callLater(() => {
-                                if (taskDoc.opened && taskDoc.taskId === id && profile === AppController.activeProfileId)
-                                    taskDoc.focusPersonalNote();
-                            });
-                        }
+                        function onTaskNoteRequested(id, profile) { win.openTaskNote(id, profile, null); }
                         // The first-run screen (APP-271).
                         function onFirstTaskCreated(id) { win._toastCaptured(AppController.taskById(id).title || id, id); }
                         function onTaskBoardRequested(id) { win.revealOnBoard(id); }
@@ -2342,6 +2335,7 @@ ApplicationWindow {
                             notesBridge.requestedDocKind = "";
                         }
                         onTaskRequested: (id) => win.openTaskById(id)
+                        onTaskNoteRequested: hit => win.openTaskNote(hit.id, hit.profile, hit)
                         onTaskInProfileRequested: (profileId, id) => win.openInProfile(id, profileId)
                         onMeetingRequested: (occurrence) => win.openEvent(occurrence.id, occurrence)
                         onPersonRequested: (id) => win._ensureDialog(peopleDialogLoader).showFor(id)
@@ -2847,6 +2841,26 @@ ApplicationWindow {
     signal journalRequested(string taskId)
     function openTask(id) {
         win.showTask(AppController.taskById(id));
+    }
+    // Today writes at the end. Notes opens the matching line, or the
+    // beginning of the entry when browsing without a text match.
+    function openTaskNote(id, profile, hit) {
+        if (!id || profile !== AppController.activeProfileId) return;
+        const task = AppController.taskById(id);
+        if (task.id !== id || (hit && (hit.provider !== task.externalProvider || hit.url !== task.externalUrl))) {
+            win.notice(I18n.t("notes.link.noTask").arg(id), "warning");
+            return;
+        }
+        win.showTask(task);
+        if (hit) {
+            taskDoc.revealMatch({id: id, section: "localNotes", line: hit.line || 0,
+                                 column: hit.column || 0, anchor: hit.anchor || ""});
+        } else {
+            Qt.callLater(() => {
+                if (taskDoc.opened && taskDoc.taskId === id && profile === AppController.activeProfileId)
+                    taskDoc.focusPersonalNote();
+            });
+        }
     }
     function showInboxEntry(entry) {
         const profile = AppController.activeProfileId;

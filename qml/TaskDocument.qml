@@ -652,8 +652,7 @@ FocusScope {
         commentsSection.choice = -1;
         root._scrollTo(0);
         sideScroll.contentY = 0;
-        // My notes wait with the caret at their end (dogfood 2026-10-16).
-        body.caretToEnd();
+        root._notesLast = root._isTicket;
         if (intoTitle === true) root.focusTitle();
         else root.takeFocus();
         // The first tracker text opened says whose it is, once (coach mark).
@@ -665,8 +664,9 @@ FocusScope {
     function revealMatch(hit) {
         if (!hit || hit.id !== root.taskId || !(hit.line >= 0)) return;
         const owner = root._profileId;
-        const fromTracker = root._isTicket && hit.section !== "localNotes";
-        const target = fromTracker ? trackerBody : body;
+        const fromNotes = hit.section === "localNotes";
+        const fromTracker = root._isTicket && !fromNotes;
+        const target = fromNotes ? personalNotes : fromTracker ? trackerBody : body;
         if (fromTracker) root.descExpanded = true;
         Qt.callLater(() => {
             if (!root.opened || root.taskId !== hit.id || owner !== root._profileId || !target.visible) return;
@@ -688,6 +688,8 @@ FocusScope {
             field.forceActiveFocus(Qt.ShortcutFocusReason);
             field.cursorPosition = start;
             if (fromTracker && !(hit.column >= 0)) field.select(start, target._lineEnd(field.text, line));
+            if (fromNotes && hit.anchor && field.text.startsWith(hit.anchor, start))
+                field.select(start, start + hit.anchor.length);
             const at = field.mapToItem(docScroll.contentItem, 0, field.positionToRectangle(start).y);
             root._scrollTo(at.y - docScroll.height / 3);
             root._requestCaret();
@@ -695,8 +697,8 @@ FocusScope {
     }
     function focusPersonalNote() {
         if (!root.opened || !root._exists || root._profileId !== AppController.activeProfileId) return;
-        body.caretToEnd();
-        body.focusEnd();
+        personalNotes.caretToEnd();
+        personalNotes.focusEnd();
         root._requestCaret();
     }
     // Where the keyboard goes in the document: a task with no title yet into
@@ -725,12 +727,18 @@ FocusScope {
         titleField.forceActiveFocus();
         titleField.cursorPosition = titleField.length;
     }
-    // "/" on the document: a new line at the end and the insert menu on it,
-    // as the hint under the text says.
+    // Keep document shortcuts in the text the user last worked in.
+    property bool _notesLast: false
+    readonly property MdBlockEditor _entry: root._isTicket ? personalNotes : body
+    readonly property MdBlockEditor _currentText: root._notesLast ? personalNotes : root._entry
     function slashInsert() {
-        if (root._isTicket && body.readOnly) return;
-        body.appendBlock();
-        Qt.callLater(body.openSlashMenu);
+        const target = root._currentText;
+        if (target.readOnly) return;
+        const id = root.taskId, owner = root._profileId;
+        target.appendBlock();
+        Qt.callLater(() => {
+            if (id === root.taskId && owner === root._profileId && target.editor.activeFocus) target.openSlashMenu();
+        });
     }
     // A linked card, or a checklist item that became one: opened here.
     function openOther(id) {
@@ -771,15 +779,17 @@ FocusScope {
     function flush() {
         if ((titleField.activeFocus && titleField.inputMethodComposing)
             || (body.editor.activeFocus && body.editor.inputMethodComposing)
+            || (personalNotes.editor.activeFocus && personalNotes.editor.inputMethodComposing)
             || (root.descEditing && descEditor.editor.activeFocus && descEditor.editor.inputMethodComposing))
             InputMethod.commit();
         if (root._draft) root._draft.flush();
         if (root._plan) root._plan.flush();
         if (root.descEditing) descEditor.flush();
         root._stashTrackerDrafts();
-        body.flush();
+        if (!root._isTicket) body.flush();
+        personalNotes.flush();
         saveTimer.stop();
-        if (root._dirtyTitle || root._dirtyBody) root._save();
+        if (root._dirtyTitle || body.dirty || personalNotes.dirty) root._save();
     }
     // The plan (my checklist) and the links, asked for from "+ свойство".
     function startPlan() { if (root._plan) root._plan.startAdding(); }
@@ -807,16 +817,11 @@ FocusScope {
     property string _profileId: ""
     property bool _loading: false
     property bool _dirtyTitle: false
-    property bool _dirtyBody: false
     property string _savedTitle: ""
-    property string _savedBody: ""
     property var _textOrigin: ({})
     property string _recoveredNote: ""
     property real _doneClickAt: 0
 
-    function _modelText() {
-        return root._isTicket ? AppController.taskLocalNotes(root.taskId) : String(root.task.desc || "");
-    }
     function _load() {
         if (!root._exists) return;
         root._loading = true;
@@ -825,11 +830,10 @@ FocusScope {
                              externalKey: root.task.externalKey || "" };
         root._savedTitle = root.task.title;
         titleField.text = root._savedTitle;
-        root._savedBody = root._modelText();
-        body.load(root._savedBody);
+        body.resetText(root._isTicket ? "" : String(root.task.desc || ""));
+        personalNotes.resetText(AppController.taskLocalNotes(root.taskId));
         root._loadedId = root.taskId;
         root._dirtyTitle = false;
-        root._dirtyBody = false;
         root._recoveredNote = "";
         root._loading = false;
     }
@@ -846,12 +850,8 @@ FocusScope {
             titleField.text = root._savedTitle;
             root._loading = false;
         }
-        const fresh = root._modelText();
-        if (fresh === root._savedBody || root._dirtyBody || body.editor.inputMethodComposing || body.editor.text !== body.source.text) return;
-        root._loading = true;
-        root._savedBody = fresh;
-        if (body.rawText !== fresh) body.loadAtCaret(fresh);
-        root._loading = false;
+        if (!root._isTicket) body.refreshText(String(root.task.desc || ""));
+        personalNotes.refreshText(AppController.taskLocalNotes(root.taskId));
     }
 
     function _save() {
@@ -865,16 +865,22 @@ FocusScope {
             edit.beforeTitle = root._savedTitle;
             edit.title = title;
         }
-        if (root._dirtyBody) {
-            edit.beforeText = root._savedBody;
-            edit.text = body.rawText;
-        } else if (!saveTitle) return;
+        if (!saveTitle && !body.dirty && !personalNotes.dirty) return;
+        if (body.dirty) {
+            edit.beforeDescription = body.savedText;
+            edit.description = body.rawText;
+        }
+        if (personalNotes.dirty) {
+            edit.beforeNotes = personalNotes.savedText;
+            edit.notes = personalNotes.rawText;
+        }
 
         const result = AppController.saveTaskDocumentText(root._profileId, root.taskId, edit);
         if (result.recovered) {
             // The newer value stayed in the task and our changes are in a
             // separate local note. Never retry against the replaced value.
-            root._dirtyBody = false;
+            body.dirty = false;
+            personalNotes.dirty = false;
             root._dirtyTitle = false;
             if (root._exists) root._load();
             root._recoveredNote = result.recovered;
@@ -883,10 +889,8 @@ FocusScope {
                 root._savedTitle = title;
                 root._dirtyTitle = false;
             }
-            if (root._dirtyBody) {
-                root._savedBody = edit.text;
-                root._dirtyBody = false;
-            }
+            if (body.dirty) body.acceptText(edit.description);
+            if (personalNotes.dirty) personalNotes.acceptText(edit.notes);
         }
     }
     Timer { id: saveTimer; interval: 600; onTriggered: root._save() }
@@ -1051,9 +1055,10 @@ FocusScope {
     // never the app's step that made this task — that deleted the task
     // under the caret (IDIOT-DOC-17).
     function undo() {
-        if (body.source.canUndo) {
-            body.source.undo();
-            body.flush();
+        const target = root._currentText;
+        if (target.source.canUndo) {
+            target.source.undo();
+            target.flush();
             return;
         }
         if (AppController.undoWouldRemoveTask(root.taskId)) {
@@ -1159,9 +1164,7 @@ FocusScope {
     readonly property string _trackerLabel: root._isTicket
         ? ((root._badge.name || root._ticket.provider || "") + " " + (root._ticket.displayKey || root.task.externalKey || "")).trim() : ""
 
-    // The plan and the comment draft live in the body's tail (see below).
-    readonly property Item _tail: body.tailItem
-    readonly property var _plan: root._tail ? (root._tail as DocTail).plan : null
+    readonly property var _plan: checklist
     readonly property var _draft: commentDraft
 
     // Esc and mouse Back dismiss one visible field before following
@@ -1248,19 +1251,17 @@ FocusScope {
             root._shown = root._shown.filter((k) => k !== "recurrence");
         root._recurChipAdded = false;
     }
-    // The body is one Tab stop: its open block, the drawn text, a link drawn
-    // in it — not my plan under it, which lives in the same scroll.
-    function _inBody(it) {
-        const tail = root._tail;
-        for (let p = it; p; p = p.parent) {
-            if (tail && p === tail) return false;
-            if (p === body) return true;
+    // Each markdown editor has one stop in the document's tab order.
+    function _textStop(it) {
+        for (let p = it; p && p !== root; p = p.parent) {
+            if (p === body) return bodyStop;
+            if (p === personalNotes) return notesStop;
         }
-        return false;
+        return null;
     }
     // The visible Tab stops under an item, in the order they are drawn.
     function _stopsIn(item) {
-        if (!item || !item.visible) return [];
+        if (!item || !item.visible || item === body || item === personalNotes) return [];
         let out = item.activeFocusOnTab === true && item.enabled ? [item] : [];
         const kids = item.children || [];
         for (let i = 0; i < kids.length; i++) out = out.concat(root._stopsIn(kids[i]));
@@ -1303,28 +1304,15 @@ FocusScope {
         return fences % 2 === 1;
     }
     function _tabWithin(forward) {
-        const cur = root.Window.activeFocusItem || root;
-        const fromBody = cur !== bodyStop && root._inBody(cur);
+        const focus = root.Window.activeFocusItem || root;
+        const stop = root._textStop(focus);
+        const cur = stop || focus;
         root._passingThrough = false;
-        // Out of the body forward: my plan under it first. The field sits
-        // over the list, outside it, so the focus chain went from the text
-        // past the plan, round to the stop that hands the caret back to the
-        // text: Tab never left the description (F2-REG-1, A4-15).
-        if (fromBody && forward) {
-            const stops = root._stopsIn(root._tail);
-            if (stops.length > 0) {
-                stops[0].forceActiveFocus(Qt.TabFocusReason);
-                return;
-            }
-        }
-        // Out of the body backward: the last chip before it. The chain from
-        // the text went round to the plan's add field instead, and the chips
-        // and the title were never reached backward (F2-REG-1).
-        if (fromBody && !forward) {
-            // Everything above the stop in the column: what comes before it
-            // in my notes' frame, and before the frame in the column.
+        // A text field is drawn over its markdown rows. Walk from the
+        // corresponding stop, skipping the internal nodes in either direction.
+        if (stop && !forward) {
             let before = [];
-            for (let node = bodyStop; node && node !== docContent && node.parent; node = node.parent) {
+            for (let node = stop; node && node !== docContent && node.parent; node = node.parent) {
                 const kids = node.parent.children;
                 let level = [];
                 for (let i = 0; i < kids.length && kids[i] !== node; i++)
@@ -1336,13 +1324,7 @@ FocusScope {
                 return;
             }
         }
-        // Leaving the body, never back into it: neither the stop that opens
-        // it nor what is drawn inside it.
-        const fits = function (it) {
-            return it !== docFocus && it.visible
-                && !(fromBody && (it === bodyStop || root._inBody(it)))
-                && !(!fromBody && it !== bodyStop && root._inBody(it));
-        };
+        const fits = it => it !== docFocus && it !== cur && it.visible && !root._textStop(it);
         const reason = forward ? Qt.TabFocusReason : Qt.BacktabFocusReason;
         let next = cur.nextItemInFocusChain(forward);
         for (let n = 0; n < 200 && next; n++) {
@@ -1366,9 +1348,9 @@ FocusScope {
     // text gave no sign it could be typed into, and in rich the old
     // full-width toggle here never ran (body.editing is always true).
     Keys.onReturnPressed: (e) => {
-        if (titleField.activeFocus || body.editor.activeFocus) { e.accepted = false; return; }
-        body.caretToEnd();
-        body.focusEnd();
+        if (titleField.activeFocus || body.editor.activeFocus || personalNotes.editor.activeFocus) { e.accepted = false; return; }
+        root._currentText.caretToEnd();
+        root._currentText.focusEnd();
     }
 
     // Main supplies the window width. A freestanding document uses its own width.
@@ -1507,11 +1489,18 @@ FocusScope {
     // The rich editor lays out the text before its enclosing column grows.
     // Wait for that geometry, otherwise the old scroll limit clips long hits.
     readonly property QQC.TextArea _activeText: body.editor.activeFocus ? body.editor
+        : personalNotes.editor.activeFocus ? personalNotes.editor
         : trackerBody.editor.activeFocus ? trackerBody.editor
         : descEditor.editor.activeFocus ? descEditor.editor
         : commentDraft.editor.activeFocus ? commentDraft.editor : null
     property bool _caretPending: false
-    on_ActiveTextChanged: root._caretPending = false
+    on_ActiveTextChanged: {
+        root._caretPending = false;
+        if (root._activeText === personalNotes.editor || root._activeText === body.editor) {
+            root._notesLast = root._activeText === personalNotes.editor;
+            root._requestCaret();
+        }
+    }
 
     function _requestCaret() {
         if (!root._activeText || !root.opened) return;
@@ -1890,7 +1879,7 @@ FocusScope {
                 QQC.ToolTip.text: text
                 HoverHandler { id: saveHover }
                 readonly property bool noTitle: root._cleanTitle(titleField.text).length === 0
-                readonly property bool writing: root._dirtyTitle || root._dirtyBody || root._titleDraftDirty || root._descDirty
+                readonly property bool writing: root._dirtyTitle || body.dirty || personalNotes.dirty || root._titleDraftDirty || root._descDirty
                 readonly property bool failed: writing && !saveTimer.running && !trackerDraftTimer.running
                 readonly property bool draft: root._titleEdited || root._hasDescDraft
                 readonly property bool publishing: Object.keys(root._pending).length > 0
@@ -2123,8 +2112,8 @@ FocusScope {
                                     root._dirtyTitle = false;
                                 }
                             }
-                            Keys.onReturnPressed: (e) => { if (root._titleEdited) root.commitTitle(); else body.focusEditor(); e.accepted = true; }
-                            Keys.onEnterPressed: (e) => { if (root._titleEdited) root.commitTitle(); else body.focusEditor(); e.accepted = true; }
+                            Keys.onReturnPressed: (e) => { if (root._titleEdited) root.commitTitle(); else root._entry.focusEditor(); e.accepted = true; }
+                            Keys.onEnterPressed: (e) => { if (root._titleEdited) root.commitTitle(); else root._entry.focusEditor(); e.accepted = true; }
                             // Tab moves on, as in any form; it typed a tab into
                             // the title (IDIOT-DOC-13).
                             Keys.onTabPressed: (e) => { root._tabWithin(true); e.accepted = true; }
@@ -2138,7 +2127,7 @@ FocusScope {
                             Keys.onDownPressed: (e) => {
                                 if (titleField.text.indexOf("\n", titleField.cursorPosition) < 0
                                     && titleField.positionAt(titleField.cursorRectangle.x, titleField.cursorRectangle.y + titleField.cursorRectangle.height + 4) >= titleField.length) {
-                                    body.focusEditor();
+                                    root._entry.focusEditor();
                                     e.accepted = true;
                                 } else e.accepted = false;
                             }
@@ -2879,13 +2868,8 @@ FocusScope {
                                     const before = AppController.taskLocalNotes(root.taskId);
                                     const next = before + (before ? "\n\n" : "") + note;
                                     AppController.setTaskLocalNotes(root.taskId, next);
-                                    if (body.rawText !== next) {
-                                        root._loading = true;
-                                        root._savedBody = next;
-                                        body.load(next);
-                                        root._loading = false;
-                                    }
-                                    body.focusEnd();
+                                    personalNotes.refreshText(next);
+                                    root.focusPersonalNote();
                                 }
                             }
                         }
@@ -3203,38 +3187,71 @@ FocusScope {
                             }
                         }
 
-                        SectionDivider { visible: beforeNotes.visible }
-                        // One checklist instance. On tracker issues the steps
-                        // follow the shared description, above personal notes.
+                        // Personal tasks keep their original, directly editable
+                        // description. The checklist and notepad follow it in the
+                        // same order as on a tracker issue.
+                        TextStop {
+                            id: bodyStop
+                            objectName: "task-doc-body-stop"
+                            visible: !root._isTicket
+                            target: body
+                        }
+                        Item {
+                            visible: !root._isTicket
+                            Layout.fillWidth: true
+                            Layout.topMargin: Theme.spXl
+                            implicitHeight: body.contentHeight
+                            TaskText {
+                                id: body
+                                objectName: "task-doc-body"
+                                x: -Theme.px(24)
+                                width: parent.width - 2 * x
+                                height: body.contentHeight
+                                placeholder: I18n.t("taskdoc.edit.descPh")
+                                menuTitle: I18n.t("textmenu.title.taskBody")
+                            }
+                        }
+
+                        SectionDivider { visible: root._isTicket && beforeNotes.visible }
                         ColumnLayout {
                             id: beforeNotes
                             objectName: "task-doc-personal-steps"
                             Layout.fillWidth: true
                             Layout.topMargin: root._short ? Theme.spSm : Theme.spXl
-                            visible: root._isTicket && !!root._plan && root._plan._shown
-                            spacing: 0
+                            visible: checklist._shown
+                            spacing: Theme.spLg
+                            TaskLocalChecklist {
+                                id: checklist
+                                onRevealRequested: item => root.revealInput(item)
+                                Layout.fillWidth: true
+                                taskId: root.taskId
+                                rev: root._rev
+                                onOpenTask: (id) => root.openOther(id)
+                                onTabOut: (forward) => root._tabWithin(forward)
+                            }
+                            InputChoice {
+                                objectName: "task-doc-plan-recovery"
+                                inputState: checklist.planInput
+                            }
+                            InputChoice {
+                                objectName: "task-doc-step-recovery"
+                                inputState: checklist.stepInput
+                            }
                         }
 
                         SectionDivider { visible: root._isTicket }
-                        // ── my notes, and on a task of my own its whole text ──
-                        // My notes on a tracker card: never sent, never pulled
-                        // over; "Мои заметки" over them. A task of my own: its
-                        // text, under the chips, with no heading.
                         ColumnLayout {
-                            id: notesCard
                             objectName: "task-doc-mynotes"
                             Layout.fillWidth: true
-                            Layout.topMargin: root._isTicket ? 0 : Theme.spXl
                             spacing: 0
                             SectionHead {
                                 id: myNotesHead
                                 objectName: "task-doc-mynotes-head"
-                                visible: root._isTicket
                                 title: I18n.t("taskdoc.myNotes")
                                 // A long notepad copied into Knowledge, naming the task.
                                 Text {
                                     objectName: "task-doc-notes-to-note"
-                                    visible: body.text.trim().length > 0
+                                    visible: personalNotes.source.text.trim().length > 0
                                     textFormat: Text.PlainText
                                     text: I18n.t("local.notes.toNote")
                                     color: toNoteCA.hovered ? Theme.text : Theme.textMuted
@@ -3243,6 +3260,7 @@ FocusScope {
                                     font.pixelSize: Theme.fsXs
                                     ClickArea {
                                         id: toNoteCA
+                                        objectName: "task-doc-notes-to-note-area"
                                         label: parent.text
                                         onActivated: {
                                             root.flush();
@@ -3253,87 +3271,40 @@ FocusScope {
                                 }
                             }
 
-                            // The body is a Tab stop of its own, after the chips
-                            // and before Done (A4-14): this stop hands it the caret.
-                            Item {
-                                id: bodyStop
-                                objectName: "task-doc-body-stop"
-                                Layout.preferredHeight: 0
-                                Layout.preferredWidth: 0
-                                activeFocusOnTab: true
-                                onActiveFocusChanged: if (activeFocus) {
-                                    root._passingThrough = true;
-                                    body.focusEditor();
-                                }
+                            TextStop {
+                                id: notesStop
+                                objectName: "task-doc-notes-stop"
+                                target: personalNotes
                             }
-
-                            // The markdown gutter sits outside the line of text.
-                            // The card is only for a tracker's personal note, never
-                            // the shared description or a local task's main text.
-                            Item {
+                            Rectangle {
                                 id: noteFrame
+                                objectName: "task-doc-note-frame"
                                 Layout.fillWidth: true
-                                readonly property int inset: root._isTicket ? Theme.spXl : 0
-                                implicitHeight: body.height + 2 * inset
-                                Rectangle {
-                                    objectName: "task-doc-note-frame"
-                                    anchors.fill: parent
-                                    visible: root._isTicket
-                                    color: Theme.surfaceCard
-                                    border.color: body.editor.activeFocus ? Theme.focusRing : Theme.border
-                                    border.width: 1
-                                    radius: Theme.radiusLg
-                                    HoverHandler { cursorShape: Qt.IBeamCursor }
-                                }
-                                // A short note leaves a few writable lines below the
-                                // last block. Tapping them puts the caret at the end.
+                                readonly property int inset: Theme.spXl
+                                implicitHeight: personalNotes.height + 2 * inset
+                                color: Theme.surfaceCard
+                                border.color: personalNotes.editor.activeFocus ? Theme.focusRing : Theme.border
+                                radius: Theme.radiusLg
+                                HoverHandler { cursorShape: Qt.IBeamCursor }
+                                // A click in the padding or below the last line
+                                // should place the caret without adding blank lines.
                                 TapHandler {
-                                    enabled: root._isTicket
                                     onTapped: (point) => {
-                                        const y = point.position.y - noteFrame.inset;
-                                        if (y < 0 || y >= body.contentHeight) root.focusPersonalNote();
+                                        const field = personalNotes.editor;
+                                        const p = noteFrame.mapToItem(field, point.position.x, point.position.y);
+                                        if (!field.contains(p) && !personalNotes.finding) root.focusPersonalNote();
                                     }
                                 }
-                                MdBlockEditor {
-                                    id: body
-                                    objectName: "task-doc-body"
+                                TaskText {
+                                    id: personalNotes
+                                    objectName: "task-doc-notes-editor"
                                     x: noteFrame.inset - Theme.px(24)
                                     y: noteFrame.inset
                                     width: Math.max(0, noteFrame.width - 2 * x)
-                                    height: root._isTicket ? Math.max(Theme.px(96), body.contentHeight) : body.contentHeight
-                                    scrolls: false
-                                    clip: true
-                                    // Local tasks also carry the checklist in the editor tail.
-                                    tailRoom: !root._isTicket
-                                    placeholder: root._isTicket ? I18n.t("taskdoc.privatePh").arg(root._trackerName) : I18n.t("taskdoc.bodyPh")
-                                    ghostCaret: true
-                                    menuTitle: I18n.t("textmenu.title.taskBody")
-                                    // The note look (APP-292): the same md4c drawing as Knowledge.
-                                    noteType: true
-                                    headingRules: false
-                                    wikiTargets: AppController.wikiTargets(body.source.text, false)
-                                    wholeDocument: true
-                                    // Drawn as the note is in rich (APP-313).
-                                    rich: true
-                                    onEdited: if (!root._loading) { root._dirtyBody = true; saveTimer.restart(); }
-                                    onEscaped: root.close()
-                                    onInternalLinkActivated: (kind, target) => root.internalLinkActivated(kind, target)
-                                    // Tab in the text moves on to my plan, as everywhere
-                                    // in the document; it indents only where an indent
-                                    // means something (F2-REG-1).
-                                    onBlockKey: (event) => {
-                                        const isTab = event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab;
-                                        if (!isTab) {
-                                            if (event.key !== Qt.Key_Shift) root._passingThrough = false;
-                                            return;
-                                        }
-                                        const forward = event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier);
-                                        if ((event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
-                                            || root._tabIndents(body.editor, forward)) return;
-                                        root._tabWithin(forward);
-                                        event.accepted = true;
-                                    }
-                                    tail: Component { DocTail {} }
+                                    height: Math.max(Theme.px(96), personalNotes.contentHeight)
+                                    placeholder: root._isTicket ? I18n.t("taskdoc.privatePh").arg(root._trackerName)
+                                                                : I18n.t("taskdoc.notesPh")
+                                    menuTitle: I18n.t("taskdoc.myNotes")
                                 }
                             }
                         }
@@ -4184,63 +4155,63 @@ FocusScope {
         }
     }
 
-    // The local editor owns the checklist and its recovery state even when
-    // the visual order changes for a tracker issue.
-    component DocTail: ColumnLayout {
-        id: tail
-        readonly property alias plan: checklist
-        // In line with the body's blocks.
-        x: 0
-        spacing: Theme.spLg
-        ColumnLayout {
-            id: localStepsSlot
-            Layout.fillWidth: true
-            visible: !root._isTicket && checklist._shown
+    component TextStop: Item {
+        required property MdBlockEditor target
+        Layout.preferredHeight: 0
+        Layout.preferredWidth: 0
+        activeFocusOnTab: true
+        onActiveFocusChanged: if (activeFocus) {
+            root._passingThrough = true;
+            target.focusEditor();
         }
-        ColumnLayout {
-            parent: root._isTicket ? beforeNotes : localStepsSlot
-            Layout.fillWidth: true
-            visible: checklist._shown
-            spacing: Theme.spLg
-            TaskLocalChecklist {
-                id: checklist
-                onRevealRequested: item => root.revealInput(item)
-                Layout.fillWidth: true
-                taskId: root.taskId
-                rev: root._rev
-                onOpenTask: (id) => root.openOther(id)
-                onTabOut: (forward) => root._tabWithin(forward)
-            }
-            InputChoice {
-                objectName: "task-doc-plan-recovery"
-                inputState: checklist.planInput
-            }
-            InputChoice {
-                objectName: "task-doc-step-recovery"
-                inputState: checklist.stepInput
-            }
+    }
+
+    component TaskText: MdBlockEditor {
+        id: textArea
+        property string savedText: ""
+        property bool dirty: false
+
+        function acceptText(value: string) {
+            savedText = value;
+            dirty = false;
         }
-        Text {
-            objectName: "task-doc-slash-hint"
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.spXs
-            visible: !root._isTicket && body.text.trim().length > 0
-            text: I18n.t("taskdoc.hint.write") + " · <b><font face=\"" + Theme.fontMono + "\" color=\"" + Theme.textMuted + "\">/</font></b> "
-                  + I18n.t("taskdoc.hint.slash")
-            textFormat: Text.StyledText
-            wrapMode: Text.WordWrap
-            color: Theme.textDim
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
-            // The hint is where the text goes on: a click there types at
-            // the end, and "/" opens the insert menu.
-            ClickArea {
-                objectName: "task-doc-slash-hint-click"
-                label: I18n.t("taskdoc.hint.write")
-                showTip: false
-                cursorShape: Qt.IBeamCursor
-                onActivated: body.appendBlock()
+        function resetText(value: string) {
+            textArea.acceptText(value);
+            textArea.load(value);
+            textArea.caretToEnd();
+        }
+        function refreshText(value: string) {
+            if (value === savedText || dirty || editor.inputMethodComposing || editor.text !== source.text) return;
+            savedText = value;
+            if (rawText !== value) textArea.loadAtCaret(value);
+        }
+
+        scrolls: false
+        clip: true
+        tailRoom: false
+        ghostCaret: docFocus.activeFocus && textArea === root._currentText && textArea.source.length > 0
+        noteType: true
+        headingRules: false
+        wikiTargets: AppController.wikiTargets(textArea.source.text, false)
+        wholeDocument: true
+        rich: true
+        onEdited: if (!root._loading) {
+            dirty = rawText !== savedText;
+            saveTimer.restart();
+        }
+        onEscaped: root.close()
+        onInternalLinkActivated: (kind, target) => root.internalLinkActivated(kind, target)
+        onBlockKey: (event) => {
+            const isTab = event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab;
+            if (!isTab) {
+                if (event.key !== Qt.Key_Shift) root._passingThrough = false;
+                return;
             }
+            const forward = event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier);
+            if ((event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                || root._tabIndents(textArea.editor, forward)) return;
+            root._tabWithin(forward);
+            event.accepted = true;
         }
     }
 

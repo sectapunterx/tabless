@@ -139,10 +139,8 @@ Item {
         mdEditor.setSelection(field.selectionStart, field.selectionEnd);
         return mdEditor.pasteLog(AppController.clipboardPlainText());
     }
-    // Drawn under the last block, inside the scroll (the task document's
-    // plan and hint, DG-062): the item gets `width` set to the text column.
+    // Inline links under the last block, inside the same scroll.
     property Component tail: null
-    readonly property Item tailItem: view.footerItem ? (view.footerItem as MdTailHost).loaded : null
     // The edited source, as each edit is taken in.
     signal edited(string text)
     // Esc with no block open: the caller goes back.
@@ -893,11 +891,10 @@ Item {
         onInternalLinkActivated: (kind, target) => root.internalLinkActivated(kind, target)
 
         // Room to click below the last block: a new block there.
-        footer: MdTailHost {
+        footer: Item {
             id: tailHost
             width: view.width
             height: tailLoader.y + tailLoader.height + (root.tailRoom ? Theme.px(160) : 0)
-            loaded: tailLoader.item as Item
             Loader {
                 id: tailLoader
                 x: view.sideMargin
@@ -1414,7 +1411,4 @@ Item {
         }
     }
 
-    component MdTailHost: Item {
-        property Item loaded: null
-    }
 }

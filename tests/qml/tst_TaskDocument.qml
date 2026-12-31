@@ -199,20 +199,128 @@ TestCase {
         compare(field.text, "first line here\n\nsecond para");
     }
 
-    // The "write right here" hint types at the end.
-    function test_the_slash_hint_types_at_the_end() {
-        const id = mkTask("hint probe", "a line");
+    function test_click_below_steps_writes_a_personal_note_and_keeps_description() {
+        const original = "Do not change this description";
+        const id = mkTask("local ticket", original);
+        AppController.setTaskChecklistText(id, "- [x] implement\n- [ ] test");
         const doc = make();
         doc.open(id);
-        const body = findChild(doc, "task-doc-body");
-        const field = findChild(body, "md-block-field");
-        const hint = findChild(doc, "task-doc-slash-hint-click");
-        verify(hint, "no click on the hint");
-        tryVerify(() => hint.visible, 1000);
-        wait(Theme.durMove + 100);   // the sheet slides in
-        mouseClick(hint);
-        tryVerify(() => field.visible && field.activeFocus, 1000, "the hint did not open the text");
+        const description = findChild(doc, "task-doc-body");
+        const notes = findChild(doc, "task-doc-notes-editor");
+        const steps = findChild(doc, "task-doc-personal-steps");
+        const field = notes.editor;
+        tryVerify(() => steps.visible && notes.visible && field.visible && field.width > 0);
+        verify(findChild(doc, "task-doc-mynotes-head").visible);
+        compare(field.placeholderText, I18n.t("taskdoc.notesPh"));
+        verify(description.mapToItem(steps, 0, description.height).y <= 1);
+        verify(steps.mapToItem(notes, 0, steps.height).y <= 1);
+        wait(Theme.durMove + 100);
+        mouseClick(field, 12, Math.floor(field.height / 2));
+        tryCompare(field, "activeFocus", true);
+        typeText("first note");
+        keyClick(Qt.Key_Return);
+        typeText("second line");
+        tryVerify(() => AppController.taskLocalNotes(id) === "first note\nsecond line", 3000);
+        compare(AppController.taskById(id).desc, original);
+        compare(AppController.unfinishedSteps(id), 1);
+        doc.close();
+        doc.open(id);
+        compare(field.text, "first note\nsecond line");
+        compare(description.editor.text, original);
+        mouseClick(notes, 70, notes.height - 4);
+        tryCompare(field, "activeFocus", true);
         compare(field.cursorPosition, field.length);
+        typeText(" updated");
+        keyClick(Qt.Key_Escape);
+        verify(doc.opened);
+        keyClick(Qt.Key_Escape);
+        tryCompare(doc, "opened", false);
+        compare(AppController.taskLocalNotes(id), "first note\nsecond line updated");
+        compare(AppController.taskById(id).desc, original);
+    }
+
+    function test_description_and_notes_are_separate_tab_stops_and_flush_together() {
+        const id = mkTask("two fields");
+        const next = mkTask("another card");
+        const doc = make();
+        doc.open(id);
+        const description = findChild(doc, "task-doc-body");
+        const notes = findChild(doc, "task-doc-notes-editor");
+        compare(description.editor.placeholderText, I18n.t("taskdoc.edit.descPh"));
+        description.focusEditor();
+        tryCompare(description.editor, "activeFocus", true);
+        typeText("work");
+        keyClick(Qt.Key_Tab);
+        tryCompare(notes.editor, "activeFocus", true);
+        keyClick(Qt.Key_Backtab, Qt.ShiftModifier);
+        tryCompare(description.editor, "activeFocus", true);
+        doc.focusPersonalNote();
+        tryCompare(notes.editor, "activeFocus", true);
+        typeText("private");
+        doc.open(next);
+        compare(notes.editor.text, "");
+        compare(description.editor.text, "");
+        compare(AppController.taskById(id).desc, "work");
+        compare(AppController.taskLocalNotes(id), "private");
+        verify(doc.stepCard(-1));
+        compare(notes.editor.text, "private");
+        compare(description.editor.text, "work");
+        doc.focusPersonalNote();
+        keyClick(Qt.Key_A, Qt.ControlModifier);
+        keyClick(Qt.Key_Backspace);
+        doc.close();
+        compare(AppController.taskLocalNotes(id), "");
+        compare(AppController.taskById(id).desc, "work");
+        compare(AppController.taskLocalNotes(next), "");
+    }
+
+    function test_concurrent_note_change_recovers_only_the_conflict() {
+        const id = mkTask("concurrent", "start");
+        const doc = make();
+        doc.open(id);
+        const prior = AppController.recentNoteIds();
+        const body = findChild(doc, "task-doc-body");
+        body.focusEditor();
+        typeText(" changed");
+        doc.focusPersonalNote();
+        typeText("my edit");
+        AppController.setTaskLocalNotes(id, "other edit");
+        doc.flush();
+        const copies = AppController.recentNoteIds().filter(note => prior.indexOf(note) < 0);
+        try {
+            compare(AppController.taskById(id).desc, "start changed");
+            compare(AppController.taskLocalNotes(id), "other edit");
+            compare(copies.length, 1);
+            compare(AppController.noteBody(copies[0]), "my edit");
+            compare(findChild(doc, "task-doc-notes-editor").editor.text, "other edit");
+        } finally {
+            doc.close();
+            for (const copy of copies) AppController.deleteNote(copy);
+        }
+    }
+
+    function test_task_notes_survive_live_log_entries_and_keep_their_own_undo() {
+        const id = mkTask("log and note", "debug");
+        const doc = make();
+        doc.open(id);
+        doc.focusPersonalNote();
+        const field = findChild(doc, "task-doc-notes-editor").editor;
+        tryCompare(field, "activeFocus", true);
+        typeText("context");
+        verify(AppController.appendTaskDebugLog(id, "console output"));
+        verify(field.activeFocus);
+        compare(field.text, "context");
+        typeText(" more");
+        doc.flush();
+        compare(AppController.taskLocalNotes(id), "context more");
+        const log = AppController.taskById(id).desc;
+        verify(log.includes("console output"));
+        keyClick(Qt.Key_Escape);
+        doc.undo();
+        doc.flush();
+        compare(AppController.taskLocalNotes(id), "context");
+        compare(AppController.taskById(id).desc, log);
+        doc.close();
     }
 
     function test_empty_properties_are_not_shown() {

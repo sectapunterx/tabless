@@ -220,6 +220,7 @@ qt_add_library(heap_core STATIC
     src/Logger.cpp
     src/Models.cpp
     src/TaskFilterProxy.cpp
+    src/TaskNoteSearch.cpp
     src/RecoveryLog.cpp
     src/SampleData.cpp
     src/DebugSeedData.cpp
@@ -796,6 +797,7 @@ qt_add_qml_module(heap_core
         src/ProfileTransfer.h
         src/Models.h
         src/TaskFilterProxy.h
+        src/TaskNoteSearch.h
         src/SampleData.h
         src/CodeHighlighter.h
         src/ReviewIndex.h

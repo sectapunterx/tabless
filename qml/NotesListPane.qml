@@ -90,8 +90,15 @@ Rectangle {
         root.collapsedPages = root.collapsedPages.includes(id)
             ? root.collapsedPages.filter(k => k !== id) : root.collapsedPages.concat([id]);
     }
+    // Keep task ids separate from Note ids. The selected task is a
+    // destination for Enter, never a target for Rename or Delete.
+    property var taskRows: []
+    property string taskCursor: ""
+    property int taskChoice: -1
+    readonly property bool tasksExpanded: !root.docs && root.taskRows.length > 0
+        && (taskChoice < 0 ? !!root.filter.trim() || !root.rows.length : taskChoice === 1)
     readonly property var displayRows: {
-        if (!root.docs) return root.rows;
+        if (!root.docs) return root.tasksExpanded ? root.taskRows.concat(root.rows) : root.rows;
         const rows = root.rows.filter(r => r.kind === root.docTab);
         if (root.links) {
             const pinned = rows.filter(r => r.pinned), rest = rows.filter(r => !r.pinned);
@@ -121,6 +128,8 @@ Rectangle {
     property int rev: 0
 
     signal noteActivated(string id)
+    signal taskNoteRequested(var hit)
+    onNoteActivated: root.taskCursor = ""
     signal noteMatchActivated(string id, int offset)
     signal copyNoteLinkRequested(string id, string title, string folder)
     // A note's "Экспорт в .md" (R2-062): where to, then one file.
@@ -200,6 +209,7 @@ Rectangle {
         // catalogue before building the first tab, even without a filter.
         root.catalog = root.mode === "docs" ? DocsCatalog.rows(AppController.docsState) : [];
         root.rebuildNow();
+        root.refreshTaskNotes(true);
     }
     signal snippetSaved(string previousKey, string itemId)
     function catalogItem(key) {
@@ -608,10 +618,92 @@ Rectangle {
         root._rebuildQueued = true;
         Qt.callLater(root.rebuildNow);
     }
+    // Refresh task notes independently. Ordinary note edits and the
+    // running timer must not trigger full-text searches through task logs.
+    property bool taskSearchBusy: false
+    property string pendingTaskKey: ""
+    function refreshTaskNotes(clear) {
+        taskSearchTimer.stop();
+        taskSearch.cancel();
+        root.taskSearchBusy = false;
+        if (clear || root.docs || !root.visible) {
+            root.taskCursor = "";
+            root.pendingTaskKey = "";
+            root.taskRows = [];
+        }
+        if (root.docs || !root.visible) return;
+        root.taskSearchBusy = true;
+        taskSearchTimer.restart();
+    }
+    Timer {
+        id: taskSearchTimer
+        interval: root.filter.trim().length ? 90 : 0
+        onTriggered: taskSearch.search(AppController.tasks, AppController.activeProfileId, root.filter)
+    }
+    TaskNoteSearch {
+        id: taskSearch
+        onReady: hits => {
+            root.taskSearchBusy = false;
+            if (root.docs || !root.visible) return;
+            if (root.taskCursor && !hits.some(r => r.id === root.taskCursor)) root.taskCursor = "";
+            root.taskRows = hits;
+            const action = root.pendingTaskKey;
+            root.pendingTaskKey = "";
+            if (action && filterField.activeFocus) {
+                if (action === "open") root._openFirstHit();
+                else root.enterResults(action === "last");
+            }
+        }
+    }
+    onVisibleChanged: root.refreshTaskNotes(true)
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() {
+            root.taskChoice = -1;
+            root._reclaim = false;
+            root.refreshTaskNotes(true);
+        }
+    }
+    Connections {
+        target: AppController.tasks
+        enabled: root.visible && !root.docs
+        function onRowsInserted() { root.refreshTaskNotes(false); }
+        function onRowsRemoved() { root.refreshTaskNotes(false); }
+        function onModelReset() { root.refreshTaskNotes(true); }
+        function onDataChanged(top: var, bottom: var, roles: var) {
+            if (!roles.length || roles.includes(AppController.tasks.roleOf("local"))
+                || roles.includes(AppController.tasks.roleOf("title")) || roles.includes(AppController.tasks.roleOf("archived")))
+                root.refreshTaskNotes(false);
+        }
+    }
+    function toggleTaskNotes() {
+        root.taskChoice = root.tasksExpanded ? 0 : 1;
+        root.taskCursor = "";
+        list.positionViewAtBeginning();
+    }
+    function currentTaskNote(row) {
+        if (!row || row.profile !== AppController.activeProfileId || !root.tasksExpanded) return false;
+        const task = AppController.taskById(row.id);
+        if (row.id === task.id && row.provider === task.externalProvider && row.url === task.externalUrl
+                && AppController.taskLocalNotes(row.id).trim()) return true;
+        root.refreshTaskNotes(true);
+        AppController.showToast(I18n.t("notes.taskNoteChanged"));
+        return false;
+    }
+    function openTaskNote(row) {
+        if (!root.currentTaskNote(row)) return;
+        root.taskCursor = row.id;
+        root._reclaim = true;
+        list.forceActiveFocus(Qt.OtherFocusReason);
+        root.taskNoteRequested(row);
+    }
+
     // Collapse bursts while filtering large libraries. Enter and arrows
     // flush the pending search immediately, even before the next frame.
     Timer { id: filterTimer; interval: 90; onTriggered: root.rebuildNow() }
     onFilterChanged: {
+        root.taskChoice = -1;
+        root.refreshTaskNotes(true);
         if (filterField && filterField.activeFocus && root.filter.length &&
                 (root.docs ? AppController.docPages : AppController.notes).rowCount() >= 250) {
             root._rebuildQueued = true;
@@ -664,7 +756,7 @@ Rectangle {
     // Arrow keys move the ring in Docs without opening the page. A key
     // issued here must act on that row, never the document behind it.
     function listTarget() {
-        if (root._rebuildQueued) return null;
+        if (root._rebuildQueued || root.taskCursor) return null;
         if (root.docs) {
             const row = root.displayRows[list.currentIndex];
             if (!row || row.kind !== root.docTab) return null;
@@ -762,6 +854,8 @@ Rectangle {
     function openSelected() {
         if (root._rebuildQueued) root.rebuildNow();
         if (!root.docs) {
+            const hit = root.taskCursor && root.taskRows.find(r => r.id === root.taskCursor);
+            if (hit) { root.openTaskNote(hit); return; }
             const row = root.rows.find(r => r.kind === "note" && r.note.id === AppController.activeNoteId);
             if (row) root.openNoteHit(row.note);
             else root._openFirstHit();
@@ -797,9 +891,10 @@ Rectangle {
             const loader = list.currentItem as Loader;
             return loader ? loader.item : null;
         }
-        for (let i = 0; i < root.rows.length; i++) {
-            const r = root.rows[i];
-            if (r.kind !== "note" || r.note.id !== AppController.activeNoteId) continue;
+        for (let i = 0; i < root.displayRows.length; i++) {
+            const r = root.displayRows[i];
+            if (root.taskCursor ? r.kind !== "taskNote" || r.id !== root.taskCursor
+                                : r.kind !== "note" || r.note.id !== AppController.activeNoteId) continue;
             list.positionViewAtIndex(i, ListView.Contain);
             const loader = list.itemAtIndex(i) as Loader;
             return loader ? loader.item : null;
@@ -808,6 +903,7 @@ Rectangle {
     }
 
     function openNoteHit(note) {
+        root.taskCursor = "";
         if (note.id !== AppController.activeNoteId || root.openPageId.length > 0) root.noteActivated(note.id);
         if (root.filter.trim().length && note.offset !== undefined)
             root.noteMatchActivated(note.id, note.offset);
@@ -820,17 +916,22 @@ Rectangle {
             return;
         }
         const q = root.filter.trim().toLowerCase();
-        const match = root.rows.find(r => r.kind === "note" && r.note.title.toLowerCase() === q)
-                   || root.rows.find(r => r.kind === "note");
+        const exact = root.rows.find(r => r.kind === "note" && r.note.title.toLowerCase() === q);
+        if (exact) { root.openNoteHit(exact.note); return; }
+        if (q && root.taskSearchBusy && filterField.activeFocus) { root.pendingTaskKey = "open"; return; }
+        if (root.tasksExpanded) { root.openTaskNote(root.taskRows[0]); return; }
+        const match = root.rows.find(r => r.kind === "note");
         if (match) root.openNoteHit(match.note);
     }
     function enterResults(last) {
         if (root._rebuildQueued) root.rebuildNow();
+        if (root.taskSearchBusy && filterField.activeFocus) { root.pendingTaskKey = last ? "last" : "first"; return; }
         if (!root.displayRows.length) return;
         const i = last ? root.displayRows.length - 1 : root.displayRows.findIndex(r => r.kind !== "header");
         const row = root.displayRows[i];
         if (!row) return;
         if (row.kind === "note") root.noteActivated(row.note.id);
+        if (row.kind === "taskNote") root.taskCursor = row.id;
         list.currentIndex = i;
         list.forceActiveFocus(Qt.TabFocusReason);
         list.positionViewAtIndex(i, ListView.Contain);
@@ -849,13 +950,19 @@ Rectangle {
 
     // Open the note `delta` places from the open one. Headers are skipped
     // because they are not somewhere the selection can land.
-    function step(delta) {
-        if (root.docs) {
+    function step(delta, notesOnly) {
+        if (root.docs || (root.tasksExpanded && !notesOnly)) {
             if (root._rebuildQueued) root.rebuildNow();
             if (delta === 0) return;
-            let i = list.currentIndex + delta;
+            const at = root.docs ? list.currentIndex : root.displayRows.findIndex(r =>
+                root.taskCursor ? r.kind === "taskNote" && r.id === root.taskCursor
+                                : r.kind === "note" && r.note.id === AppController.activeNoteId);
+            let i = at < 0 ? (delta < 0 ? root.displayRows.length - 1 : 0) : at + delta;
             while (root.displayRows[i] && root.displayRows[i].kind === "header") i += delta;
-            if (!root.displayRows[i]) return;
+            const row = root.displayRows[i];
+            if (!row) return;
+            if (row.kind === "taskNote") root.taskCursor = row.id;
+            if (row.kind === "note") root.noteActivated(row.note.id);
             list.currentIndex = i;
             list.positionViewAtIndex(i, ListView.Contain);
             return;
@@ -1289,10 +1396,63 @@ Rectangle {
             }
         }
 
+        // A single disclosure above the list. While searching, matching
+        // entries are already open so finding one requires no mode switch.
+        Rectangle {
+            objectName: "task-notes-group"
+            visible: !root.docs && root.taskRows.length > 0
+            Layout.fillWidth: true
+            implicitHeight: Math.max(Theme.px(32), taskGroupTitle.implicitHeight + 2 * Theme.spSm)
+            radius: Theme.radiusMd
+            color: taskToggle.hovered ? Theme.panel2 : "transparent"
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Theme.spMd
+                anchors.rightMargin: Theme.spMd
+                spacing: Theme.spSm
+                Icon {
+                    name: root.tasksExpanded ? "chevron-down" : "chevron-right"
+                    size: Theme.fsSm
+                    color: Theme.textMuted
+                }
+                Text {
+                    id: taskGroupTitle
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: I18n.t("notes.taskNotes")
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    font.weight: Theme.fwTitle
+                    wrapMode: Text.Wrap
+                    color: Theme.text
+                }
+                Text {
+                    text: String(root.taskRows.length)
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    color: Theme.textMuted
+                }
+            }
+            ClickArea {
+                id: taskToggle
+                objectName: "task-notes-toggle"
+                label: taskGroupTitle.text + " · " + root.taskRows.length
+                showTip: false
+                checkable: true
+                checked: root.tasksExpanded
+                onActivated: root.toggleTaskNotes()
+                Keys.onDownPressed: {
+                    if (!root.tasksExpanded) root.toggleTaskNotes();
+                    root.enterResults(false);
+                }
+            }
+        }
+
         EmptyState {
             objectName: "notes-empty"
             // No notes, even with pinned links and snippets listed (R3-134).
-            visible: root.displayRows.length === 0 && !root.firstLink && !(root.docs && root.docTab === "page" && !root.filter)
+            visible: root.displayRows.length === 0 && !root.taskSearchBusy && !root.taskRows.length
+                && !root.firstLink && !(root.docs && root.docTab === "page" && !root.filter)
             Layout.fillWidth: true
             Layout.topMargin: root.fullList && !root.compact ? Theme.px(74) : Theme.sp2xl
             compact: root.compact
@@ -1401,6 +1561,7 @@ Rectangle {
                 required property var modelData
                 width: list.width
                 sourceComponent: modelData.kind === "header" ? headerRow
+                               : modelData.kind === "taskNote" ? taskNoteRow
                                : modelData.kind === "note" ? noteRow : docRow
                 onLoaded: item.rowData = modelData
             }
@@ -1412,7 +1573,7 @@ Rectangle {
                     property var rowData: ({})
                     // When only loose notes exist, the pane title already
                     // labels this group. Keep the header in the stable model.
-                    readonly property bool redundant: !!rowData.loose && !!rowData.first
+                    readonly property bool redundant: !!rowData.loose && !!rowData.first && !root.tasksExpanded
                     height: redundant ? 0 : Theme.px(headerItem.rowData.first ? 32 : 41)
                     visible: !redundant
                     RowLayout {
@@ -1737,6 +1898,123 @@ Rectangle {
             }
 
             Component {
+                id: taskNoteRow
+                Rectangle {
+                    id: entry
+                    property var rowData: ({})
+                    objectName: "task-note-row-" + (rowData.id || "")
+                    readonly property bool selected: !!rowData.id && rowData.id === root.taskCursor
+                    readonly property string sourceLabel: [rowData.instance,
+                        rowData.archived ? I18n.t("filter.archived") : ""].filter(Boolean).join(" · ")
+                    readonly property string caption: [rowData.key, rowData.title, sourceLabel].filter(Boolean).join(" · ")
+                    height: taskContent.implicitHeight + Theme.spLg
+                    radius: Theme.radiusMd
+                    color: selected ? Theme.workFill : taskClick.containsMouse ? Theme.panel2 : "transparent"
+                    border.color: selected ? Theme.workEdge : "transparent"
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: caption
+                    Accessible.description: rowData.excerpt || ""
+                    Accessible.selected: selected
+                    Accessible.onPressAction: root.openTaskNote(rowData)
+                    function openMenu() { taskMenu.popup(entry, Theme.spXl, entry.height / 2); }
+                    FocusRing {
+                        anchors.margins: 0
+                        radius: entry.radius
+                        visible: entry.selected && list.activeFocus
+                    }
+                    ColumnLayout {
+                        id: taskContent
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: Theme.spLg
+                        anchors.rightMargin: Theme.spMd
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.sp2xs
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spSm
+                            Text {
+                                Layout.maximumWidth: taskContent.width * 0.42
+                                textFormat: Text.PlainText
+                                text: entry.rowData.key || ""
+                                font.family: Theme.fontMono
+                                font.pixelSize: Theme.fsXs
+                                color: Theme.textMuted
+                                elide: Text.ElideMiddle
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                textFormat: Text.PlainText
+                                text: entry.rowData.title || ""
+                                font.family: Theme.fontUi
+                                font.pixelSize: root.compact ? Theme.fsSm : Theme.fsMd
+                                font.weight: Theme.fwTitle
+                                color: Theme.text
+                                elide: Text.ElideRight
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            visible: !!entry.sourceLabel
+                            textFormat: Text.PlainText
+                            text: entry.sourceLabel
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                            color: Theme.textMuted
+                            elide: Text.ElideMiddle
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            textFormat: Text.StyledText
+                            text: Plain.highlightHit(entry.rowData.excerpt || "", entry.rowData.anchor || "", Theme.textStrong)
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                            color: Theme.textMuted
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                        }
+                    }
+                    MouseArea {
+                        id: taskClick
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        QQC.ToolTip.visible: containsMouse && !taskMenu.opened
+                        QQC.ToolTip.delay: 600
+                        QQC.ToolTip.text: entry.caption + "\n" + (entry.rowData.excerpt || "")
+                        onClicked: mouse => {
+                            if (mouse.button === Qt.RightButton) {
+                                root.taskCursor = entry.rowData.id;
+                                list.forceActiveFocus(Qt.MouseFocusReason);
+                                taskMenu.popup();
+                            } else root.openTaskNote(entry.rowData);
+                        }
+                    }
+                    AppMenu {
+                        id: taskMenu
+                        AppMenuItem {
+                            text: I18n.t("notes.openTaskNote")
+                            keyText: "↵"
+                            onTriggered: root.openTaskNote(entry.rowData)
+                        }
+                        AppMenuItem {
+                            text: I18n.t("notes.copyTaskNote")
+                            onTriggered: {
+                                if (!root.currentTaskNote(entry.rowData)) return;
+                                AppController.copyToClipboard(AppController.taskLocalNotes(entry.rowData.id));
+                                AppController.showToast(I18n.t("notes.taskNoteCopied"));
+                            }
+                        }
+                    }
+                }
+            }
+
+            Component {
                 id: noteRow
                 Rectangle {
                     id: row
@@ -1769,7 +2047,7 @@ Rectangle {
                     }
                     height: Theme.px(detail.length ? (root.compact ? 46 : 54) : (root.compact ? 32 : 38))
                     radius: Theme.radiusMd
-                    readonly property bool current: row.note.id === AppController.activeNoteId && root.openPageId.length === 0
+                    readonly property bool current: !root.taskCursor && row.note.id === AppController.activeNoteId && root.openPageId.length === 0
                     color: current ? Theme.workFill : rowMA.containsMouse ? Theme.panel2 : "transparent"
                     border.color: current ? Theme.workEdge : "transparent"
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }

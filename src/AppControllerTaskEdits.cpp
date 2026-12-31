@@ -41,40 +41,51 @@ QVariantMap AppController::saveTaskDocumentText(const QString& profileId, const 
     return {};
   }
   const bool titleEdited = edit.contains("title");
-  const bool textEdited = edit.contains("text");
-  if((!titleEdited && !textEdited) || (textEdited && !edit.contains("beforeText")) ||
+  const bool descriptionEdited = edit.contains("description");
+  const bool notesEdited = edit.contains("notes");
+  if((!titleEdited && !descriptionEdited && !notesEdited) || (descriptionEdited && !edit.contains("beforeDescription")) ||
+     (notesEdited && !edit.contains("beforeNotes")) ||
      (titleEdited && (!edit.contains("beforeTitle") || edit.value("title").toString().trimmed().isEmpty()))) {
     return {};
   }
   const int row = m_tasks.indexOfId(id);
-  const QString title = edit.value("title").toString();
-  const QString text = edit.value("text").toString();
-  if(row >= 0) {
-    Task task = m_tasks.items().at(row);
-    QString& body = task.externalProvider.isEmpty() ? task.desc : task.local.notes;
-    const bool sameTarget = task.externalProvider == edit.value("provider").toString() &&
-                            task.externalUrl == edit.value("url").toString() && externalKeyOf(task) == edit.value("externalKey").toString();
-    const bool titleMatches = !titleEdited || title == task.title || task.title == edit.value("beforeTitle").toString();
-    const bool textMatches = !textEdited || text == body || body == edit.value("beforeText").toString();
-    if(sameTarget && titleMatches && textMatches) {
-      if((textEdited && text != body) || (titleEdited && title != task.title)) {
-        const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
-        if(textEdited) {
-          body = text;
-        }
-        if(titleEdited) {
-          task.title = title;
-        }
-        m_tasks.upsert(task);
-        scheduleSave();
-      }
-      return {{"saved", true}};
+  Task task = row >= 0 ? m_tasks.items().at(row) : Task();
+  const bool sameTarget = row >= 0 && task.externalProvider == edit.value("provider").toString() &&
+                          task.externalUrl == edit.value("url").toString() && externalKeyOf(task) == edit.value("externalKey").toString();
+  // A concurrent edit of one field must not displace a clean edit of
+  // another. Tracker descriptions go through the separate review flow.
+  QStringList conflicts;
+  bool changed = false;
+  const auto apply = [&](const QString& name, const QString& before, QString& field, bool writable) {
+    const QString value = edit.value(name).toString();
+    if(!sameTarget || !writable || (value != field && field != edit.value(before).toString())) {
+      conflicts.append(name == QLatin1String("title") ? QStringLiteral("# ") + value : value);
+    } else if(value != field) {
+      field = value;
+      changed = true;
     }
+  };
+  if(titleEdited) {
+    apply("title", "beforeTitle", task.title, true);
+  }
+  if(descriptionEdited) {
+    apply("description", "beforeDescription", task.desc, task.externalProvider.isEmpty());
+  }
+  if(notesEdited) {
+    apply("notes", "beforeNotes", task.local.notes, true);
+  }
+  if(changed) {
+    const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
+    m_tasks.upsert(task);
+    scheduleSave();
+  }
+  if(conflicts.isEmpty()) {
+    return {{"saved", true}};
   }
 
   const QString key = edit.value("externalKey").toString();
   const QString caption = tr_("task.recoveredEdit").arg(key.isEmpty() ? id : key);
-  const QString contents = titleEdited ? QStringLiteral("# ") + title + QStringLiteral("\n\n") + text : text;
+  const QString contents = conflicts.join(QStringLiteral("\n\n---\n\n"));
   const QString noteId = storeTextNote(caption, contents, false);
   const int note = m_notes.indexOfId(noteId);
   if(note < 0) {

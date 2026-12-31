@@ -1073,7 +1073,9 @@ Item {
             return;
         }
         const inText = editor.activeFocus || liveEditor.editor.activeFocus;
-        notesList.step(delta);
+        // Alt+arrows cycle through editable notes, even when the task
+        // group is open. Plain arrows in the list also visit task rows.
+        notesList.step(delta, true);
         if (!inText || root.pageId.length > 0) return;
         if (root.viewMode === "live") {
             liveEditor.focusEnd();
@@ -2007,6 +2009,10 @@ Item {
                 root.pageId = "";
                 root.shownDoc = null;
                 AppController.activeNoteId = id;
+            }
+            onTaskNoteRequested: hit => {
+                root._flushPending();
+                root.taskNoteRequested(hit);
             }
             // "+" makes a note to write in: the cursor goes there.
             onNewNoteRequested: root.newNoteAndEdit()
@@ -3618,6 +3624,7 @@ Item {
     // when it means neither it is an offer to write the note somebody clearly
     // expected to exist.
     signal taskRequested(string taskId)
+    signal taskNoteRequested(var hit)
     signal meetingRequested(var occurrence)
     signal taskInProfileRequested(string profileId, string taskId)
     function _activateTask(row) {

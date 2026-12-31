@@ -280,7 +280,7 @@ TestCase {
         settled(d);
         const tracker = byName("task-doc-tracker-body", d);
         verify(!byName("md-block-view", tracker).interactive, "the description scrolls inside itself");
-        verify(!byName("md-block-view", byName("task-doc-body", d)).interactive, "my notes scroll inside themselves");
+        verify(!byName("md-block-view", byName("task-doc-notes-editor", d)).interactive, "my notes scroll inside themselves");
         const scroll = byName("task-doc-scroll", d);
         verify(scroll.interactive && scroll.contentHeight > scroll.height, "nothing to scroll");
         // Whole pixels, whatever the wheel did (owner review 2026-10-23).
