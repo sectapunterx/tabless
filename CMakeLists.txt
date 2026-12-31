@@ -655,6 +655,7 @@ qt_add_qml_module(heap_core
         qml/TaskLocalTags.qml
         qml/TaskRelations.qml
         qml/TaskCommentDraft.qml
+        qml/WriteAccessHint.qml
         qml/TaskTrackerComments.qml
         qml/SentryEventPanel.qml
         qml/TaskSessions.qml

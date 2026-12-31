@@ -154,7 +154,7 @@ FocusScope {
     readonly property bool _canEdit: root._isTicket && !root._trackerOff && root._rev >= 0
                                      && AppController.appSettingsJson.length >= 0
                                      && root.trackerApi.canEditTrackerContent(root.taskId)
-    // Writing could be switched on for this tracker: the quiet hint.
+    // Field editing and comment posting have separate permissions.
     readonly property bool _editHint: root._isTicket && !root._trackerOff && !root._canEdit && root._connection.active !== false
                                       && !root._ticket.gone && !root._ticket.outOfScope
                                       && AppController.appSettingsJson.length >= 0
@@ -2782,10 +2782,10 @@ FocusScope {
                                     }
                                     wrapMode: Text.Wrap
                                     // A refused edit is the one that asks for action.
-                                    color: editNote.kind === "bad" ? Theme.warning : editRights.hovered || editRights.keyboardFocused ? Theme.link : Theme.textMuted
+                                    color: editNote.kind === "bad" ? Theme.warning : root._editHint ? Theme.link : Theme.textMuted
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsSm
-                                    font.underline: editRights.hovered || editRights.keyboardFocused
+                                    font.underline: root._editHint
                                     ClickArea {
                                         id: editRights
                                         objectName: "task-doc-edit-settings"
@@ -3347,7 +3347,7 @@ FocusScope {
                                     || (!!root._ticket.review && ["merged", "closed", "declined"].includes(String((root._ticket.details || {}).state || "")))
                                 ticketKey: root._ticket.displayKey || root._ticket.key || ""
                                 Layout.fillWidth: true
-                                Layout.bottomMargin: commentDraft._shown || !entryHost ? Theme.spMd : 0
+                                Layout.bottomMargin: commentDraft.implicitHeight > 0 ? Theme.spMd : 0
                                 visible: root._isTicket
                                 taskId: root._isTicket ? root.taskId : ""
                                 rev: root._rev

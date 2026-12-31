@@ -37,6 +37,15 @@ ColumnLayout {
         return IntegrationActivity.connectionRow(root.api, root.providerId, root.inactive)
             || (root._config.writeComments === true ? "" : "int-write-comments-" + root.providerId);
     }
+    readonly property bool _canSetPosting: root._settingsRow.startsWith("int-write-")
+    readonly property string _accessMessage: {
+        if (root.unavailable && !root.inactive) return I18n.t("local.draft.unavailable").arg(root.trackerName);
+        if (root.inactive || root._config.connected === false) return I18n.t("local.draft.disconnected").arg(root.trackerName);
+        if (root._settingsRow.startsWith("int-enable-")) return I18n.t("local.draft.disabled").arg(root.trackerName);
+        if (root._settingsRow.startsWith("int-profile-")) return I18n.t("local.draft.otherProfile").arg(root.trackerName);
+        if (root._canSetPosting) return I18n.t("local.draft.never").arg(root.trackerName).arg(I18n.t("settings.trk.writeComments"));
+        return I18n.t("local.draft.unavailable").arg(root.trackerName);
+    }
     readonly property var inputState: root.api && root.rev >= 0 && root.taskId.length > 0 && root.api.mrRevision >= 0
         ? root.api.taskInput(root.taskId, "comment") : ({})
     readonly property string _stored: String(root.inputState.value || "")
@@ -162,8 +171,22 @@ ColumnLayout {
         }
     }
 
+    WriteAccessHint {
+        id: access
+        objectName: "task-doc-comment-access"
+        visible: !root.writable && !root.sending && !!root.taskId && (root.configurable || root._shown)
+        message: root._accessMessage
+        actionName: "task-doc-draft-settings"
+        actionText: !root._settingsRow ? "" : I18n.t(root.inactive ? "trackerAccount.select"
+            : root._canSetPosting ? "local.draft.settings" : "local.draft.connection")
+        actionEnabled: !root.inputState.conflict
+        onConfigure: {
+            if (!root.flush() || !root._settingsRow) return;
+            root.api.trackerSettingsRequested(root.providerId, root._settingsRow);
+        }
+    }
     GridLayout {
-        visible: root._shown
+        visible: root._shown && !access.visible
         Layout.fillWidth: true
         columns: root.width >= Theme.px(450) ? 2 : 1
         columnSpacing: Theme.spMd
@@ -179,8 +202,7 @@ ColumnLayout {
         Text {
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: I18n.t(root.writable ? "local.draft.manual"
-                : root.unavailable && !root.inactive ? "local.draft.unavailable" : "local.draft.never").arg(root.trackerName)
+            text: I18n.t("local.draft.manual").arg(root.trackerName)
             wrapMode: Text.Wrap
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -192,6 +214,7 @@ ColumnLayout {
         objectName: "task-doc-draft-field"
         readOnly: root.sending || (!root.configurable && !root.writable) || !!root.inputState.conflict
         Accessible.name: I18n.t("local.draft.title")
+        Accessible.description: access.visible ? access.message : ""
         visible: root._shown
         Layout.fillWidth: true
         Layout.minimumHeight: Theme.chipH * 3
@@ -199,7 +222,7 @@ ColumnLayout {
         wrapMode: TextEdit.Wrap
         textFormat: TextEdit.PlainText
         selectByMouse: true
-        placeholderText: I18n.t("local.draft.ph")
+        placeholderText: I18n.t(access.visible ? "review.draft" : "local.draft.ph")
         placeholderTextColor: Theme.textDim
         color: Theme.text
         font.family: Theme.fontUi
@@ -240,7 +263,7 @@ ColumnLayout {
             root.flush();
             if (!field.text && !root.inputState.conflict) root._open = false;
             if (startCA.visible) startCA.forceActiveFocus(Qt.TabFocusReason);
-            else if (settings.visible) settings.forceActiveFocus(Qt.TabFocusReason);
+            else if (access.button.visible && access.button.enabled) access.button.forceActiveFocus(Qt.TabFocusReason);
             else if (send.visible && send.enabled) send.forceActiveFocus(Qt.TabFocusReason);
             else field.focus = false;
         }
@@ -278,19 +301,6 @@ ColumnLayout {
             keyHint: !root.sending && root.width >= Theme.px(405) ? sendKeys : ""
             actionHint: text + "  " + sendKeys
             onClicked: root.askToSend()
-        }
-        PillButton {
-            id: settings
-            objectName: "task-doc-draft-settings"
-            width: Math.min(implicitWidth, root.width)
-            visible: !!root._settingsRow
-            text: I18n.t(root.inactive ? "trackerAccount.select"
-                : root._settingsRow.startsWith("int-write-") && root._config.connected ? "local.draft.settings"
-                : "trackerAccount.label")
-            onClicked: {
-                if (!root.flush() || !root._settingsRow) return;
-                root.api.trackerSettingsRequested(root.providerId, root._settingsRow);
-            }
         }
         // Keep drafts from a provider that no longer supports publishing.
         // This is a local copy, never a request to the tracker.

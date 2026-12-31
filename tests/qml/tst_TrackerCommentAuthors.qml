@@ -335,6 +335,50 @@ TestCase {
         compare(fake.requests.length, 4);
     }
 
+    function test_posting_permission_is_visible_before_typing_and_never_grants_access() {
+        const d = makeFixture("TaskCommentDraft");
+        const hint = findChild(d, "task-doc-comment-access");
+        const action = findChild(d, "task-doc-draft-settings");
+        verify(!d.editor.visible && hint.visible && action.visible);
+        verify(hint.message.includes(I18n.t("settings.trk.writeComments")));
+        verify(hint.message.includes("Jira"));
+        for (const width of [260, 540]) {
+            d.width = width;
+            tryVerify(() => {
+                const end = action.mapToItem(hint, action.width, action.height);
+                return hint.width === width && action.width > 0 && action.height > 0
+                    && end.x <= hint.width && end.y <= hint.height;
+            });
+        }
+        waitForPolish(action.parent);
+        waitForRendering(action, 350);
+        mouseClick(action);
+        compare(d.api.route, "jira|int-write-comments-jira");
+        verify(!d.writable && !d.confirming && !d.editor.visible);
+        findChild(d, "task-doc-draft-start").clicked();
+        verify(d.editor.visible && hint.visible);
+        compare(d.editor.Accessible.description, hint.message);
+        d.api.appSettings = {integrations:{jira:{connected:true,profileId:"work",writeComments:true}}};
+        d.api.allowed = true;
+        verify(!hint.visible && !action.visible);
+        compare(d.editor.Accessible.description, "");
+        compare(d.api.published.length, 0);
+    }
+
+    function test_connection_problems_take_priority_over_the_permission_switch() {
+        const d = makeFixture("TaskCommentDraft");
+        const hint = findChild(d, "task-doc-comment-access");
+        d.api.appSettings = {integrations:{jira:{connected:true,profileId:"home"}}};
+        compare(hint.message, I18n.t("local.draft.otherProfile").arg("Jira"));
+        hint.button.clicked();
+        compare(d.api.route, "jira|int-profile-jira");
+        d.api.appSettings = {integrations:{jira:{connected:false}}};
+        compare(hint.message, I18n.t("local.draft.disconnected").arg("Jira"));
+        hint.button.clicked();
+        compare(d.api.route, "jira|int-card-jira");
+        compare(d.api.published.length, 0);
+    }
+
     function test_comment_grant_does_not_unblock_filtered_tickets_or_closed_reviews() {
         const d = makeFixture("TaskCommentDraft");
         d._open = true;

@@ -25,6 +25,7 @@ QQC.Popup {
     readonly property real chromeHeight: root.topPadding + root.bottomPadding
             + titleBar.implicitHeight + reviewTabs.implicitHeight + 2 * Theme.spSm
             + (reviewDetails.visible ? reviewDetails.implicitHeight + Theme.spSm : 0)
+            + (writeAccess.visible ? writeAccess.implicitHeight + Theme.spSm : 0)
     // Fit a short conversation to what can actually be read. A long feed
     // stays the same size while Qt recycles and measures its delegates.
     readonly property bool shortFeed: root.inThread && !root.splitDiscussion && !root.draftsOpen && !root.ciOpen
@@ -88,7 +89,14 @@ QQC.Popup {
     readonly property bool generalDraft: !root.inThread && !root.line && !!draft.text.trim()
     readonly property bool readOnly: !target.canReview && !target.canComment
     readonly property bool canConfigure: root.target.writeAvailable === true && (!root.target.canComment || !root.target.canReview)
-    readonly property string readReason: !root.readOnly ? "" : I18n.t(root.canConfigure ? "review.readOnly" : "review.writesUnavailable")
+    readonly property bool postingOff: !target.canComment && !(root.editing && root.decisionText)
+    readonly property bool decisionsOff: !target.canReview && !root.editing && !root.draftsOpen
+    readonly property string readReason: {
+        if (!root.canConfigure) return I18n.t("review.writesUnavailable");
+        if (root.editing || root.draftsOpen) return I18n.t("review.localOnly");
+        if (root.readOnly) return I18n.t("review.readOnly");
+        return I18n.t(root.postingOff ? "review.commentsOff" : "review.decisionsOff");
+    }
     readonly property var waits: root.visible && root.taskId && AppController.mrThreadsRevision >= 0
         ? AppController.mrThreadsOf(root.taskId) : []
     readonly property string source: [target.project, target.ref].filter(Boolean).join(" ")
@@ -231,12 +239,14 @@ QQC.Popup {
     property var returning: null
     readonly property var hostWindow: root.contentItem.Window.window
     function openAccess() {
-        root.leaveComparison(false);
+        if (root.comparing || root.moved || root.localOnly || root.ciOpen || draftBox.blocked) return;
+        root.finishInput();
         const window = root.hostWindow;
         if (!window || !window.configureReviewAccess || !root.canConfigure || root.busy || root.target.key !== root.targetKey) return;
         window.configureReviewAccess(root, {
             taskId:root.taskId, address:root.target.returnAddress, provider:root.target.provider,
-            permission:root.target.canComment ? "reviews" : "comments",
+            permission:root.postingOff ? "comments" : "reviews",
+            drafts:root.draftsOpen, savedThread:root.draftsOpen ? draftBox.saved.thread : "",
             inThread:root.inThread, thread:root.inThread ? root.threadId || root.lineDiscussion : "",
             lineDiscussion:root.lineDiscussion,
             head:root.head, page:root.filePage || 1, path:root.file.path || "",
@@ -249,6 +259,7 @@ QQC.Popup {
         const fromCode = !!point.lineDiscussion && point.inThread && point.head === live.head;
         root.start(point.taskId, fromCode ? "" : point.thread, false, point.inThread && !fromCode);
         if (!root.visible) return;
+        if (point.drafts) { root.showDrafts(point.savedThread || ""); return; }
         if (point.inThread && !fromCode) {
             if (point.composing && root.thread.reply === true) root.editHere();
             return;
@@ -1379,8 +1390,8 @@ QQC.Popup {
                 small: true
                 visible: !root.ciOpen && !root.localOnly && !root.draftsOpen
                 selected: root.detailsOpen
-                text: root.availableWidth < Theme.px(450) ? "…" : I18n.t(root.comparing || (root.readOnly && !root.ciOpen) ? "review.viewOnly" : "review.details")
-                actionHint: root.comparing ? I18n.t("review.historicalRead") : (root.readReason ? root.readReason + "\n" : "") + root.identity
+                text: root.availableWidth < Theme.px(450) ? "…" : I18n.t(root.comparing ? "review.viewOnly" : "review.details")
+                actionHint: root.comparing ? I18n.t("review.historicalRead") : root.identity
                 onClicked: root.detailsOpen = !root.detailsOpen
             }
             PillButton {
@@ -1437,17 +1448,7 @@ QQC.Popup {
             Caption {
                 objectName: "review-meta-details"
                 Layout.minimumWidth: 0
-                text: [root.identity, root.compact ? root.revision : "",
-                       root.readReason].filter(Boolean).join("\n")
-            }
-            PillButton {
-                objectName: "review-permissions"
-                visible: root.canConfigure
-                         && AppController.currentView !== "settings"
-                small: true
-                enabled: !root.busy
-                text: I18n.t("review.permissions")
-                onClicked: root.openAccess()
+                text: [root.identity, root.compact ? root.revision : ""].filter(Boolean).join("\n")
             }
         }
         GridLayout {
@@ -2189,6 +2190,7 @@ QQC.Popup {
                     color: Theme.text
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
+                    Accessible.description: writeAccess.visible ? writeAccess.message : ""
                     placeholderText: I18n.t(root.decisionText && !root.target.canComment ? "review.decisionPlaceholder"
                                         : !root.target.canComment ? "review.draft"
                                                        : root.line ? "review.writeLine" : root.inThread ? "review.writeReply" : "review.writeComment")
@@ -2227,8 +2229,8 @@ QQC.Popup {
                       : root.needsCheck ? I18n.t("review.replyUnknown")
                       : root.oldDraft ? I18n.t("review.oldDraft").arg(root.draftHead.slice(0,12))
                       : root.uncertain ? I18n.t("review.replyMissing")
-                      : root.feedback || (root.editing && !root.target.canComment
-                         ? I18n.t(root.decisionText ? "review.decisionHint" : "review.localOnly") : "")
+                      : root.feedback || (root.editing && !root.target.canComment && root.decisionText
+                         ? I18n.t("review.decisionHint") : "")
             }
             DialogFooter {
                 Layout.fillWidth: true
@@ -2304,6 +2306,25 @@ QQC.Popup {
                     }
                 }
             }
+        }
+        // Keep access visible when the conversation or diff is scrolled,
+        // next to the composer when one is open. Never offer a grant for
+        // a historical diff, a detached draft or an unavailable revision.
+        WriteAccessHint {
+            id: writeAccess
+            objectName: "review-write-access"
+            visible: !root.localOnly && !root.ciOpen && !root.comparing && !root.moved
+                     && root.target.connected === true && root.target.open === true
+                     && (root.postingOff || root.decisionsOff)
+                     && (!root.draftsOpen || (!draftBox.saved.localKey && !!root.original))
+            message: root.readReason
+            actionName: "review-permissions"
+            actionText: root.canConfigure && AppController.currentView !== "settings"
+                        && root.hostWindow && root.hostWindow.configureReviewAccess
+                        ? I18n.t(root.readOnly && !root.editing && !root.draftsOpen ? "review.permissions"
+                                 : root.postingOff ? "local.draft.settings" : "review.configureDecisions") : ""
+            actionEnabled: !root.busy && !draftBox.blocked && root.target.key === root.targetKey
+            onConfigure: root.openAccess()
         }
     }
 }

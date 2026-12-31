@@ -1507,7 +1507,7 @@ ApplicationWindow {
             toast.showWithAction(msg, I18n.t("trackerProfile.settings"), 15, () => win.openTrackerProfile(providerId));
         }
         function onTrackerSettingsRequested(providerId, row) {
-            win.openSettingsItem({ section: "integrations", objectName: "int-card-" + providerId, focusName: row });
+            win.openSettingsItem({ section: "integrations", provider: providerId, objectName: "int-card-" + providerId, focusName: row });
         }
         // Once, after the update that made tracker writes opt-in (APP-243).
         function onTrackerWriteNotice(msg) {
