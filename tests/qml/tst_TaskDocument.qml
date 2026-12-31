@@ -212,8 +212,13 @@ TestCase {
         tryVerify(() => steps.visible && notes.visible && field.visible && field.width > 0);
         verify(findChild(doc, "task-doc-mynotes-head").visible);
         compare(field.placeholderText, I18n.t("taskdoc.notesPh"));
-        verify(description.mapToItem(steps, 0, description.height).y <= 1);
-        verify(steps.mapToItem(notes, 0, steps.height).y <= 1);
+        // The text field can have a width before the column has laid
+        // out the newly populated checklist. Check the rendered card.
+        waitForPolish(steps.parent);
+        waitForRendering(doc, 350);
+        tryVerify(() => description.height > 0 && steps.height > 0 && notes.height > 0
+                  && description.mapToItem(steps, 0, description.height).y <= 1
+                  && steps.mapToItem(notes, 0, steps.height).y <= 1);
         wait(Theme.durMove + 100);
         mouseClick(field, 12, Math.floor(field.height / 2));
         tryCompare(field, "activeFocus", true);
@@ -227,6 +232,8 @@ TestCase {
         doc.open(id);
         compare(field.text, "first note\nsecond line");
         compare(description.editor.text, original);
+        waitForPolish(steps.parent);
+        waitForRendering(notes, 350);
         mouseClick(notes, 70, notes.height - 4);
         tryCompare(field, "activeFocus", true);
         compare(field.cursorPosition, field.length);
