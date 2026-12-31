@@ -62,7 +62,8 @@ QVariantList results(const QVector<Entry>& entries, const QString& profile, cons
       continue;
     }
     const QString host = QUrl(entry.url).host();
-    qsizetype at = -1, length = 0;
+    qsizetype at = -1;
+    qsizetype length = 0;
     const bool matches = std::all_of(words.cbegin(), words.cend(), [&](const auto& word) {
       const auto pos = word.indexIn(entry.body);
       if(pos < 0) {
