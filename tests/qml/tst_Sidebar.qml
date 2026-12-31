@@ -151,13 +151,35 @@ TestCase {
         const list = findChild(sb, "sidebar-views-list");
         tryVerify(() => list.interactive && nav.interactive);
         AppController.currentView = "board";
-        sb.activeSavedViewId = sb._savedViews[list.count - 1].id;
+        const last = list.count - 1;
+        const chosenVisible = () => {
+            const chosen = list.itemAtIndex(last);
+            return chosen && chosen.active && fullyIn(chosen, list) && fullyIn(chosen, nav);
+        };
+        sb.activeSavedViewId = sb._savedViews[last].id;
+        tryVerify(chosenVisible, 5000, "last saved view in both scroll areas");
+
+        // The two creation buttons now stack, moving the saved views down
+        // while the outer viewport and the active shortcut stay the same.
+        const y = list.y;
+        sb.widthSetting = 160;
+        tryCompare(sb, "width", sb.expandedWidth);
+        tryVerify(() => list.y > y);
+        tryVerify(chosenVisible, 5000, "selection after the buttons wrap");
+
+        // Manual scrolling should stick until the next shortcut.
+        list.positionViewAtBeginning();
+        waitForRendering(sb);
+        tryCompare(list, "contentY", list.originY);
+        sb.activeSavedViewId = sb._savedViews[0].id;
         tryVerify(() => {
-            const chosen = list.itemAtIndex(list.count - 1);
-            return chosen && fullyIn(chosen, list) && fullyIn(chosen, nav);
+            const first = list.itemAtIndex(0);
+            return first && first.active && fullyIn(first, list) && fullyIn(first, nav);
         });
+        sb.activeSavedViewId = sb._savedViews[last].id;
+        tryVerify(chosenVisible, 5000, "another shortcut on the same screen");
         sb.takeFocus();
-        tryVerify(() => list.itemAtIndex(list.count - 1).activeFocus);
+        tryVerify(() => list.itemAtIndex(last).activeFocus);
     }
 
     function test_a_click_opens_the_place_on_its_last_view() {
