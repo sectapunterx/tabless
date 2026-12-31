@@ -303,6 +303,33 @@ TestCase {
         d.close();
     }
 
+    function test_comment_entry_reveals_the_draft_and_keeps_a_single_heading() {
+        const id = ticket("comment-view", 8, 2);
+        host.width = 1100;
+        host.height = 650;
+        const d = mkDoc(1500);
+        d.open(id);
+        tryCompare(d, "opened", true);
+        settled(d);
+        const scroll = byName("task-doc-scroll", d);
+        const section = byName("task-doc-comments-section", d);
+        const start = byName("task-doc-draft-start", d);
+        const field = byName("task-doc-draft-field", d);
+        const access = byName("task-doc-comment-access", d);
+        tryVerify(() => start.visible && access.visible && section.height > 0);
+        d.setScrollPos(scroll.contentHeight);
+        start.clicked();
+        tryVerify(() => field.activeFocus && field.height > 0);
+        waitForPolish(field.parent);
+        waitForRendering(field, 350);
+        tryVerify(() => field.mapToItem(scroll, 0, field.height).y <= scroll.height
+                         && access.mapToItem(scroll, 0, 0).y >= 0);
+        d.setScrollPos(section.mapToItem(scroll.contentItem, 0, 0).y);
+        verify(section.mapToItem(scroll, 0, 0).y >= -0.5);
+        verify(!byName("task-doc-sticky", d).visible);
+        d.close();
+    }
+
     function test_a_long_description_folds_to_its_first_lines() {
         const id = ticket("long", 40, 0);
         host.width = 1100;

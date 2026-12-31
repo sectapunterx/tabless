@@ -1496,6 +1496,7 @@ FocusScope {
     property bool _caretPending: false
     on_ActiveTextChanged: {
         root._caretPending = false;
+        if (root._activeText === commentDraft.editor) root.revealInput(commentDraft.editor);
         if (root._activeText === personalNotes.editor || root._activeText === body.editor) {
             root._notesLast = root._activeText === personalNotes.editor;
             root._requestCaret();
@@ -1551,7 +1552,11 @@ FocusScope {
         onTriggered: {
             if (!field || !field.visible || !root.opened || owner !== root.taskId) return;
             if (root._sideShown) sideScroll.keepInView(field);
-            if (!docScroll.moving) DesktopKeys.revealField(docScroll, field, Theme.spLg);
+            // The input can open below the fold. Include posting permissions
+            // and controls when they fit, otherwise follow the caret.
+            const showDraft = field === commentDraft.editor && field.activeFocus
+                && commentDraft.height <= docScroll.height - 2 * Theme.spLg;
+            if (!docScroll.moving) DesktopKeys.revealField(docScroll, showDraft ? commentDraft : field, Theme.spLg);
             field = null;
         }
     }
@@ -1601,7 +1606,8 @@ FocusScope {
     // (Pick-Expanded: "Описание · Свернуть").
     readonly property var _sticky: {
         const s = root._sections;
-        const y = docScroll.contentY;
+        // Section offsets are relative to the padded content column.
+        const y = docScroll.contentY - docContent.y;
         for (let i = 0; i < s.length; i++) {
             if (s[i].top < y && s[i].bottom > y + stickyHead.implicitHeight)
                 return { kind: s[i].kind, push: Math.round(Math.min(0, s[i].bottom - y - stickyHead.implicitHeight)) };
@@ -3340,6 +3346,9 @@ FocusScope {
                             // Compose at the top, beside the newest comment.
                             TaskCommentDraft {
                                 id: commentDraft
+                                // Focus can arrive before the first layout of the new field.
+                                onHeightChanged: if (commentDraft.editor.activeFocus && commentDraft.height <= docScroll.height)
+                                    root.revealInput(commentDraft.editor)
                                 entryHost: commentsSection.width >= Theme.px(470) ? draftButtonHost : null
                                 providerId: root._ticket.provider || ""
                                 inactive: root._connection.active === false
