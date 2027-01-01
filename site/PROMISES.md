@@ -3,8 +3,9 @@
 Use this checklist for the [home and download copy](src/data/i18n.ts), the
 [offline guides](src/data/topics.ts), [machine-readable summary](public/llms.txt),
 [structured data](src/lib/seo.ts) and [repository overview](../README.md).
-It covers the 0.14.2 release line. The items below describe what to verify.
-They do not certify a particular build, corporate login or device.
+Check the current release separately from the version used for the site
+tour. The README recording uses a 0.14.4 development build. The items below
+describe checks for the build, account and device you are testing.
 
 ## From download to one task
 
@@ -22,7 +23,9 @@ They do not certify a particular build, corporate login or device.
 
 | Public guidance | How to check it | Evidence in this repository |
 | --- | --- | --- |
-| Local work and update checks | On a fresh profile start with and without `--no-update-check`. Test the manual check independently. Keep local work usable when offline. An existing profile can still have other connections. | [Startup](../src/main.cpp), [update and service settings](../qml/SettingsView.qml) |
+| Local work and update checks | Use a clean data directory with and without `--no-update-check`. Test the manual check independently. Keep local work usable when offline. An existing data directory can still have other connections. | [Startup](../src/main.cpp), [verification procedure](../docs/DATA.md#check-network-access) |
+| Desktop stack and startup | Check the packaged C++20 and Qt 6 desktop runtime separately from the Astro site. Report measurements with dataset, build and environment. | [Build](../CMakeLists.txt), [Windows startup script](../tools/measure-startup.ps1) |
+| Saved tracker tokens | Verify the keychain requirement for release builds. Distinguish temporary sign-ins and credentials awaiting migration. | [Credential storage](../docs/INTEGRATIONS.md#where-secrets-live), [release build](../.github/workflows/release.yml) |
 | Files and moving a profile | Export, import into an isolated location, open attachments and compare bytes. Also test missing files. State alone has references to separate attachment files. Protect exports and Git repository access. | [Storage](../docs/DATA.md), [attachment handling](../src/storage/Attachments.h), [desktop checks](../docs/DESKTOP_QOL.md) |
 | Trackers and Git | Check the host before authenticating. Verify sign-in cancellation, read-only access, permission for the specific operation, account scope, approval, failure and the resulting server state. Check branch suggestions against a known repository. | [Integrations](../docs/INTEGRATIONS.md), [provider list](../src/integrations/ProviderRegistry.cpp), [account setup](../docs/OAUTH-SETUP.md) |
 | Calendar and Mattermost | Check read-only ICS, opt-in write access, refusal and delivery state on supported CalDAV and classic Outlook invitations. Verify a Mattermost destination and draft before sending in an authorized test environment. | [Integration limits](../docs/INTEGRATIONS.md), [calendar checks](../docs/INTEGRATIONS.md#calendars) |

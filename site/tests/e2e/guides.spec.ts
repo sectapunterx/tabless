@@ -55,10 +55,16 @@ test.describe('every guide works without scripts', () => {
       if (!slug) {
         expect(types).toContain('SoftwareApplication');
         if (!ru) expect(types).toContain('WebSite');
-        await expect(page.locator('.hero h1 a')).toHaveAttribute('href', '/' + (ru ? 'ru/' : '') + 'offline-kanban-board/');
+        await expect(page.locator('.hero .sub a')).toHaveAttribute('href', '/' + (ru ? 'ru/' : '') + 'offline-kanban-board/');
         await expect(page.locator('#guides a')).toHaveCount(topics[lang].length);
         await expect(page.locator('section#guides')).toHaveAttribute('data-name', ru ? 'Примеры' : 'Guides');
-        await expect(page.locator('.hero .display')).toHaveText('Just makes your day easier.');
+        await expect(page.locator('.hero h1')).toHaveText(ru ? 'Канбан-доска для разработчика.' : 'Offline Kanban for developers.');
+        await expect(page.locator('.hero .facts')).toContainText(/C\+\+20.*Qt 6.*Electron/);
+        await expect(page.locator('.hero .privacy')).toContainText(ru ? /только для чтения.*хранилище/ : /read-only.*credential store/);
+        await expect(page.locator('.hero .privacy a')).toHaveAttribute('href', '#connections');
+        await expect(page.locator('#connections code')).toHaveText('--no-update-check');
+        await expect(page.locator('#connections a').first()).toHaveAttribute('href', /DATA\.md#check-network-access$/);
+        await expect(page.locator('#connections a').last()).toHaveAttribute('href', /INTEGRATIONS\.md#where-secrets-live$/);
       } else {
         const crumb = blocks.find(b => b['@type'] === 'BreadcrumbList');
         expect(crumb.itemListElement[1].item).toBe(root + path);

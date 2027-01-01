@@ -198,6 +198,28 @@ A manual check remains available in Settings → About. Opening About by itself
 does not fetch preview builds. The flag leaves configured trackers, calendars
 and user-initiated network actions available.
 
+### Check network access
+
+1. Start monitoring before launch so you can see short connections. On
+   Windows, [TCPView](https://learn.microsoft.com/en-us/sysinternals/downloads/tcpview)
+   shows each process and its remote endpoints. A snapshot can miss a short
+   request. Use your organisation’s approved network logs for a complete record.
+2. Use a new, empty directory you can write to. From the application folder
+   on Linux, run `./tabless --data-dir "$HOME/check-offline" --no-update-check`.
+   In PowerShell on Windows use
+   `.\tabless.exe --data-dir "$env:TEMP\check-offline" --no-update-check`.
+   On macOS use the executable inside the app bundle.
+   The test copy starts without your accounts. Create a task and write a note.
+3. If you want to check the updater, quit that copy and repeat with the same
+   directory, omitting `--no-update-check`. The app checks GitHub for a release.
+   Compare the destinations before and after each optional connection.
+   Include child processes such as Git, `gh` and `glab` when testing repositories.
+
+Tracker permissions start read-only in Tabless. A token can have broader
+permissions at its issuer. Check the scopes there too. See
+[where secrets live](INTEGRATIONS.md#where-secrets-live) for the OS keychain,
+temporary sessions and migration from earlier versions.
+
 ### Using a different directory
 
 `--data-dir <dir>` redirects local data such as `state.json`, attachments,

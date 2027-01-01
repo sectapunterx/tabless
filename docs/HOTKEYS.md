@@ -46,7 +46,7 @@ Menus, shortcut hints and **Search and commands** use the same assignments.
 | Priority P0…P3 | `Alt+1`, `Alt+2`, `Alt+3`, `Alt+4` |
 | Timer | `Ctrl+T` |
 | Estimate of the open task (in its document) | `Alt+E` |
-| Preview dependencies on the board | Hold `Alt` over a card or with the board cursor on it. Release to hide the map. |
+| Preview dependencies on the board | Hold `Alt` over a card or with the board cursor on it. Click a node to keep the map open, or release `Alt` to hide it. |
 | Copy id / branch / link | `Ctrl+Shift+C` / `Ctrl+Shift+G` / `Ctrl+Shift+Y` |
 | Create a branch | `Ctrl+Alt+B` |
 | The card's failed CI: jobs and the log's end | `Ctrl+Alt+I` |

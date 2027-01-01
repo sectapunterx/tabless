@@ -40,7 +40,7 @@ QtObject {
     function chain(flow) {
         if (!(flow.chainSize > 1)) return "";
         const time = flow.chainMinutes > 0 ? I18n.fmtMinutes(flow.chainMinutes) : "";
-        return [I18n.count(flow.chainSize, "plan.chain"), time,
+        return [I18n.t("plan.through").arg(flow.key || flow.id), I18n.count(flow.chainSize, "plan.chain"), time,
                 flow.unknown ? I18n.t("plan.unknown").arg(flow.unknown) : "",
                 flow.exhaustedCount ? I18n.t("plan.exhausted").arg(flow.exhaustedCount) : ""].filter(Boolean).join(" · ");
     }

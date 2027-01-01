@@ -383,8 +383,8 @@ TEST_F(RescheduleTest, PreviewAndSavedSequenceAgreeWithoutChangingEstimatesOrDou
   ASSERT_TRUE(app_->rescheduleTasks(ids, "scheduled", start, true, false));
   EXPECT_EQ(app_->taskBlockMinutes(local.id), 20);
   EXPECT_EQ(task(local.id).estimateMinutes, 60);
-  EXPECT_EQ(task(remote.id).scheduledAt, start.addSecs(20 * 60));
-  EXPECT_EQ(task(fixed.id).scheduledAt, start.addSecs(35 * 60));
+  EXPECT_EQ(task(remote.id).scheduledAt, start.addSecs(20LL * 60));
+  EXPECT_EQ(task(fixed.id).scheduledAt, start.addSecs(35LL * 60));
   EXPECT_EQ(app_->taskBlockMinutes(fixed.id), 35);
   app_->undo();
   EXPECT_FALSE(task(local.id).scheduledAt.isValid());

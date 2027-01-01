@@ -33,13 +33,17 @@ Adding one does not change a connected tracker.
 
 Hold `Alt` over either card to see the order. The lock shows which task has
 to wait. Tasks with the same number can be done in parallel once their own
-prerequisites are complete. A large group shows the immediate neighbours
-of the selected task. Click the dependency label to keep the map open.
+prerequisites are complete. Hover over a task in the map to trace the path
+through it. Click the task to follow its links and keep the map open.
+Use the left and right arrow keys to follow a link. Up and down select a
+task at the same step. Press `Enter` to follow the selected task.
+Large groups show the immediate neighbours of the selected task. Press
+`Esc` to return to the board.
 
 On **Review login**, choose **Schedule in order…** and select a start
 time. Check the preview before saving. Shared prerequisites count once.
 The preview shows existing plans that would move and work that would
-finish after a deadline. One undo restores all affected slots.
+finish after its due date. One undo restores all affected slots.
 
 Finish **Reproduce the login failure**. If it was the last blocker, the
 board offers **Review login**. You decide when to start it. Use

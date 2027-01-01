@@ -1005,7 +1005,7 @@ jobs:
         run: |
           {
             printf '### %s stays a pre-release\n\n' "$TAG"
-            printf 'Full CI finished with `%s`. The updater will not offer this build.\n\n' "$RESULT"
+            printf 'Full CI finished with **%s**. The updater will not offer this build.\n\n' "$RESULT"
             printf '[Inspect the checks](%s) and retry the failed jobs or prepare a correction.\n' "$RUN_URL"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::error title=Release held::$TAG remains a pre-release. Full CI result is $RESULT."

@@ -4574,11 +4574,9 @@ ApplicationWindow {
         sequence: win._kbd("selection.clearSel")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && !win._viewKeysBlocked
-            && (AppController.selectionCount > 0 || win._boardCursorShown())
-        onActivated: {
-            AppController.clearSelection();
-            win._clearBoardCursor();
-        }
+            && (AppController.selectionCount > 0 || win._boardCursorShown()
+                || (boardLoader.visible && win._boardItem?.linksVisible === true))
+        onActivated: win.runShortcut("selection.clearSel")
     }
     // Esc on a tabbed-to control outside the view (filter chip, mini week, day
     // panel…) hands the keyboard back to the view.
@@ -4589,7 +4587,10 @@ ApplicationWindow {
         // enabled Escape shortcuts are ambiguous to Qt — neither ran (VERIFY-A-1).
         enabled: !Workspace.editMode && win._focusOnControl && !win._typing && !win._focusInPopup && !win._overlayOpen && !win._panelOpen
                  && !win.shortcutRecording && !splash.waiting
-        onActivated: win.focusActiveView()
+        onActivated: {
+            if (boardLoader.visible && win._boardItem?.dependencyFocus && win._boardItem.dismissDependencies()) return;
+            win.focusActiveView();
+        }
     }
     // Settings on screen and the keyboard on nothing of theirs (a click on
     // empty space, the window itself): Esc still leaves them, as from the

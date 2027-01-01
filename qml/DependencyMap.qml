@@ -29,6 +29,23 @@ Item {
     // Only draw the visible slice of a fan-out. Recompute on geometry
     // changes and scrolling, never on a frame timer.
     property var connections: []
+    property string hoveredId: ""
+    property string focusedId: ""
+    // Walk the visible links in both directions. Keep those walks separate:
+    // following a prerequisite backwards must not light up a sibling branch.
+    readonly property var branch: {
+        const key = hoveredId || (AppController.keyboardNavigation ? focusedId : "");
+        if (!key || !connections.some(edge => edge.from === key || edge.to === key)) return null;
+        const downstream = new Set([key]);
+        const upstream = new Set([key]);
+        for (const edge of connections) {
+            if (downstream.has(edge.from)) downstream.add(edge.to);
+        }
+        for (let i = connections.length - 1; i >= 0; --i) {
+            if (upstream.has(connections[i].to)) upstream.add(connections[i].from);
+        }
+        return new Set([...upstream, ...downstream]);
+    }
     function refresh() { Qt.callLater(map.draw); }
     function draw() {
         const paths = [];
@@ -44,7 +61,8 @@ Item {
                 const y1 = sourceY + map.rowH * i;
                 const y2 = targetY + map.rowH * j;
                 if (y1 < 0 || y2 < 0 || y1 > map.height || y2 > map.height) return;
-                paths.push({x1, x2, y1, y2, first: !paths.some(p => p.x1 === x1 && p.y1 === y1),
+                paths.push({x1, x2, y1, y2, from: map.lanes[col - 1][i].id, to: map.lanes[col][j].id,
+                            first: !paths.some(p => p.x1 === x1 && p.y1 === y1),
                             last: !paths.some(p => p.x2 === x2 && p.y2 === y2)});
             };
             const first = y => Math.max(0, Math.ceil(-y / map.rowH));
@@ -62,9 +80,49 @@ Item {
     }
     onWidthChanged: refresh()
     onHeightChanged: refresh()
-    onLanesChanged: refresh()
+    onLanesChanged: {
+        hoveredId = "";
+        focusedId = "";
+        refresh();
+    }
     onImmediateChanged: refresh()
     Component.onCompleted: refresh()
+
+    component TaskNode: Item {
+        required property Item action
+    }
+
+    function focusAt(col, row) {
+        const lane = views.itemAt(col) as ListView;
+        if (!lane || row < 0 || row >= lane.count) return false;
+        lane.positionViewAtIndex(row, ListView.Contain);
+        lane.forceLayout();
+        const tile = lane.itemAtIndex(row) as TaskNode;
+        if (!tile) return false;
+        tile.action.forceActiveFocus(Qt.OtherFocusReason);
+        return true;
+    }
+    function focusTask(id) {
+        for (let col = 0; col < columns; ++col) {
+            const row = lanes[col].findIndex(node => node.id === id);
+            if (row >= 0) return focusAt(col, row);
+        }
+        return false;
+    }
+    // Up/down walk siblings. Left/right follow an actual link, never
+    // an unrelated task that happens to be in the next column.
+    function stepFrom(col, row, key) {
+        if (key === Qt.Key_Up || key === Qt.Key_Down) {
+            focusAt(col, row + (key === Qt.Key_Up ? -1 : 1));
+            return;
+        }
+        const left = key === Qt.Key_Left;
+        const next = col + (left ? -1 : 1);
+        if (next < 0 || next >= columns) return;
+        const index = immediate ? 0 : left ? lanes[col][row].inputs[0]
+            : lanes[next].findIndex(node => node.inputs.includes(row));
+        if (index >= 0) focusAt(next, index);
+    }
 
     Repeater {
         id: views
@@ -88,8 +146,9 @@ Item {
             onXChanged: map.refresh()
             onWidthChanged: map.refresh()
             QQC.ScrollBar.vertical: ThinScrollBar { cue: true }
-            delegate: Item {
+            delegate: TaskNode {
                 id: tile
+                action: go
                 required property var modelData
                 required property int index
                 readonly property var entry: tile.modelData
@@ -129,6 +188,7 @@ Item {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             Text {
+                                id: detail
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 Layout.rightMargin: unlink.shown && unlink.visible ? unlink.width : 0
@@ -142,6 +202,7 @@ Item {
                                 font.features: Theme.tabularNums
                             }
                             Text {
+                                id: titleText
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 elide: Text.ElideRight
@@ -154,15 +215,33 @@ Item {
                             }
                         }
                     }
-                    HoverHandler { id: tileHover }
+                    HoverHandler {
+                        id: tileHover
+                        onHoveredChanged: {
+                            if (hovered) map.hoveredId = tile.entry.id;
+                            else if (map.hoveredId === tile.entry.id) map.hoveredId = "";
+                        }
+                    }
                     ClickArea {
                         id: go
                         objectName: "follow-" + tile.entry.id
                         anchors.rightMargin: unlink.shown && unlink.visible ? unlink.width + Theme.spXs : 0
                         label: [tile.relation, Planning.title(tile.entry), tile.status, tile.duration].filter(Boolean).join(" · ")
-                        tip: label
+                        showTip: detail.truncated || titleText.truncated || !!tile.status
                         activeFocusOnTab: map.pinned
-                        onKeyboardFocusedChanged: if (keyboardFocused) lane.positionViewAtIndex(tile.index, ListView.Contain)
+                        Keys.onPressed: event => {
+                            if (event.modifiers !== Qt.NoModifier ||
+                                ![Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down].includes(event.key)) return;
+                            event.accepted = true;
+                            map.stepFrom(lane.index, tile.index, event.key);
+                        }
+                        onKeyboardFocusedChanged: {
+                            if (keyboardFocused) {
+                                if (AppController.keyboardNavigation) map.hoveredId = "";
+                                map.focusedId = tile.entry.id;
+                                lane.positionViewAtIndex(tile.index, ListView.Contain);
+                            } else if (map.focusedId === tile.entry.id) map.focusedId = "";
+                        }
                         onActivated: map.followed(tile.entry.id)
                     }
                     IconButton {
@@ -191,15 +270,18 @@ Item {
             objectName: "dependency-wire"
             required property var modelData
             readonly property color ink: Theme.highContrast ? Theme.text : Theme.accentStrong
+            readonly property bool traced: !!map.branch && map.branch.has(modelData.from) && map.branch.has(modelData.to)
             readonly property int lockSize: Math.min(Theme.fsSm + Theme.spXs, map.gutter / 2)
+            z: traced ? 1 : 0
             x: modelData.x1
             width: modelData.x2 - x
             height: map.height
             Shape {
                 anchors.fill: parent
+                opacity: !map.branch || edge.traced ? 1 : Theme.highContrast ? 0.65 : 0.38
                 preferredRendererType: Shape.CurveRenderer
                 ShapePath {
-                    strokeWidth: Theme.highContrast ? 2.5 : 1.75
+                    strokeWidth: (Theme.highContrast ? 2.5 : 1.75) + (edge.traced ? 1.5 : 0)
                     strokeColor: edge.ink
                     fillColor: "transparent"
                     capStyle: ShapePath.RoundCap

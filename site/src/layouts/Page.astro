@@ -109,7 +109,7 @@ const topicLinks = topics[lang].map((x) => ({ href: url(prefix(lang) + x.slug + 
       <footer class="foot">
         <span class="foot-brand">
           <span class="brand-sm" set:html={wordmark} />
-          <span lang="en">Just makes your day easier.</span>
+          <span>{t.hero.footer}</span>
         </span>
         <span class="foot-links">
           <a href={url(prefix(lang) + 'download/')}>{t.download}</a>

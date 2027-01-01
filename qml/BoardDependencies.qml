@@ -6,18 +6,42 @@ import TodoCpp
 
 // Inspect the cards where they are. Alt never scrolls or steals focus. A
 // click pins the same view so the pointer can leave the card to follow a link.
-Item {
+FocusScope {
     id: layer
     objectName: "board-dependencies"
     required property var board
+    required property Flickable viewport
     readonly property var hostWindow: layer.Window.window
     property var pinned: null
     property bool held: false
     property string picking: ""
     readonly property string underPointer: board.hoveredTaskId || ""
     readonly property string cursor: board.cursorVisible ? board.cursorTaskId : ""
-    readonly property string candidate: held ? (cursor && AppController.keyboardNavigation ? cursor : underPointer || cursor) : ""
-    readonly property string target: pinned ? pinned.id : candidate
+    // Alt is a key press itself. The application's focus-ring mode does
+    // not tell us whether the pointer moved after that press.
+    property bool movedPointer: false
+    onUnderPointerChanged: if (underPointer) movedPointer = true
+    onCursorChanged: movedPointer = false
+    readonly property bool fromKeyboard: !!cursor && AppController.keyboardNavigation && !movedPointer
+    readonly property string candidate: held ? (fromKeyboard ? cursor : underPointer) : ""
+    // Keep the map under the pointer when crossing the gap between a
+    // card and one of its nodes. Keyboard navigation is always immediate.
+    property string peekTarget: ""
+    readonly property string target: pinned ? pinned.id : held ? peekTarget : ""
+    onCandidateChanged: {
+        switchCard.stop();
+        if (!held || !candidate || candidate === peekTarget) return;
+        if (fromKeyboard || !layer.reviewing) peekTarget = candidate;
+        else switchCard.restart();
+    }
+    onHeldChanged: if (!held) { switchCard.stop(); peekTarget = ""; }
+    Timer {
+        id: switchCard
+        interval: 170
+        onTriggered: {
+            if (layer.held && !trayHover.hovered && layer.candidate) layer.peekTarget = layer.candidate;
+        }
+    }
     readonly property var info: layer.target ? Planning.inspect(layer.target) : ({})
     readonly property var before: info.before || []
     readonly property var after: info.after || []
@@ -83,13 +107,35 @@ Item {
             layer.held = false;
         }
     }
+    // A peek is passive. Once the map is pinned it owns its navigation
+    // keys, even when today's board cursor is still on a different card.
+    property Item opener
+    function focusPin() {
+        if (!pinned || !tray.visible || picking || finder.visible) return;
+        if (!map.visible || !map.focusTask(pinned.id)) tray.forceActiveFocus(Qt.OtherFocusReason);
+    }
+    onPinnedChanged: {
+        if (pinned) {
+            Qt.callLater(layer.focusPin);
+        } else {
+            if (layer.visible && layer.activeFocus) {
+                const item = opener?.visible && opener.enabled ? opener : board;
+                item.forceActiveFocus(Qt.OtherFocusReason);
+            }
+            opener = null;
+        }
+    }
     function pin(id) {
-        layer.preview(false);
         if (layer.selecting) { layer.choose(id); return; }
         const ref = WorkContext.history.identify("task", id);
         if (!ref.address || ref.done || ref.archived) return;
+        if (!layer.pinned) {
+            const active = layer.hostWindow?.activeFocusItem;
+            layer.opener = active?.objectName === "tc-dependencies" ? active : null;
+        }
         Planning.dismiss();
         layer.pinned = ref;
+        layer.preview(false);
     }
     function dismiss() {
         const had = layer.engaged || peek.running;
@@ -136,7 +182,7 @@ Item {
     }
     function follow(id) {
         if (!id) return;
-        if (id === layer.target) {
+        if (id === layer.target && layer.pinned) {
             layer.reset();
             layer.board.taskClicked(id);
             return;
@@ -172,6 +218,22 @@ Item {
     }
     onRowsChanged: list.positionViewAtBeginning()
 
+    // The map owns these connections. A column's final resize can run
+    // during teardown, after the enclosing board has been destroyed.
+    Connections {
+        target: layer.reviewing ? layer.viewport : null
+        function onContentXChanged() { layer.moved(); }
+    }
+    Instantiator {
+        model: layer.reviewing && layer.board ? layer.board.dependencyColumnCount : 0
+        delegate: Connections {
+            required property int index
+            target: layer.board?.columnAt(index)?.taskList || null
+            function onContentYChanged() { layer.moved(); }
+            function onContentHeightChanged() { layer.moved(); }
+            function onWidthChanged() { layer.moved(); }
+        }
+    }
     // Only the delegates on screen matter here. _cardItem() scrolls into
     // view, which would be surprising for a momentary peek.
     property var frame: null
@@ -181,7 +243,7 @@ Item {
     onHeightChanged: layer.moved()
     onWidthChanged: layer.moved()
     function measure() {
-        if (!layer.visible || !layer.reviewing) return;
+        if (!layer.visible || !layer.reviewing || !layer.board) return;
         const frame = { anchor: null, peers: [] };
         for (let i = 0; i < board.dependencyColumnCount; ++i) {
             const col = board.columnAt(i);
@@ -232,8 +294,7 @@ Item {
         id: tray
         objectName: "dependencies-tray"
         visible: layer.shown && !layer.board.planningChain
-        // A hover preview never takes the mouse from a card underneath it.
-        enabled: !layer.held
+        HoverHandler { id: trayHover }
         width: Math.min(Theme.px(Math.max(512, layer.lanes.length * 264)), Math.max(0, layer.width - 2 * Theme.spLg))
         height: content.implicitHeight + 2 * padding
         readonly property int padding: Theme.spMd
@@ -274,7 +335,7 @@ Item {
                     ClickArea {
                         enabled: !!layer.pinned
                         label: caption.text
-                        tip: caption.text
+                        showTip: caption.truncated
                         onActivated: layer.board.taskClicked(layer.target)
                     }
                 }

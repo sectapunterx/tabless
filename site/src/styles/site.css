@@ -73,13 +73,21 @@ h1, h2, h3 { color: var(--ink); font-weight: 500; margin: 0; }
 section { position: relative; }
 
 /* hero */
-.hero { padding: 168px var(--gutter) 0; text-align: center; }
+.hero { padding: clamp(110px, 16vh, 156px) var(--gutter) 0; text-align: center; }
 .hero-copy { max-width: 920px; margin: 0 auto; }
-.hero .sub { margin: 28px auto 0; text-wrap: balance; font-size: clamp(18px, 1.7vw, 22px); color: var(--muted); font-weight: 400; }
+.hero .sub { margin: 24px auto 0; max-width: 740px; text-wrap: balance; font-size: clamp(18px, 1.7vw, 22px); color: var(--muted); font-weight: 400; }
 .display .dot { margin-left: -0.04em; color: var(--accent); }
-.hero .cta { margin-top: 48px; }
+.hero .cta { margin-top: 32px; }
+.hero .privacy { max-width: 700px; margin: 10px auto 0; color: var(--muted); font-size: 14px; text-wrap: balance; }
+.privacy a, .connections a { color: var(--accent); text-decoration: underline; text-underline-offset: .21em; }
+.privacy a:hover, .connections a:hover { color: var(--ink); }
+.connections { margin-top: 24px; scroll-margin-top: 90px; font-size: 15px; }
+.connections h4 { margin: 0; font-size: 17px; font-weight: 500; }
+.connections p { margin: 8px 0; color: var(--muted); }
+.connections code { overflow-wrap: anywhere; font: .9em var(--mono); color: var(--ink); }
+.net-links { display: flex; flex-wrap: wrap; gap: .6em 1.4em; margin-top: 1em; }
 .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 40px; }
-.facts { margin: 28px 0 0; font-size: 14px; color: var(--dim); display: flex; justify-content: center; align-items: center; gap: 12px; flex-wrap: wrap; }
+.facts { margin: 22px 0 0; font-size: 14px; color: var(--text); display: flex; justify-content: center; align-items: center; gap: 12px; flex-wrap: wrap; }
 .facts i, .os i { width: 3px; height: 3px; border-radius: 50%; background: var(--line2); }
 .changes { scroll-margin-top: 85px; width: fit-content; max-width: 100%; margin: 20px auto 0; font-size: 15px; color: var(--text); }
 .changes summary { color: var(--accent); cursor: pointer; width: fit-content; margin: auto; padding: 4px; }
@@ -465,7 +473,12 @@ kbd { min-width: 44px; height: 44px; padding: 0 12px; display: grid; place-items
 .topic-faq p { margin: 0 0 20px; color: var(--muted); }
 
 /* Readable before any animation runs, with the original two-line wordmark. */
-.hero .display { margin: 0; color: var(--ink); }
+.hero .display { margin: 0; color: var(--ink); font-size: clamp(min(9.4vw, 44px), 6.4vw, 84px); }
+@media (max-height: 740px) and (min-width: 901px) {
+  .hero .display { font-size: clamp(48px, 9.5vh, 68px); }
+  .hero .cta { margin-top: 24px; }
+  .hero-shot { margin-top: 32px; }
+}
 .hero .sub a, .source a, .crumbs a { color: var(--text); text-decoration: underline; text-underline-offset: .21em; text-decoration-color: var(--line2); }
 .hero .sub a:hover, .source a:hover, .crumbs a:hover { color: var(--accent); text-decoration-color: currentColor; }
 .foot { flex-wrap: wrap; align-items: center; gap: 20px; }

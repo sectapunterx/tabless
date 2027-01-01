@@ -141,9 +141,9 @@ test('the language switch leads to the same page in the other language', async (
 test.describe('tracker writes are described as off by default', () => {
   test('en', async ({ page }) => {
     await page.goto('');
-    const card = page.locator('[data-card="Read-only until you turn it on"]');
+    const card = page.locator('[data-card="Tracker permissions"]');
     await expect(card).toContainText('Tracker access starts read-only.');
-    await expect(card).toContainText('You can separately allow status changes, Jira field edits and comments on Jira, GitLab or GitHub. Each comment requires confirmation on the ticket.');
+    await expect(card).toContainText('For each connection, you can allow status changes, Jira field edits or comments on Jira, GitLab and GitHub. Tabless asks you to confirm each comment before sending it.');
     await expect(page.locator('#faq')).toContainText('by default nothing is written back');
     // the old site promised that closing a card closes the issue
     expect(await page.locator('body').innerText()).not.toMatch(/issue closes|closes the issue/i);
@@ -151,9 +151,9 @@ test.describe('tracker writes are described as off by default', () => {
 
   test('ru', async ({ page }) => {
     await page.goto('ru/');
-    const card = page.locator('[data-card="Только чтение, пока не включите"]');
+    const card = page.locator('[data-card="Доступ к трекерам"]');
     await expect(card).toContainText('По умолчанию Tabless только читает задачи.');
-    await expect(card).toContainText('Для каждого трекера можно отдельно разрешить смену статуса, редактирование полей Jira и публикацию комментариев в Jira, GitLab или GitHub. Каждый комментарий нужно подтвердить в тикете.');
+    await expect(card).toContainText('В настройках подключения можно разрешить смену статуса, правку полей Jira или отправку комментариев в Jira, GitLab и GitHub. Перед отправкой каждого комментария Tabless попросит подтверждение.');
     await expect(page.locator('#faq')).toContainText('обратно по умолчанию ничего не пишется');
   });
 });

@@ -73,6 +73,8 @@ Item {
     property string hoveredTaskId: ""
     readonly property int dependencyColumnCount: colRepeater.count
     readonly property bool linksVisible: dependencies.engaged
+    readonly property bool dependencyFocus: dependencies.activeFocus && !!dependencies.pinned
+    function dependencyMoved() { dependencies.moved(); }
     property real bottomInset: 0
     property bool planningChain: false
     readonly property real dependencyTrayHeight: dependencies.bottomSpace
@@ -106,6 +108,7 @@ Item {
     BoardDependencies {
         id: dependencies
         board: root
+        viewport: hscroll
         anchors.fill: parent
         anchors.bottomMargin: root.bottomInset
         z: 8
@@ -1237,7 +1240,6 @@ Item {
 
     Flickable {
         id: hscroll
-        onContentXChanged: if (root.linksVisible) dependencies.moved()
         objectName: "board-hscroll"
         anchors.fill: parent
         anchors.leftMargin: Theme.pagePadX
@@ -2096,9 +2098,6 @@ Item {
                             // tasks held 580 MB of delegates the other way.
                             ListView {
                                 id: bodyFlick
-                                onContentYChanged: if (root.linksVisible) dependencies.moved()
-                                onContentHeightChanged: if (root.linksVisible) dependencies.moved()
-                                onWidthChanged: if (root.linksVisible) dependencies.moved()
                                 objectName: "column-list"
                                 readonly property StackBus bus: col.bus
                                 // For its cards: the column's room for a
@@ -2246,8 +2245,9 @@ Item {
                                             // Which card a bare "O" acts on when
                                             // nothing is selected.
                                             onHoveredChanged: {
-                                                if (hovered) root.hoveredTaskId = tc.id;
-                                                else if (root.hoveredTaskId === tc.id) root.hoveredTaskId = "";
+                                                if (!tc.ownerBoard) return;
+                                                if (hovered) tc.ownerBoard.hoveredTaskId = tc.id;
+                                                else if (tc.ownerBoard.hoveredTaskId === tc.id) tc.ownerBoard.hoveredTaskId = "";
                                             }
                                             task: taskData
                                             showNextStep: !!tc.ownerBoard && tc.ownerBoard.showNextStep
@@ -2259,7 +2259,8 @@ Item {
                                                 && (dependencies.reviewing || (dependencies.held && !tc._waitLabel))
                                             dependencyPicking: dependencies.selecting
                                             dependencyPreview: dependencies.held
-                                            onYChanged: if (root.linksVisible) dependencies.moved()
+                                            onYChanged: if ((tc.dependencySelected || tc.dependencyRole) && tc.ownerBoard)
+                                                tc.ownerBoard.dependencyMoved()
                                             onDependencyRequested: {
                                                 if (dependencies.pinned?.id === tc.id && !dependencies.selecting) dependencies.dismiss();
                                                 else dependencies.pin(tc.id);

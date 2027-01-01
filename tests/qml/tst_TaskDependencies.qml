@@ -94,6 +94,12 @@ TestCase {
         const map = findChild(overlay, "dependency-map");
         tryVerify(() => map.visible && map.connections.length === 3);
         const lines = map.connections;
+        compare(lines[0].from, ids[3]);
+        compare(lines[0].to, ids[1]);
+        compare(lines[1].from, ids[3]);
+        compare(lines[1].to, ids[5]);
+        compare(lines[2].from, ids[1]);
+        compare(lines[2].to, ids[2]);
         // The middle two nodes share an input. Only one feeds the last task.
         compare(lines[0].y1, lines[1].y1);
         verify(lines[0].y2 !== lines[1].y2);
@@ -172,6 +178,38 @@ TestCase {
         compare(work().length, 0);
         AppController.undo();
     }
+    function test_altPreviewLinksCanBeFollowedBeforeReleasingAlt() {
+        const card = board._cardItem(ids[3]);
+        mouseMove(card, 15, 16);
+        keyPress(Qt.Key_Alt);
+        try {
+            tryCompare(overlay, "target", ids[3]);
+            const map = findChild(overlay, "dependency-map");
+            tryVerify(() => map.visible && map.connections.length === 3);
+            waitForPolish(map.parent);
+            const node = findChild(overlay, "follow-" + ids[1]);
+            verify(node && node.Window.window === win);
+            const pos = node.mapToItem(win.contentItem, node.width / 2, node.height / 2);
+            verify(pos.y < win.height && pos.x < win.width && pos.x > 0 && pos.y > 0);
+            // Cross another card and enter the preview itself.
+            mouseMove(board._cardItem(ids[4]), 22, 14, 5, Qt.NoButton, Qt.AltModifier);
+            mouseMove(win.contentItem, pos.x, pos.y, 5, Qt.NoButton, Qt.AltModifier);
+            wait(250);
+            compare(overlay.target, ids[3]);
+            tryCompare(map, "hoveredId", ids[1]);
+            verify(map.branch.has(ids[3]) && map.branch.has(ids[1]) && map.branch.has(ids[2]));
+            verify(!map.branch.has(ids[5]));
+            mouseClick(win.contentItem, pos.x, pos.y, Qt.LeftButton, Qt.AltModifier);
+            tryCompare(overlay, "target", ids[1]);
+            verify(!!overlay.pinned);
+        } finally {
+            keyRelease(Qt.Key_Alt);
+        }
+        tryVerify(() => overlay.reviewing && !overlay.held);
+        verify(!findChild(win.contentItem, "task-doc").visible);
+        keyClick(Qt.Key_Escape);
+        tryCompare(overlay, "engaged", false);
+    }
     function test_completionOnlyOffersTasksReadyNow() {
         AppController.toggleDone([ids[3]]);
         tryVerify(() => overlay.released);
@@ -192,6 +230,48 @@ TestCase {
         compare(doc.taskId, ids[3]);
         compare(win.searchText, "is:blocked");
     }
+    function test_keyboardCursorAndBranch() {
+        mouseMove(board._cardItem(ids[5]), 12, 12);
+        board.cursorTaskId = ids[2];
+        board.cursorVisible = true;
+        keyPress(Qt.Key_Alt);
+        try {
+            tryCompare(overlay, "target", ids[2]);
+            tryCompare(overlay, "reviewing", true);
+        } finally {
+            keyRelease(Qt.Key_Alt);
+        }
+        tryCompare(overlay, "held", false);
+        const button = findChild(board._cardItem(ids[2]), "tc-dependencies");
+        button.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        const map = findChild(overlay, "dependency-map");
+        tryVerify(() => map.visible && map.connections.length === 3);
+        mouseMove(win.contentItem, 12, 12);
+        tryCompare(map, "focusedId", ids[2]);
+        verify(board.dependencyFocus);
+        keyClick(Qt.Key_Left);
+        tryCompare(map, "focusedId", ids[1]);
+        keyClick(Qt.Key_Down);
+        tryCompare(map, "focusedId", ids[5]);
+        keyClick(Qt.Key_Right);
+        compare(map.focusedId, ids[5]);
+        compare(board.cursorTaskId, ids[2]);
+        keyClick(Qt.Key_Left);
+        tryCompare(map, "focusedId", ids[3]);
+        keyClick(Qt.Key_Right);
+        tryCompare(map, "focusedId", ids[1]);
+        keyClick(Qt.Key_Down);
+        tryCompare(map, "focusedId", ids[5]);
+        verify(map.branch.has(ids[3]) && map.branch.has(ids[5]));
+        verify(!map.branch.has(ids[2]) && !map.branch.has(ids[1]));
+        keyClick(Qt.Key_Return);
+        tryCompare(overlay, "target", ids[5]);
+        tryCompare(map, "focusedId", ids[5]);
+        keyClick(Qt.Key_Escape);
+        tryCompare(overlay, "engaged", false);
+        tryCompare(button, "activeFocus", true);
+    }
     function test_noAltWhileEditingAndNoProfileLeak() {
         win.openCardEstimate(ids[4]);
         tryVerify(() => !!win._cardEstimate?.opened);
@@ -206,5 +286,28 @@ TestCase {
         AppController.activeProfileId = test.home;
         tryCompare(overlay, "engaged", false);
         verify(!Planning.summary(ids[1]).waits);
+    }
+    function test_resizeAndDestroyPinnedBoard() {
+        const component = Qt.createComponent("qrc:/qt/qml/TodoCpp/qml/KanbanBoard.qml");
+        tryCompare(component, "status", Component.Ready);
+        const mini = component.createObject(win.contentItem, {objectName:"resize-board", width:1180, height:580});
+        verify(!!mini);
+        compare(findChild(win.contentItem, "resize-board"), mini);
+        const map = findChild(mini, "dependency-map");
+        const layer = findChild(mini, "board-dependencies");
+        mini.showDependencies(ids[1]);
+        tryVerify(() => map.visible && !map.immediate && map.connections.length === 3);
+        mini.width = 480;
+        tryVerify(() => map.visible && map.immediate && map.connections.length === 2);
+        compare(layer.target, ids[1]);
+        mini.width = 1180;
+        tryVerify(() => !map.immediate && map.connections.length === 3);
+        // A final resize can coincide with destruction of the column's
+        // parent. No queued layout work may access that board afterwards.
+        mini.width = 360;
+        mini.destroy();
+        wait(0);
+        tryVerify(() => !findChild(win.contentItem, "resize-board"));
+        verify(!overlay.engaged);
     }
 }
