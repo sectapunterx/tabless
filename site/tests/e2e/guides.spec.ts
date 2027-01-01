@@ -99,26 +99,29 @@ test.describe('every guide works without scripts', () => {
   });
 });
 
-test('the comparison caption and both product columns fit a narrow screen', async ({ page }) => {
+test('readers can follow the offline guide to their next step and get the app', async ({ page }) => {
   for (const prefix of ['', 'ru/']) {
-    await page.goto(prefix + 'super-productivity-alternative/');
+    await page.goto(prefix + 'offline-task-manager/');
+    const path = '/' + prefix + 'resume-a-task/';
+    await page.locator('.related a[href="' + path + '"]').click();
+    await expect(page).toHaveURL(new RegExp(path + '$'));
+    const cards = page.locator('.topic .trio .tcard');
+    await expect(cards).toHaveCount(3);
+    await expect(cards.nth(1)).toContainText(prefix ? 'Мои шаги' : 'My steps');
+    const next = prefix ? 'Повторить запрос с тем же ключом' : 'Retry with the same key';
+    await expect(cards.nth(1)).toContainText(next);
+    await expect(cards.last()).toContainText(next);
+    const help = page.locator('.topic-faq details').first();
+    await help.locator('summary').press('Enter');
+    await expect(help.locator('p')).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     for (const width of [320, 375, 560, 768]) {
       await page.setViewportSize({ width, height: 720 });
-      const { caption, table, overflow, columns } = await page.locator('.comparison').evaluate(region => {
-        const bounds = (el: Element) => el.getBoundingClientRect();
-        return {
-          caption: bounds(region.querySelector('caption')!).width,
-          table: bounds(region.querySelector('table')!).width,
-          overflow: region.scrollWidth - region.clientWidth,
-          columns: Array.from(region.querySelectorAll('tbody tr:first-child td'), el => bounds(el).width),
-        };
-      });
+      const overflow = await cards.evaluateAll(items => Math.max(...items.map(el => el.scrollWidth - el.clientWidth)));
       expect(overflow).toBeLessThanOrEqual(1);
-      expect(caption).toBeGreaterThanOrEqual(table - 1);
-      expect(columns).toHaveLength(2);
-      expect(Math.min(...columns)).toBeGreaterThan(125);
     }
+    await page.locator('.topic .cta a.dl').last().click();
+    await expect(page).toHaveURL(new RegExp('/' + prefix + 'download/$'));
   }
 });
 

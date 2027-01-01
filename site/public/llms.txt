@@ -18,7 +18,7 @@
 - [Offline task manager](https://tabless.dev/offline-task-manager/) explains how to check persistence, plan a day and move work to another computer.
 - [Jira, GitLab and GitHub](https://tabless.dev/jira-gitlab-github/) covers personal planning across trackers.
 - [Save terminal output](https://tabless.dev/terminal-logs/) includes runnable Bash and PowerShell commands and attachment limits.
-- [Tabless and Super Productivity](https://tabless.dev/super-productivity-alternative/) compares personal workflows and platforms.
+- [Resume a task](https://tabless.dev/resume-a-task/) and [как вернуться к задаче](https://tabless.dev/ru/resume-a-task/) show how to pick up the first unfinished checklist step on the board after a break.
 
 ## Working in the desktop app
 

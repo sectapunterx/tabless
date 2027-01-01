@@ -501,12 +501,7 @@ kbd { min-width: 44px; height: 44px; padding: 0 12px; display: grid; place-items
 .topic .topic-faq summary::-webkit-details-marker { display: none; }
 .topic .topic-faq summary::after { content: "+"; color: var(--muted); }
 .topic .topic-faq details[open] summary::after { content: "−"; }
-.topic .comparison { overflow-x: auto; margin: 44px auto 0; }
-.topic table { border-collapse: collapse; width: 100%; table-layout: fixed; font-size: 16px; }
-.topic th, .topic td { vertical-align: top; border-block-end: 1px solid var(--line); text-align: left; padding: 18px 22px 18px 0; }
-.topic th { font-weight: 500; color: var(--ink); }
-.topic th:first-child { width: 24%; }
-.topic caption, .commands figcaption { font-size: 14px; text-align: left; color: var(--muted); }
+.commands figcaption { font-size: 14px; text-align: left; color: var(--muted); }
 .commands { display: grid; gap: 20px; max-width: 890px; margin-top: 40px; }
 .commands figure { margin: 0; min-width: 0; }
 .commands pre { user-select: all; padding: 16px; background: var(--surface); border-radius: 12px; border: 1px solid var(--line); margin: 8px 0 0; }
@@ -524,9 +519,6 @@ kbd { min-width: 44px; height: 44px; padding: 0 12px; display: grid; place-items
   .crumbs { padding-top: 92px; }
   .topic .h2 { overflow-wrap: anywhere; }
   .topic .trio { margin-top: 32px; }
-  .topic table { font-size: 14px; line-height: 1.5; }
-  .topic th, .topic td { padding: 12px 8px 12px 0; overflow-wrap: anywhere; }
-  .topic th:first-child { width: 28%; }
   .topic .btn { max-width: 100%; white-space: normal; text-align: center; line-height: 1.2; }
   .foot a { display: inline-flex; min-height: 44px; align-items: center; }
 }
@@ -535,11 +527,3 @@ kbd { min-width: 44px; height: 44px; padding: 0 12px; display: grid; place-items
 .commands .copy { min-height: 44px; color: var(--accent); }
 .commands .copy:disabled { cursor: default; }
 .commands .copy:hover:enabled { color: var(--ink); }
-@media (max-width: 560px) {
-  .topic .comparison table, .topic .comparison caption, .topic .comparison thead, .topic .comparison tbody { display: block; }
-  .topic .comparison tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; border-bottom: 1px solid var(--line); }
-  .topic .comparison th, .topic .comparison td { width: auto; padding: 8px 0; border: 0; }
-  .topic .comparison thead th:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-  .topic .comparison tbody th { grid-column: 1 / -1; color: var(--accent); padding-top: 16px; }
-  .topic .comparison td { padding-top: 0; padding-bottom: 16px; }
-}
