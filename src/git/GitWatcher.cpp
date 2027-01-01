@@ -1090,8 +1090,8 @@ bool GitWatcher::forgeToolFor(const QString& repo, QString* tool, bool* glab, QS
       return false;
     }
   }
-  const auto& ghPath = programPath(m_ghPath, QStringLiteral("gh"));
-  const auto& glabPath = programPath(m_glabPath, QStringLiteral("glab"));
+  const QString ghPath = programPath(m_ghPath, QStringLiteral("gh"));
+  const QString glabPath = programPath(m_glabPath, QStringLiteral("glab"));
   bool useGlab = false;
   if(ghPath.isEmpty() || glabPath.isEmpty()) {
     if(ghPath.isEmpty() && glabPath.isEmpty()) {
