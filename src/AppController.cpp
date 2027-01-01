@@ -19573,7 +19573,7 @@ void AppController::applyProfileToModels(const Profile& p) {
     }
     const QString first = p.statuses.constFirst().toMap().value(QStringLiteral("id")).toString();
     // Keep an unchanged list shared with the profile and any outstanding save.
-    for(qsizetype row = 0; row < tasks.size(); ++row) {
+    for(const auto row : std::views::iota(qsizetype{0}, tasks.size())) {
       const auto& t = tasks.at(row);
       if(!columns.contains(t.status) && !builtIn.contains(t.status) && t.externalProvider.isEmpty() && !first.isEmpty()) {
         tasks[row].status = first;
@@ -23547,14 +23547,14 @@ void AppController::runAutomationAt(const QDateTime& now) {
       dropFutureFocusBlocks(id);
       persistedAny = true;
     }
-    for(qsizetype i = 0; i < m_profiles.size(); ++i) {
+    for(const auto i : std::views::iota(qsizetype{0}, m_profiles.size())) {
       if(m_profiles.at(i).id == m_activeProfileId) {
         continue;
       }
       const auto theirs = archiveDaysByStatus(m_profiles.at(i).statuses, doneDays);
       // The minute tick commonly overlaps a save or a Git sync snapshot. Only
       // detach the affected profile's task list when an item really expires.
-      for(qsizetype row = 0; row < m_profiles.at(i).tasks.size(); ++row) {
+      for(const auto row : std::views::iota(qsizetype{0}, m_profiles.at(i).tasks.size())) {
         if(archiveDue(m_profiles.at(i).tasks.at(row), theirs)) {
           m_profiles[i].tasks[row].archived = true;
           persistedAny = true;

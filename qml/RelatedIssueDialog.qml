@@ -71,11 +71,6 @@ SmallDialog {
         return !!now.key && now.key === root.source.key && now.address === root.source.address && now.account === root.source.account;
     }
     function start(id, item, createNow, allFields) {
-        if (!id || !item || !item.key || root.visible || root.creator) return;
-        if (!createNow && item.localId) {
-            root.openTask(item.localId);
-            return;
-        }
         root.directFields = allFields === true;
         root.expanded = root.directFields;
         root.profileId = AppController.activeProfileId;

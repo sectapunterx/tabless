@@ -71,7 +71,7 @@ ColumnLayout {
         && !root.tracker.parent && !root.tracker.epic && !root.links.length && root._trackerCount <= root.subtaskCount
     property bool _allEpic: false
     onTaskIdChanged: {
-        if (relatedIssue.visible) relatedIssue.close();
+        relatedIssue.close();
         linkMenu.close();
         root._allEpic = false;
         root.finish(true);
@@ -81,7 +81,7 @@ ColumnLayout {
     // links or one is being added ("+ свойство → Связь" starts it).
     readonly property bool shown: root.allowChild || root.links.length > 0 || root._adding.length > 0 || root._trackerCount > 0
 
-    RelatedIssueDialog {
+    RelatedIssueHost {
         id: relatedIssue
         onOpenTask: id => root.openTask(id)
     }

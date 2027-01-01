@@ -370,7 +370,7 @@ TestCase {
         field.text = "edit of the second item";
         list.items = [list.items[0], list.items[2], list.items[1], list.items[3]];
         tryCompare(list, "editingIndex", -1);
-        verify(!d.trackerConfirmation.visible);
+        verify(!d.trackerConfirmation?.visible);
         compare(callsOf("text").length, 0);
         list.startEdit(1);
         tryCompare(byName("smart-cl-edit-1", d), "text", "edit of the second item");
@@ -391,7 +391,7 @@ TestCase {
         d.openOther(other.id);
         compare(list.adding, false);
         compare(add.text, "");
-        verify(!d.trackerConfirmation.visible);
+        verify(!d.trackerConfirmation?.visible);
         compare(callsOf("add").length, 0);
         d.openOther(id);
         list.startAdd();
@@ -664,7 +664,7 @@ TestCase {
         d.flush();
         compare(callsOf("field").length, 0);
         compare(AppController.taskById(id).title, "edit draft");
-        verify(!d.trackerConfirmation.visible);
+        verify(!d.trackerConfirmation?.visible);
         verify(d.startDescEdit());
         const ed = byName("task-doc-desc-editor-body", d);
         tryVerify(() => ed.editor.activeFocus);

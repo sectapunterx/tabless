@@ -369,7 +369,7 @@ Item {
     property bool cursorVisible: false
     property string cursorKey: ""
     property int _cursorIdx: 0
-    readonly property bool cardMenuOpen: viewTaskMenu.menuOpen || eventMenu.visible || eventMenu.lengthsMenu.visible
+    readonly property bool cardMenuOpen: viewTaskMenu.menuOpen || eventMenu.showing
     readonly property int _selCell: {
         const c = root.cells;
         for (let i = 0; i < c.length; i++)

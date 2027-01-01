@@ -59,12 +59,9 @@ Item {
         root.collapsedParents = next;
         root._layout();
     }
-    Loader {
+    RelatedIssueHost {
         id: relatedIssue
-        active: false
-        sourceComponent: RelatedIssueDialog {
-            onOpenTask: id => root.taskClicked(id)
-        }
+        onOpenTask: id => root.taskClicked(id)
     }
     signal taskClicked(string id)
     signal otherProfileTaskClicked(string id, string profileId)
@@ -973,9 +970,7 @@ Item {
                                         tip: parentLabel.text
                                         onActivated: {
                                             const links = AppController.trackerRelations(row.taskId);
-                                            relatedIssue.active = true;
-                                            const dialog = relatedIssue.item as RelatedIssueDialog;
-                                            if (dialog) dialog.start(row.taskId, links.parent || links.epic);
+                                            relatedIssue.start(row.taskId, links.parent || links.epic);
                                         }
                                     }
                                     visible: row.showParent || (!!row.modelData.reminder && !root.showDate

@@ -1002,7 +1002,7 @@ Item {
     readonly property var hostWindow: root.Window.window
     readonly property bool showHints: root.activeView && !root.cardMenuOpen && !scopeAsk.visible
         && (!root.hostWindow || !root.hostWindow._layerOpen)
-    readonly property bool cardMenuOpen: viewTaskMenu.menuOpen || eventMenu.visible || eventMenu.lengthsMenu.visible
+    readonly property bool cardMenuOpen: viewTaskMenu.menuOpen || eventMenu.showing
         || blockMenu.visible || blockLengthMenu.visible || slotMenu.visible || undatedMenu.visible || moreMenu.visible
     function _evKey(e) {
         return "event:" + e.id + (e.masterId ? "@" + Number(e.occurrenceDate || e.date) : "");

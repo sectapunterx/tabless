@@ -59,6 +59,7 @@ TEST(SaveLatency, TenThousandTasksSaveWithinBudget) {
   armAndTime(-1);  // warm the page cache and the profile snapshot
 
   std::vector<double> samples;
+  samples.reserve(5);
   for(int i = 0; i < 5; ++i) {
     samples.push_back(armAndTime(i));
   }

@@ -226,6 +226,7 @@ Dialog {
         // Right-click on a row (R2-063); its tasks are already beside the list.
         PersonMenu {
             id: rowMenu
+            viewActive: root.visible
             showLinks: false
             showDone: true
             onEditRequested: (id) => root.editRequested(id)
@@ -303,7 +304,7 @@ Dialog {
                     Accessible.role: Accessible.List
                     Accessible.name: I18n.t("today.people")
                     Keys.onShortcutOverride: e => {
-                        if (e.matches(StandardKey.Copy) && root.currentId) e.accepted = true;
+                        if (root.currentId && (e.matches(StandardKey.Copy) || rowMenu.menuKey(e))) e.accepted = true;
                     }
                     // The state, by key (dogfood 2026-10-20): Ctrl+Return is
                     // the main move ("Написал", "Ответил" on a wait),
@@ -315,7 +316,7 @@ Dialog {
                         if (e.matches(StandardKey.Copy) && root.currentId) {
                             if (!e.isAutoRepeat) rowMenu.copyContact(root.current);
                             e.accepted = true;
-                        } else if (e.key === Qt.Key_Menu || (e.key === Qt.Key_F10 && (e.modifiers & Qt.ShiftModifier))) {
+                        } else if (rowMenu.menuKey(e)) {
                             if (!e.isAutoRepeat && root.currentId) rowMenu.openFor(root.current, list.currentItem || list);
                             e.accepted = true;
                         } else if (e.key === Qt.Key_PageUp || e.key === Qt.Key_PageDown) {

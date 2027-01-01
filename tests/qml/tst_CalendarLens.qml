@@ -519,6 +519,42 @@ TestCase {
         compare(more._extra, mv.cells[idx].tasks.length + mv.cells[idx].events.length - 3);
     }
 
+    function test_meeting_menu_waits_for_a_live_occurrence() {
+        const lens = makeLens("month");
+        const grid = lens.calendarView;
+        const actions = grid.meetingMenu;
+        const ev = AppController.newEventDraft(10, tc.wed);
+        ev.title = "Month menu";
+        AppController.saveEvent(ev);
+        try {
+            const key = { key: Qt.Key_Shift, modifiers: Qt.ShiftModifier, text: "", nativeScanCode: 0,
+                          isAutoRepeat: false, accepted: false };
+            actions.handleKey(key, ev.id, tc.wed, grid);
+            verify(!key.accepted);
+            key.key = Qt.Key_Menu;
+            key.isAutoRepeat = true;
+            actions.handleKey(key, ev.id, tc.wed, grid);
+            verify(key.accepted);
+            lens.activeView = false;
+            verify(!actions.showFor(ev.id, tc.wed));
+            compare(actions.popup, null);
+            lens.activeView = true;
+            verify(actions.showFor(ev.id, tc.wed));
+            const menu = actions.popup;
+            tryCompare(menu, "opened", true);
+            verify(grid.cardMenuOpen);
+            const pending = menu.target;
+            lens.activeView = false;
+            tryCompare(menu, "visible", false);
+            compare(menu.target, null);
+            verify(!grid.cardMenuOpen);
+            menu.removeEvent(pending, false);
+            compare(AppController.eventById(ev.id).id, ev.id);
+        } finally {
+            AppController.deleteEvent(ev.id);
+        }
+    }
+
     function test_duration_choices_are_anchored_and_return_to_the_same_action_data() {
         return [{ tag: "animated", reducedMotion: false }, { tag: "instant", reducedMotion: true }];
     }
@@ -533,15 +569,17 @@ TestCase {
         ev.title = "Duration from the keyboard";
         ev.end = 10.75;
         AppController.saveEvent(ev);
-        const menu = grid.meetingMenu;
-        const choices = menu.lengthsMenu;
+        const actions = grid.meetingMenu;
         try {
             const anchor = createTemporaryQmlObject('import QtQuick; Item { x: 360; y: 120; width: 30; height: 24 }', grid);
             // Loader.item exists before the header and day grid have been laid out.
             // An instant popup can open on an 18 x 0 grid, before its anchor is on screen.
             tryVerify(() => grid.width >= anchor.x + anchor.width && grid.height >= anchor.y + anchor.height,
                       2000, "the anchor must be inside the day grid");
-            verify(menu.showFor(ev.id, null, anchor));
+            compare(actions.popup, null);
+            verify(actions.showFor(ev.id, null, anchor));
+            const menu = actions.popup;
+            const choices = menu.lengthsMenu;
             tryCompare(menu, "opened", true);
             const origin = findChild(menu, "week-event-menu-length");
             let index = 0;
@@ -572,7 +610,7 @@ TestCase {
             tryVerify(() => !choices.visible && !menu.visible);
             compare(AppController.eventById(ev.id).end, 10.75);
         } finally {
-            menu.invalidate();
+            if (actions.popup) actions.popup.invalidate();
             AppController.deleteEvent(ev.id);
         }
     }
@@ -596,8 +634,10 @@ TestCase {
             let opens = [];
             tryVerify(() => (opens = grid.flatEvents.filter(e => e.id === ev.id)).length === 1, 2000, "the meeting is on the grid");
             findChild(grid, "week-slot-menu").close();
-            const menu = grid.meetingMenu;
-            verify(menu.showFor(ev.id, opens[0].occ.occurrenceDate));
+            const actions = grid.meetingMenu;
+            compare(actions.popup, null, "an empty slot does not build the meeting menu");
+            verify(actions.showFor(ev.id, opens[0].occ.occurrenceDate));
+            const menu = actions.popup;
             compare(menu.occurrence.id, ev.id);
             verify(!menu.series, "a single meeting is not a series");
             const pending = menu.target;
@@ -609,7 +649,8 @@ TestCase {
             compare(AppController.eventById(ev.id).id, ev.id);
             tryCompare(menu, "visible", false);
             // Duplicate: one more meeting with the same title and time.
-            verify(menu.showFor(ev.id, tc.wed));
+            verify(actions.showFor(ev.id, tc.wed));
+            compare(actions.popup, menu);
             menu.duplicate(menu.target);
             menu.close();
             const same = AppController.eventOccurrences(tc.wed, tc.wed).filter(e => e.title === "menu probe");

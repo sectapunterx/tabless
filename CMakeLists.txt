@@ -531,6 +531,7 @@ qt_add_qml_module(heap_core
         qml/ReviewEntry.qml
         qml/JiraIssueFields.qml
         qml/RelatedIssueDialog.qml
+        qml/RelatedIssueHost.qml
         qml/TicketDialog.qml
         qml/JiraCreateOptions.qml
         qml/TrackerFormFields.qml

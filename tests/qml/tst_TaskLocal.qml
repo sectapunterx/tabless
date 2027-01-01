@@ -37,6 +37,14 @@ TestCase {
     function typeText(s) { for (let i = 0; i < s.length; i++) keyClick(s[i]); }
     function itemRow(doc, i) { return findChild(doc, "cl-item-" + i); }
 
+    function test_local_task_does_not_create_tracker_dialogs() {
+        const doc = make();
+        doc.open(mkTask("local only"));
+        tryCompare(doc, "opened", true);
+        verify(!findChild(doc, "related-issue-dialog"));
+        verify(!doc.trackerConfirmation);
+    }
+
     function test_checklist_from_the_keyboard() {
         const id = mkTask("plan probe");
         const doc = make();

@@ -794,12 +794,9 @@ Item {
             }
         });
     }
-    Loader {
+    RelatedIssueHost {
         id: relatedIssue
-        active: false
-        sourceComponent: RelatedIssueDialog {
-            onOpenTask: id => root.taskClicked(id)
-        }
+        onOpenTask: id => root.taskClicked(id)
     }
     function followParent(childId, open) {
         const relations = AppController.trackerRelations(childId);
@@ -808,9 +805,7 @@ Item {
         locateLater.stop();
         root.highlightedParent = String(issue.localId || "");
         if (!root.highlightedParent) {
-            relatedIssue.active = true;
-            const dialog = relatedIssue.item as RelatedIssueDialog;
-            if (dialog) dialog.start(childId, issue);
+            relatedIssue.start(childId, issue);
             return;
         }
         root.cursorVisible = false;

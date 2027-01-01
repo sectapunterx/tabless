@@ -731,7 +731,7 @@ namespace {
 constexpr qsizetype kMaxPasteRows = 500;
 
 bool tableTextFits(const QString& text) {
-  if(text.size() > 256 * 1024) {
+  if(text.size() > qsizetype{256} * 1024) {
     return false;
   }
   // 6,000 short spreadsheet rows fit in 256 KB but freeze the editor as a grid.
@@ -740,7 +740,7 @@ bool tableTextFits(const QString& text) {
 }
 
 QString convertPaste(const QString& html, const QString& text) {
-  constexpr qsizetype kMaxHtml = 4 * 1024 * 1024;
+  constexpr qsizetype kMaxHtml = qsizetype{4} * 1024 * 1024;
   if(html.size() > kMaxHtml || html.count(QLatin1String("<tr"), Qt::CaseInsensitive) > kMaxPasteRows) {
     return {};
   }

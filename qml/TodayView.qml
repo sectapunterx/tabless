@@ -669,14 +669,14 @@ FocusScope {
     property bool cursorVisible: false
     property string cursorKey: ""
     property int _cursorIdx: 0
-    readonly property bool cardMenuOpen: menuHost.menuOpen || todayCi.showing || eventMenu.visible || eventMenu.lengthsMenu.visible
+    readonly property bool cardMenuOpen: menuHost.menuOpen || todayCi.showing || eventMenu.showing || personMenu.showing
     CiPopoverHost { id: todayCi }
     SeriesScopeDialog { id: scopeAsk }
     readonly property alias meetingMenu: eventMenu
     CalendarEventMenu {
         id: eventMenu
         viewName: "today"
-        viewActive: root.activeView
+        viewActive: root.activeView && root.dayData.owner === AppController.activeProfileId
         scopePrompt: scopeAsk
         onOpenRequested: (event, field) => root.eventEditRequested(event, field)
     }
@@ -927,6 +927,7 @@ FocusScope {
     }
     PersonMenu {
         id: personMenu
+        viewActive: root.activeView && root.dayData.owner === AppController.activeProfileId
         onEditRequested: (id) => root.personEditRequested(id)
         onLinksRequested: (id) => root.peopleRequested(id)
     }
@@ -2664,6 +2665,12 @@ FocusScope {
                                             objectName: "today-person-open"
                                             label: [pr.displayName, pr.modelData.question].filter(Boolean).join(" — ")
                                             tip: label
+                                            Keys.onShortcutOverride: e => { if (personMenu.menuKey(e)) e.accepted = true; }
+                                            Keys.onPressed: e => {
+                                                if (!personMenu.menuKey(e)) return;
+                                                e.accepted = true;
+                                                if (!e.isAutoRepeat) personMenu.openFor(pr.modelData, pr);
+                                            }
                                             onActivated: root.peopleRequested(pr.modelData.id)
                                         }
                                     }

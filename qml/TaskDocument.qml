@@ -185,7 +185,7 @@ FocusScope {
     property bool _descDirty: false
     property bool _titleEdited: false
     property bool _titleDraftDirty: false
-    readonly property alias trackerConfirmation: fieldConfirm
+    readonly property ConfirmEdit trackerConfirmation: confirmLoader.item as ConfirmEdit
     Timer { id: trackerDraftTimer; interval: 450; onTriggered: root._stashTrackerDrafts() }
     // Fields sent and not answered yet: {description: true, …}.
     property var _pending: ({})
@@ -215,7 +215,7 @@ FocusScope {
         root._discards = ({});
         trackerDraftTimer.stop();
         smartList.resetEditor();
-        fieldConfirm.close();
+        root.trackerConfirmation?.close();
         root.descEditing = false;
         root._descDraft = "";
         root._hasDescDraft = false;
@@ -449,7 +449,7 @@ FocusScope {
         editNoteTimer.stop();
     }
     function _askTrackerEdit(field: string, value: var, action: string, index: int, origin: var) {
-        if (!root._canEdit || root._pending[field] || fieldConfirm.visible) return;
+        if (!root._canEdit || root._pending[field] || root.trackerConfirmation?.visible) return;
         const target = AppController.trackerEditPreview(root.taskId, field);
         if (!target.key || (origin && target.address !== origin.address)) {
             root._editChanged();
@@ -465,16 +465,18 @@ FocusScope {
             before = smartList.labelOf(row) + " · " + row.text;
             after = action === "status" ? after + " · " + row.text : smartList.labelOf(row) + " · " + after;
         }
-        fieldConfirm.plan = {
+        confirmLoader.active = true;
+        if (!root.trackerConfirmation) return;
+        root.trackerConfirmation.plan = {
             target: target, taskId: root.taskId, value: value, field: field, action: action, index: index,
             changed: !!origin && target.version !== origin.version,
             before: before, after: after
         };
-        fieldConfirm.open();
+        root.trackerConfirmation.open();
     }
     function _sendTrackerEdit(plan: var) {
-        if (!fieldConfirm.visible) return;
-        fieldConfirm.close();
+        if (!root.trackerConfirmation?.visible) return;
+        root.trackerConfirmation.close();
         const field = plan.field;
         if (!root.opened || !root._canEdit || root._pending[field] || plan.taskId !== root.taskId
             || plan.target.key !== AppController.trackerEditPreview(root.taskId, field).key
@@ -504,7 +506,13 @@ FocusScope {
             root.trackerApi.editTrackerField(root.taskId, field, plan.value);
         }
     }
-    SmallDialog {
+    Loader {
+        id: confirmLoader
+        active: false
+        visible: false
+        sourceComponent: ConfirmEdit {}
+    }
+    component ConfirmEdit: SmallDialog {
         id: fieldConfirm
         objectName: "task-doc-confirm"
         property var plan: ({})
@@ -2516,7 +2524,7 @@ FocusScope {
                                     taskId: root.taskId
                                     current: String(root.task.assignee || "")
                                     onPicked: (who) => root.editTrackerAssignee(who)
-                                    onClosed: if (!fieldConfirm.visible && assigneeChip.visible) assigneeChip.focusChip()
+                                    onClosed: if (!root.trackerConfirmation?.visible && assigneeChip.visible) assigneeChip.focusChip()
                                 }
                             }
                             TextChip {

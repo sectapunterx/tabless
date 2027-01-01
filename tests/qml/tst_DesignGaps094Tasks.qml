@@ -290,11 +290,23 @@ TestCase {
     // ── b-07: both delete rows of an event's menu are red ──
     function test_delete_series_is_danger() {
         const wv = createTemporaryQmlObject('import TodoCpp; WeekView { anchors.fill: parent }', host);
-        const one = findChild(wv, "week-event-menu-delete");
-        const series = findChild(wv, "week-event-menu-delete-series");
+        compare(wv.meetingMenu.popup, null);
+        const day = AppController.today;
+        const ev = AppController.newEventDraft(10, day);
+        ev.title = "Delete one or the series";
+        ev.rrule = "FREQ=DAILY;COUNT=2";
+        AppController.saveEvent(ev);
+        tc.madeEvents.push(ev.id);
+        verify(wv.meetingMenu.showFor(ev.id, day));
+        const menu = wv.meetingMenu.popup;
+        tryCompare(menu, "opened", true);
+        const one = findChild(menu, "week-event-menu-delete");
+        const series = findChild(menu, "week-event-menu-delete-series");
         verify(one !== null && series !== null);
+        verify(menu.series && series.visible);
         verify(one.danger);
         verify(series.danger, "Удалить серию… is not red");
+        menu.close();
     }
 
     // ── b-08: the bold style fills the main button of these dialogs ──

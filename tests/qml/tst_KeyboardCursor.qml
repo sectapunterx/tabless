@@ -699,7 +699,8 @@ TestCase {
             for (let i = 0; i < 8 && tc.win._cursorEventId() !== tc.events[0]; ++i) v.moveCursor(0, 1);
             compare(tc.win._cursorEventId(), tc.events[0]);
             keyClick(Qt.Key_F10, Qt.ShiftModifier);
-            const menu = v.meetingMenu;
+            const menu = v.meetingMenu.popup;
+            verify(!!menu);
             tryCompare(menu, "opened", true);
             const action = findChild(menu, menu.objectName + "-" + data.item);
             verify(!!action && action.visible);
@@ -736,9 +737,10 @@ TestCase {
             v.clearCursor();
             for (let i = 0; i < 8 && !onSeries(); i++) keyClick(Qt.Key_J);
             verify(onSeries(), view + ": the cursor reached the series");
-            const menu = v.meetingMenu;
             for (const key of [Qt.Key_Delete, Qt.Key_Menu, Qt.Key_M]) {
                 keyClick(key);
+                const menu = v.meetingMenu.popup;
+                verify(!!menu);
                 tryCompare(menu, "opened", true);
                 compare(menu.occurrence.id, ev.id);
                 verify(sameDay(menu.occurrence.occurrenceDate, tc.day));

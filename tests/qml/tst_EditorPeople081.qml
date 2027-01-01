@@ -168,8 +168,11 @@ TestCase {
     // R2-063: the person menu's header and rows.
     function test_person_menu() {
         savePerson("ep.masha", "Маша К.", "QA");
-        const m = make('import TodoCpp; PersonMenu { }');
-        m.openFor({ id: "ep.masha" });
+        const actions = make('import TodoCpp; PersonMenu { }');
+        compare(actions.popup, null);
+        actions.openFor({ id: "ep.masha" });
+        const m = actions.popup;
+        verify(!!m);
         tryVerify(() => m.opened, 1000);
         const head = findChild(m, "menu-header");
         compare(head.text, "Маша К. · QA");

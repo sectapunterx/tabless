@@ -373,6 +373,36 @@ TestCase {
         compare(spy.count, 1);
     }
 
+    function test_today_contact_menu_is_created_only_for_the_focused_person() {
+        const person = AppController.newPersonDraft();
+        person.name = "Today keyboard contact";
+        person.id = AppController.suggestPersonId(person.name);
+        person.question = "Can we release?";
+        verify(AppController.savePerson(person));
+        try {
+            const view = createTemporaryQmlObject('import TodoCpp; TodayView { width: 1300; height: 800 }', host);
+            view._cachedDayData = Object.assign({}, view.dayData, { people: [AppController.personById(person.id)] });
+            findChild(view, "today-people").open = true;
+            const link = findChild(view, "today-person-open");
+            verify(!!link);
+            link.forceActiveFocus();
+            tryVerify(() => link.activeFocus);
+            verify(!findChild(view, "person-menu"));
+            compare(view.meetingMenu.popup, null);
+            keyClick(Qt.Key_F10, Qt.ShiftModifier);
+            const menu = findChild(view, "person-menu");
+            verify(!!menu);
+            tryCompare(menu, "opened", true);
+            compare(menu.person.id, person.id);
+            compare(view.meetingMenu.popup, null);
+            verify(view.cardMenuOpen);
+            keyClick(Qt.Key_Escape);
+            tryCompare(view, "cardMenuOpen", false);
+        } finally {
+            AppController.deletePerson(person.id);
+        }
+    }
+
     function test_people_tells_me_when_i_owe_a_reply_and_preserves_literal_questions() {
         const view = createTemporaryQmlObject('import TodoCpp; TodayView { width: 1300; height: 800 }', host);
         view._cachedDayData = Object.assign({}, view.dayData, { people: [
