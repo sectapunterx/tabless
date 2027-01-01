@@ -10,19 +10,24 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
+#include <QFutureWatcher>
 #include <QMultiHash>
+#include <QPromise>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScopedValueRollback>
 #include <QSettings>
 #include <QStringDecoder>
 #include <QThread>
+#include <QThreadPool>
 #include <QUuid>
 
 #include <algorithm>
+#include <atomic>
 #include <utility>
 
 namespace heap::notes {
@@ -155,7 +160,7 @@ struct FileReview {
     comparison.build(text(disk), text(local));
   }
 
-  void run() {
+  void run(const std::atomic_bool* cancelled = nullptr) {
     state = QStringLiteral("missing");
     // Resolve only the alias the user chose at import, never links below
     // the root. Recheck it on the worker both for review and for apply.
@@ -174,6 +179,9 @@ struct FileReview {
       state = QStringLiteral("unreadable");
       return;
     }
+    if(cancelled && cancelled->load()) {
+      return;
+    }
     const auto refs = attachments::importVaultRefs(decoded, QDir(root), relative, nullptr, ru);
     warnings = refs.warnings;
     disk = importFile(relative, refs.text);
@@ -183,13 +191,17 @@ struct FileReview {
     disk.vaultHash = contentHash(disk);
     disk.created = local.created;
     disk.updated = QDateTime::currentDateTime();
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    hash.addData(bytes);
-    hash.addData(disk.vaultHash.toUtf8());
-    digest = hash.result();
-    if(!expected.isEmpty() && digest != expected) {
-      state = QStringLiteral("changed");
-      return;
+    // Only the explicit preview/apply pair exchanges a digest. A poll
+    // never authorises a write back to the source file.
+    if(action != QLatin1String("poll")) {
+      QCryptographicHash hash(QCryptographicHash::Sha256);
+      hash.addData(bytes);
+      hash.addData(disk.vaultHash.toUtf8());
+      digest = hash.result();
+      if(!expected.isEmpty() && digest != expected) {
+        state = QStringLiteral("changed");
+        return;
+      }
     }
 
     const QString current = contentHash(local);
@@ -221,7 +233,8 @@ struct FileReview {
       for(qsizetype i = 0; i < refs.attachments.size(); ++i) {
         const auto& file = refs.attachments.at(i);
         const auto& src = refs.sources.at(i);
-        if(QFileInfo(src).canonicalFilePath() != src || !store.addFile(src, file.name, attachments::kMaxFileBytes, file.id).ok()) {
+        if((cancelled && cancelled->load()) || QFileInfo(src).canonicalFilePath() != src ||
+           !store.addFile(src, file.name, attachments::kMaxFileBytes, file.id).ok()) {
           state = QStringLiteral("unreadable");
           return;
         }
@@ -301,6 +314,38 @@ struct FileReview {
   }
 };
 
+// Immutable input snapshots are prepared on the model thread. Read them
+// serially, releasing unchanged text as we go. Return after the first edit
+// so the GUI applies at most one undoable change per event-loop turn.
+struct PollBatch {
+  static constexpr qsizetype capacity = 64;
+  QVector<std::shared_ptr<FileReview>> jobs;
+  std::atomic_bool cancelled{false};
+  qsizetype completed = 0;
+
+  void read() {
+    QElapsedTimer elapsed;
+    elapsed.start();
+    for(const auto& job : std::as_const(jobs)) {
+      if(cancelled.load()) {
+        break;
+      }
+      job->run(&cancelled);
+      ++completed;
+      if(job->state == QLatin1String("pulled")) {
+        break;
+      }
+      const auto hash = job->disk.vaultHash;
+      job->disk = {};
+      job->disk.vaultHash = hash;
+      job->warnings.clear();
+      if(elapsed.elapsed() >= 32) {
+        break;
+      }
+    }
+  }
+};
+
 }  // namespace
 
 // The watch list contains local grants, never profile data. A note imported
@@ -321,6 +366,8 @@ class VaultLinks final : public QObject {
   QHash<QString, QString> state;
   QSet<QString> pending;
   std::shared_ptr<FileReview> review;
+  std::shared_ptr<PollBatch> polling;
+  std::shared_ptr<FileReview> deferred;
   QString inspecting;
   QString applying;
   bool running = false;
@@ -341,21 +388,121 @@ class VaultLinks final : public QObject {
     return root.isEmpty() ? QString() : QDir(root).filePath(n.vaultPath);
   }
 
+  std::shared_ptr<FileReview> snapshot(const QString& id, const QString& action) {
+    const auto owner = app->m_activeProfileId;
+    if(id == app->m_activeNoteId) {
+      emit app->aboutToChangeActiveNote();
+      app->syncActiveNoteBody();
+    }
+    const int row = app->m_notes.indexOfId(id);
+    if(row < 0 || owner != app->m_activeProfileId) {
+      return {};
+    }
+    auto job = std::make_shared<FileReview>();
+    job->action = action;
+    job->local = app->m_notes.items().at(row);
+    job->root = rootOf(job->local);
+    job->relative = job->local.vaultPath;
+    job->profile = owner;
+    if(job->root.isEmpty()) {
+      return {};
+    }
+    if(action == QLatin1String("poll")) {
+      const auto path = job->path();
+      if(watchProfile != owner || watched.value(id) != path ||
+         grants.value(key(id)).toStringList() != QStringList{job->local.vaultSource, path}) {
+        return {};
+      }
+    }
+    job->storePath = app->attachmentsDir();
+    job->ru = app->m_language == QLatin1String("ru");
+    return job;
+  }
+
+  void resume() {
+    // Debounce actual filesystem events, never every file in an existing
+    // backlog. Do not steal a newer event's quiet period.
+    if(!running && !pending.isEmpty() && !changes.isActive() && !restore.isActive()) {
+      changes.start(0);
+    }
+  }
+
+  void completePoll() {
+    bool updated = false;
+    for(qsizetype i = 0; i < polling->jobs.size(); ++i) {
+      const auto& job = polling->jobs.at(i);
+      const auto& id = job->local.id;
+      if(job->profile != app->m_activeProfileId || watched.value(id) != job->path()) {
+        continue;
+      }
+      if(polling->cancelled.load() || i >= polling->completed || pending.contains(id)) {
+        // A later atomic save wins over this stale read.
+        pending.insert(id);
+        continue;
+      }
+      finish(job);
+      updated = true;
+    }
+    polling.reset();
+    running = false;
+    if(deferred) {
+      auto job = std::exchange(deferred, {});
+      const int row = app->m_notes.indexOfId(job->local.id);
+      if(!job->state.isEmpty() || job->profile != app->m_activeProfileId || row < 0 || app->m_notes.items().at(row) != job->local ||
+         rootOf(job->local) != job->root || (job->action == QLatin1String("inspect") && inspecting != job->request)) {
+        job->state = QStringLiteral("changed");
+        finish(job);
+      } else {
+        dispatch(job);
+      }
+    }
+    if(updated) {
+      emit app->vaultFileChanged();
+    }
+    resume();
+  }
+
   void queued() {
-    if(running || pending.isEmpty()) {
+    if(running || pending.isEmpty() || restore.isActive()) {
       return;
     }
     if(coverageDirty) {
       checkCoverage(false);
     }
-    const auto id = *pending.cbegin();
-    pending.remove(id);
-    if(watched.contains(id) && !request(id, QStringLiteral("poll"), {}, {}).isEmpty()) {
+    running = true;
+    auto batch = std::make_shared<PollBatch>();
+    // Snapshot IDs first: flushing the current editor can emit model signals.
+    QStringList ids;
+    auto it = pending.cbegin();
+    while(it != pending.cend() && ids.size() < PollBatch::capacity) {
+      ids.append(*it);
+      it = pending.erase(it);
+    }
+    for(const auto& id : std::as_const(ids)) {
+      if(auto job = snapshot(id, QStringLiteral("poll"))) {
+        batch->jobs.append(std::move(job));
+      }
+    }
+    if(batch->jobs.isEmpty()) {
+      running = false;
+      resume();
       return;
     }
-    if(!pending.isEmpty()) {
-      changes.start();
-    }
+    polling = batch;
+    auto promise = std::make_shared<QPromise<void>>();
+    auto* done = new QFutureWatcher<void>(this);
+    connect(done, &QFutureWatcher<void>::finished, this, [this, done] {
+      done->deleteLater();
+      completePoll();
+    });
+    promise->start();
+    done->setFuture(promise->future());
+    QThreadPool::globalInstance()->start(
+        [batch, promise] {
+          batch->read();
+          promise->finish();
+        },
+        -1);
   }
 
   // QFileSystemWatcher can drop a watch on replacement or deletion. Take
@@ -365,21 +512,23 @@ class VaultLinks final : public QObject {
     const QSet<QString> present(files.cbegin(), files.cend());
     coverageDirty = false;
     unarmed.clear();
+    QSet<QString> rearm;
     for(auto it = watched.cbegin(); it != watched.cend(); ++it) {
       if(!present.contains(it.value())) {
+        unarmed.insert(it.value());
         if(fallbackTick) {
           pending.insert(it.key());
-        }
-        if(pending.contains(it.key())) {
-          unarmed.insert(it.value());
+        } else if(pending.contains(it.key())) {
+          rearm.insert(it.value());
         }
       }
     }
-    if(!fallbackTick && !unarmed.isEmpty()) {
+    if(!rearm.isEmpty()) {
       // Reattach the whole batch of atomic saves before reading the first
       // file. Unavailable paths still get another try after their review.
-      const auto failed = watcher.addPaths(unarmed.values());
-      unarmed = QSet<QString>(failed.cbegin(), failed.cend());
+      const auto failed = watcher.addPaths(rearm.values());
+      unarmed.subtract(rearm);
+      unarmed.unite(QSet<QString>(failed.cbegin(), failed.cend()));
     }
   }
 
@@ -438,10 +587,10 @@ class VaultLinks final : public QObject {
       }
     }
     arm();
-    if(!pending.isEmpty()) {
-      changes.start();
-    } else {
+    if(pending.isEmpty()) {
       changes.stop();
+    } else {
+      resume();
     }
     emit app->vaultFileChanged();
   }
@@ -552,6 +701,9 @@ class VaultLinks final : public QObject {
         pending.insert(id);
       }
     }
+    if(poll && polling) {
+      return;  // completePoll notifies once after settling this batch.
+    }
     running = false;
     emit app->vaultFileChanged();
     if(!poll) {
@@ -572,12 +724,16 @@ class VaultLinks final : public QObject {
       const auto outcome = job->state == QLatin1String("saved") ? QStringLiteral("savedInBackground") : job->state;
       emit app->toast(subject + QStringLiteral(" · ") + app->tr_(QStringLiteral("notes.file.") + outcome));
     }
-    if(!pending.isEmpty()) {
-      changes.start();
-    }
+    resume();
   }
 
  public:
+  ~VaultLinks() override {
+    if(polling) {
+      polling->cancelled.store(true);
+    }
+  }
+
   bool busy() const {
     return running || !pending.isEmpty() || changes.isActive();
   }
@@ -588,9 +744,10 @@ class VaultLinks final : public QObject {
       roots(owner->dataDir() + QStringLiteral("/vault-roots.ini"), QSettings::IniFormat),
       grants(owner->dataDir() + QStringLiteral("/vault-live.ini"), QSettings::IniFormat),
       watcher(this),
+      changes(this),
       fallback(this) {
     changes.setSingleShot(true);
-    changes.setInterval(300);
+    changes.setObjectName(QStringLiteral("vaultWatchQueue"));
     restore.setSingleShot(true);
     restore.setInterval(0);
     fallback.setObjectName(QStringLiteral("vaultWatchFallback"));
@@ -604,7 +761,7 @@ class VaultLinks final : public QObject {
       for(auto it = first; it != end; ++it) {
         pending.insert(it.value());
       }
-      changes.start();
+      changes.start(300);
     });
     connect(&changes, &QTimer::timeout, this, [this]() {
       queued();
@@ -615,17 +772,26 @@ class VaultLinks final : public QObject {
     connect(&fallback, &QTimer::timeout, this, [this]() {
       // Keep checking, even if the previous snapshot was fully covered.
       checkCoverage(true);
-      if(!pending.isEmpty()) {
-        changes.start();
-      }
+      resume();
     });
     const auto reset = [this]() {
+      if(polling) {
+        polling->cancelled.store(true);
+      }
       restore.start();
     };
     connect(&app->m_notes, &QAbstractItemModel::modelReset, this, reset);
     connect(&app->m_notes, &QAbstractItemModel::rowsRemoved, this, reset);
     connect(&app->m_notes, &QAbstractItemModel::rowsInserted, this, reset);
-    connect(app, &AppController::activeProfileChanged, this, reset);
+    connect(app, &AppController::activeProfileChanged, this, [this, reset] {
+      // Even if the user goes A -> B -> A within one event-loop turn,
+      // re-read the grants instead of keeping a cancelled A batch.
+      watchProfile.clear();
+      if(deferred) {
+        deferred->state = QStringLiteral("changed");
+      }
+      reset();
+    });
     load();
   }
 
@@ -642,7 +808,7 @@ class VaultLinks final : public QObject {
     return {{"path", QDir::toNativeSeparators(path)},
             {"watching", watched.value(id) == path},
             {"status", state.value(id)},
-            {"fallback", watched.value(id) == path && !watcher.files().contains(path)}};
+            {"fallback", watched.value(id) == path && unarmed.contains(path)}};
   }
 
   QVariantMap reviewPage(const QString& token, int number) const {
@@ -665,6 +831,12 @@ class VaultLinks final : public QObject {
   }
 
   void stop(const QString& id) {
+    if(polling) {
+      polling->cancelled.store(true);
+    }
+    if(deferred && deferred->local.id == id) {
+      deferred->state = QStringLiteral("changed");
+    }
     watched.remove(id);
     pending.remove(id);
     if(pending.isEmpty()) {
@@ -678,23 +850,11 @@ class VaultLinks final : public QObject {
   }
 
   QString request(const QString& id, const QString& action, const QString& previous, const QUrl& picked) {
-    if(running || id.isEmpty()) {
+    if(id.isEmpty() || (running && (!polling || deferred))) {
       return {};
     }
-    if(id == app->m_activeNoteId) {
-      emit app->aboutToChangeActiveNote();
-      app->syncActiveNoteBody();
-    }
-    const int i = app->m_notes.indexOfId(id);
-    if(i < 0) {
-      return {};
-    }
-    auto job = std::make_shared<FileReview>();
-    job->local = app->m_notes.items().at(i);
-    job->root = rootOf(job->local);
-    job->relative = job->local.vaultPath;
-    job->profile = app->m_activeProfileId;
-    if(job->root.isEmpty()) {
+    auto job = snapshot(id, action);
+    if(!job) {
       return {};
     }
     if(action == QLatin1String("inspect")) {
@@ -721,11 +881,7 @@ class VaultLinks final : public QObject {
           }
         }
       }
-    } else if(action == QLatin1String("poll")) {
-      if(watchProfile != app->m_activeProfileId || watched.value(id) != job->path()) {
-        return {};
-      }
-    } else {
+    } else if(action != QLatin1String("poll")) {
       if(!review || review->request != previous || review->local != job->local || review->profile != job->profile ||
          review->root != job->root || review->digest.isEmpty()) {
         return {};
@@ -748,10 +904,20 @@ class VaultLinks final : public QObject {
     } else if(action != QLatin1String("poll")) {
       applying = job->request;
     }
-    job->action = action;
-    job->storePath = app->attachmentsDir();
     job->backupDir = app->dataDir() + QStringLiteral("/vault-backups/") + job->local.vaultSource;
-    job->ru = app->m_language == QLatin1String("ru");
+    if(polling) {
+      // An explicit review should not wait behind thousands of restored
+      // files. Its claim is validated again after the interrupted batch.
+      deferred = job;
+      polling->cancelled.store(true);
+    } else {
+      dispatch(job);
+    }
+    return job->request;
+  }
+
+ private:
+  void dispatch(const std::shared_ptr<FileReview>& job) {
     running = true;
     QThread* worker = QThread::create([job]() {
       job->run();
@@ -761,7 +927,6 @@ class VaultLinks final : public QObject {
       finish(job);
     });
     worker->start(QThread::LowPriority);
-    return job->request;
   }
 };
 
