@@ -587,6 +587,24 @@ TEST(PingLabels, HowLongAgo) {
   EXPECT_TRUE(heap::people::agoShort(QDateTime(), now, true).isEmpty());
 }
 
+TEST(PingLabels, DeferredWeekdaysUseTheUiLanguageIncludingFridayToMonday) {
+  const QDateTime friday(QDate(2027, 1, 1), QTime(16, 0), QTimeZone::UTC);
+  const auto monday = friday.addDays(3);
+  EXPECT_EQ(heap::people::whenShort(monday, true, friday, false, false), QStringLiteral("Mon 16:00"));
+  EXPECT_EQ(heap::people::whenShort(monday, true, friday, true, false), QStringLiteral("пн 16:00"));
+
+  const auto english = QStringLiteral("Mon Tue Wed Thu Fri Sat Sun").split(QLatin1Char(' '));
+  const auto russian = QStringLiteral("пн вт ср чт пт сб вс").split(QLatin1Char(' '));
+  for(int i = 0; i < 7; ++i) {
+    const auto target = monday.addDays(i);
+    for(int advance = 2; advance <= 6; ++advance) {
+      const auto now = target.addDays(-advance);
+      EXPECT_EQ(heap::people::whenShort(target, false, now, false, false), english.at(i));
+      EXPECT_EQ(heap::people::whenShort(target, false, now, true, false), russian.at(i));
+    }
+  }
+}
+
 TEST(PingLabels, WhenToWrite) {
   const QDateTime now(kDay, QTime(9, 0));  // a Tuesday
   EXPECT_EQ(heap::people::whenShort(QDateTime(kDay, QTime(15, 0)), true, now, true, false), QStringLiteral("15:00"));
