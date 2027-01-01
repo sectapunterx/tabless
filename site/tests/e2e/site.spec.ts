@@ -1,7 +1,6 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { BASE, REPO, SITE_ORIGIN } from '../../repo.mjs';
 import { topics } from '../../src/data/topics';
-import { TOUR_VERSION } from '../../src/lib/site';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 
@@ -74,7 +73,7 @@ test('each page shares a 2× board preview in the right language', async ({ page
     const image = await page.locator('meta[property="og:image"]').getAttribute('content');
     const ru = path.startsWith('ru/');
     expect(image, `/${path}`).toBe(SITE_ORIGIN + (ru ? '/ru/og.png' : '/og.png'));
-    await expect(page.locator('meta[property="og:image:alt"]')).toHaveAttribute('content', ru ? /канбан-доска/ : /Kanban board/);
+    await expect(page.locator('meta[property="og:image:alt"]')).toHaveAttribute('content', ru ? /канбан-доска.*по желанию/ : /Kanban board.*optional/);
     await expect(page.locator('meta[property="og:image:width"]')).toHaveAttribute('content', '2560');
     await expect(page.locator('meta[property="og:image:height"]')).toHaveAttribute('content', '1280');
     await expect(page.locator('meta[name="twitter:card"]')).toHaveAttribute('content', 'summary_large_image');
@@ -144,7 +143,8 @@ test.describe('tracker writes are described as off by default', () => {
     const card = page.locator('[data-card="Tracker permissions"]');
     await expect(card).toContainText('Tracker access starts read-only.');
     await expect(card).toContainText('For each connection, you can allow status changes, Jira field edits or comments on Jira, GitLab and GitHub. Tabless asks you to confirm each comment before sending it.');
-    await expect(page.locator('#faq')).toContainText('by default nothing is written back');
+    await expect(page.locator('#faq')).toContainText('without an account or any connected services');
+    await expect(page.locator('#faq')).toContainText('If you connect a tracker, access starts read-only.');
     // the old site promised that closing a card closes the issue
     expect(await page.locator('body').innerText()).not.toMatch(/issue closes|closes the issue/i);
   });
@@ -154,7 +154,8 @@ test.describe('tracker writes are described as off by default', () => {
     const card = page.locator('[data-card="Доступ к трекерам"]');
     await expect(card).toContainText('По умолчанию Tabless только читает задачи.');
     await expect(card).toContainText('В настройках подключения можно разрешить смену статуса, правку полей Jira или отправку комментариев в Jira, GitLab и GitHub. Перед отправкой каждого комментария Tabless попросит подтверждение.');
-    await expect(page.locator('#faq')).toContainText('обратно по умолчанию ничего не пишется');
+    await expect(page.locator('#faq')).toContainText('не нужны аккаунт и подключение к сервисам');
+    await expect(page.locator('#faq')).toContainText('Если вы подключите трекер, по умолчанию Tabless только читает задачи.');
   });
 });
 
@@ -316,6 +317,10 @@ test('downloads offer a full stable set or an explicit link to the current relea
     await expect(release.locator('.lede a')).toHaveAttribute('href', `https://github.com/${REPO}/releases/latest`);
     await expect(release).toContainText('Apple silicon');
     await expect(release).toContainText('--no-update-check');
+    await release.locator('.upgrade summary').click();
+    await expect(release.locator('.upgrade a')).toBeVisible();
+    await expect(release.locator('.upgrade a')).toHaveAttribute('href', `https://github.com/${REPO}/blob/master/docs/DATA.md#where-your-data-lives`);
+    await expect(release.locator('.upgrade')).toContainText(path.startsWith('ru') ? 'оставьте Tabless открытым' : 'keep it open');
     if (await release.getAttribute('data-release-status') === 'unavailable') {
       await expect(files).toHaveCount(0);
       await expect(release.locator('[data-copy]')).toHaveCount(0);
@@ -363,19 +368,23 @@ test('theme names fit the native selectors on narrow screens', async ({ page }) 
   }
 });
 
-test('the release tour and theme comparison use the desktop screenshots in both languages', async ({ page }) => {
+test('first steps link to the same release as downloads and compare actual themes in both languages', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  for (const [path, title] of [['', 'What’s new in'], ['ru/', 'Что нового в']]) {
+  for (const [path, title] of [['', 'What to try after installation'], ['ru/', 'Что попробовать после установки']]) {
     const errors = collectErrors(page);
+    await page.goto(path + 'download/');
+    const release = page.locator('[data-release-status]');
+    const complete = await release.getAttribute('data-release-status') === 'complete';
+    const notes = await release.locator(complete ? '.files-note a[href*="/releases/tag/"]' : '.lede a').getAttribute('href');
+    expect(notes).toBeTruthy();
     await page.goto(path);
     await expect(page.locator('.hero #changes')).toHaveCount(0);
     await page.locator('#get #changes summary').click();
-    await expect(page.locator('#changes summary')).toContainText(title);
-    await expect(page.locator('#changes summary')).toContainText(TOUR_VERSION);
+    await expect(page.locator('#changes summary')).toHaveText(title);
     await expect(page.locator('#changes code').first()).toHaveText('has:draft');
-    const notes = await page.locator('#changes .notes-link').getAttribute('href');
-    expect([`https://github.com/${REPO}/blob/master/docs/releases/v${TOUR_VERSION}.md`,
-      `https://github.com/${REPO}/releases/tag/v${TOUR_VERSION}`]).toContain(notes);
+    await expect(page.locator('#changes .notes-link')).toHaveAttribute('href', notes!);
+    if (complete) await expect(page.locator('#changes .notes-link')).toContainText(notes!.split('/').pop()!);
+    else await expect(page.locator('#changes')).not.toContainText(/v\d+\.\d+\.\d+|Alt/);
     await page.locator('#changes a[href="#styles"]').click();
     const [left, right] = [page.locator('[data-theme-side="0"]'), page.locator('[data-theme-side="1"]')];
     const slider = page.locator('.compare [role="slider"]');

@@ -26,7 +26,7 @@ Keep both languages, [llms.txt](public/llms.txt) and the [main README](../README
 | Scoop on the download page | shown only while `../bucket/tabless.json` installs the latest release (`src/lib/scoop.ts`) |
 | state.json example | `src/data/state-example.json`, generated — see below |
 | Screens | [Desktop captures](../docs/assets/img/readme/), [manifest](src/lib/screens.ts), [image framing](src/components/Screen.astro) |
-| Version tour | `TOUR_VERSION` in `src/lib/site.ts`, [release guides](../docs/releases/), and translated copy in `src/data/i18n.ts` |
+| First steps and release notes | Both pages use the same [verified release](src/lib/releases.ts). Update the examples in `src/data/i18n.ts` and the [release guides](../docs/releases/). |
 | Page frame, search, nav | `src/layouts/Page.astro`, `src/scripts/site.ts` |
 | Home page | `src/components/Landing.astro`, `src/scripts/landing.ts` |
 | Guides, links and FAQ | `src/data/topics.ts`, `src/pages/[...guide].astro`, `src/components/Topic.astro` |

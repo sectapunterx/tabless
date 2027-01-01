@@ -2,14 +2,15 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="design/brand-export/tabless/tabless-wordmark-on-dark.svg">
     <img src="design/brand-export/tabless/tabless-wordmark-on-light.svg" width="268" alt="Tabless">
-  </picture>
+  </picture><br>
+  <strong>Native C++20 · Qt 6 · No Electron</strong>
 </p>
 
 <h2 align="center">Offline Kanban for developers</h2>
 
 <p align="center">
-  Plan the day on <a href="https://tabless.dev/offline-kanban-board/">your own board</a>. See what’s blocking a task and keep notes on the ticket.<br>
-  Start without an account. Bring in Jira, GitLab and GitHub issues when you need them.
+  <b>No account or tracker required.</b><br>
+  Plan your day on <a href="https://tabless.dev/offline-kanban-board/">your own board</a>. See what’s blocked and keep notes with each task.
 </p>
 
 <p align="center">
@@ -18,12 +19,7 @@
   <a href="https://tabless.dev/ru/">По-русски</a>
 </p>
 
-<p align="center">Windows · macOS · Linux &nbsp; | &nbsp; Native C++20 and Qt 6 · No Electron · Free under MIT</p>
-
-<p align="center">
-  Trackers start <b>read-only</b>. Release builds save tokens in the <a href="docs/INTEGRATIONS.md#where-secrets-live">OS credential store</a>.<br>
-  <a href="docs/DATA.md#check-network-access">Check network access</a> · <a href="docs/BUILDING.md#measure-windows-startup">Measure startup and memory</a>
-</p>
+<p align="center">Windows · macOS · Linux &nbsp; | &nbsp; Free under MIT</p>
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="docs/assets/img/readme/board-porcelain.png">
@@ -31,18 +27,17 @@
   <img src="docs/assets/img/readme/from-issue-to-plan.gif" width="100%" alt="A sample Jira issue arrives on the board. PAY-211 blocks two tasks. Open the issue, write a personal note, then use Quick Capture to plan a test for Monday at 10.">
 </picture>
 
-**20 seconds in Tabless.** Hold **Alt** to see what depends on PAY-211, add a personal note, then press **Ctrl+Shift+Space** to plan a follow-up.
-Recorded in the desktop app with a local mock Jira server and sample data. [View a still image](docs/assets/img/readme/board.png).
+**20 seconds in Tabless.** Hold **Alt** over a card to see what depends on it. Add a personal note, then press **Ctrl+Shift+Space** to plan a follow-up.
+Try this with your own local tasks. The recording uses a mock Jira server and sample data. [View a still image](docs/assets/img/readme/board.png).
 
 ## Pick up where you left off
 
-You’re halfway through a refund bug when standup starts. You’ve compared the logs.
-You still need to send two requests in parallel. Put that step on **PAY-211**.
-It’s right there on the board when you get back.
+A customer got two refunds. You’ve checked the logs, but standup starts before you can reproduce the bug.
+Add **Send two requests at once** as the next step on **PAY-211**. When you get back, the card shows where to start.
 
 - **See what can start.** [Link the tasks](docs/TUTORIAL.md#plan-work-that-depends-on-another-task) and preview the work in order. If a meeting runs over, move the time block. The ticket’s due date stays put.
 - **Resume a review.** Leave a reply half written before a call. Pick **Resume reply** on **Today** to get back to the conversation. Check the code and decide when to send it.
-- **Keep your plan personal.** Move a card or add a private checklist. Tracker connections start read-only. You choose which actions to enable and confirm changes before they go out.
+- **Keep your plan personal.** Add a checklist or write down a hunch. Even on a task from Jira, your personal notes stay out of the tracker.
 
 [See Today](docs/assets/img/readme/today.png) · [Open the task](docs/assets/img/readme/task.png) · [Read the investigation notes](docs/assets/img/readme/knowledge.png)
 
@@ -124,7 +119,10 @@ Choose a preset or change shortcuts in **Settings → Keys**. New installs use C
 
 </details>
 
-## Connect your tools
+## Optional integrations
+
+Your board, estimates, calendar and notes work offline. If you connect Jira, GitLab or GitHub,
+access starts read-only. You choose which actions to allow for each connection.
 
 | Bring in | What you can do |
 | --- | --- |
@@ -143,8 +141,9 @@ Work locally without a Tabless account. Your tasks and notes live in `state.json
 in `attachments/`. Tabless sends no analytics. It checks GitHub for updates unless you
 [disable automatic checks](docs/DATA.md#disable-background-update-checks).
 Connected accounts, remote repositories and calendar subscriptions can refresh in the background.
+[Check network access](docs/DATA.md#check-network-access).
 
-- **Credentials.** Tracker tokens stay out of `state.json` and Git Sync. Check [where tokens live](docs/INTEGRATIONS.md#where-secrets-live) if you’re upgrading or using a temporary profile.
+- **Credentials.** Official builds save tracker tokens in the [OS credential store](docs/INTEGRATIONS.md#where-secrets-live). Tokens stay out of `state.json` and Git Sync.
 - **Moving computers.** Export a profile from **Settings → Data** and check its attachments before switching machines.
 - **Optional Git Sync.** Review the private repository and file settings before sending [all profiles and calendar data](docs/DATA.md#sync-all-profiles-with-a-private-git-repository).
 
@@ -167,7 +166,7 @@ If your organization blocks installation, ask IT for an approved build.
 [First day](docs/TUTORIAL.md) · [Keyboard](docs/HOTKEYS.md) · [Interface glossary](docs/GLOSSARY.md) ·
 [Integrations](docs/INTEGRATIONS.md) · [Data and recovery](docs/DATA.md) · [CLI](docs/CLI.md)
 
-[Build from source](docs/BUILDING.md) · [Contribute](CONTRIBUTING.md) · [Add a tracker](docs/ADD_A_TRACKER.md) ·
+[Build from source](docs/BUILDING.md) · [Measure startup and memory](docs/BUILDING.md#measure-windows-startup) · [Contribute](CONTRIBUTING.md) · [Add a tracker](docs/ADD_A_TRACKER.md) ·
 [Ask a question](https://github.com/sectapunterx/tabless/discussions/categories/q-a)
 
 To report a problem, open **Settings → Help → Report a problem**. Review the report and remove private information before sharing it.

@@ -59,8 +59,16 @@ test.describe('every guide works without scripts', () => {
         await expect(page.locator('#guides a')).toHaveCount(topics[lang].length);
         await expect(page.locator('section#guides')).toHaveAttribute('data-name', ru ? 'Примеры' : 'Guides');
         await expect(page.locator('.hero h1')).toHaveText(ru ? 'Канбан-доска для разработчика.' : 'Offline Kanban for developers.');
-        await expect(page.locator('.hero .facts')).toContainText(/C\+\+20.*Qt 6.*Electron/);
-        await expect(page.locator('.hero .privacy')).toContainText(ru ? /только для чтения.*хранилище/ : /read-only.*credential store/);
+        const tech = page.locator('.hero-copy > .facts:first-child');
+        await expect(tech).toHaveText(ru ? 'C++20 · Qt 6 · Без Electron' : 'C++20 · Qt 6 · No Electron');
+        await expect(tech).toBeInViewport({ ratio: 1 });
+        expect(await tech.evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(15);
+        const local = page.locator('.hero .sub strong');
+        await expect(local).toBeVisible();
+        await expect(local).toHaveText(ru ? 'Можно работать без аккаунта и без трекера.' : 'No account or tracker required.');
+        expect(await local.evaluate(el => Number(getComputedStyle(el).fontWeight))).toBeGreaterThanOrEqual(600);
+        await expect(page.locator('.hero')).not.toContainText(/read.only|только для чтения|токены|tokens|Jira/i);
+        await expect(page.locator('#trust')).toContainText(ru ? 'хранилище учётных данных ОС' : 'OS credential store');
         await expect(page.locator('.hero .privacy a')).toHaveAttribute('href', '#connections');
         await expect(page.locator('#connections code')).toHaveText('--no-update-check');
         await expect(page.locator('#connections a').first()).toHaveAttribute('href', /DATA\.md#check-network-access$/);

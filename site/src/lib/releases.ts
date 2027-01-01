@@ -70,6 +70,14 @@ export function versionOf(tag: string): string {
   return tag.replace(/^v/i, '');
 }
 
+// The site may ship before the desktop app. Only teach steps in the
+// dependency map after a complete, stable build with that feature exists.
+export function hasDependencyMap(release: Release | null): boolean {
+  if (!release) return false;
+  const [major, minor, patch] = versionOf(release.tag).split('.').map(Number);
+  return major > 0 || minor > 14 || (minor === 14 && patch >= 4);
+}
+
 export function formatDate(iso: string, lang: 'ru' | 'en'): string {
   return new Date(iso).toLocaleDateString(lang === 'ru' ? 'ru-RU' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 }

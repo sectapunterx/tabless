@@ -1,10 +1,10 @@
 # Tabless
 
-> A free offline Kanban board and daily planner for developers on Windows, macOS and Linux. Native C++20 and Qt 6, MIT license. Personal tasks, Markdown notes and a calendar work without an account. Optional connections bring in tickets, reviews and meetings.
+> A free offline Kanban board and daily planner for developers on Windows, macOS and Linux. Native C++20 and Qt 6, MIT license. Tasks, estimates, Markdown notes and the calendar work offline without an account or a tracker. Optional integrations bring in tickets, reviews and meetings.
 
 ## Start here
 
-- [Check network access](https://tabless.dev/#connections). Trackers start read-only. Release builds store tracker tokens in the OS credential store. Tabless checks GitHub for updates by default. Launch with `--no-update-check` to skip this check.
+- [Check network access](https://tabless.dev/#connections). If you connect a tracker, access starts read-only. Release builds store tracker tokens in the OS credential store. Tabless checks GitHub for updates by default. Launch with `--no-update-check` to skip this check.
 
 - [Latest stable release](https://github.com/sectapunterx/tabless/releases/latest) has the current tag, files, release notes and signing status. The default branch may describe a newer build.
 - [Download and verify](https://tabless.dev/download/) or [скачать на русском](https://tabless.dev/ru/download/). Use the checksums belonging to the selected release.

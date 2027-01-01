@@ -1,8 +1,11 @@
 # Tracker integrations
 
-Connect a tracker to read issues on your personal board. Start with the
-account, project and profile you want to use. Each operation that changes
-a tracker requires a separate permission and explicit confirmation.
+Trackers are optional. Your board, estimates, calendar and notes work
+offline without an account. [Start with a local task](TUTORIAL.md).
+
+If you connect a tracker, Tabless starts with read-only access. Choose
+the account, project and profile you want to use. Changes to the tracker
+require separate permission and explicit confirmation.
 
 ## Connecting a tracker (users)
 
