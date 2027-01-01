@@ -1,4 +1,5 @@
 #include "integrations/CiStatus.h"
+#include "integrations/ReadTimeout.h"
 #include "integrations/ReplyError.h"
 #include "integrations/RestIssueProvider.h"
 #include "integrations/TicketForm.h"
@@ -35,6 +36,10 @@ namespace {
 
 bool teaServer(const QString& id) {
   return id == QLatin1String("gitea") || id == QLatin1String("forgejo");
+}
+
+QString readError(QNetworkReply* reply, int status) {
+  return describeHttpError(status, reply->isOpen() ? reply->readAll() : QByteArray{}, reply->errorString());
 }
 
 QString teaRepo(const QString& site, const QString& htmlUrl, const QString& number) {
@@ -275,6 +280,12 @@ void RestIssueProvider::setConfig(const QVariantMap& cfg) {
   m_selfLogin.clear();
   ++m_configGeneration;
   ++m_reviewGeneration;
+  // In-flight callbacks belong to the previous account. A fresh pull must
+  // neither inherit its pages nor wait for a dead socket on that server.
+  m_pull = Pull{};
+  m_reviewInFlight = false;
+  m_explicitRead = false;
+  setLastRetryAfterSecs(0);
   m_reviewPolls.clear();
   m_forgeRetryAt = {};
   m_reviewTurn = 0;
@@ -533,16 +544,23 @@ void RestIssueProvider::lookUpRedmine(const QStringList& ids, int start, const Q
 }
 
 void RestIssueProvider::fetchPage() {
-  QNetworkReply* reply = m_nam->get(buildRequest(m_pull.url.toString()));
-  connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+  auto request = buildRequest(m_pull.url.toString());
+  if(canProbeChanges()) {
+    limitReadTimeout(request, m_nam);
+  }
+  QNetworkReply* reply = m_nam->get(request);
+  connect(reply, &QNetworkReply::finished, this, [this, reply, config = m_configGeneration]() {
     reply->deleteLater();
+    if(config != m_configGeneration || retired()) {
+      return;
+    }
     if(reply->error() != QNetworkReply::NoError) {
-      const int status = replyHttpStatus(reply);
+      const int status = readStatus(reply);
       // 429 is the server asking for a pause, and 5xx is it having a bad
       // moment. Both are worth waiting out; everything else (401, 404, a bad
       // query) will fail again identically, so retrying only delays the toast.
       const bool worthRetrying = status == 429 || (status >= 500 && status < 600);
-      // describeReplyError() consumes the body, so read the header first.
+      // readError() consumes the body, so read the header first.
       const QByteArray after = reply->rawHeader("Retry-After");
       const int asked = retryAfterMs(after, QDateTime::currentDateTime());
       // Retried inside the pull only when the server said when, and soon: a
@@ -553,15 +571,15 @@ void RestIssueProvider::fetchPage() {
       if(worthRetrying && serverSaidSoon && m_pull.attempt < m_desc.retry.maxRetries) {
         const int waitMs = qBound(0, asked, m_desc.retry.maxDelayMs);
         ++m_pull.attempt;
-        QTimer::singleShot(waitMs, this, [this]() {
-          if(m_pull.active) {
+        QTimer::singleShot(waitMs, this, [this, config]() {
+          if(m_pull.active && config == m_configGeneration && !retired()) {
             fetchPage();
           }
         });
         return;
       }
       recordServerDelay(reply);
-      const QString error = describeReplyError(reply);
+      const QString error = readError(reply, status);
       if(m_pull.review) {
         // A review list that fails costs only its own items: the issues and
         // the other lists still land, and the pull says it was partial.
@@ -582,6 +600,7 @@ void RestIssueProvider::fetchPage() {
         return;
       }
       m_pull.active = false;
+      setLastPullComplete(false);
       setLastRetryAfterSecs(retryAfterMs(reply->rawHeader("Retry-After"), QDateTime::currentDateTime()) / 1000);
       emit pullFailed(status, error);
       return;
@@ -1026,17 +1045,21 @@ void RestIssueProvider::probeChanges(int withinMinutes) {
   }
   url.setQuery(query);
   QNetworkRequest req = buildRequest(url.toString(QUrl::FullyEncoded));
+  limitReadTimeout(req, m_nam);
   if(!m_probeETag.isEmpty()) {
     req.setRawHeader("If-None-Match", m_probeETag);
   }
   QNetworkReply* reply = m_nam->get(req);
-  connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+  connect(reply, &QNetworkReply::finished, this, [this, reply, config = m_configGeneration]() {
     reply->deleteLater();
-    const int status = replyHttpStatus(reply);
+    if(config != m_configGeneration || retired()) {
+      return;
+    }
+    const int status = readStatus(reply);
     if(status != 304) {
       if(reply->error() != QNetworkReply::NoError) {
         const auto retry = recordServerDelay(reply);
-        emit changesProbed(false, status, static_cast<int>(retry), {}, describeReplyError(reply));
+        emit changesProbed(false, status, static_cast<int>(retry), {}, readError(reply, status));
         return;
       }
       const auto doc = QJsonDocument::fromJson(reply->readAll());
@@ -1224,6 +1247,9 @@ void RestIssueProvider::forgeBytes(const QString& path,
   req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
   req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
   const bool read = forgeRead(path, verb, body);
+  if(read && canProbeChanges()) {
+    limitReadTimeout(req, m_nam);
+  }
   if(read && verb == QByteArrayLiteral("POST")) {
     req.setAttribute(readOnlyQueryAttribute, true);
   }
@@ -1240,9 +1266,14 @@ void RestIssueProvider::forgeBytes(const QString& path,
     reply = m_nam->sendCustomRequest(req, verb, QJsonDocument(body).toJson(QJsonDocument::Compact));
   }
   const auto limited = maxBytes > 0 ? std::make_shared<LimitedDownload>(maxBytes) : nullptr;
-  connect(reply, &QNetworkReply::finished, this, [this, reply, feature, done, limited, read]() {
+  connect(reply, &QNetworkReply::finished, this, [this, reply, feature, done, limited, read, config = m_configGeneration]() {
     reply->deleteLater();
-    const int http = replyHttpStatus(reply);
+    if(read && canProbeChanges() && config != m_configGeneration) {
+      // No cross-account pagination, rate limits or health reports.
+      done({}, QStringLiteral("ci.changed"), nullptr);
+      return;
+    }
+    const int http = read ? readStatus(reply) : replyHttpStatus(reply);
     const auto retryAfter = recordServerDelay(reply);
     const bool quota = http == 403 && reply->rawHeader("X-RateLimit-Remaining") == "0";
     heap::net::FeatureGate::instance().report(feature, quota ? 429 : http, reply->url().host(), retryAfter);
@@ -1259,7 +1290,7 @@ void RestIssueProvider::forgeBytes(const QString& path,
         return;
       }
       // No response body (possibly code) in a raw diff error.
-      const auto error = limited ? describeHttpError(http, {}, reply->errorString()) : describeReplyError(reply);
+      const auto error = limited ? describeHttpError(http, {}, reply->errorString()) : readError(reply, http);
       done({}, error.isEmpty() ? QStringLiteral("ci.invalid") : error, reply);
       return;
     }
@@ -1592,19 +1623,25 @@ void RestIssueProvider::refreshReviewCi(const ExternalTask& review, bool watch, 
   m_explicitRead = true;
   QElapsedTimer elapsed;
   elapsed.start();
-  readReviewCi(review, [this, watch, done, generation, elapsed, url = review.url](const ExternalTask& result, const QString& error) {
-    m_explicitRead = false;
-    if(m_pull.active || generation != m_reviewGeneration || retired()) {
-      done({}, QStringLiteral("ci.changed"));
-      return;
-    }
-    recordReviewPoll(url, result, error, elapsed.elapsed());
-    if(error.isEmpty()) {
-      rememberReviewCi(result, watch);
-    }
-    emit reviewPollingChanged();
-    done(result, error);
-  });
+  readReviewCi(review,
+               [this, watch, done, generation, elapsed, url = review.url, config = m_configGeneration](const ExternalTask& result,
+                                                                                                       const QString& error) {
+                 if(config != m_configGeneration) {
+                   done({}, QStringLiteral("ci.changed"));
+                   return;
+                 }
+                 m_explicitRead = false;
+                 if(m_pull.active || generation != m_reviewGeneration || retired()) {
+                   done({}, QStringLiteral("ci.changed"));
+                   return;
+                 }
+                 recordReviewPoll(url, result, error, elapsed.elapsed());
+                 if(error.isEmpty()) {
+                   rememberReviewCi(result, watch);
+                 }
+                 emit reviewPollingChanged();
+                 done(result, error);
+               });
 }
 
 // GitLab's /issues doesn't change when someone requests my review. Use
@@ -1638,7 +1675,11 @@ void RestIssueProvider::probeReviewList() {
               "GET",
               {},
               heap::net::features::live(id()),
-              [this, role, generation = m_reviewGeneration](const QJsonValue& value, const QString& error, const QNetworkReply* reply) {
+              [this, role, generation = m_reviewGeneration, config = m_configGeneration](
+                  const QJsonValue& value, const QString& error, const QNetworkReply* reply) {
+                if(config != m_configGeneration) {
+                  return;
+                }
                 m_roleInFlight = false;
                 if(retired() || generation != m_reviewGeneration || m_pull.active) {
                   return;
@@ -1694,7 +1735,10 @@ void RestIssueProvider::probeReview() {
   m_reviewInFlight = true;
   QElapsedTimer elapsed;
   elapsed.start();
-  readReviewCi(before, [this, before, generation, elapsed](const ExternalTask& task, const QString& error) {
+  readReviewCi(before, [this, before, generation, elapsed, config = m_configGeneration](const ExternalTask& task, const QString& error) {
+    if(config != m_configGeneration) {
+      return;
+    }
     m_reviewInFlight = false;
     if(m_pull.active || generation != m_reviewGeneration || retired()) {
       return;
@@ -1728,8 +1772,8 @@ void RestIssueProvider::nextCi() {
   }
   QElapsedTimer elapsed;
   elapsed.start();
-  readReviewCi(t, [this, i, elapsed](const ExternalTask& task, const QString& error) {
-    if(!m_pull.active || retired()) {
+  readReviewCi(t, [this, i, elapsed, config = m_configGeneration](const ExternalTask& task, const QString& error) {
+    if(!m_pull.active || config != m_configGeneration || retired()) {
       return;
     }
     recordReviewPoll(m_pull.ciTasks.at(i).url, task, error, elapsed.elapsed());
@@ -1892,21 +1936,35 @@ void RestIssueProvider::readReviewCi(ExternalTask task, const CiResult& done) {
             done({}, err.isEmpty() ? QStringLiteral("ci.invalid") : err);
             return;
           }
+          const auto complete = [task, head, runs, done](const QString& pipeline, const QString& error) {
+            if(!error.isEmpty()) {
+              done({}, error);
+              return;
+            }
+            auto updated = task;
+            setCiDetails(updated.details, pipeline, task.url + QStringLiteral("/checks"), head, {}, head, head);
+            updated.details.insert(QStringLiteral("ciAttempt"), heap::ci::githubAttempt(runs));
+            done(updated, {});
+          };
+          // A failed check is conclusive only after every page has been
+          // validated. No commit status can override it, even on a mixed run.
+          const auto checks = heap::ci::githubState(runs, {});
+          if(checks == QLatin1String("failed")) {
+            complete(checks, {});
+            return;
+          }
           forgeRequest(
-              base + QStringLiteral("/status"), "GET", {}, feature, [task, head, runs, done](const QJsonValue& result, const QString& err) {
+              base + QStringLiteral("/status"), "GET", {}, feature, [runs, checks, complete](const QJsonValue& result, const QString& err) {
                 const auto status = result.toObject();
                 const auto combined = status.value(QStringLiteral("statuses")).toArray().isEmpty()
                                           ? QString()
                                           : status.value(QStringLiteral("state")).toString();
-                const auto state = heap::ci::githubState(runs, combined);
+                const auto state = combined.isEmpty() ? checks : heap::ci::githubState(runs, combined);
                 if(state != QLatin1String("failed") && (!err.isEmpty() || !status.value(QStringLiteral("statuses")).isArray())) {
-                  done({}, err.isEmpty() ? QStringLiteral("ci.invalid") : err);
+                  complete({}, err.isEmpty() ? QStringLiteral("ci.invalid") : err);
                   return;
                 }
-                auto updated = task;
-                setCiDetails(updated.details, state, task.url + QStringLiteral("/checks"), head, {}, head, head);
-                updated.details.insert(QStringLiteral("ciAttempt"), heap::ci::githubAttempt(runs));
-                done(updated, {});
+                complete(state, {});
               });
         });
       });
@@ -2335,12 +2393,19 @@ void RestIssueProvider::withSelfLogin(const std::function<void(const QString&, i
     done(m_selfLogin, 200, QString());
     return;
   }
-  QNetworkReply* reply = m_nam->get(buildRequest(resolvedBaseUrl() + m_desc.selfUserPath));
-  connect(reply, &QNetworkReply::finished, this, [this, reply, done]() {
+  auto request = buildRequest(resolvedBaseUrl() + m_desc.selfUserPath);
+  if(canProbeChanges()) {
+    limitReadTimeout(request, m_nam);
+  }
+  QNetworkReply* reply = m_nam->get(request);
+  connect(reply, &QNetworkReply::finished, this, [this, reply, done, config = m_configGeneration]() {
     reply->deleteLater();
+    if(config != m_configGeneration || retired()) {
+      return;
+    }
     if(reply->error() != QNetworkReply::NoError) {
-      const int status = replyHttpStatus(reply);
-      done(QString(), status, describeReplyError(reply));
+      const int status = readStatus(reply);
+      done(QString(), status, readError(reply, status));
       return;
     }
     m_selfLogin = QJsonDocument::fromJson(reply->readAll()).object().value(m_desc.selfLoginKey).toString();

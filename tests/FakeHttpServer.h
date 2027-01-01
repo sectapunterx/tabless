@@ -30,6 +30,7 @@ class FakeHttpServer {
     QByteArray body = "{}";
     QList<QPair<QByteArray, QByteArray>> headers;  // extra response headers (e.g. Mattermost's "Token")
     bool omitLength = false;                       // rely on Connection: close to delimit a streamed response
+    bool stall = false;                            // withhold the body (and headers for status 0) without closing
   };
 
   // One request as the server received it. Header names are lower-cased.
@@ -200,7 +201,9 @@ class FakeHttpServer {
 
     const Response r = responseFor(req);
     if(r.status == 0) {
-      sock->disconnectFromHost();
+      if(!r.stall) {
+        sock->disconnectFromHost();
+      }
       return;
     }
     QByteArray out = "HTTP/1.1 " + QByteArray::number(r.status) + " " + reason(r.status) + "\r\n";
@@ -212,6 +215,10 @@ class FakeHttpServer {
       out += "Content-Length: " + QByteArray::number(r.body.size()) + "\r\n";
     }
     out += "Connection: close\r\n\r\n";
+    if(r.stall) {
+      sock->write(out);
+      return;
+    }
     out += r.body;
     sock->write(out);
     sock->flush();
