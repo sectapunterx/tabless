@@ -18,6 +18,7 @@
 #include "storage/Attachments.h"
 
 #include <QBuffer>
+#include <QByteArrayView>
 #include <QClipboard>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -152,6 +153,7 @@ QString decodeText(const QByteArray& bytes, std::optional<TextEncoding> encoding
     return text;
   }
   // Old text exports without a BOM can use the system code page.
+  text.clear();
   QStringDecoder system(QStringDecoder::System);
   return system.decode(bytes);
 }
@@ -238,21 +240,41 @@ QString logPreview(QFile& file, const QString& gap, bool& clipped) {
   if(file.error() != QFile::NoError) {
     return {};
   }
+  QStringView prefix(start);
+  QStringView suffix(end);
   if(split) {
-    if(end.endsWith(QLatin1Char('\n'))) {
-      end.chop(1);
+    // Find only the visible boundaries. With short lines a 256 KiB sample
+    // can contain far more records than the two excerpts will show.
+    if(suffix.endsWith(QLatin1Char('\n'))) {
+      suffix.chop(1);
     }
-    start = start.section(QLatin1Char('\n'), 0, kLines / 2 - 1);
-    if(end.count(QLatin1Char('\n')) >= kLines / 2) {
-      end = end.section(QLatin1Char('\n'), -kLines / 2);
+    qsizetype front = -1;
+    for(qsizetype i = 0; i < kLines / 2; ++i) {
+      front = prefix.indexOf(QLatin1Char('\n'), front + 1);
+      if(front < 0) {
+        break;
+      }
+    }
+    if(front >= 0) {
+      prefix = prefix.left(front);
+    }
+    qsizetype back = suffix.size();
+    for(qsizetype i = 0; i < kLines / 2; ++i) {
+      back = suffix.left(back).lastIndexOf(QLatin1Char('\n'));
+      if(back < 0) {
+        break;
+      }
+    }
+    if(back >= 0) {
+      suffix = suffix.sliced(back + 1);
     }
   }
   clipped = split;
-  const auto block = [&](const QString& text) {
+  const auto block = [&](QStringView text) {
     QString preview;
     preview.reserve(text.size());
     bool first = true;
-    for(const QStringView line : QStringView(text).tokenize(QLatin1Char('\n'))) {
+    for(const QStringView line : text.tokenize(QLatin1Char('\n'))) {
       if(!first) {
         preview += QLatin1Char('\n');
       }
@@ -267,9 +289,9 @@ QString logPreview(QFile& file, const QString& gap, bool& clipped) {
         preview += line.right(n - (line.at(line.size() - n).isLowSurrogate() ? 1 : 0));
       }
     }
-    return heap::md::logMarkdown(preview, true);
+    return heap::md::logMarkdown(std::move(preview), true);
   };
-  const QString first = block(start);
+  const QString first = block(prefix);
   if(first.isEmpty()) {
     return {};
   }
@@ -277,7 +299,7 @@ QString logPreview(QFile& file, const QString& gap, bool& clipped) {
   if(!split) {
     return clipped ? first + marker : first;
   }
-  const QString last = block(end);
+  const QString last = block(suffix);
   return last.isEmpty() ? first + marker : first + marker + QStringLiteral("\n\n") + last;
 }
 
@@ -915,6 +937,83 @@ QVariantMap AppController::findTextWindow(const QString& text, const QString& qu
 
 namespace {
 
+// Keep one decoded snapshot for searching and bookmarks. Holding the entire
+// input alongside it used to cost another 100 MiB for a full-sized log.
+constexpr qsizetype kTextChunk = 256 * 1024;
+
+std::optional<QString> readAttachmentText(QFile& file, const QString& id, bool verify, bool ru, QVariantMap& info) {
+  const qint64 size = file.size();
+  const auto failed = [&]() -> std::optional<QString> {
+    info["error"] = file.error() == QFileDevice::NoError ? att::errorText(att::AddResult::Unreadable, id, ru) : file.errorString();
+    return std::nullopt;
+  };
+  if(size > att::kMaxFileBytes) {
+    info["error"] = att::errorText(att::AddResult::TooLarge, id, ru);
+    return std::nullopt;
+  }
+  if(size < 0) {
+    return failed();
+  }
+  if(size > kTextChunk) {
+    std::optional<QCryptographicHash> hash;
+    if(verify) {
+      hash.emplace(QCryptographicHash::Sha256);
+    }
+    const auto codec = QStringConverter::encodingForData(file.peek(4)).value_or(QStringConverter::Utf8);
+    const bool utf32 = codec == QStringConverter::Utf32LE || codec == QStringConverter::Utf32BE;
+    const int unit = codec == QStringConverter::Utf8 ? 1 : (utf32 ? 4 : 2);
+    // At most one UTF-16 unit per UTF-8 byte or two per UTF-32 character.
+    // Include space for a code point carried across a buffer boundary.
+    QString text;
+    text.reserve(size / std::min(unit, 2) + 8);
+    QStringDecoder decoder(codec);
+    QByteArray buffer(kTextChunk, Qt::Uninitialized);
+    qint64 left = size;
+    while(left > 0) {
+      const auto count = file.read(buffer.data(), std::min<qint64>(left, buffer.size()));
+      if(count <= 0) {
+        return failed();
+      }
+      const QByteArrayView bytes(buffer.constData(), count);
+      if(hash) {
+        hash->addData(bytes);
+      }
+      text += decoder.decode(bytes);
+      left -= count;
+      if(decoder.hasError()) {
+        break;
+      }
+    }
+    // Stateful decoders can retain a partial character at EOF. Finish with
+    // one complete NUL, never appended to the displayed text. A clean stream
+    // has exactly that one character left to decode.
+    const QString tail = decoder.decode(QByteArrayView("\0\0\0\0", unit));
+    if(left == 0 && !decoder.hasError() && tail.size() == 1 && tail.front() == QChar::Null && size % unit == 0) {
+      if(file.error() != QFileDevice::NoError || !file.atEnd()) {
+        return failed();
+      }
+      if(hash && att::idFor(hash->result(), id) != id) {
+        info["sourceChanged"] = true;
+      }
+      return text;
+    }
+    // Invalid UTF-8 without a BOM can be a legacy system code page. Drop
+    // the partial snapshot and use the exact same whole-file fallback as
+    // the importer, including its treatment of malformed wide characters.
+    if(!file.seek(0)) {
+      return failed();
+    }
+  }
+  const auto bytes = file.read(size);
+  if(bytes.size() != size || !file.atEnd() || file.error() != QFileDevice::NoError) {
+    return failed();
+  }
+  if(verify && att::idFor(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256), id) != id) {
+    info["sourceChanged"] = true;
+  }
+  return decodeText(bytes);
+}
+
 att::AttachmentPages readAttachment(const QString& dir, const QString& id, bool ru, bool verify = false) {
   att::AttachmentPages pages;
   auto& out = pages.info;
@@ -943,20 +1042,16 @@ att::AttachmentPages readAttachment(const QString& dir, const QString& id, bool 
       out["error"] = f.errorString();
       return pages;
     }
-    const auto bytes = f.read(att::kMaxFileBytes);
-    if(!f.atEnd() || f.error() != QFileDevice::NoError) {
-      out["error"] = f.error() != QFileDevice::NoError ? f.errorString() : att::errorText(att::AddResult::TooLarge, id, ru);
+    auto text = readAttachmentText(f, id, verify, ru, out);
+    if(!text) {
       return pages;
     }
-    if(verify && att::idFor(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256), id) != id) {
-      out["sourceChanged"] = true;
-    }
-    auto text = decodeText(bytes);
-    const auto log = kind == FileKind::Log || heap::md::looksLikeLog(text.left(128LL * 1024));
+    // Detection already inspects a bounded view of the first records.
+    const auto log = kind == FileKind::Log || heap::md::looksLikeLog(*text);
     if(log) {
-      heap::terminal::stripFormatting(text);
+      heap::terminal::stripFormatting(*text);
     }
-    pages.setText(std::move(text), log);
+    pages.setText(std::move(*text), log);
   }
   return pages;
 }
