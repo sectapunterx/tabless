@@ -46,6 +46,18 @@ SmallDialog {
     readonly property bool epic: root.details.isEpic === true || IssueKind.kind(root.issue.issueType) === "epic"
     readonly property bool subtask: root.details.isSubtask === true || IssueKind.kind(root.issue.issueType) === "subtask"
     readonly property bool canCreate: root.loaded && !root.subtask && !root.pending && root.source.write === true
+    readonly property var access: {
+        if (!root.taskId) return {};
+        if (root.loaded && !root.subtask) return IntegrationActivity.creationAccess(AppController, root.source);
+        if (root.source.key) return {};
+        const account = AppController.taskTrackerConnection(root.taskId);
+        if (account.missing) return {text:I18n.t(account.noSource ? "access.noSource" : "access.original").arg("Jira"), noSource:account.noSource};
+        const row = IntegrationActivity.sourceRow(AppController, "jira", account);
+        if (row) return {text:IntegrationActivity.connectionReason(row, "Jira"), row:row};
+        const pause = IntegrationActivity.postingPause(AppController, "jira", false);
+        if (pause) return {text:IntegrationActivity.pauseReason(pause, "Jira"), row:"int-card-jira"};
+        return {text:I18n.t("ticketForm.connection")};
+    }
     readonly property string url: String(root.issue.url || "")
     readonly property string newLabel: I18n.t(root.epic ? "ticketForm.createInEpic" : "ticketForm.createChild")
 
@@ -86,7 +98,7 @@ SmallDialog {
         root.feedback = "";
         root.loaded = false;
         if (!root.current()) {
-            root.feedback = I18n.t("ticketForm.connection");
+            root.feedback = root.access.text || I18n.t("ticketForm.connection");
             return;
         }
         const request = String(Date.now());
@@ -203,6 +215,17 @@ SmallDialog {
             root.read();
         }
     }
+    Text {
+        objectName: "related-create-hint"
+        Layout.fillWidth: true
+        visible: root.loaded && !!root.access.text && !root.showingFields
+        text: root.access.text || ""
+        textFormat: Text.PlainText
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
+        color: Theme.textMuted
+        wrapMode: Text.Wrap
+    }
     SelectableText {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
@@ -224,7 +247,7 @@ SmallDialog {
         },
         PillButton {
             objectName: "related-browser"
-            visible: !!root.url && AppController.isSafeLink(root.url)
+            visible: !!root.url && !root.access.noSource && AppController.isSafeLink(root.url)
             text: I18n.t("relations.openInTracker").arg("Jira") + " ↗"
             onClicked: AppController.openExternalLink(root.url)
         },
@@ -236,12 +259,14 @@ SmallDialog {
         },
         PillButton {
             objectName: "related-permissions"
-            visible: root.loaded && !root.subtask && !root.source.write
-            text: I18n.t("ticketForm.configureCreate")
+            visible: !!root.access.row && !root.pending && !root.showingFields
+            text: root.access.row === "int-write-create-jira" ? I18n.t("ticketForm.configureCreate")
+                : IntegrationActivity.connectionAction(root.access.row || "")
             onClicked: {
-                if (!root.current()) return;
+                const row = root.access.row;
+                if (!row || root.profileId !== AppController.activeProfileId || (root.source.key && !root.current())) return;
                 root.close();
-                AppController.trackerSettingsRequested("jira", "int-write-create-jira");
+                AppController.trackerSettingsRequested("jira", row);
             }
         },
         PillButton {

@@ -92,18 +92,20 @@ QQC.Popup {
     readonly property bool postingOff: !target.canComment && !(root.editing && root.decisionText)
     readonly property bool decisionsOff: !target.canReview && !root.editing && !root.draftsOpen
     readonly property string trackerName: String((AppController.providerBadges[root.target.provider] || {}).name || root.target.provider || "")
-    readonly property var postingPause: root.visible && !root.target.writeAvailable
+    readonly property var offlineAccount: root.visible && !root.target.writeAvailable && !root.target.canReadCi
+        ? IntegrationActivity.reviewAccount(root.taskId, root.target.provider || "") : ({})
+    readonly property var postingPause: root.visible && !root.target.writeAvailable && !root.offlineAccount.missing
         ? IntegrationActivity.postingPause(AppController, root.target.provider || "", true) : null
     readonly property string readReason: {
         if (!root.trackerName) return I18n.t("review.draftsLocal");
         if (root.moved) return I18n.t("review.changed");
-        if (root.postingPause) return IntegrationActivity.postingPauseText(root.postingPause, root.trackerName);
+        if (root.offlineAccount.missing) return I18n.t(root.offlineAccount.noSource ? "review.noSource" : "review.localCopy").arg(root.trackerName);
         if (root.localOnly && root.target.connected && !root.target.open) return I18n.t("local.draft.closedReview");
+        if (root.postingPause) return IntegrationActivity.postingPauseText(root.postingPause, root.trackerName);
         if (!root.target.writeAvailable) {
-            const row = IntegrationActivity.connectionRow(AppController, root.target.provider, false);
-            if (row.startsWith("int-enable-")) return I18n.t("local.draft.disabled").arg(root.trackerName);
-            if (row.startsWith("int-profile-")) return I18n.t("local.draft.otherProfile").arg(root.trackerName);
-            return I18n.t("review.localCopy").arg(root.trackerName);
+            const row = IntegrationActivity.sourceRow(AppController, root.target.provider, root.offlineAccount);
+            return row ? IntegrationActivity.connectionReason(row, root.trackerName) + " " + I18n.t("local.draft.stays")
+                       : I18n.t("review.localCopy").arg(root.trackerName);
         }
         if (root.editing || root.draftsOpen) return I18n.t("review.localOnly");
         if (root.readOnly) return I18n.t("review.readOnly");
@@ -119,7 +121,7 @@ QQC.Popup {
         root.source, target.account, target.site
     ].filter(Boolean).join(" · ")
     readonly property string revision: [target.branch, version.target || target.targetBranch].filter(Boolean).join(" → ")
-    readonly property string identity: [target.profileName, target.account, target.url, root.head || target.head]
+    readonly property string identity: [target.profileName, target.account, root.offlineAccount.noSource ? "" : target.url, root.head || target.head]
         .filter(Boolean).join(" · ")
     property string section: "files"
     property bool ciOpen: false
@@ -270,8 +272,8 @@ QQC.Popup {
         const live = AppController.reviewTarget(point.taskId);
         if (!point.address || live.returnAddress !== point.address || !live.connected || !live.open) return;
         const fromCode = !!point.lineDiscussion && point.inThread && point.head === live.head;
-        root.start(point.taskId, fromCode ? "" : point.thread, false, point.inThread && !fromCode);
-        if (!root.visible) return;
+        root.start(point.taskId, fromCode ? "" : point.thread || "", !!point.ci, !!point.inThread && !fromCode);
+        if (point.ci || !root.visible) return;
         if (point.drafts) { root.showDrafts(point.savedThread || ""); return; }
         if (point.inThread && !fromCode) {
             if (point.composing && root.thread.reply === true) root.editHere();
@@ -1373,7 +1375,7 @@ QQC.Popup {
             }
             IconButton {
                 objectName: "review-open-external"
-                visible: !root.draftsOpen && !!root.target.url && root.availableWidth >= Theme.px(540)
+                visible: !root.draftsOpen && !root.offlineAccount.noSource && !!root.target.url && root.availableWidth >= Theme.px(540)
                 label: I18n.t("review.openExternal") + "\n" + root.target.url
                 restColor: "transparent"
                 border.width: 0
@@ -1420,7 +1422,8 @@ QQC.Popup {
             }
             PillButton {
                 small: true
-                visible: !root.ciOpen && !root.draftsOpen && !root.localOnly
+                objectName: "review-refresh"
+                visible: !root.ciOpen && !root.draftsOpen && !root.localOnly && !root.offlineAccount.missing
                 enabled: !root.busy
                 text: "↻"
                 Accessible.name: I18n.t("review.refresh")
@@ -1605,6 +1608,14 @@ QQC.Popup {
                 sourceComponent: TaskCiPanel {
                     inspectFailure: true
                     taskId: root.taskId
+                    onAccessRequested: row => {
+                        const window = root.hostWindow;
+                        if (!root.ciOpen || root.target.key !== root.targetKey || !window || !window.configureReviewAccess) return;
+                        window.configureReviewAccess(root, {
+                            taskId:root.taskId, address:root.target.returnAddress, provider:root.target.provider,
+                            ci:true, focusName:row
+                        });
+                    }
                 }
             }
         }

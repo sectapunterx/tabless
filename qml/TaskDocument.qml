@@ -154,12 +154,26 @@ FocusScope {
     readonly property bool _canEdit: root._isTicket && !root._trackerOff && root._rev >= 0
                                      && AppController.appSettingsJson.length >= 0
                                      && root.trackerApi.canEditTrackerContent(root.taskId)
-    // Field editing and comment posting have separate permissions.
-    readonly property bool _editHint: root._isTicket && !root._trackerOff && !root._canEdit && root._connection.active !== false
-                                      && !root._ticket.gone && !root._ticket.outOfScope
-                                      && AppController.appSettingsJson.length >= 0
-                                      && root.trackerApi.trackerCanEditContent(root._provider)
-                                      && !root.trackerApi.trackerContentWriteEnabled(root._provider)
+    // Field editing, moving a card and posting a comment have separate grants.
+    readonly property var _fieldAccess: {
+        if (!root._isTicket || root._canEdit) return {};
+        const provider = root._provider;
+        const name = root._trackerName;
+        if (root._connection.noSource) return {text: I18n.t("taskdoc.noSource"), detail: I18n.t("access.noSource").arg(name)};
+        if (root._connection.missing) return {text: I18n.t("taskdoc.copy"), detail: I18n.t("access.original").arg(name)};
+        if (root._trackerOff) return {text: I18n.t("taskdoc.edit.trackerOff").arg(name), row: "int-enable-" + provider};
+        if (root._ticket.gone) return {text: I18n.t("taskdoc.notFound"), detail: I18n.t("taskcard.gone.tip")};
+        if (root._ticket.outOfScope) return {text: I18n.t("taskdoc.outside"), detail: I18n.t("ticket.lockOutside")};
+        if (root._ticket.review || !root.trackerApi.trackerCanEditContent(provider))
+            return {text: I18n.t("taskdoc.editAtSource").arg(name)};
+        const route = IntegrationActivity.sourceRow(root.trackerApi, provider, root._connection);
+        if (route) return {text: IntegrationActivity.connectionReason(route, name), row: route};
+        const pause = IntegrationActivity.postingPause(root.trackerApi, provider, false);
+        if (pause) return {text: I18n.t("taskdoc.editPaused"), detail: IntegrationActivity.pauseReason(pause, name), row: "int-card-" + provider};
+        if (AppController.appSettingsJson.length >= 0 && !root.trackerApi.trackerContentWriteEnabled(provider))
+            return {text: I18n.t("taskdoc.edit.hint"), detail: I18n.t("settings.trk.writeContent"), row: "int-write-content-" + provider};
+        return {text: I18n.t("taskdoc.checkSource").arg(name)};
+    }
     readonly property var _clStatuses: root._canEdit && root._rev >= 0 ? root.trackerApi.smartChecklistStatuses(root.taskId) : []
 
     property bool descEditing: false
@@ -1362,11 +1376,9 @@ FocusScope {
     function toggleFull() { root.full = !root.full; }
     // The UI settings, read where a binding needs them and written whole.
     readonly property var hostWindow: root.Window.window
-    function openPermissions(kind) {
-        const window = root.hostWindow;
-        if (window && window.openSettingsItem && root._provider)
-            window.openSettingsItem({section:"integrations", objectName:"int-card-" + root._provider,
-                                     focusName:"int-write-" + kind + "-" + root._provider});
+    function openFieldSettings() {
+        if (root._fieldAccess.row && root._provider && !root._canEdit)
+            AppController.trackerSettingsRequested(root._provider, root._fieldAccess.row);
     }
     function _settings() {
         return AppController.appSettings;
@@ -1715,7 +1727,8 @@ FocusScope {
             default: return I18n.t("taskdoc.back");
             }
         }
-        readonly property string externalUrl: String(root._ticket.url || root.task.externalUrl || "")
+        readonly property string sourceAddress: String(root._ticket.url || root.task.externalUrl || "")
+        readonly property string externalUrl: root._connection.noSource ? "" : sourceAddress
         Rectangle { anchors.bottom: parent.bottom; x: navRow.x; width: navRow.width; height: 1; color: Theme.border }
         RowLayout {
             id: navRow
@@ -2169,7 +2182,7 @@ FocusScope {
                                 objectName: "task-doc-status"
                                 tone: Style.fills ? Theme.accent : "transparent"
                                 key: root._key(I18n.t(root._isTicket ? "ticket.myColumn" : "taskdoc.prop.status"))
-                                hint: IntegrationActivity.columnHint(root._ticket)
+                                hint: IntegrationActivity.columnHint(root._ticket, root._connection)
                                 value: root._statusName(root.task.status || "")
                                 ring: AppController.statusCategory(root.task.status || "")
                                 onClicked: {
@@ -2695,7 +2708,7 @@ FocusScope {
                             objectName: "task-doc-account"
                             parent: root._connection.active ? trackerFields : docContent
                             Layout.fillWidth: true
-                            visible: root._isTicket && !!root._connection.label
+                            visible: root._isTicket && !!root._connection.label && !root._connection.missing
                             textFormat: Text.PlainText
                             wrapMode: Text.Wrap
                             font.family: Theme.fontUi
@@ -2778,8 +2791,7 @@ FocusScope {
                                     Layout.minimumWidth: 0
                                     textFormat: Text.PlainText
                                     text: {
-                                        if (root._editHint) return I18n.t("taskdoc.edit.hint");
-                                        if (!root._canEdit) return I18n.t("taskdoc.readOnly");
+                                        if (!root._canEdit) return root._fieldAccess.text || "";
                                         if (editNote.kind.length > 0) return String(root._editNote.text || "");
                                         if (editNote.sending) return I18n.t("taskdoc.edit.sending").arg(root._trackerName);
                                         if (titleField.activeFocus) return I18n.t("taskdoc.edit.titleKeys").arg(root._trackerName);
@@ -2788,16 +2800,17 @@ FocusScope {
                                     }
                                     wrapMode: Text.Wrap
                                     // A refused edit is the one that asks for action.
-                                    color: editNote.kind === "bad" ? Theme.warning : root._editHint ? Theme.link : Theme.textMuted
+                                    color: editNote.kind === "bad" ? Theme.warning : root._fieldAccess.row ? Theme.link : Theme.textMuted
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsSm
-                                    font.underline: root._editHint
+                                    font.underline: !!root._fieldAccess.row
                                     ClickArea {
                                         id: editRights
                                         objectName: "task-doc-edit-settings"
-                                        enabled: root._editHint
-                                        label: I18n.t("review.permissions")
-                                        onActivated: root.openPermissions("content")
+                                        enabled: !!root._fieldAccess.row
+                                        label: editNote.text
+                                        tip: root._fieldAccess.detail || IntegrationActivity.connectionAction(root._fieldAccess.row || "")
+                                        onActivated: root.openFieldSettings()
                                     }
                                 }
                                 // The tracker switched off in Settings: said instead.
@@ -2807,10 +2820,17 @@ FocusScope {
                                     textFormat: Text.PlainText
                                     Layout.minimumWidth: 0
                                     wrapMode: Text.Wrap
-                                    text: I18n.t("taskdoc.edit.trackerOff").arg(root._trackerName)
-                                    color: Theme.textMuted
+                                    text: root._fieldAccess.text || ""
+                                    color: root._fieldAccess.row ? Theme.link : Theme.textMuted
                                     font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsXs
+                                    font.pixelSize: Theme.fsSm
+                                    font.underline: !!root._fieldAccess.row
+                                    ClickArea {
+                                        objectName: "task-doc-enable-tracker"
+                                        enabled: !!root._fieldAccess.row
+                                        label: I18n.t("access.syncSettings")
+                                        onActivated: root.openFieldSettings()
+                                    }
                                 }
                                 // Why it takes no typing (APP-313), in the tip of
                                 // the mark (APP-314) — while it takes none.
@@ -3323,7 +3343,7 @@ FocusScope {
                             // the diff. Jira comments on a linked task stay separate.
                             property int choice: -1
                             readonly property bool sameReview: !!root._ticket.review && threadsPanel.liveReview
-                                && !!sheetHeader.externalUrl && sheetHeader.externalUrl === String(threadsPanel.target.url || "")
+                                && !!sheetHeader.sourceAddress && sheetHeader.sourceAddress === String(threadsPanel.target.url || "")
                             Layout.fillWidth: true
                             // Keep permission setup, read errors and old drafts reachable
                             // without reserving empty space on unsupported tickets.
@@ -3351,7 +3371,7 @@ FocusScope {
                                     root.revealInput(commentDraft.editor)
                                 entryHost: commentsSection.width >= Theme.px(470) ? draftButtonHost : null
                                 providerId: root._ticket.provider || ""
-                                inactive: root._connection.active === false
+                                account: root._connection
                                 review: !!root._ticket.review
                                 gone: !!root._ticket.gone
                                 outsideFilter: !!root._ticket.outOfScope
@@ -3534,7 +3554,7 @@ FocusScope {
                     target: threadsPanel.target
                     taskId: root.taskId
                     localBranchName: String(root.task.branch || "")
-                    linkInHeader: commentsSection.sameReview && externalButton.visible
+                    linkInHeader: commentsSection.sameReview && (externalButton.visible || !!root._connection.noSource)
                     ciText: root._ciState === "unknown" ? I18n.t("ci.short.pending")
                           : root._ciState ? I18n.t("ci.state." + root._ciState) : ""
                     ciState: root._ciState
@@ -3567,7 +3587,7 @@ FocusScope {
                     }
                     PillButton {
                         objectName: "task-doc-all-fields"
-                        visible: relations.jira
+                        visible: relations.jira && !relations.localCopy
                         small: true
                         text: I18n.t("ticketForm.issueFields")
                         onClicked: relations.viewFields(root.task)
@@ -3690,6 +3710,9 @@ FocusScope {
                 }
                 TaskCiPanel {
                     id: taskCi
+                    onAccessRequested: row => {
+                        if (taskCi.target.provider) AppController.trackerSettingsRequested(taskCi.target.provider, row);
+                    }
                     summaryInEntry: threadsPanel.liveReview
                     Layout.fillWidth: true
                     taskId: root.taskId
@@ -3786,6 +3809,7 @@ FocusScope {
             // Links drawn by hand (APP-240): only while there are any.
             TaskRelations {
                 id: relations
+                localCopy: !!root._connection.missing
                 Layout.fillWidth: true
                 Layout.bottomMargin: Theme.sp3xl
                 taskId: root.taskId
@@ -3974,7 +3998,7 @@ FocusScope {
             onTriggered: if (actionsMenu.current()) AppController.openTaskExternal(root.taskId)
         }
         AppMenuItem {
-            visible: relations.jira
+            visible: relations.jira && !relations.localCopy
             height: visible ? implicitHeight : 0
             text: I18n.t("ticketForm.issueFields")
             onTriggered: if (actionsMenu.current()) relations.viewFields(root.task)
@@ -4569,8 +4593,11 @@ FocusScope {
         }
         ClickArea {
             id: whyCA
-            label: I18n.t("taskdoc.fromTracker.readOnly").arg(root._badge.name || root._ticket.provider || "")
-            onActivated: if (root._editHint) root.openPermissions("content")
+            label: root._fieldAccess.detail || I18n.t("taskdoc.fromTracker.readOnly").arg(root._trackerName)
+            onActivated: {
+                if (root._fieldAccess.row) root.openFieldSettings();
+                else QQC.ToolTip.show(label, 6000);
+            }
         }
         // The first tracker text opened (coach mark): whose text this is,
         // then where the user's own goes.
@@ -4617,7 +4644,7 @@ FocusScope {
         Keys.onTabPressed: (e) => { root._tabWithin(true); e.accepted = true; }
         Keys.onBacktabPressed: (e) => { root._tabWithin(false); e.accepted = true; }
         text: I18n.t(IntegrationActivity.taskCompletionKey(root.task, root._done, false))
-        actionHint: root._isTicket ? text + "\n" + IntegrationActivity.columnHint(root._ticket) : ""
+        actionHint: root._isTicket ? text + "\n" + IntegrationActivity.columnHint(root._ticket, root._connection) : ""
         enabled: !root._statusLock
         shortcutId: "task.done"
         keyHint: root._sideShown || root._lineWidth >= Theme.px(224) ? root._keyOf("task.done") : ""

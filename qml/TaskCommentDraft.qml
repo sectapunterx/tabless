@@ -15,7 +15,8 @@ ColumnLayout {
     property int rev: 0
     property string trackerName: ""
     property string providerId: ""
-    property bool inactive: false
+    property var account: ({})
+    readonly property bool inactive: root.account.active === false
     property bool review: false
     property bool gone: false
     property bool outsideFilter: false
@@ -34,28 +35,28 @@ ColumnLayout {
         && !root.inactive && !root.unavailable && root.api.canPostTicketComment(root.taskId)
     readonly property bool configurable: (AppController.providerBadges[root.providerId] || {}).writesComments === true
     readonly property var _config: root.api ? (root.api.appSettings.integrations || {})[root.providerId] || ({}) : ({})
-    // Permission alone cannot reopen a closed review or bring a filtered ticket back.
-    readonly property string _settingsRow: {
-        if (!root.configurable || !root.api || root.writable || root.sending) return "";
-        if (root.unavailable && !root.inactive) return "";
-        if (root._pause || !root._config.connected) return "int-card-" + root.providerId;
-        return IntegrationActivity.connectionRow(root.api, root.providerId, root.inactive)
-            || (root._config.writeComments === true ? "" : "int-write-comments-" + root.providerId);
-    }
-    readonly property var _pause: root.api && root.taskId && root._config.connected && root.configurable && !root.unavailable && !root.inactive
-        && !root.writable && !IntegrationActivity.connectionRow(root.api, root.providerId, false)
+    readonly property string _connectionRow: root.api && root.providerId && root.configurable && !root.writable
+        ? IntegrationActivity.sourceRow(root.api, root.providerId, root.account) : ""
+    readonly property var _pause: root.api && root.taskId && root.configurable && !root.writable
+        && !root.unavailable && !root.inactive && !root._connectionRow
         ? IntegrationActivity.postingPause(root.api, root.providerId, root.review) : null
+    // A grant cannot turn a saved copy into the original or reopen a review.
+    readonly property string _settingsRow: {
+        if (!root.configurable || !root.api || root.writable || root.sending || root.account.missing || root.unavailable) return "";
+        if (root._connectionRow) return root._connectionRow;
+        if (root._pause) return "int-card-" + root.providerId;
+        return root._config.writeComments === true ? "" : "int-write-comments-" + root.providerId;
+    }
     readonly property bool _canSetPosting: root._settingsRow.startsWith("int-write-")
     readonly property string _accessMessage: {
         if (!root.configurable) return I18n.t("local.draft.unsupported").arg(root.trackerName);
-        if (root.inactive && root._config.connected === true) return I18n.t("local.draft.otherAccount").arg(root.trackerName);
-        if (root.inactive || !root._config.connected) return I18n.t("local.draft.disconnected").arg(root.trackerName);
-        if (root.outsideFilter) return I18n.t("local.draft.outsideFilter").arg(root.trackerName);
-        if (root.gone) return I18n.t("taskcard.gone.tip");
         if (root.closedReview) return I18n.t("local.draft.closedReview");
+        if (root.account.missing) return I18n.t(root.account.noSource ? "local.draft.noSource" : "local.draft.copy").arg(root.trackerName);
+        if (root.gone) return I18n.t("taskcard.gone.tip");
+        if (root.outsideFilter) return I18n.t("local.draft.outsideFilter").arg(root.trackerName);
+        if (root._connectionRow) return IntegrationActivity.connectionReason(root._connectionRow, root.trackerName)
+            + " " + I18n.t("local.draft.stays");
         if (root._pause) return IntegrationActivity.postingPauseText(root._pause, root.trackerName);
-        if (root._settingsRow.startsWith("int-enable-")) return I18n.t("local.draft.disabled").arg(root.trackerName);
-        if (root._settingsRow.startsWith("int-profile-")) return I18n.t("local.draft.otherProfile").arg(root.trackerName);
         if (root._canSetPosting) return I18n.t("local.draft.never").arg(root.trackerName).arg(I18n.t("settings.trk.writeComments"));
         return I18n.t("local.draft.unavailable").arg(root.trackerName);
     }
@@ -190,8 +191,8 @@ ColumnLayout {
         visible: !root.writable && !root.sending && !!root.taskId && (root.configurable || root._shown)
         message: root._accessMessage
         actionName: "task-doc-draft-settings"
-        actionText: !root._settingsRow ? "" : I18n.t(root._settingsRow.startsWith("int-connection-") ? "trackerAccount.select"
-            : root._canSetPosting ? "local.draft.settings" : "local.draft.connection")
+        actionText: !root._settingsRow ? "" : root._canSetPosting ? I18n.t("local.draft.settings")
+            : IntegrationActivity.connectionAction(root._settingsRow)
         actionEnabled: !root.inputState.conflict
         onConfigure: {
             if (!root.flush() || !root._settingsRow) return;

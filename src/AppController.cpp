@@ -302,7 +302,9 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"link.refused",
        {"Couldn’t open this link. Tabless supports only web and email links.",
         "Ссылка не открыта. Tabless поддерживает только веб-адреса и ссылки на почту."}},
-      {"ticket.notConnected", {"Connect this tracker to read its comments", "Подключите трекер, чтобы читать комментарии"}},
+      {"ticket.notConnected",
+       {"Check the original tracker address and account, then sync issues again.",
+        "Проверьте адрес трекера и исходный аккаунт, затем обновите задачи."}},
       {"notes.untitled", {"Untitled note", "Без названия"}},
       {"notes.inbox", {"Inbox", "Входящие"}},
       {"undo.splitSeries", {"Series change undone", "Изменение серии отменено"}},
@@ -17814,7 +17816,11 @@ QUrl AppController::externalUrlFor(const QString& taskId) const {
   const QUrl url(m_tasks.items().at(row).externalUrl);
   // The URL came from a tracker, and a Jira session that never learned its site
   // yields a bare "/browse/KEY". Only ever hand the browser a web address.
-  if(!url.isValid() || (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("http"))) {
+  // A reserved placeholder domain is not a browser destination. Preserve
+  // the stored address for matching related records and local drafts.
+  const auto host = url.host();
+  if(!url.isValid() || host.isEmpty() || host.endsWith(QStringLiteral(".invalid"), Qt::CaseInsensitive) ||
+     (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("http"))) {
     return {};
   }
   return url;

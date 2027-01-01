@@ -26,8 +26,9 @@ ColumnLayout {
     // epic's issues, the tracker's own links by kind. Never removed here.
     property var ticket: ({})
     readonly property bool jira: root.ticket.provider === "jira" && !!root.ticket.key
+    property bool localCopy: false
     readonly property bool epic: (root.ticket.details || {}).isEpic === true || IssueKind.kind(root.ticket.issueType) === "epic"
-    readonly property bool allowChild: root.jira && !(root.ticket.details || {}).isSubtask && IssueKind.kind(root.ticket.issueType) !== "subtask"
+    readonly property bool allowChild: root.jira && !root.localCopy && !root.ticket.gone && !(root.ticket.details || {}).isSubtask && IssueKind.kind(root.ticket.issueType) !== "subtask"
 
     property string trackerName: ""
     readonly property var tracker: root.rev >= 0 && root.taskId.length > 0 ? AppController.trackerRelations(root.taskId) : ({})
@@ -460,7 +461,7 @@ ColumnLayout {
                 Layout.minimumHeight: Theme.px(24)
                 verticalAlignment: Text.AlignVCenter
                 horizontalAlignment: Text.AlignHCenter
-                visible: String(link.modelData.url || "").length > 0 && link.modelData.isTask
+                visible: !!link.modelData.isTask && !!link.modelData.url && !!String(AppController.externalUrlFor(link.modelData.target))
                 textFormat: Text.PlainText
                 text: "↗"
                 color: Theme.textMuted

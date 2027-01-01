@@ -17,6 +17,34 @@ TestCase {
 
     SignalSpy { id: settings; target: AppController; signalName: "trackerSettingsRequested" }
 
+    function test_ci_access_prescribes_only_a_relevant_action() {
+        const api = {activeProfileId:"work", appSettings:{integrations:{github:{connected:true, profileId:"work", ciFacts:false}}}};
+        const target = {key:"a", provider:"github", connected:true, head:"sha", open:true};
+        const read = () => IntegrationActivity.ciAccess(api, target, {}, true);
+        const copy = IntegrationActivity.ciAccess(api, target, {active:false, missing:true}, true);
+        compare(copy.text, I18n.t("ci.copy").arg("GitHub"));
+        verify(!copy.row);
+        compare(read().row, "int-ci-github");
+        api.disabledTrackers = ["github"];
+        compare(read().row, "int-enable-github");
+        api.disabledTrackers = [];
+        api.pausedFeatures = [{id:"ci:github",kind:"noAccess",status:403}];
+        compare(read().text, I18n.t("posting.denied").arg("GitHub").arg(403));
+        compare(read().row, "int-card-github");
+        api.pausedFeatures = [];
+        api.appSettings.integrations.github.ciFacts = true;
+        target.canReadCi = true;
+        compare(read().row, "int-write-ci-github");
+        verify(!IntegrationActivity.ciAccess(api, target, {}, false).row);
+        for (const prop of ["canRetry", "retryNeedsRead", "moved"]) {
+            target[prop] = true;
+            verify(!read().row);
+            target[prop] = false;
+        }
+        target.open = false;
+        verify(!read().row);
+    }
+
     function test_draft_without_a_connection_opens_the_right_tracker_before_permissions() {
         const view = createTemporaryQmlObject('import TodoCpp; TaskCommentDraft { width: 440; providerId: "gitlab"; taskId: "unknown" }', host);
         view._open = true;
@@ -173,7 +201,11 @@ TestCase {
             p.taskId = ids.one;
             tryCompare(p, "ciState", "failed");
             verify(p.cached);
-            compare(findChild(p, "task-ci-polling").text, I18n.t("ci.offlineReading"));
+            const access = findChild(p, "task-ci-access");
+            verify(access.visible && access.button.visible);
+            compare(access.message, I18n.t("access.disconnected").arg("GitLab"));
+            compare(p.access.row, "int-card-gitlab");
+            compare(findChild(p, "task-ci-polling").text, "");
             verify(p.runKey.length > 0);
             verify(p.runKey !== AppController.ciOf(ids.two).key);
             const pop = createTemporaryQmlObject('import TodoCpp; CiPopover {}', host);
@@ -186,7 +218,11 @@ TestCase {
             verify(embedded && embedded.visible && embedded.inspectFailure);
             compare(embedded.runKey, first);
             embedded.inspectedRun = first;
-            pop.close();
+            settings.clear();
+            findChild(embedded, "task-ci-access-settings").clicked();
+            compare(settings.count, 1);
+            compare(settings.signalArguments[0][0], "gitlab");
+            compare(settings.signalArguments[0][1], "int-card-gitlab");
             tryCompare(pop, "visible", false);
             compare(embedded.inspectedRun, "");
             pop.openAt(anchor, ids.one);

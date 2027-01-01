@@ -65,11 +65,7 @@ QQC.Popup {
     readonly property bool busy: root.action.length > 0
     readonly property bool jira: root.source.provider === "jira"
     readonly property bool canCreate: root.source.write === true
-    readonly property bool needsGrant: {
-        if (root.canCreate || !(AppController.providerBadges[root.source.provider] || {}).createsTickets) return false;
-        const settings = root.controller && root.controller.appSettings || {};
-        return ((settings.integrations || {})[root.source.provider] || {}).writeCreate !== true;
-    }
+    readonly property var creationAccess: IntegrationActivity.creationAccess(root.controller, root.source)
     readonly property bool showDraft: (root.creating || root.pending) && !root.linked.linked
     readonly property bool protectedFields: root.creating && !root.pending && (Object.keys(root.values).length > 0
         || (!root.related && !!parentKey.text && parentKey.text !== String(root.source.parent || "")))
@@ -759,19 +755,21 @@ QQC.Popup {
                     color: Theme.warning
                 }
                 Caption {
+                    objectName: "ticket-creation-hint"
                     visible: !root.canCreate && !root.pending && !root.linked.linked
-                    text: I18n.t("ticketForm.readOnly")
+                    text: [I18n.t("ticketForm.readOnly"), root.creationAccess.text].filter(Boolean).join(" ")
                 }
                 PillButton {
                     objectName: "ticket-permissions"
-                    visible: root.needsGrant && !root.pending && !root.linked.linked
-                    text: I18n.t("ticketForm.configureCreate")
+                    visible: !!root.creationAccess.row && !root.pending && !root.linked.linked
+                    text: I18n.t(root.creationAccess.row?.startsWith("int-card-") ? "local.draft.connection" : "ticketForm.configureCreate")
                     small: true
                     onClicked: {
-                        if (!root.needsGrant || !root.current()) return;
+                        const row = root.creationAccess.row;
+                        if (!row || !root.current()) return;
                         const provider = root.source.provider;
                         root.close();
-                        root.controller.trackerSettingsRequested(provider, "int-write-create-" + provider);
+                        root.controller.trackerSettingsRequested(provider, row);
                     }
                 }
                 Caption {

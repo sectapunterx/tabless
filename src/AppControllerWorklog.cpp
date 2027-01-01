@@ -94,6 +94,9 @@ QVariantList AppController::worklogSources(const QString& taskId) const {
                                                                     issue.externalId})
                                                .toJson(QJsonDocument::Compact));
     out.append(QVariantMap{{QStringLiteral("address"), address},
+                           {QStringLiteral("taskId"), targetId},
+                           {QStringLiteral("gone"), meta.goneUpstream},
+                           {QStringLiteral("outsideFilter"), meta.outOfScope},
                            {QStringLiteral("issue"), issue.externalId},
                            {QStringLiteral("url"), issue.externalUrl},
                            {QStringLiteral("title"), issue.title},

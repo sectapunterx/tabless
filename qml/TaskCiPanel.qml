@@ -68,8 +68,7 @@ ColumnLayout {
         const stats = root.polling;
         if (!root.targetKey || !root.target.open) return "";
         const parts = [];
-        if (!root.target.canReadCi) parts.push(I18n.t("ci.offlineReading"));
-        else if (root.detailsOpen) {
+        if (root.target.canReadCi && root.detailsOpen) {
             if (stats.queued) parts.push(I18n.t("ci.queueSize").arg(stats.queueSize).arg(stats.slotSecs));
             else parts.push(I18n.t("ci.outsideQueue"));
             if (stats.intervalSecs >= 0) parts.push(I18n.t("ci.measuredInterval").arg(stats.intervalSecs));
@@ -78,6 +77,14 @@ ColumnLayout {
         if (stats.error) parts.push(stats.error);
         if (root.validTime(stats.retryAt)) parts.push(I18n.t("ci.backoff").arg(I18n.fmtDateTime(new Date(stats.retryAt), "dayMonth")));
         return parts.join(" · ");
+    }
+    signal accessRequested(string row)
+    readonly property var access: {
+        if (!root.visible || !root.targetKey) return {};
+        const account = root.target.canReadCi ? {} : IntegrationActivity.reviewAccount(root.taskId, root.target.provider || "");
+        const retryable = root.ciState === "failed" && !root.jobsError
+            && root.jobs.some(job => job.hasLog === true && job.retryable !== false);
+        return IntegrationActivity.ciAccess(AppController, root.target, account, retryable);
     }
     readonly property bool busy: root.target.ciBusy === true
     property string feedback: ""
@@ -384,13 +391,25 @@ ColumnLayout {
     Text {
         visible: root.detailsOpen
         Layout.fillWidth: true
-        text: [root.target.profileName, root.target.account, root.target.url || root.target.project || root.ci.requestUrl,
+        text: [root.target.profileName, root.target.account, root.access.noSource ? root.target.project : root.target.url || root.target.project || root.ci.requestUrl,
                root.target.branch].filter(Boolean).join(" · ")
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: Theme.textMuted
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsXs
+    }
+    WriteAccessHint {
+        objectName: "task-ci-access"
+        visible: !!root.access.text
+        message: root.access.text || ""
+        actionName: "task-ci-access-settings"
+        actionText: !root.access.row || AppController.currentView === "settings" ? ""
+            : root.access.row.startsWith("int-write-ci-") ? I18n.t("ci.retrySettings")
+            : root.access.row.startsWith("int-ci-") ? I18n.t("ci.readSettings")
+            : IntegrationActivity.connectionAction(root.access.row)
+        actionEnabled: !root.busy
+        onConfigure: if (root.access.row && !root.busy) root.accessRequested(root.access.row)
     }
     Text {
         objectName: "task-ci-polling"

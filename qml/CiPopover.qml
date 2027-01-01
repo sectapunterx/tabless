@@ -137,6 +137,12 @@ QQC.Popup {
         TaskCiPanel {
             id: panel
             Layout.fillWidth: true
+            onAccessRequested: row => {
+                const provider = panel.target.provider;
+                if (!provider || root.owner !== AppController.activeProfileId) return;
+                root.close();
+                AppController.trackerSettingsRequested(provider, row);
+            }
             inspectFailure: true
             taskId: root.visible && root.owner === AppController.activeProfileId ? root.taskId : ""
         }

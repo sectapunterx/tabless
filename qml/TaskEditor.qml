@@ -1274,7 +1274,7 @@ Popup {
             }
             PillButton {
                 objectName: "te-ticket-open"
-                visible: root._isTicket && String(root._ticket.url || "").length > 0
+                visible: root._isTicket && !!String(AppController.externalUrlFor(root._originalId || root.draft.id || ""))
                 text: (root.narrow ? String(root._badge.name || root._ticket.provider || "↗") : I18n.t("ticket.open")) + " ↗"
                 actionHint: I18n.t("ticket.open")
                 onClicked: AppController.openTaskExternal(root._originalId || (root.draft.id || ""))

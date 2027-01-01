@@ -2663,7 +2663,7 @@ ApplicationWindow {
         reader.close();
         if (queue) log.close();
         win.openSettingsItem({section:"integrations", provider:point.provider, objectName:"int-card-" + point.provider,
-                              focusName:point.permission ? "int-write-" + point.permission + "-" + point.provider : "int-card-" + point.provider});
+                              focusName:point.focusName || (point.permission ? "int-write-" + point.permission + "-" + point.provider : "int-card-" + point.provider)});
         win._rememberReviewReturn(queue, reader, point);
     }
     function _rememberReviewReturn(queue, reader, point) {
@@ -3913,7 +3913,7 @@ ApplicationWindow {
         win._eachKeyTask(function (t) {
             const v = field === "id" ? AppController.displayKey(t.id)
                 : field === "branch" ? String(t.branch || "")
-                : String((t.ticket && t.ticket.url) || t.externalUrl || "");
+                : String(AppController.externalUrlFor(t.id));
             if (v.length > 0) out.push(v);
         });
         if (out.length === 0) {

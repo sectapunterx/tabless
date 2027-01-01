@@ -194,7 +194,12 @@ QVariantMap AppController::taskTrackerConnection(const QString& taskId) const {
   if(slot == integrationConfig(provider).value(QStringLiteral("connectionId"), QStringLiteral("primary")).toString()) {
     return {};
   }
-  return {{QStringLiteral("active"), false}, {QStringLiteral("label"), tr_("trackerAccount.removed")}};
+  // A copied profile can refer to an account that never existed on this device.
+  // There is no saved slot to select, unlike an inactive but known account.
+  return {{QStringLiteral("active"), false},
+          {QStringLiteral("missing"), true},
+          {QStringLiteral("noSource"), externalUrlFor(taskId).isEmpty()},
+          {QStringLiteral("label"), tr_("trackerAccount.removed")}};
 }
 
 QVariantMap AppController::trackerConnectionChange(const QString& providerId, const QString& destination, const QString& name) const {

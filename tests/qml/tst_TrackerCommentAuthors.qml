@@ -365,15 +365,32 @@ TestCase {
         compare(d.api.published.length, 0);
     }
 
+    function test_copy_keeps_the_draft_without_a_dead_connection_or_permission_link() {
+        const d = makeFixture("TaskCommentDraft");
+        d._open = true;
+        d.editor.text = "Keep this locally";
+        d.account = {active:false, missing:true};
+        d.api.appSettings = {integrations:{jira:{connected:false}}};
+        const hint = findChild(d, "task-doc-comment-access");
+        verify(hint.visible && !hint.button.visible);
+        compare(hint.message, I18n.t("local.draft.copy").arg("Jira"));
+        compare(d.editor.Accessible.description, hint.message);
+        d.api.allowed = true;
+        d.api.appSettings = {integrations:{jira:{connected:true, writeComments:true}}};
+        verify(!d.writable && !hint.button.visible);
+        compare(d.editor.text, "Keep this locally");
+        compare(d.api.published.length, 0);
+    }
+
     function test_connection_problems_take_priority_over_the_permission_switch() {
         const d = makeFixture("TaskCommentDraft");
         const hint = findChild(d, "task-doc-comment-access");
         d.api.appSettings = {integrations:{jira:{connected:true,profileId:"home"}}};
-        compare(hint.message, I18n.t("local.draft.otherProfile").arg("Jira"));
+        verify(hint.message.includes(I18n.t("access.otherProfile").arg("Jira")));
         hint.button.clicked();
         compare(d.api.route, "jira|int-profile-jira");
         d.api.appSettings = {integrations:{jira:{connected:false}}};
-        compare(hint.message, I18n.t("local.draft.disconnected").arg("Jira"));
+        verify(hint.message.includes(I18n.t("access.disconnected").arg("Jira")));
         hint.button.clicked();
         compare(d.api.route, "jira|int-card-jira");
         compare(d.api.published.length, 0);
@@ -386,13 +403,13 @@ TestCase {
                                 {id:"mrThreads",kind:"errors",status:503}];
         verify(hint.message.includes(I18n.t("settings.trk.writeComments")));
         d.api.pausedFeatures = [{id:"edit:jira",kind:"noAccess",status:403}];
-        compare(hint.message, I18n.t("posting.denied").arg("Jira").arg(403));
+        compare(hint.message, I18n.t("posting.denied").arg("Jira").arg(403) + " " + I18n.t("local.draft.stays"));
         hint.button.clicked();
         compare(d.api.route, "jira|int-card-jira");
         d.api.pausedFeatures = [{id:"sync:jira",kind:"errors",status:0}];
-        compare(hint.message, I18n.t("posting.noResponse").arg("Jira"));
+        compare(hint.message, I18n.t("posting.noResponse").arg("Jira") + " " + I18n.t("local.draft.stays"));
         d.api.pausedFeatures = [{id:"edit:jira",kind:"errors",status:503}];
-        compare(hint.message, I18n.t("posting.error").arg("Jira").arg(503));
+        compare(hint.message, I18n.t("posting.error").arg("Jira").arg(503) + " " + I18n.t("local.draft.stays"));
         d.api.pausedFeatures = [];
         verify(hint.message.includes(I18n.t("settings.trk.writeComments")));
         compare(d.api.published.length, 0);
@@ -442,7 +459,7 @@ TestCase {
         route.clicked();
         compare(d.api.route, "jira|int-write-comments-jira");
         compare(d.api.drafts["work.pay"], "Follow up");
-        d.inactive = true;
+        d.account = {active:false, id:"second"};
         route.clicked();
         compare(d.api.route, "jira|int-connection-jira");
         d.askToSend();
