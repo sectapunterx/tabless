@@ -145,9 +145,15 @@ TestCase {
         const c = make([{ author: "Ann", login: "ann", createdAt: new Date(), url: "", body: "x", avatar: "attachments/doesnotexist" }]);
         waitForRendering(c);
         const card = findChild(c, "task-doc-comment-0");
-        tryCompare(findChild(card, "task-doc-comment-avatar-pic"), "status", Image.Error);
-        verify(!findChild(card, "task-doc-comment-avatar-pic").visible);
-        compare(findChild(card, "task-doc-comment-initials").text, "A");
+        const picture = findChild(card, "task-doc-comment-avatar-pic");
+        const initials = findChild(card, "task-doc-comment-initials");
+        // The asynchronous loader can still be queued on a busy runner.
+        // The author must be recognisable both during the wait and on error.
+        verify(initials.visible && !picture.visible);
+        compare(initials.text, "A");
+        tryCompare(picture, "status", Image.Error, 15000);
+        verify(initials.visible && !picture.visible);
+        compare(initials.text, "A");
     }
 
     // No cards; mine a faint tint to tell "me" from "them".

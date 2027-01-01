@@ -35,15 +35,24 @@ TestCase {
         verify(AppController.addBlockLink(ids[1], ids[2], true));
         const component = Qt.createComponent("qrc:/qt/qml/TodoCpp/qml/Main.qml");
         tryCompare(component, "status", Component.Ready, 6000);
-        test.win = component.createObject(null, {width:1280, height:710});
+        test.win = component.createObject(null);
         verify(test.win);
+        // Main restores geometry against the screen during construction.
+        // Set the test viewport afterwards, including on 800px offscreen CI.
+        test.win.width = 1280;
+        test.win.height = 710;
         test.win.requestActivate();
+        tryCompare(win, "width", 1280);
         tryVerify(() => !!test.win._boardItem, 5000);
         test.board = test.win._boardItem;
         test.overlay = findChild(board, "board-dependencies");
         verify(overlay);
         tryVerify(() => !!board._cardItem(ids[1]));
-        wait(350);
+        const rail = findChild(win.contentItem, "sidebar");
+        verify(rail);
+        waitForRendering(board);
+        tryVerify(() => Math.abs(rail.width - (rail.expanded ? rail.expandedWidth : rail.collapsedWidth)) < 1);
+        waitForPolish(rail.parent);
     }
     function cleanupTestCase() {
         if (test.win) test.win.destroy();
@@ -80,32 +89,38 @@ TestCase {
         const tag = label.parent;
         verify(tag.fullText.includes(ids[3]) && tag.fullText.includes(ids[2]), tag.fullText);
         verify(label.text === tag.fullText || label.text === Planning.shortLabel(tag.summary), label.text);
+        waitForPolish(card.parent);
+        waitForRendering(card, 1000);
+        waitForPolish(card.parent);
         const h = card.height;
         mouseMove(card, 18, 12);
         keyPress(Qt.Key_Alt);
-        tryCompare(overlay, "target", ids[1]);
-        compare(board._cardItem(ids[3]).dependencyRole, "before");
-        compare(board._cardItem(ids[2]).dependencyRole, "after");
-        compare(board._cardItem(ids[3]).dependencyStep, 1);
-        compare(card.dependencyStep, 2);
-        compare(board._cardItem(ids[5]).dependencyStep, 2);
-        compare(board._cardItem(ids[2]).dependencyStep, 3);
-        compare(board._cardItem(ids[4]).dependencyStep, 0);
-        const map = findChild(overlay, "dependency-map");
-        tryVerify(() => map.visible && map.connections.length === 3);
-        const lines = map.connections;
-        compare(lines[0].from, ids[3]);
-        compare(lines[0].to, ids[1]);
-        compare(lines[1].from, ids[3]);
-        compare(lines[1].to, ids[5]);
-        compare(lines[2].from, ids[1]);
-        compare(lines[2].to, ids[2]);
-        // The middle two nodes share an input. Only one feeds the last task.
-        compare(lines[0].y1, lines[1].y1);
-        verify(lines[0].y2 !== lines[1].y2);
-        compare(lines[0].y2, lines[2].y1);
-        compare(card.height, h);
-        keyRelease(Qt.Key_Alt);
+        try {
+            tryCompare(overlay, "target", ids[1]);
+            compare(board._cardItem(ids[3]).dependencyRole, "before");
+            compare(board._cardItem(ids[2]).dependencyRole, "after");
+            compare(board._cardItem(ids[3]).dependencyStep, 1);
+            compare(card.dependencyStep, 2);
+            compare(board._cardItem(ids[5]).dependencyStep, 2);
+            compare(board._cardItem(ids[2]).dependencyStep, 3);
+            compare(board._cardItem(ids[4]).dependencyStep, 0);
+            const map = findChild(overlay, "dependency-map");
+            tryVerify(() => map.visible && map.connections.length === 3);
+            const lines = map.connections;
+            compare(lines[0].from, ids[3]);
+            compare(lines[0].to, ids[1]);
+            compare(lines[1].from, ids[3]);
+            compare(lines[1].to, ids[5]);
+            compare(lines[2].from, ids[1]);
+            compare(lines[2].to, ids[2]);
+            // The middle two nodes share an input. Only one feeds the last task.
+            compare(lines[0].y1, lines[1].y1);
+            verify(lines[0].y2 !== lines[1].y2);
+            compare(lines[0].y2, lines[2].y1);
+            compare(card.height, h);
+        } finally {
+            keyRelease(Qt.Key_Alt);
+        }
         tryCompare(overlay, "held", false);
         verify(!overlay.engaged);
         press(findChild(card, "tc-dependencies"));
