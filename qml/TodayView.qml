@@ -76,6 +76,10 @@ FocusScope {
     // A task key pressed on another profile's row: it says where it lives.
     signal otherProfileKeys(string id, string profileName)
     function _isOther(t) { return !!(t && t.profileId && String(t.profileId).length > 0); }
+    function dependencies(t) {
+        return t?.id && !root._isOther(t) && !t.reminder && root.dayData.owner === AppController.activeProfileId
+            ? Planning.summary(t.id) : ({});
+    }
     function _openTask(t) {
         if (!t || !t.id) return;
         if (root._isOther(t)) root.otherProfileTaskClicked(t.id, t.profileId);
@@ -310,10 +314,12 @@ FocusScope {
             if (b.profileName) parts.push(b.profileName);
             return parts.join(" · ");
         }
-        if (b.unfinished)
-            return I18n.t("today.unfinishedFrom").arg(I18n.fmtDate(new Date(b.scheduledAt), "dayMonth"))
-                   + " · " + (b.profileName ? b.profileName + " · " : "") + (b.key || b.id);
         const meeting = kind !== "task";
+        const depends = !meeting ? root.dependencies(b) : ({});
+        if (b.unfinished)
+            return [I18n.t("today.unfinishedFrom").arg(I18n.fmtDate(new Date(b.scheduledAt), "dayMonth")),
+                    b.profileName, b.key || b.id, Planning.needs(depends)].filter(Boolean).join(" · ");
+        if (depends.waits) parts.push(Planning.needs(depends));
         // An all-day block over several days says which days (A6-17); one
         // with no type is not called a meeting (an on-call duty is not one).
         const typed = String(b.eventType || "").length > 0 && b.eventType !== "none";
@@ -1955,6 +1961,22 @@ FocusScope {
                                             font.family: Theme.fontDisplay
                                             font.pixelSize: root.workday ? Theme.fs2xl : Theme.fsLg
                                             font.weight: Theme.fwHeading
+                                        }
+                                        DependencyCaption {
+                                            objectName: "today-lead-dependencies"
+                                            visible: !!summary.waits || !!summary.blocks
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            summary: root.dependencies(leadCard.t)
+                                            showShortcut: false
+                                            onActivated: {
+                                                if (!leadCard.own) return;
+                                                if (summary.waits + summary.blocks === 1 && summary.first)
+                                                    root.taskClicked(summary.first);
+                                                else if (typeof hostWindow?.showTaskDependencies === "function")
+                                                    hostWindow.showTaskDependencies(leadCard.t.id);
+                                                else root.taskClicked(leadCard.t.id);
+                                            }
                                         }
                                         Text {
                                             visible: !!root.leadPlan

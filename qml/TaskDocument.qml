@@ -973,7 +973,23 @@ FocusScope {
     }
     // The plan (my checklist) and the links, asked for from "+ свойство".
     function startPlan() { if (root._plan) root._plan.startAdding(); }
-    function startLink(kind) { relations.startAdding(kind); }
+    function startLink(kind) {
+        // On laptops the details column lives in the folded document. An
+        // input opened from + Property must be visible *before* it takes focus.
+        if (!root._sideShown) root.metaOpen = true;
+        relations.startAdding(kind);
+    }
+    function showDependencies() {
+        if (!root._exists || root._profileId !== AppController.activeProfileId) return;
+        if (!root._sideShown) root.metaOpen = true;
+        if (!root._dependencies.waits && !root._dependencies.blocks) {
+            root.startLink("blockedBy");
+            return;
+        }
+        root.revealInput(relations);
+    }
+    readonly property var _dependencies: root.opened && root._exists && root._profileId === AppController.activeProfileId
+        ? Planning.summary(root.taskId) : ({})
 
     // A task deleted while open (another view, a pull): close, and say so.
     // Checked a moment later: a model mid-update can lack the row for an
@@ -1203,12 +1219,7 @@ FocusScope {
         Qt.callLater(root._openEstimatePopup);
     }
     function _openEstimatePopup() {
-        estPopup.localMinutes = root.task.estimateMinutes || 0;
-        estPopup.trackerMinutes = root._trackerEst.originalMinutes || 0;
-        estPopup.trackerSpent = root._trackerSpent;
-        estPopup.timerSpent = root._timerMin;
-        estPopup.trackerRemaining = root._trackerEst.remainingMinutes !== undefined ? root._trackerEst.remainingMinutes : -1;
-        estPopup.openFor();
+        estPopup.openTask(root.task);
     }
     readonly property var _tv: root._rev >= 0 && root._exists ? AppController.trackerValues(root.taskId) : ({})
     readonly property bool _mine: root._isTicket && (String(root._tv.myPriority || "").length > 0 || root._valid(root._tv.myDueAt))
@@ -2604,6 +2615,15 @@ FocusScope {
                                 value: I18n.t("work.step")
                                 hint: I18n.t("local.checklist.add")
                                 onClicked: root.startPlan()
+                            }
+                            PropertyChip {
+                                objectName: "task-doc-dependencies"
+                                visible: !!root._dependencies.waits || !!root._dependencies.blocks
+                                icon: "link"
+                                value: Planning.label(root._dependencies)
+                                hint: Planning.description(root._dependencies)
+                                valueColor: root._dependencies.waits ? Theme.warning : Theme.text
+                                onClicked: root.showDependencies()
                             }
                             PropertyChip {
                                 id: addChip

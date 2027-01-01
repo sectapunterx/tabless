@@ -23,6 +23,28 @@ Want to explore first? Press `Ctrl+K` and choose **Open sample profile**.
 Choose **Leave sample** on **Today** to switch back and keep your changes.
 **Delete sample…** in the profile menu also removes changes you made in that profile.
 
+## Plan work that depends on another task
+
+Suppose **Review login** needs a failing test first. Create a second card
+called **Reproduce the login failure**. Right-click **Review login**, choose
+**Dependencies → Depends on…** and click the new card. You can also use
+**Find a task…** if a filter hides it. These links belong to your profile.
+Adding one does not change a connected tracker.
+
+Hold `Alt` over either card to see the order. The lock shows which task has
+to wait. Tasks with the same number can be done in parallel once their own
+prerequisites are complete. A large group shows the immediate neighbours
+of the selected task. Click the dependency label to keep the map open.
+
+On **Review login**, choose **Schedule in order…** and select a start
+time. Check the preview before saving. Shared prerequisites count once.
+The preview shows existing plans that would move and work that would
+finish after a deadline. One undo restores all affected slots.
+
+Finish **Reproduce the login failure**. If it was the last blocker, the
+board offers **Review login**. You decide when to start it. Use
+`is:blocked` in the task search to find other work that's still waiting.
+
 ## Quick-capture syntax
 
 Press `Ctrl+Shift+Space` for **Quick capture**. Check the destination profile and

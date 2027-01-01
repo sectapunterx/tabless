@@ -57,6 +57,18 @@ Popup {
         function onActiveProfileChanged() { root.close(); }
     }
 
+    function openTask(task) {
+        if (!task || !task.id || task.id !== root.taskId) return;
+        const tracker = root.provider ? AppController.trackerEstimate(root.taskId) : {};
+        root.localMinutes = task.estimateMinutes || 0;
+        root.trackerMinutes = tracker.originalMinutes || 0;
+        root.trackerSpent = tracker.spentMinutes || 0;
+        const seconds = task.isTiming ? AppController.elapsedSecondsFor(root.taskId) : task.trackedSeconds;
+        root.timerSpent = Math.floor(Math.max(0, seconds || 0) / 60);
+        root.trackerRemaining = tracker.remainingMinutes !== undefined ? tracker.remainingMinutes : -1;
+        root.openFor();
+    }
+
     function openFor() {
         if (root.visible) { input.forceActiveFocus(); return; }
         root._origin = Form.context(AppController, root.taskId, "estimate");

@@ -983,7 +983,8 @@ jobs:
 
   # ──────────────────────────────────────────────────────────────────
   # A red full CI keeps the release a pre-release (`promote` does not run),
-  # so no one is updated to it. An issue says so; it notifies the owner.
+  # so no one is updated to it. Keep diagnostics with the run, including
+  # retries and cancellations, and surface a failed check to maintainers.
   # ──────────────────────────────────────────────────────────────────
   hold:
     name: Report a held release
@@ -994,19 +995,18 @@ jobs:
           && needs.full-ci.result != 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      issues: write
+    permissions: {}
     steps:
-      - name: Open an issue
+      - name: Record the failed gate in Actions
         env:
-          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.meta.outputs.tag }}
           RESULT: ${{ needs.full-ci.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          body=$(printf '%s\n\n%s\n\n%s\n' \
-            "The full CI tier on $TAG finished as \`$RESULT\`: $RUN_URL" \
-            "$TAG stays a pre-release, so the updater does not offer it. Fix it in a patch release; this one can then be deleted." \
-            "To ship $TAG anyway: \`gh release edit $TAG --prerelease=false --latest\`")
-          gh issue create --repo "${{ github.repository }}" \
-            --title "Release $TAG held: full CI $RESULT" --body "$body"
+          {
+            printf '### %s stays a pre-release\n\n' "$TAG"
+            printf 'Full CI finished with `%s`. The updater will not offer this build.\n\n' "$RESULT"
+            printf '[Inspect the checks](%s) and retry the failed jobs or prepare a correction.\n' "$RUN_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=Release held::$TAG remains a pre-release. Full CI result is $RESULT."
+          exit 1

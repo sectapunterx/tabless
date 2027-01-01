@@ -83,6 +83,7 @@ void KeyRouter::setEnabled(bool on) {
     if(m_altHeld) {
       m_altHeld = false;
       emit altHeldChanged(false);
+      emit altPreviewChanged(false);
     }
   }
   emit enabledChanged();
@@ -552,11 +553,16 @@ bool KeyRouter::eventFilter(QObject* watched, QEvent* event) {
       if(held != m_altHeld) {
         m_altHeld = held;
         emit altHeldChanged(held);
+        const auto other = Qt::ShiftModifier | Qt::ControlModifier | Qt::MetaModifier | Qt::GroupSwitchModifier;
+        emit altPreviewChanged(held && !(key->modifiers() & other));
       }
+    } else if(m_altHeld && key->key() != Qt::Key_Alt && type != QEvent::KeyRelease && belongsToWindow(watched)) {
+      emit altPreviewChanged(false);
     }
   } else if(m_altHeld && type == QEvent::WindowDeactivate && belongsToWindow(watched)) {
     m_altHeld = false;
     emit altHeldChanged(false);
+    emit altPreviewChanged(false);
   }
   if(!m_enabled || (type != QEvent::ShortcutOverride && type != QEvent::KeyPress)) {
     return QObject::eventFilter(watched, event);

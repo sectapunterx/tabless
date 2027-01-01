@@ -27,6 +27,28 @@ Rectangle {
     // and a card can be either, both or neither.
     property bool cursored: false
     property bool parentHighlighted: false
+    property bool dependencySelected: false
+    property string dependencyRole: ""
+    property int dependencyStep: 0
+    property string dependencyCaption: ""
+    property bool dependencyPicking: false
+    property bool dependencyPreview: false
+    property bool dependencyMuted: false
+    // Keep priority and urgency colours out of the map. A closed lock is
+    // never painted green just because it has a single remaining input.
+    readonly property color _relationInk: dependencyRole === "related" ? Theme.textMuted
+        : dependencyRole || dependencySelected ? Theme.accentStrong : _dependency.waits ? Theme.warning : Theme.accentStrong
+    signal dependencyRequested()
+    readonly property var _dependency: card.boardKeys && !card._done && !card._isArchived
+        && (!card.task?.profileId || card.task.profileId === AppController.activeProfileId)
+        ? Planning.summary(card.taskId) : ({})
+    readonly property string _waitLabel: Planning.label(card._dependency)
+    readonly property var _effort: Effort.ofCard(card.task)
+    readonly property bool _showEffort: card._effort.shown && Workspace.cardField("timer")
+    // Keep an ordinary estimate on the key line. Long values, narrow cards
+    // and dependencies share the wrap row instead of squeezing the title.
+    readonly property bool _inlineEffort: card.boardKeys && card._showEffort
+        && contentCol.width > foot.baseSourceWidth + effortSize.advanceWidth + Theme.spLg
     // Incremented by KanbanBoard.revealTask to briefly spotlight this card.
     property int spotlightSeq: 0
     SpotlightPulse {
@@ -170,7 +192,9 @@ Rectangle {
             && (!card.task.profileId || card.task.profileId === AppController.activeProfileId)))
     // Animate the resting surface only. Selection must appear in the same frame
     // as its checkmark, even when the pointer is mid-hover.
-    property color _restingSurface: parentHighlighted ? Qt.tint(Theme.surfaceCard, Theme.accentSoft)
+    property color _restingSurface: parentHighlighted || dependencySelected
+        ? Qt.tint(Theme.surfaceCard, Theme.accentSoft)
+        : dependencyRole ? Qt.tint(Theme.surfaceCard, Theme.withAlpha(_relationInk, Theme.dark ? 0.095 : 0.065))
         : _isArchived ? Theme.withAlpha(Theme.surfaceCard, 0.55)
         : markT.outOfScope ? "transparent"
         : _inHand && Workspace.surfaceStyle !== "minimal" ? (card.hovered ? Qt.tint(Theme.workFill, Theme.withAlpha(Theme.text, 0.035)) : Theme.workFill)
@@ -184,6 +208,8 @@ Rectangle {
                 : _isStuck ? Theme.danger
                 : markT.conflict ? (Style.urgency ? Theme.danger : Theme.borderStrong)
                 : markT.pending ? (Style.urgency ? Theme.warning : Theme.borderStrong)
+                : dependencySelected ? Theme.accentStrong
+                : dependencyRole ? Theme.withAlpha(_relationInk, Theme.highContrast ? 1 : 0.42)
                 : Workspace.surfaceStyle === "outlined" ? Theme.borderStrong
                 : Workspace.surfaceStyle === "minimal" ? "transparent"
                 : _inHand && !Theme.highContrast ? Theme.workEdge : Theme.cardBorder
@@ -191,7 +217,8 @@ Rectangle {
     // A list's add/remove transitions fade this, not `opacity`, so the
     // archived dim below keeps its binding through them (APP-175).
     property real enterFade: 1
-    opacity: enterFade * (card._dragging ? 1.0 : (_isArchived ? 0.7 : 1.0))
+    opacity: enterFade * (card._dragging ? 1.0 : _isArchived ? 0.7
+        : card.dependencyMuted && !Theme.highContrast && !card.activeFocus && !card._selected ? 0.55 : 1.0)
     scale: card._dragging ? 1.03 : 1.0
     transformOrigin: Item.Center
     z: card._dragging ? 1000 : 0
@@ -320,6 +347,7 @@ Rectangle {
         const labels = card.task.labels || [];
         if (labels.length > 2) parts.push(labels.slice(2).map(l => l.id).join(", "));
         if (localMarks.tip.length > 0) parts.push(localMarks.tip);
+        if (card._waitLabel) parts.push(Planning.description(card._dependency));
         return parts.join("\n");
     }
     Accessible.description: card.hoverDetails
@@ -689,15 +717,16 @@ Rectangle {
             visible: hasSource || hasMeta
             readonly property bool hasKey: Workspace.cardField("key") && !!keyT.fullKey
             readonly property bool hasPriority: Workspace.cardField("priority") && Theme.priorityShown(priT.pri)
-            readonly property bool hasSource: hasKey || hasPriority
+            readonly property bool hasSource: hasKey || hasPriority || card._inlineEffort
             readonly property bool hasDue: Workspace.cardField("due") && dueT.dlText.length > 0
             readonly property bool hasOther: (Workspace.cardField("timer") && card._timing)
                 || (!!card.task && !!card.task.recurrence && !card.detailsOpen) || progressRow.shown
             readonly property bool hasMeta: hasDue || schedT.label.length > 0 || hasOther
-            readonly property int sourceWidth: Math.ceil((hasKey ? keyT.implicitWidth : 0)
+            readonly property int baseSourceWidth: Math.ceil((hasKey ? keyT.implicitWidth : 0)
                 + (providerIcon.visible ? providerIcon.implicitWidth + sourceRow.spacing : 0)
                 + (issueIcon.visible ? issueIcon.implicitWidth + sourceRow.spacing : 0)
                 + (hasPriority ? priT.implicitWidth + sourceRow.spacing : 0)) + 2
+            readonly property int sourceWidth: baseSourceWidth + (card._inlineEffort ? Math.ceil(effortSize.advanceWidth) + sourceRow.spacing : 0)
             // A paired row includes a leading spacer, then the date icon and
             // the caption. Count both gaps so the clock never disappears.
             readonly property int dateWidth: Math.ceil(hasDue ? dueShort.advanceWidth : schedShort.advanceWidth)
@@ -767,6 +796,7 @@ Rectangle {
                         onActivated: AppController.copyTaskKey(keyT.fullKey)
                     }
                 }
+                EffortCaption { objectName: "tc-inline-effort"; visible: card._inlineEffort }
                 Item { Layout.fillWidth: true; visible: !foot.paired }
                 // P0 and P1 in bold, P0 only in quiet (R3-030); P2 and P3 are
                 // blank on every card, as H2-Board / Q-Board draw them.
@@ -1513,20 +1543,56 @@ Rectangle {
                 }
             }
         }
-        // Time spent against the estimate (item 19): "7ч 30м / 10ч",
-        // monochrome; over it the warning colour and "+4ч". At rest, as
-        // the sheet draws it; nothing without an estimate or time spent.
-        Text {
-            objectName: "tc-effort"
-            readonly property var effort: Effort.ofCard(card.task)
+        RowLayout {
             Layout.fillWidth: true
-            visible: effort.shown
-            text: effort.text
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            color: effort.over ? Theme.warning : Theme.textMuted
-            font.family: Theme.fontMono
-            font.pixelSize: Theme.fsXs
+            Layout.minimumWidth: 0
+            spacing: Theme.spSm
+            visible: !!card._waitLabel || (card._showEffort && !card._inlineEffort)
+            DependencyCaption {
+                id: dependencyTag
+                visible: !!card._waitLabel
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                summary: card._dependency
+                step: card.dependencyStep
+                contextLabel: card.dependencyCaption
+                preview: card.dependencyPreview
+                ink: card._relationInk
+                onActivated: card.dependencyRequested()
+            }
+            EffortCaption {
+                objectName: "tc-effort"
+                visible: card._showEffort && !card._inlineEffort
+                Layout.maximumWidth: dependencyTag.visible ? contentCol.width * 0.44 : contentCol.width
+            }
+        }
+    }
+
+    TextMetrics {
+        id: effortSize
+        text: card._effort.text
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsXs
+        font.features: Theme.tabularNums
+    }
+    component EffortCaption: Text {
+        Layout.minimumWidth: 0
+        text: card._effort.text
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        color: card._effort.over ? Theme.warning : Theme.textMuted
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsXs
+        font.features: Theme.tabularNums
+        font.underline: editTime.hovered
+        ClickArea {
+            id: editTime
+            readonly property var hostWindow: card.Window.window
+            enabled: parent.visible && !card._isArchived && !card._done && typeof hostWindow?.openCardEstimate === "function"
+            activeFocusOnTab: false
+            label: I18n.t("plan.estimate") + " " + card._effort.text
+            tip: localMarks.tip || label
+            onActivated: hostWindow.openCardEstimate(card.taskId)
         }
     }
 
@@ -1598,11 +1664,11 @@ Rectangle {
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         // A cancelled drag no longer moves the card with the pointer.
-        drag.target: card._dragCancelled ? null : card
+        drag.target: card._dragCancelled || card.dependencyPicking ? null : card
         drag.threshold: 5
         // A card the tracker is read-only for does not offer the hand: its
         // status cannot move while heap writes to that tracker (APP-204).
-        cursorShape: card._statusLocked ? Qt.ArrowCursor
+        cursorShape: card.dependencyPicking ? Qt.PointingHandCursor : card._statusLocked ? Qt.ArrowCursor
                    : card._dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
         property bool didDrag: false
         onPressed: (mouse) => {
@@ -1669,6 +1735,17 @@ Rectangle {
         return true;
     }
 
+    // Choosing a card means the whole card, including a key, timer or
+    // checklist. No incidental edit or start/stop while making a link.
+    MouseArea {
+        anchors.fill: parent
+        z: 12
+        visible: card.dependencyPicking
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        cursorShape: Qt.PointingHandCursor
+        onClicked: mouse => { if (mouse.button === Qt.LeftButton) card.dependencyRequested(); }
+    }
+
     // Floating hover quick actions (timer toggle & mark done) above dragArea
     Rectangle {
         id: quickActionsPill
@@ -1678,7 +1755,7 @@ Rectangle {
         readonly property bool shown: (card.hovered || qaDetailsCA.keyboardFocused || qaTimerCA.keyboardFocused
                                       || qaDoneCA.keyboardFocused) && !card.menuOpen
         readonly property bool available: card.taskId.length > 0 && (quickActionsPill.editable || card._hasDetails)
-        visible: !card._dragging && available
+        visible: !card._dragging && !card.dependencyPicking && !card.dependencyPreview && available
         opacity: quickActionsPill.shown ? 1 : 0
         enabled: quickActionsPill.shown
         anchors.top: parent.top

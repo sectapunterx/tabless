@@ -63,8 +63,9 @@ an OS policy decision on another computer or a full update from an older app.
    that the published release matches the tag and is out of draft, then
    requires exactly one uploaded, nonempty copy of each desktop package
    and `SHA256SUMS`. Only then does it mark the release **Latest**.
-   A failed full CI leaves a published build as a pre-release and the
-   workflow opens an issue.
+   A failed full CI leaves the build as a pre-release. Check the failed
+   **Report a held release** job and the run summary in Actions. The updater
+   skips that build. Re-run the failed jobs or prepare a correction.
 
 The upload check verifies names, states and sizes. To verify downloaded
 bytes, [compare SHA-256](DISTRIBUTION.md#stable-packages). This example

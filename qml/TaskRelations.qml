@@ -39,7 +39,29 @@ ColumnLayout {
 
     property string trackerName: ""
     readonly property var tracker: root.rev >= 0 && root.taskId.length > 0 ? AppController.trackerRelations(root.taskId) : ({})
-    readonly property int _trackerCount: root.tracker.count || 0
+    // A snapshot can arrive on the other end first. Show an unambiguous
+    // incoming Jira dependency here too, without duplicating a mirror link.
+    readonly property var linkGroups: {
+        const groups = Array.from(root.tracker.linkGroups || []);
+        if (!root.jira || !root.taskId) return groups;
+        const hint = Planning.summary(root.taskId);
+        if (!hint.waits && !hint.blocks) return groups;
+        const flow = Planning.inspect(root.taskId);
+        const known = new Set();
+        for (const group of groups)
+            for (const item of group.items) {
+                if (item.localId && ["blocks", "блокирует"].includes(String(item.type || "").trim().toLowerCase()))
+                    known.add(item.localId);
+            }
+        for (const name of ["before", "after"]) {
+            const rows = (flow[name] || []).filter(r => r.imported && !known.has(r.id));
+            if (rows.length)
+                groups.push({label: I18n.t("plan." + name), items: rows.map(r => ({key:r.key, localId:r.id, summary:r.title}))});
+        }
+        return groups;
+    }
+    readonly property int _trackerCount: (root.tracker.count || 0) + root.linkGroups.slice((root.tracker.linkGroups || []).length)
+        .reduce((n, group) => n + group.items.length, 0)
     // "related" | "blocks" | "blockedBy": what the field below adds.
     property string _adding: ""
     property var _form: null
@@ -197,6 +219,16 @@ ColumnLayout {
                 root.revealRequested(linkForm);
             }
         });
+    }
+    // Choosing another direction before committing keeps the search term.
+    // Independent drafts for each direction are still restored on reopen.
+    function switchKind(kind) {
+        const query = root._adding ? refField.text : "";
+        root.startAdding(kind);
+        if (root._form && query && !refField.text) {
+            refField.text = query;
+            refField.cursorPosition = query.length;
+        }
     }
     function stash() {
         stashTimer.stop();
@@ -364,7 +396,7 @@ ColumnLayout {
 
     // The tracker's own links, by how it reads them from here.
     Repeater {
-        model: root.tracker.linkGroups || []
+        model: root.linkGroups
         delegate: ColumnLayout {
             id: linkGroup
             required property var modelData
@@ -523,7 +555,7 @@ ColumnLayout {
                 objectName: "task-doc-link-add-" + modelData
                 text: I18n.t("local.link.add." + modelData)
                 onTriggered: if (Form.current(AppController, linkMenu.context) && linkMenu.context.task === root.taskId)
-                    root.startAdding(modelData)
+                    root.switchKind(modelData)
             }
             onObjectAdded: (i, o) => linkMenu.insertItem(i, o)
             onObjectRemoved: (i, o) => linkMenu.removeItem(o)
@@ -538,15 +570,14 @@ ColumnLayout {
         rowSpacing: Theme.spXs
         columnSpacing: Theme.spSm
         onHeightChanged: if (visible && root._adding) root.revealRequested(linkForm)
-        Text {
+        PillButton {
+            id: typePicker
+            objectName: "task-doc-link-type"
             Layout.columnSpan: linkForm.columns
-            Layout.fillWidth: true
-            text: root._adding ? I18n.t("local.link.add." + root._adding) : ""
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            color: Theme.text
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
+            Layout.maximumWidth: linkForm.width
+            small: true
+            text: root._adding ? I18n.t("local.link.add." + root._adding) + " ▾" : ""
+            onClicked: linkMenu.popup(typePicker, 0, typePicker.height + Theme.spXs)
         }
         DesktopField {
             id: refField

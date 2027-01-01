@@ -9,6 +9,7 @@ import "TaskFormDraft.js" as Form
 // X-Menus-Task, each with its key (keymap.md); a row that cannot run says why.
 Item {
     id: host
+    readonly property var hostWindow: host.Window.window
     visible: false
 
     property string taskId: ""
@@ -42,12 +43,14 @@ Item {
     }
     function afterMenu(action) {
         const target = host._target;
-        const win = host.Window.window;
+        const win = host.hostWindow;
         if (!target || !win) return;
         Qt.callLater(() => {
             if (!win || !Form.current(AppController, target)) return;
             const id = target.task;
             if (action === "done") AppController.toggleDone([id]);
+            else if (action === "dependencies") win.showTaskDependencies(id);
+            else if (action === "estimate") win.openCardEstimate(id);
             else if (action === "profile") AppController.requestMoveToProfile([id]);
             else if (action === "delete") win.deleteSelectedAsk(id);
             else win.openScheduleFor([id], action);
@@ -313,6 +316,23 @@ Item {
             shortcutId: "task.due"
             text: host._isTicket ? I18n.t("taskmenu.myDue") : I18n.t("taskmenu.due")
             onTriggered: host.afterMenu("due")
+        }
+        AppMenuItem {
+            objectName: "tc-menu-estimate"
+            visible: !host._isArchived && !host._isDone && !host._t?.reminder
+                     && typeof host.hostWindow?.openCardEstimate === "function"
+            height: visible ? implicitHeight : 0
+            text: I18n.t("plan.estimate")
+            onTriggered: host.afterMenu("estimate")
+        }
+        AppMenuItem {
+            objectName: "tc-menu-dependencies"
+            visible: !host._isArchived && !host._isDone && !host._t?.reminder
+                     && typeof host.hostWindow?.showTaskDependencies === "function"
+            height: visible ? implicitHeight : 0
+            text: I18n.t("plan.dependencies")
+            keyText: host.boardKeys && host._revision >= 0 && Planning.label(Planning.summary(host.taskId)) ? "Alt" : ""
+            onTriggered: host.afterMenu("dependencies")
         }
         AppMenuItem {
             objectName: host._isTicket ? "tc-menu-schedule" : "tc-menu-schedule-ticket"

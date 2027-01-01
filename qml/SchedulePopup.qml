@@ -30,6 +30,8 @@ Popup {
     // "scheduled" (s) or "due" (Shift S).
     property string field: "scheduled"
     property bool explicitPlan: false
+    property string chainTarget: ""
+    signal chainScheduled()
     readonly property bool due: root.field === "due"
     property var sequence: []
     // The usual shortcut on a reminder moves its alarm. Only an explicit
@@ -45,7 +47,14 @@ Popup {
         return Resched.valid(d) ? d.getTime() : null;
     }
     function checkTargets() {
-        if (root.owner !== AppController.activeProfileId || root.taskIds.length === 0 || !root.visible) return false;
+        if (root._stale || root.owner !== AppController.activeProfileId || root.taskIds.length === 0 || !root.visible) return false;
+        if (root.chainTarget) {
+            const order = Planning.inspect(root.chainTarget).order || [];
+            if (order.length !== root.taskIds.length || order.some((id, i) => id !== root.taskIds[i])) {
+                root._stale = true;
+                return false;
+            }
+        }
         const now = AppController.taskScheduleSequence(root.taskIds);
         for (let i = 0; i < root.taskIds.length; i++) {
             const old = root.sequence[i];
@@ -60,7 +69,9 @@ Popup {
     }
     function _changed(old, task) {
         if (root.due) return root._stamp(old.dueAt) !== root._stamp(task.dueAt) || old.dueHasTime !== task.dueHasTime;
-        if (old.reminder !== task.reminder) return true;
+        if (old.reminder !== task.reminder || (root.chainTarget && (old.title !== task.title
+            || old.defaultDuration !== task.defaultDuration || root._stamp(old.dueAt) !== root._stamp(task.dueAt)
+            || old.dueHasTime !== task.dueHasTime))) return true;
         if (old.reminder && !root.explicitPlan) return task.closed || old.title !== task.title || old.url !== task.url
             || old.lead !== task.lead || root._stamp(old.remindAt) !== root._stamp(task.remindAt);
         return root._stamp(old.scheduledAt) !== root._stamp(task.scheduledAt) || old.scheduledHasTime !== task.scheduledHasTime
@@ -90,9 +101,11 @@ Popup {
             !!(Resched.valid(date) && (root.due ? task.dueHasTime : task.scheduledHasTime)));
     }
     function openFor(ids, field) {
-        if (!ids || ids.length === 0 || (field !== "due" && field !== "scheduled" && field !== "plan")) return;
+        if (!ids || ids.length === 0 || !["due", "scheduled", "plan", "chain"].includes(field)) return;
+        if (field === "chain" && ids.length < 2) return;
         root.owner = AppController.activeProfileId;
-        root.explicitPlan = field === "plan";
+        root.chainTarget = field === "chain" ? ids[ids.length - 1] : "";
+        root.explicitPlan = field === "plan" || !!root.chainTarget;
         root.field = root.explicitPlan ? "scheduled" : field;
         root.taskIds = Array.from(new Set(Array.from(ids).filter(Boolean)));
         root.sequence = AppController.taskScheduleSequence(root.taskIds);
@@ -106,6 +119,22 @@ Popup {
         input.text = "";
         open();
         root.focusInput();
+        if (root.chainTarget) root.suggestStart();
+    }
+    // A suggestion is just an editable preview. Use Today’s actual free
+    // windows (including lunch and work hours), not a guessed start time.
+    function suggestStart() {
+        const now = new Date();
+        const step = Math.max(1, Theme.snapMinutes);
+        const first = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+        const today = AppController.todayData(now, Theme.todayAllProfiles);
+        for (const gap of today.free || []) {
+            const time = Math.ceil(Math.max(first, gap.start * 60) / step) * step;
+            if (time + root._minutes <= gap.end * 60 + 1e-8) {
+                root.applyDate(Resched.atHour(now, time / 60), true);
+                return;
+            }
+        }
     }
     Connections {
         target: AppController
@@ -144,6 +173,14 @@ Popup {
     readonly property real _minutes: root.sequence.length
         ? root.sequence[root.sequence.length - 1].offset + root.sequence[root.sequence.length - 1].minutes : 60
     readonly property bool _ordered: root.multiple && !root.due && root.parsed.state === "ok" && !!root.parsed.timed
+    // A chain can contain an existing day-only plan or a fixed appointment.
+    // Expose moves even when the affected row is below the fold.
+    function moves(row) {
+        return !!root.chainTarget && root._ordered && Resched.valid(row.scheduledAt)
+            && (!row.scheduledHasTime || row.scheduledAt.getTime() !== root.parsed.when.getTime() + row.offset * 60000);
+    }
+    readonly property int moveCount: root.chainTarget && root._ordered
+        ? root.sequence.filter(row => root.moves(row)).length : 0
     readonly property bool _overDay: root._ordered && root.parsed.when.getTime() + root._minutes * 60000 >
         Resched.addDays(Resched.dayOf(root.parsed.when), 1).getTime()
 
@@ -217,6 +254,8 @@ Popup {
             return I18n.fmtDate(p.when, "weekdayDay") + " · " + I18n.fmtTime(p.when);
         }
         if (root._overDay) return I18n.t("schedule.overDay");
+        if (root.chainTarget && !root._ordered && root.parsed.state !== "unknown")
+            return I18n.t("plan.chooseStart").arg(I18n.fmtMinutes(root._minutes));
         const out = root._resultBase();
         return root._past ? out + " · " + I18n.t("schedule.inPast") : out;
     }
@@ -241,6 +280,7 @@ Popup {
     // Sets it, for every task; nothing is sent anywhere.
     function apply() {
         if (!root.checkTargets()) return false;
+        if (root.chainTarget && !root._ordered) return false;
         const p = root.parsed;
         if (p.state === "someday") {
             AppController.carryTasks(root.taskIds, "someday");
@@ -274,6 +314,7 @@ Popup {
                 root._stale = true;
                 return false;
             }
+            if (root.chainTarget) root.chainScheduled();
         } else if (clear) AppController.clearTaskDate(root.taskIds[0], root.field);
         else AppController.rescheduleTask(root.taskIds[0], root.field, when, timed === true);
         root.close();
@@ -322,7 +363,8 @@ Popup {
             visible: root.taskIds.length > 1 || (root.sequence.length === 1 && !!root.sequence[0].title)
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: root.taskIds.length === 1 ? String(root.sequence[0]?.title || "")
+            text: root.chainTarget ? I18n.t("plan.chainTitle").arg(root.sequence[root.sequence.length - 1]?.key || root.chainTarget)
+                : root.taskIds.length === 1 ? String(root.sequence[0]?.title || "")
                 : I18n.count(root.taskIds.length, "schedule.nTasks")
                 + (root.parsed.state !== "ok" ? "" : " · " + I18n.t(root.due ? "schedule.sameDue"
                     : root._ordered ? "schedule.inOrder" : "schedule.sameDay"))
@@ -376,11 +418,22 @@ Popup {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
         }
+        Text {
+            objectName: "schedule-chain-moves"
+            Layout.fillWidth: true
+            visible: root.moveCount > 0 && !root._overDay && !root._stale
+            textFormat: Text.PlainText
+            text: I18n.count(root.moveCount, "plan.moves")
+            wrapMode: Text.Wrap
+            color: Theme.warning
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+        }
         ListView {
             id: preview
             objectName: "schedule-sequence"
             Layout.fillWidth: true
-            visible: root._ordered && !root._overDay && !root._stale
+            visible: (root._ordered || !!root.chainTarget) && !root._overDay && !root._stale
             Layout.preferredHeight: Math.min(count, 4) * Theme.px(26)
             clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -392,10 +445,27 @@ Popup {
                 height: Theme.px(26)
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
-                text: !root._ordered ? "" : I18n.fmtTime(new Date(root.parsed.when.getTime() + modelData.offset * 60000))
-                    + " · " + (modelData.title || modelData.id)
+                required property int index
+                readonly property string at: root._ordered
+                    ? I18n.fmtTime(new Date(root.parsed.when.getTime() + modelData.offset * 60000)) : String(index + 1)
+                readonly property string lengthLabel: I18n.fmtMinutes(modelData.minutes)
+                readonly property string previous: root.moves(modelData)
+                    ? I18n.t("plan.previous").arg(TaskDates.rowText(modelData.scheduledAt,
+                        modelData.scheduledHasTime, AppController.today, true)) : ""
+                readonly property bool late: {
+                    if (!root._ordered || !Resched.valid(modelData.dueAt)) return false;
+                    const limit = modelData.dueHasTime ? modelData.dueAt : Resched.addDays(Resched.dayOf(modelData.dueAt), 1);
+                    return root.parsed.when.getTime() + (modelData.offset + modelData.minutes) * 60000 > limit.getTime();
+                }
+                text: !root.chainTarget ? at + " · " + (modelData.title || modelData.id)
+                    : [at, late ? I18n.t("plan.late") : "",
+                        modelData.defaultDuration ? I18n.t("plan.defaultBlock").arg(lengthLabel) : lengthLabel,
+                        modelData.key || modelData.id, previous, modelData.title].filter(Boolean).join(" · ")
                 elide: Text.ElideRight
-                color: Theme.text
+                color: root.chainTarget && (late || previous) ? Theme.warning : Theme.text
+                HoverHandler { id: sequenceHover }
+                ToolTip.visible: sequenceHover.hovered && truncated
+                ToolTip.text: text
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
                 font.features: Theme.tabularNums
@@ -429,7 +499,7 @@ Popup {
             }
             PillButton {
                 objectName: "schedule-confirm"
-                enabled: !root._overDay && !root._stale
+                enabled: !root._overDay && !root._stale && (!root.chainTarget || root._ordered)
                     && (!root.reminder || root.parsed.state === "clear" || (!!root.parsed.timed && !root._past))
                 small: true
                 visible: root.parsed.state !== "empty" && root.parsed.state !== "unknown"

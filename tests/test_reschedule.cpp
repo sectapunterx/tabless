@@ -314,6 +314,84 @@ TEST_F(RescheduleTest, ResizingALinkedSlotKeepsOtherProfilesAndFacts) {
   EXPECT_EQ(task(a.id).scheduledMinutes, 0);
 }
 
+TEST_F(RescheduleTest, SuggestWorkThatFitsAndCanStartBeforeWaitingHighPriorityWork) {
+  auto urgent = makeTask("LOCAL-1");
+  urgent.priority = "P0";
+  urgent.estimateMinutes = 15;
+  auto free = makeTask("LOCAL-2");
+  free.estimateMinutes = 20;
+  auto needed = makeTask("LOCAL-3");
+  needed.estimateMinutes = 75;
+  needed.trackedSeconds = 50 * 60;
+  auto longTask = makeTask("LOCAL-4");
+  longTask.priority = "P0";
+  longTask.estimateMinutes = 45;
+  auto unknown = makeTask("LOCAL-5");
+  app_->tasks()->reset({urgent, free, needed, longTask, unknown});
+  const auto choices = [&]() {
+    return app_->todaySlotChoices(kDay, 10, 10.5, false).value("rows").toList();
+  };
+  const auto original = choices();
+  ASSERT_EQ(original.size(), 5);
+  EXPECT_EQ(original.first().toMap().value("id").toString(), urgent.id);
+  ASSERT_TRUE(app_->addBlockLink(needed.id, urgent.id, true));
+  EXPECT_FALSE(app_->placeIntoTodaySlot(original.first().toMap())) << "a stale recommendation needs a fresh choice";
+  const auto rows = choices();
+  ASSERT_EQ(rows.size(), 5);
+  const auto offer = rows.first().toMap();
+  EXPECT_EQ(offer.value("id").toString(), needed.id);
+  EXPECT_EQ(offer.value("releases").toInt(), 1);
+  EXPECT_EQ(offer.value("minutes").toInt(), 25);
+  EXPECT_EQ(rows[1].toMap().value("id").toString(), free.id);
+  EXPECT_EQ(rows[2].toMap().value("id").toString(), longTask.id);
+  EXPECT_EQ(rows[3].toMap().value("id").toString(), unknown.id);
+  const auto waiting = rows.last().toMap();
+  EXPECT_EQ(waiting.value("firstBlocker").toString(), needed.id);
+  EXPECT_EQ(waiting.value("id").toString(), urgent.id);
+  EXPECT_TRUE(waiting.value("waiting").toBool());
+  ASSERT_TRUE(app_->placeIntoTodaySlot(waiting)) << "the user may explicitly reserve later time for a blocked task";
+  app_->undo();
+  ASSERT_TRUE(app_->placeIntoTodaySlot(offer));
+  EXPECT_EQ(task(needed.id).estimateMinutes, 75);
+  EXPECT_EQ(task(needed.id).scheduledMinutes, 25);
+}
+
+TEST_F(RescheduleTest, PreviewAndSavedSequenceAgreeWithoutChangingEstimatesOrDoubleSubtractingTrackerTime) {
+  auto local = makeTask("A-1");
+  local.estimateMinutes = 60;
+  local.trackedSeconds = 40 * 60;
+  auto remote = makeTask("B-1");
+  remote.externalProvider = "jira";
+  remote.externalId = "ABC-12";
+  remote.externalUrl = "https://jira.example/browse/ABC-12";
+  remote.externalMeta.details["estimate"] = QJsonObject{{"remaining", 15 * 60}};
+  remote.trackedSeconds = 45 * 60;
+  auto fixed = makeTask("C-1");
+  fixed.estimateMinutes = 110;
+  fixed.trackedSeconds = 30 * 60;
+  fixed.scheduledMinutes = 35;
+  fixed.scheduledAt = QDateTime(kDay.addDays(1), QTime(13, 30));
+  fixed.scheduledHasTime = true;
+  app_->tasks()->reset({local, remote, fixed});
+  const QStringList ids{local.id, remote.id, fixed.id};
+  const auto preview = app_->taskScheduleSequence(ids);
+  ASSERT_EQ(preview.size(), 3);
+  EXPECT_EQ(preview.at(0).toMap().value("minutes").toInt(), 20);
+  EXPECT_EQ(preview.at(1).toMap().value("minutes").toInt(), 15);
+  EXPECT_EQ(preview.at(2).toMap().value("minutes").toInt(), 35);
+  const QDateTime start(kDay, QTime(11, 0));
+  ASSERT_TRUE(app_->rescheduleTasks(ids, "scheduled", start, true, false));
+  EXPECT_EQ(app_->taskBlockMinutes(local.id), 20);
+  EXPECT_EQ(task(local.id).estimateMinutes, 60);
+  EXPECT_EQ(task(remote.id).scheduledAt, start.addSecs(20 * 60));
+  EXPECT_EQ(task(fixed.id).scheduledAt, start.addSecs(35 * 60));
+  EXPECT_EQ(app_->taskBlockMinutes(fixed.id), 35);
+  app_->undo();
+  EXPECT_FALSE(task(local.id).scheduledAt.isValid());
+  EXPECT_FALSE(task(remote.id).scheduledAt.isValid());
+  EXPECT_EQ(task(fixed.id).scheduledAt, fixed.scheduledAt);
+}
+
 TEST_F(RescheduleTest, TodayCanFindAndPlaceATaskOutsideTheFirstPage) {
   QVector<Task> all;
   for(int n = 1; n <= 130; ++n) {

@@ -2266,6 +2266,8 @@ ApplicationWindow {
                     id: boardComp
                     KanbanBoard {
                         foldedSummary: topBar.countSummary
+                        bottomInset: win._selectionBarSpace
+                        planningChain: schedulePopup.visible && !!schedulePopup.chainTarget
                         foldedTaskHost: boardLoader.visible && topBar.visible && topBar.canDock ? topBar.doneHost : null
                         coveredWidth: taskDoc.locatingParent ? taskDoc.width : 0
                         onTaskClicked: (id) => win.showTask(AppController.taskById(id))
@@ -3486,6 +3488,7 @@ ApplicationWindow {
             return;
         }
         if (!win._layerOpen) {
+            if (dir < 0 && boardLoader.visible && win._boardItem && win._boardItem.dismissDependencies()) return;
             if (Workspace.editMode) {
                 if (dir < 0) keyRouter.sendEscape();
                 return;
@@ -3671,6 +3674,7 @@ ApplicationWindow {
             return !win._viewKeysBlocked && !win._panelOpen && !!b && typeof b.extendSelection === "function";
         case "selection.clearSel":
             if (!!b && b.dragActive === true) return true;
+            if (boardLoader.visible && win._boardItem && win._boardItem.linksVisible) return true;
             // Nothing found and nothing selected: Esc is the empty state's
             // "reset the filter · Esc", not a cursor on a card filtered out of
             // sight (IDIOT-TASKS-5).
@@ -3867,7 +3871,43 @@ ApplicationWindow {
     function openScheduleFor(ids, field, anchor) {
         if (!ids || ids.length === 0 || !ids[0]) return;
         schedulePopup.openFor(ids, field);
-        if (schedulePopup.visible) win._placeUnderCard(schedulePopup, ids.length === 1 ? ids[0] : "", anchor);
+        if (!schedulePopup.visible) return;
+        if (field === "chain" && anchor) {
+            const pos = anchor.mapToItem(win.contentItem, 0, 0);
+            const gap = Theme.spSm;
+            schedulePopup.x = Math.round(Math.max(gap, Math.min(pos.x, win.contentItem.width - schedulePopup.width - gap)));
+            schedulePopup.y = Math.round(Math.max(gap, Math.min(pos.y, win.contentItem.height - schedulePopup.implicitHeight - gap)));
+        } else win._placeUnderCard(schedulePopup, ids.length === 1 ? ids[0] : "", anchor);
+    }
+    // Keep the popup outside a recyclable card. Save through the same
+    // guarded editor that the task document uses.
+    property EstimatePopup _cardEstimate: null
+    Component {
+        id: cardEstimateFactory
+        EstimatePopup {
+            objectName: "card-estimate-popup"
+            onFinished: byKey => { if (byKey) win.focusActiveView(); }
+        }
+    }
+    function openCardEstimate(id) {
+        const task = AppController.taskById(id);
+        if (!task.id || task.archived) return;
+        if (!win._cardEstimate) win._cardEstimate = cardEstimateFactory.createObject(win.contentItem);
+        const pop = win._cardEstimate;
+        if (!pop || pop.visible) return;
+        pop.taskId = id;
+        pop.provider = String(task.ticket?.provider || "");
+        pop.providerName = AppController.providerBadges[pop.provider]?.name || pop.provider;
+        pop.openTask(task);
+        if (pop.visible) win._placeUnderCard(pop, id);
+    }
+    function showTaskDependencies(id) {
+        if (boardLoader.visible && win._boardItem) {
+            win._boardItem.showDependencies(id);
+            return;
+        }
+        win.openTask(id);
+        if (taskDoc.taskId === id) taskDoc.showDependencies();
     }
     // The visible card (or row) of a task in the active view, or null.
     function _taskItem(id) {
@@ -4043,6 +4083,7 @@ ApplicationWindow {
         case "selection.clearSel":
             // Esc mid-drag cancels the drag and nothing else (IDIOT-TASKS-8).
             if (b && typeof b.cancelDrag === "function" && b.cancelDrag()) return;
+            if (boardLoader.visible && win._boardItem && win._boardItem.dismissDependencies()) return;
             win._rangeMode = false;
             AppController.clearSelection();
             win._clearBoardCursor();
@@ -4118,6 +4159,10 @@ ApplicationWindow {
         }
         onNavButton: (direction) => win.mouseNav(direction)
         onAltHeldChanged: held => win._popupAltHeld = held && win._focusInPopup
+        onAltPreviewChanged: preview => {
+            if (win._boardItem) win._boardItem.previewDependencies(preview && boardLoader.visible
+                && !win._viewKeysBlocked && !win._panelOpen && !Workspace.editMode);
+        }
         Component.onCompleted: {
             win._navCur = AppController.currentView;
             win._navPlace = win._place(win._navCur, false);
@@ -4373,7 +4418,8 @@ ApplicationWindow {
         sequence: "Escape"
         context: Qt.WindowShortcut
         enabled: AppController.immersion && !win._viewKeysBlocked && AppController.selectionCount === 0
-                 && !(AppController.currentView === "board" && !!win._boardItem && win._boardItem.cursorVisible)
+                 && !(AppController.currentView === "board" && !!win._boardItem
+                      && (win._boardItem.cursorVisible || win._boardItem.linksVisible))
         onActivated: AppController.stopImmersion()
     }
     // Interface scale (APP-168) from the keyboard: a step of Theme.scaleSteps
@@ -5077,6 +5123,7 @@ ApplicationWindow {
     SchedulePopup {
         id: schedulePopup
         parent: win.contentItem
+        onChainScheduled: if (boardLoader.visible && win._boardItem) win._boardItem.dismissDependencies()
         // Placed by _placeUnderCard() on open.
         onPickDateRequested: (current, timed) => {
             schedDatePicker.openAt(current, win.contentItem, timed);
@@ -5093,7 +5140,7 @@ ApplicationWindow {
         id: schedDatePicker
         objectName: "schedule-date"
         withTimes: true
-        requireTime: !!schedulePopup.reminder
+        requireTime: !!schedulePopup.reminder || !!schedulePopup.chainTarget
         minimumDate: requireTime ? AppController.today : new Date(NaN)
         excludedTaskIds: schedulePopup.taskIds
         onClosed: if (schedulePopup.visible) schedulePopup.focusInput()
@@ -5623,6 +5670,7 @@ ApplicationWindow {
         // Above the "g …" bar while it waits: it covered the toast's Undo
         // (A1-32); above the task document's Done bar too.
         anchors.bottomMargin: 24 + win._selectionBarSpace + taskDoc.toastLift
+            + (boardLoader.visible && win._boardItem && !taskDoc.opened ? win._boardItem.dependencyTrayHeight : 0)
                               + (keyPendingBar.visible ? keyPendingBar.height + Theme.spMd : 0)
         // Suppress passive receipts under the next operation. Undo, errors
         // and actions that require a decision remain reachable.

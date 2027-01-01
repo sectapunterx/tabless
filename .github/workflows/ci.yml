@@ -561,6 +561,14 @@ jobs:
           Get-Content (Join-Path $dataDir 'logs\smoke.log') -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { Write-Error "smoke failed with exit code $($p.ExitCode)"; exit 1 }
 
+      - name: Measure startup on a local board (windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          ./tools/measure-startup.ps1 -Exe build/tabless-portable/tabless.exe
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

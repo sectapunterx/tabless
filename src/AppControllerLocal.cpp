@@ -17,6 +17,7 @@
 #include "local/SessionLog.h"
 #include "local/Sessions.h"
 #include "notes/NoteId.h"
+#include "plan/Dependencies.h"
 #include "query/TaskQuery.h"
 #include "recur/FreshTask.h"
 
@@ -1064,10 +1065,12 @@ bool AppController::addBlockLink(const QString& id, const QString& ref, bool blo
   const QString blocker = blocksOther ? id : m_tasks.items().at(other).id;
   const QString blocked = blocksOther ? m_tasks.items().at(other).id : id;
   Task t = m_tasks.items().at(m_tasks.indexOfId(blocker));
-  for(const TaskLink& l : t.links) {
-    if(l.type == QStringLiteral("blocks") && l.targetId == blocked) {
-      return true;
-    }
+  QHash<QString, QStringList> links;
+  heap::plan::forEachDependency(m_tasks.items(), [&](const Task& from, const QString& to, bool) {
+    links[from.id].append(to);
+  });
+  if(links.value(blocker).contains(blocked)) {
+    return true;
   }
   // A path back from `blocked` to `blocker` makes a cycle neither side can
   // ever leave (IDIOT-TASKS-14): refused, with the reason.
@@ -1079,16 +1082,11 @@ bool AppController::addBlockLink(const QString& id, const QString& ref, bool blo
       emit toast(tr_("local.blockCycle").arg(blocked, blocker), QStringLiteral("warning"));
       return false;
     }
-    const int r = m_tasks.indexOfId(at);
-    if(r < 0 || seen.contains(at)) {
+    if(seen.contains(at)) {
       continue;
     }
     seen.insert(at);
-    for(const TaskLink& l : m_tasks.items().at(r).links) {
-      if(l.type == QStringLiteral("blocks")) {
-        queue << l.targetId;
-      }
-    }
+    queue.append(links.value(at));
   }
   const UndoScope scope(this, tr_("task.editUndone").arg(id));
   t.links.append(TaskLink{QStringLiteral("blocks"), blocked});
@@ -1117,16 +1115,9 @@ void AppController::removeBlockLink(const QString& blockerId, const QString& blo
 
 void AppController::noteOpenBlockers_(const QString& taskId) {
   QStringList open;
-  for(const Task& t : m_tasks.items()) {
-    if(t.archived || statusCategory(t.status) == QStringLiteral("done")) {
-      continue;
-    }
-    for(const TaskLink& l : t.links) {
-      if(l.type == QStringLiteral("blocks") && l.targetId == taskId) {
-        open << (externalKeyOf(t).isEmpty() ? t.id : externalKeyOf(t));
-        break;
-      }
-    }
+  const auto blockers = heap::plan::Dependencies::build(m_tasks.items(), m_statuses).before.value(taskId);
+  for(const auto& id : blockers) {
+    open << displayKey(id);
   }
   if(!open.isEmpty()) {
     emit toast(tr_("local.waitsOn").arg(taskId, open.join(QStringLiteral(", "))));
