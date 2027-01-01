@@ -47,7 +47,7 @@ function(expect_refused needle)
         message(FATAL_ERROR "heap ${ARGN}: expected exit 1, got '${rc}'\nstderr: ${err}")
     endif ()
     if (err MATCHES "private-argument-probe" OR out MATCHES "private-argument-probe")
-        message(FATAL_ERROR "GUI diagnostics echoed a private path, option or notification")
+        message(FATAL_ERROR "Diagnostics echoed a private path, option or notification")
     endif ()
     string(FIND "${err}" "${needle}" at)
     if (at LESS 0)
@@ -60,8 +60,8 @@ expect_ok(--version)
 # APP-161: the opt-in timing flag is a known option.
 expect_ok(--perf-log --version)
 
-expect_refused("unknown command 'positional_arg'" positional_arg)
-expect_refused("unknown command 'board'" board)
+expect_refused("unknown command" private-argument-probe)
+expect_refused("unknown command" board)
 expect_refused("unexpected argument (see tabless help)" --view board extra)
 expect_refused("unexpected argument (see tabless help)" --data-dir "${WORK_DIR}" C:/tmp/private-argument-probe)
 # APP-171: --capture is an option heap knows (bound to a desktop shortcut).
@@ -84,7 +84,10 @@ expect_refused("invalid command-line option (see tabless help)" --private-argume
 expect_refused("unknown view (valid:" --view private-argument-probe)
 # A verb's own mistakes are usage errors too, and touch nothing.
 expect_refused("add needs the text" add)
-expect_refused("Unknown option 'stauts'" list --stauts done)
+expect_refused("unknown option" list --stauts done)
+expect_refused("unknown option" list --private-argument-probe)
+expect_refused("unexpected argument" today "https://private-argument-probe.invalid")
+expect_refused("is not an estimate" est TASK-1 private-argument-probe@example.invalid)
 expect_refused("--status is not an option of 'now'" now --status done)
 
 file(GLOB leftovers "${WORK_DIR}/*")

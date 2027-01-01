@@ -50,8 +50,10 @@ def exercise(exe, data):
         for verb in ("list", "now", "today"):
             refused = run(verb, expected=3)
             assert not refused.stdout and b".tabless-reset-" in refused.stderr
+            assert Path(pending).name.encode() not in refused.stderr and data.name.encode() not in refused.stderr
         denied = run("note", "--stdin", expected=3, payload=b"must not be staged")
         assert b".tabless-reset-" in denied.stderr
+        assert Path(pending).name.encode() not in denied.stderr and data.name.encode() not in denied.stderr
         assert not list(data.glob(".stdin-*"))
         for option in ("--version", "--help"):
             visible = subprocess.run([cli, option], timeout=15, **options)
@@ -123,7 +125,7 @@ def exercise(exe, data):
 
     # A file in place of the attachments folder simulates a failed write
     # even under a privileged test runner. Reuse the retained bytes once.
-    with tempfile.TemporaryDirectory(dir=data) as failed:
+    with tempfile.TemporaryDirectory(prefix="private-folder-", dir=data) as failed:
         dest = Path(failed)
         (dest / "attachments").write_bytes(b"occupied")
         payload = b"ERROR simulated disk failure\n"
@@ -131,6 +133,10 @@ def exercise(exe, data):
                                  input=payload, timeout=30, **options)
         assert failure.returncode == 3 and b"terminal.log" in failure.stderr
         remaining, = dest.glob(".stdin-*/terminal.log")
+        assert remaining.relative_to(dest).as_posix().encode() in failure.stderr
+        assert b"--data-dir" in failure.stderr and b"--profile <id>" in failure.stderr
+        assert b"private-folder-" not in failure.stderr and b"simulated disk failure" not in failure.stderr
+        assert b"--profile default" not in failure.stderr
         assert remaining.read_bytes() == payload
         assert not (dest / "state.json").exists() or b"simulated disk failure" not in (dest / "state.json").read_bytes()
         result = json.loads(run("note", "--stdin", "--profile", owner, payload=remaining.read_bytes()).stdout)

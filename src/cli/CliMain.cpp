@@ -71,7 +71,7 @@ Response noteTarget(const QString& profile) {
   }
   const auto index = findProfile(*snapshot, profile);
   if(index < 0) {
-    return {kExitNotFound, {}, QStringLiteral("tabless: unknown or ambiguous capture profile\n")};
+    return {kExitNotFound, {}, QStringLiteral("tabless: unknown or ambiguous capture profile. Specify --profile <id>\n")};
   }
   const auto& owner = snapshot->profiles.at(index);
   return {kExitOk, owner.id, {}, owner.createdUtc};
@@ -82,7 +82,7 @@ Response noteTarget(const QString& profile) {
 QString readLog(const QTemporaryDir& staging, QString& attachmentId) {
   QFile file(staging.filePath(QStringLiteral("terminal.log")));
   if(!file.open(QIODevice::WriteOnly | QIODevice::NewOnly | QIODevice::Unbuffered)) {
-    return file.errorString();
+    return QStringLiteral("cannot open the temporary log. Check data folder permissions.");
   }
 #ifdef Q_OS_WIN
   HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
@@ -111,7 +111,7 @@ QString readLog(const QTemporaryDir& staging, QString& attachmentId) {
 #else
     const qint64 count = input.read(buffer.data(), static_cast<qint64>(buffer.size()));
     if(count < 0) {
-      return input.errorString();
+      return QStringLiteral("cannot read stdin");
     }
 #endif
     if(count == 0) {
@@ -124,7 +124,7 @@ QString readLog(const QTemporaryDir& staging, QString& attachmentId) {
       return QStringLiteral("log exceeds the %1 MiB attachment limit; nothing saved").arg(heap::attachments::kMaxFileBytes / 1024 / 1024);
     }
     if(file.write(buffer.data(), count) != count) {
-      return file.errorString();
+      return QStringLiteral("cannot write the temporary log. Check disk space and data folder permissions.");
     }
     hash.addData(QByteArray::fromRawData(buffer.data(), static_cast<qsizetype>(count)));
   }
@@ -236,12 +236,11 @@ int run(int argc, char** argv) {
     using heap::platform::legacy::MoveKind;
     const auto moved = heap::platform::legacy::moveLegacyData(heap::paths::dataDir());
     if(moved.kind == MoveKind::Busy) {
-      return report({kExitData,
-                     QString(),
-                     QStringLiteral("tabless: %1 is still running; close it so its data can move to Tabless\n").arg(moved.legacyName)});
+      return report({kExitData, {}, QStringLiteral("tabless: close the previous version before moving its data to Tabless.\n")});
     }
     if(moved.kind == MoveKind::Failed) {
-      return report({kExitData, QString(), QStringLiteral("tabless: could not move %1's data: %2\n").arg(moved.legacyName, moved.error)});
+      return report(
+          {kExitData, {}, QStringLiteral("tabless: cannot move the previous version's data. Check disk space and permissions.\n")});
     }
   }
 
@@ -255,13 +254,17 @@ int run(int argc, char** argv) {
       const auto path = staging->filePath(QStringLiteral("terminal.log"));
       if(QFileInfo(path).size() > 0) {
         staging->setAutoRemove(false);
-        response.err +=
-            request.stdinAttachment.isEmpty()
-                ? QStringLiteral("tabless: incomplete capture, only the received bytes remain at %1\n").arg(QDir::toNativeSeparators(path))
-                : QStringLiteral(
-                      "tabless: log kept at %1. If missing in Tabless, retry with note --stdin --profile %2 using this file as input. "
-                      "Delete it after recovery.\n")
-                      .arg(QDir::toNativeSeparators(path), request.stdinOwner);
+        // Name the generated spool, never its parent path, profile or the captured text.
+        const auto relative = QDir(staging->path()).dirName() + QStringLiteral("/terminal.log");
+        const QString location = parsed.dataDirSet                  ? QStringLiteral("the --data-dir folder")
+                                 : heap::paths::dataDirOverridden() ? QStringLiteral("the HEAP_DATA_DIR folder")
+                                                                    : QStringLiteral("the data folder (Settings > About > Storage)");
+        response.err += QStringLiteral("tabless: kept %1 in %2. ").arg(relative, location);
+        response.err += request.stdinAttachment.isEmpty()
+                            ? QStringLiteral("Capture incomplete. Only the bytes received so far remain.\n")
+                            : QStringLiteral(
+                                  "If the note is missing, use this file as input to tabless note --stdin --profile <id> "
+                                  "in the same data folder. Delete it after recovery.\n");
       }
     }
     return report(response);
@@ -281,7 +284,8 @@ int run(int argc, char** argv) {
       return report({kExitData, {}, QStringLiteral("tabless: cannot create data directory\n")});
     }
     staging = std::make_unique<QTemporaryDir>(data.filePath(QStringLiteral(".stdin-XXXXXX")));
-    const QString error = staging->isValid() ? readLog(*staging, request.stdinAttachment) : staging->errorString();
+    const QString error = staging->isValid() ? readLog(*staging, request.stdinAttachment)
+                                             : QStringLiteral("cannot create the temporary log folder. Check permissions and disk space.");
     if(!error.isEmpty()) {
       return finish({kExitData, {}, QStringLiteral("tabless: %1\n").arg(error)});
     }

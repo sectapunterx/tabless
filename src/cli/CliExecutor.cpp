@@ -35,12 +35,6 @@ Response failure(int code, const QString& message) {
   return r;
 }
 
-// What the controller said while refusing something: its toasts carry the
-// reason ("ID is taken", "blocked by …").
-QString reasons(const QStringList& toasts, const QString& fallback) {
-  return toasts.isEmpty() ? fallback : toasts.join(QStringLiteral("; "));
-}
-
 // Makes `profileId` the active profile for the lifetime of the scope, and puts
 // the one the user had back afterwards.
 class ProfileScope {
@@ -76,12 +70,12 @@ Response doneResult(
   const int pi = findProfile(after, profile);
   const TaskRef ref = pi >= 0 ? findTask(after, QStringLiteral("id:") + taskId, -1, pi) : TaskRef{};
   if(!ref.found() || after.profiles.at(pi).id != profile) {
-    return failure(kExitData, cliText(QStringLiteral("resultMissing"), after.language).arg(taskId));
+    return failure(kExitData, cliText(QStringLiteral("resultMissing"), after.language));
   }
   const ProfileData& p = after.profiles.at(ref.profile);
   const Task& t = p.tasks.at(ref.task);
   if(!heap::board::doneColumnIds(p.statuses).contains(t.status)) {
-    return failure(kExitData, cliText(QStringLiteral("resultMissing"), after.language).arg(shownKey(t)));
+    return failure(kExitData, cliText(QStringLiteral("resultMissing"), after.language));
   }
   Response r;
   if(json) {
@@ -102,13 +96,8 @@ Response add(AppController& c, const Request& req, const QDateTime& now) {
   const Snapshot before = snapshotOf(c);
   const int pi = findProfile(before, req.profile);
   if(pi < 0) {
-    return failure(kExitNotFound, QStringLiteral("no profile '%1'").arg(req.profile));
+    return failure(kExitNotFound, QStringLiteral("unknown or ambiguous profile. Specify --profile <id>"));
   }
-  QStringList toasts;
-  const QObject guard;
-  QObject::connect(&c, &AppController::toast, &guard, [&toasts](const QString& message, const QString&) {
-    toasts << message;
-  });
   QString id;
   QString note;  // stderr: a "+Name" that --profile overrode
   // "+Globex" in the text sends the task there, as quick capture does
@@ -125,16 +114,14 @@ Response add(AppController& c, const Request& req, const QDateTime& now) {
       static const QRegularExpression addressed(QStringLiteral(R"((?:^|\s)\+([\p{L}][\p{L}\d._-]*)(?=\s|$))"));
       const auto hint = addressed.match(req.text);
       if(hint.hasMatch() && findProfile(before, hint.captured(1)) < 0) {
-        note = QStringLiteral("tabless: +%1 kept as text, the task was addressed to profile '%2'\n")
-                   .arg(hint.captured(1), before.profiles.at(pi).id);
+        note = QStringLiteral("tabless: unknown or ambiguous +profile kept in the task text. Check the profile name.\n");
       }
     }
     if(ni >= 0 && ni != pi) {
       if(req.profile.isEmpty()) {
         target = ni;
       } else {
-        note = cliText(QStringLiteral("profileWins"), before.language).arg(before.profiles.at(ni).name, before.profiles.at(pi).name) +
-               QChar('\n');
+        note = cliText(QStringLiteral("profileWins"), before.language) + QChar('\n');
       }
     }
   }
@@ -145,12 +132,12 @@ Response add(AppController& c, const Request& req, const QDateTime& now) {
     }
     QVariantMap draft = c.quickTaskDraft(req.text, now);
     if(draft.value(QStringLiteral("title")).toString().trimmed().isEmpty()) {
-      return failure(kExitUsage, QStringLiteral("nothing to add: '%1' has no title besides the date").arg(req.text));
+      return failure(kExitUsage, QStringLiteral("nothing to add. Include a task title as well as a date"));
     }
     draft.remove(QStringLiteral("_targetProfileId"));
     id = draft.value(QStringLiteral("id")).toString();
     if(!c.saveTask(draft)) {
-      return failure(kExitData, QStringLiteral("could not add the task: %1").arg(reasons(toasts, QStringLiteral("refused"))));
+      return failure(kExitData, QStringLiteral("could not add the task. Check the task ID and data folder permissions in Tabless."));
     }
   }
   // The task lives in profile `target`, whichever one is active now.
@@ -175,7 +162,7 @@ Response add(AppController& c, const Request& req, const QDateTime& now) {
       return r;
     }
   }
-  return failure(kExitData, QStringLiteral("the task was not saved: %1").arg(reasons(toasts, QStringLiteral("unknown reason"))));
+  return failure(kExitData, QStringLiteral("could not verify the new task. Check tabless list before retrying."));
 }
 
 Response done(AppController& c, const Request& req, const QDateTime& now) {
@@ -187,11 +174,6 @@ Response done(AppController& c, const Request& req, const QDateTime& now) {
   }
   const ProfileData& p = before.profiles.at(ref.profile);
   const Task& t = p.tasks.at(ref.task);
-  QStringList toasts;
-  const QObject guard;
-  QObject::connect(&c, &AppController::toast, &guard, [&toasts](const QString& message, const QString&) {
-    toasts << message;
-  });
   // Leave the active editor and its profile in place. No click sound for
   // a background command, including an idempotent retry (APP-177).
   c.setSoundMuted(true);
@@ -202,7 +184,7 @@ Response done(AppController& c, const Request& req, const QDateTime& now) {
   }
   const bool already = result.value("alreadyDone").toBool();
   if(!already && result.value("count").toInt() != 1) {
-    return failure(kExitData, reasons(toasts, cliText(QStringLiteral("doneFailed"), before.language).arg(shownKey(t))));
+    return failure(kExitData, cliText(QStringLiteral("doneFailed"), before.language));
   }
   return doneResult(c, t.id, already, req.json, now, p.id);
 }
@@ -298,8 +280,7 @@ Response setDate(AppController& c, const Request& req, const QString& id, const 
   QDateTime when;
   bool hasTime = false;
   if(!isNone(req.value) && !readWhen(c, req.value, now, &when, &hasTime)) {
-    return failure(kExitUsage,
-                   QStringLiteral("could not read a date in '%1'; e.g. tomorrow 14:00, fri, 2026-10-12 or none").arg(req.value));
+    return failure(kExitUsage, QStringLiteral("could not read a date. Use tomorrow 14:00, fri, 2026-10-12 or none"));
   }
   const QVariantMap before = c.taskById(id);
   const bool tracker = !before.value(QStringLiteral("externalProvider")).toString().isEmpty();
@@ -334,7 +315,7 @@ Response saveField(AppController& c, const Request& req, const QString& id, cons
   if(req.verb == Verb::Est) {
     const int minutes = parseEstimate(req.value);
     if(minutes < 0) {
-      return failure(kExitUsage, QStringLiteral("'%1' is not an estimate; e.g. 2h, 90m, 1h30m or none").arg(req.value));
+      return failure(kExitUsage, QStringLiteral("value is not an estimate. Use 2h, 90m, 1h30m or none"));
     }
     changed = draft.value(QStringLiteral("estimateMinutes")).toInt() != minutes;
     draft.insert(QStringLiteral("estimateMinutes"), minutes);
@@ -350,16 +331,11 @@ Response saveField(AppController& c, const Request& req, const QString& id, cons
     return changeResult(c, id, cliText(QStringLiteral("unchanged"), language).arg(name), false, req.json, now);
   }
   draft.insert(QStringLiteral("_originalId"), id);
-  QStringList toasts;
-  const QObject guard;
-  QObject::connect(&c, &AppController::toast, &guard, [&toasts](const QString& message, const QString&) {
-    toasts << message;
-  });
   c.setSoundMuted(true);
   const bool saved = c.saveTask(draft);
   c.setSoundMuted(false);
   if(!saved) {
-    return failure(kExitData, QStringLiteral("could not change %1: %2").arg(name, reasons(toasts, QStringLiteral("refused"))));
+    return failure(kExitData, QStringLiteral("could not change the task. Check its status and data folder permissions in Tabless."));
   }
   // Someday files a task under Backlog, and taking it back leaves it there:
   // the line says where it is rather than leave that to be found (A3-18).
@@ -490,8 +466,7 @@ Response timerCmd(AppController& c, const Request& req) {
     const QString id = p.tasks.at(ref.task).id;
     const auto other = resolveNow(before, {});
     if(!req.profile.isEmpty() && other.ref.found() && other.ref.profile != ref.profile) {
-      return failure(kExitData,
-                     QStringLiteral("stop the running timer in profile '%1' first").arg(before.profiles.at(other.ref.profile).id));
+      return failure(kExitData, QStringLiteral("a timer is running in another profile. Check tabless timer status and stop it first."));
     }
     const ProfileScope scope(c, p.id, /*restore=*/true);
     if(c.activeProfileId() != p.id) {
@@ -587,7 +562,7 @@ Response noteCmd(AppController& c, const Request& req, const QDateTime& now) {
   const Snapshot before = snapshotOf(c);
   const int pi = findProfile(before, req.profile);
   if(pi < 0) {
-    return failure(kExitNotFound, QStringLiteral("no profile '%1'").arg(req.profile));
+    return failure(kExitNotFound, QStringLiteral("unknown or ambiguous profile. Specify --profile <id>"));
   }
   if(req.queryNoteTarget) {
     const auto& owner = before.profiles.at(pi);
@@ -697,7 +672,7 @@ Response logCmd(AppController& c, const Request& req) {
   }
   const int line = c.appendDebugLogAndGetLine(t.id, req.text);
   if(line < 0) {
-    return failure(kExitData, QStringLiteral("could not append to %1 safely, check for unclosed Markdown blocks").arg(t.id));
+    return failure(kExitData, QStringLiteral("could not append to the task safely. Check for unclosed Markdown blocks."));
   }
   const QString section = t.externalProvider.isEmpty() ? QStringLiteral("description") : QStringLiteral("localNotes");
   const auto link = heap::platform::taskDeepLink(t.id, p.id, section, line);
@@ -727,7 +702,7 @@ std::optional<Response> seenError(AppController& c, const Request& req, QString&
     const auto snapshot = snapshotOf(c);
     const int pi = findProfile(snapshot, req.profile);
     if(pi < 0) {
-      return failure(kExitNotFound, QStringLiteral("unknown or ambiguous profile"));
+      return failure(kExitNotFound, QStringLiteral("unknown or ambiguous profile. Specify --profile <id>"));
     }
     owner = snapshot.profiles.at(pi).id;
   }
@@ -820,15 +795,39 @@ Response seenCmd(AppController& c, const Request& req) {
   return renderSeen(page, req.incidentPage, req.json);
 }
 
-Response syncResult(const QVariantMap& status, bool json, bool attachmentReview = false) {
+// Git errors and UI toasts can include paths, remote output and private task data.
+// Use only fixed diagnostics in stderr and the JSON error field.
+QString syncFailure(const AppController& controller, const QString& reason) {
+  for(const char* key : {"settings.sync.syncing",
+                         "settings.sync.empty",
+                         "settings.sync.credentials",
+                         "settings.sync.cliReview",
+                         "settings.sync.saveFailed",
+                         "settings.sync.choose",
+                         "settings.sync.scopeChanged"}) {
+    const QString message = controller.tr_(QString::fromLatin1(key));
+    if(!message.isEmpty() && message == reason) {
+      return message;
+    }
+  }
+  if(reason.startsWith(QLatin1String("Invalid sync file: profiles/")) ||
+     reason.startsWith(QLatin1String("The profile ID does not match "))) {
+    return QStringLiteral("Invalid profile in the sync repository. Check the profile files before retrying.");
+  }
+  return QStringLiteral("Git sync failed. Check repository access and review Tabless → Settings → Git sync.");
+}
+
+Response syncResult(const AppController& controller, const QVariantMap& status, bool json, bool attachmentReview) {
   const int conflicts = status.value(QStringLiteral("conflictCount")).toInt();
   const int filesSkipped = status.value(QStringLiteral("filesSkipped")).toInt();
-  QString error = status.value(QStringLiteral("lastError")).toString();
+  QString error;
   if(conflicts > 0) {
     error = QStringLiteral("%1 unresolved conflicts. Choose versions in Tabless → Settings → Git sync.").arg(conflicts);
   } else if(!status.value(QStringLiteral("taskCollision")).toMap().isEmpty()) {
     error = QStringLiteral("Two tasks share an ID. Review their profiles and change the local ID in Tabless → Settings → Git sync.");
-  } else if(error.isEmpty() && filesSkipped > 0) {
+  } else if(const auto reason = status.value(QStringLiteral("lastError")).toString(); !reason.isEmpty()) {
+    error = syncFailure(controller, reason);
+  } else if(filesSkipped > 0) {
     error = (attachmentReview ? QStringLiteral("Records synced. Skipped %1 attachment files pending approval in Settings → Git sync.")
                               : QStringLiteral("Records synced. Skipped %1 attachment files because file sync is off."))
                 .arg(filesSkipped);
@@ -920,7 +919,7 @@ void executeSync(AppController& controller, const Request& request, std::functio
   const auto started = controller.startPersonalGitSync(false, request.verb == Verb::Sync && request.value == QLatin1String("all-profiles"));
   const bool attachmentReview = started.value(QStringLiteral("attachmentReviewRequired")).toBool();
   if(!started.value(QStringLiteral("queued")).toBool()) {
-    reply(syncResult({{QStringLiteral("lastError"), started.value(QStringLiteral("error"))}}, json, attachmentReview));
+    reply(syncResult(controller, {{QStringLiteral("lastError"), started.value(QStringLiteral("error"))}}, json, attachmentReview));
     return;
   }
   const auto connection = std::make_shared<QMetaObject::Connection>();
@@ -931,7 +930,7 @@ void executeSync(AppController& controller, const Request& request, std::functio
                                    const auto status = controller.gitSyncStatus();
                                    if(!status.value(QStringLiteral("syncing")).toBool()) {
                                      QObject::disconnect(*connection);
-                                     reply(syncResult(status, json, attachmentReview));
+                                     reply(syncResult(controller, status, json, attachmentReview));
                                    }
                                  });
 }
@@ -941,7 +940,7 @@ Response execute(AppController& controller, const Request& request, const QDateT
     const auto snapshot = snapshotOf(controller);
     const int pi = findProfile(snapshot, request.profile);
     if(pi < 0) {
-      return failure(kExitNotFound, QStringLiteral("unknown or ambiguous profile '%1'").arg(request.profile));
+      return failure(kExitNotFound, QStringLiteral("unknown or ambiguous profile. Specify --profile <id>"));
     }
     if(request.verb == Verb::Focus && snapshot.profiles.at(pi).id != snapshot.activeProfileId) {
       return failure(kExitNotFound, QStringLiteral("switch Tabless to the requested profile before controlling focus"));
@@ -1024,7 +1023,7 @@ Response applyHeadless(const Request& request, const QDateTime& now) {
   AppController controller;
   if(controller.storageState() != QLatin1String("ok")) {
     r.exitCode = kExitData;
-    r.err = QStringLiteral("tabless: nothing changed: %1\n").arg(controller.storageMessage());
+    r.err = QStringLiteral("tabless: nothing changed. Open Tabless to check for storage or recovery errors.\n");
     return r;
   }
   r = execute(controller, request, now);
@@ -1035,7 +1034,7 @@ Response applyHeadless(const Request& request, const QDateTime& now) {
   if(controller.storageState() != QLatin1String("ok")) {
     r.exitCode = kExitData;
     r.out.clear();
-    r.err += QStringLiteral("tabless: the change was not saved: %1\n").arg(controller.storageMessage());
+    r.err += QStringLiteral("tabless: the change was not saved. Check free disk space and data folder permissions.\n");
   }
   return r;
 }

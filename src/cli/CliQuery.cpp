@@ -18,6 +18,14 @@ namespace heap::cli {
 namespace {
 // How long a command waits for the window to answer (a big list, a slow save).
 constexpr int kRequestTimeoutMs = 10000;
+
+QString unreadableState() {
+  return QStringLiteral("cannot read state.json. Check the data folder permissions and open Tabless.");
+}
+
+QString damagedState() {
+  return QStringLiteral("state.json is damaged. Keep a backup and open Tabless to recover it.");
+}
 }  // namespace
 
 bool changesData(Verb v) {
@@ -32,13 +40,12 @@ std::optional<Snapshot> readSnapshot(QString* error) {
     return Snapshot{};  // nothing written yet: no tasks
   }
   if(read.kind == heap::storage::ReadResult::Unreadable) {
-    *error = QStringLiteral("cannot read %1: %2").arg(QDir::toNativeSeparators(path), read.error);
+    *error = unreadableState();
     return std::nullopt;
   }
-  QJsonParseError parseError{};
-  const QJsonDocument doc = QJsonDocument::fromJson(read.bytes, &parseError);
+  const QJsonDocument doc = QJsonDocument::fromJson(read.bytes);
   if(!doc.isObject()) {
-    *error = QStringLiteral("%1 is damaged (%2); open Tabless to recover it").arg(QDir::toNativeSeparators(path), parseError.errorString());
+    *error = damagedState();
     return std::nullopt;
   }
   return snapshotFromState(doc.object(), error);
@@ -51,16 +58,11 @@ QString unusableState() {
     return {};
   }
   if(read.kind == heap::storage::ReadResult::Unreadable) {
-    return QStringLiteral("cannot read %1: %2").arg(QDir::toNativeSeparators(path), read.error);
+    return unreadableState();
   }
   // The same test the window's load applies before it recovers.
-  QJsonParseError parseError{};
-  const QJsonDocument doc = QJsonDocument::fromJson(read.bytes, &parseError);
-  QString reason = parseError.errorString();
-  if(doc.isObject() && heap::storage::validateShape(doc.object(), &reason)) {
-    return {};
-  }
-  return QStringLiteral("%1 is damaged (%2); open Tabless to recover it").arg(QDir::toNativeSeparators(path), reason);
+  const QJsonDocument doc = QJsonDocument::fromJson(read.bytes);
+  return doc.isObject() && heap::storage::validateShape(doc.object()) ? QString() : damagedState();
 }
 
 std::optional<Response> askWindow(const QByteArray& requestLine, bool waitForSync) {
