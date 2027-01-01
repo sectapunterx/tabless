@@ -3071,6 +3071,8 @@ class AppController : public QObject {
   void shellNoticeChanged();
   // "Done" asked for, but no column has the "done" stage (APP-268).
   void doneColumnMissing();
+  // An explicit completion, never a sync, profile change, undo or refresh.
+  void dependencyCompleted(const QString& taskId);
   void focusedStatusChanged();
   void workdayChanged();
   void crumbProjectChanged();

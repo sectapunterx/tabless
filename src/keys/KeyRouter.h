@@ -168,6 +168,9 @@ class KeyRouter : public QObject, public QQmlParserStatus {
   // during middle-click autoscroll they are left to end it.
   void navButton(int direction);
   void altHeldChanged(bool held);
+  // A standalone Alt can preview the board. A chord belongs to its usual
+  // command, including AltGr and system shortcuts. Never consume either.
+  void altPreviewChanged(bool preview);
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;

@@ -17,6 +17,7 @@
 #include "local/SessionLog.h"
 #include "local/Sessions.h"
 #include "notes/NoteId.h"
+#include "plan/Dependencies.h"
 #include "query/TaskQuery.h"
 #include "recur/FreshTask.h"
 
@@ -113,7 +114,7 @@ void AppController::resetToTracker(const QString& id, const QString& field) {
   if(t.local == before) {
     return;
   }
-  const UndoScope scope(this, tr_("task.editUndone").arg(id));
+  const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
   m_tasks.upsert(t);
   scheduleSave();
 }
@@ -134,7 +135,7 @@ void AppController::acknowledgeTrackerChange(const QString& id) {
   if(t.local == before) {
     return;
   }
-  const UndoScope scope(this, tr_("task.editUndone").arg(id));
+  const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
   m_tasks.upsert(t);
   scheduleSave();
 }
@@ -162,7 +163,7 @@ QString AppController::copyTaskNotesToNote(const QString& id) {
     }
     title = stem + QStringLiteral(" (%1)").arg(n);
   }
-  const UndoScope scope(this, tr_("task.editUndone").arg(id));
+  const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
   Note n;
   n.id = heap::notes::unusedNoteId(m_notes.items());
   n.title = title;
@@ -173,6 +174,8 @@ QString AppController::copyTaskNotesToNote(const QString& id) {
   m_notes.upsert(n);
   scheduleSave();
   emit toast(tr_("local.notesCopied").arg(title));
+  // Titles can contain link syntax (e.g. "Auth #181") or a folder path.
+  emit openNoteRequested(n.id);
   return title;
 }
 
@@ -189,7 +192,7 @@ void AppController::editChecklist_(const QString& id, const std::function<void(Q
   if(items == t.local.checklist) {
     return;
   }
-  const UndoScope scope(this, tr_("task.editUndone").arg(id));
+  const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
   t.local.checklist = items;
   m_tasks.upsert(t);
   scheduleSave();
@@ -442,7 +445,7 @@ bool AppController::checklistCardBack(const QString& id, const QString& itemId) 
   }
   const QString cardId = parent.local.checklist.at(i).cardId;
   const int cardRow = m_tasks.indexOfId(cardId);
-  const UndoScope scope(this, tr_("task.editUndone").arg(id));
+  const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
   LocalCheckItem& item = parent.local.checklist[i];
   if(cardRow >= 0) {
     const Task& card = m_tasks.items().at(cardRow);
@@ -620,7 +623,7 @@ void AppController::setTaskLocalTags(const QString& id, const QVariantList& tags
   if(t.local.tags == next) {
     return;
   }
-  const UndoScope scope(this, tr_("task.editUndone").arg(id));
+  const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
   t.local.tags = next;
   m_tasks.upsert(t);
   scheduleSave();
@@ -758,6 +761,7 @@ QVariantList AppController::taskRelations(const QString& id) const {
     if(r >= 0) {
       const Task& t = m_tasks.items().at(r);
       m[QStringLiteral("isTask")] = true;
+      m[QStringLiteral("review")] = isReviewItem(t);
       m[QStringLiteral("exists")] = true;
       m[QStringLiteral("title")] = t.title;
       m[QStringLiteral("key")] = externalKeyOf(t).isEmpty() ? t.id : externalKeyOf(t);
@@ -973,7 +977,7 @@ bool AppController::addResolvedRelatedLink_(const QString& id, const QString& ta
       return true;  // already there
     }
   }
-  const UndoScope scope(this, tr_("task.editUndone").arg(id));
+  const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
   const QString linkId = heap::local::checklist::newId();
   Task a = self;
   a.local.related.append(LocalLink{linkId, QStringLiteral("related"), target, QString()});
@@ -992,7 +996,7 @@ void AppController::removeRelatedLink(const QString& id, const QString& linkId) 
   if(linkId.isEmpty() || m_tasks.indexOfId(id) < 0) {
     return;
   }
-  const UndoScope scope(this, tr_("task.editUndone").arg(id));
+  const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
   bool any = false;
   const QVector<Task> all = m_tasks.items();
   for(const Task& orig : all) {
@@ -1061,10 +1065,12 @@ bool AppController::addBlockLink(const QString& id, const QString& ref, bool blo
   const QString blocker = blocksOther ? id : m_tasks.items().at(other).id;
   const QString blocked = blocksOther ? m_tasks.items().at(other).id : id;
   Task t = m_tasks.items().at(m_tasks.indexOfId(blocker));
-  for(const TaskLink& l : t.links) {
-    if(l.type == QStringLiteral("blocks") && l.targetId == blocked) {
-      return true;
-    }
+  QHash<QString, QStringList> links;
+  heap::plan::forEachDependency(m_tasks.items(), [&](const Task& from, const QString& to, bool) {
+    links[from.id].append(to);
+  });
+  if(links.value(blocker).contains(blocked)) {
+    return true;
   }
   // A path back from `blocked` to `blocker` makes a cycle neither side can
   // ever leave (IDIOT-TASKS-14): refused, with the reason.
@@ -1073,21 +1079,20 @@ bool AppController::addBlockLink(const QString& id, const QString& ref, bool blo
   while(!queue.isEmpty()) {
     const QString at = queue.takeFirst();
     if(at == blocker) {
-      emit toast(tr_("local.blockCycle").arg(blocked, blocker), QStringLiteral("warning"));
+      const auto from = displayKey(blocker);
+      const auto to = displayKey(blocked);
+      const auto message =
+          from.compare(to, Qt::CaseInsensitive) == 0 ? tr_("local.blockCycleSameKey") : tr_("local.blockCycle").arg(from, to);
+      emit toast(message, QStringLiteral("warning"));
       return false;
     }
-    const int r = m_tasks.indexOfId(at);
-    if(r < 0 || seen.contains(at)) {
+    if(seen.contains(at)) {
       continue;
     }
     seen.insert(at);
-    for(const TaskLink& l : m_tasks.items().at(r).links) {
-      if(l.type == QStringLiteral("blocks")) {
-        queue << l.targetId;
-      }
-    }
+    queue.append(links.value(at));
   }
-  const UndoScope scope(this, tr_("task.editUndone").arg(id));
+  const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
   t.links.append(TaskLink{QStringLiteral("blocks"), blocked});
   m_tasks.upsert(t);
   scheduleSave();
@@ -1107,26 +1112,19 @@ void AppController::removeBlockLink(const QString& blockerId, const QString& blo
   if(t.links.size() == before) {
     return;
   }
-  const UndoScope scope(this, tr_("task.editUndone").arg(blockerId));
+  const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(blockerId)));
   m_tasks.upsert(t);
   scheduleSave();
 }
 
 void AppController::noteOpenBlockers_(const QString& taskId) {
   QStringList open;
-  for(const Task& t : m_tasks.items()) {
-    if(t.archived || statusCategory(t.status) == QStringLiteral("done")) {
-      continue;
-    }
-    for(const TaskLink& l : t.links) {
-      if(l.type == QStringLiteral("blocks") && l.targetId == taskId) {
-        open << (externalKeyOf(t).isEmpty() ? t.id : externalKeyOf(t));
-        break;
-      }
-    }
+  const auto blockers = heap::plan::Dependencies::build(m_tasks.items(), m_statuses).before.value(taskId);
+  for(const auto& id : blockers) {
+    open << displayKey(id);
   }
   if(!open.isEmpty()) {
-    emit toast(tr_("local.waitsOn").arg(taskId, open.join(QStringLiteral(", "))));
+    emit toast(tr_("local.waitsOn").arg(displayKey(taskId), open.join(QStringLiteral(", "))));
   }
 }
 
@@ -1307,7 +1305,7 @@ bool AppController::resolveTaskInput(const QString& id, const QVariantMap& shown
     emit toast(tr_("local.input.changed"), QStringLiteral("warning"));
     return false;
   }
-  const UndoScope scope(this, tr_("task.editUndone").arg(id));
+  const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
   Task task = m_tasks.items().at(m_tasks.indexOfId(id));
   if(takeOther) {
     applyInput(task, field, shown.value("other").toString());
@@ -1519,7 +1517,7 @@ bool AppController::addTaskSession(const QString& id, const QDateTime& start, co
   if(row < 0 || !start.isValid() || !end.isValid() || end <= start) {
     return false;
   }
-  const UndoScope scope(this, tr_("undo.timer").arg(id));
+  const UndoScope scope(this, tr_("undo.timer").arg(displayKey(id)));
   Task t = m_tasks.items().at(row);
   heap::local::sessions::adoptTotal(t.local.sessions, t.trackedSeconds);
   heap::local::sessions::record(t.local.sessions, start, end);
@@ -1553,7 +1551,7 @@ bool AppController::updateTaskSession(const QString& id, const QString& sessionI
       break;
     }
   }
-  const UndoScope scope(this, tr_("undo.timer").arg(id));
+  const UndoScope scope(this, tr_("undo.timer").arg(displayKey(id)));
   t.trackedSeconds = heap::local::sessions::total(t.local.sessions);
   m_tasks.upsert(t);
   scheduleSave();
@@ -1578,7 +1576,7 @@ void AppController::removeTaskSession(const QString& id, const QString& sessionI
   if(sessionId.isEmpty() || before - t.local.sessions.size() != 1) {
     return;
   }
-  const UndoScope scope(this, tr_("undo.timer").arg(id));
+  const UndoScope scope(this, tr_("undo.timer").arg(displayKey(id)));
   t.local.worklogs.remove(sessionId);
   t.trackedSeconds = heap::local::sessions::total(t.local.sessions);
   m_tasks.upsert(t);

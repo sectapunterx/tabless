@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { palettes, screenshot, type ScreenName } from '../../src/lib/screens';
-import { TOUR_VERSION } from '../../src/lib/site';
 import { copy } from '../../src/data/i18n';
 
 const capture = (name: string) => new URL('../../../docs/assets/img/readme/' + name + '.png', import.meta.url);
@@ -29,6 +28,14 @@ describe('captured desktop screens', () => {
     expect(palettes.slice(0, 2)).toEqual([['board', 'Tabless Default'], ['board-porcelain', 'Porcelain']]);
     expect(readme).toContain('**Tabless Default**');
     expect(readme).toContain('**Porcelain**');
+    const lead = readme.split('docs/assets/img/readme/from-issue-to-plan.gif')[0];
+    expect(lead).toContain('<b>No account or tracker required.</b>');
+    expect(lead).toContain('<strong>Native C++20 · Qt 6 · No Electron</strong>');
+    expect(lead).not.toMatch(/read.only|credential store|tokens|Jira/i);
+    expect(readme).toMatch(/## Optional integrations[\s\S]*read-only/);
+    expect(readme).toContain('docs/INTEGRATIONS.md#where-secrets-live');
+    expect(readme).toContain('docs/DATA.md#check-network-access');
+    expect(readme).toContain('prefers-reduced-motion: reduce');
     for (const name of ['board', 'board-porcelain', 'quiet', 'command']) {
       expect(readme).toContain(`docs/assets/img/readme/${name}.png`);
       const img = readFileSync(capture(name));
@@ -39,12 +46,18 @@ describe('captured desktop screens', () => {
     expect(readme).not.toMatch(/#whats-new|docs\/releases\/v\d|\bv?\d+\.\d+\.\d+\b/i);
   });
 
-  it('has a public release guide for the featured version and translated examples', () => {
-    const notes = readFileSync(new URL(`../../../docs/releases/v${TOUR_VERSION}.md`, import.meta.url), 'utf8');
-    expect(notes).toContain('has:draft');
-    expect(notes).toContain('Orchid');
-    expect(notes).toContain('note --new');
-    expect(copy.ru.changes.heading).toMatch(/нового/);
-    expect(copy.en.changes.heading).toMatch(/new/);
+  it('has a bilingual release guide for the desktop build and localized first steps', () => {
+    const build = readFileSync(new URL('../../../CMakeLists.txt', import.meta.url), 'utf8');
+    const version = build.match(/project\(\w+ VERSION (\d+\.\d+\.\d+)/)?.[1];
+    expect(version).toBeDefined();
+    const notes = readFileSync(new URL(`../../../docs/releases/v${version}.md`, import.meta.url), 'utf8');
+    expect(notes).toMatch(/^##? [A-Za-z]/m);
+    expect(notes).toMatch(/[А-Яа-я]/);
+    expect(copy.ru.changes.dependencies).toContain('Зависит от');
+    expect(copy.en.changes.dependencies).toContain('Depends on');
+    for (const t of Object.values(copy)) {
+      expect(t.changes.dependencies).toContain('Alt');
+      expect(t.changes.heading).not.toMatch(/\d+\.\d+\.\d+/);
+    }
   });
 });

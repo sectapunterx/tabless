@@ -145,9 +145,15 @@ TestCase {
         const c = make([{ author: "Ann", login: "ann", createdAt: new Date(), url: "", body: "x", avatar: "attachments/doesnotexist" }]);
         waitForRendering(c);
         const card = findChild(c, "task-doc-comment-0");
-        tryCompare(findChild(card, "task-doc-comment-avatar-pic"), "status", Image.Error);
-        verify(!findChild(card, "task-doc-comment-avatar-pic").visible);
-        compare(findChild(card, "task-doc-comment-initials").text, "A");
+        const picture = findChild(card, "task-doc-comment-avatar-pic");
+        const initials = findChild(card, "task-doc-comment-initials");
+        // The asynchronous loader can still be queued on a busy runner.
+        // The author must be recognisable both during the wait and on error.
+        verify(initials.visible && !picture.visible);
+        compare(initials.text, "A");
+        tryCompare(picture, "status", Image.Error, 15000);
+        verify(initials.visible && !picture.visible);
+        compare(initials.text, "A");
     }
 
     // No cards; mine a faint tint to tell "me" from "them".
@@ -335,13 +341,95 @@ TestCase {
         compare(fake.requests.length, 4);
     }
 
+    function test_posting_permission_is_visible_before_typing_and_never_grants_access() {
+        const d = makeFixture("TaskCommentDraft");
+        const hint = findChild(d, "task-doc-comment-access");
+        const action = findChild(d, "task-doc-draft-settings");
+        verify(!d.editor.visible && hint.visible && action.visible);
+        verify(hint.message.includes(I18n.t("settings.trk.writeComments")));
+        verify(hint.message.includes("Jira"));
+        for (const width of [260, 540]) {
+            d.width = width;
+            tryVerify(() => {
+                const end = action.mapToItem(hint, action.width, action.height);
+                return hint.width === width && action.width > 0 && action.height > 0
+                    && end.x <= hint.width && end.y <= hint.height;
+            });
+        }
+        waitForPolish(action.parent);
+        waitForRendering(action, 350);
+        mouseClick(action);
+        compare(d.api.route, "jira|int-write-comments-jira");
+        verify(!d.writable && !d.confirming && !d.editor.visible);
+        findChild(d, "task-doc-draft-start").clicked();
+        verify(d.editor.visible && hint.visible);
+        compare(d.editor.Accessible.description, hint.message);
+        d.api.appSettings = {integrations:{jira:{connected:true,profileId:"work",writeComments:true}}};
+        d.api.allowed = true;
+        verify(!hint.visible && !action.visible);
+        compare(d.editor.Accessible.description, "");
+        compare(d.api.published.length, 0);
+    }
+
+    function test_copy_keeps_the_draft_without_a_dead_connection_or_permission_link() {
+        const d = makeFixture("TaskCommentDraft");
+        d._open = true;
+        d.editor.text = "Keep this locally";
+        d.account = {active:false, missing:true};
+        d.api.appSettings = {integrations:{jira:{connected:false}}};
+        const hint = findChild(d, "task-doc-comment-access");
+        verify(hint.visible && !hint.button.visible);
+        compare(hint.message, I18n.t("local.draft.copy").arg("Jira"));
+        compare(d.editor.Accessible.description, hint.message);
+        d.api.allowed = true;
+        d.api.appSettings = {integrations:{jira:{connected:true, writeComments:true}}};
+        verify(!d.writable && !hint.button.visible);
+        compare(d.editor.text, "Keep this locally");
+        compare(d.api.published.length, 0);
+    }
+
+    function test_connection_problems_take_priority_over_the_permission_switch() {
+        const d = makeFixture("TaskCommentDraft");
+        const hint = findChild(d, "task-doc-comment-access");
+        d.api.appSettings = {integrations:{jira:{connected:true,profileId:"home"}}};
+        verify(hint.message.includes(I18n.t("access.otherProfile").arg("Jira")));
+        hint.button.clicked();
+        compare(d.api.route, "jira|int-profile-jira");
+        d.api.appSettings = {integrations:{jira:{connected:false}}};
+        verify(hint.message.includes(I18n.t("access.disconnected").arg("Jira")));
+        hint.button.clicked();
+        compare(d.api.route, "jira|int-card-jira");
+        compare(d.api.published.length, 0);
+    }
+
+    function test_posting_uses_the_actual_failure_for_this_tracker_only() {
+        const d = makeFixture("TaskCommentDraft");
+        const hint = findChild(d, "task-doc-comment-access");
+        d.api.pausedFeatures = [{id:"edit:github",kind:"noAccess",status:403},
+                                {id:"mrThreads",kind:"errors",status:503}];
+        verify(hint.message.includes(I18n.t("settings.trk.writeComments")));
+        d.api.pausedFeatures = [{id:"edit:jira",kind:"noAccess",status:403}];
+        compare(hint.message, I18n.t("posting.denied").arg("Jira").arg(403) + " " + I18n.t("local.draft.stays"));
+        hint.button.clicked();
+        compare(d.api.route, "jira|int-card-jira");
+        d.api.pausedFeatures = [{id:"sync:jira",kind:"errors",status:0}];
+        compare(hint.message, I18n.t("posting.noResponse").arg("Jira") + " " + I18n.t("local.draft.stays"));
+        d.api.pausedFeatures = [{id:"edit:jira",kind:"errors",status:503}];
+        compare(hint.message, I18n.t("posting.error").arg("Jira").arg(503) + " " + I18n.t("local.draft.stays"));
+        d.api.pausedFeatures = [];
+        verify(hint.message.includes(I18n.t("settings.trk.writeComments")));
+        compare(d.api.published.length, 0);
+    }
+
     function test_comment_grant_does_not_unblock_filtered_tickets_or_closed_reviews() {
         const d = makeFixture("TaskCommentDraft");
         d._open = true;
         d.editor.text = "Keep this locally";
         const route = findChild(d, "task-doc-draft-settings");
         verify(route.visible);
-        d.unavailable = true;
+        d.closedReview = true;
+        const hint = findChild(d, "task-doc-comment-access");
+        compare(hint.message, I18n.t("local.draft.closedReview"));
         verify(!route.visible);
         route.clicked();
         compare(d.api.route, "");
@@ -349,7 +437,15 @@ TestCase {
         d.askToSend();
         verify(!d.writable && !d.confirming && d.api.published.length === 0);
         d.api.allowed = false;
-        d.unavailable = false;
+        d.closedReview = false;
+        d.outsideFilter = true;
+        compare(hint.message, I18n.t("local.draft.outsideFilter").arg("Jira"));
+        verify(!route.visible);
+        d.outsideFilter = false;
+        d.gone = true;
+        compare(hint.message, I18n.t("taskcard.gone.tip"));
+        verify(!route.visible);
+        d.gone = false;
         d.api.appSettings = {integrations:{jira:{connected:true,profileId:"work",writeComments:true}}};
         verify(!route.visible);
         d.api.disabledTrackers = ["jira"];
@@ -369,7 +465,7 @@ TestCase {
         route.clicked();
         compare(d.api.route, "jira|int-write-comments-jira");
         compare(d.api.drafts["work.pay"], "Follow up");
-        d.inactive = true;
+        d.account = {active:false, id:"second"};
         route.clicked();
         compare(d.api.route, "jira|int-connection-jira");
         d.askToSend();

@@ -1,5 +1,5 @@
 ---
-// One guide, with the appropriate exercise, screenshot or comparison in each language.
+// One guide, with the appropriate exercise, screenshot or command in each language.
 import Page from '../layouts/Page.astro';
 import KanbanExample from './KanbanExample.astro';
 import { copy, type Lang } from '../data/i18n';
@@ -41,17 +41,6 @@ const related = p.related.map((slug) => topic(lang, slug));
     )}
 
     {lesson && <KanbanExample lang={lang} teach />}
-    {p.table && (
-      <div class="comparison" tabindex="0" role="region" aria-label={p.table.caption}>
-        <table>
-          <caption>{p.table.caption}</caption>
-          <thead><tr>{p.table.headers.map((v) => <th scope="col">{v}</th>)}</tr></thead>
-          <tbody>
-            {p.table.rows.map(([key, a, b]) => <tr><th scope="row">{key}</th><td>{a}</td><td>{b}</td></tr>)}
-          </tbody>
-        </table>
-      </div>
-    )}
     {p.commands && (
       <div class="commands">
         {p.commands.map(([label, code]) => <figure>
@@ -60,14 +49,12 @@ const related = p.related.map((slug) => topic(lang, slug));
         </figure>)}
       </div>
     )}
-    {p.table && <p class="source"><a href="https://super-productivity.com/use-cases/developer-productivity/">{lang === 'ru' ? 'Интеграции Super Productivity' : 'Super Productivity integrations'}</a> · <a href={p.source?.href}>{p.source?.label}</a></p>}
-    {p.table && <h2 class="topic-h">{lang === 'ru' ? 'Попробуйте один рабочий день в Tabless' : 'Try one workday in Tabless'}</h2>}
     {p.commands && <h2 class="topic-h">{lang === 'ru' ? 'Как проверить результат' : 'Check the result'}</h2>}
 
     {board && <KanbanExample lang={lang} />}
     {board && <h2 class="topic-h">{lang === 'ru' ? 'Как начать на компьютере' : 'Get started on your desktop'}</h2>}
     <div class="trio">
-      {p.cards.map(([h, text]) => <div class="tcard">{lesson || board || p.table || p.commands ? <h3>{h}</h3> : <h2>{h}</h2>}<p>{text}</p></div>)}
+      {p.cards.map(([h, text]) => <div class="tcard">{lesson || board || p.commands ? <h3>{h}</h3> : <h2>{h}</h2>}<p>{text}</p></div>)}
     </div>
 
     <figure class="topic-shot">
@@ -79,7 +66,7 @@ const related = p.related.map((slug) => topic(lang, slug));
     <ul class="topic-list">
       {p.more.map((m) => <li>{m.split('`').map((part, i) => i % 2 ? <code>{part}</code> : part)}</li>)}
     </ul>
-    {!p.table && p.source && <p class="source"><a href={p.source.href}>{p.source.label}</a></p>}
+    {p.source && <p class="source"><a href={p.source.href}>{p.source.label}</a></p>}
     <h2 class="topic-h">{p.faqH}</h2>
     <div class="faq-list topic-faq">
       {p.faq.map(([q, a]) => <details><summary>{q}</summary><p>{a.split('`').map((part, i) => i % 2 ? <code>{part}</code> : part)}</p></details>)}

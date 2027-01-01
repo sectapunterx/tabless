@@ -6,7 +6,7 @@ import QtQuick.Layouts
 import TodoCpp
 
 // The same reading serves embedded, historical and live requests.
-// A direct visit to a single failure can show its excerpt immediately.
+// Only a deliberate visit opens the first readable failure.
 ColumnLayout {
     id: root
     objectName: "task-ci"
@@ -35,41 +35,22 @@ ColumnLayout {
         && AppController.reviewPollingRevision >= 0 && AppController.pausedFeatures.length >= 0
         ? AppController.reviewTarget(root.taskId) : ({})
     readonly property string targetKey: String(root.target.key || "")
-    readonly property var polling: (root.visible || root.summaryInEntry) && root.targetKey && AppController.mrRevision >= 0
-        && AppController.reviewPollingRevision >= 0 && AppController.pausedFeatures.length >= 0
-        ? AppController.ciPolling(root.taskId) : ({})
-    function validTime(value) {
-        return !!value && !isNaN(new Date(value).getTime());
+    CiObservation {
+        id: observation
+        active: root.visible || root.summaryInEntry
+        taskId: root.taskId
+        ci: root.ci
+        target: root.target
     }
-    readonly property var checked: {
-        const values = [root.polling.checked, root.ci.observedAt, root.target.seenAt].filter(root.validTime);
-        return values.length ? values.reduce((a, b) => new Date(a) > new Date(b) ? a : b) : null;
-    }
-    // Expire the label once. This never triggers an extra background read.
-    readonly property string checkedLabel: root.validTime(root.checked)
-        ? I18n.t("ci.checked").arg(I18n.fmtDateTime(new Date(root.checked), "dayMonth")) : root.ciState ? I18n.t("ci.saved") : ""
-    property bool expired: true
-    onSummaryInEntryChanged: Qt.callLater(root.checkAge)
-    function checkAge() {
-        expiry.stop();
-        const left = root.validTime(root.checked) ? new Date(root.checked).getTime() + 300000 - Date.now() : 0;
-        root.expired = left <= 0 || left > 300000;
-        if ((root.visible || root.summaryInEntry) && !root.expired) {
-            expiry.interval = left;
-            expiry.start();
-        }
-    }
-    Timer { id: expiry; onTriggered: root.expired = true }
-    onCheckedChanged: root.checkAge()
-    readonly property bool cached: root.expired || root.ci.stale === true ||
-                                   (root.targetKey.length > 0 && (!root.target.canReadCi || !!root.polling.error ||
-                                                                  root.validTime(root.polling.retryAt)))
+    readonly property var polling: observation.polling
+    readonly property string checkedLabel: observation.checkedLabel
+    readonly property bool cached: observation.cached
+    function validTime(value) { return observation.validTime(value); }
     function pollingDetail() {
         const stats = root.polling;
         if (!root.targetKey || !root.target.open) return "";
         const parts = [];
-        if (!root.target.canReadCi) parts.push(I18n.t("ci.offlineReading"));
-        else if (root.detailsOpen) {
+        if (root.target.canReadCi && root.detailsOpen) {
             if (stats.queued) parts.push(I18n.t("ci.queueSize").arg(stats.queueSize).arg(stats.slotSecs));
             else parts.push(I18n.t("ci.outsideQueue"));
             if (stats.intervalSecs >= 0) parts.push(I18n.t("ci.measuredInterval").arg(stats.intervalSecs));
@@ -78,6 +59,14 @@ ColumnLayout {
         if (stats.error) parts.push(stats.error);
         if (root.validTime(stats.retryAt)) parts.push(I18n.t("ci.backoff").arg(I18n.fmtDateTime(new Date(stats.retryAt), "dayMonth")));
         return parts.join(" · ");
+    }
+    signal accessRequested(string row)
+    readonly property var access: {
+        if (!root.visible || !root.targetKey) return {};
+        const account = root.target.canReadCi ? {} : IntegrationActivity.reviewAccount(root.taskId, root.target.provider || "");
+        const retryable = root.ciState === "failed" && !root.jobsError
+            && root.jobs.some(job => job.hasLog === true && job.retryable !== false);
+        return IntegrationActivity.ciAccess(AppController, root.target, account, retryable);
     }
     readonly property bool busy: root.target.ciBusy === true
     property string feedback: ""
@@ -94,7 +83,6 @@ ColumnLayout {
     }
     // Seen once: the CI feature hint (FeatureHintHost) is moot.
     onVisibleChanged: {
-        root.checkAge();
         if (!root.visible) return;
         AppController.noteFeatureUsed("ciPanel");
         Qt.callLater(root._autoLoad);
@@ -138,25 +126,44 @@ ColumnLayout {
     function _autoLoad() {
         if (!root.visible || !root.ci.hasRef) return;
         if (root.ciState !== "failed" && !(root.inspectFailure && root.ciState === "running")) return;
-        if (root.jobs.length > 0) { root.inspectSingleJob(); return; }
+        if (root.jobs.length > 0) { root.inspectFailureLog(); return; }
         if (root.jobsLoading || root.jobsError.length > 0) return;
         root.loadJobs();
     }
-    // This is a read on an explicitly opened pipeline, never a retry.
-    // Avoid re-opening an excerpt the user has already folded.
-    function inspectSingleJob() {
-        if (!root.inspectFailure || !root.visible || root.jobs.length !== 1 || !root.runKey
+    // On a deliberate visit, read one failed job only, preferring the job
+    // last inspected on this exact run. Never re-open a folded excerpt.
+    property string rememberedJob: ""
+    function runIdentity() {
+        // Never carry a remembered job to a different account, commit or
+        // retry attempt. A connection epoch is not part of a run.
+        return WorkContext.hash(JSON.stringify([root.target.returnAddress, root.ci.runAddress || root.runKey]));
+    }
+    function readingPlace() {
+        return root.logJob && root.runKey ? {run:root.runIdentity(), job:WorkContext.hash(root.logJob)} : {};
+    }
+    function restoreReading(mark) {
+        root.rememberedJob = mark && mark.run === root.runIdentity() ? mark.job || "" : "";
+        root.inspectFailureLog();
+    }
+    function inspectFailureLog() {
+        if (!root.inspectFailure || !root.visible || !root.jobs.length || !root.runKey
                 || root.logJob || root.jobsError || root.inspectedRun === root.runKey
-                || root.ciState !== "failed" || !root.target.canReadCi) return;
-        const job = root.jobs[0];
-        if (!job.hasLog && !job.summary) return;
+                || root.ciState !== "failed") return;
+        // A provider can supply a local check summary even with no live
+        // pipeline connection. fetchCiLog validates access before any I/O.
+        const readable = job => job.id && (job.hasLog ? (root.target.canReadCi || root.ci.jobsRead) : !!job.summary);
+        let index = root.rememberedJob ? root.jobs.findIndex(j => readable(j) && WorkContext.hash(j.id) === root.rememberedJob) : -1;
+        if (index < 0) index = root.jobs.findIndex(readable);
+        if (index < 0) return;
         root.inspectedRun = root.runKey;
-        root.openLog(job);
+        root.firstJob = Math.floor(index / root.jobsPerPage) * root.jobsPerPage;
+        root.openLog(root.jobs[index]);
     }
     function _reset() {
         // A dismissed excerpt stays closed for this visit. Returning to the
         // same failed run starts a new visit even in a reused list popover.
         root.inspectedRun = "";
+        root.rememberedJob = "";
         root.firstJob = 0;
         root.jobs = [];
         root.jobsError = "";
@@ -210,7 +217,7 @@ ColumnLayout {
             root.jobsLoading = false;
             root.jobs = jobs;
             root.jobsError = error;
-            if (!error) Qt.callLater(root.inspectSingleJob);
+            if (!error) Qt.callLater(root.inspectFailureLog);
         }
         function onCiLogLoaded(taskId, jobId, text, error) {
             if (taskId !== root.taskId || jobId !== root.logJob) return;
@@ -384,13 +391,25 @@ ColumnLayout {
     Text {
         visible: root.detailsOpen
         Layout.fillWidth: true
-        text: [root.target.profileName, root.target.account, root.target.url || root.target.project || root.ci.requestUrl,
+        text: [root.target.profileName, root.target.account, root.access.noSource ? root.target.project : root.target.url || root.target.project || root.ci.requestUrl,
                root.target.branch].filter(Boolean).join(" · ")
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: Theme.textMuted
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsXs
+    }
+    WriteAccessHint {
+        objectName: "task-ci-access"
+        visible: !!root.access.text
+        message: root.access.text || ""
+        actionName: "task-ci-access-settings"
+        actionText: !root.access.row || AppController.currentView === "settings" ? ""
+            : root.access.row.startsWith("int-write-ci-") ? I18n.t("ci.retrySettings")
+            : root.access.row.startsWith("int-ci-") ? I18n.t("ci.readSettings")
+            : IntegrationActivity.connectionAction(root.access.row)
+        actionEnabled: !root.busy
+        onConfigure: if (root.access.row && !root.busy) root.accessRequested(root.access.row)
     }
     Text {
         objectName: "task-ci-polling"

@@ -25,6 +25,8 @@ TestCase {
     QtObject {
         id: api
         property var disabledTrackers: []
+        property var appSettings: ({integrations:{jira:{connected:true}}})
+        property var pausedFeatures: []
         property bool can: false
         property bool writeOn: false
         property var calls: []

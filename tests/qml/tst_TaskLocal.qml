@@ -487,8 +487,8 @@ TestCase {
         const saved = AppController.appSettingsJson;
         for (const [active, block, target] of [
             [true, "worklog.off", "int-write-worklog-jira"],
-            [true, "worklog.paused", "int-connection-jira"],
-            [false, "", "int-connection-jira"]
+            [true, "worklog.paused", "int-card-jira"],
+            [false, "", "int-card-jira"]
         ]) {
             settings.clear();
             dialog.show(id, row, [Object.assign({}, source, {active:active, writeBlock:block})]);
@@ -503,6 +503,16 @@ TestCase {
             compare(settings.signalArguments[0][0], "jira");
             compare(settings.signalArguments[0][1], target);
             compare(AppController.appSettingsJson, saved);
+        }
+        for (const [problem, message] of [["outsideFilter", "worklog.outside"], ["gone", "taskcard.gone.tip"]]) {
+            const issue = Object.assign({}, source, {active:false});
+            issue[problem] = true;
+            dialog.show(id, row, [issue]);
+            tryCompare(dialog, "opened", true);
+            compare(dialog.feedback, I18n.t(message));
+            verify(!findChild(dialog, "worklog-settings").visible && !dialog.canSend);
+            dialog.close();
+            tryCompare(dialog, "visible", false);
         }
         dialog.show(id, row, [Object.assign({}, source, {writeBlock:"worklog.readOnly"})]);
         tryCompare(dialog, "opened", true);

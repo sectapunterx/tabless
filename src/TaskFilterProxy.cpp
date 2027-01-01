@@ -68,7 +68,9 @@ void TaskFilterProxy::setSourceModel(QAbstractItemModel* source) {
   m_blockConnections.append(connect(source, &QAbstractItemModel::modelReset, this, changed));
   m_blockConnections.append(
       connect(source, &QAbstractItemModel::dataChanged, this, [changed](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
-        if(roles.isEmpty() || roles.contains(TaskModel::StatusRole) || roles.contains(TaskModel::ArchivedRole)) {
+        if(roles.isEmpty() || roles.contains(TaskModel::StatusRole) || roles.contains(TaskModel::ArchivedRole) ||
+           roles.contains(TaskModel::BlocksRole) || roles.contains(TaskModel::ExternalUrlRole) ||
+           roles.contains(TaskModel::ExternalKeyRole) || roles.contains(TaskModel::ExternalProviderRole)) {
           changed();
         }
       }));

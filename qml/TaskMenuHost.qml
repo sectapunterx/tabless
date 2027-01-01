@@ -9,6 +9,7 @@ import "TaskFormDraft.js" as Form
 // X-Menus-Task, each with its key (keymap.md); a row that cannot run says why.
 Item {
     id: host
+    readonly property var hostWindow: host.Window.window
     visible: false
 
     property string taskId: ""
@@ -42,12 +43,14 @@ Item {
     }
     function afterMenu(action) {
         const target = host._target;
-        const win = host.Window.window;
+        const win = host.hostWindow;
         if (!target || !win) return;
         Qt.callLater(() => {
             if (!win || !Form.current(AppController, target)) return;
             const id = target.task;
             if (action === "done") AppController.toggleDone([id]);
+            else if (action === "dependencies") win.showTaskDependencies(id);
+            else if (action === "estimate") win.openCardEstimate(id);
             else if (action === "profile") AppController.requestMoveToProfile([id]);
             else if (action === "delete") win.deleteSelectedAsk(id);
             else win.openScheduleFor([id], action);
@@ -97,7 +100,10 @@ Item {
         ? (AppController.providerBadges[host._ticket.provider] || ({}))
         : ({})
     readonly property bool _writeOn: IntegrationActivity.canPublishStatus(host._ticket)
+    readonly property var _account: host.menuOpen && host._isTicket && host.taskId && AppController.appSettingsJson.length >= 0
+        ? AppController.taskTrackerConnection(host.taskId) : ({})
     readonly property string _lock: IntegrationActivity.columnLock(host._ticket)
+    readonly property bool _hasLink: host._isTicket && !host._account.noSource && !!host._ticket.url
     readonly property string _moveNote: !host._isTicket ? "" : host._lock.length > 0
         ? I18n.t("ticket.fixedColumn") : host._writeOn ? I18n.t("ticket.withReview") : I18n.t("taskmenu.localOnly")
     readonly property bool _isDone: !!(host._t && AppController.statusCategory(host._t.status) === "done")
@@ -261,7 +267,7 @@ Item {
         // (X-Menus-Task, R3-046).
         AppMenuItem {
             objectName: "tc-menu-open"
-            visible: host._isTicket && String(host._ticket.url || "").length > 0
+            visible: host._hasLink
             height: visible ? implicitHeight : 0
             shortcutId: "task.openExternal"
             text: I18n.t("taskcard.openIn").arg(host._badge.name || host._ticket.provider || "")
@@ -279,7 +285,7 @@ Item {
             note: !host._isDone && !host._lock && unfinished > 0
                 ? I18n.count(unfinished, "taskdoc.stepsLeft") : host._isTicket && !host._isDone && !host._writeOn && !host._lock
                     ? "" : host._moveNote
-            noteTip: IntegrationActivity.columnHint(host._ticket)
+            noteTip: IntegrationActivity.columnHint(host._ticket, host._account)
             onTriggered: host.afterMenu("done")
         }
         AppMenuSeparator {}
@@ -310,6 +316,23 @@ Item {
             shortcutId: "task.due"
             text: host._isTicket ? I18n.t("taskmenu.myDue") : I18n.t("taskmenu.due")
             onTriggered: host.afterMenu("due")
+        }
+        AppMenuItem {
+            objectName: "tc-menu-estimate"
+            visible: !host._isArchived && !host._isDone && !host._t?.reminder
+                     && typeof host.hostWindow?.openCardEstimate === "function"
+            height: visible ? implicitHeight : 0
+            text: I18n.t("plan.estimate")
+            onTriggered: host.afterMenu("estimate")
+        }
+        AppMenuItem {
+            objectName: "tc-menu-dependencies"
+            visible: !host._isArchived && !host._isDone && !host._t?.reminder
+                     && typeof host.hostWindow?.showTaskDependencies === "function"
+            height: visible ? implicitHeight : 0
+            text: I18n.t("plan.dependencies")
+            keyText: host.boardKeys && host._revision >= 0 && Planning.label(Planning.summary(host.taskId)) ? "Alt" : ""
+            onTriggered: host.afterMenu("dependencies")
         }
         AppMenuItem {
             objectName: host._isTicket ? "tc-menu-schedule" : "tc-menu-schedule-ticket"
@@ -350,7 +373,7 @@ Item {
             enabled: !host._lock
             text: I18n.t(host._isTicket ? "ticket.myColumn" : "taskmenu.move")
             note: host._moveNote
-            noteTip: IntegrationActivity.columnHint(host._ticket)
+            noteTip: IntegrationActivity.columnHint(host._ticket, host._account)
             listProvider: () => host.statusMenu()
             onTriggered: taskMenu._openNext = "status"
         }
@@ -374,7 +397,7 @@ Item {
         }
         AppMenuItem {
             objectName: "tc-menu-copylink"
-            visible: host._isTicket && String(host._ticket.url || "").length > 0
+            visible: host._hasLink
             height: visible ? implicitHeight : 0
             shortcutId: "task.copyLink"
             text: I18n.t("taskcard.copyLink")
@@ -383,10 +406,20 @@ Item {
         // "Обновить из GitHub": the tracker's copy now, not at the next sync.
         AppMenuItem {
             objectName: "tc-menu-refresh"
-            visible: host._isTicket
+            visible: host._isTicket && !host._account.missing
+            readonly property string sourceRow: host.menuOpen && visible
+                ? IntegrationActivity.sourceRow(AppController, host._ticket.provider || "", host._account) : ""
             height: visible ? implicitHeight : 0
-            text: I18n.t("taskmenu.refreshFrom").arg(host._badge.name || host._ticket.provider || "")
-            onTriggered: AppController.syncProvider(String(host._ticket.provider || ""))
+            text: sourceRow ? IntegrationActivity.connectionAction(sourceRow)
+                : I18n.t("taskmenu.refreshFrom").arg(host._badge.name || host._ticket.provider || "")
+            onTriggered: {
+                const provider = String(host._ticket.provider || "");
+                const account = AppController.taskTrackerConnection(host.taskId);
+                if (!provider || account.missing) return;
+                const row = IntegrationActivity.sourceRow(AppController, provider, account);
+                if (row) AppController.trackerSettingsRequested(provider, row);
+                else AppController.syncProvider(provider);
+            }
         }
         AppMenuItem {
             objectName: "tc-menu-resolve"

@@ -56,6 +56,11 @@ ColumnLayout {
         if (!root.viewer) root.viewer = viewerComponent.createObject(root);
         root.viewer.start(root.taskId, id, !!showCi, !!showThreads);
     }
+    function continueReview(point) {
+        if (point.ref.id !== root.taskId || !WorkContext.current(point)) return;
+        if (!root.viewer) root.viewer = viewerComponent.createObject(root);
+        root.viewer.continueWork(point);
+    }
 
     PillButton {
         objectName: "task-review-open"

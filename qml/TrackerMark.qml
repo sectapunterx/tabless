@@ -59,7 +59,7 @@ Text {
         if (syncState === "pushing") return I18n.t("taskcard.pushing.tip");
         if (pending) {
             const hint = !statusAction ? I18n.t("ticket.localColumn")
-                : action === "settings" && !statusAction.startsWith("int-write-") ? IntegrationActivity.statusActionLabel(statusAction)
+                : action === "settings" && !statusAction.startsWith("int-write-") ? IntegrationActivity.connectionReason(statusAction, markT.tracker)
                 : unsent ? I18n.t("taskcard.unsent.tip")
                 : I18n.t(syncState === "queued" ? "taskcard.queued.tip" : "taskcard.unsynced.tip");
             return hint + (markT.ticket.syncError ? "\n" + I18n.t("taskcard.syncError").arg(markT.ticket.syncError) : "");

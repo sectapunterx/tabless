@@ -116,19 +116,32 @@ Popup {
         (task.previous || []).forEach((draft, index) => remember(draft, false, index + 1));
         root._drafts = drafts;
     }
-    function _addDrafts(rows, words) {
-        if (words.length < 2 || !root._drafts.length) return;
+    function _continueRow(point) {
+        return {kind:"action", action:"continueWork", point:point,
+                label:point.text + " · " + point.title, keys:""};
+    }
+    function _addDrafts(rows, words, all) {
+        if (!all && (words.length < 2 || !root._drafts.length)) return;
         const parts = Match.fold(words).trim().split(/\s+/).filter(Boolean);
-        if (!parts.length) return;
+        if (!all && !parts.length) return;
         let found = false;
+        if (all) {
+            for (const task of WorkContext.history.draftTasks(12)) {
+                const point = WorkContext.draftFor(task.id);
+                if (!point) continue;
+                if (!found) rows.push({ header: true, label: I18n.t("cmd.draft.title") });
+                found = true;
+                rows.push(root._continueRow(point));
+            }
+        }
         for (const draft of root._drafts) {
-            if (draft.owner !== AppController.activeProfileId || !parts.every(part => draft.folded.includes(part))) continue;
+            if (draft.owner !== AppController.activeProfileId || (!all && !parts.every(part => draft.folded.includes(part)))) continue;
             if (!found) rows.push({ header: true, label: I18n.t("cmd.draft.title") });
             found = true;
             const key = parts.find(part => part.length >= 2) || parts[0];
             rows.push({ kind: "action", action: "resumeDraft", draft,
                         label: I18n.t(draft.note ? "cmd.draft.note" : "cmd.draft.task"),
-                        _snippet: root._snippetFor(draft.text, key) || root._escapeHtml(draft.text.slice(0, 72)) });
+                        _snippet: (!all && root._snippetFor(draft.text, key)) || root._escapeHtml(draft.text.slice(0, 72)) });
         }
     }
 
@@ -1076,7 +1089,15 @@ Popup {
                 header(I18n.t("cmd.group.selected").arg(root._context.length === 1 ? root._context[0] : root._context.length));
                 for (const a of ctx) rows.push(a);
             }
-            const rest = root._filterAndScore("");
+            const work = WorkContext.destinations(3, true);
+            if (work.length) {
+                header(I18n.t("work.continue"));
+                for (const point of work) rows.push(root._continueRow(point));
+            }
+            const rest = root._filterAndScore("").filter(e => !work.some(point =>
+                (e.profileId || AppController.activeProfileId) === point.ref.owner &&
+                ((e.kind === "task" && (point.ref.kind === "task" || point.ref.kind === "review") && e.taskId === point.ref.id)
+                 || (e.kind === "note" && point.ref.kind === "note" && e.noteId === point.ref.id))));
             if (rest.length > 0) header(I18n.t("cmd.group.recent"));
             for (const e of rest) rows.push(root._cmdRow(e));
         } else {
@@ -1124,6 +1145,8 @@ Popup {
             // command "Save current view" third (PERSONA-24).
             const lw = Match.fold(words).trim();
             const lf = Match.fold(lineText).replace(/\s+/g, " ");
+            const listDrafts = /^(?:drafts?|черновик[и]?)$/.test(lf);
+            if (listDrafts) root._addDrafts(rows, lf, true);
             // The preview and the editor use the same local parser. Never
             // schedule or save on a palette search, including pasted text.
             const reminder = !p.expression && lf.length >= 7 && lf.length <= 2048
@@ -1170,12 +1193,17 @@ Popup {
             if (found.length > 0) {
                 header(root._quiet ? I18n.t(p.total === 1 ? "cmd.group.task" : "cmd.group.tasksQuiet")
                                    : I18n.t("cmd.group.tasks").arg(p.total));
-                for (const e of found) rows.push(e);
+                for (const e of found) {
+                    // Keep the parsed task filter, counts and Ctrl+Enter intact.
+                    const point = p.query === "has:draft" ? WorkContext.draftFor(e.taskId) : null;
+                    rows.push(point ? Object.assign({}, e, {action:"continueWork", point:point,
+                                                            label:point.text + " · " + point.title}) : e);
+                }
                 if (p.total > found.length)
                     rows.push({ kind: "more", label: I18n.t("cmd.more").arg(p.total - found.length),
                                 keys: AppController.keyText("Ctrl+Return"), sub: "" });
             }
-            root._addDrafts(rows, words);
+            if (!listDrafts) root._addDrafts(rows, words, false);
             root._addTextMatches(rows, page);
             // Never mutate an arbitrary first page or an incomplete filter.
             if (found.length > 0 && found.length === p.total && !AppController.searchProblems(p.query).length) {
@@ -1311,9 +1339,10 @@ Popup {
         // On an empty line the actions for the task under the cursor come
         // first, and an impatient Enter marked it Done (IDIOT-SHELL-8): the
         // selection starts below them, on a recent or a command.
-        const ctxCount = free.length === 0 && root.chips.length === 0 && !root._commandsOnly()
-                         ? matches.filter(m => m.kind === "action").length : 0;
-        root._selectedIdx = ctxCount > 0 ? (ctxCount < matches.length ? ctxCount : -1) : 0;
+        // Continue is a destination. It is safe to open with Enter even if
+        // other rows above it would change the selected task.
+        root._selectedIdx = free.length === 0 && root.chips.length === 0 && !root._commandsOnly()
+            ? matches.findIndex(m => !m.off && (m.kind !== "action" || m.action === "continueWork")) : 0;
     }
 
     function _move(step) {
@@ -1373,6 +1402,12 @@ Popup {
     function activateSelected() {
         const e = root._matches[root._selectedIdx];
         if (!e || e.off) return;
+        if (e.action === "continueWork") {
+            const point = e.point;
+            root.close();
+            Qt.callLater(() => WorkContext.open(point));
+            return;
+        }
         if (e.action === "resumeDraft") {
             const draft = e.draft;
             root.close();

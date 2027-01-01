@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 # C is enabled for the vendored md4c parser (third_party/md4c), the only C in
 # the tree.
-project(heap VERSION 0.14.3 LANGUAGES C CXX)
+project(heap VERSION 0.14.4 LANGUAGES C CXX)
 
 # Windows resource compiler (windres on mingw / rc.exe on MSVC). Required so
 # design/brand-export/tabless/tabless-icon.rc is actually compiled into tabless.exe —
@@ -220,6 +220,7 @@ qt_add_library(heap_core STATIC
     src/Logger.cpp
     src/Models.cpp
     src/TaskFilterProxy.cpp
+    src/TaskNoteSearch.cpp
     src/RecoveryLog.cpp
     src/SampleData.cpp
     src/DebugSeedData.cpp
@@ -231,6 +232,8 @@ qt_add_library(heap_core STATIC
     src/local/Sessions.cpp
     src/CodeHighlighter.cpp
     src/ReviewIndex.cpp
+    src/WorkHistory.cpp
+    src/TaskPlanIndex.cpp
     src/chrono/ChronoTokenizer.cpp
     src/chrono/ChronoLocale_en.cpp
     src/chrono/ChronoLocale_ru.cpp
@@ -455,6 +458,8 @@ set_source_files_properties(qml/I18n.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 set_source_files_properties(qml/IntegrationActivity.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 set_source_files_properties(qml/Workspace.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 set_source_files_properties(qml/TaskTimer.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+set_source_files_properties(qml/WorkContext.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+set_source_files_properties(qml/Planning.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
 # These scripts use the context of their explicit importers (for example
 # I18n, Theme and AppController). Exporting them in qmldir would evaluate
@@ -513,6 +518,8 @@ qt_add_qml_module(heap_core
         qml/CursorBar.qml
         qml/TextCaret.qml
         qml/TaskCiPanel.qml
+        qml/CiObservation.qml
+        qml/RelatedReviews.qml
         qml/ReviewDialog.qml
         qml/ReviewDrafts.qml
         qml/ReviewVersions.qml
@@ -640,6 +647,8 @@ qt_add_qml_module(heap_core
         qml/ExitGuard.qml
         qml/GitSyncReview.qml
         qml/TaskDocument.qml
+        qml/TaskTextBuffer.qml
+        qml/TaskNotePane.qml
         qml/TaskFormDraft.js
         qml/WaitingQuestion.qml
         # The local layer in the document and on the card (APP-236…241, 251).
@@ -654,6 +663,7 @@ qt_add_qml_module(heap_core
         qml/TaskLocalTags.qml
         qml/TaskRelations.qml
         qml/TaskCommentDraft.qml
+        qml/WriteAccessHint.qml
         qml/TaskTrackerComments.qml
         qml/SentryEventPanel.qml
         qml/TaskSessions.qml
@@ -723,6 +733,7 @@ qt_add_qml_module(heap_core
         qml/KeyCheatSheet.qml
         qml/KeyPendingBar.qml
         qml/NotesView.qml
+        qml/NoteToolButton.qml
         qml/DocsHeader.qml
         qml/DocsPageDraft.qml
         qml/NoteSwitcher.qml
@@ -764,6 +775,14 @@ qt_add_qml_module(heap_core
         qml/FocusState.qml
         qml/TimerSwitchDialog.qml
         qml/TaskTimer.qml
+        qml/WorkContext.qml
+        qml/Planning.qml
+        qml/BoardDependencies.qml
+        qml/DependencyCaption.qml
+        qml/DependencyMap.qml
+        qml/DependencyStep.qml
+        qml/WorkChanges.qml
+        qml/QuietButton.qml
         qml/FocusPillWindow.qml
         qml/QuickCaptureNotesPopup.qml
         qml/MentionAutocomplete.qml
@@ -796,9 +815,12 @@ qt_add_qml_module(heap_core
         src/ProfileTransfer.h
         src/Models.h
         src/TaskFilterProxy.h
+        src/TaskNoteSearch.h
         src/SampleData.h
         src/CodeHighlighter.h
         src/ReviewIndex.h
+        src/WorkHistory.h
+        src/TaskPlanIndex.h
         src/capture/SpanHighlighter.h
         src/cal/EventClamp.h
         src/chrono/ChronoTypes.h

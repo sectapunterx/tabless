@@ -659,6 +659,8 @@ Item {
                 readonly property bool showParent: root.modern && !row.nested && !!row.modelData.parentKey
                 readonly property string taskId: row.isGroup ? "" : row.modelData.id
                 readonly property bool elsewhere: !row.isGroup && row.modelData.own === false
+                readonly property var dependencies: !row.isGroup && !root._archive && !row.elsewhere && row.taskId
+                    ? Planning.summary(row.taskId) : ({})
                 readonly property string returnKey: row.elsewhere ? "" : "task:" + row.taskId
                 // A tracker task's sync facts, for its mark (R3-144); only a
                 // own row (this profile) can be one.
@@ -933,6 +935,19 @@ Item {
                                     font.pixelSize: Theme.fsMd
                                     font.weight: row.hasChildren ? Theme.fwTitle : root._archive ? Theme.fwBody : root.modern ? Theme.fwTitle : Theme.fwTaskTitle
                                     elide: Text.ElideRight
+                                }
+                                DependencyCaption {
+                                    objectName: "list-dependencies"
+                                    visible: !!row.dependencies.waits || !!row.dependencies.blocks
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    showShortcut: false
+                                    tabStop: false
+                                    summary: row.dependencies
+                                    onActivated: {
+                                        if (typeof hostWindow?.showTaskDependencies === "function") hostWindow.showTaskDependencies(row.taskId);
+                                        else root.taskClicked(row.taskId);
+                                    }
                                 }
                                 Text {
                                     id: parentLabel

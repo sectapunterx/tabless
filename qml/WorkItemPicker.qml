@@ -18,11 +18,26 @@ Popup {
     property var slot: null
     signal slotPicked(var choice)
     function slotLabel(row) {
+        if (!row.estimate || row.logged >= row.estimate) return I18n.fmtMinutes(row.minutes);
         return row.minutes < row.total
             ? I18n.t("today.free.part").arg(I18n.fmtMinutes(row.minutes)).arg(I18n.fmtMinutes(row.total))
             : I18n.fmtMinutes(row.minutes);
     }
+    function reason(row) {
+        if (!picker.slot) return "";
+        const parts = [];
+        if (row.waiting) {
+            const count = (row.blockers || []).length;
+            parts.push(row.firstBlocker ? I18n.t("plan.waits").arg(row.firstBlocker) + (count > 1 ? " +" + (count - 1) : "")
+                                        : I18n.t("editor.state.blocked"));
+        } else if (row.releases > 0) parts.push(I18n.count(row.releases, "plan.enables"));
+        if (!row.estimate) parts.push(I18n.t("plan.free"));
+        else if (row.logged >= row.estimate) parts.push(I18n.t("plan.over"));
+        else if (row.logged) parts.push(I18n.t("plan.left").arg(I18n.fmtMinutes(row.total)));
+        return parts.join(" · ");
+    }
     property string selectedId: ""
+    property string excludeId: ""
     property string title: I18n.t(notes ? "ws.widget.chooseNote" : "ws.widget.chooseTask")
     property string _profileId: ""
     property var _notes: []
@@ -34,7 +49,7 @@ Popup {
     property Item origin
     parent: Overlay.overlay
     margins: Theme.spSm
-    width: Theme.popupWidth(Theme.px(416), Overlay.overlay)
+    width: Theme.popupWidth(Theme.px(slot ? 494 : 416), Overlay.overlay)
     height: Theme.popupHeight(Theme.px(400), Overlay.overlay)
     padding: Theme.spSm
     focus: true
@@ -172,7 +187,13 @@ Popup {
     readonly property var result: {
         if (!visible || _rev < 0) return {rows: [], total: 0};
         if (slot) return AppController.todaySlotChoices(slot.day, slot.start, slot.end, slot.all, _limit, _filter);
-        if (!notes) return withSelection(AppController.widgetTaskPage(request, 0, _limit));
+        if (!notes) {
+            const page = AppController.widgetTaskPage(request, 0, _limit + (excludeId ? 1 : 0));
+            if (!excludeId) return withSelection(page);
+            const rows = page.rows.filter(row => row.id !== excludeId);
+            return { rows: rows.slice(0, _limit), total: page.total - (page.rows.length - rows.length),
+                more: page.more || rows.length > _limit };
+        }
         const needle = _filter.toLocaleLowerCase();
         const matches = needle ? _notes.filter(n => [n.title,n.folder,n.id].join(" ").toLocaleLowerCase().includes(needle)) : _notes;
         return withSelection({ rows: matches.slice(0, _limit), total: matches.length, more: matches.length > _limit });
@@ -238,7 +259,8 @@ Popup {
                 required property int index
                 required property var modelData
                 width: list.width
-                height: Theme.px(40)
+            readonly property string reason: picker.reason(row.modelData)
+            height: Theme.px(40) + (row.reason ? detail.implicitHeight + Theme.spXs : 0)
                 radius: Theme.radiusSm
                 color: ListView.isCurrentItem ? Theme.accentSoft : hit.hovered ? Theme.surfaceCardHover : "transparent"
                 Rectangle {
@@ -264,14 +286,33 @@ Popup {
                         color: Theme.textMuted
                         elide: Text.ElideMiddle
                     }
+                ColumnLayout {
+                        Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: Theme.spXs
                     Text {
                         id: name
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         text: (picker.slot ? row.modelData.id + " · " : "") + String(row.modelData.title || row.modelData.id)
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                         color: Theme.text
                         font.pixelSize: Theme.fsSm
+                    }
+                    Text {
+                        id: detail
+                        objectName: "slot-reason-" + row.modelData.id
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        visible: !!row.reason
+                        text: row.reason
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: row.modelData.waiting ? Theme.warning : Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                    }
                     }
                 }
                 ClickArea {
@@ -279,8 +320,8 @@ Popup {
                     activeFocusOnTab: false
                     role: Accessible.ListItem
                     Accessible.selected: row.ListView.isCurrentItem
-                    label: (key.text + " " + name.text).trim()
-                    showTip: name.truncated || key.truncated
+                label: [key.text, name.text, row.reason].filter(Boolean).join(" · ")
+                showTip: name.truncated || key.truncated || detail.truncated
                     onActivated: picker.selectAt(row.index)
                 }
             }

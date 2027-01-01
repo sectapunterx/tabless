@@ -71,6 +71,48 @@ Item {
     // The card under the cursor, read by Main.qml so a single-key action knows
     // which ticket it means when nothing is selected (HEAP-117).
     property string hoveredTaskId: ""
+    readonly property int dependencyColumnCount: colRepeater.count
+    readonly property bool linksVisible: dependencies.engaged
+    readonly property bool dependencyFocus: dependencies.activeFocus && !!dependencies.pinned
+    function dependencyMoved() { dependencies.moved(); }
+    property real bottomInset: 0
+    property bool planningChain: false
+    readonly property real dependencyTrayHeight: dependencies.bottomSpace
+    function previewDependencies(held) { dependencies.preview(held); }
+    function showDependencies(id) { dependencies.pin(id); }
+    function dismissDependencies() { return dependencies.dismiss(); }
+    function locateDependency(id) {
+        const status = root._statusOfTask(id);
+        if (root.isFolded(status)) root.toggleCollapsed(status);
+        if (root.isAutoStrip(status)) root._wantOpen = status;
+        const owner = root._owner;
+        Qt.callLater(() => {
+            if (owner !== root._owner || dependencies.target !== id) return;
+            if (!root.revealTask(id, true)) {
+                // Preserve active filters. A hidden task opens directly.
+                dependencies.reset();
+                root.taskClicked(id);
+            }
+        });
+    }
+    function activateCard(id) {
+        if (dependencies.selecting) { dependencies.choose(id); return; }
+        if (dependencies.held && Planning.label(Planning.summary(id))) {
+            dependencies.pin(id);
+            return;
+        }
+        dependencies.reset();
+        Planning.dismiss();
+        root.taskClicked(id);
+    }
+    BoardDependencies {
+        id: dependencies
+        board: root
+        viewport: hscroll
+        anchors.fill: parent
+        anchors.bottomMargin: root.bottomInset
+        z: 8
+    }
     signal taskClicked(string id)
     signal createInStatus(string statusId)
     // Each repeater delegate exposes the filter, scroll area and fold
@@ -727,6 +769,11 @@ Item {
         root.cursorVisible = false;
     }
     function clearSelectionAndCursor() {
+        if (dependencies.engaged) {
+            dependencies.reset();
+            Planning.dismiss();
+            return;
+        }
         if (AppController.selectionCount > 0) AppController.clearSelection();
         root.clearCursor();
     }
@@ -928,7 +975,7 @@ Item {
         root.cursorVisible = true;
         const cols = _visibleByColumn();
         if (!_cursorPos(cols)) { root.cursorTaskId = _firstVisible(cols); return; }
-        if (root.cursorTaskId) root.taskClicked(root.cursorTaskId);
+        if (root.cursorTaskId) root.activateCard(root.cursorTaskId);
     }
 
     function _showsTask(id: string): bool {
@@ -2144,6 +2191,7 @@ Item {
                                             required property int    gitBehind
                                             required property var    recentCommits
                                             required property int    trackedSeconds
+                                            required property int    estimateMinutes
                                             required property bool   isTiming
                                             required property string recurrence
                                             required property var    labels
@@ -2185,7 +2233,7 @@ Item {
                                                 prMove: tc.prMove, prMoveReason: tc.prMoveReason,
                                                 gitAhead: tc.gitAhead, gitBehind: tc.gitBehind,
                                                 recentCommits: tc.recentCommits,
-                                                trackedSeconds: tc.trackedSeconds, isTiming: tc.isTiming,
+                                                trackedSeconds: tc.trackedSeconds, isTiming: tc.isTiming, estimateMinutes: tc.estimateMinutes,
                                                 recurrence: tc.recurrence,
                                                 labels: tc.labels, dueAt: tc.dueAt, dueHasTime: tc.dueHasTime,
                                                 scheduledAt: tc.scheduledAt, scheduledHasTime: tc.scheduledHasTime,
@@ -2197,11 +2245,26 @@ Item {
                                             // Which card a bare "O" acts on when
                                             // nothing is selected.
                                             onHoveredChanged: {
-                                                if (hovered) root.hoveredTaskId = tc.id;
-                                                else if (root.hoveredTaskId === tc.id) root.hoveredTaskId = "";
+                                                if (!tc.ownerBoard) return;
+                                                if (hovered) tc.ownerBoard.hoveredTaskId = tc.id;
+                                                else if (tc.ownerBoard.hoveredTaskId === tc.id) tc.ownerBoard.hoveredTaskId = "";
                                             }
                                             task: taskData
                                             showNextStep: !!tc.ownerBoard && tc.ownerBoard.showNextStep
+                                            dependencySelected: dependencies.reviewing && dependencies.target === tc.id
+                                            dependencyRole: dependencies.reviewing ? dependencies.roles.get(tc.id) || "" : ""
+                                            dependencyStep: dependencies.reviewing ? dependencies.numbers.get(tc.id) || 0 : 0
+                                            dependencyCaption: tc.dependencyRole ? dependencies.captionFor(tc.dependencyRole, tc._dependency) : ""
+                                            dependencyMuted: !dependencies.selecting && !tc.dependencySelected && !tc.dependencyRole
+                                                && (dependencies.reviewing || (dependencies.held && !tc._waitLabel))
+                                            dependencyPicking: dependencies.selecting
+                                            dependencyPreview: dependencies.held
+                                            onYChanged: if ((tc.dependencySelected || tc.dependencyRole) && tc.ownerBoard)
+                                                tc.ownerBoard.dependencyMoved()
+                                            onDependencyRequested: {
+                                                if (dependencies.pinned?.id === tc.id && !dependencies.selecting) dependencies.dismiss();
+                                                else dependencies.pin(tc.id);
+                                            }
                                             parentHighlighted: !!tc.ownerBoard && tc.ownerBoard.highlightedParent === tc.id
                                             onParentRequested: (open) => { if (tc.ownerBoard) tc.ownerBoard.followParent(tc.id, open); }
                                             cursored: root.cursorVisible && root.cursorTaskId === tc.id
@@ -2227,7 +2290,7 @@ Item {
                                                 if (tc.ownerBoard && !tc.parentHighlighted) tc.ownerBoard.highlightedParent = "";
                                                 root.cursorTaskId = tc.id;
                                                 root.cursorVisible = false;
-                                                root.taskClicked(tc.id);
+                                                root.activateCard(tc.id);
                                             }
                                             onRangeSelectRequested: (anchorId) => root._rangeSelect(anchorId)
                                             onStatusPicked: (sid) => tc._stack(tc.ListView.view, sid)

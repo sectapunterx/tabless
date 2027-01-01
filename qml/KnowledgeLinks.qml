@@ -149,7 +149,7 @@ Item {
                         objectName: "note-target-title-" + option.index
                         width: parent.width
                         textFormat: Text.PlainText
-                        text: (option.task && option.modelData.key ? option.modelData.key + "  " : "")
+                        text: (option.task ? (option.modelData.displayKey || option.modelData.key || option.modelData.id) + "  " : "")
                             + (option.modelData.title || option.modelData.id)
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsMd

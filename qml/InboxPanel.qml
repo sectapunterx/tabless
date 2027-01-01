@@ -293,12 +293,7 @@ ColumnLayout {
         else list.forceActiveFocus(Qt.TabFocusReason);
     }
     function reason(entry) {
-        if (entry.kind === "thread") {
-            if (entry.reason === "mention") return I18n.t("inbox.mention");
-            if (entry.reason === "replied") return I18n.t("inbox.reply");
-        }
-        if (entry.kind === "ci") return I18n.t(entry.state === "failed" ? "inbox.failed" : "inbox.passed");
-        return I18n.t("inbox." + entry.kind);
+        return WorkContext.inboxReason(entry, false);
     }
     function date(value) {
         return value ? I18n.fmtDateTime(new Date(value), "dayMonth") : "";

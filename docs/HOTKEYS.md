@@ -46,6 +46,7 @@ Menus, shortcut hints and **Search and commands** use the same assignments.
 | Priority P0…P3 | `Alt+1`, `Alt+2`, `Alt+3`, `Alt+4` |
 | Timer | `Ctrl+T` |
 | Estimate of the open task (in its document) | `Alt+E` |
+| Preview dependencies on the board | Hold `Alt` over a card or with the board cursor on it. Click a node to keep the map open, or release `Alt` to hide it. |
 | Copy id / branch / link | `Ctrl+Shift+C` / `Ctrl+Shift+G` / `Ctrl+Shift+Y` |
 | Create a branch | `Ctrl+Alt+B` |
 | The card's failed CI: jobs and the log's end | `Ctrl+Alt+I` |
@@ -176,6 +177,11 @@ The archive has no key of its own (it is the `is:archived` filter) and can be
 given one.
 
 ## Search and commands
+
+Open **Search and commands** and press `Enter` on a **Continue** result
+to resume an edit. Type `drafts` or `черновики` to find unfinished replies
+and quick captures in the active profile. Use `has:draft` to filter tasks
+with drafts. Opening a result never sends a reply.
 
 `Ctrl+K` opens it, `Ctrl+K` again closes it. What you type is read in the
 language quick capture speaks: `p0` … `p3` priority, `until fri` / `до пт`
@@ -447,6 +453,19 @@ before it leaves the screen. `Tab` reaches every link in the note, `Return`
 follows it. `U` on the note takes back the note's own last edit, then only
 what was done to notes and pages; a change made on another screen is
 `Ctrl+Z`'s.
+
+### Task notes
+
+Open **Notes → Task notes** to search by text, title or ticket ID. Use
+`↑` and `↓` to read notes without leaving the list. `Enter` edits the
+selected note. When searching, it jumps to the matching words.
+`Esc` returns to the list, clears an active search, then returns to all notes.
+
+Hover a row to read a longer preview. Its trash button removes just that
+note without opening the task. Right-click for more actions. With the
+list focused, `Ctrl+C` copies the selected note and `Delete` removes it.
+Use **Undo** to restore it. Choose
+**Open task** for the description, checklist and other task details.
 
 ## Notes and doc page editor
 

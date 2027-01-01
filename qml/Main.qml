@@ -759,6 +759,12 @@ ApplicationWindow {
         Component.onCompleted: {
             const tt = ToolTip.toolTip;
             if (!tt) return;
+            // A row or the whole window can disappear with its hint open.
+            // Read the anchor once. Qt can detach it during popup teardown.
+            tt.x = Qt.binding(() => {
+                const anchor = tt.parent;
+                return ((anchor?.width ?? tt.implicitWidth) - tt.implicitWidth) / 2;
+            });
             tt.background = win._tipSurface;
             tt.contentItem = win._tipText;
             tt.padding = Qt.binding(() => Theme.spMd);
@@ -1291,11 +1297,15 @@ ApplicationWindow {
                 });
                 return;
             }
+            // A task opened from Notes can link back into the same view.
+            // No section change will dismiss its sheet in that case.
+            if (taskDoc.opened) taskDoc.close();
             if (page) AppController.activeDocPageId = id;
             else if (!catalog) AppController.activeNoteId = id;
             win.showOriginal(page || catalog ? "docs" : "notes");
             if (page) notesBridge.requestedPage = id;
             notesBridge.requestedHit = { profileId: owner, kind: kind, id: id, line: line >= 0 ? line : -1,
+                resume: !!(hit && hit.resume),
                 column: hit && hit.column >= 0 ? hit.column : -1, anchor: hit ? hit.anchor || "" : "",
                 offset: hit && hit.matchOffset >= 0 ? hit.matchOffset : -1, length: hit ? hit.matchLength || 0 : 0,
                 matchText: hit ? hit.matchText || "" : "" };
@@ -1435,9 +1445,7 @@ ApplicationWindow {
             win._summon();
         }
         function onOpenNoteRequested(noteId) {
-            win._summon();
-            AppController.activeNoteId = noteId;
-            win.showOriginal("notes");
+            win.openCapturedNote(AppController.activeProfileId, noteId, -1);
         }
         function onTerminalLogSaved(message, profileId, noteId) {
             toast.showWithAction(message, I18n.t("notes.menu.open"), 10, () => win.openCapturedNote(profileId, noteId, -1));
@@ -1506,7 +1514,7 @@ ApplicationWindow {
             toast.showWithAction(msg, I18n.t("trackerProfile.settings"), 15, () => win.openTrackerProfile(providerId));
         }
         function onTrackerSettingsRequested(providerId, row) {
-            win.openSettingsItem({ section: "integrations", objectName: "int-card-" + providerId, focusName: row });
+            win.openSettingsItem({ section: "integrations", provider: providerId, objectName: "int-card-" + providerId, focusName: row });
         }
         // Once, after the update that made tracker writes opt-in (APP-243).
         function onTrackerWriteNotice(msg) {
@@ -2102,14 +2110,7 @@ ApplicationWindow {
                         function onInboxRequested() { win.runCommand("inbox.open"); }
                         function onCalendarRequested() { win.showOriginal("week"); }
                         function onInboxEntryRequested(entry) { win.showInboxEntry(entry); }
-                        function onTaskNoteRequested(id, profile) {
-                            if (!id || profile !== AppController.activeProfileId) return;
-                            win.openTask(id);
-                            Qt.callLater(() => {
-                                if (taskDoc.opened && taskDoc.taskId === id && profile === AppController.activeProfileId)
-                                    taskDoc.focusPersonalNote();
-                            });
-                        }
+                        function onTaskNoteRequested(id, profile) { win.openTaskNote(id, profile, null); }
                         // The first-run screen (APP-271).
                         function onFirstTaskCreated(id) { win._toastCaptured(AppController.taskById(id).title || id, id); }
                         function onTaskBoardRequested(id) { win.revealOnBoard(id); }
@@ -2271,6 +2272,8 @@ ApplicationWindow {
                     id: boardComp
                     KanbanBoard {
                         foldedSummary: topBar.countSummary
+                        bottomInset: win._selectionBarSpace
+                        planningChain: schedulePopup.visible && !!schedulePopup.chainTarget
                         foldedTaskHost: boardLoader.visible && topBar.visible && topBar.canDock ? topBar.doneHost : null
                         coveredWidth: taskDoc.locatingParent ? taskDoc.width : 0
                         onTaskClicked: (id) => win.showTask(AppController.taskById(id))
@@ -2342,6 +2345,7 @@ ApplicationWindow {
                             notesBridge.requestedDocKind = "";
                         }
                         onTaskRequested: (id) => win.openTaskById(id)
+                        onTaskNoteRequested: hit => win.openTaskNote(hit.id, hit.profile, hit)
                         onTaskInProfileRequested: (profileId, id) => win.openInProfile(id, profileId)
                         onMeetingRequested: (occurrence) => win.openEvent(occurrence.id, occurrence)
                         onPersonRequested: (id) => win._ensureDialog(peopleDialogLoader).showFor(id)
@@ -2668,7 +2672,7 @@ ApplicationWindow {
         reader.close();
         if (queue) log.close();
         win.openSettingsItem({section:"integrations", provider:point.provider, objectName:"int-card-" + point.provider,
-                              focusName:"int-write-" + point.permission + "-" + point.provider});
+                              focusName:point.focusName || (point.permission ? "int-write-" + point.permission + "-" + point.provider : "int-card-" + point.provider)});
         win._rememberReviewReturn(queue, reader, point);
     }
     function _rememberReviewReturn(queue, reader, point) {
@@ -2847,6 +2851,46 @@ ApplicationWindow {
     signal journalRequested(string taskId)
     function openTask(id) {
         win.showTask(AppController.taskById(id));
+    }
+    Connections {
+        target: WorkContext
+        function onRequested(point) {
+            if (!WorkContext.current(point)) return;
+            const ref = point.ref;
+            if (ref.kind === "quick") { win._showQuickCapture("note"); return; }
+            if (ref.kind === "note") {
+                win.openKnowledgeAt(ref.owner, "note", ref.id, -1, {resume:true});
+                return;
+            }
+            const id = WorkContext.originFor(point)?.id || ref.id;
+            if (!taskDoc.opened || taskDoc.taskId !== id) win.openTask(id);
+            const serial = taskDoc._openSerial;
+            Qt.callLater(() => {
+                if (serial === taskDoc._openSerial && taskDoc.opened && taskDoc.taskId === id
+                        && AppController.activeProfileId === ref.owner) taskDoc.resumeWork(point);
+            });
+        }
+    }
+    // Today writes at the end. Notes opens the matching line, or the
+    // beginning of the entry when browsing without a text match.
+    function openTaskNote(id, profile, hit) {
+        if (!id || profile !== AppController.activeProfileId) return;
+        const task = AppController.taskById(id);
+        if (task.id !== id || (hit && (hit.provider !== task.externalProvider || hit.url !== task.externalUrl
+                || (hit.externalKey !== undefined && hit.externalKey !== task.externalKey)))) {
+            win.notice(I18n.t("notes.link.noTask").arg(id), "warning");
+            return;
+        }
+        win.showTask(task);
+        if (hit) {
+            taskDoc.revealMatch({id: id, section: "localNotes", line: hit.line || 0,
+                                 column: hit.column || 0, anchor: hit.anchor || ""});
+        } else {
+            Qt.callLater(() => {
+                if (taskDoc.opened && taskDoc.taskId === id && profile === AppController.activeProfileId)
+                    taskDoc.focusPersonalNote();
+            });
+        }
     }
     function showInboxEntry(entry) {
         const profile = AppController.activeProfileId;
@@ -3451,6 +3495,7 @@ ApplicationWindow {
             return;
         }
         if (!win._layerOpen) {
+            if (dir < 0 && boardLoader.visible && win._boardItem && win._boardItem.dismissDependencies()) return;
             if (Workspace.editMode) {
                 if (dir < 0) keyRouter.sendEscape();
                 return;
@@ -3636,6 +3681,7 @@ ApplicationWindow {
             return !win._viewKeysBlocked && !win._panelOpen && !!b && typeof b.extendSelection === "function";
         case "selection.clearSel":
             if (!!b && b.dragActive === true) return true;
+            if (boardLoader.visible && win._boardItem && win._boardItem.linksVisible) return true;
             // Nothing found and nothing selected: Esc is the empty state's
             // "reset the filter · Esc", not a cursor on a card filtered out of
             // sight (IDIOT-TASKS-5).
@@ -3832,7 +3878,43 @@ ApplicationWindow {
     function openScheduleFor(ids, field, anchor) {
         if (!ids || ids.length === 0 || !ids[0]) return;
         schedulePopup.openFor(ids, field);
-        if (schedulePopup.visible) win._placeUnderCard(schedulePopup, ids.length === 1 ? ids[0] : "", anchor);
+        if (!schedulePopup.visible) return;
+        if (field === "chain" && anchor) {
+            const pos = anchor.mapToItem(win.contentItem, 0, 0);
+            const gap = Theme.spSm;
+            schedulePopup.x = Math.round(Math.max(gap, Math.min(pos.x, win.contentItem.width - schedulePopup.width - gap)));
+            schedulePopup.y = Math.round(Math.max(gap, Math.min(pos.y, win.contentItem.height - schedulePopup.implicitHeight - gap)));
+        } else win._placeUnderCard(schedulePopup, ids.length === 1 ? ids[0] : "", anchor);
+    }
+    // Keep the popup outside a recyclable card. Save through the same
+    // guarded editor that the task document uses.
+    property EstimatePopup _cardEstimate: null
+    Component {
+        id: cardEstimateFactory
+        EstimatePopup {
+            objectName: "card-estimate-popup"
+            onFinished: byKey => { if (byKey) win.focusActiveView(); }
+        }
+    }
+    function openCardEstimate(id) {
+        const task = AppController.taskById(id);
+        if (!task.id || task.archived) return;
+        if (!win._cardEstimate) win._cardEstimate = cardEstimateFactory.createObject(win.contentItem);
+        const pop = win._cardEstimate;
+        if (!pop || pop.visible) return;
+        pop.taskId = id;
+        pop.provider = String(task.ticket?.provider || "");
+        pop.providerName = AppController.providerBadges[pop.provider]?.name || pop.provider;
+        pop.openTask(task);
+        if (pop.visible) win._placeUnderCard(pop, id);
+    }
+    function showTaskDependencies(id) {
+        if (boardLoader.visible && win._boardItem) {
+            win._boardItem.showDependencies(id);
+            return;
+        }
+        win.openTask(id);
+        if (taskDoc.taskId === id) taskDoc.showDependencies();
     }
     // The visible card (or row) of a task in the active view, or null.
     function _taskItem(id) {
@@ -3898,7 +3980,7 @@ ApplicationWindow {
         win._eachKeyTask(function (t) {
             const v = field === "id" ? AppController.displayKey(t.id)
                 : field === "branch" ? String(t.branch || "")
-                : String((t.ticket && t.ticket.url) || t.externalUrl || "");
+                : String(AppController.externalUrlFor(t.id));
             if (v.length > 0) out.push(v);
         });
         if (out.length === 0) {
@@ -4008,6 +4090,7 @@ ApplicationWindow {
         case "selection.clearSel":
             // Esc mid-drag cancels the drag and nothing else (IDIOT-TASKS-8).
             if (b && typeof b.cancelDrag === "function" && b.cancelDrag()) return;
+            if (boardLoader.visible && win._boardItem && win._boardItem.dismissDependencies()) return;
             win._rangeMode = false;
             AppController.clearSelection();
             win._clearBoardCursor();
@@ -4083,6 +4166,10 @@ ApplicationWindow {
         }
         onNavButton: (direction) => win.mouseNav(direction)
         onAltHeldChanged: held => win._popupAltHeld = held && win._focusInPopup
+        onAltPreviewChanged: preview => {
+            if (win._boardItem) win._boardItem.previewDependencies(preview && boardLoader.visible
+                && !win._viewKeysBlocked && !win._panelOpen && !Workspace.editMode);
+        }
         Component.onCompleted: {
             win._navCur = AppController.currentView;
             win._navPlace = win._place(win._navCur, false);
@@ -4338,7 +4425,8 @@ ApplicationWindow {
         sequence: "Escape"
         context: Qt.WindowShortcut
         enabled: AppController.immersion && !win._viewKeysBlocked && AppController.selectionCount === 0
-                 && !(AppController.currentView === "board" && !!win._boardItem && win._boardItem.cursorVisible)
+                 && !(AppController.currentView === "board" && !!win._boardItem
+                      && (win._boardItem.cursorVisible || win._boardItem.linksVisible))
         onActivated: AppController.stopImmersion()
     }
     // Interface scale (APP-168) from the keyboard: a step of Theme.scaleSteps
@@ -4493,11 +4581,9 @@ ApplicationWindow {
         sequence: win._kbd("selection.clearSel")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && !win._viewKeysBlocked
-            && (AppController.selectionCount > 0 || win._boardCursorShown())
-        onActivated: {
-            AppController.clearSelection();
-            win._clearBoardCursor();
-        }
+            && (AppController.selectionCount > 0 || win._boardCursorShown()
+                || (boardLoader.visible && win._boardItem?.linksVisible === true))
+        onActivated: win.runShortcut("selection.clearSel")
     }
     // Esc on a tabbed-to control outside the view (filter chip, mini week, day
     // panel…) hands the keyboard back to the view.
@@ -4508,7 +4594,10 @@ ApplicationWindow {
         // enabled Escape shortcuts are ambiguous to Qt — neither ran (VERIFY-A-1).
         enabled: !Workspace.editMode && win._focusOnControl && !win._typing && !win._focusInPopup && !win._overlayOpen && !win._panelOpen
                  && !win.shortcutRecording && !splash.waiting
-        onActivated: win.focusActiveView()
+        onActivated: {
+            if (boardLoader.visible && win._boardItem?.dependencyFocus && win._boardItem.dismissDependencies()) return;
+            win.focusActiveView();
+        }
     }
     // Settings on screen and the keyboard on nothing of theirs (a click on
     // empty space, the window itself): Esc still leaves them, as from the
@@ -5042,6 +5131,7 @@ ApplicationWindow {
     SchedulePopup {
         id: schedulePopup
         parent: win.contentItem
+        onChainScheduled: if (boardLoader.visible && win._boardItem) win._boardItem.dismissDependencies()
         // Placed by _placeUnderCard() on open.
         onPickDateRequested: (current, timed) => {
             schedDatePicker.openAt(current, win.contentItem, timed);
@@ -5058,7 +5148,7 @@ ApplicationWindow {
         id: schedDatePicker
         objectName: "schedule-date"
         withTimes: true
-        requireTime: !!schedulePopup.reminder
+        requireTime: !!schedulePopup.reminder || !!schedulePopup.chainTarget
         minimumDate: requireTime ? AppController.today : new Date(NaN)
         excludedTaskIds: schedulePopup.taskIds
         onClosed: if (schedulePopup.visible) schedulePopup.focusInput()
@@ -5588,6 +5678,7 @@ ApplicationWindow {
         // Above the "g …" bar while it waits: it covered the toast's Undo
         // (A1-32); above the task document's Done bar too.
         anchors.bottomMargin: 24 + win._selectionBarSpace + taskDoc.toastLift
+            + (boardLoader.visible && win._boardItem && !taskDoc.opened ? win._boardItem.dependencyTrayHeight : 0)
                               + (keyPendingBar.visible ? keyPendingBar.height + Theme.spMd : 0)
         // Suppress passive receipts under the next operation. Undo, errors
         // and actions that require a decision remain reachable.

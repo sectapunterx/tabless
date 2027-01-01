@@ -34,6 +34,23 @@ QQC.Popup {
     readonly property string start: "Jira · " + String(root.preview.started || "") + " " + String(root.preview.zone || "")
     readonly property bool needsPermission: !!root.source.active && !root.source.write
         && (!root.source.writeBlock || root.source.writeBlock === "worklog.off")
+    // A linked Jira issue may belong to a different account than this task.
+    readonly property var access: {
+        const s = root.source;
+        if (!s.address) return {};
+        if (root.needsPermission) return {row:"int-write-worklog-jira"};
+        if (s.active && s.writeBlock !== "worklog.paused") return {};
+        const account = s.taskId && AppController.appSettingsJson.length >= 0 ? AppController.taskTrackerConnection(s.taskId) : {};
+        if (account.missing) return {text:I18n.t("worklog.copy")};
+        if (s.gone) return {text:I18n.t("taskcard.gone.tip")};
+        if (s.outsideFilter) return {text:I18n.t("worklog.outside")};
+        const row = !s.active ? IntegrationActivity.sourceRow(AppController, "jira", account) : "";
+        if (row) return {text:IntegrationActivity.connectionReason(row, "Jira"), row:row};
+        const pause = IntegrationActivity.postingPause(AppController, "jira", false);
+        if (pause) return {text:IntegrationActivity.pauseReason(pause, "Jira"), row:"int-card-jira"};
+        if (s.writeBlock === "worklog.paused") return {text:I18n.t(s.writeBlock), row:"int-card-jira"};
+        return {text:I18n.t("ticket.worklog.unavailable")};
+    }
     readonly property bool canSend: root.visible && root.owner === AppController.activeProfileId
                                        && !root.busy && !!root.source.active && !!root.source.write
                                        && !!root.preview.consent && root.preview.seconds > 0
@@ -65,7 +82,7 @@ QQC.Popup {
         root.source = root.sources[index] || ({});
         sourceBox.currentIndex = index;
         root.preview = ({});
-        root.feedback = !root.source.address ? "" : !root.source.active ? I18n.t("ticket.worklog.unavailable")
+        root.feedback = !root.source.address ? "" : root.access.text ? root.access.text
             : root.session.worklogPending ? I18n.t("worklog.pending")
             : root.source.writeBlock ? I18n.t(root.source.writeBlock)
             : root.needsPermission ? I18n.t("worklog.off") : "";
@@ -259,11 +276,13 @@ QQC.Popup {
             spacing: Theme.spXs
             PillButton {
                 objectName: "worklog-settings"
-                visible: !!root.source.address && (!root.source.active || root.needsPermission || root.source.writeBlock === "worklog.paused")
+                visible: !!root.access.row
                 enabled: !root.busy
-                text: I18n.t("ticket.worklog.settings")
+                text: !root.access.row || root.needsPermission ? I18n.t("ticket.worklog.settings")
+                    : IntegrationActivity.connectionAction(root.access.row)
                 onClicked: {
-                    const row = root.needsPermission ? "int-write-worklog-jira" : "int-connection-jira";
+                    const row = root.access.row;
+                    if (!row || root.busy) return;
                     root.close();
                     AppController.trackerSettingsRequested("jira", row);
                 }

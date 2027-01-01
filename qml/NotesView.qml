@@ -120,6 +120,7 @@ Item {
                 if (hit.line >= 0) pageEditor.revealLine(hit.line, hit);
                 else pageEditor.focusDocument();
             } else if (hit.kind === "note" && !root.docs && hit.id === AppController.activeNoteId) {
+                notesList.clearTaskSelection();
                 notesList.setFilter("");
                 root.pageId = "";
                 if (root._loadedNoteId !== hit.id || root._loadedProfileId !== hit.profileId)
@@ -127,7 +128,13 @@ Item {
                 if (hit.line >= 0) {
                     root._consumeJumpSyncDoc();
                     root._jumpToOffset(mdDocument.positionForLine(hit.line), hit);
-                } else root.takeFocus();
+                } else if (hit.resume) {
+                    // Entering an already loaded view can have focused the
+                    // editor before the explicit request reached this view.
+                    root._restoreCaret();
+                    root._focusEditor(true);
+                }
+                else root.takeFocus();
             }
         }
         if (root.requestedHit === hit) root.jumpConsumed();
@@ -828,7 +835,8 @@ Item {
         notesList.newLink();
     }
     // The note on screen: in Notes, while no page is open.
-    readonly property bool _noteShown: !root.docs && root.pageId.length === 0
+    readonly property TaskNotePane _taskPane: taskReader.item as TaskNotePane
+    readonly property bool _noteShown: !root.docs && root.pageId.length === 0 && !root._taskPane && !notesList.taskScope
 
     // ── A page of the Docs catalogue, open in the document ───────────
     // Empty: the active note is shown (Notes) or the empty line (Docs).
@@ -1066,6 +1074,12 @@ Item {
     // back to where it was in the note last time.
     property var _caretByNote: ({})
     function stepNote(delta: int) {
+        if (root._taskPane || notesList.taskScope) {
+            const editing = root._taskPane && root._taskPane.buffer.editor.activeFocus;
+            notesList.step(delta);
+            if (editing && root._taskPane) root._taskPane.editHit();
+            return;
+        }
         if (root.docs) {
             if (!root._listShown) root._showDocList = true;
             if (!notesList.listFocused) notesList.focusList();
@@ -1073,7 +1087,9 @@ Item {
             return;
         }
         const inText = editor.activeFocus || liveEditor.editor.activeFocus;
-        notesList.step(delta);
+        // Alt+arrows cycle through editable notes, even when the task
+        // group is open. Plain arrows in the list also visit task rows.
+        notesList.step(delta, true);
         if (!inText || root.pageId.length > 0) return;
         if (root.viewMode === "live") {
             liveEditor.focusEnd();
@@ -1105,24 +1121,51 @@ Item {
         altHintDelay.stop();
         root._altHeld = false;
     }
+    // Saving a note or moving the caret is activity. Rendering a new preview,
+    // changing profiles or an external file refresh is not.
+    property bool _workedInNote: false
+    function _noteActivity() {
+        if (root._reloading || !root.visible || !root._noteShown || !root._loadedOnce
+                || root._loadedProfileId !== AppController.activeProfileId || root._loadedNoteId !== AppController.activeNoteId) return;
+        root._workedInNote = true;
+        rememberNote.restart();
+    }
+    Timer { id: rememberNote; interval: 450; onTriggered: root._rememberCaret() }
     function _rememberCaret() {
+        rememberNote.stop();
+        const promote = root._workedInNote;
+        root._workedInNote = false;
         if (!root._loadedNoteId || !root._loadedProfileId) return;
         const blocks = root.viewMode === "live";
         const key = JSON.stringify([root._loadedProfileId, root._loadedNoteId, blocks]);
         if (blocks) {
             const mark = liveEditor.caretMark();
-            if (mark) root._caretByNote[key] = mark;
-            return;
+            if (!mark) return;
+            root._caretByNote[key] = mark;
+        } else {
+            if (!root._noteShown) return;
+            const anchor = editor.cursorPosition === editor.selectionStart ? editor.selectionEnd : editor.selectionStart;
+            root._caretByNote[key] = Object.assign(WorkContext.caret(editor), { anchor:anchor, y:notesScroll.contentY,
+                selected: anchor === editor.cursorPosition ? "" : Qt.md5(editor.selectedText) });
         }
-        if (!root._noteShown) return;
-        const anchor = editor.cursorPosition === editor.selectionStart ? editor.selectionEnd : editor.selectionStart;
-        root._caretByNote[key] = { anchor: anchor, caret: editor.cursorPosition, y: notesScroll.contentY,
-            selected: anchor === editor.cursorPosition ? "" : Qt.md5(editor.selectedText) };
+        if (!promote || root._loadedProfileId !== AppController.activeProfileId || root._loadedNoteId !== AppController.activeNoteId) return;
+        const ref = WorkContext.history.identify("note", root._loadedNoteId);
+        WorkContext.history.remember(ref, Object.assign({blocks:blocks}, root._caretByNote[key]));
     }
     function _restoreCaret() {
         const blocks = root.viewMode === "live";
         const key = JSON.stringify([AppController.activeProfileId, AppController.activeNoteId, blocks]);
-        const pos = root._caretByNote[key];
+        let pos = root._caretByNote[key];
+        if (!pos) {
+            const saved = WorkContext.history.read("note", AppController.activeNoteId).position;
+            if (!saved || !!saved.blocks !== blocks) return false;
+            if (!blocks) {
+                if (!root._noteShown || !WorkContext.restoreCaret(editor, saved)) return false;
+                notesScroll.contentY = Math.max(0, Math.min(saved.y || 0, notesScroll.contentHeight - notesScroll.height));
+                return true;
+            }
+            pos = saved;
+        }
         if (!pos) return false;
         if (blocks) return liveEditor.restoreCaret(pos);
         if (!root._noteShown) return false;
@@ -1151,6 +1194,7 @@ Item {
     function _openNoteFromKeys(id: string) {
         if (id && AppController.notes.indexOfId(id) < 0) return;
         root._flushPending();
+        notesList.leaveTaskNotes();
         AppController.activeNoteId = id;
         if (root.viewMode !== "live" && root._restoreCaret()) editor.forceActiveFocus();
         else root._focusEditor(false);
@@ -1159,6 +1203,7 @@ Item {
     // An empty new note goes with it; a note with text stays in the list.
     function closeNote() {
         if (root.docs) return;
+        if (root._taskPane || notesList.taskScope) { notesList.leaveTaskNotes(); return; }
         const cur = AppController.activeNoteId;
         const ids = AppController.recentNoteIds();
         let prev = "";
@@ -1172,6 +1217,7 @@ Item {
     // F2: the document on screen, a page or the note (IDIOT-KNOW-4). A page
     // can be open on either screen.
     function renameShown() {
+        if (root._taskPane || notesList.taskScope) return;
         if (notesList.renameFromList()) return;
         if (root.pageId.length > 0) notesList.renamePage(root.pageId);
         else if (!root.docs && AppController.activeNoteId.length > 0) notesList.renameActive();
@@ -1181,6 +1227,7 @@ Item {
     // fresh one becomes active. In Docs the current catalogue owns Ctrl+N.
     function newNoteAndEdit() {
         root._flushPending();
+        notesList.leaveTaskNotes();
         if (root.docs) {
             if (root.docTab === "ref") root.startLink();
             else if (root.docTab === "page") notesList.newPage();
@@ -1226,11 +1273,12 @@ Item {
     // A first visit starts at the end. Returning from the list with Enter
     // keeps the caret in the line the user was editing before pressing Esc.
     function _focusEditor(resume: bool) {
+        if (root._taskPane) { root._taskPane.editHit(); return; }
         const owner = AppController.activeProfileId;
         const note = AppController.activeNoteId;
         const page = root.pageId;
         Qt.callLater(function () {
-            if (!root.visible || owner !== AppController.activeProfileId || root.pageId !== page
+            if (!root.visible || root._taskPane || owner !== AppController.activeProfileId || root.pageId !== page
                     || (!page && note !== AppController.activeNoteId) || root._focusInPopup) return;
             if (root.docs && (!pageEditor.visible || !root.pageId)) {
                 root.takeFocus();
@@ -1310,6 +1358,12 @@ Item {
             return;
         }
         if (notesList.reclaimFocus()) return;
+        if (notesList.taskScope && !root._taskPane) { notesList.focusFilter(); return; }
+        if (root._taskPane) {
+            if (root._listShown) notesList.focusList();
+            else root._taskPane.buffer.focusDocument();
+            return;
+        }
         if (root.pageId.length > 0) pageEditor.focusDocument();
         else if (root.viewMode === "live" && root._noteShown) liveEditor.focusDocument();
         else if (root.viewMode !== "preview" && root._noteShown) editor.forceActiveFocus();
@@ -1318,6 +1372,7 @@ Item {
     }
     // The drawn editor on screen (a page's or the note's), or null.
     function _shownLive() {
+        if (root._taskPane) return root._taskPane.buffer;
         if (root.docs && !pageEditor.visible) return null;
         if (root.pageId.length > 0) return pageEditor.liveEditor;
         if (root.viewMode === "live" && root._noteShown) return liveEditor;
@@ -1372,6 +1427,7 @@ Item {
     function _regionParts() {
         const out = [];
         if (root._listShown) out.push(notesList);
+        if (root._taskPane) out.push(taskReader);
         if (docColumn.visible) out.push(docColumn);
         const links = linksPane.visible ? linksPane : sourceLinks;
         if (root._firstStop(links)) out.push(links);
@@ -1392,6 +1448,7 @@ Item {
         }
         const part = parts[i];
         if (part === notesList) notesList.focusList();
+        else if (part === taskReader && root._taskPane) root._taskPane.buffer.focusDocument();
         else if (part === linksPane || part === sourceLinks) root._firstStop(part).forceActiveFocus(Qt.TabFocusReason);
         else root.takeFocus();
         return part;
@@ -1425,6 +1482,7 @@ Item {
         if (snippetFind.visible) { snippetFind.close(); return true; }
         const blocks = root._shownLive();
         if (blocks && blocks.finding) { blocks.closeFind(); return true; }
+        if (root._taskPane || notesList.taskScope) { notesList.taskBack(); return true; }
         if (notesList.filtering) { notesList.setFilter(""); return true; }
         if (pageDraft.visible) { root.leavePage(() => root.takeFocus()); return true; }
         if (root.docs && notesList.links && notesList.addingLink) { notesList.cancelLink(); return true; }
@@ -1447,7 +1505,7 @@ Item {
         }
         const blocks = root._shownLive();
         // While narrowing a list, a second Find continues that filter.
-        if (blocks && (blocks.finding || (!notesList.filter.length
+        if (blocks && (blocks.finding || (!!root._taskPane && blocks.editor.activeFocus) || (!notesList.filter.length
                 && (blocks.editor.activeFocus || (root.docs && blocks.documentFocused))))) {
             blocks.openFind();
             return;
@@ -1931,31 +1989,7 @@ Item {
         AppController.showToast(I18n.t("taskdoc.linkCopied"));
     }
 
-    component NoteAction: Rectangle {
-        id: action
-        required property string glyph
-        required property string label
-        property string shortcutId: ""
-        signal activated()
-        implicitWidth: Theme.px(32)
-        implicitHeight: implicitWidth
-        radius: Theme.radiusSm
-        color: noteActionArea.hovered ? Theme.panel3 : action.glyph === "plus" && Style.fills ? Theme.workFill : "transparent"
-        border.color: noteActionArea.hovered ? Theme.borderStrong : "transparent"
-        Icon {
-            anchors.centerIn: parent
-            name: action.glyph
-            size: Theme.px(17)
-            color: action.glyph === "plus" ? Theme.accentStrong : Theme.text
-        }
-        ClickArea {
-            id: noteActionArea
-            label: action.label
-            shortcutId: action.shortcutId
-            showTip: !findBar.opened
-            onActivated: action.activated()
-        }
-    }
+    component NoteAction: NoteToolButton { showTip: !findBar.opened }
 
     Rectangle { anchors.fill: parent; color: Theme.bg }
 
@@ -1987,9 +2021,12 @@ Item {
             id: notesList
             objectName: "notes-list-pane"
             visible: root._listShown
+            taskNotesActive: root.visible && !root.docs
+            reader: root._taskPane
             Layout.fillWidth: root.docs && !docColumn.visible
             Layout.preferredWidth: !visible ? 0 : root.docs
                 ? Math.max(Theme.px(215), Math.min(Theme.px(290), root.width * 0.29))
+                                   : notesList.taskScope ? Math.min(Theme.px(312), root.width * 0.39)
                 : Math.min(Theme.px(root.width > Theme.px(1440) ? 300 : root.width > Theme.px(1120) ? 280 : 248), root.width * 0.35)
             Layout.fillHeight: true
             mode: root.mode
@@ -2007,6 +2044,19 @@ Item {
                 root.pageId = "";
                 root.shownDoc = null;
                 AppController.activeNoteId = id;
+            }
+            onTaskNoteSelected: (hit, edit) => {
+                root._flushPending();
+                findBar.dismiss();
+                root._hideAutocomplete();
+                taskReader.active = true;
+                if (root._taskPane) root._taskPane.show(hit, edit);
+            }
+            onTaskCursorChanged: if (!notesList.taskCursor) taskReader.active = false
+            onTaskListRequested: if (!root._listShown) root._listPref = "shown"
+            onTaskNoteRequested: hit => {
+                root._flushPending();
+                root.taskNoteRequested(hit);
             }
             // "+" makes a note to write in: the cursor goes there.
             onNewNoteRequested: root.newNoteAndEdit()
@@ -2047,11 +2097,54 @@ Item {
             }
         }
 
+        Loader {
+            id: taskReader
+            active: false
+            visible: active
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumWidth: 0
+            sourceComponent: TaskNotePane {
+                list: notesList
+                buffer.textColumn: Theme.px(root.textWidthPref)
+                buffer.wideColumn: Theme.px(root.codeWidthPref)
+                onLinkActivated: (kind, target) => root._followLink(kind, target)
+                onShowList: {
+                    if (!root._listShown) root._listPref = "shown";
+                    notesList.focusList();
+                }
+            }
+        }
+
+        Item {
+            visible: notesList.taskScope && !root._taskPane
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumWidth: 0
+            EmptyState {
+                objectName: "task-notes-no-results"
+                visible: !notesList.taskSearchBusy
+                width: parent.width
+                anchors.centerIn: parent
+                readonly property bool searching: !!notesList.filter.trim()
+                glyph: searching ? "search" : "pen"
+                title: I18n.t(searching ? "notes.noMatches" : "notes.noTaskNotes")
+                line: I18n.t(searching ? "notes.noMatches.hint" : "notes.allNotes")
+                lineButton: true
+                onLineActivated: {
+                    if (!root._listShown) root._listPref = "shown";
+                    if (!searching) { notesList.leaveTaskNotes(); return; }
+                    notesList.setFilter("");
+                    notesList.focusFilter();
+                }
+            }
+        }
+
         // ── The document (DG-071) ─────────────────────────────────
         ColumnLayout {
             id: docColumn
             objectName: "notes-document"
-            visible: !root.docs || (!notesList.fullList && !(root._narrowDocs && root._listShown))
+            visible: !notesList.taskScope && !root._taskPane && (!root.docs || (!notesList.fullList && !(root._narrowDocs && root._listShown)))
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
@@ -2518,11 +2611,15 @@ Item {
                         background: Item {}
                         onTextChanged: {
                             root._scheduleSave();
-                            if (editor.activeFocus) root._detectAutocomplete();
+                            if (editor.activeFocus) {
+                                root._noteActivity();
+                                root._detectAutocomplete();
+                            }
                             referencesTimer.restart();
                             linksTimer.restart();
                         }
                         onCursorPositionChanged: if (editor.activeFocus && !root._reloading) {
+                            root._noteActivity();
                             Qt.callLater(root._revealNoteCaret);
                             root._detectAutocomplete();
                         }
@@ -2811,8 +2908,18 @@ Item {
                 // @ # [[ in the open block (KNOW-8).
                 Connections {
                     target: liveEditor.editor
-                    function onTextChanged() { if (liveEditor.editor.activeFocus) root._detectAutocomplete(liveEditor.editor) }
-                    function onCursorPositionChanged() { if (liveEditor.editor.activeFocus) root._detectAutocomplete(liveEditor.editor) }
+                    function onTextChanged() {
+                        if (liveEditor.editor.activeFocus) {
+                            root._noteActivity();
+                            root._detectAutocomplete(liveEditor.editor);
+                        }
+                    }
+                    function onCursorPositionChanged() {
+                        if (liveEditor.editor.activeFocus) {
+                            root._noteActivity();
+                            root._detectAutocomplete(liveEditor.editor);
+                        }
+                    }
                     function onActiveFocusChanged() { if (!liveEditor.editor.activeFocus && root._acField === liveEditor.editor) root._hideAutocomplete() }
                 }
 
@@ -3109,15 +3216,18 @@ Item {
                     required property var modelData
                     objectName: "note-task-" + modelData.id
                     task: true
+                    readonly property string ticket: modelData.displayKey || modelData.key || modelData.id
+                    readonly property string contextLabel: [modelData.profileName, modelData.ambiguous ? modelData.site : ""]
+                        .filter(Boolean).join(" · ")
                     readonly property string status: Style.quiet ? String(modelData.statusName).toLowerCase()
                                                                  : String(modelData.statusName)
                     // Bold: the ID bold, the column dimmed (H2-Knowledge, R3-088).
                     textFormat: Text.StyledText
-                    text: (Style.quiet ? escaped(modelData.id) : "<b>" + escaped(modelData.id) + "</b>")
+                    text: (Style.quiet ? escaped(ticket) : "<b>" + escaped(ticket) + "</b>")
                           + "<font color=\"" + Theme.textMuted + "\"> · " + escaped(status)
-                          + (modelData.profileName.length > 0 ? " · " + escaped(modelData.profileName) : "") + "</font>"
+                        + (contextLabel ? " · " + escaped(contextLabel) : "") + "</font>"
                           + (modelData.title ? "<br>" + escaped(modelData.title) : "")
-                    tip: modelData.id + " " + modelData.title + "\n" + modelData.folder
+                    tip: ticket + " " + modelData.title + "\n" + modelData.folder
                     maximumLineCount: root._roomForDetails ? 4 : 3
                     onActivated: root._activateTask(modelData)
                 }
@@ -3150,8 +3260,9 @@ Item {
                     required property var modelData
                     objectName: "note-linked-task-" + modelData.id
                     task: true
-                    text: I18n.t("notes.linkedTask").arg(modelData.id)
-                    tip: text + " " + modelData.title
+                    text: I18n.t("notes.linkedTask").arg(modelData.displayKey || modelData.id)
+                        + (modelData.title ? " · " + modelData.title : "")
+                    tip: text
                     onActivated: root.taskRequested(modelData.id)
                 }
             }
@@ -3618,6 +3729,7 @@ Item {
     // when it means neither it is an offer to write the note somebody clearly
     // expected to exist.
     signal taskRequested(string taskId)
+    signal taskNoteRequested(var hit)
     signal meetingRequested(var occurrence)
     signal taskInProfileRequested(string profileId, string taskId)
     function _activateTask(row) {
@@ -3821,6 +3933,7 @@ Item {
     // Main.qml swaps views through a Loader, so this item is destroyed on
     // every view switch — without a flush the last keystrokes are lost.
     function _flushPending() {
+        if (root._taskPane) root._taskPane.flush();
         liveEditor.flush();
         // The open page's last words too: a profile switch flushes through
         // here (IDIOT-KNOW-1).
@@ -3852,6 +3965,7 @@ Item {
     Connections {
         target: Qt.application
         function onAboutToQuit() {
+            if (root._workedInNote) root._rememberCaret();
             root._flushPending();
             AppController.flushSave();
         }

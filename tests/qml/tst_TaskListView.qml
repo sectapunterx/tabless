@@ -29,18 +29,20 @@ TestCase {
         tc.made.push(d.id);
         return d.id;
     }
+    function removeTasks() {
+        while (tc.made.length) AppController.deleteTask(tc.made.pop());
+    }
     function cleanup() {
         AppController.clearSelection();
-        for (let i = 0; i < tc.made.length; i++) AppController.deleteTask(tc.made[i]);
+        removeTasks();
         AppController.clearPendingUndo();
-        tc.made = [];
     }
     function makeList(query, group) {
         const l = createTemporaryQmlObject('import TodoCpp; TaskListView { anchors.fill: parent }', host);
         verify(l !== null);
         l.searchText = query;
         l.groupBy = group || "date";
-        l.refresh();
+        l.flushPendingSearch();
         return l;
     }
     function groups(l) {
@@ -651,9 +653,16 @@ TestCase {
         compare(l.taskCount, 1000);
         const view = findChild(l, "task-list");
         verify(view !== null);
+        // Count real delegates after the first frame, then let the same
+        // live list finish processing the removals before tearing it down.
+        waitForRendering(l);
+        tryVerify(() => !!view.itemAtIndex(0));
         let built = 0;
         const kids = view.contentItem.children;
         for (let i = 0; i < kids.length; i++) if (kids[i].visible) built++;
-        verify(built < 120, "the list built " + built + " rows for 1000 tasks");
+        verify(built > 0 && built < 120, "the list built " + built + " rows for 1000 tasks");
+        removeTasks();
+        tryCompare(l, "taskCount", 0);
+        waitForRendering(l);
     }
 }

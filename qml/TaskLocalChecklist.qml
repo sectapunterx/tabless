@@ -103,6 +103,7 @@ ColumnLayout {
     property bool textMode: false
     // The row to give the keyboard back to after the list is rebuilt.
     property string _focusId: ""
+    signal stepVisited()
     property string _editId: ""
     property string _owner: ""
     property string _profile: ""
@@ -205,6 +206,9 @@ ColumnLayout {
         }
     }
     function focusAdd() { addField.forceActiveFocus(); root.revealRequested(addField); }
+    function markInput() {
+        return addField.text ? Object.assign(WorkContext.caret(addField), {draft:true}) : {};
+    }
 
     // Drawn as part of the body (DG-062, H2-Task): a "План" heading in the
     // body's type, the steps as checkbox rows, nothing else at rest. Hidden
@@ -213,11 +217,15 @@ ColumnLayout {
     readonly property bool _shown: root.items.length > 0 || root.adding || root.textMode || addField.activeFocus
                                    || !!addField.text || !!root.planInput.conflict || !!root.stepInput.conflict
     visible: root._shown
-    function startAdding() {
+    function startAdding(mark) {
         if (root.textMode) root.handleBack();
         root.adding = true;
         const owner = root._owner;
-        Qt.callLater(() => { if (root._here && root.adding && root.taskId === owner) root.focusAdd(); });
+        Qt.callLater(() => {
+            if (!root._here || !root.adding || root.taskId !== owner) return;
+            root.focusAdd();
+            if (mark && mark.draft) WorkContext.restoreCaret(addField, mark);
+        });
     }
 
     RowLayout {
@@ -342,7 +350,11 @@ ColumnLayout {
             if (addField.text.length === 0 && root.items.length > 0) root.focusItem(root.items[root.items.length - 1].id);
             else e.accepted = false;
         }
-        onActiveFocusChanged: if (!activeFocus) {
+        onCursorPositionChanged: if (activeFocus) root.stepVisited()
+        onActiveFocusChanged: if (activeFocus) {
+            root._focusId = "";
+            root.stepVisited();
+        } else {
             root.saveStep();
             root._insertAfter = "";
             root._insertLevel = 1;
@@ -413,10 +425,11 @@ ColumnLayout {
                                    Qt.callLater(() => { if (row && root._focusId === row.itemId) row.forceActiveFocus(); })
         onActiveFocusChanged: if (activeFocus) {
             root._focusId = row.itemId;
+            root.stepVisited();
             root.revealRequested(row);
         }
 
-        function act(fn) { root._focusId = row.itemId; fn(); }
+        function act(fn) { root._focusId = row.itemId; root.stepVisited(); fn(); }
         function saveEdit(): bool {
             return root._here && row.editing && root.finishEdit(editField.text, true);
         }

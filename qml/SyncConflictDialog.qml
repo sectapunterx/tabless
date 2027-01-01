@@ -479,7 +479,7 @@ Popup {
             Layout.rightMargin: root.inset
             visible: root.keepsStatus
             text: root.sendsStatus ? I18n.t("conflict.sendStatus").arg(root.statusName(root.task.status)).arg(root.destination)
-                                   : I18n.t("conflict.heldStatus").arg(root._tracker)
+                                   : I18n.t("conflict.heldStatus").arg(root._tracker) + " " + IntegrationActivity.columnLock(root._ticket)
             textFormat: Text.PlainText
             font.pixelSize: Theme.fsSm
             color: Theme.text

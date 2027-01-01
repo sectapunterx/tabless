@@ -260,6 +260,9 @@ int smokeVerdict(const QQmlApplicationEngine& engine, const QList<QQmlError>& qm
   // A profile that did not load (damaged, newer, read-only) is not "OK"
   // (DATA-15): the window opened, but on something else.
   if(auto* controller = const_cast<QQmlApplicationEngine&>(engine).singletonInstance<AppController*>("TodoCpp", "AppController")) {
+    if(heap::perf::enabled()) {
+      qInfo("perf: smoke view %s, %d tasks", qUtf8Printable(controller->currentView()), controller->tasks()->rowCount());
+    }
     if(controller->storageState() != QLatin1String("ok")) {
       problems << QStringLiteral("data: ") + controller->storageMessage();
     }

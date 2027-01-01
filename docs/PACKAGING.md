@@ -1,6 +1,6 @@
 # Packaging and releasing Tabless
 
-For downloads, see the [0.14.3 package list](DISTRIBUTION.md#stable-packages).
+For downloads, see the [stable packages](DISTRIBUTION.md#stable-packages).
 For a local development build, see [Building Tabless](BUILDING.md).
 
 ## Triggering a release
@@ -8,8 +8,8 @@ For a local development build, see [Building Tabless](BUILDING.md).
 The [Release workflow](../.github/workflows/release.yml) reads the project
 version from [CMakeLists.txt](../CMakeLists.txt). For a stable release, land
 the version change and any highlights in `docs/releases/vX.Y.Z.md` on
-`master`. Tag the reviewed commit with the matching `vX.Y.Z`. For 0.14.3
-the tag is `v0.14.3` and the [notes](releases/v0.14.3.md) come from that
+`master`. Tag the reviewed commit with the matching `vX.Y.Z`. For 0.14.4
+the tag is `v0.14.4` and the [notes](releases/v0.14.4.md) come from that
 revision. The `meta` job rejects a tag whose numeric core differs from CMake.
 
 | Trigger | Result |
@@ -63,8 +63,9 @@ an OS policy decision on another computer or a full update from an older app.
    that the published release matches the tag and is out of draft, then
    requires exactly one uploaded, nonempty copy of each desktop package
    and `SHA256SUMS`. Only then does it mark the release **Latest**.
-   A failed full CI leaves a published build as a pre-release and the
-   workflow opens an issue.
+   A failed full CI leaves the build as a pre-release. Check the failed
+   **Report a held release** job and the run summary in Actions. The updater
+   skips that build. Re-run the failed jobs or prepare a correction.
 
 The upload check verifies names, states and sizes. To verify downloaded
 bytes, [compare SHA-256](DISTRIBUTION.md#stable-packages). This example

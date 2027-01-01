@@ -23,6 +23,32 @@ Want to explore first? Press `Ctrl+K` and choose **Open sample profile**.
 Choose **Leave sample** on **Today** to switch back and keep your changes.
 **Delete sample…** in the profile menu also removes changes you made in that profile.
 
+## Plan work that depends on another task
+
+Suppose **Review login** needs a failing test first. Create a second card
+called **Reproduce the login failure**. Right-click **Review login**, choose
+**Dependencies → Depends on…** and click the new card. You can also use
+**Find a task…** if a filter hides it. These links belong to your profile.
+Adding one does not change a connected tracker.
+
+Hold `Alt` over either card to see the order. The lock shows which task has
+to wait. Tasks with the same number can be done in parallel once their own
+prerequisites are complete. Hover over a task in the map to trace the path
+through it. Click the task to follow its links and keep the map open.
+Use the left and right arrow keys to follow a link. Up and down select a
+task at the same step. Press `Enter` to follow the selected task.
+Large groups show the immediate neighbours of the selected task. Press
+`Esc` to return to the board.
+
+On **Review login**, choose **Schedule in order…** and select a start
+time. Check the preview before saving. Shared prerequisites count once.
+The preview shows existing plans that would move and work that would
+finish after its due date. One undo restores all affected slots.
+
+Finish **Reproduce the login failure**. If it was the last blocker, the
+board offers **Review login**. You decide when to start it. Use
+`is:blocked` in the task search to find other work that's still waiting.
+
 ## Quick-capture syntax
 
 Press `Ctrl+Shift+Space` for **Quick capture**. Check the destination profile and
@@ -85,6 +111,22 @@ and give the filter a name. You'll find it under **My views** in the sidebar.
 For a single item, open **Search and commands** (`Ctrl+K`), type `Review login`
 and check the profile before opening the result. To change profiles, press
 `F1` and look for **Switch profile**.
+
+## Pick up where you left off
+
+Open a task and choose **Note** to write down a test result. Close the task,
+press `Ctrl+K` and choose **Resume task note**. If the text still matches,
+you can continue typing at the same spot.
+
+For a thought that can wait, press `Ctrl+Shift+N`, type it and press `Esc`.
+The draft is in **Notes**. Choose the suggested task only if you want to
+link it. Press `Ctrl+Enter` when you want to save the entry.
+
+If you opened a linked review from an issue, **Resume reply** returns to
+the discussion with the issue underneath. A changed revision can take you
+to the saved draft instead. Check the new code before posting. **Since
+your last visit** uses changes Tabless has already received. A disconnected
+tracker can still have newer information.
 
 ## Finish the day
 

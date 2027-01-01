@@ -3416,13 +3416,19 @@ TEST_F(AppControllerTest, ExternalUrlForAcceptsOnlyHttpUrls) {
   Task local;
   local.id = QStringLiteral("LTE-1");
 
-  app_->tasks()->reset({https, relative, scripted, file, local});
+  Task offline;
+  offline.id = QStringLiteral("copy");
+  offline.externalUrl = QStringLiteral("https://issues.example.invalid/browse/APP-1");
+
+  app_->tasks()->reset({https, relative, scripted, file, local, offline});
   EXPECT_EQ(app_->externalUrlFor(QStringLiteral("gh-1")).toString(), https.externalUrl);
   ASSERT_TRUE(QStandardPaths::isTestModeEnabled());
   EXPECT_TRUE(app_->openTaskExternal(https.id));
   EXPECT_FALSE(app_->openTaskExternal(relative.id));
   EXPECT_FALSE(app_->openTaskExternal(scripted.id));
   EXPECT_FALSE(app_->openTaskExternal(file.id));
+  EXPECT_FALSE(app_->openTaskExternal(offline.id));
+  EXPECT_TRUE(app_->externalUrlFor(offline.id).isEmpty());
   EXPECT_EQ(app_->lastOpenedExternalLinkForTest(), https.externalUrl);
   EXPECT_TRUE(app_->externalUrlFor(QStringLiteral("jira-1")).isEmpty());
   EXPECT_TRUE(app_->externalUrlFor(QStringLiteral("evil-1")).isEmpty());

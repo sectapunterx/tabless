@@ -54,6 +54,15 @@ function _esc(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+// Highlight the exact span passed to the destination editor. A task note
+// can contain arbitrary XML or logs. Only the match gets markup.
+function highlightHit(line, anchor, color) {
+    const at = anchor ? line.indexOf(anchor) : -1;
+    if (at < 0) return _esc(line);
+    return _esc(line.slice(0, at)) + '<b><font color="' + color + '">' + _esc(anchor)
+        + '</font></b>' + _esc(line.slice(at + anchor.length));
+}
+
 // One line of a description as StyledText (APP-313): bold, italic, strike,
 // `code` and links keep their look; the line's own marker (list, box,
 // quote, heading) and images go. At most `max` visible characters, with an

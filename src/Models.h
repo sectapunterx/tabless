@@ -328,6 +328,9 @@ struct Note {
   bool operator==(const Note&) const = default;
 };
 
+// The same bounded Markdown preview in the note, page and task lists.
+QString markdownExcerpt(const QString& body, const QString& title = {});
+
 // One page of documentation.
 //
 // Docs was a catalog: links, snippets and contacts, all of them one line long.

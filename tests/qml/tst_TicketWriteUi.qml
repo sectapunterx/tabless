@@ -17,6 +17,7 @@ TestCase {
             controller: QtObject {
                 property string activeProfileId: "work"
                 property var appSettings: ({integrations:{}})
+                property var pausedFeatures: []
                     property var available: [
                         {key:"jira1", address:"jira/work", provider:"jira", name:"Jira", account:"Разработка", site:"https://issues.example.test", project:"PAY", write:true},
                         {key:"git2", address:"git/work", provider:"gitlab", name:"GitLab", account:"Сборка", site:"https://code.example.test", project:"work/api", write:false}
@@ -623,6 +624,20 @@ TestCase {
         verify(!dialog.canCreate);
         findChild(dialog, "ticket-permissions").clicked();
         compare(api.route, "gitlab|int-write-create-gitlab");
+        tryCompare(dialog, "visible", false);
+        compare(api.sent.length, 0);
+    }
+
+    function test_creation_failure_reports_the_actual_provider_and_preserves_read_access() {
+        const dialog = start();
+        const api = dialog.controller;
+        dialog.selectSource(1);
+        const reason = findChild(dialog, "ticket-creation-hint");
+        verify(reason.visible && reason.text.includes(I18n.t("settings.trk.writeCreate")));
+        api.pausedFeatures = [{id:"edit:gitlab", kind:"noAccess", status:403}];
+        verify(reason.text.includes(I18n.t("posting.denied").arg("GitLab").arg(403)));
+        findChild(dialog, "ticket-permissions").clicked();
+        compare(api.route, "gitlab|int-card-gitlab");
         tryCompare(dialog, "visible", false);
         compare(api.sent.length, 0);
     }

@@ -718,6 +718,11 @@ QVariantMap AppController::ciOf(const QString& taskId) const {
                              state,
                              details.value(QStringLiteral("ciAttempt")).toString()};
     out.insert(QStringLiteral("key"), QString::fromUtf8(QJsonDocument(address).toJson(QJsonDocument::Compact)));
+    // The epoch rejects late responses, but changes when reconnecting.
+    // Reading positions are scoped by reviewTarget.returnAddress as well.
+    auto runAddress = address;
+    runAddress.removeAt(1);
+    out.insert(QStringLiteral("runAddress"), QString::fromUtf8(QJsonDocument(runAddress).toJson(QJsonDocument::Compact)));
   }
   if(fetchable) {
     out.insert(QStringLiteral("provider"), src.provider);

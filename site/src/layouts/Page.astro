@@ -41,8 +41,8 @@ const canonical = links[lang];
 const homeUrls = localizedUrls('', Astro.site!);
 const ogImage = new URL(url(prefix(lang) + 'og.png'), Astro.site).href;
 const ogAlt = lang === 'ru'
-  ? 'Tabless. Личная канбан-доска с задачами из Jira, GitLab и GitHub.'
-  : 'Tabless. A personal Kanban board with Jira, GitLab and GitHub issues.';
+  ? 'Tabless. Личная канбан-доска для работы офлайн. Jira, GitLab и GitHub можно подключить по желанию.'
+  : 'Tabless. A personal Kanban board that works offline. Jira, GitLab and GitHub are optional.';
 const structured = [...jsonLd];
 if (home) {
   if (lang === 'en') structured.push(webSite(homeUrls.en));
@@ -109,7 +109,7 @@ const topicLinks = topics[lang].map((x) => ({ href: url(prefix(lang) + x.slug + 
       <footer class="foot">
         <span class="foot-brand">
           <span class="brand-sm" set:html={wordmark} />
-          <span lang="en">Just makes your day easier.</span>
+          <span>{t.hero.footer}</span>
         </span>
         <span class="foot-links">
           <a href={url(prefix(lang) + 'download/')}>{t.download}</a>

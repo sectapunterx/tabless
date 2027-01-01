@@ -15,6 +15,7 @@ ListView {
     required property var discussions
     required property var waits
     required property var target
+    property string postingHint: ""
     required property var history
     required property string selected
     required property var contextFor
@@ -703,7 +704,7 @@ ListView {
                     enabled: !feed.locked
                     small: true
                     text: I18n.t(feed.target.canComment ? "review.answer" : "review.replyDraft")
-                    actionHint: feed.target.canComment ? "" : I18n.t("review.readOnly")
+                    actionHint: feed.target.canComment ? "" : feed.postingHint
                     onClicked: feed.compose(card.thread.id)
                 }
                 PillButton {

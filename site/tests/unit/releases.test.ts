@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stableRelease, megabytes, versionOf } from '../../src/lib/releases';
+import { stableRelease, hasDependencyMap, megabytes, versionOf } from '../../src/lib/releases';
 import { RELEASES_URL } from '../../src/lib/site';
 
 const tag = 'v0.14.1';
@@ -17,6 +17,14 @@ const api = {
 };
 
 describe('download page release selection', () => {
+  it('only shows dependency instructions for supported stable downloads', () => {
+    const release = stableRelease(api)!;
+    expect(hasDependencyMap(null)).toBe(false);
+    expect(hasDependencyMap(stableRelease({ ...api, prerelease: true }))).toBe(false);
+    for (const tag of ['v0.13.10', 'v0.14.3']) expect(hasDependencyMap({ ...release, tag })).toBe(false);
+    for (const tag of ['v0.14.4', 'v0.14.10', 'v0.15.0', 'v1.0.0']) expect(hasDependencyMap({ ...release, tag })).toBe(true);
+  });
+
   it('only offers files of this tag and publisher, installer first, with matching checksums', () => {
     const sbom = asset(`tabless-${tag}-sbom.spdx.json`);
     const extra = ['tabless-v0.8.0', 'old-brand-' + tag, 'tabless-' + tag + '-feature-a29c58a', 'unknown']

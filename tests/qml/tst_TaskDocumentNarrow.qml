@@ -110,7 +110,8 @@ TestCase {
         AppController.setTaskLocalNotes(id, "seen");
         const doc = make();
         doc.open(id);
-        const body = findChild(doc, "task-doc-body");
+        const body = findChild(doc, "task-doc-notes-editor");
+        verify(!findChild(doc, "task-doc-body").visible);
         body.focusEditor();
         tryVerify(() => body.editor.activeFocus);
         body.editor.cursorPosition = body.editor.length;
@@ -318,7 +319,7 @@ TestCase {
         const doc = make();
         doc.open(id);
         const tracker = findChild(doc, "task-doc-tracker-body");
-        const body = findChild(doc, "task-doc-body");
+        const body = findChild(doc, "task-doc-notes-editor");
         const done = findChild(doc, "task-doc-done-bottom");
         tryVerify(() => tracker.height > 0 && tracker.parent.height > 0 && body.height > 0 && body.width > Theme.px(120), 2000);
         const bottom = (item) => item.mapToItem(doc, 0, item.height).y;

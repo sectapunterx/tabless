@@ -2,6 +2,7 @@
 #include "chrono/ChronoParser.h"
 #include "local/DisplayDates.h"
 #include "local/Effective.h"
+#include "plan/Dependencies.h"
 #include "query/ExpressionSyntax.h"
 #include "query/TaskQuery.h"
 
@@ -930,16 +931,11 @@ bool TaskQuery::matches(const Task& t, const QString& haystack) const {
 
 QSet<QString> openlyBlockedIds(const QVector<Task>& tasks, const std::function<bool(const Task&)>& isDone) {
   QSet<QString> out;
-  for(const Task& t : tasks) {
-    if(t.links.isEmpty() || t.archived || isDone(t)) {
-      continue;
+  plan::forEachDependency(tasks, [&](const Task& source, const QString& target, bool) {
+    if(!source.archived && !isDone(source)) {
+      out.insert(target);
     }
-    for(const TaskLink& l : t.links) {
-      if(l.type == QLatin1String("blocks")) {
-        out.insert(l.targetId);
-      }
-    }
-  }
+  });
   return out;
 }
 

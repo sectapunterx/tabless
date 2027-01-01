@@ -404,6 +404,9 @@ void AppController::moveTaskRanked(const QString& id, const QString& newStatus, 
   }
   if(finished != wasFinished) {
     syncNoteChecklistsForTask(taskId, finished);
+    if(finished && (!t.links.isEmpty() || t.externalProvider == QLatin1String("jira"))) {
+      emit dependencyCompleted(taskId);
+    }
   }
 
   // Recurring task completed → spawn the next occurrence (HEAP-77).

@@ -758,7 +758,7 @@ int AppController::appendDebugLogAndGetLine(const QString& taskId, const QString
   if(localNotes) {
     setTaskLocalNotes(taskId, body);
   } else {
-    const UndoScope scope(this, tr_("task.editUndone").arg(taskId));
+    const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(taskId)));
     m_tasks.upsert(task);
     scheduleSave();
   }

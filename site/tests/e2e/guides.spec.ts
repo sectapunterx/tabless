@@ -55,10 +55,24 @@ test.describe('every guide works without scripts', () => {
       if (!slug) {
         expect(types).toContain('SoftwareApplication');
         if (!ru) expect(types).toContain('WebSite');
-        await expect(page.locator('.hero h1 a')).toHaveAttribute('href', '/' + (ru ? 'ru/' : '') + 'offline-kanban-board/');
+        await expect(page.locator('.hero .sub a')).toHaveAttribute('href', '/' + (ru ? 'ru/' : '') + 'offline-kanban-board/');
         await expect(page.locator('#guides a')).toHaveCount(topics[lang].length);
         await expect(page.locator('section#guides')).toHaveAttribute('data-name', ru ? 'Примеры' : 'Guides');
-        await expect(page.locator('.hero .display')).toHaveText('Just makes your day easier.');
+        await expect(page.locator('.hero h1')).toHaveText(ru ? 'Канбан-доска для разработчика.' : 'Offline Kanban for developers.');
+        const tech = page.locator('.hero-copy > .facts:first-child');
+        await expect(tech).toHaveText(ru ? 'C++20 · Qt 6 · Без Electron' : 'C++20 · Qt 6 · No Electron');
+        await expect(tech).toBeInViewport({ ratio: 1 });
+        expect(await tech.evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(15);
+        const local = page.locator('.hero .sub strong');
+        await expect(local).toBeVisible();
+        await expect(local).toHaveText(ru ? 'Можно работать без аккаунта и без трекера.' : 'No account or tracker required.');
+        expect(await local.evaluate(el => Number(getComputedStyle(el).fontWeight))).toBeGreaterThanOrEqual(600);
+        await expect(page.locator('.hero')).not.toContainText(/read.only|только для чтения|токены|tokens|Jira/i);
+        await expect(page.locator('#trust')).toContainText(ru ? 'хранилище учётных данных ОС' : 'OS credential store');
+        await expect(page.locator('.hero .privacy a')).toHaveAttribute('href', '#connections');
+        await expect(page.locator('#connections code')).toHaveText('--no-update-check');
+        await expect(page.locator('#connections a').first()).toHaveAttribute('href', /DATA\.md#check-network-access$/);
+        await expect(page.locator('#connections a').last()).toHaveAttribute('href', /INTEGRATIONS\.md#where-secrets-live$/);
       } else {
         const crumb = blocks.find(b => b['@type'] === 'BreadcrumbList');
         expect(crumb.itemListElement[1].item).toBe(root + path);
@@ -85,26 +99,29 @@ test.describe('every guide works without scripts', () => {
   });
 });
 
-test('the comparison caption and both product columns fit a narrow screen', async ({ page }) => {
+test('readers can follow the offline guide to their next step and get the app', async ({ page }) => {
   for (const prefix of ['', 'ru/']) {
-    await page.goto(prefix + 'super-productivity-alternative/');
+    await page.goto(prefix + 'offline-task-manager/');
+    const path = '/' + prefix + 'resume-a-task/';
+    await page.locator('.related a[href="' + path + '"]').click();
+    await expect(page).toHaveURL(new RegExp(path + '$'));
+    const cards = page.locator('.topic .trio .tcard');
+    await expect(cards).toHaveCount(3);
+    await expect(cards.nth(1)).toContainText(prefix ? 'Мои шаги' : 'My steps');
+    const next = prefix ? 'Повторить запрос с тем же ключом' : 'Retry with the same key';
+    await expect(cards.nth(1)).toContainText(next);
+    await expect(cards.last()).toContainText(next);
+    const help = page.locator('.topic-faq details').first();
+    await help.locator('summary').press('Enter');
+    await expect(help.locator('p')).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     for (const width of [320, 375, 560, 768]) {
       await page.setViewportSize({ width, height: 720 });
-      const { caption, table, overflow, columns } = await page.locator('.comparison').evaluate(region => {
-        const bounds = (el: Element) => el.getBoundingClientRect();
-        return {
-          caption: bounds(region.querySelector('caption')!).width,
-          table: bounds(region.querySelector('table')!).width,
-          overflow: region.scrollWidth - region.clientWidth,
-          columns: Array.from(region.querySelectorAll('tbody tr:first-child td'), el => bounds(el).width),
-        };
-      });
+      const overflow = await cards.evaluateAll(items => Math.max(...items.map(el => el.scrollWidth - el.clientWidth)));
       expect(overflow).toBeLessThanOrEqual(1);
-      expect(caption).toBeGreaterThanOrEqual(table - 1);
-      expect(columns).toHaveLength(2);
-      expect(Math.min(...columns)).toBeGreaterThan(125);
     }
+    await page.locator('.topic .cta a.dl').last().click();
+    await expect(page).toHaveURL(new RegExp('/' + prefix + 'download/$'));
   }
 });
 

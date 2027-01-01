@@ -60,12 +60,40 @@ QtObject {
         if (ticket.outOfScope) return I18n.t("ticket.lockOutside");
         return "";
     }
-    function columnHint(ticket: var) : string {
+    function columnHint(ticket: var, connection: var) : string {
         if (!ticket || !ticket.provider) return "";
         const status = ticket.remoteStatus ? I18n.t("taskcard.trackerStatus").arg(ticket.remoteStatus) + "\n" : "";
-        return status + (activity.columnLock(ticket)
-                || I18n.t(activity.canPublishStatus(ticket) ? "ticket.publishAfterReview" : "ticket.localColumn"));
+        const lock = activity.columnLock(ticket);
+        if (lock) return status + lock;
+        if (ticket.review) return status + I18n.t("ticket.personalReview");
+        if (connection?.missing) return status + I18n.t("ticket.copyColumn");
+        if (activity.canPublishStatus(ticket)) return status + I18n.t("ticket.publishAfterReview");
+        const provider = ticket.provider;
+        if (!AppController.trackerCanWriteStatus(provider)) return status + I18n.t("ticket.localColumn");
+        const name = (AppController.providerBadges[provider] || {}).name || provider;
+        const row = activity.sourceRow(AppController, provider, connection);
+        const reason = row ? activity.connectionReason(row, name)
+            : I18n.t("ticket.enableStatus").arg(I18n.t("settings.integrations.writeStatus").arg(name));
+        return status + I18n.t("ticket.localColumn") + " " + reason;
     }
+    // Only an actual pause record is evidence of a failed request. A
+    // missing grant or a local copy says nothing about network health.
+    function postingPause(api: var, provider: string, review: bool): var {
+        const pauses = api?.pausedFeatures || [];
+        return pauses.find(p => p.id === "edit:" + provider)
+            || pauses.find(p => p.id === "sync:" + provider)
+            || (review && pauses.find(p => p.id === "mrThreads")) || null;
+    }
+    function postingPauseText(p: var, name: string): string {
+        return activity.pauseReason(p, name) + " " + I18n.t("local.draft.stays");
+    }
+    function pauseReason(p: var, name: string): string {
+        if (p.kind === "noAccess" && p.status > 0) return I18n.t("posting.denied").arg(name).arg(p.status);
+        if (p.status > 0) return I18n.t("posting.error").arg(name).arg(p.status);
+        if (p.status < 0) return I18n.t("posting.command");
+        return I18n.t("posting.noResponse").arg(name);
+    }
+
     // There is no useful permission switch until this account is active.
     function connectionRow(api: var, provider: string, inactive: bool): string {
         const cfg = ((api.appSettings || {}).integrations || {})[provider] || {};
@@ -75,10 +103,73 @@ QtObject {
         if (cfg.profileId && cfg.profileId !== api.activeProfileId) return "int-profile-" + provider;
         return "";
     }
+    // A profile may contain a saved copy from an account which is not on
+    // this device. Neither an unrelated account nor its grants can fix it.
+    function sourceRow(api: var, provider: string, account: var): string {
+        if (!api || !provider || account?.missing) return "";
+        const cfg = ((api.appSettings || {}).integrations || {})[provider] || {};
+        if (account?.active === false && (account.id || cfg.connected)) return "int-connection-" + provider;
+        if (!cfg.connected) return "int-card-" + provider;
+        return activity.connectionRow(api, provider, false);
+    }
+    // A linked review can be in a different service than its parent (e.g.
+    // GitLab on a Jira issue). Never use the issue's account for that review.
+    function reviewAccount(id: string, provider: string): var {
+        if (!id || !provider || AppController.taskById(id).externalProvider !== provider) return {};
+        return AppController.taskTrackerConnection(id);
+    }
+    function connectionReason(row: string, name: string): string {
+        if (row.startsWith("int-connection-")) return I18n.t("access.otherAccount").arg(name);
+        if (row.startsWith("int-enable-")) return I18n.t("access.disabled").arg(name);
+        if (row.startsWith("int-profile-")) return I18n.t("access.otherProfile").arg(name);
+        return I18n.t("access.disconnected").arg(name);
+    }
+    function connectionAction(row: string): string {
+        if (row.startsWith("int-connection-")) return I18n.t("trackerAccount.select");
+        if (row.startsWith("int-enable-")) return I18n.t("access.syncSettings");
+        if (row.startsWith("int-profile-")) return I18n.t("access.profileSettings");
+        return I18n.t("local.draft.connection");
+    }
+    // An issue can still be linked while creation is off. Only offer the
+    // permission when it actually controls this source.
+    function creationAccess(api: var, source: var): var {
+        const provider = source.provider;
+        const badge = AppController.providerBadges[provider] || {};
+        if (!api || !provider || source.write || !badge.createsTickets) return {};
+        const name = badge.name || provider;
+        const pause = activity.postingPause(api, provider, false);
+        if (pause) return {text:activity.pauseReason(pause, name), row:"int-card-" + provider};
+        const cfg = ((api.appSettings || {}).integrations || {})[provider] || {};
+        if (cfg.writeCreate) return {text:I18n.t("ticketForm.recheck").arg(name)};
+        return {text:I18n.t("ticketForm.createOff").arg(name).arg(I18n.t("settings.trk.writeCreate")),
+                row:"int-write-create-" + provider};
+    }
+    // Reading CI and retrying a failed job have separate permissions.
+    function ciAccess(api: var, target: var, account: var, retryable: bool): var {
+        const provider = target.provider;
+        if (!provider || !target.key) return {};
+        const name = (AppController.providerBadges[provider] || {}).name || provider;
+        if (!target.canReadCi) {
+            if (account?.missing) return {text: I18n.t(account.noSource ? "ci.noSource" : "ci.copy").arg(name), noSource:account.noSource};
+            const row = activity.sourceRow(api, provider, account);
+            if (row) return {text: activity.connectionReason(row, name), row: row};
+            const pauses = api.pausedFeatures || [];
+            const p = pauses.find(item => item.id === "ci:" + provider || item.id === "sync:" + provider);
+            if (p) return {text: activity.pauseReason(p, name), row: "int-card-" + provider};
+            const cfg = (api.appSettings.integrations || {})[provider] || {};
+            if (cfg.ciFacts === false && target.connected)
+                return {text: I18n.t("ci.readOff").arg(name), row: "int-ci-" + provider};
+            return {text: I18n.t("ci.offlineReading").arg(name)};
+        }
+        if (!retryable || !target.open || target.canRetry || target.retryNeedsRead || target.moved || !target.head) return {};
+        return {text: I18n.t("ci.retryOff"), row: "int-write-ci-" + provider};
+    }
     function statusAction(api: var, id: string, ticket: var, writing: bool): string {
         if (!api || !id || !ticket || !ticket.unsynced || ticket.review || ticket.gone || ticket.conflict
             || ticket.syncState === "pushing" || !ticket.provider || !AppController.trackerCanWriteStatus(ticket.provider)) return "";
-        return activity.connectionRow(api, ticket.provider, api.taskTrackerConnection(id).active === false)
+        const account = api.taskTrackerConnection(id);
+        if (account.missing) return "";
+        return activity.connectionRow(api, ticket.provider, account.active === false)
             || (writing ? "retry" : "int-write-status-" + ticket.provider);
     }
     function statusActionLabel(action: string): string {

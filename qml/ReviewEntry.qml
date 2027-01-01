@@ -16,10 +16,18 @@ Rectangle {
     required property bool cached
     required property string ciHint
     property string localBranchName: ""
+    property string relatedTitle: ""
+    property string shortProject: ""
+    readonly property bool related: root.relatedTitle.length > 0
+    signal cardRequested()
+    signal unlinkRequested()
     // An MR/PR that is itself the task already has a link in its heading.
     // Keep the repository picker when there is more than one candidate.
     property bool linkInHeader: false
     signal requested(string section)
+    signal draftRequested(var point)
+    readonly property var pending: root.visible && root.target.draftCount > 0 && WorkContext.revision >= 0
+        ? WorkContext.draftFor(root.taskId) : null
 
     readonly property int inset: root.width < Theme.px(310) ? Theme.spLg : Theme.inset
     readonly property string sourceBranch: String(target.branch || "")
@@ -35,7 +43,7 @@ Rectangle {
     border.width: Theme.highContrast || !Theme.dark ? 1 : 0
     border.color: Theme.borderStrong
     readonly property string project: String(target.project || "")
-    readonly property string ref: String(target.ref || "")
+    readonly property string ref: WorkContext.reviewKey({ref:root.target.ref, provider:root.target.provider})
     readonly property string host: String(target.url || "").split("/")[2] || ""
     readonly property int count: target.threadCount === undefined ? -1 : Number(target.threadCount)
     readonly property bool gitlab: target.provider === "gitlab"
@@ -101,13 +109,20 @@ Rectangle {
             color: Theme.textDim
             size: Theme.fsMd
         }
+        // On the first reveal, laying out the elided label can change its
+        // own implicit width. Measure the uncut prefix independently.
+        TextMetrics {
+            id: prefixSize
+            font: localHint.font
+            text: branch.prefix
+        }
         Text {
             id: localHint
             visible: !!branch.prefix
             anchors.left: branchIcon.right
             anchors.leftMargin: Theme.spSm
             anchors.verticalCenter: parent.verticalCenter
-            width: visible ? Math.max(0, Math.min(implicitWidth, branch.width / 3)) : 0
+            width: visible ? Math.max(0, Math.min(Math.ceil(prefixSize.advanceWidth), branch.width / 3)) : 0
             elide: Text.ElideRight
             text: branch.prefix
             color: Theme.textMuted
@@ -156,7 +171,7 @@ Rectangle {
         width: Math.max(0, root.width - 2 * root.inset)
         columns: root.width >= Theme.px(680) ? 2 : 1
         columnSpacing: Theme.inset
-        rowSpacing: Theme.spXl
+        rowSpacing: root.related ? Theme.spMd : Theme.spXl
         ColumnLayout {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
@@ -164,21 +179,46 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.spXs
+                Icon {
+                    visible: root.related
+                    name: root.gitlab ? "gitlab" : "github"
+                    color: root.gitlab ? Theme.gitlabMark : Theme.text
+                    size: Theme.fsLg
+                }
                 Text {
+                    id: caption
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    text: I18n.t("taskdoc.code")
-                    color: Theme.text
+                    text: !root.related ? I18n.t("taskdoc.code") : root.shortProject && fullName.advanceWidth > root.width - 2 * root.inset
+                          - (ciCell.visible ? ciCell.implicitWidth + Theme.spXs : 0) - relatedMore.width - Theme.fsLg - 2 * Theme.spXs
+                          ? root.shortProject + root.ref : fullName.text
+                    TextMetrics {
+                        id: fullName
+                        font: caption.font
+                        text: WorkContext.reviewKey(root.target)
+                    }
+                    textFormat: Text.PlainText
+                    color: cardAction.hovered ? Theme.link : Theme.text
+                    font.underline: cardAction.hovered
                     font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsLg
+                    font.pixelSize: root.related ? Theme.fsMd : Theme.fsLg
                     font.weight: Theme.fwHeading
-                    elide: Text.ElideRight
+                    elide: root.related ? Text.ElideLeft : Text.ElideRight
+                    ClickArea {
+                        id: cardAction
+                        enabled: root.related
+                        visible: root.related
+                        label: I18n.t("event.task.open") + " · " + caption.text
+                        tip: [fullName.text, root.target.account, root.relatedTitle].filter(Boolean).join("\n")
+                        onActivated: root.cardRequested()
+                    }
                 }
                 Item {
+                    id: ciCell
                     visible: root.target.canReadCi === true || !!root.ciState
                     implicitHeight: Theme.chipHSmall
                     implicitWidth: ciStatus.implicitWidth
-                    Layout.maximumWidth: Math.max(0, (root.width - 2 * root.inset) * 0.75)
+                    Layout.maximumWidth: Math.max(0, (root.width - 2 * root.inset) * (root.related ? 0.47 : 0.75))
                     RowLayout {
                         id: ciStatus
                         anchors.fill: parent
@@ -211,6 +251,55 @@ Rectangle {
                         onActivated: root.requested("ci")
                     }
                 }
+                IconButton {
+                    id: relatedMore
+                    visible: root.related
+                    glyph: "…"
+                    label: I18n.t("taskdoc.actions")
+                    restColor: "transparent"
+                    onActivated: menu.popup(relatedMore, 0, relatedMore.height)
+                    AppMenu {
+                        id: menu
+                        readonly property string source: root.taskId + "/" + String(root.target.returnAddress || "")
+                        onSourceChanged: if (visible) close()
+                        AppMenuItem {
+                            text: I18n.t("event.task.open")
+                            onTriggered: root.cardRequested()
+                        }
+                        AppMenuItem {
+                            text: I18n.t("review.openExternal")
+                            visible: root.related && !!AppController.externalUrlFor(root.taskId)
+                            height: visible ? implicitHeight : 0
+                            onTriggered: AppController.openExternalLink(AppController.externalUrlFor(root.taskId))
+                        }
+                        AppMenuItem {
+                            text: I18n.t("taskdoc.copyBranch")
+                            visible: !!root.sourceBranch
+                            height: visible ? implicitHeight : 0
+                            onTriggered: {
+                                AppController.copyToClipboard(root.sourceBranch);
+                                AppController.showToast(I18n.t("taskdoc.branchCopied"));
+                            }
+                        }
+                        AppMenuItem {
+                            text: I18n.t("local.link.remove")
+                            onTriggered: root.unlinkRequested()
+                        }
+                    }
+                }
+            }
+            QuietButton {
+                visible: root.related
+                areaName: "related-open-card"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: root.relatedTitle
+                actionTip: text
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                onActivated: root.cardRequested()
             }
             Item {
                 visible: !root.linkInHeader || root.multiple
@@ -267,7 +356,7 @@ Rectangle {
                 }
             }
             BranchLine {
-                visible: !!root.sourceBranch
+                visible: !!root.sourceBranch && !root.related
                 name: root.sourceBranch
                 destination: root.targetBranch
             }
@@ -293,7 +382,7 @@ Rectangle {
                 Layout.minimumHeight: Theme.px(36)
                 Layout.preferredWidth: Math.max(Theme.px(100), implicitWidth)
                 Layout.minimumWidth: 0
-                primary: true
+                primary: !root.related
                 text: I18n.t("review.changes")
                 actionHint: I18n.t("review.open") + " · " + root.source
                 onClicked: root.requested("files")
@@ -307,6 +396,16 @@ Rectangle {
                 Layout.minimumWidth: 0
                 text: I18n.t("review.discuss") + (root.count > 0 ? " · " + root.count + (root.target.discussionPartial ? "+" : "") : "")
                 onClicked: root.requested("conversation")
+            }
+            PillButton {
+                objectName: "task-review-continue"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.columnSpan: actions.columns
+                visible: !!root.pending && root.pending.ref.kind === "review"
+                text: visible ? root.pending.text : ""
+                actionHint: visible ? root.pending.title : ""
+                onClicked: if (root.pending) root.draftRequested(root.pending)
             }
         }
     }

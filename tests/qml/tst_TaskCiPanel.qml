@@ -17,7 +17,35 @@ TestCase {
 
     SignalSpy { id: settings; target: AppController; signalName: "trackerSettingsRequested" }
 
-    function test_draft_opens_comment_permissions_in_the_right_connection() {
+    function test_ci_access_prescribes_only_a_relevant_action() {
+        const api = {activeProfileId:"work", appSettings:{integrations:{github:{connected:true, profileId:"work", ciFacts:false}}}};
+        const target = {key:"a", provider:"github", connected:true, head:"sha", open:true};
+        const read = () => IntegrationActivity.ciAccess(api, target, {}, true);
+        const copy = IntegrationActivity.ciAccess(api, target, {active:false, missing:true}, true);
+        compare(copy.text, I18n.t("ci.copy").arg("GitHub"));
+        verify(!copy.row);
+        compare(read().row, "int-ci-github");
+        api.disabledTrackers = ["github"];
+        compare(read().row, "int-enable-github");
+        api.disabledTrackers = [];
+        api.pausedFeatures = [{id:"ci:github",kind:"noAccess",status:403}];
+        compare(read().text, I18n.t("posting.denied").arg("GitHub").arg(403));
+        compare(read().row, "int-card-github");
+        api.pausedFeatures = [];
+        api.appSettings.integrations.github.ciFacts = true;
+        target.canReadCi = true;
+        compare(read().row, "int-write-ci-github");
+        verify(!IntegrationActivity.ciAccess(api, target, {}, false).row);
+        for (const prop of ["canRetry", "retryNeedsRead", "moved"]) {
+            target[prop] = true;
+            verify(!read().row);
+            target[prop] = false;
+        }
+        target.open = false;
+        verify(!read().row);
+    }
+
+    function test_draft_without_a_connection_opens_the_right_tracker_before_permissions() {
         const view = createTemporaryQmlObject('import TodoCpp; TaskCommentDraft { width: 440; providerId: "gitlab"; taskId: "unknown" }', host);
         view._open = true;
         const button = findChild(view, "task-doc-draft-settings");
@@ -27,7 +55,7 @@ TestCase {
         button.clicked();
         compare(settings.count, 1);
         compare(settings.signalArguments[0][0], "gitlab");
-        compare(settings.signalArguments[0][1], "int-write-comments-gitlab");
+        compare(settings.signalArguments[0][1], "int-card-gitlab");
     }
 
     function test_ticket_keyboard_command_stops_at_confirmation_and_preserves_the_body() {
@@ -173,7 +201,11 @@ TestCase {
             p.taskId = ids.one;
             tryCompare(p, "ciState", "failed");
             verify(p.cached);
-            compare(findChild(p, "task-ci-polling").text, I18n.t("ci.offlineReading"));
+            const access = findChild(p, "task-ci-access");
+            verify(access.visible && access.button.visible);
+            compare(access.message, I18n.t("access.disconnected").arg("GitLab"));
+            compare(p.access.row, "int-card-gitlab");
+            compare(findChild(p, "task-ci-polling").text, "");
             verify(p.runKey.length > 0);
             verify(p.runKey !== AppController.ciOf(ids.two).key);
             const pop = createTemporaryQmlObject('import TodoCpp; CiPopover {}', host);
@@ -185,8 +217,34 @@ TestCase {
             const embedded = findChild(pop, "task-ci");
             verify(embedded && embedded.visible && embedded.inspectFailure);
             compare(embedded.runKey, first);
-            embedded.inspectedRun = first;
-            pop.close();
+            verify(!!p.ci.runAddress && p.ci.runAddress !== AppController.ciOf(ids.two).runAddress);
+            const failed = [{id:"inaccessible",name:"no details",hasLog:false}];
+            for (let i=1; i<=14; ++i)
+                failed.push({id:String(i), name:"test" + i, hasLog:false, summary:"failed check " + i});
+            AppController.ciJobsLoaded(ids.one, failed, "");
+            tryCompare(embedded, "logJob", "1");
+            compare(p.logJob, ""); // no automatic reads on the card
+            embedded.openLog(failed[1]);
+            embedded.inspectFailureLog();
+            compare(embedded.logJob, ""); // stay folded
+            embedded.showPage(embedded.jobsPerPage);
+            embedded.openLog(failed[13]);
+            const place = embedded.readingPlace();
+            verify(!!place.run && !!place.job && place.job !== "13");
+            embedded._reset();
+            embedded.restoreReading(place);
+            AppController.ciJobsLoaded(ids.one, failed, "");
+            tryCompare(embedded, "logJob", "13");
+            compare(embedded.firstJob, embedded.jobsPerPage);
+            embedded._reset();
+            embedded.restoreReading({run:"another attempt",job:place.job});
+            AppController.ciJobsLoaded(ids.one, failed, "");
+            tryCompare(embedded, "logJob", "1");
+            settings.clear();
+            findChild(embedded, "task-ci-access-settings").clicked();
+            compare(settings.count, 1);
+            compare(settings.signalArguments[0][0], "gitlab");
+            compare(settings.signalArguments[0][1], "int-card-gitlab");
             tryCompare(pop, "visible", false);
             compare(embedded.inspectedRun, "");
             pop.openAt(anchor, ids.one);
@@ -237,6 +295,20 @@ TestCase {
             property string opened: ""
             onRequested: section => opened = section
         }
+    }
+
+    function test_first_reveal_reserves_space_for_the_local_branch_label() {
+        const card = createTemporaryObject(entryFixture, host, {
+            width:356, visible:false, localBranchName:"fix/PAY-278-timeout"
+        });
+        const remote = findChild(card, "review-branch-name");
+        const local = findChild(card, "review-local-branch");
+        verify(local && remote && !local.visible);
+        card.localBranchName = "feature/PAY-278";
+        card.visible = true;
+        tryVerify(() => local.visible && local.width > 0 && local.x > remote.x + Theme.spSm);
+        card.localBranchName = card.target.branch;
+        tryVerify(() => !local.visible && remote.visible);
     }
 
     function test_entry_keeps_local_and_remote_branches_and_click_targets_apart() {

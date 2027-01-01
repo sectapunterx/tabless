@@ -1,7 +1,7 @@
 # Building Tabless from source
 
 To install a release, see [desktop packages](DISTRIBUTION.md#stable-packages).
-To build 0.14.3, start at the repository root with CMake 3.21 or newer,
+To build 0.14.4, start at the repository root with CMake 3.21 or newer,
 Ninja, a C and C++20 toolchain, zlib development files and Qt 6.9 or newer.
 
 The app uses Qt Core, Gui, Widgets, QML, Quick, Quick Controls 2, Network
@@ -146,6 +146,35 @@ For CLI commands on Windows use `./build/tabless-cli.exe` with the same
 `--data-dir`. To run outside MSYS2, build the complete portable folder with
 `cmake --build build --parallel 2 --target portable`. This recreates
 `build/tabless-portable`, so keep local work outside that folder.
+
+## Measure Windows startup
+
+Use PowerShell 7.4 or newer from the repository root. Build the Windows
+portable package first. The benchmark uses the offscreen platform plugin
+from the same Qt installation as the app. Pass your MSYS2 path if it differs.
+
+```powershell
+./tools/measure-startup.ps1 -Exe ./build/tabless-portable/tabless.exe `
+    -QtPlatforms C:/msys64/ucrt64/share/qt6/plugins/platforms
+```
+
+The script creates a temporary profile with 1,000 local tasks, 250 dependency
+links and no accounts. It starts the board five times. Each run must load the
+expected number of tasks and pass the smoke check. The Windows CI job runs
+the same script and writes both medians to its job summary.
+
+- **First frame** measures from the start of `main()` to the first frame Qt
+  renders offscreen in software at 100% scale. It excludes process creation,
+  loading the executable and displaying a window on a physical monitor.
+  Windows CI also checks the portable app separately with its normal Qt
+  platform plugin. The benchmark leaves the package unchanged.
+- **Peak working set** samples the Windows process peak every 100 ms through
+  the smoke check, including the brief pause after opening. This is a startup
+  measurement. Idle memory and the private working set are different metrics.
+
+The OS can reuse cached files across launches. Compare runs on the same
+machine with the same Qt build, display scale and graphics backend. Smoke
+mode skips the updater and global shortcuts. It does not time an external sync.
 
 ## Tests
 

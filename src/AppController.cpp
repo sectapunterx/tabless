@@ -78,9 +78,11 @@
 #include "people/PingTime.h"
 #include "plan/Carry.h"
 #include "plan/DayPlan.h"
+#include "plan/Dependencies.h"
 #include "plan/DueHorizon.h"
 #include "plan/Duration.h"
 #include "plan/FreeWindow.h"
+#include "plan/WorkLeft.h"
 #include "platform/Accessibility.h"
 #include "platform/Brand.h"
 #include "platform/BuildInfo.h"
@@ -302,7 +304,9 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"link.refused",
        {"Couldn’t open this link. Tabless supports only web and email links.",
         "Ссылка не открыта. Tabless поддерживает только веб-адреса и ссылки на почту."}},
-      {"ticket.notConnected", {"Connect this tracker to read its comments", "Подключите трекер, чтобы читать комментарии"}},
+      {"ticket.notConnected",
+       {"Check the original tracker address and account, then sync issues again.",
+        "Проверьте адрес трекера и исходный аккаунт, затем обновите задачи."}},
       {"notes.untitled", {"Untitled note", "Без названия"}},
       {"notes.inbox", {"Inbox", "Входящие"}},
       {"undo.splitSeries", {"Series change undone", "Изменение серии отменено"}},
@@ -437,9 +441,9 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"local.tagDeleted", {"Removed #%1 · Cards affected · %2", "Метка #%1 снята · Карточек — %2"}},
       {"local.itemToCard", {"Created task %1 from the checklist item", "Из пункта списка создана задача %1"}},
       {"local.cardBack", {"Turned task %1 back into a checklist item", "Задача %1 снова стала пунктом списка"}},
-      {"local.blockCycle",
-       {"%1 already blocks %2. Linking them the other way would create a cycle.",
-        "Задача %1 уже блокирует %2. Обратная связь создала бы цикл."}},
+      {"local.blockCycle", {"Can’t add this link. %1 already depends on %2.", "Связь не добавлена. %1 уже зависит от %2."}},
+      {"local.blockCycleSameKey",
+       {"Can’t add this link. Each task would have to wait for the other.", "Связь не добавлена. Задачи будут ждать друг друга."}},
       {"local.cardBackTimed",
        {"%1 has tracked time and can’t be converted back to a checklist item.",
         "В задаче %1 учтено время. Её нельзя вернуть в список пунктов."}},
@@ -3638,7 +3642,7 @@ void AppController::setTaskLocalNotes(const QString& id, const QString& text) {
   if(row < 0 || m_tasks.items().at(row).local.notes == text) {
     return;
   }
-  const UndoScope scope(this, tr_("task.editUndone").arg(id));
+  const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
   Task t = m_tasks.items().at(row);
   t.local.notes = text;
   m_tasks.upsert(t);
@@ -3737,13 +3741,16 @@ QVariantList AppController::noteTaskTargets(const QStringList& keys) const {
           }
           break;
         }
+        const auto site = heap::local::IssueIndex::siteLabel(t.externalProvider, t.externalUrl);
         QStringList context;
-        for(const auto& part : {name, t.externalProvider, QUrl(t.externalUrl).host(), t.externalMeta.project, status}) {
+        for(const auto& part : {name, t.externalProvider, site, t.externalMeta.project, status}) {
           if(!part.isEmpty()) {
             context << part;
           }
         }
         found[key].append(QVariantMap{{"key", key},
+                                      {"displayKey", displayTicketKey(t)},
+                                      {"site", site},
                                       {"id", t.id},
                                       {"title", t.title},
                                       {"status", t.status},
@@ -3778,6 +3785,12 @@ QVariantList AppController::noteTaskTargets(const QStringList& keys) const {
     });
     if(exact != choices.cend()) {
       out << *exact;
+    } else if(choices.size() > 1) {
+      for(const auto& choice : choices) {
+        auto row = choice.toMap();
+        row["ambiguous"] = true;
+        out << row;
+      }
     } else {
       out += choices;
     }
@@ -3859,7 +3872,7 @@ QVariantList AppController::tasksLinkingToNote(const QString& noteId) const {
   IncomingNoteLinks links{noteId, m_notes.items(), *m_taskReadCache};
   for(const Task& t : m_tasks.items()) {
     if(links.inTask(t, false)) {
-      out.append(QVariantMap{{"id", t.id}, {"title", t.title}});
+      out.append(QVariantMap{{"id", t.id}, {"displayKey", displayTicketKey(t)}, {"title", t.title}});
     }
   }
   return out;
@@ -7224,14 +7237,26 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     bool own;
     QString profileId;
     heap::board::ColumnStage stage;
+    bool waiting;
   };
 
   QVector<Src> all;
   all.reserve(m_tasks.items().size());
-  const auto localStages = heap::board::columnStages(m_statuses);
-  for(const Task& t : m_tasks.items()) {
-    all.append({&t, {}, true, {}, heap::board::stageFor(localStages, t.status)});
-  }
+  const auto appendProfile = [&](const QVector<Task>& tasks, const QVariantList& statuses, const QString& name, const QString& id) {
+    const auto stages = heap::board::columnStages(statuses);
+    std::optional<QSet<QString>> blocked;
+    for(const Task& t : tasks) {
+      const auto stage = heap::board::stageFor(stages, t.status);
+      if(stage.doing && !blocked) {
+        blocked = heap::query::openlyBlockedIds(tasks, [&](const Task& item) {
+          return heap::board::stageFor(stages, item.status).category == QLatin1String("done");
+        });
+      }
+      const bool waiting = stage.doing && (t.someday || stage.category == QLatin1String("blocked") || blocked->contains(t.id));
+      all.append({&t, name, id.isEmpty(), id, stage, waiting});
+    }
+  };
+  appendProfile(m_tasks.items(), m_statuses, {}, {});
   QHash<QString, QString> colorOf;
   if(allProfiles) {
     for(const Profile& p : m_profiles) {
@@ -7239,10 +7264,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
         continue;
       }
       colorOf.insert(p.id, p.color);
-      const auto stages = heap::board::columnStages(p.statuses);
-      for(const Task& t : p.tasks) {
-        all.append({&t, p.name, false, p.id, heap::board::stageFor(stages, t.status)});
-      }
+      appendProfile(p.tasks, p.statuses, p.name, p.id);
     }
   }
 
@@ -7354,13 +7376,13 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
                     {"profileColor", colorOf.value(s.profileId)}};
       // Only the card for the running timer, checked-out branch or first
       // in-progress task needs a next step. Don't parse every task's notes.
-      int priority = 0;
+      int priority = s.waiting ? 0 : 1;
       if(s.own && t.id == m_focusedTaskId) {
         m["repo"] = m_focusedRepoState;
-        priority = 1;
+        priority = 2;
       }
       if(t.timerStartedAt.isValid()) {
-        priority = 2;
+        priority = 3;
       }
       if(priority > leadPriority) {
         leadPriority = priority;
@@ -10110,7 +10132,7 @@ int AppController::taskBlockMinutes(const QString& taskId) const {
   // guess than a hardcoded 60 minutes.
   const int row = m_tasks.indexOfId(taskId);
   const int fallbackMin = settingsMap().value("calendar").toMap().value("focusBlockDuration", 90).toInt();
-  const int est = row >= 0 ? heap::integrations::planMinutes(m_tasks.items().at(row)) : 0;
+  const int est = row >= 0 ? heap::plan::reservationMinutes(m_tasks.items().at(row)) : 0;
   return est > 0 ? est : qMax(15, fallbackMin);
 }
 
@@ -10188,7 +10210,7 @@ bool AppController::planNextWindow(
   if(heap::board::doneColumnIds(statuses).contains(task.status)) {
     return stale();
   }
-  int minutes = heap::integrations::planMinutes(task);
+  int minutes = heap::plan::reservationMinutes(task);
   if(minutes <= 0) {
     minutes = taskBlockMinutes({});
   }
@@ -10390,38 +10412,50 @@ QVariantMap AppController::todaySlotChoices(
     int row;
     int total;
     int score;
+    int releases;
     QString priority;
   };
 
   QVector<Pick> picks;
   const auto& tasks = m_tasks.items();
   const int fallback = taskBlockMinutes(QString());
+  const auto dependencies = heap::plan::Dependencies::build(tasks, m_statuses);
   for(int row = 0; row < tasks.size(); ++row) {
     const auto& task = tasks.at(row);
     if((!requestedId.isEmpty() && task.id != requestedId) ||
-       (!contains.isEmpty() && !task.id.contains(contains, Qt::CaseInsensitive) && !task.title.contains(contains, Qt::CaseInsensitive)) ||
+       (!contains.isEmpty() && !task.id.contains(contains, Qt::CaseInsensitive) && !task.title.contains(contains, Qt::CaseInsensitive) &&
+        !displayTicketKey(task).contains(contains, Qt::CaseInsensitive)) ||
        task.archived || task.someday || task.scheduledHasTime || task.scheduledAt.date() > date ||
        statusCategory(task.status) == QLatin1String("done")) {
       continue;
     }
     const auto priority = heap::local::effectivePriority(task);
-    const int estimate = heap::integrations::planMinutes(task);
+    const int estimate = heap::plan::WorkLeft::forTask(task).remaining();
     const int total = estimate > 0 ? estimate : fallback;
     int score = std::min(3, heap::local::priorityRank(priority));
-    if(total > last - first) {
+    // Keep an explicit choice possible, but put feasible work first. A
+    // default block is not evidence that an unestimated task will fit.
+    if(dependencies.waiting(task.id)) {
+      score += 32;
+    }
+    if(estimate == 0) {
+      score += 16;
+    } else if(total > last - first) {
       score += 8;
     }
     if(!task.scheduledAt.isValid()) {
       score += 4;
     }
-    picks.append({row, total, score, priority});
+    picks.append({row, total, score, dependencies.releases(task.id), priority});
   }
   std::stable_sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) {
-    return a.score < b.score;
+    return a.score != b.score ? a.score < b.score : a.releases > b.releases;
   });
   QVariantList out;
   for(const auto& pick : std::as_const(picks)) {
     const auto& task = tasks.at(pick.row);
+    const auto work = heap::plan::WorkLeft::forTask(task);
+    const auto blockers = dependencies.before.value(task.id);
     out.append(QVariantMap{{"id", task.id},
                            {"title", task.title},
                            {"profile", m_activeProfileId},
@@ -10431,6 +10465,12 @@ QVariantMap AppController::todaySlotChoices(
                            {"last", last},
                            {"priority", pick.priority},
                            {"planned", task.scheduledAt.toString(Qt::ISODate)},
+                           {"estimate", work.estimate},
+                           {"logged", work.logged},
+                           {"waiting", dependencies.waiting(task.id)},
+                           {"blockers", blockers},
+                           {"firstBlocker", blockers.isEmpty() ? QString() : displayKey(blockers.constFirst())},
+                           {"releases", pick.releases},
                            {"total", pick.total},
                            {"minutes", qMin(pick.total, last - first)}});
     if(out.size() >= qMax(1, limit)) {
@@ -10620,13 +10660,15 @@ QVariantList AppController::taskScheduleSequence(const QStringList& ids) const {
     }
     seen.insert(id);
     const auto& task = m_tasks.items().at(row);
-    const int planned = heap::integrations::planMinutes(task);
+    const int planned = heap::plan::reservationMinutes(task);
     const int minutes = planned > 0 ? planned : fallback;
     // Keep the address and effective dates alongside the preview. No
     // building a full task document for every selected row in QML.
     const auto source = heap::integrations::ticketAddress(activeProfileId(), task, task.externalMeta.scope);
     QVariantMap entry{{"id", id},
                       {"title", task.title},
+                      {"key", displayTicketKey(task)},
+                      {"defaultDuration", planned <= 0},
                       {"minutes", minutes},
                       {"offset", offset},
                       {"address", source},
@@ -10727,6 +10769,11 @@ bool AppController::rescheduleTaskImpl(const QString& taskId, const QString& fie
   if(mine) {
     heap::local::setMyDue(t, next, nextHasTime);
   } else {
+    if(!due && nextHasTime && !currentHasTime && t.scheduledMinutes <= 0 && heap::plan::WorkLeft::forTask(t).logged > 0) {
+      // The preview reserved the remaining work. Freeze that interval
+      // before switching to a timed task, without editing the estimate.
+      t.scheduledMinutes = taskBlockMinutes(t.id);
+    }
     slot = next;
     slotHasTime = nextHasTime;
     if(!due && next.isValid()) {
@@ -13020,7 +13067,7 @@ void AppController::startTaskTimer(const QString& id) {
     }
   }
   {
-    const UndoScope scope(this, tr_("undo.timer").arg(id));
+    const UndoScope scope(this, tr_("undo.timer").arg(displayKey(id)));
     // Only one task tracks at a time, across profiles too (IDIOT-CAL-6): a timer
     // left running in another profile double-counted the hours.
     stopTimersInOtherProfiles_();
@@ -13057,7 +13104,7 @@ void AppController::stopTaskTimer(const QString& id, const QString& profileId) {
     }
     return;
   }
-  const UndoScope scope(this, tr_("undo.timer").arg(id));
+  const UndoScope scope(this, tr_("undo.timer").arg(displayKey(id)));
   m_tasks.stopTiming(id);
   emit timerStateChanged();
   scheduleSave();
@@ -17814,7 +17861,11 @@ QUrl AppController::externalUrlFor(const QString& taskId) const {
   const QUrl url(m_tasks.items().at(row).externalUrl);
   // The URL came from a tracker, and a Jira session that never learned its site
   // yields a bare "/browse/KEY". Only ever hand the browser a web address.
-  if(!url.isValid() || (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("http"))) {
+  // A reserved placeholder domain is not a browser destination. Preserve
+  // the stored address for matching related records and local drafts.
+  const auto host = url.host();
+  if(!url.isValid() || host.isEmpty() || host.endsWith(QStringLiteral(".invalid"), Qt::CaseInsensitive) ||
+     (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("http"))) {
     return {};
   }
   return url;
@@ -18654,7 +18705,7 @@ void AppController::resolveTrackerConflictChoices(const QString& taskId, const Q
   const bool useTracker = keep.isEmpty();
   bool send = false;
   {
-    const UndoScope scope(this, tr_("task.editUndone").arg(taskId));
+    const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(taskId)));
     const bool ru = m_language == QStringLiteral("ru");
     for(const QString& f : take) {
       applyConflictChoice(t, f, true, ru);

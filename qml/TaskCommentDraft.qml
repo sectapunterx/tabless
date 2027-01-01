@@ -15,8 +15,13 @@ ColumnLayout {
     property int rev: 0
     property string trackerName: ""
     property string providerId: ""
-    property bool inactive: false
-    property bool unavailable: false
+    property var account: ({})
+    readonly property bool inactive: root.account.active === false
+    property bool review: false
+    property bool gone: false
+    property bool outsideFilter: false
+    property bool closedReview: false
+    readonly property bool unavailable: root.gone || root.outsideFilter || root.closedReview
     property string ticketKey: ""
     // The full-size ticket can host this action beside the comments heading.
     property Item entryHost: null
@@ -30,12 +35,30 @@ ColumnLayout {
         && !root.inactive && !root.unavailable && root.api.canPostTicketComment(root.taskId)
     readonly property bool configurable: (AppController.providerBadges[root.providerId] || {}).writesComments === true
     readonly property var _config: root.api ? (root.api.appSettings.integrations || {})[root.providerId] || ({}) : ({})
-    // Permission alone cannot reopen a closed review or bring a filtered ticket back.
+    readonly property string _connectionRow: root.api && root.providerId && root.configurable && !root.writable
+        ? IntegrationActivity.sourceRow(root.api, root.providerId, root.account) : ""
+    readonly property var _pause: root.api && root.taskId && root.configurable && !root.writable
+        && !root.unavailable && !root.inactive && !root._connectionRow
+        ? IntegrationActivity.postingPause(root.api, root.providerId, root.review) : null
+    // A grant cannot turn a saved copy into the original or reopen a review.
     readonly property string _settingsRow: {
-        if (!root.configurable || !root.api || root.writable || root.sending) return "";
-        if (root.unavailable && !root.inactive) return "";
-        return IntegrationActivity.connectionRow(root.api, root.providerId, root.inactive)
-            || (root._config.writeComments === true ? "" : "int-write-comments-" + root.providerId);
+        if (!root.configurable || !root.api || root.writable || root.sending || root.account.missing || root.unavailable) return "";
+        if (root._connectionRow) return root._connectionRow;
+        if (root._pause) return "int-card-" + root.providerId;
+        return root._config.writeComments === true ? "" : "int-write-comments-" + root.providerId;
+    }
+    readonly property bool _canSetPosting: root._settingsRow.startsWith("int-write-")
+    readonly property string _accessMessage: {
+        if (!root.configurable) return I18n.t("local.draft.unsupported").arg(root.trackerName);
+        if (root.closedReview) return I18n.t("local.draft.closedReview");
+        if (root.account.missing) return I18n.t(root.account.noSource ? "local.draft.noSource" : "local.draft.copy").arg(root.trackerName);
+        if (root.gone) return I18n.t("taskcard.gone.tip");
+        if (root.outsideFilter) return I18n.t("local.draft.outsideFilter").arg(root.trackerName);
+        if (root._connectionRow) return IntegrationActivity.connectionReason(root._connectionRow, root.trackerName)
+            + " " + I18n.t("local.draft.stays");
+        if (root._pause) return IntegrationActivity.postingPauseText(root._pause, root.trackerName);
+        if (root._canSetPosting) return I18n.t("local.draft.never").arg(root.trackerName).arg(I18n.t("settings.trk.writeComments"));
+        return I18n.t("local.draft.unavailable").arg(root.trackerName);
     }
     readonly property var inputState: root.api && root.rev >= 0 && root.taskId.length > 0 && root.api.mrRevision >= 0
         ? root.api.taskInput(root.taskId, "comment") : ({})
@@ -49,6 +72,12 @@ ColumnLayout {
 
     spacing: Theme.spMd
 
+    function continueDraft() {
+        if (!root._shown && !startCA.visible) return;
+        root._open = true;
+        field.forceActiveFocus(Qt.TabFocusReason);
+        field.cursorPosition = field.length;
+    }
     function load(current: var) {
         root._loading = true;
         root._dirty = false;
@@ -156,14 +185,25 @@ ColumnLayout {
         Layout.maximumWidth: root.entryHost ? root.width * 0.48 : root.width
         text: I18n.t(root.writable ? "local.draft.start" : "local.draft.writeLocal")
         small: true
-        onClicked: {
-            root._open = true;
-            field.forceActiveFocus(Qt.TabFocusReason);
-        }
+        onClicked: root.continueDraft()
     }
 
+    WriteAccessHint {
+        id: access
+        objectName: "task-doc-comment-access"
+        visible: !root.writable && !root.sending && !!root.taskId && (root.configurable || root._shown)
+        message: root._accessMessage
+        actionName: "task-doc-draft-settings"
+        actionText: !root._settingsRow ? "" : root._canSetPosting ? I18n.t("local.draft.settings")
+            : IntegrationActivity.connectionAction(root._settingsRow)
+        actionEnabled: !root.inputState.conflict
+        onConfigure: {
+            if (!root.flush() || !root._settingsRow) return;
+            root.api.trackerSettingsRequested(root.providerId, root._settingsRow);
+        }
+    }
     GridLayout {
-        visible: root._shown
+        visible: root._shown && !access.visible
         Layout.fillWidth: true
         columns: root.width >= Theme.px(450) ? 2 : 1
         columnSpacing: Theme.spMd
@@ -179,8 +219,7 @@ ColumnLayout {
         Text {
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: I18n.t(root.writable ? "local.draft.manual"
-                : root.unavailable && !root.inactive ? "local.draft.unavailable" : "local.draft.never").arg(root.trackerName)
+            text: I18n.t("local.draft.manual").arg(root.trackerName)
             wrapMode: Text.Wrap
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -192,6 +231,7 @@ ColumnLayout {
         objectName: "task-doc-draft-field"
         readOnly: root.sending || (!root.configurable && !root.writable) || !!root.inputState.conflict
         Accessible.name: I18n.t("local.draft.title")
+        Accessible.description: access.visible ? access.message : ""
         visible: root._shown
         Layout.fillWidth: true
         Layout.minimumHeight: Theme.chipH * 3
@@ -199,7 +239,7 @@ ColumnLayout {
         wrapMode: TextEdit.Wrap
         textFormat: TextEdit.PlainText
         selectByMouse: true
-        placeholderText: I18n.t("local.draft.ph")
+        placeholderText: I18n.t(access.visible ? "review.draft" : "local.draft.ph")
         placeholderTextColor: Theme.textDim
         color: Theme.text
         font.family: Theme.fontUi
@@ -240,7 +280,7 @@ ColumnLayout {
             root.flush();
             if (!field.text && !root.inputState.conflict) root._open = false;
             if (startCA.visible) startCA.forceActiveFocus(Qt.TabFocusReason);
-            else if (settings.visible) settings.forceActiveFocus(Qt.TabFocusReason);
+            else if (access.button.visible && access.button.enabled) access.button.forceActiveFocus(Qt.TabFocusReason);
             else if (send.visible && send.enabled) send.forceActiveFocus(Qt.TabFocusReason);
             else field.focus = false;
         }
@@ -278,19 +318,6 @@ ColumnLayout {
             keyHint: !root.sending && root.width >= Theme.px(405) ? sendKeys : ""
             actionHint: text + "  " + sendKeys
             onClicked: root.askToSend()
-        }
-        PillButton {
-            id: settings
-            objectName: "task-doc-draft-settings"
-            width: Math.min(implicitWidth, root.width)
-            visible: !!root._settingsRow
-            text: I18n.t(root.inactive ? "trackerAccount.select"
-                : root._settingsRow.startsWith("int-write-") && root._config.connected ? "local.draft.settings"
-                : "trackerAccount.label")
-            onClicked: {
-                if (!root.flush() || !root._settingsRow) return;
-                root.api.trackerSettingsRequested(root.providerId, root._settingsRow);
-            }
         }
         // Keep drafts from a provider that no longer supports publishing.
         // This is a local copy, never a request to the tracker.

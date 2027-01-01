@@ -97,7 +97,10 @@ TestCase {
         d.task = Object.assign({}, t, { ticket: Object.assign({}, t.ticket, { outOfScope: true }) });
         verify(!d.sendsStatus && notice.visible);
         compare(apply.text, I18n.t("conflict.apply"));
-        compare(notice.text, I18n.t("conflict.heldStatus").arg(d._tracker));
+        compare(notice.text, I18n.t("conflict.heldStatus").arg(d._tracker) + " " + I18n.t("ticket.lockOutside"));
+        d.task = Object.assign({}, t, {ticket:Object.assign({}, t.ticket, {gone:true})});
+        verify(!d.sendsStatus && notice.visible);
+        compare(notice.text, I18n.t("conflict.heldStatus").arg(d._tracker) + " " + I18n.t("taskcard.gone.tip"));
         verify(d.comparison(t) !== d.comparison(d.task));
         d.close();
     }

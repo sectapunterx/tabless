@@ -6,6 +6,7 @@
 #include "AppController.h"
 #include "Models.h"
 #include "StateSerializer.h"
+#include "TaskPlanIndex.h"
 
 #include "integrations/IntegrationTypes.h"
 #include "local/Effective.h"
@@ -530,6 +531,155 @@ TEST_F(LocalFeatures, BlocksDrawnByHandFeedIsBlocked) {
   EXPECT_TRUE(searchIds(QStringLiteral("is:blocked")).isEmpty()) << "a done blocker blocks nothing";
   app_->removeBlockLink(QStringLiteral("T-1"), QStringLiteral("T-2"));
   EXPECT_TRUE(app_->taskRelations(QStringLiteral("T-2")).isEmpty());
+}
+
+TEST_F(LocalFeatures, DependencyChainCountsSharedWorkOnceAndNeverProposesACycle) {
+  TaskPlanIndex plan;
+  plan.setController(app_.get());
+  for(const auto& id : {"A-1", "B-1", "C-1", "D-1"}) {
+    addLocal(id);
+    auto copy = *task(id);
+    copy.estimateMinutes = 20;
+    app_->tasks()->upsert(copy);
+  }
+  ASSERT_TRUE(app_->addBlockLink("A-1", "B-1", true));
+  ASSERT_TRUE(app_->addBlockLink("A-1", "C-1", true));
+  ASSERT_TRUE(app_->addBlockLink("D-1", "B-1", false));
+  ASSERT_TRUE(app_->addBlockLink("D-1", "C-1", false));
+  const auto flow = plan.inspect("D-1");
+  EXPECT_EQ(flow.value("chainSize").toInt(), 4);
+  EXPECT_EQ(flow.value("chainMinutes").toInt(), 80);
+  EXPECT_EQ(flow.value("first").toList().size(), 1);
+  const auto diagram = flow.value("diagram").toList();
+  ASSERT_EQ(diagram.size(), 3);
+  EXPECT_EQ(diagram.at(0).toList().size(), 1);
+  EXPECT_EQ(diagram.at(1).toList().size(), 2);
+  ASSERT_EQ(diagram.at(2).toList().size(), 1);
+  EXPECT_EQ(diagram.at(2).toList().first().toMap().value("inputs").toList().size(), 2);
+  EXPECT_EQ(plan.inspect("B-1").value("step").toInt(), 2);
+  EXPECT_EQ(plan.inspect("C-1").value("step").toInt(), 2);
+  EXPECT_EQ(flow.value("step").toInt(), 3);
+  EXPECT_EQ(flow.value("order").toStringList(), (QStringList{"A-1", "B-1", "C-1", "D-1"}));
+  EXPECT_FALSE(app_->addBlockLink("D-1", "A-1", true));
+  app_->toggleDone({"A-1"});
+  EXPECT_EQ(plan.inspect("B-1").value("step").toInt(), 1);
+  EXPECT_EQ(plan.inspect("D-1").value("step").toInt(), 2);
+  EXPECT_EQ(plan.released({"A-1"}).size(), 2);
+  app_->toggleDone({"B-1"});
+  EXPECT_TRUE(plan.released({"B-1"}).isEmpty());
+  EXPECT_EQ(plan.inspect("D-1").value("chainMinutes").toInt(), 40);
+  app_->toggleDone({"C-1"});
+  EXPECT_EQ(plan.released({"C-1"}).size(), 1);
+  app_->undo();
+  EXPECT_TRUE(plan.released({"C-1"}).isEmpty());
+  auto imported = *task("D-1");
+  imported.links.append(TaskLink{"blocks", "C-1"});
+  app_->tasks()->upsert(imported);
+  EXPECT_TRUE(plan.inspect("D-1").value("order").toStringList().isEmpty());
+  EXPECT_EQ(plan.inspect("D-1").value("chainSize").toInt(), 2);
+  EXPECT_TRUE(plan.inspect("D-1").value("diagram").toList().isEmpty());
+  EXPECT_EQ(plan.inspect("D-1").value("step").toInt(), 0);
+}
+
+TEST_F(LocalFeatures, TheMapUsesTheLongestBranchAndBoundsLargeGroupsWithoutLosingLinks) {
+  TaskPlanIndex plan;
+  plan.setController(app_.get());
+  constexpr auto size = 3000;
+  QVector<Task> tasks(size);
+  for(int i = 0; i < size; ++i) {
+    auto& t = tasks[i];
+    t.id = "X-" + QString::number(i);
+    t.status = "todo";
+    t.title = t.id;
+    t.estimateMinutes = 5;
+    if(i > 0) {
+      tasks[i - 1].links.append(TaskLink{"blocks", t.id});
+    }
+  }
+  tasks[0].links.append(TaskLink{"blocks", tasks.last().id});
+  app_->tasks()->reset(tasks);
+  const auto last = plan.inspect(tasks.last().id);
+  EXPECT_EQ(last.value("step").toInt(), size);
+  EXPECT_EQ(last.value("chainMinutes").toInt(), 5 * size);
+  EXPECT_EQ(last.value("order").toStringList().size(), size);
+  EXPECT_TRUE(last.value("diagram").toList().isEmpty());
+  EXPECT_EQ(last.value("before").toList().size(), 2);
+  EXPECT_EQ(plan.inspect(tasks[0].id).value("after").toList().size(), 2);
+  for(int i = 1; i < size; ++i) {
+    tasks[i].links.clear();
+    tasks[0].links.append(TaskLink{"blocks", tasks.at(i).id});
+  }
+  app_->tasks()->reset(tasks);
+  const auto hub = plan.inspect(tasks[0].id);
+  EXPECT_TRUE(hub.value("diagram").toList().isEmpty());
+  EXPECT_EQ(hub.value("after").toList().size(), size - 1);
+  EXPECT_EQ(plan.inspect(tasks.last().id).value("step").toInt(), 2);
+}
+
+TEST_F(LocalFeatures, JiraBlocksAreReadOnlyAcrossTheSameSiteAndCanBePartOfALocalChain) {
+  TaskPlanIndex plan;
+  plan.setController(app_.get());
+  const auto ticket = [](const QString& id, const QString& key) {
+    Task t;
+    t.id = id;
+    t.title = key;
+    t.status = "todo";
+    t.externalProvider = "jira";
+    t.externalUrl = "https://jira.example/east/browse/" + key;
+    t.externalId = key;
+    return t;
+  };
+  Task a = ticket("jira-A", "RUN-3");
+  Task b = ticket("jira-B", "RUN-4");
+  const QJsonObject forward{{"type", "Blocks"}, {"direction", "outward"}, {"label", "blocks"}, {"key", "RUN-4"}};
+  const QJsonObject inverse{{"type", "Blocks"}, {"direction", "inward"}, {"label", "is blocked by"}, {"key", "RUN-3"}};
+  b.externalMeta.details["links"] = QJsonArray{inverse};
+  app_->tasks()->reset({a, b});
+  EXPECT_EQ(plan.summary(a.id).value("blocks").toInt(), 1);
+  EXPECT_EQ(searchIds("is:blocked"), QStringList{b.id});
+  a.externalMeta.details["links"] = QJsonArray{forward};
+  app_->tasks()->upsert(a);
+  ASSERT_EQ(plan.inspect(b.id).value("before").toList().size(), 1);
+  EXPECT_TRUE(plan.inspect(b.id).value("before").toList().first().toMap().value("imported").toBool());
+  EXPECT_TRUE(app_->addBlockLink(a.id, b.id, true));
+  EXPECT_TRUE(task(a.id)->links.isEmpty());
+  addLocal("T-1");
+  EXPECT_TRUE(app_->addBlockLink(b.id, "T-1", true));
+  QSignalSpy toasts(app_.get(), &AppController::toast);
+  EXPECT_FALSE(app_->addBlockLink("T-1", a.id, true));
+  ASSERT_EQ(toasts.count(), 1);
+  const auto warning = toasts.takeFirst().first().toString();
+  EXPECT_TRUE(warning.contains("T-1"));
+  EXPECT_TRUE(warning.contains("RUN-3"));
+  EXPECT_FALSE(warning.contains(a.id));
+  EXPECT_EQ(plan.inspect("T-1").value("chainSize").toInt(), 3);
+  EXPECT_EQ(task(a.id)->externalMeta.details, a.externalMeta.details);
+  EXPECT_EQ(task(b.id)->externalMeta.details, b.externalMeta.details);
+  auto duplicate = ticket("jira-X", "RUN-3");
+  app_->tasks()->reset({a, b, duplicate});
+  EXPECT_TRUE(plan.summary(b.id).isEmpty());
+  duplicate.externalUrl = "https://jira.example/west/browse/RUN-3";
+  app_->tasks()->reset({a, b, duplicate});
+  EXPECT_EQ(plan.summary(b.id).value("first").toString(), a.id);
+  EXPECT_TRUE(plan.summary(duplicate.id).isEmpty());
+  EXPECT_TRUE(app_->addBlockLink(a.id, duplicate.id, true));
+  toasts.clear();
+  EXPECT_FALSE(app_->addBlockLink(duplicate.id, a.id, true));
+  ASSERT_EQ(toasts.count(), 1);
+  const auto sameKey = toasts.takeFirst().first().toString();
+  EXPECT_FALSE(sameKey.isEmpty());
+  EXPECT_FALSE(sameKey.contains("RUN-3"));
+  EXPECT_FALSE(sameKey.contains(a.id));
+  EXPECT_FALSE(sameKey.contains(duplicate.id));
+  b.externalMeta.scope = "other-connection";
+  app_->tasks()->reset({a, b});
+  EXPECT_TRUE(plan.summary(b.id).isEmpty());
+  b.externalMeta.scope.clear();
+  b.externalMeta.details = QJsonObject{{"parent", inverse}};
+  a.externalMeta.details["links"] = QJsonArray{QJsonObject{{"type", "Relates"}, {"direction", "outward"}, {"key", "RUN-4"}}};
+  app_->tasks()->reset({a, b});
+  EXPECT_TRUE(plan.summary(b.id).isEmpty());
+  EXPECT_TRUE(searchIds("is:blocked").isEmpty());
 }
 
 // ── APP-241: the comment draft ──

@@ -25,6 +25,10 @@ Item {
 
     readonly property var paths: AppController.appSettings.git?.watchedRepos || []
     readonly property bool compact: width < Theme.px(580)
+    readonly property var resumePoint: root.visible && !root.stale && !!root.taskId && root.taskId === WorkContext.branchTask
+        && root.branch === AppController.focusedBranch && root.repo === AppController.focusedRepo
+        && WorkContext.revision >= 0 && AppController.mrRevision >= 0 ? WorkContext.checkout() : null
+    readonly property bool canResume: !!root.resumePoint && root.resumePoint.action !== "task"
     readonly property string staleTip: stale ? "\n" + I18n.t("git.line.stale") : ""
 
     // Use the shortest suffix which distinguishes this checkout from its siblings.
@@ -163,7 +167,7 @@ Item {
                 id: taskCA
                 objectName: "topbar-git-open"
                 label: I18n.t("topbar.git.open") + " " + parent.text
-                tip: label + " · " + root.taskId
+                tip: label + " · " + (AppController.taskById(root.taskId).title || root.taskId)
                 onActivated: root.openTask()
             }
         }
@@ -216,6 +220,27 @@ Item {
                 tip: [root.prText, ReviewAddress.fullSource(root.pr), I18n.t("git.line.openReview")].filter(Boolean).join("\n")
                 onActivated: ReviewAddress.open(AppController, { taskId: root.taskId, url: root.pr.url },
                                                 root, reviewComponent, null, false)
+            }
+        }
+        Text {
+            objectName: "git-working-continue"
+            visible: root.canResume
+            Layout.maximumWidth: root.compact ? Theme.px(28) : root.width * 0.22
+            Layout.minimumWidth: root.compact ? Theme.px(22) : 0
+            horizontalAlignment: Text.AlignHCenter
+            text: root.compact ? "→" : root.resumePoint ? root.resumePoint.text + " →" : ""
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: Theme.accentStrong
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            font.underline: resumeAction.hovered || resumeAction.keyboardFocused
+            ClickArea {
+                id: resumeAction
+                objectName: "git-working-resume"
+                label: root.resumePoint ? root.resumePoint.text + " · " + root.resumePoint.title : ""
+                tip: label
+                onActivated: if (root.canResume) WorkContext.open(root.resumePoint)
             }
         }
         Item { Layout.fillWidth: true }
