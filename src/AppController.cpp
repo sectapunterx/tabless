@@ -441,9 +441,9 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"local.tagDeleted", {"Removed #%1 · Cards affected · %2", "Метка #%1 снята · Карточек — %2"}},
       {"local.itemToCard", {"Created task %1 from the checklist item", "Из пункта списка создана задача %1"}},
       {"local.cardBack", {"Turned task %1 back into a checklist item", "Задача %1 снова стала пунктом списка"}},
-      {"local.blockCycle",
-       {"%1 already blocks %2. Linking them the other way would create a cycle.",
-        "Задача %1 уже блокирует %2. Обратная связь создала бы цикл."}},
+      {"local.blockCycle", {"Can’t add this link. %1 already depends on %2.", "Связь не добавлена. %1 уже зависит от %2."}},
+      {"local.blockCycleSameKey",
+       {"Can’t add this link. Each task would have to wait for the other.", "Связь не добавлена. Задачи будут ждать друг друга."}},
       {"local.cardBackTimed",
        {"%1 has tracked time and can’t be converted back to a checklist item.",
         "В задаче %1 учтено время. Её нельзя вернуть в список пунктов."}},
@@ -3642,7 +3642,7 @@ void AppController::setTaskLocalNotes(const QString& id, const QString& text) {
   if(row < 0 || m_tasks.items().at(row).local.notes == text) {
     return;
   }
-  const UndoScope scope(this, tr_("task.editUndone").arg(id));
+  const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
   Task t = m_tasks.items().at(row);
   t.local.notes = text;
   m_tasks.upsert(t);
@@ -13058,7 +13058,7 @@ void AppController::startTaskTimer(const QString& id) {
     }
   }
   {
-    const UndoScope scope(this, tr_("undo.timer").arg(id));
+    const UndoScope scope(this, tr_("undo.timer").arg(displayKey(id)));
     // Only one task tracks at a time, across profiles too (IDIOT-CAL-6): a timer
     // left running in another profile double-counted the hours.
     stopTimersInOtherProfiles_();
@@ -13095,7 +13095,7 @@ void AppController::stopTaskTimer(const QString& id, const QString& profileId) {
     }
     return;
   }
-  const UndoScope scope(this, tr_("undo.timer").arg(id));
+  const UndoScope scope(this, tr_("undo.timer").arg(displayKey(id)));
   m_tasks.stopTiming(id);
   emit timerStateChanged();
   scheduleSave();
@@ -18696,7 +18696,7 @@ void AppController::resolveTrackerConflictChoices(const QString& taskId, const Q
   const bool useTracker = keep.isEmpty();
   bool send = false;
   {
-    const UndoScope scope(this, tr_("task.editUndone").arg(taskId));
+    const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(taskId)));
     const bool ru = m_language == QStringLiteral("ru");
     for(const QString& f : take) {
       applyConflictChoice(t, f, true, ru);

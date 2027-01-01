@@ -484,7 +484,7 @@ bool AppController::chooseGitTask(const QString& token, const QString& path, con
     return stale();
   }
   {
-    const UndoScope changes(this, tr_("task.editUndone").arg(id));
+    const UndoScope changes(this, tr_("task.editUndone").arg(displayKey(id)));
     if(!bindTree(dataDir(), m_activeProfileId, id, branch, path, heap::git::worktreeTicketFingerprint(task), &m_pendingWorktrees)) {
       emit toast(tr_("git.work.storage"), QStringLiteral("error"));
       return false;

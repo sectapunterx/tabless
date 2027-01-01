@@ -100,7 +100,7 @@ void AppController::setTaskPriority(const QString& taskId, const QString& priori
   if(!validPriority(priority)) {
     return;
   }
-  const UndoScope scope(this, tr_("task.editUndone").arg(taskId));
+  const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(taskId)));
   if(setPriorityOf(taskId, priority)) {
     emit undoableToast(tr_("task.moved").arg(displayKey(taskId), priority), 5);
     scheduleSave();
