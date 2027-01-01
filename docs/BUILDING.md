@@ -149,10 +149,13 @@ For CLI commands on Windows use `./build/tabless-cli.exe` with the same
 
 ## Measure Windows startup
 
-Use the packaged desktop app and PowerShell 7 from the repository root.
+Use PowerShell 7.4 or newer from the repository root. Build the Windows
+portable package first. The benchmark uses the offscreen platform plugin
+from the same Qt installation as the app. Pass your MSYS2 path if it differs.
 
 ```powershell
-./tools/measure-startup.ps1 -Exe ./build/tabless-portable/tabless.exe
+./tools/measure-startup.ps1 -Exe ./build/tabless-portable/tabless.exe `
+    -QtPlatforms C:/msys64/ucrt64/share/qt6/plugins/platforms
 ```
 
 The script creates a temporary profile with 1,000 local tasks, 250 dependency
@@ -161,7 +164,10 @@ expected number of tasks and pass the smoke check. The Windows CI job runs
 the same script and writes both medians to its job summary.
 
 - **First frame** measures from the start of `main()` to the first frame Qt
-  presents. It excludes process creation and loading the executable.
+  renders offscreen in software at 100% scale. It excludes process creation,
+  loading the executable and displaying a window on a physical monitor.
+  Windows CI also checks the portable app separately with its normal Qt
+  platform plugin. The benchmark leaves the package unchanged.
 - **Peak working set** samples the Windows process peak every 100 ms through
   the smoke check, including the brief pause after opening. This is a startup
   measurement. Idle memory and the private working set are different metrics.

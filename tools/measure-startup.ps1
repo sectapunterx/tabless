@@ -1,14 +1,30 @@
-# Run with PowerShell 7 on Windows. The app copies only this synthetic
+#Requires -Version 7.4
+# Run on Windows. The app copies only this synthetic
 # state.json to a temporary directory. --smoke disables updates and hotkeys.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $Exe,
+    [string] $QtPlatforms = 'C:/msys64/ucrt64/share/qt6/plugins/platforms',
     [ValidateRange(1, 21)] [int] $Runs = 5,
     [ValidateRange(6, 100000)] [int] $TaskCount = 1000
 )
 $ErrorActionPreference = 'Stop'
 $binary = Get-Item -LiteralPath $Exe
 if ($binary.Name -ine 'tabless.exe') { throw 'Point -Exe at the Tabless desktop executable.' }
+# A hidden Windows window isn't exposed and never swaps its first frame.
+# Use the matching SDK plugin only in the benchmark child. The portable
+# bundle and the separate smoke test still use the native Windows platform.
+$plugin = Get-Item -LiteralPath (Join-Path $QtPlatforms 'qoffscreen.dll')
+$qt = Get-Item -LiteralPath (Join-Path $binary.DirectoryName 'Qt6Core.dll')
+if (!$qt.VersionInfo.FileVersion -or $plugin.VersionInfo.FileVersion -ne $qt.VersionInfo.FileVersion) {
+    throw 'Use -QtPlatforms from the Qt build that produced the portable app.'
+}
+$render = @{
+    QT_QPA_PLATFORM = 'offscreen'
+    QT_QPA_PLATFORM_PLUGIN_PATH = $plugin.DirectoryName
+    QT_QUICK_BACKEND = 'software'
+    QT_SCALE_FACTOR = '1'
+}
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('tabless-startup-' + [Guid]::NewGuid().ToString('N'))
 [void] (New-Item -Path $dir -ItemType Directory)
 $log = Join-Path $dir 'logs/smoke.log'
@@ -42,7 +58,7 @@ try {
 
     $results = foreach ($i in 1..$Runs) {
         if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log }
-        $process = Start-Process -FilePath $binary.FullName -WorkingDirectory $binary.DirectoryName -PassThru -WindowStyle Hidden `
+        $process = Start-Process -FilePath $binary.FullName -WorkingDirectory $binary.DirectoryName -PassThru -WindowStyle Hidden -Environment $render `
             -ArgumentList @('--smoke', '--perf-log', '--view', 'board', '--data-dir', ('"' + $dir + '"')) -RedirectStandardError $err
         $peak = 0L
         try {
@@ -62,8 +78,9 @@ try {
         if ($report -notmatch "perf: smoke view board, $TaskCount tasks" -or $report -notmatch 'smoke: OK') {
             throw 'The benchmark did not load the expected test board.'
         }
-        if (!$peak -or $report -notmatch 'perf: startup first-frame (\d+) ms') {
-            throw 'No first frame or working set was recorded.'
+        if (!$peak) { throw "Run $i recorded no peak working set." }
+        if ($report -notmatch 'perf: startup first-frame (\d+) ms') {
+            throw "Run $i did not render a frame. Check the offscreen platform and Qt software renderer."
         }
         [pscustomobject]@{
             Run = $i
@@ -76,7 +93,7 @@ try {
     if ($Runs % 2 -eq 1) {
         $frame = @($results.FirstFrameMs | Sort-Object)[$mid]
         $peak = @($results.PeakWorkingSetMiB | Sort-Object)[$mid]
-        $summary = "Windows $($binary.VersionInfo.ProductVersion), $TaskCount local tasks, $Runs launches. Median main() to first frame $frame ms. Median peak working set during smoke $peak MiB."
+        $summary = "Tabless $($binary.VersionInfo.ProductVersion) on Windows, Qt $($qt.VersionInfo.FileVersion) offscreen software renderer, $TaskCount local tasks, $Runs launches. Median main() to first frame $frame ms. Median peak working set during smoke $peak MiB."
         Write-Output $summary
         if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary }
     }

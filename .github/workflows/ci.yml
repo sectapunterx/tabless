@@ -561,13 +561,15 @@ jobs:
           Get-Content (Join-Path $dataDir 'logs\smoke.log') -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { Write-Error "smoke failed with exit code $($p.ExitCode)"; exit 1 }
 
-      - name: Measure startup on a local board (windows)
+      - name: Measure startup on a local board (windows, offscreen)
         if: runner.os == 'Windows'
         timeout-minutes: 3
         shell: pwsh
+        env:
+          QT_PLATFORMS: ${{ steps.msys2.outputs.msys2-location }}/ucrt64/share/qt6/plugins/platforms
         run: |
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          ./tools/measure-startup.ps1 -Exe build/tabless-portable/tabless.exe
+          ./tools/measure-startup.ps1 -Exe build/tabless-portable/tabless.exe -QtPlatforms $env:QT_PLATFORMS
 
       - name: Upload test results
         if: always()
