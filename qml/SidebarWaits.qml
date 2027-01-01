@@ -177,9 +177,7 @@ ColumnLayout {
     }
     function openCi(r, anchor) {
         if (r.ci !== "failed" || !root.valid(r) || !root.selectReview(r)) return false;
-        ciLoader.active = true;
-        (ciLoader.item as CiPopover).openAt(anchor, r.taskId);
-        return true;
+        return ciLoader.openAt(anchor, r.taskId);
     }
     signal focusRowRequested(int index)
     property int _focusAfter: -1
@@ -192,13 +190,7 @@ ColumnLayout {
 
     // The CI that failed, from the row (the board's c i): the card's own
     // popover, under the row.
-    Loader {
-        id: ciLoader
-        // No place in the column: the popover goes under the row.
-        visible: false
-        active: false
-        sourceComponent: CiPopover {}
-    }
+    CiPopoverHost { id: ciLoader }
 
     // The row under the pointer or the keyboard, and its card beside the
     // sidebar. The pointer opens it after a moment, the keyboard at once;

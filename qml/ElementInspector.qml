@@ -76,7 +76,7 @@ Rectangle {
     property real availableWidth: parent ? parent.width : 0
     readonly property int drawerWidth: availableWidth > 0
         ? Math.min(availableWidth, Theme.px(availableWidth < Theme.px(720) ? 300 : 338)) : Theme.px(338)
-    width: root.hasValidTarget ? root.drawerWidth : 0
+    implicitWidth: root.hasValidTarget ? root.drawerWidth : 0
     visible: width > 0
     clip: true
     color: Theme.panel

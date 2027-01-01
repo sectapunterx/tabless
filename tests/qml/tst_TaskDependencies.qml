@@ -240,8 +240,9 @@ TestCase {
         board.showDependencies(ids[1]);
         tryVerify(() => !!findChild(overlay, "follow-" + ids[3]));
         press(findChild(overlay, "follow-" + ids[3]));
+        tryVerify(() => !!win.taskDoc && win.taskDoc.opened);
         const doc = findChild(win.contentItem, "task-doc");
-        tryCompare(doc, "opened", true);
+        compare(doc, win.taskDoc);
         compare(doc.taskId, ids[3]);
         compare(win.searchText, "is:blocked");
     }

@@ -78,8 +78,7 @@ Rectangle {
     // back while one is, or Down moved the board cursor under the menu.
     // `visible`, not `opened`: opened only turns true once the fade-in ends,
     // and a key pressed during it would still reach the board.
-    readonly property CiPopover ciPopup: ciPopLoader.item as CiPopover
-    readonly property bool menuOpen: menuHost.menuOpen || (!!card.ciPopup && card.ciPopup.visible)
+    readonly property bool menuOpen: menuHost.menuOpen || ciPopLoader.showing
     readonly property bool _done: !!(card.task && AppController.statusCategory(card.task.status) === "done")
     signal clicked()
     signal parentRequested(bool open)
@@ -98,11 +97,7 @@ Rectangle {
 
     // The CI popover under the card (dogfood 2026-10-22): a click on the
     // chip or the board's key. Made on first use, as the menus are.
-    Loader {
-        id: ciPopLoader
-        active: false
-        sourceComponent: CiPopover {}
-    }
+    CiPopoverHost { id: ciPopLoader }
     // Whether a point of the card (its own coordinates) is on the CI chip.
     function _onCiChip(x, y) {
         if (mrDots.visible && mrDots.showCi && mrDots.ci) {
@@ -116,10 +111,7 @@ Rectangle {
     }
     function openCi() {
         if (card._ciDot.length === 0 || card.taskId.length === 0) return false;
-        ciPopLoader.active = true;
-        if (!card.ciPopup) return false;
-        card.ciPopup.openAt(card, card.taskId);
-        return true;
+        return ciPopLoader.openAt(card, card.taskId);
     }
 
     // Here vs tracker, field by field (APP-163). Made on first use: a board of
@@ -515,7 +507,7 @@ Rectangle {
     // ciOf: the failed job's name, n/m, an old push's word. Only under the
     // cursor or with the popover open.
     readonly property var _ciMore: card._ciDot.length > 0 && card.taskId.length > 0
-        && (card.detailsOpen || (!!card.ciPopup && card.ciPopup.visible)) && AppController.mrRevision >= 0
+        && (card.detailsOpen || ciPopLoader.showing) && AppController.mrRevision >= 0
         ? AppController.ciOf(card.taskId) : ({})
     readonly property string _ciChipText: {
         const d = card._ciDot, c = card._ciMore;
@@ -1915,7 +1907,7 @@ Rectangle {
     function contextMenu() { return menuHost.contextMenu(); }
     function releaseMenu() {
         menuHost.releaseMenu();
-        if (card.ciPopup) card.ciPopup.close();
+        ciPopLoader.close();
     }
     function openSubMenu(which) { menuHost.openSubMenu(which); }
     function backToMenu(which) { menuHost.backToMenu(which); }

@@ -364,9 +364,9 @@ Item {
     property bool cursorVisible: false
     property string hoveredTaskId: ""
     property string _anchorId: ""
-    readonly property bool cardMenuOpen: menuHost.menuOpen || listCi.visible || otherMenu.visible
+    readonly property bool cardMenuOpen: menuHost.menuOpen || listCi.showing || otherMenu.visible
     readonly property bool dialogOpen: root.cardMenuOpen
-    CiPopover { id: listCi }
+    CiPopoverHost { id: listCi }
 
     function _taskIds() {
         const out = [];

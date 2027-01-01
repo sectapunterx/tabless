@@ -86,7 +86,8 @@ FocusScope {
         else root.taskClicked(t.id);
     }
     function focusView() {
-        if (root.firstRun) firstRunHero.focusInput();
+        const entry = firstRunHero.item as FirstRunHero;
+        if (root.firstRun && entry) entry.focusInput();
         else root.forceActiveFocus();
     }
     // Main hands the keyboard to a view through takeFocus(): on the first
@@ -668,8 +669,8 @@ FocusScope {
     property bool cursorVisible: false
     property string cursorKey: ""
     property int _cursorIdx: 0
-    readonly property bool cardMenuOpen: menuHost.menuOpen || todayCi.visible || eventMenu.visible || eventMenu.lengthsMenu.visible
-    CiPopover { id: todayCi }
+    readonly property bool cardMenuOpen: menuHost.menuOpen || todayCi.showing || eventMenu.visible || eventMenu.lengthsMenu.visible
+    CiPopoverHost { id: todayCi }
     SeriesScopeDialog { id: scopeAsk }
     readonly property alias meetingMenu: eventMenu
     CalendarEventMenu {
@@ -1370,27 +1371,34 @@ FocusScope {
                 function onActiveFocusItemChanged() { if (firstPage.visible) Qt.callLater(firstPage.keepVisible); }
             }
             onHeightChanged: if (visible) Qt.callLater(firstPage.keepVisible)
-            FirstRunHero {
+            Loader {
                 id: firstRunHero
                 width: firstPage.width
                 y: Math.min(Theme.px(root.plain ? 150 : 90), Math.max(0, (firstPage.height - height) / 3))
-                onCreated: (id) => {
-                    root.firstTaskCreated(id);
-                    const profile = AppController.activeProfileId;
-                    Qt.callLater(() => {
-                        if (!root.visible || profile !== AppController.activeProfileId) return;
-                        const index = root._items().findIndex(it => it.kind === "task" && it.id === id && !root._isOther(it.block));
-                        root.focusView();
-                        if (emptyUndCA.visible && emptyUndated.single && emptyUndated.single.id === id)
-                            emptyUndCA.forceActiveFocus(Qt.TabFocusReason);
-                        else if (index >= 0) root._placeIdx(index);
-                    });
+                // Creating the first task ends firstRun before the editor emits created.
+                // Keep an opened form through that hand-off and never load it for returning users.
+                property bool visited: false
+                active: root.firstRun || visited
+                onLoaded: visited = true
+                sourceComponent: FirstRunHero {
+                    onCreated: (id) => {
+                        root.firstTaskCreated(id);
+                        const profile = AppController.activeProfileId;
+                        Qt.callLater(() => {
+                            if (!root.visible || profile !== AppController.activeProfileId) return;
+                            const index = root._items().findIndex(it => it.kind === "task" && it.id === id && !root._isOther(it.block));
+                            root.focusView();
+                            if (emptyUndCA.visible && emptyUndated.single && emptyUndated.single.id === id)
+                                emptyUndCA.forceActiveFocus(Qt.TabFocusReason);
+                            else if (index >= 0) root._placeIdx(index);
+                        });
+                    }
+                    onReviewRequested: (raw, rejected) => root.firstCaptureRequested(raw, rejected)
+                    onKeysRequested: root.firstKeysRequested()
+                    onConnectRequested: root.connectRequested()
+                    onImportRequested: root.importRequested()
+                    onExampleRequested: root.exampleRequested()
                 }
-                onReviewRequested: (raw, rejected) => root.firstCaptureRequested(raw, rejected)
-                onKeysRequested: root.firstKeysRequested()
-                onConnectRequested: root.connectRequested()
-                onImportRequested: root.importRequested()
-                onExampleRequested: root.exampleRequested()
             }
         }
 

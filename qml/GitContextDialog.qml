@@ -76,24 +76,24 @@ QQC.Dialog {
         if (AppController.chooseGitTask(request.token, tree.repoPath, id, create)) dialog.close();
         else dialog.stale = true;
     }
+    function showFor(context) {
+        if (context.owner !== AppController.activeProfileId) return;
+        dialog.remember();
+        dialog.navigationKey = "";
+        dialog.stale = false;
+        dialog.request = context;
+        const initial = context.choices.findIndex(item => item.repoPath === context.repo);
+        repo.currentIndex = initial < 0 && !context.repo && repo.count === 1 ? 0 : initial;
+        dialog.changeTree();
+        dialog.open();
+        if (dialog.reviewing && bind.enabled && bind.visible) bind.forceActiveFocus();
+        else if (search.visible) search.forceActiveFocus();
+        else if (repo.enabled) repo.forceActiveFocus();
+        else cancelButton.forceActiveFocus();
+    }
     Connections {
         target: AppController
         function onActiveProfileChanged() { dialog.close(); }
-        function onGitContextRequested(context) {
-            if (context.owner !== AppController.activeProfileId) return;
-            dialog.remember();
-            dialog.navigationKey = ""
-            dialog.stale = false;
-            dialog.request = context;
-            const initial = context.choices.findIndex(item => item.repoPath === context.repo);
-            repo.currentIndex = initial < 0 && !context.repo && repo.count === 1 ? 0 : initial;
-            dialog.changeTree();
-            dialog.open();
-            if (dialog.reviewing && bind.enabled && bind.visible) bind.forceActiveFocus();
-            else if (search.visible) search.forceActiveFocus();
-            else if (repo.enabled) repo.forceActiveFocus();
-            else cancelButton.forceActiveFocus();
-        }
     }
 
     component Info: Text {

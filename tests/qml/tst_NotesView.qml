@@ -363,11 +363,19 @@ TestCase {
         buffer.editLine(0, true);
         compare(field.cursorPosition, 0);
         verify(field.canUndo, "moving to another line must keep the field's edit history");
-        field.undo();
+        // Use the same command as the user. Native TextEdit.undo() alone can
+        // consume only an invisible line-height change from the highlighter.
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
         buffer.flush();
         compare(buffer.rawText, original);
         verify(!buffer.dirty);
-        field.redo();
+        keyClick(Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier);
+        buffer.flush();
+        compare(buffer.rawText, original.replace("last", "x"));
+        verify(buffer.textHistory(false), "the edit menu uses the same history");
+        buffer.flush();
+        compare(buffer.rawText, original);
+        verify(buffer.textHistory(true));
         buffer.flush();
         compare(buffer.rawText, original.replace("last", "x"));
         buffer.resetText("other task");

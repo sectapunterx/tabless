@@ -1624,6 +1624,7 @@ ApplicationWindow {
             Layout.row: 0; Layout.column: Workspace.sidebarRight ? 1 : 0
             Layout.fillHeight: true
             expanded: win.sideRailExpanded
+            animateWidth: !win.smallScreen || win._sideWidthManual
             widthSetting: win._sideWidth
             // The edge's grip straddles the border, over the main column.
             gripHost: win.contentItem
@@ -2156,7 +2157,7 @@ ApplicationWindow {
                         color: Theme.withAlpha(Theme.scrim, Theme.dark ? 0.5 : 0.28)
                         visible: opacity > 0
                         opacity: shown ? 1 : 0
-                        Behavior on opacity { NumberAnimation { duration: Theme.durPop; easing.type: Theme.easeEnter } }
+                    Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                         MouseArea {
                             anchors.fill: parent
                             enabled: panelScrim.shown
@@ -2244,10 +2245,13 @@ ApplicationWindow {
                     Loader {
                         id: studioInspector
                         active: Workspace.editMode
+                        // Swapping both horizontal anchors can briefly stretch the
+                        // loader across the canvas. Never retain that width after exit.
+                        visible: active
+                        width: item ? (item as Item).implicitWidth : 0
+                        x: Workspace.sidebarRight ? 0 : parent.width - width
                         anchors.top: parent.top
                         anchors.bottom: parent.bottom
-                        anchors.left: Workspace.sidebarRight ? parent.left : undefined
-                        anchors.right: !Workspace.sidebarRight ? parent.right : undefined
                         z: 92
                         sourceComponent: ElementInspector {
                             availableWidth: studioInspector.parent.width
@@ -3241,7 +3245,13 @@ ApplicationWindow {
         onActiveIdChanged: win._saveFiltersSoon()
     }
 
-    GitWorkDialog {}
+    Loader { id: gitContextLoader; active: false; source: "GitContextDialog.qml" }
+    Loader { id: gitWorkLoader; active: false; source: "GitWorkDialog.qml" }
+    Connections {
+        target: AppController
+        function onGitContextRequested(context) { win._ensureDialog(gitContextLoader).showFor(context); }
+        function onGitWorkRequested(context) { win._ensureDialog(gitWorkLoader).showFor(context); }
+    }
     CalendarMeetings {
         id: meetingSearch
         onChosen: (item, preferWeek) => {

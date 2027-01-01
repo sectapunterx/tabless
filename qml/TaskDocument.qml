@@ -24,7 +24,6 @@ FocusScope {
     // Slides in from the right edge (APP-175).
     transform: [arrival.shift]
     PanelArrival { id: arrival; target: root; shown: root.opened }
-    onFullChanged: arrival.replay()
 
     // Where to put the keyboard when it closes (the view asks back).
     signal closed(string taskId)

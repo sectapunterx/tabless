@@ -198,7 +198,12 @@ void GitWatcher::addRepo(const QString& path) {
     qInfo("GitWatcher: skipping '%s' — no .git found", qUtf8Printable(path));
     return;
   }
-  const RepoConfig cfg{.path = path, .resolvedGitDir = gitDir, .commonGitDir = BranchTaskMatcher::resolveCommonDir(gitDir)};
+  // A worktree's .git file can name /private/var/... while the checkout
+  // arrived via /var/... or a symlink. A single physical config needs one
+  // watch with all its owners, even if the original checkout is removed.
+  const auto common = BranchTaskMatcher::resolveCommonDir(gitDir);
+  const auto canonical = QFileInfo(common).canonicalFilePath();
+  const RepoConfig cfg{.path = path, .resolvedGitDir = gitDir, .commonGitDir = canonical.isEmpty() ? common : canonical};
   m_configs.insert(path, cfg);
   m_runners.insert(path, new LocalGitRunner(m_gitPath, path, this));
   RepoState st;
@@ -292,6 +297,12 @@ void GitWatcher::rewatchFiles(const RepoConfig& cfg) {
                       cfg.commonGitDir + "/config",
                       cfg.commonGitDir + "/packed-refs",
                       cfg.commonGitDir + "/refs/heads"};
+#ifdef Q_OS_MACOS
+  // Git atomically renames config.lock over config. A file-only FSEvents
+  // stream can stop at the old inode. A directory event also rearms config,
+  // without starting a Git process if the tracked values are unchanged.
+  watch.insert(cfg.commonGitDir);
+#endif
   // Branch names often contain slashes. Watching refs/heads alone misses an
   // atomic rename of refs/heads/feature/APP-42 deep inside that directory.
   const auto ref = [&watch, &cfg](const QString& kind, const QString& name) {
@@ -419,7 +430,7 @@ BranchConfig readBranchConfig(const QString& gitDir, const QString& branch) {
       continue;
     }
     if(inOrigin && line.startsWith(QStringLiteral("url"))) {
-      const int eq = line.indexOf('=');
+      const auto eq = line.indexOf('=');
       if(eq > 0 && line.left(eq).trimmed() == QLatin1String("url")) {
         result.origin = line.mid(eq + 1).trimmed();
         if(!wantBranch) {

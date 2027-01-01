@@ -500,7 +500,7 @@ TestCase {
         compare(Workspace.todayCanvasWidgets.length, 6);
         tryVerify(function () {
             const cd = byName("custom-dashboard-view");
-            return cd !== null && cd.visible && cd.pageId === "__today__";
+            return cd !== null && cd.visible && cd.pageId === "__today__" && cd.width > 0;
         }, 2000);
 
         // Adding a widget onto "__today__" still creates 0 customPages

@@ -684,7 +684,7 @@ QtObject {
     // motion" on: a dialog grows in from just under its size, a side panel
     // slides the last stretch in from the edge it lives on.
     readonly property real dialogScaleFrom: 1 - 0.06 * motion
-    readonly property int  panelShift: Math.round(2 * sp3xl * motion)
+    readonly property int  panelShift: Math.round(spLg * motion)
     // The one big move (APP-176): a task marked done folds into a bar where
     // its card stood, then lays itself on the stack over the Done column,
     // like a bar in the heap mark. One curve (easeEnter) for both halves;

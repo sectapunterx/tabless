@@ -38,7 +38,6 @@ QQC.Dialog {
     title: I18n.t(dialog.scan ? "branchTodos.scan" : "git.work.branch")
     QQC.Overlay.modal: ModalScrim {}
     PopupArrival { popup: dialog }
-    GitContextDialog {}
     background: ModalSurface {}
     header: DialogHeader { text: dialog.title }
 
@@ -89,24 +88,24 @@ QQC.Dialog {
         dialog.remember();
         if (!dialog.submitted && dialog.request.token) AppController.cancelGitWork(dialog.request.token);
     }
+    function showFor(context) {
+        if (context.owner !== AppController.activeProfileId) return;
+        dialog.remember();
+        dialog.draftKey = "";
+        dialog.submitted = false;
+        dialog.request = context;
+        const saved = dialog.locations[dialog.taskAddress()];
+        const selected = context.suggested || saved || "";
+        const initial = context.choices.findIndex(item => item.repoPath === selected);
+        repoPicker.currentIndex = initial;
+        dialog.open();
+        dialog.inspect(initial);
+        if (initial < 0) repoPicker.forceActiveFocus();
+        else nameField.forceActiveFocus();
+    }
     Connections {
         target: AppController
         function onActiveProfileChanged() { dialog.close(); }
-        function onGitWorkRequested(context) {
-            if (context.owner !== AppController.activeProfileId) return;
-            dialog.remember();
-            dialog.draftKey = "";
-            dialog.submitted = false;
-            dialog.request = context;
-            const saved = dialog.locations[dialog.taskAddress()];
-            const selected = context.suggested || saved || "";
-            const initial = context.choices.findIndex(item => item.repoPath === selected);
-            repoPicker.currentIndex = initial;
-            dialog.open();
-            dialog.inspect(initial);
-            if (initial < 0) repoPicker.forceActiveFocus();
-            else nameField.forceActiveFocus();
-        }
         function onGitTreeReviewed(token, repo, snapshot) {
             if (!dialog.visible || token !== dialog.request.token || repo !== dialog.path
                     || dialog.request.owner !== AppController.activeProfileId) return;

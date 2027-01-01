@@ -18,6 +18,7 @@
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QThread>
 
 #include <gtest/gtest.h>
 
@@ -35,6 +36,7 @@ bool waitUntil(const std::function<bool()>& pred, int ms = 20000) {
   t.start();
   while(!pred() && t.elapsed() < ms) {
     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    QThread::msleep(5);
   }
   return pred();
 }
@@ -1160,7 +1162,7 @@ TEST_F(FakeSshServer, WorkingTreeDiffIncludesIndexAndLocalEditsWithoutStaleCommi
 }
 
 TEST(GitWatcher, OriginAndUpstreamCanAppearInEitherOrderInTheCommonConfig) {
-  QTemporaryDir dir;
+  const QTemporaryDir dir;
   ASSERT_TRUE(dir.isValid());
   const QByteArray origin = "[remote \"origin\"]\n  pushurl = ignored\n  url = ssh://git@corporate.example/repo\n  url = second\n";
   const QByteArray branch = "[branch \"topic/7\"]\n  remote = review\n  merge = refs/heads/release/v1\n";
@@ -1180,13 +1182,20 @@ TEST_F(FakeSshServer, SharedConfigStaysWatchedAfterRemovingTheMainCheckout) {
   ASSERT_EQ(runGit({"config", "branch.second.merge", "refs/heads/main"}), 0);
   GitWatcher watcher;
   watcher.setPrFetchEnabled(false);
-  watcher.setWatchedRepos({repo, linked});
+#ifdef Q_OS_UNIX
+  const auto checkout = dir.filePath("checkout-alias");
+  ASSERT_TRUE(QFile::link(repo, checkout));
+#else
+  const auto checkout = repo;
+#endif
+  watcher.setWatchedRepos({checkout, linked});
   const auto upstream = [&] {
     return watcher.snapshot().value(linked).toMap().value("upstream").toString();
   };
   ASSERT_EQ(upstream(), "origin/main");
   watcher.setWatchedRepos({linked});
   for(const auto& target : {QStringLiteral("release/1"), QStringLiteral("main")}) {
+    SCOPED_TRACE(target.toStdString());
     ASSERT_EQ(runGit({"config", "branch.second.merge", "refs/heads/" + target}), 0);
     ASSERT_TRUE(waitUntil([&] {
       return upstream() == "origin/" + target;

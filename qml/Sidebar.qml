@@ -38,9 +38,12 @@ Rectangle {
     readonly property bool shortFrame: root.height < Theme.px(735)
     // implicitWidth, not width: a Layout writes width itself.
     implicitWidth: root.dragging ? root._dragPreview : expanded ? expandedWidth : collapsedWidth
+    // On laptops a document automatically folds the rail. Moving the
+    // layout on every frame rewraps the editor and every visible card.
+    property bool animateWidth: true
     Behavior on implicitWidth {
-        enabled: !root.dragging
-        NumberAnimation { duration: Theme.durMove; easing.type: Theme.easeEnter }
+        enabled: root.animateWidth && !root.dragging
+        NumberAnimation { duration: Theme.durPop; easing.type: Theme.easeEnter }
     }
     clip: true
 

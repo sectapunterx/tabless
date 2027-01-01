@@ -39,8 +39,9 @@ TestCase {
         wait(2200);
         compare(AppController.currentView, "today");
         verify(!tc.win._boardItem && !tc.win._listItem);
-        for (const name of ["task-doc", "event-panel", "ws-element-inspector", "notes-list-pane"])
-            verify(!findChild(tc.win.contentItem, name), name + " constructed before use");
+        for (const name of ["task-doc", "event-panel", "ws-element-inspector", "notes-list-pane",
+                            "first-run", "ci-popover", "git-context", "git-work-dialog"])
+            verify(!findChild(tc.win, name), name + " constructed before use");
     }
 
     function cleanupTestCase() {
@@ -81,6 +82,23 @@ TestCase {
             tc.win.taskDoc?.close();
             AppController.deleteTask(d.id);
         }
+    }
+
+    function test_git_requests_load_only_the_requested_form() {
+        const request = { owner: AppController.activeProfileId, token: "no-worktree", choices: [] };
+        AppController.gitContextRequested(request);
+        const context = findChild(tc.win, "git-context");
+        verify(!!context);
+        tryCompare(context, "opened", true);
+        verify(!findChild(tc.win, "git-work-dialog"));
+        context.close();
+        tryCompare(context, "visible", false);
+        AppController.gitWorkRequested(request);
+        const work = findChild(tc.win, "git-work-dialog");
+        verify(!!work);
+        tryCompare(work, "opened", true);
+        work.close();
+        tryCompare(work, "visible", false);
     }
 
     // The three that hold state the user would notice losing.

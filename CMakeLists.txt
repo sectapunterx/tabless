@@ -535,6 +535,7 @@ qt_add_qml_module(heap_core
         qml/JiraCreateOptions.qml
         qml/TrackerFormFields.qml
         qml/CiPopover.qml
+        qml/CiPopoverHost.qml
         qml/TaskOwnersPanel.qml
         qml/TaskThreadsPanel.qml
         qml/MrDots.qml
