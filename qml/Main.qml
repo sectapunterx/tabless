@@ -759,6 +759,12 @@ ApplicationWindow {
         Component.onCompleted: {
             const tt = ToolTip.toolTip;
             if (!tt) return;
+            // A row or the whole window can disappear with its hint open.
+            // Read the anchor once. Qt can detach it during popup teardown.
+            tt.x = Qt.binding(() => {
+                const anchor = tt.parent;
+                return ((anchor?.width ?? tt.implicitWidth) - tt.implicitWidth) / 2;
+            });
             tt.background = win._tipSurface;
             tt.contentItem = win._tipText;
             tt.padding = Qt.binding(() => Theme.spMd);
@@ -2870,7 +2876,8 @@ ApplicationWindow {
     function openTaskNote(id, profile, hit) {
         if (!id || profile !== AppController.activeProfileId) return;
         const task = AppController.taskById(id);
-        if (task.id !== id || (hit && (hit.provider !== task.externalProvider || hit.url !== task.externalUrl))) {
+        if (task.id !== id || (hit && (hit.provider !== task.externalProvider || hit.url !== task.externalUrl
+                || (hit.externalKey !== undefined && hit.externalKey !== task.externalKey)))) {
             win.notice(I18n.t("notes.link.noTask").arg(id), "warning");
             return;
         }

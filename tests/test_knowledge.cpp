@@ -76,6 +76,35 @@ TEST_F(KnowledgeTest, WikiTargetsAreTaskChipsOrMissing) {
   EXPECT_EQ(t.value("Gone note").toMap().value("kind").toString(), QStringLiteral("missing"));
 }
 
+TEST_F(KnowledgeTest, NotesShowTheTicketKeyAndDistinguishJiraInstallationsWithoutChangingTheTarget) {
+  AppController app;
+  const QString note = app.newNote("Retry plan");
+  auto alpha = makeTask("INT-11", "prog", "See [[Retry plan]]");
+  auto beta = makeTask("INT-12", "todo");
+  alpha.externalProvider = beta.externalProvider = "jira";
+  alpha.externalId = beta.externalId = "PAY-491";
+  alpha.externalUrl = "https://jira.example.invalid/alpha/browse/PAY-491";
+  beta.externalUrl = "https://jira.example.invalid/beta/browse/PAY-491";
+  app.tasks()->reset({alpha, beta});
+  const auto choices = app.noteTaskRefs("PAY-491");
+  ASSERT_EQ(choices.size(), 2);
+  for(const auto& choice : choices) {
+    const auto row = choice.toMap();
+    EXPECT_EQ(row["displayKey"].toString(), "PAY-491");
+    EXPECT_TRUE(row["ambiguous"].toBool());
+    EXPECT_EQ(row["site"].toString(), row["id"].toString() == alpha.id ? "jira.example.invalid/alpha" : "jira.example.invalid/beta");
+  }
+  const auto single = app.noteTaskRefs("INT-12");
+  ASSERT_EQ(single.size(), 1);
+  EXPECT_EQ(single.front().toMap()["displayKey"].toString(), "PAY-491");
+  EXPECT_FALSE(single.front().toMap()["ambiguous"].toBool());
+  EXPECT_EQ(single.front().toMap()["id"].toString(), beta.id);
+  const auto backlinks = app.tasksLinkingToNote(note);
+  ASSERT_EQ(backlinks.size(), 1);
+  EXPECT_EQ(backlinks.front().toMap()["id"].toString(), alpha.id);
+  EXPECT_EQ(backlinks.front().toMap()["displayKey"].toString(), alpha.externalId);
+}
+
 // A task that links the note by its title is a backlink of the note.
 TEST_F(KnowledgeTest, TasksLinkingTheNoteAreBacklinks) {
   AppController app;

@@ -3741,13 +3741,16 @@ QVariantList AppController::noteTaskTargets(const QStringList& keys) const {
           }
           break;
         }
+        const auto site = heap::local::IssueIndex::siteLabel(t.externalProvider, t.externalUrl);
         QStringList context;
-        for(const auto& part : {name, t.externalProvider, QUrl(t.externalUrl).host(), t.externalMeta.project, status}) {
+        for(const auto& part : {name, t.externalProvider, site, t.externalMeta.project, status}) {
           if(!part.isEmpty()) {
             context << part;
           }
         }
         found[key].append(QVariantMap{{"key", key},
+                                      {"displayKey", displayTicketKey(t)},
+                                      {"site", site},
                                       {"id", t.id},
                                       {"title", t.title},
                                       {"status", t.status},
@@ -3782,6 +3785,12 @@ QVariantList AppController::noteTaskTargets(const QStringList& keys) const {
     });
     if(exact != choices.cend()) {
       out << *exact;
+    } else if(choices.size() > 1) {
+      for(const auto& choice : choices) {
+        auto row = choice.toMap();
+        row["ambiguous"] = true;
+        out << row;
+      }
     } else {
       out += choices;
     }
@@ -3863,7 +3872,7 @@ QVariantList AppController::tasksLinkingToNote(const QString& noteId) const {
   IncomingNoteLinks links{noteId, m_notes.items(), *m_taskReadCache};
   for(const Task& t : m_tasks.items()) {
     if(links.inTask(t, false)) {
-      out.append(QVariantMap{{"id", t.id}, {"title", t.title}});
+      out.append(QVariantMap{{"id", t.id}, {"displayKey", displayTicketKey(t)}, {"title", t.title}});
     }
   }
   return out;

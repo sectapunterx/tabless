@@ -647,6 +647,8 @@ qt_add_qml_module(heap_core
         qml/ExitGuard.qml
         qml/GitSyncReview.qml
         qml/TaskDocument.qml
+        qml/TaskTextBuffer.qml
+        qml/TaskNotePane.qml
         qml/TaskFormDraft.js
         qml/WaitingQuestion.qml
         # The local layer in the document and on the card (APP-236…241, 251).
@@ -731,6 +733,7 @@ qt_add_qml_module(heap_core
         qml/KeyCheatSheet.qml
         qml/KeyPendingBar.qml
         qml/NotesView.qml
+        qml/NoteToolButton.qml
         qml/DocsHeader.qml
         qml/DocsPageDraft.qml
         qml/NoteSwitcher.qml

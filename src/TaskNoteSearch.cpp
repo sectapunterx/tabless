@@ -1,10 +1,10 @@
 #include "TaskNoteSearch.h"
 
+#include "local/IssueIndex.h"
 #include "notes/FindMatches.h"
 
 #include <QPromise>
 #include <QThreadPool>
-#include <QUrl>
 
 #include <algorithm>
 #include <memory>
@@ -18,8 +18,16 @@ struct Entry {
   QString body;
   QString provider;
   QString url;
+  QString externalKey;
   bool archived;
 };
+
+QString compactKey(const Entry& entry) {
+  if(entry.provider == "github" || entry.provider == "gitlab") {
+    return entry.key.section(QLatin1Char('/'), -1);
+  }
+  return entry.key;
+}
 
 // Keep source offsets in UTF-16. The editor normalizes CRLF, so navigate
 // by line and column and verify the actual word once the card has opened.
@@ -50,8 +58,16 @@ QVariantList results(const QVector<Entry>& entries, const QString& profile, cons
     words.emplaceBack().reset(term, Qt::CaseInsensitive);
   }
   QHash<QString, int> counts;
+  QHash<QString, int> compactCounts;
+  QHash<QPair<QString, QString>, int> perInstance;
   for(const Entry& entry : entries) {
     ++counts[entry.key];
+    ++compactCounts[compactKey(entry)];
+  }
+  for(const Entry& entry : entries) {
+    if(counts.value(entry.key) > 1) {
+      ++perInstance[{entry.key, heap::local::IssueIndex::siteLabel(entry.provider, entry.url)}];
+    }
   }
   QVariantList rows;
   for(const Entry& entry : entries) {
@@ -61,14 +77,22 @@ QVariantList results(const QVector<Entry>& entries, const QString& profile, cons
     if(QStringView(entry.body).trimmed().isEmpty()) {
       continue;
     }
-    const QString host = QUrl(entry.url).host();
+    const QString host =
+        words.isEmpty() && counts.value(entry.key) == 1 ? QString() : heap::local::IssueIndex::siteLabel(entry.provider, entry.url);
     qsizetype at = -1;
     qsizetype length = 0;
+    qsizetype titleAt = -1;
+    qsizetype titleLength = 0;
     const bool matches = std::all_of(words.cbegin(), words.cend(), [&](const auto& word) {
       const auto pos = word.indexIn(entry.body);
       if(pos < 0) {
-        return word.indexIn(entry.title) >= 0 || word.indexIn(entry.key) >= 0 || word.indexIn(entry.id) >= 0 ||
-               word.indexIn(entry.provider) >= 0 || word.indexIn(host) >= 0;
+        const auto titlePos = word.indexIn(entry.title);
+        if(titlePos >= 0 && titleAt < 0) {
+          titleAt = titlePos;
+          titleLength = word.size();
+        }
+        return titlePos >= 0 || word.indexIn(entry.key) >= 0 || word.indexIn(entry.id) >= 0 || word.indexIn(entry.provider) >= 0 ||
+               word.indexIn(host) >= 0;
       }
       if(at < 0) {
         at = pos;
@@ -86,9 +110,17 @@ QVariantList results(const QVector<Entry>& entries, const QString& profile, cons
                     {"title", entry.title},
                     {"provider", entry.provider},
                     {"url", entry.url},
+                    {"externalKey", entry.externalKey},
                     {"archived", entry.archived}};
+    const QString brief = compactKey(entry);
+    if(brief != entry.key && compactCounts.value(brief) == 1) {
+      row["shortKey"] = brief;
+    }
+    if(titleAt >= 0) {
+      row["titleHit"] = entry.title.mid(titleAt, titleLength);
+    }
     if(counts.value(entry.key) > 1) {
-      row["instance"] = host.isEmpty() ? entry.id : host;
+      row["instance"] = host.isEmpty() || perInstance.value({entry.key, host}) > 1 ? entry.id : host;
     }
     if(at >= 0) {
       addMatch(row, entry.body, at, length);
@@ -127,7 +159,8 @@ void TaskNoteSearch::search(TaskModel* tasks, const QString& profile, const QStr
     for(const Task& t : tasks->items()) {
       if(!t.local.notes.isEmpty()) {
         const auto key = displayTicketKey(t);
-        entries.append({t.id, key.isEmpty() ? t.id : key, t.title, t.local.notes, t.externalProvider, t.externalUrl, t.archived});
+        entries.append(
+            {t.id, key.isEmpty() ? t.id : key, t.title, t.local.notes, t.externalProvider, t.externalUrl, externalKeyOf(t), t.archived});
       }
     }
   }

@@ -52,6 +52,13 @@ QVariantMap AppController::saveTaskDocumentText(const QString& profileId, const 
   Task task = row >= 0 ? m_tasks.items().at(row) : Task();
   const bool sameTarget = row >= 0 && task.externalProvider == edit.value("provider").toString() &&
                           task.externalUrl == edit.value("url").toString() && externalKeyOf(task) == edit.value("externalKey").toString();
+  // Deleting from Notes is conditional on the exact text the reader saw.
+  // A stale delete must not erase a later edit or create an empty recovery note.
+  const bool removeNotes = edit.value("removeNotes").toBool();
+  if(removeNotes && (!sameTarget || titleEdited || descriptionEdited || !notesEdited || !edit.value("notes").toString().isEmpty() ||
+                     task.local.notes.trimmed().isEmpty() || task.local.notes != edit.value("beforeNotes").toString())) {
+    return {{"stale", true}};
+  }
   // A concurrent edit of one field must not displace a clean edit of
   // another. Tracker descriptions go through the separate review flow.
   QStringList conflicts;
@@ -75,9 +82,12 @@ QVariantMap AppController::saveTaskDocumentText(const QString& profileId, const 
     apply("notes", "beforeNotes", task.local.notes, true);
   }
   if(changed) {
-    const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
+    const UndoScope scope(this, tr_(removeNotes ? "notes.taskNoteRestored" : "task.editUndone").arg(displayKey(id)));
     m_tasks.upsert(task);
     scheduleSave();
+    if(removeNotes) {
+      emit undoableToast(tr_("notes.taskNoteDeleted").arg(displayKey(id)), 8);
+    }
   }
   if(conflicts.isEmpty()) {
     return {{"saved", true}};

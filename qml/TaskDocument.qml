@@ -1066,10 +1066,7 @@ FocusScope {
             edit.beforeDescription = body.savedText;
             edit.description = body.rawText;
         }
-        if (personalNotes.dirty) {
-            edit.beforeNotes = personalNotes.savedText;
-            edit.notes = personalNotes.rawText;
-        }
+        personalNotes.writeNote(edit);
 
         const result = AppController.saveTaskDocumentText(root._profileId, root.taskId, edit);
         if (result.recovered) {
@@ -4483,37 +4480,15 @@ FocusScope {
         }
     }
 
-    component TaskText: MdBlockEditor {
+    component TaskText: TaskTextBuffer {
         id: textArea
-        property string savedText: ""
-        property bool dirty: false
-
-        function acceptText(value: string) {
-            savedText = value;
-            dirty = false;
-        }
-        function resetText(value: string) {
-            textArea.acceptText(value);
-            textArea.load(value);
-            textArea.caretToEnd();
-        }
-        function refreshText(value: string) {
-            if (value === savedText || dirty || editor.inputMethodComposing || editor.text !== source.text) return;
-            savedText = value;
-            if (rawText !== value) textArea.loadAtCaret(value);
-        }
-
+        loading: root._loading
         scrolls: false
         clip: true
         tailRoom: false
         ghostCaret: docFocus.activeFocus && textArea === root._currentText && textArea.source.length > 0
-        noteType: true
-        headingRules: false
-        wikiTargets: AppController.wikiTargets(textArea.source.text, false)
         wholeDocument: true
-        rich: true
-        onEdited: if (!root._loading) {
-            dirty = rawText !== savedText;
+        onModified: {
             if (dirty) root._visit(textArea === personalNotes ? "notes" : "body");
             saveTimer.restart();
         }

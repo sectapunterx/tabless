@@ -72,6 +72,13 @@ class IssueIndex {
     return url.toString(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment);
   }
 
+  // Human-readable disambiguation only. Keep the full task address for actions.
+  static QString siteLabel(const QString& provider, const QString& raw) {
+    QUrl url(provider == "jira" ? site(raw) : raw);
+    url.setUserInfo({});
+    return url.authority() + (provider == "jira" ? url.path() : QString());
+  }
+
  private:
   static QString address(const QString& provider, const QString& key, const QString& site) {
     if(provider.isEmpty() || key.isEmpty()) {

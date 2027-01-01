@@ -454,6 +454,19 @@ follows it. `U` on the note takes back the note's own last edit, then only
 what was done to notes and pages; a change made on another screen is
 `Ctrl+Z`'s.
 
+### Task notes
+
+Open **Notes → Task notes** to search by text, title or ticket ID. Use
+`↑` and `↓` to read notes without leaving the list. `Enter` edits the
+selected note. When searching, it jumps to the matching words.
+`Esc` returns to the list, clears an active search, then returns to all notes.
+
+Hover a row to read a longer preview. Its trash button removes just that
+note without opening the task. Right-click for more actions. With the
+list focused, `Ctrl+C` copies the selected note and `Delete` removes it.
+Use **Undo** to restore it. Choose
+**Open task** for the description, checklist and other task details.
+
 ## Notes and doc page editor
 
 With the cursor in a Markdown editor, `Ctrl+K` inserts a link. Use `Ctrl+P`
