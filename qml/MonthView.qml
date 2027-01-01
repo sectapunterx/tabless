@@ -119,11 +119,10 @@ Item {
         const len = new Date(anchorDate.getFullYear(), anchorDate.getMonth() + 1, 0).getDate();
         return Math.ceil((lead + len) / 7);
     }
-    readonly property date gridStart: {
-        if (mode === "month")
-            return startOfWeek(new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1));
-        return startOfWeek(anchorDate);
-    }
+    // As in WeekView, moving within the displayed range only moves the cursor.
+    readonly property real _gridStartMs: startOfWeek(mode === "month"
+        ? new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1) : anchorDate).getTime()
+    readonly property date gridStart: new Date(root._gridStartMs)
     readonly property int anchorMonth: anchorDate.getMonth()
 
     function buildCells() {

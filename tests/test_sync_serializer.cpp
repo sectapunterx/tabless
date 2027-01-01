@@ -125,8 +125,9 @@ TEST(SyncSerializer, MergeObjectsMatchTheWireFormatAndValidation) {
   EXPECT_EQ(object.value("tasks").toArray(), SyncSerializer::sortedById(tasks));
   const auto direct = SyncSerializer::profileFromJson(object);
   const auto parsed = SyncSerializer::deserializeProfile(bytes);
-  ASSERT_TRUE(direct.has_value());
-  ASSERT_TRUE(parsed.has_value());
+  if(!direct || !parsed) {
+    FAIL() << "both the JSON object and its wire representation must decode";
+  }
   EXPECT_EQ(SyncSerializer::serializeProfile(*direct), SyncSerializer::serializeProfile(*parsed));
   EXPECT_EQ(direct->tasks.constLast().extra.value("unknown"), p.tasks.constFirst().extra.value("unknown"));
 

@@ -2213,7 +2213,7 @@ Item {
                                 // immediately. Build cards only after restoring the
                                 // initial filters and folds, then keep the model
                                 // attached so another fold preserves scroll and DnD.
-                                readonly property bool needsCards: root._filtersReady && !!col.board && !col.folded
+                                readonly property bool needsCards: !!col.board && col.board._filtersReady && !col.folded
                                 onNeedsCardsChanged: if (bodyFlick.needsCards && !bodyFlick.model) bodyFlick.model = colFilter
                                 // A card that comes into the column fades in
                                 // and the cards around a change close up

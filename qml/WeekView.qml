@@ -553,11 +553,12 @@ Item {
         function onModelReset()   { eventTick.bump() }
     }
 
-    // A typed date stays equal when the cursor moves within this week.
-    // Changing the selected column alone must not expand events again.
-    readonly property date weekStart: root.dayZoom
-        ? new Date(root.anchorDate.getFullYear(), root.anchorDate.getMonth(), root.anchorDate.getDate())
-        : startOfWeek(root.anchorDate)
+    // Compare the local start instant before publishing a new Date to
+    // dependents. Moving between columns never changes the event range.
+    readonly property real _weekStartMs: root.dayZoom
+        ? new Date(root.anchorDate.getFullYear(), root.anchorDate.getMonth(), root.anchorDate.getDate()).getTime()
+        : startOfWeek(root.anchorDate).getTime()
+    readonly property date weekStart: new Date(root._weekStartMs)
 
     // Every event in the model, in the shape Segments.js reads. Its own
     // binding rather than a local inside buildDays(), because the all-day strip

@@ -113,15 +113,26 @@ TestCase {
         verify(grid.days === dayRows, "the hidden day never expanded to a week");
 
         const monthRows = month.cells;
+        const next = new Date(2031, 5, 19);
+        AppController.selectedDate = next;
+        verify(sameDay(month.anchorDate, next));
+        verify(month.cells === monthRows, "moving within a month reuses its cells");
+        AppController.selectedDate = later;
         lens.zoom = "week";
         compare(lens.calendarView, grid);
         verify(grid.days.some(d => sameDay(d.date, later)));
         compare(grid.searchText, "api");
         verify(grid.showArchived);
+        const spans = grid.spans;
+        const eventDays = grid.eventDays;
         const weekRows = grid.days;
-        AppController.selectedDate = new Date(2031, 5, 19);
+        AppController.selectedDate = next;
+        verify(sameDay(grid.anchorDate, next));
+        verify(grid.spans === spans, "moving within a week skips occurrence expansion");
+        verify(grid.eventDays === eventDays, "moving within a week keeps its event columns");
         verify(grid.days === weekRows, "moving within a week reuses its events");
         AppController.selectedDate = tc.wed;
+        verify(grid.spans !== spans, "moving to a different week expands the new range");
         lens.searchText = "";
         verify(grid.days.some(d => sameDay(d.date, tc.wed)));
         verify(month.cells === monthRows);

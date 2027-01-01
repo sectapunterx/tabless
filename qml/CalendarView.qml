@@ -68,8 +68,10 @@ Item {
     // Keep each visited grid and its scroll position, but only give new
     // dates and filters to the grid in use. In particular leaving Day for
     // Month must not build seven days in the hidden grid.
+    // Moving the cursor must not republish layers and priority filters:
+    // reevaluating those var bindings can invalidate every cell on Qt 6.9.
     readonly property var _inputs: ({
-        zoom: root.zoom, date: AppController.selectedDate, today: AppController.today,
+        zoom: root.zoom, today: AppController.today,
         search: root.searchText, priorities: root.prioritiesFilter,
         archived: root.showArchived, layers: Theme.calendarLayers
     })
@@ -78,7 +80,9 @@ Item {
         anchors.fill: parent
         active: false
         property var inputs
+        property date day
         function activate(snapshot: var) {
+            day = AppController.selectedDate;
             if (inputs !== snapshot) inputs = snapshot;
             if (!active) active = true;
         }
@@ -100,6 +104,11 @@ Item {
     Connections {
         target: AppController
         function onActiveProfileChanged() { tray.armedId = ""; }
+        function onSelectedDateChanged() {
+            if (!root._ready || !root.activeView) return;
+            if (root.zoom === "month") monthLoader.day = AppController.selectedDate;
+            else gridLoader.day = AppController.selectedDate;
+        }
     }
 
     // The sprints ending inside the grid's range: the week (or day) from its
@@ -400,7 +409,7 @@ Item {
             activeView: root.activeView && root.zoom !== "month"
             chrome: false
             zoom: gridLoader.inputs.zoom
-            anchorDate: gridLoader.inputs.date
+            anchorDate: gridLoader.day
             filterDay: gridLoader.inputs.today
             searchText: gridLoader.inputs.search
             prioritiesFilter: gridLoader.inputs.priorities
@@ -428,7 +437,7 @@ Item {
         MonthView {
             activeView: root.activeView && root.zoom === "month"
             chrome: false
-            anchorDate: monthLoader.inputs.date
+            anchorDate: monthLoader.day
             filterDay: monthLoader.inputs.today
             searchText: monthLoader.inputs.search
             prioritiesFilter: monthLoader.inputs.priorities
