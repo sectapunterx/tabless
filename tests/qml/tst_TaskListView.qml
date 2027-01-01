@@ -599,6 +599,47 @@ TestCase {
         add({ id: "TLV-6", title: "tlvs b", status: "todo" });
         const l = makeList("tlvs", "status");
         compare(groups(l), ["status:todo", "status:review"]);
+        const view = findChild(l, "task-list");
+        waitForRendering(l);
+        verify(!findChild(l, "related-issue-dialog"));
+        const checkRows = () => {
+            for (let i = 0; i < view.count; ++i) {
+                const row = view.itemAtIndex(i);
+                verify(!!row && row.height > 0);
+                compare(!!findChild(row, "list-group-toggle"), row.isGroup);
+                compare(!!findChild(row, "list-row"), !row.isGroup);
+            }
+        };
+        checkRows();
+        l.groupBy = "flat";
+        l.flushPendingSearch();
+        tryCompare(view, "count", 2);
+        waitForRendering(l);
+        checkRows();
+        l.groupBy = "status";
+        l.flushPendingSearch();
+        tryCompare(view, "count", 4);
+        waitForRendering(l);
+        checkRows();
+    }
+
+    function test_list_builds_dependency_actions_only_for_linked_rows() {
+        const a = add({ id: "TLV-DEP-1", title: "ListLinkProbe first" });
+        const b = add({ id: "TLV-DEP-2", title: "ListLinkProbe second" });
+        const c = add({ id: "TLV-DEP-3", title: "ListLinkProbe unrelated" });
+        const list = makeList("ListLinkProbe", "flat");
+        const view = findChild(list, "task-list");
+        const matches = (id, linked) => {
+            const row = view.itemAtIndex(list._indexOfTask(id));
+            if (!row || row.taskId !== id) return false;
+            const action = findChild(row, "list-dependencies");
+            return linked ? !!action && action.visible && action.height > 0 : !action;
+        };
+        tryVerify(() => matches(a, false) && matches(b, false) && matches(c, false));
+        verify(AppController.addBlockLink(a, b, true));
+        tryVerify(() => matches(a, true) && matches(b, true) && matches(c, false));
+        AppController.removeBlockLink(a, b);
+        tryVerify(() => matches(a, false) && matches(b, false) && matches(c, false));
     }
 
     function test_j_k_v_and_done_on_the_selection() {

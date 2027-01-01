@@ -213,7 +213,10 @@ Rectangle {
         const hideAddress = r.kind === "ref" && (what.length > 92 || /[?#@]/.test(what));
         AppController.showToast(hideAddress ? I18n.t("docs.addressCopied") : I18n.t("docs.toast.copied").arg(what));
     }
-    function editItem(kind, data) { docDialog.openFor(kind, data); }
+    function editItem(kind, data) {
+        if (!root._docDialog) root._docDialog = root._docDialogFactory.createObject(root);
+        root._docDialog.openFor(kind, data);
+    }
 
     // Never use the position alone as the identity of a saved draft,
     // a palette result or the snippet on screen. Parsing is shared with
@@ -395,11 +398,12 @@ Rectangle {
     function newPage() { root.createPageRequested(""); }
     property bool addingLink: false
     readonly property bool linkDirty: root.addingLink && (address.text.length > 0 || linkTitle.text.length > 0)
-    readonly property bool docsDirty: root.linkDirty || (docDialog.visible && docDialog.dirty)
+    readonly property bool docsDirty: root.linkDirty || (!!root._docDialog && root._docDialog.dirty)
     function snapshotDrafts() {
         return {
             link: root.linkDirty ? [address.text, linkTitle.text] : null,
-            dialog: docDialog.dirty ? { kind: docDialog.kind, at: docDialog.at, fields: docDialog.fields() } : null
+            dialog: root._docDialog && root._docDialog.dirty
+                ? { kind: root._docDialog.kind, at: root._docDialog.at, fields: root._docDialog.fields() } : null
         };
     }
     function restoreDrafts(state) {
@@ -409,21 +413,17 @@ Rectangle {
             linkTitle.text = state.link[1];
         }
         if (state.dialog) {
-            docDialog.openFor(state.dialog.kind, state.dialog.at);
-            const fields = JSON.parse(state.dialog.fields);
-            f1.text = fields[0];
-            f2.text = fields[1];
-            f3.text = fields[2];
-            codeArea.text = fields[3];
+            root.editItem(state.dialog.kind, state.dialog.at);
+            root._docDialog.restoreFields(JSON.parse(state.dialog.fields));
         }
     }
     function resetDrafts() {
         discard.close();
-        docDialog.close();
+        root._docDialog?.close();
         removeBranch.close();
-        renamePopup.close();
-        pageRenamePopup.close();
-        folderPopup.close();
+        root._renamePopup?.close();
+        root._pageRenamePopup?.close();
+        root._folderPopup?.close();
         // A native Save As panel can outlive a profile switch. Never
         // resolve an old id against the newly active workspace.
         noteExportDialog.noteId = "";
@@ -932,8 +932,16 @@ Rectangle {
         const row = m.indexOfId(AppController.activeNoteId);
         if (row < 0) return;
         const idx = m.index(row, 0);
-        renamePopup.openFor(AppController.activeNoteId, String(m.data(idx, m.roleOf("title")) || ""),
-                            String(m.data(idx, m.roleOf("folder")) || ""));
+        root.renameNote(AppController.activeNoteId, String(m.data(idx, m.roleOf("title")) || ""),
+                        String(m.data(idx, m.roleOf("folder")) || ""));
+    }
+    function renameNote(id, title, folder) {
+        if (!root._renamePopup) root._renamePopup = root._renamePopupFactory.createObject(root);
+        root._renamePopup.openFor(id, title, folder);
+    }
+    function renameFolder(folder) {
+        if (!root._folderPopup) root._folderPopup = root._folderPopupFactory.createObject(root);
+        root._folderPopup.openFor(folder);
     }
     // F2 over a doc page renames the page, not the note behind it
     // (IDIOT-KNOW-4).
@@ -941,10 +949,17 @@ Rectangle {
         const m = AppController.docPages;
         const row = m.indexOfId(id);
         if (row < 0) return;
-        pageRenamePopup.openFor(id, String(m.data(m.index(row, 0), m.roleOf("title")) || ""));
+        if (!root._pageRenamePopup) root._pageRenamePopup = root._pageRenamePopupFactory.createObject(root);
+        root._pageRenamePopup.openFor(id, String(m.data(m.index(row, 0), m.roleOf("title")) || ""));
     }
     function takeFocus() { list.forceActiveFocus(); }
     readonly property bool listFocused: list.activeFocus
+    // Build the action list on the first click or Menu key. The delegate
+    // owns it, so a row leaving the model also retires its open actions.
+    function menuFor(row) {
+        if (!row.menu) row.menu = row.menuComponent.createObject(row);
+        return row.menu;
+    }
     function openCursorMenu() {
         if (!root.visible) return;
         // In Docs, arrows select without opening. Keep this explicit choice
@@ -1427,13 +1442,13 @@ Rectangle {
             objectName: "knowledge-new-snippet"
             visible: root.docs && root.docTab === "snippet"
             text: I18n.t("knowledge.snippet.new")
-            onClicked: docDialog.openFor("snippet", ({ idx: -1 }))
+            onClicked: root.editItem("snippet", ({ idx: -1 }))
         }
         PillButton {
             objectName: "knowledge-new-contact"
             visible: root.docs && root.docTab === "contact"
             text: I18n.t("knowledge.contact.new")
-            onClicked: docDialog.openFor("contact", ({ idx: -1 }))
+            onClicked: root.editItem("contact", ({ idx: -1 }))
         }
 
         Rectangle {
@@ -1929,17 +1944,17 @@ Rectangle {
                     }
                     // A folder header is the folder: right-click renames it or
                     // removes it (its notes move up a level, none are lost).
+                    property AppMenu menu: null
                     MouseArea {
                         anchors.fill: parent
                         enabled: (headerItem.rowData.folder || "").length > 0
                         acceptedButtons: Qt.RightButton
-                        onClicked: folderMenu.popup()
+                        onClicked: root.menuFor(headerItem).popup()
                     }
-                    AppMenu {
-                        id: folderMenu
+                    readonly property Component menuComponent: AppMenu {
                         AppMenuItem {
                             text: I18n.t("notes.folder.rename")
-                            onTriggered: folderPopup.openFor(headerItem.rowData.folder)
+                            onTriggered: root.renameFolder(headerItem.rowData.folder)
                         }
                         AppMenuSeparator {}
                         AppMenuItem {
@@ -1971,7 +1986,8 @@ Rectangle {
                     radius: Theme.radiusMd
                     color: current ? Theme.workFill : drowCA.hovered ? Theme.surfaceCardHover : "transparent"
                     border.color: current ? Theme.workEdge : "transparent"
-                    function openMenu() { docMenu.popup(drow, Theme.spXl, drow.height / 2); }
+                    property AppMenu menu: null
+                    function openMenu() { root.menuFor(drow).popup(drow, Theme.spXl, drow.height / 2); }
                     FocusRing {
                         visible: list.activeFocus && list.currentItem === drow.parent
                         anchors.margins: Theme.spXs
@@ -2143,10 +2159,9 @@ Rectangle {
                         anchors.fill: parent
                         enabled: drow.rowData.kind !== undefined
                         acceptedButtons: Qt.RightButton
-                        onClicked: docMenu.popup()
+                        onClicked: root.menuFor(drow).popup()
                     }
-                    AppMenu {
-                        id: docMenu
+                    readonly property Component menuComponent: AppMenu {
                         AppMenuItem {
                             objectName: "knowledge-item-open"
                             visible: drow.rowData.kind === "ref"
@@ -2186,7 +2201,7 @@ Rectangle {
                             visible: drow.rowData.kind === "page"
                             height: visible ? implicitHeight : 0
                             text: I18n.t("notes.rename")
-                            onTriggered: pageRenamePopup.openFor(drow.rowData.id, drow.rowData.name || "")
+                            onTriggered: root.renamePage(drow.rowData.id)
                         }
                         AppMenuItem {
                             visible: drow.rowData.kind === "page"
@@ -2200,7 +2215,7 @@ Rectangle {
                             visible: drow.rowData.kind !== "page"
                             height: visible ? implicitHeight : 0
                             text: I18n.t("knowledge.edit")
-                            onTriggered: docDialog.openFor(drow.rowData.kind, drow.rowData)
+                            onTriggered: root.editItem(drow.rowData.kind, drow.rowData)
                         }
                         AppMenuItem {
                             objectName: "knowledge-item-delete"
@@ -2227,7 +2242,8 @@ Rectangle {
                     readonly property string summary: rowData.excerpt || ""
                     height: taskContent.implicitHeight + 2 * Theme.spMd
                     radius: Theme.radiusMd
-                    color: selected ? Theme.workFill : over.hovered || taskMenu.opened ? Theme.panel2 : "transparent"
+                    property AppMenu menu: null
+                    color: selected ? Theme.workFill : over.hovered || entry.menu?.opened ? Theme.panel2 : "transparent"
                     Accessible.role: Accessible.ListItem
                     Accessible.name: summary
                     Accessible.description: caption
@@ -2239,8 +2255,9 @@ Rectangle {
                         list.forceActiveFocus(Qt.OtherFocusReason);
                         root.showTaskNote(rowData, false);
                         if (!root.reader || !root.reader.flush()) return;
-                        taskMenu.expected = root.reader.buffer.savedText;
-                        taskMenu.popup(entry, x, y);
+                        const actions = root.menuFor(entry);
+                        actions.expected = root.reader.buffer.savedText;
+                        actions.popup(entry, x, y);
                     }
                     HoverHandler { id: over }
                     FocusRing {
@@ -2316,7 +2333,7 @@ Rectangle {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        readonly property bool peek: containsMouse && !pressed && !entry.selected && !taskMenu.opened
+                        readonly property bool peek: containsMouse && !pressed && !entry.selected && !entry.menu?.opened
                             && !list.moving && !trashRepeat.running && !!entry.rowData.id
                             && entry.rowData.profile === AppController.activeProfileId
                         onPeekChanged: {
@@ -2363,12 +2380,12 @@ Rectangle {
                         shortcutId: entry.selected && list.activeFocus ? "notes.delete" : ""
                         glyph: "trash"
                         danger: true
-                        visible: over.hovered || taskMenu.opened || focused
+                        visible: over.hovered || entry.menu?.opened || focused
                             || (entry.selected && list.activeFocus && AppController.keyboardNavigation)
                         enabled: root.canClickTrash && (entry.selected || !root.taskSearchBusy)
                         onActivated: root.removeTaskNote(entry.rowData, "", true)
                     }
-                    AppMenu {
+                    readonly property Component menuComponent: AppMenu {
                         id: taskMenu
                         property string expected: ""
                         onClosed: expected = ""
@@ -2438,11 +2455,11 @@ Rectangle {
                     Accessible.name: row.note.title || ""
                     Accessible.selected: row.current
                     Accessible.description: row.detail
-                    readonly property alias menu: rowMenu
+                    property AppMenu menu: null
                     // The row sits in a Loader, the ListView's delegate.
                     readonly property bool listFocused: !!row.parent && !!row.parent.ListView.view
                                                         && row.parent.ListView.view.activeFocus
-                    function openMenu() { rowMenu.popup(row, Theme.spXl, row.height / 2); }
+                    function openMenu() { root.menuFor(row).popup(row, Theme.spXl, row.height / 2); }
                     FocusRing {
                         anchors.margins: 0
                         radius: row.radius
@@ -2538,7 +2555,7 @@ Rectangle {
                             dragGhost.overTitle = "";
                         }
                         onClicked: (mouse) => {
-                            if (mouse.button === Qt.RightButton) rowMenu.popup();
+                            if (mouse.button === Qt.RightButton) root.menuFor(row).popup();
                             else if (root.filter.trim().length) root.openNoteHit(row.note);
                             else root.noteActivated(row.note.id);
                         }
@@ -2578,8 +2595,7 @@ Rectangle {
 
                     // The note's menu (R2-062, sheet X/N-Menus-Other). Merging
                     // stays on drag and drop: a row dropped on another.
-                    AppMenu {
-                        id: rowMenu
+                    readonly property Component menuComponent: AppMenu {
                         objectName: "note-row-menu"
                         AppMenuHeader {
                             text: I18n.t("notes.menu.header").arg(row.note.title || "")
@@ -2599,7 +2615,7 @@ Rectangle {
                             objectName: "note-menu-rename"
                             text: I18n.t("notes.menu.rename")
                             shortcutId: "notes.rename"
-                            onTriggered: renamePopup.openFor(row.note.id, row.note.title, row.note.folder)
+                            onTriggered: root.renameNote(row.note.id, row.note.title, row.note.folder)
                         }
                         AppMenuItem {
                             objectName: "note-menu-copy-link"
@@ -2667,7 +2683,8 @@ Rectangle {
         }
     }
 
-    QQC.Dialog {
+    property var _folderPopup: null
+    readonly property Component _folderPopupFactory: QQC.Dialog {
         PopupArrival { popup: folderPopup }
         id: folderPopup
         objectName: "note-folder-rename"
@@ -2798,7 +2815,8 @@ Rectangle {
     }
 
     // F2 and the page menu rename the selected page.
-    QQC.Dialog {
+    property var _pageRenamePopup: null
+    readonly property Component _pageRenamePopupFactory: QQC.Dialog {
         PopupArrival { popup: pageRenamePopup }
         id: pageRenamePopup
         objectName: "knowledge-page-rename"
@@ -2845,7 +2863,8 @@ Rectangle {
 
     // A snippet (title, language, code), a link (title, ref, URL) or a
     // contact (name, role, Mattermost handle): new or edited, one dialog.
-    QQC.Dialog {
+    property var _docDialog: null
+    readonly property Component _docDialogFactory: QQC.Dialog {
         PopupArrival { popup: docDialog }
         id: docDialog
         objectName: "knowledge-doc-dialog"
@@ -2853,6 +2872,12 @@ Rectangle {
         property string owner: ""
         readonly property bool compact: !!parent && parent.height < Theme.px(580)
         function fields() { return JSON.stringify([f1.text, f2.text, f3.text, codeArea.text]); }
+        function restoreFields(values) {
+            f1.text = values[0];
+            f2.text = values[1];
+            f3.text = values[2];
+            codeArea.text = values[3];
+        }
         readonly property bool dirty: docDialog.visible && docDialog.fields() !== docDialog.initialFields
         function cancelDraft() {
             if (docDialog.dirty) discard.ask(() => docDialog.close());
@@ -3071,7 +3096,8 @@ Rectangle {
 
     // Rename and re-file in one place: they are the same edit as far as the
     // reader is concerned — what this note is called and where it lives.
-    QQC.Dialog {
+    property var _renamePopup: null
+    readonly property Component _renamePopupFactory: QQC.Dialog {
         PopupArrival { popup: renamePopup }
         id: renamePopup
         objectName: "note-rename"

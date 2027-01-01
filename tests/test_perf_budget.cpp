@@ -15,6 +15,7 @@
 
 #include "AppController.h"
 #include "BenchData.h"
+#include "BenchSamples.h"
 #include "PerfBudgets.h"
 #include "StateSerializer.h"
 #include "TaskFilterProxy.h"
@@ -73,7 +74,7 @@ bool gateArmed() {
 
 // Median of `runs` timings of `body`, in ms. `prepare` runs before each timing
 // and is not counted.
-double medianMs(int runs, const std::function<void(int)>& body, const std::function<void(int)>& prepare = {}) {
+double medianMs(const std::string& name, int runs, const std::function<void(int)>& body, const std::function<void(int)>& prepare = {}) {
   std::vector<double> samples;
   samples.reserve(static_cast<size_t>(runs));
   for(int i = 0; i < runs; ++i) {
@@ -85,8 +86,7 @@ double medianMs(int runs, const std::function<void(int)>& body, const std::funct
     body(i);
     samples.push_back(static_cast<double>(timer.nsecsElapsed()) / 1e6);
   }
-  std::ranges::sort(samples);
-  return samples.at(samples.size() / 2);
+  return heap::bench::reportMedianMs(name, samples);
 }
 
 const Budget& budgetFor(const std::string& name) {
@@ -100,11 +100,8 @@ const Budget& budgetFor(const std::string& name) {
   return none;
 }
 
-// A median over its budget is measured again, up to twice, and the best one
-// counts: a real regression is over budget every time, a runner that was busy
-// for a moment is not.
-constexpr int kOverBudgetRetries = 2;
-
+// Repeat an over-budget measurement on a busy runner. The first result
+// remains in the log and counts toward the median of the three batches.
 double measureAgainstBudget(const std::string& name,
                             int runs,
                             const std::function<void(int)>& body,
@@ -115,14 +112,16 @@ double measureAgainstBudget(const std::string& name,
   // 116 of its 120 s and timed out on the 0.9.4 release run. The 10k-task
   // path still runs once, so the sanitizer still sees it.
   if(!gateArmed()) {
-    return medianMs(1, body, prepare);
+    return medianMs(name, 1, body, prepare);
   }
   const double budget = budgetFor(name).budgetMs;
-  double best = medianMs(runs, body, prepare);
-  for(int retry = 0; retry < kOverBudgetRetries && best > budget; ++retry) {
-    best = std::min(best, medianMs(runs, body, prepare));
+  const double first = medianMs(name, runs, body, prepare);
+  if(first <= budget) {
+    return first;
   }
-  return best;
+  const double second = medianMs(name + ".retry1", runs, body, prepare);
+  const double third = medianMs(name + ".retry2", runs, body, prepare);
+  return heap::bench::reportMedianMs(name + ".batches", {first, second, third});
 }
 
 QStringList captureStrings(int n) {
@@ -382,7 +381,7 @@ TEST(PerfBudget, TrackerBatchFirstAndUnchanged) {
     const auto pull = [&](int) {
       stats = app.mergeExternalTasks(QStringLiteral("jira"), QStringLiteral("jira-"), batch, /*complete=*/true);
     };
-    const double first = medianMs(runs, pull, [&](int run) {
+    const double first = medianMs("tracker.first." + std::to_string(count), runs, pull, [&](int run) {
       app.tasks()->reset({});
       // Fresh ids on each run so task history sees a creation, not an undo.
       for(int i = 0; i < count; ++i) {
@@ -398,7 +397,7 @@ TEST(PerfBudget, TrackerBatchFirstAndUnchanged) {
     ASSERT_EQ(stats.added, count);
     ASSERT_EQ(app.tasks()->rowCount(), count);
     std::reverse(batch.begin(), batch.end());
-    const double unchanged = medianMs(runs, pull);
+    const double unchanged = medianMs("tracker.unchanged." + std::to_string(count), runs, pull);
     EXPECT_EQ(stats.added, 0);
     EXPECT_EQ(stats.updated, 0);
     EXPECT_EQ(stats.gone, 0);
@@ -424,9 +423,10 @@ TEST(PerfBudget, NoteAndCalendarIdLookups) {
       queries.append(QStringLiteral("entry-%1").arg(row));
       expected += row;
     }
-    const auto measure = [&](auto& model, const auto& items) {
+    const auto measure = [&](const std::string& label, auto& model, const auto& items) {
       int total = 0;
       const double ms = medianMs(
+          label + std::to_string(count),
           runs,
           [&](int) {
             total = 0;
@@ -442,8 +442,8 @@ TEST(PerfBudget, NoteAndCalendarIdLookups) {
     };
     NoteModel noteModel;
     EventModel eventModel;
-    const double noteMs = measure(noteModel, notes);
-    const double eventMs = measure(eventModel, events);
+    const double noteMs = measure("lookup.notes.", noteModel, notes);
+    const double eventMs = measure("lookup.events.", eventModel, events);
     std::printf("[ model-lookup ] %d rows, 1024 lookups, %d runs, notes %.3f ms, calendar %.3f ms\n", count, runs, noteMs, eventMs);
   }
 }

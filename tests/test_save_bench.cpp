@@ -12,6 +12,7 @@
 
 #include "AppController.h"
 #include "BenchData.h"
+#include "BenchSamples.h"
 
 #include <QApplication>
 #include <QDir>
@@ -23,14 +24,13 @@
 
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <iostream>
-#include <limits>
+#include <vector>
 
 namespace {
 
 constexpr int kTaskCount = 10000;
-constexpr qint64 kBudgetMs = 2000;
+constexpr double kBudgetMs = 2000.0;
 
 QString appDataDir() {
   return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
@@ -53,27 +53,23 @@ TEST(SaveLatency, TenThousandTasksSaveWithinBudget) {
     QElapsedTimer timer;
     timer.start();
     app.flushSave();
-    return timer.elapsed();
+    return static_cast<double>(timer.nsecsElapsed()) / 1e6;
   };
 
   armAndTime(-1);  // warm the page cache and the profile snapshot
 
-  qint64 best = std::numeric_limits<qint64>::max();
-  qint64 total = 0;
-  constexpr int kRuns = 5;
-  for(int i = 0; i < kRuns; ++i) {
-    const qint64 elapsed = armAndTime(i);
-    ASSERT_GT(elapsed, -1);
-    best = std::min(best, elapsed);
-    total += elapsed;
+  std::vector<double> samples;
+  for(int i = 0; i < 5; ++i) {
+    samples.push_back(armAndTime(i));
   }
-
+  const double median = heap::bench::reportMedianMs("save.10k", samples);
   const qint64 size = QFileInfo(appDataDir() + "/state.json").size();
-  std::cout << "[ save-latency ] tasks=" << kTaskCount << " state.json=" << (size / 1024) << " KiB" << " best=" << best
-            << "ms mean=" << (total / kRuns) << "ms budget=" << kBudgetMs << "ms" << std::endl;
+  ASSERT_GT(size, 0);
+  std::cout << "[ save-latency ] tasks=" << kTaskCount << " state.json=" << (size / 1024) << " KiB" << " median=" << median
+            << "ms budget=" << kBudgetMs << "ms" << std::endl;
 
-  EXPECT_LE(best, kBudgetMs) << "A 10k-task profile no longer saves within the budget. This is the signal to "
-                                "segment the state file — report it, do not raise the budget.";
+  EXPECT_LE(median, kBudgetMs) << "A 10k-task profile no longer saves within the budget. This is the signal to "
+                                  "segment the state file — report it, do not raise the budget.";
 }
 
 int main(int argc, char** argv) {

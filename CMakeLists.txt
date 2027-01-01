@@ -598,6 +598,7 @@ qt_add_qml_module(heap_core
         qml/GitContextDialog.qml
         qml/TableImportDialog.qml
         qml/LinkConfirmDialog.qml
+        qml/LinkConfirmHost.qml
         qml/AttachmentChips.qml
         qml/AttachmentImport.qml
         # ── audit-know: end ──

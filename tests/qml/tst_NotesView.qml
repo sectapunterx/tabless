@@ -304,6 +304,92 @@ TestCase {
         wait(0);
     }
 
+    function test_first_key_in_rich_note_does_not_create_other_editors_or_row_menus() {
+        const settings = AppController.appSettingsJson;
+        AppController.appSettingsJson = JSON.stringify({ notes: { view: "rich" } });
+        const n = AppController.newNote("First visit");
+        tc.madeNotes.push(n);
+        const nv = make();
+        try {
+            const ed = editorOf(nv);
+            ed.forceActiveFocus();
+            ed.cursorPosition = ed.length;
+            keyClick("x");
+            compare(ed.text, "# First visit\n\nx");
+            for (const name of ["notes-live", "notesPreview", "docs-page-draft", "knowledge-page",
+                                "docs-item-text", "task-note-pane", "note-row-menu", "notes-slash-menu",
+                                "table-import", "incident-share", "note-source-dialog", "knowledge-doc-dialog",
+                                "note-rename", "knowledge-page-rename", "note-folder-rename"])
+                compare(findChild(nv, name), null, name + " was created behind the active note");
+
+            nv._listPref = "shown";
+            const list = findChild(nv, "notes-list-pane");
+            tryVerify(() => !!list._activeRowItem());
+            const row = list._activeRowItem();
+            compare(row.menu, null);
+            list.focusList();
+            list.openCursorMenu();
+            tryVerify(() => !!row.menu && row.menu.opened);
+            row.menu.close();
+            tryVerify(() => !row.menu.visible);
+            nv.mode = "docs";
+            verify(!!findChild(nv, "docs-no-page"));
+            compare(AppController.noteBody(n), "# First visit\n\nx");
+            nv.mode = "notes";
+            compare(ed.text, "# First visit\n\nx");
+            verify(ed.canUndo);
+        } finally {
+            nv.destroy();
+            wait(0);
+            AppController.appSettingsJson = settings;
+        }
+    }
+
+    function test_live_mode_round_trip_preserves_selection_pending_edit_and_undo() {
+        const settings = AppController.appSettingsJson;
+        AppController.appSettingsJson = JSON.stringify({ notes: { view: "rich" } });
+        const n = AppController.newNote("Round trip");
+        tc.madeNotes.push(n);
+        const raw = "# Round trip\r\n\r\nfirst line\r\n\r\nlast line";
+        AppController.setNoteBody(n, raw);
+        const nv = make();
+        try {
+            const ed = editorOf(nv);
+            ed.forceActiveFocus();
+            ed.cursorPosition = ed.length;
+            keyClick("x");
+            const start = ed.text.indexOf("first");
+            ed.select(start, start + 5);
+            nv._switchNoteMode("live");
+            const blocks = findChild(nv, "notes-live");
+            verify(!!blocks && blocks.visible);
+            compare(blocks.source.text, ed.text);
+            nv._switchNoteMode("rich");
+            tryCompare(ed, "activeFocus", true);
+            compare(ed.selectedText, "first");
+            verify(ed.canUndo);
+            // The real shortcut skips the highlighter's layout-only edits.
+            keyClick(Qt.Key_Z, Qt.ControlModifier);
+            compare(ed.text, raw.replace(/\r\n/g, "\n"));
+
+            nv._switchNoteMode("live");
+            compare(findChild(nv, "notes-live"), blocks);
+            blocks.editLine(2, false);
+            tryCompare(blocks.editor, "activeFocus", true);
+            keyClick("z");
+            nv._switchNoteMode("rich");
+            compare(AppController.noteBody(n), raw.replace("first line", "first linez"));
+            nv._switchNoteMode("live");
+            verify(blocks.undoHere());
+            nv._flushPending();
+            compare(AppController.noteBody(n), raw);
+        } finally {
+            nv.destroy();
+            wait(0);
+            AppController.appSettingsJson = settings;
+        }
+    }
+
     function taskBuffer() {
         return createTemporaryQmlObject('import TodoCpp; TaskTextBuffer { anchors.fill: parent; wholeDocument: true; tailRoom: false }', host);
     }

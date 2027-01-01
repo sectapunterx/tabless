@@ -10,6 +10,7 @@
 
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkAccessManager>
 
 #include <gtest/gtest.h>
 
@@ -626,6 +627,7 @@ TEST(ForgeApiSafety, AContinuationMustStayUnderTheExactApiRoot) {
   }
   EXPECT_EQ(rejected, 3);
   EXPECT_TRUE(server.requests().isEmpty());
+  EXPECT_EQ(api.findChild<QNetworkAccessManager*>(), nullptr);
 }
 
 TEST(ForgeApiPoliteness, TheSameRequestInFlightIsSentOnce) {
@@ -635,6 +637,7 @@ TEST(ForgeApiPoliteness, TheSameRequestInFlightIsSentOnce) {
   server.route("GET /api/v4/user", ok(R"({"username":"fin"})"));
   ForgeApi a;
   ForgeApi b;  // GitWatcher and AppController each have one
+  EXPECT_EQ(a.findChild<QNetworkAccessManager*>(), nullptr);
   int answers = 0;
   bool all = false;
   for(int i = 0; i < 3; ++i) {
@@ -649,6 +652,8 @@ TEST(ForgeApiPoliteness, TheSameRequestInFlightIsSentOnce) {
   }
   ASSERT_TRUE(heap::testing::waitFor(all));
   EXPECT_EQ(countSeen(server, "GET /api/v4/user"), 1);
+  EXPECT_NE(a.findChild<QNetworkAccessManager*>(), nullptr);
+  EXPECT_EQ(b.findChild<QNetworkAccessManager*>(), nullptr) << "sharing a request needs no second connection pool";
   EXPECT_EQ(server.lastRequest("GET /api/v4/user").headers.value("user-agent").left(8), QByteArray("Tabless/"));
 }
 

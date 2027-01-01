@@ -16,6 +16,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QNetworkAccessManager>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
@@ -1048,9 +1049,13 @@ TEST_F(UpdateChannelCheck, ARepeatCheckSendsTheETagAndA304ReusesTheAnswer) {
   m_server->routeSequence("GET /latest", {{200, body, {{"ETag", "\"rel-1\""}}}, {304, QByteArray(), {{"ETag", "\"rel-1\""}}}});
   auto u = updater(QStringLiteral("0.9.5"), QStringLiteral("/latest"));
   u->setChannel(QStringLiteral("feature"), QStringLiteral("abc1234"), QStringLiteral("macos"));
+  EXPECT_EQ(u->findChild<QNetworkAccessManager*>(), nullptr);
   EXPECT_EQ(checkOnce(*u), QStringLiteral("available v0.9.5-feature-def5678"));
+  auto* manager = u->findChild<QNetworkAccessManager*>();
+  ASSERT_NE(manager, nullptr);
   m_now = m_now.addSecs(60);
   EXPECT_EQ(checkOnce(*u), QStringLiteral("available v0.9.5-feature-def5678")) << "the 304 answered from the remembered body";
+  EXPECT_EQ(u->findChild<QNetworkAccessManager*>(), manager);
   ASSERT_EQ(m_server->requests().size(), 2);
   EXPECT_TRUE(m_server->requests().at(0).headers.value("if-none-match").isEmpty());
   EXPECT_EQ(m_server->requests().at(1).headers.value("if-none-match"), QByteArray("\"rel-1\""));
@@ -1095,6 +1100,7 @@ TEST(UpdateChannel, ATestRunNeverAsksTheRealGitHub) {
   heap::update::Updater real(QStringLiteral("0.9.5"));
   EXPECT_FALSE(real.wouldCheck(false));
   EXPECT_FALSE(real.checkForUpdates(true));
+  EXPECT_EQ(real.findChild<QNetworkAccessManager*>(), nullptr);
   heap::update::Updater local(QStringLiteral("0.9.5"));
   local.setLatestReleaseUrl(QStringLiteral("http://127.0.0.1:1/latest"));
   EXPECT_TRUE(local.wouldCheck(true)) << "a local fake is fine";

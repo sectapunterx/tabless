@@ -86,18 +86,18 @@ TestCase {
 
         const sb = byName("sidebar");
         const mc = byName("main-column");
-        const bar = byName("ws-studio-bar");
-        verify(sb !== null && mc !== null && bar !== null);
+        verify(sb !== null && mc !== null);
         verify(sb.x < mc.x);
-        verify(bar.implicitHeight >= 52);
-        verify(!bar.visible);
+        verify(byName("ws-studio-bar") === null);
         verify(byName("customize-drawer") === null);
     }
 
     function test_02_transactional_cancel_and_sidebar_reorder() {
         Workspace.enterEdit();
         compare(Workspace.editMode, true);
-        verify(byName("ws-studio-bar").visible);
+        const bar = byName("ws-studio-bar");
+        verify(bar !== null && bar.visible);
+        verify(bar.implicitHeight >= 52);
         verify(byName("ws-btn-elements").visible);
         verify(byName("sidebar-add-screen").visible);
 

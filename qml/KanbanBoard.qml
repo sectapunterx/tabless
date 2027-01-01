@@ -148,9 +148,10 @@ Item {
         root.clearCursor();
         if (!root._filtersReady) return;
         if (root.dragActive) root.cancelDrag();
+        if (root._columnMenuHost) root._columnMenuHost.dismiss();
         for (let i = 0; i < colRepeater.count; ++i) {
             const col = root.columnAt(i);
-            if (col) col.dismissForProfile();
+            if (col) col.renaming = false;
         }
         for (const popup of [colorPopup, wipPopup, archivePopup, confirmDelete, addColumnPopup])
             if (popup.visible) popup.close();
@@ -181,6 +182,8 @@ Item {
         const sts = AppController.statuses;
         const want = {};
         for (let i = 0; i < sts.length; i++) want[sts[i].id] = true;
+        const menus = root._columnMenuHost;
+        if (menus && menus.target && !want[menus.target.statusId]) menus.dismiss();
         for (let i = colModel.count - 1; i >= 0; i--)
             if (!want[colModel.get(i).sid]) colModel.remove(i);
         for (let i = 0; i < sts.length; i++) {
@@ -412,6 +415,171 @@ Item {
     // on the board behind it.
     readonly property bool dialogOpen: cardMenuOpen || wipPopup.opened || archivePopup.opened || addColumnPopup.opened
                                        || confirmDelete.opened || colorPopup.opened
+                                      || (!!root._columnMenuHost && root._columnMenuHost.showing)
+
+    // Only one column can own a menu. Wait for its first use, then reuse the
+    // same rows. Bind the target to a delegate, not an index that can move.
+    property var _columnMenuHost: null
+    function openColumnMenu(col, anchor, body) {
+        if (!col || col.index < 0 || root.columnAt(col.index) !== col) return;
+        if (!root._columnMenuHost) root._columnMenuHost = columnMenuComponent.createObject(root);
+        if (root._columnMenuHost) root._columnMenuHost.showFor(col, anchor, body);
+    }
+    Component {
+        id: columnMenuComponent
+        Item {
+            id: menus
+            property var target: null
+            property string owner: ""
+            readonly property bool headerVisible: colHeaderMenu.visible
+            readonly property bool showing: menus.headerVisible || stageMenu.visible || bodyMenu.visible
+            function valid() {
+                const col = menus.target;
+                return !!col && menus.owner === root._owner && col.index >= 0 && root.columnAt(col.index) === col;
+            }
+            function dismiss() {
+                menus.target = null;
+                colHeaderMenu._openStage = false;
+                if (colHeaderMenu.visible) colHeaderMenu.close();
+                if (stageMenu.visible) stageMenu.close();
+                if (bodyMenu.visible) bodyMenu.close();
+            }
+            function showFor(col, anchor, body) {
+                if (menus.showing) menus.dismiss();
+                menus.owner = root._owner;
+                menus.target = col;
+                if (body) {
+                    bodyMenu.popup();
+                } else if (anchor) {
+                    const p = anchor.mapToItem(root, anchor.width - colHeaderMenu.width, anchor.height + Theme.spXs);
+                    colHeaderMenu.popup(p.x, p.y);
+                } else {
+                    colHeaderMenu.popup();
+                }
+            }
+
+            AppMenu {
+                id: colHeaderMenu
+                parent: root
+                objectName: "column-menu"
+                property bool _openStage: false
+                onClosed: {
+                    if (!colHeaderMenu._openStage) return;
+                    colHeaderMenu._openStage = false;
+                    if (!menus.valid()) return;
+                    stageMenu.showChoices(colHeaderMenu);
+                    stageMenu.currentIndex = 1 + Math.max(0, root.stages.indexOf(menus.target.category));
+                }
+                AppMenuHeader {
+                    text: menus.target ? I18n.t("colmenu.header").arg(menus.target.statusName)
+                                         + " · " + I18n.count(menus.target.shownCount, "list.tasks") : ""
+                }
+                AppMenuItem {
+                    objectName: "col-menu-new"
+                    text: I18n.t("colmenu.newTask")
+                    shortcutId: "task.newBelow"
+                    onTriggered: if (menus.valid()) root.createInStatus(menus.target.statusId)
+                }
+                AppMenuItem {
+                    objectName: "col-menu-new-column"
+                    text: I18n.t("kanban.newColumn") + "…"
+                    onTriggered: if (menus.valid()) addColumnPopup.openAfter(menus.target.index)
+                }
+                AppMenuItem {
+                    objectName: "col-menu-rename"
+                    text: I18n.t("kanban.rename")
+                    keyText: "F2"
+                    onTriggered: if (menus.valid()) menus.target.startRename()
+                }
+                AppMenuItem {
+                    id: stageOpener
+                    objectName: "col-menu-stage"
+                    text: I18n.t("colmenu.stage")
+                    listProvider: () => stageMenu
+                    note: menus.target ? I18n.t("status.stage." + menus.target.category).toLowerCase() : ""
+                    onTriggered: colHeaderMenu._openStage = menus.valid()
+                }
+                AppMenuItem {
+                    objectName: "col-menu-fold"
+                    text: I18n.t("colmenu.fold")
+                    shortcutId: "board.collapseColumn"
+                    onTriggered: if (menus.valid()) root.toggleCollapsed(menus.target.statusId)
+                }
+                AppMenuItem {
+                    objectName: "col-menu-wip"
+                    text: I18n.t("colmenu.wip")
+                    onTriggered: if (menus.valid()) wipPopup.openFor(menus.target.statusId, menus.target.statusName,
+                                                                    menus.target.wipLimit, menus.target)
+                }
+                AppMenuItem {
+                    objectName: "col-menu-archive"
+                    text: I18n.t("kanban.archive.set")
+                    note: {
+                        const days = menus.target && AppController.statuses.length > 0
+                                   ? AppController.statusArchiveDays(menus.target.statusId) : 0;
+                        return days > 0 ? days + " " + I18n.t("common.days")
+                                        : I18n.t("settings.tasks.archiveNever").toLowerCase();
+                    }
+                    onTriggered: if (menus.valid()) archivePopup.openFor(menus.target.statusId, menus.target.statusName)
+                }
+                AppMenuSeparator {}
+                AppMenuItem {
+                    objectName: "column-move-left"
+                    text: I18n.t("kanban.moveLeft")
+                    enabled: !!menus.target && !menus.target.isFirst
+                    shortcutId: "board.columnLeft"
+                    onTriggered: if (menus.valid()) AppController.moveStatus(menus.target.statusId, menus.target.index - 1)
+                }
+                AppMenuItem {
+                    objectName: "column-move-right"
+                    text: I18n.t("kanban.moveRight")
+                    enabled: !!menus.target && !menus.target.isLast
+                    shortcutId: "board.columnRight"
+                    onTriggered: if (menus.valid()) AppController.moveStatus(menus.target.statusId, menus.target.index + 1)
+                }
+                AppMenuSeparator {}
+                AppMenuItem {
+                    objectName: "col-menu-delete"
+                    danger: true
+                    text: I18n.t("colmenu.delete")
+                    enabled: AppController.statuses.length > 1
+                    onTriggered: if (menus.valid()) root.requestDeleteColumn(menus.target.statusId, menus.target.statusName)
+                }
+            }
+            AppMenu {
+                id: stageMenu
+                parent: root
+                objectName: "column-stage-menu"
+                backOnLeft: true
+                onBack: if (menus.valid()) colHeaderMenu.resumeChoice(stageOpener)
+                AppMenuItem {
+                    isBack: true
+                    text: "‹ " + I18n.t("colmenu.stageBack")
+                    onTriggered: stageMenu.goBack()
+                }
+                Repeater {
+                    model: root.stages
+                    AppMenuItem {
+                        id: stageRow
+                        required property string modelData
+                        objectName: "col-stage-" + stageRow.modelData
+                        ring: stageRow.modelData
+                        text: I18n.t("status.stage." + stageRow.modelData)
+                        note: menus.target && menus.target.category === stageRow.modelData ? I18n.t("taskmenu.now") : ""
+                        onTriggered: if (menus.valid()) AppController.setStatusCategory(menus.target.statusId, stageRow.modelData)
+                    }
+                }
+            }
+            AppMenu {
+                id: bodyMenu
+                parent: root
+                AppMenuItem {
+                    text: I18n.t("kanban.addTask")
+                    onTriggered: if (menus.valid()) root.createInStatus(menus.target.statusId)
+                }
+            }
+        }
+    }
 
     // One source of truth for the column width. focusColumn() scrolls by
     // index × width, so a literal here and a different literal in the delegate
@@ -626,9 +794,12 @@ Item {
             }
         });
     }
-    RelatedIssueDialog {
+    Loader {
         id: relatedIssue
-        onOpenTask: id => root.taskClicked(id)
+        active: false
+        sourceComponent: RelatedIssueDialog {
+            onOpenTask: id => root.taskClicked(id)
+        }
     }
     function followParent(childId, open) {
         const relations = AppController.trackerRelations(childId);
@@ -637,7 +808,9 @@ Item {
         locateLater.stop();
         root.highlightedParent = String(issue.localId || "");
         if (!root.highlightedParent) {
-            relatedIssue.start(childId, issue);
+            relatedIssue.active = true;
+            const dialog = relatedIssue.item as RelatedIssueDialog;
+            if (dialog) dialog.start(childId, issue);
             return;
         }
         root.cursorVisible = false;
@@ -1310,13 +1483,6 @@ Item {
                         renameField.forceActiveFocus();
                         renameField.selectAll();
                     }
-                    function dismissForProfile() {
-                        col.renaming = false;
-                        colHeaderMenu._openStage = false;
-                        if (stageMenu.visible) stageMenu.close();
-                        if (colHeaderMenu.visible) colHeaderMenu.close();
-                        if (bodyMenu.visible) bodyMenu.close();
-                    }
                     function finishRenameOnBlur() {
                         if (!col.renaming || renameField.activeFocus) return;
                         let inBoard = false;
@@ -1402,7 +1568,9 @@ Item {
                     readonly property bool isLast:  index === AppController.statuses.length - 1
                     property bool headerHovered: false
                     readonly property bool headerRevealed: col.headerHovered || menuIcon.keyFocused
-                                                            || foldIcon.keyFocused || colHeaderMenu.visible
+                                                            || foldIcon.keyFocused
+                                                            || (!!root._columnMenuHost && root._columnMenuHost.target === col
+                                                                && root._columnMenuHost.headerVisible)
                     // After Ctrl+Shift+H / L the header keeps the keyboard (DG-133).
                     function focusHeader() { foldIcon.focusKey(); }
                     // Briefly emphasised when the sidebar Blocked / Code Review
@@ -1715,7 +1883,7 @@ Item {
                             // The header's menu from the keyboard: Menu or
                             // Shift+F10 on any of its buttons, which pass the
                             // key up to here.
-                            Keys.onMenuPressed: colHeaderMenu.popup()
+                            Keys.onMenuPressed: root.openColumnMenu(col, null, false)
                             // Ctrl Shift H / L on the header (APP-278, DG-133)
                             // are catalogue keys now (board.columnLeft /
                             // Right): KeyRouter runs them while a header holds
@@ -1727,7 +1895,7 @@ Item {
                                     col.startRename();
                                     event.accepted = true;
                                 } else if (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
-                                    colHeaderMenu.popup();
+                                    root.openColumnMenu(col, null, false);
                                     event.accepted = true;
                                 }
                             }
@@ -1999,10 +2167,7 @@ Item {
                                         icon: "more"
                                         tip: I18n.t("colmenu.header").arg(col.statusName)
                                         revealed: col.headerRevealed
-                                        onActivated: {
-                                            colHeaderMenu.popup(menuIcon, menuIcon.width - colHeaderMenu.width,
-                                                                menuIcon.height + Theme.spXs);
-                                        }
+                                        onActivated: root.openColumnMenu(col, menuIcon, false)
                                     }
                                     HoverIcon {
                                         id: foldIcon
@@ -2018,74 +2183,8 @@ Item {
                                 id: headHover
                                 anchors.fill: parent
                                 acceptedButtons: Qt.RightButton
-                                onClicked: (mouse) => { if (mouse.button === Qt.RightButton) colHeaderMenu.popup() }
+                                onClicked: (mouse) => { if (mouse.button === Qt.RightButton) root.openColumnMenu(col, null, false) }
                                 z: -1
-                            }
-
-                            AppMenu {
-                                id: colHeaderMenu
-                                objectName: "column-menu"
-                                // The stage list opens once this menu has
-                                // closed (TaskMenuHost does the same).
-                                property bool _openStage: false
-                                onClosed: if (colHeaderMenu._openStage) { colHeaderMenu._openStage = false; stageMenu.popup(); stageMenu.currentIndex = 1 + Math.max(0, col.board ? col.board.stages.indexOf(col.category) : 0); }
-                                AppMenuHeader {
-                                    text: I18n.t("colmenu.header").arg(col.statusName) + " · " + I18n.count(col.shownCount, "list.tasks")
-                                }
-                                AppMenuItem { objectName: "col-menu-new"; text: I18n.t("colmenu.newTask"); shortcutId: "task.newBelow"; onTriggered: root.createInStatus(col.statusId) }
-                                AppMenuItem { objectName: "col-menu-new-column"; text: I18n.t("kanban.newColumn") + "…"; onTriggered: addColumnPopup.openAfter(col.index) }
-                                AppMenuItem { objectName: "col-menu-rename"; text: I18n.t("kanban.rename"); keyText: "F2"; onTriggered: col.startRename() }
-                                AppMenuItem {
-                                    objectName: "col-menu-stage"
-                                    text: I18n.t("colmenu.stage")
-                                    listProvider: () => stageMenu
-                                    note: I18n.t("status.stage." + col.category).toLowerCase()
-                                    onTriggered: colHeaderMenu._openStage = true
-                                }
-                                AppMenuItem { objectName: "col-menu-fold"; text: I18n.t("colmenu.fold"); shortcutId: "board.collapseColumn"; onTriggered: root.toggleCollapsed(col.statusId) }
-                                AppMenuItem { objectName: "col-menu-wip"; text: I18n.t("colmenu.wip"); onTriggered: wipPopup.openFor(col.statusId, col.statusName, col.wipLimit, col) }
-                                // When its cards go to the archive (APP-295): the
-                                // dialog was only reachable from the palette.
-                                AppMenuItem {
-                                    objectName: "col-menu-archive"
-                                    text: I18n.t("kanban.archive.set")
-                                    note: {
-                                        const days = AppController.statuses.length > 0 ? AppController.statusArchiveDays(col.statusId) : 0;
-                                        return days > 0 ? days + " " + I18n.t("common.days")
-                                                        : I18n.t("settings.tasks.archiveNever").toLowerCase();
-                                    }
-                                    onTriggered: archivePopup.openFor(col.statusId, col.statusName)
-                                }
-                                AppMenuSeparator {}
-                                AppMenuItem { objectName: "column-move-left"; text: I18n.t("kanban.moveLeft");  enabled: !col.isFirst; shortcutId: "board.columnLeft"; onTriggered: AppController.moveStatus(col.statusId, col.index - 1) }
-                                AppMenuItem { objectName: "column-move-right"; text: I18n.t("kanban.moveRight"); enabled: !col.isLast; shortcutId: "board.columnRight"; onTriggered: AppController.moveStatus(col.statusId, col.index + 1) }
-                                AppMenuSeparator {}
-                                AppMenuItem { objectName: "col-menu-delete"; danger: true; text: I18n.t("colmenu.delete"); enabled: AppController.statuses.length > 1; onTriggered: root.requestDeleteColumn(col.statusId, col.statusName) }
-                            }
-                            // "Этап колонки ›": the stage sets the ring and
-                            // what counts as done (X-Menus-Column).
-                            AppMenu {
-                                id: stageMenu
-                                objectName: "column-stage-menu"
-                                backOnLeft: true
-                                onBack: { colHeaderMenu.popup(); colHeaderMenu.currentIndex = 3; }
-                                AppMenuItem {
-                                    isBack: true
-                                    text: "‹ " + I18n.t("colmenu.stageBack")
-                                    onTriggered: stageMenu.goBack()
-                                }
-                                Repeater {
-                                    model: col.board ? col.board.stages : []
-                                    AppMenuItem {
-                                        id: stageRow
-                                        required property string modelData
-                                        objectName: "col-stage-" + stageRow.modelData
-                                        ring: stageRow.modelData
-                                        text: I18n.t("status.stage." + stageRow.modelData)
-                                        note: col.category === stageRow.modelData ? I18n.t("taskmenu.now") : ""
-                                        onTriggered: AppController.setStatusCategory(col.statusId, stageRow.modelData)
-                                    }
-                                }
                             }
                         }
 
@@ -2115,9 +2214,12 @@ Item {
                                 cacheBuffer: 200
                                 boundsBehavior: Flickable.StopAtBounds
                                 flickableDirection: Flickable.VerticalFlick
-                                // One proxy per column, so only the cards that
-                                // belong here are in the model at all.
-                                model: colFilter
+                                // The proxy supplies folded counts and selection
+                                // immediately. Build cards only after restoring the
+                                // initial filters and folds, then keep the model
+                                // attached so another fold preserves scroll and DnD.
+                                readonly property bool needsCards: root._filtersReady && !!col.board && !col.folded
+                                onNeedsCardsChanged: if (bodyFlick.needsCards && !bodyFlick.model) bodyFlick.model = colFilter
                                 // A card that comes into the column fades in
                                 // and the cards around a change close up
                                 // instead of jumping (APP-175). The proxy
@@ -2473,12 +2575,8 @@ Item {
                             MouseArea {
                                 anchors.fill: parent
                                 acceptedButtons: Qt.RightButton
-                                onClicked: (mouse) => { if (mouse.button === Qt.RightButton) bodyMenu.popup() }
+                                onClicked: (mouse) => { if (mouse.button === Qt.RightButton) root.openColumnMenu(col, null, true) }
                                 z: -2
-                            }
-                            AppMenu {
-                                id: bodyMenu
-                                AppMenuItem { text: I18n.t("kanban.addTask"); onTriggered: root.createInStatus(col.statusId) }
                             }
                         }
                     }

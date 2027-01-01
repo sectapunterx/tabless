@@ -25,6 +25,14 @@ MdBlockEditor {
         buffer.load(value);
         buffer.caretToEnd();
     }
+    // The next open reloads the document from its owning task. Release
+    // the two text documents and their undo data only after a clean save.
+    function releaseSavedText() {
+        if (buffer.dirty || buffer.editor.inputMethodComposing || buffer.rawText !== buffer.savedText
+                || buffer.editor.text !== buffer._srcSeen) return;
+        if (buffer.savedText.length || buffer.editor.canUndo || buffer.editor.canRedo
+                || buffer.source.canUndo || buffer.source.canRedo) buffer.resetText("");
+    }
     function refreshText(value: string) {
         if (value === savedText || dirty || editor.inputMethodComposing || editor.text !== buffer._srcSeen) return;
         savedText = value;

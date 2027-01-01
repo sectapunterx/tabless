@@ -21,7 +21,9 @@ ColumnLayout {
     property string inspectedRun: ""
     property bool detailsOpen: false
 
-    readonly property var ci: root.rev >= 0 && root.taskId.length > 0 && AppController.mrRevision >= 0
+    // A task sheet already observes both snapshots. Standalone readers
+    // (review, board popover) resolve their own target and pipeline.
+    property var ci: root.rev >= 0 && root.taskId.length > 0 && AppController.mrRevision >= 0
         ? AppController.ciOf(root.taskId) : ({})
     readonly property string ciState: String(root.ci.state || "")
     readonly property color stateColor: root.cached || !root.ciState ? Theme.textMuted
@@ -31,7 +33,7 @@ ColumnLayout {
         if (root.canFindLog) logFind.open();
     }
     readonly property string runKey: String(root.ci.key || "")
-    readonly property var target: root.taskId && AppController.mrRevision >= 0
+    property var target: root.taskId && AppController.mrRevision >= 0
         && AppController.reviewPollingRevision >= 0 && AppController.pausedFeatures.length >= 0
         ? AppController.reviewTarget(root.taskId) : ({})
     readonly property string targetKey: String(root.target.key || "")

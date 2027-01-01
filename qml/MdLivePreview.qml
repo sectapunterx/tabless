@@ -325,7 +325,7 @@ Item {
         root.editor.cursorPosition = at;
     }
 
-    LinkConfirmDialog { id: linkConfirm }
+    LinkConfirmHost { id: linkConfirm }
     // Holds the "open this file?" dialog for attachment links.
     AttachmentChips { id: attOpener; visible: false; model: []; removable: false }
 

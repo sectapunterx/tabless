@@ -259,7 +259,7 @@ FocusScope {
             root._titleDraftDirty = !AppController.saveTrackerFieldDraft(root.taskId, root._titleOrigin, titleField.text, false);
         }
         if (root.descEditing && root._descDirty) {
-            root._descDraft = descEditor.rawText;
+            root._descDraft = root.descEditor.rawText;
             root._hasDescDraft = true;
             root._descDirty = !AppController.saveTrackerFieldDraft(root.taskId, root._descOrigin, root._descDraft, false);
         }
@@ -271,7 +271,7 @@ FocusScope {
         } else {
             root._revokingEdit = true;
             try {
-                if (root.descEditing) descEditor.flush();
+                if (root.descEditing) root.descEditor.flush();
                 root._stashTrackerDrafts();
             } finally {
                 root._revokingEdit = false;
@@ -286,22 +286,28 @@ FocusScope {
     }
 
     // The description: "Править e" opens it in the notes' editor.
+    // Keep the same editor once requested. Cancelling and undoing a discard,
+    // a permissions change and a late server response all reuse this field.
+    function _loadDescDraft(text: string) {
+        editDescLoader.active = true;
+        root.descEditing = true;
+        root.descEditor.load(text);
+        root._descDirty = false;
+    }
     function startDescEdit() {
         if (!root._canEdit || root._pending.description) return false;
-        if (root.descEditing) { descEditor.focusEditor(); return true; }
+        if (root.descEditing) { root.descEditor.focusEditor(); return true; }
         root.openBlock("desc");
         root._conflict = null;
         if (!root._hasDescDraft) root._descOrigin = root._draftOrigin("description");
-        const text = root._hasDescDraft ? root._descDraft : String(root.trackerApi.trackerDescriptionSource(root.taskId) || "");
-        root.descEditing = true;
-        descEditor.load(text);
-        root._descDirty = false;
-        Qt.callLater(descEditor.focusEditor);
+        root._loadDescDraft(root._hasDescDraft ? root._descDraft
+            : String(root.trackerApi.trackerDescriptionSource(root.taskId) || ""));
+        Qt.callLater(() => { if (root.descEditing && root.descEditor) root.descEditor.focusEditor(); });
         return true;
     }
     function saveDescEdit() {
         if (!root.descEditing) return;
-        descEditor.flush();
+        root.descEditor.flush();
         root._descDirty = true;
         root._stashTrackerDrafts();
         root._askTrackerEdit("description", root._descDraft, "field", -1, root._descOrigin);
@@ -312,10 +318,10 @@ FocusScope {
     property var _discards: ({})
     function _discardField(field: string): bool {
         const description = field === "description";
-        if (description && root.descEditing) descEditor.flush();
+        if (description && root.descEditing) root.descEditor.flush();
         root._stashTrackerDrafts();
         const origin = description ? root._descOrigin : root._titleOrigin;
-        const text = description ? descEditor.rawText : titleField.text;
+        const text = description ? root.descEditor.rawText : titleField.text;
         if (!origin || !origin.address || !origin.version || (!root._titleEdited && !description))
             return true;
         const prev = AppController.pendingUndoSerial;
@@ -592,9 +598,7 @@ FocusScope {
             root._editNote = { kind: "bad", text: String(message || "").length > 0 ? message
                                                   : I18n.t("taskdoc.edit.notSent").arg(root._trackerName) };
             if (field === "description" && root._hasDescDraft && root._canEdit) {
-                root.descEditing = true;
-                descEditor.load(root._descDraft);
-                root._descDirty = false;
+                root._loadDescDraft(root._descDraft);
             } else if (field === "title" && root._canEdit) {
                 root._resumeTrackerDrafts();
             }
@@ -843,10 +847,10 @@ FocusScope {
         const owner = root._profileId;
         const fromNotes = hit.section === "localNotes";
         const fromTracker = root._isTicket && !fromNotes;
-        const target = fromNotes ? personalNotes : fromTracker ? trackerBody : body;
+        const target = fromNotes ? personalNotes : fromTracker ? root.trackerBody : body;
         if (fromTracker) root.descExpanded = true;
         Qt.callLater(() => {
-            if (!root.opened || root.taskId !== hit.id || owner !== root._profileId || !target.visible) return;
+            if (!root.opened || root.taskId !== hit.id || owner !== root._profileId || !target || !target.visible) return;
             const field = target.editor;
             let line = hit.line;
             if (fromTracker) {
@@ -940,7 +944,7 @@ FocusScope {
         if (!root.opened || root.taskId !== entry.taskId) return;
         if (entry.profile && entry.profile !== AppController.activeProfileId) return;
         if (entry.roles && AppController.reviewTarget(root.taskId).url !== entry.url) return;
-        if ((entry.kind === "thread" || entry.kind === "review" || entry.kind === "ci" && taskCi.target.canReadCi === true) && threadsPanel.canInspect)
+        if ((entry.kind === "thread" || entry.kind === "review" || entry.kind === "ci" && threadsPanel.target.canReadCi === true) && threadsPanel.canInspect)
             threadsPanel.inspect(String(entry.thread || ""), entry.kind === "ci");
         else if (entry.kind === "comments") root.jumpTo("comments");
         else if (entry.kind === "ci") {
@@ -948,8 +952,9 @@ FocusScope {
             if (!root._sideShown) root.metaOpen = true;
             Qt.callLater(() => {
                 if (!root.opened || root.taskId !== entry.taskId) return;
-                if (root._sideShown) sideScroll.keepInView(taskCi);
-                else root._keepInView(taskCi, 0, Theme.px(100));
+                const target = root.taskCi || codeBlock;
+                if (root._sideShown) sideScroll.keepInView(target);
+                else root._keepInView(target, 0, Theme.px(100));
             });
         }
     }
@@ -958,11 +963,11 @@ FocusScope {
         if ((titleField.activeFocus && titleField.inputMethodComposing)
             || (body.editor.activeFocus && body.editor.inputMethodComposing)
             || (personalNotes.editor.activeFocus && personalNotes.editor.inputMethodComposing)
-            || (root.descEditing && descEditor.editor.activeFocus && descEditor.editor.inputMethodComposing))
+            || (root.descEditing && root.descEditor.editor.activeFocus && root.descEditor.editor.inputMethodComposing))
             InputMethod.commit();
         if (root._draft) root._draft.flush();
         if (root._plan) root._plan.flush();
-        if (root.descEditing) descEditor.flush();
+        if (root.descEditing) root.descEditor.flush();
         root._stashTrackerDrafts();
         if (!root._isTicket) body.flush();
         personalNotes.flush();
@@ -1222,7 +1227,21 @@ FocusScope {
     readonly property var _localTags: root._exists && root.task.localTags ? root.task.localTags : []
     property bool _tagsEditing: false
     function _visible(key) { return root._has(key) || root._shown.indexOf(key) >= 0; }
+    function _releaseClosedBuffers(serial, owner) {
+        if (root.opened || root._openSerial !== serial || root._profileId !== owner || root._loading) return;
+        root._loading = true;
+        try {
+            body.releaseSavedText();
+            personalNotes.releaseSavedText();
+        } finally {
+            root._loading = false;
+        }
+    }
     onTaskIdChanged: {
+        // Let focus return first. A fast reopen must keep the new buffers,
+        // and a destroyed sheet must also drop its deferred call.
+        if (!root.taskId)
+            Qt.callLater(root._releaseClosedBuffers, root._openSerial, root._profileId);
         estPopup.close();
         actionsMenu.close();
         root._shown = [];
@@ -1620,7 +1639,8 @@ FocusScope {
         : root.full ? Theme.taskSideColumnFull : Theme.taskSideColumn
     readonly property int _sideInset: root._wideSheet ? Theme.px(32) : Theme.sp3xl
     readonly property int _contentTopPad: root._short ? Theme.spSm : root._wideSheet ? Theme.px(28) : Theme.spXl
-    readonly property bool _hasCode: !!root.task.branch || root._prNumber > 0 || !!root._ciState || !!taskCi.targetKey
+    readonly property TaskCiPanel taskCi: taskCiHost.item as TaskCiPanel
+    readonly property bool _hasCode: !!root.task.branch || root._prNumber > 0 || !!root._ciState || !!threadsPanel.target.key
     // A short panel (a 720p screen at 125 %): tighter margins.
     readonly property bool _short: root.height < Theme.px(640)
     // Give a wide sheet more room for issue relationships, while keeping
@@ -1633,6 +1653,12 @@ FocusScope {
 
     // A long description folds to its first lines (Redo-Sheet-Quiet),
     // "Читать целиком · ещё N экрана ↓" opens it (Pick-Expanded), per task.
+    // A local task has its own description and personal notes. Neither the
+    // tracker reader nor its separate draft editor is part of that workflow.
+    readonly property MdBlockEditor descEditor: editDescLoader.item as MdBlockEditor
+    readonly property DescriptionViewport _viewport: descClip.item as DescriptionViewport
+    readonly property MdBlockEditor trackerBody: root._viewport ? root._viewport.reader : null
+    readonly property real _readerHeight: root.trackerBody ? root.trackerBody.contentHeight : 0
     property bool descExpanded: false
     readonly property real _foldH: Math.min(Theme.px(200), Math.max(Theme.px(96), Math.round(docScroll.height * 0.30)))
     // Folded, the text is drawn without its pictures: they are the
@@ -1644,17 +1670,21 @@ FocusScope {
     // Taken once the whole text has stopped growing (its pictures load one
     // by one, each a jump): a height caught mid-load said "~30 экранов".
     property real _descFullH: 0
-    on_DescFullChanged: { root._descFullH = 0; descMeasure.restart(); }
+    on_DescFullChanged: {
+        root._descFullH = 0;
+        if (root._descFull.length) descMeasure.restart();
+        else descMeasure.stop();
+    }
     Timer {
         id: descMeasure
         interval: 250
-        onTriggered: if (trackerBody.text === root._descFull) root._descFullH = trackerBody.contentHeight
+        onTriggered: if (root.trackerBody && root.trackerBody.text === root._descFull) root._descFullH = root._readerHeight
     }
     // Clip long text immediately, without pushing notes off screen while
     // images settle. Only substitute the image-free copy once the complete
     // source was measured, so its shortened height cannot undo the fold.
     readonly property real _foldThreshold: Math.max(Theme.px(320), docScroll.height * 0.9)
-    readonly property bool _descLong: Math.max(root._descFullH, trackerBody.contentHeight) > root._foldThreshold
+    readonly property bool _descLong: Math.max(root._descFullH, root._readerHeight) > root._foldThreshold
     readonly property bool _descFolded: root._descLong && !root.descExpanded
     readonly property string _descShown: !root.descExpanded && root._descFullH > root._foldThreshold
                                          ? root._descNoImages : root._descFull
@@ -1679,8 +1709,8 @@ FocusScope {
     // Wait for that geometry, otherwise the old scroll limit clips long hits.
     readonly property QQC.TextArea _activeText: body.editor.activeFocus ? body.editor
         : personalNotes.editor.activeFocus ? personalNotes.editor
-        : trackerBody.editor.activeFocus ? trackerBody.editor
-        : descEditor.editor.activeFocus ? descEditor.editor
+        : root.trackerBody && root.trackerBody.editor.activeFocus ? root.trackerBody.editor
+        : root.descEditor && root.descEditor.editor.activeFocus ? root.descEditor.editor
         : commentDraft.editor.activeFocus ? commentDraft.editor : null
     property bool _caretPending: false
     on_ActiveTextChanged: {
@@ -3181,41 +3211,44 @@ FocusScope {
                                 spacing: Theme.spMd
                                 Rectangle {
                                     Layout.fillWidth: true
-                                    implicitHeight: Math.max(Theme.px(72), descEditor.contentHeight + 2 * Theme.spMd)
+                                    implicitHeight: Math.max(Theme.px(72), editDescLoader.height + 2 * Theme.spMd)
                                     radius: Theme.radiusLg - 2
                                     color: Theme.bg
                                     border.width: 1
                                     border.color: Theme.borderStrong
-                                    MdBlockEditor {
-                                        id: descEditor
-                                        objectName: "task-doc-desc-editor-body"
+                                    Loader {
+                                        id: editDescLoader
+                                        active: false
                                         anchors.left: parent.left
                                         anchors.right: parent.right
                                         anchors.top: parent.top
                                         anchors.margins: Theme.spMd
-                                        height: descEditor.contentHeight
-                                        scrolls: false
-                                        noteType: true
-                                        headingRules: false
-                                        wholeDocument: true
-                                        rich: true
-                                        tailRoom: false
-                                        placeholder: I18n.t("taskdoc.edit.descPh")
-                                        menuTitle: I18n.t("taskdoc.edit.editDesc").arg(root._trackerName)
-                                        onEdited: {
-                                            if (!root.descEditing) return;
-                                            root._descDirty = true;
-                                            trackerDraftTimer.restart();
-                                        }
-                                        onEscaped: root.cancelDescEdit()
-                                        onBlockKey: (event) => {
-                                            const mods = event.modifiers & ~Qt.KeypadModifier;
-                                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (mods & Qt.ControlModifier)) {
-                                                root.saveDescEdit();
-                                                event.accepted = true;
-                                            } else if (event.key === Qt.Key_Escape && mods === Qt.NoModifier) {
-                                                root.cancelDescEdit();
-                                                event.accepted = true;
+                                        height: root.descEditor ? root.descEditor.contentHeight : 0
+                                        sourceComponent: MdBlockEditor {
+                                            objectName: "task-doc-desc-editor-body"
+                                            scrolls: false
+                                            noteType: true
+                                            headingRules: false
+                                            wholeDocument: true
+                                            rich: true
+                                            tailRoom: false
+                                            placeholder: I18n.t("taskdoc.edit.descPh")
+                                            menuTitle: I18n.t("taskdoc.edit.editDesc").arg(root._trackerName)
+                                            onEdited: {
+                                                if (!root.descEditing) return;
+                                                root._descDirty = true;
+                                                trackerDraftTimer.restart();
+                                            }
+                                            onEscaped: root.cancelDescEdit()
+                                            onBlockKey: (event) => {
+                                                const mods = event.modifiers & ~Qt.KeypadModifier;
+                                                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (mods & Qt.ControlModifier)) {
+                                                    root.saveDescEdit();
+                                                    event.accepted = true;
+                                                } else if (event.key === Qt.Key_Escape && mods === Qt.NoModifier) {
+                                                    root.cancelDescEdit();
+                                                    event.accepted = true;
+                                                }
                                             }
                                         }
                                     }
@@ -3254,49 +3287,15 @@ FocusScope {
                             // read: as tall as it is drawn (every row made, so
                             // its height is measured, not estimated); folded,
                             // a window on its first lines.
-                            Item {
+                            Loader {
                                 id: descClip
-                                visible: !root.descEditing && root._trackerText.length > 0
+                                active: root._trackerText.length > 0
+                                visible: active && !root.descEditing
                                 Layout.fillWidth: true
                                 Layout.leftMargin: -Theme.px(24)  // the editor's own gutter
-                                Layout.preferredHeight: root._descFolded ? Math.min(trackerBody.contentHeight, root._foldH)
-                                                                         : trackerBody.contentHeight
-                                clip: true
-                                MdBlockEditor {
-                                    id: trackerBody
-                                    objectName: "task-doc-tracker-body"
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    height: trackerBody.contentHeight
-                                    scrolls: false
-                                    text: root._descShown
-                                    // The whole text's height, kept for while
-                                    // it is drawn folded without its pictures.
-                                    onContentHeightChanged: if (trackerBody.text === root._descFull) descMeasure.restart()
-                                    readOnly: true
-                                    quietCode: true
-                                    noteType: true
-                                    headingRules: false
-                                    wholeDocument: true
-                                    rich: true
-                                    imageTaskId: root._isTicket ? root.taskId : ""
-                                    imageOrder: root._imageOrder
-                                    tailRoom: false
-                                    menuTitle: I18n.t("taskdoc.fromTracker").arg(root._badge.name || root._ticket.provider || "")
-                                    onInternalLinkActivated: (kind, target) => root.internalLinkActivated(kind, target)
-                                }
-                                // The folded text fades into the page.
-                                Rectangle {
-                                    visible: root._descFolded
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.bottom: parent.bottom
-                                    height: Theme.px(48)
-                                    gradient: Gradient {
-                                        GradientStop { position: 0; color: Theme.withAlpha(Theme.bg, 0) }
-                                        GradientStop { position: 1; color: Theme.bg }
-                                    }
-                                }
+                                Layout.preferredHeight: root._descFolded ? Math.min(root._readerHeight, root._foldH)
+                                                                        : root._readerHeight
+                                sourceComponent: DescriptionViewport {}
                             }
                             // Folded: the screenshots as thumbnails, four a
                             // row across the text, each the picture itself
@@ -3376,7 +3375,7 @@ FocusScope {
                                             label: String(thumb.modelData.alt || "") || I18n.t("notes.image.open")
                                             showTip: false
                                             onActivated: {
-                                                if (thumb.attId.length > 0) trackerBody.openImage(thumb.attId, String(thumb.modelData.alt || ""));
+                                                if (thumb.attId.length > 0 && root.trackerBody) root.trackerBody.openImage(thumb.attId, String(thumb.modelData.alt || ""));
                                                 else root.descExpanded = true;
                                             }
                                         }
@@ -3796,21 +3795,25 @@ FocusScope {
                 visible: root._sideShown && (threadsPanel.liveReview || relations.reviews.length > 0)
                 Layout.fillWidth: true
                 Layout.bottomMargin: Theme.sp2xl
-                ReviewEntry {
+                Loader {
                     parent: root._sideShown ? reviewSide : reviewNarrow
-                    visible: threadsPanel.liveReview
+                    active: threadsPanel.liveReview
+                    visible: active
                     Layout.fillWidth: true
-                    target: threadsPanel.target
-                    taskId: root.taskId
-                    localBranchName: String(root.task.branch || "")
-                    linkInHeader: commentsSection.sameReview && (externalButton.visible || !!root._connection.noSource)
-                    ciText: root._ciState === "unknown" ? I18n.t("ci.short.pending")
-                          : root._ciState ? I18n.t("ci.state." + root._ciState) : ""
-                    ciState: root._ciState
-                    cached: taskCi.cached
-                    ciHint: [root._ciWords, root._ciWhen, taskCi.checkedLabel].filter(Boolean).join(" · ")
-                    onRequested: section => threadsPanel.inspect("", section === "ci", section === "conversation")
-                    onDraftRequested: point => threadsPanel.continueReview(point)
+                    Layout.minimumWidth: 0
+                    sourceComponent: ReviewEntry {
+                        target: threadsPanel.target
+                        taskId: root.taskId
+                        localBranchName: String(root.task.branch || "")
+                        linkInHeader: commentsSection.sameReview && (externalButton.visible || !!root._connection.noSource)
+                        ciText: root._ciState === "unknown" ? I18n.t("ci.short.pending")
+                              : root._ciState ? I18n.t("ci.state." + root._ciState) : ""
+                        ciState: root._ciState
+                        cached: root.taskCi ? root.taskCi.cached : false
+                        ciHint: [root._ciWords, root._ciWhen, root.taskCi ? root.taskCi.checkedLabel : ""].filter(Boolean).join(" · ")
+                        onRequested: section => threadsPanel.inspect("", section === "ci", section === "conversation")
+                        onDraftRequested: point => threadsPanel.continueReview(point)
+                    }
                 }
                 RelatedReviews {
                     id: relatedReviews
@@ -3959,7 +3962,7 @@ FocusScope {
                 Text {
                     objectName: "task-ci-coverage"
                     visible: !threadsPanel.liveReview && !relations.reviews.length && !!root.task.branch
-                        && root._prNumber <= 0 && !root._ciState && !taskCi.targetKey
+                        && root._prNumber <= 0 && !root._ciState && !threadsPanel.target.key
                     Layout.fillWidth: true
                     text: I18n.t("ci.branchOnly")
                     textFormat: Text.PlainText
@@ -3968,15 +3971,24 @@ FocusScope {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsXs
                 }
-                TaskCiPanel {
-                    id: taskCi
-                    onAccessRequested: row => {
-                        if (taskCi.target.provider) AppController.trackerSettingsRequested(taskCi.target.provider, row);
-                    }
-                    summaryInEntry: threadsPanel.liveReview
+                Loader {
+                    id: taskCiHost
+                    active: threadsPanel.liveReview || root._ciState.length > 0
+                            || (threadsPanel.target.open === true && threadsPanel.target.canReadCi === true)
+                    visible: active && !threadsPanel.liveReview
                     Layout.fillWidth: true
-                    taskId: root.taskId
-                    rev: root._rev
+                    Layout.minimumWidth: 0
+                    sourceComponent: TaskCiPanel {
+                        taskId: root.taskId
+                        rev: root._rev
+                        ci: root._ci
+                        target: threadsPanel.target
+                        summaryInEntry: threadsPanel.liveReview
+                        onAccessRequested: row => {
+                            const provider = threadsPanel.target.provider;
+                            if (provider) AppController.trackerSettingsRequested(provider, row);
+                        }
+                    }
                 }
             }
 
@@ -4476,6 +4488,46 @@ FocusScope {
         onActiveFocusChanged: if (activeFocus) {
             root._passingThrough = true;
             target.focusEditor();
+        }
+    }
+
+    component DescriptionViewport: Item {
+        readonly property alias reader: markdown
+        clip: true
+        MdBlockEditor {
+            id: markdown
+            objectName: "task-doc-tracker-body"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: markdown.contentHeight
+            scrolls: false
+            text: root._descShown
+            // The whole text's height, kept for while
+            // it is drawn folded without its pictures.
+            onContentHeightChanged: if (markdown.text === root._descFull) descMeasure.restart()
+            readOnly: true
+            quietCode: true
+            noteType: true
+            headingRules: false
+            wholeDocument: true
+            rich: true
+            imageTaskId: root._isTicket ? root.taskId : ""
+            imageOrder: root._imageOrder
+            tailRoom: false
+            menuTitle: I18n.t("taskdoc.fromTracker").arg(root._badge.name || root._ticket.provider || "")
+            onInternalLinkActivated: (kind, target) => root.internalLinkActivated(kind, target)
+        }
+        // The folded text fades into the page.
+        Rectangle {
+            visible: root._descFolded
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: Theme.px(48)
+            gradient: Gradient {
+                GradientStop { position: 0; color: Theme.withAlpha(Theme.bg, 0) }
+                GradientStop { position: 1; color: Theme.bg }
+            }
         }
     }
 

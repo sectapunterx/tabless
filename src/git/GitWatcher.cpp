@@ -33,6 +33,17 @@ constexpr int kRemotePollDefaultMs = 60000;
 // pollRemoteNow() more often than this is ignored (alt-tabbing).
 constexpr qint64 kRemotePollMinGapMs = 10000;
 
+// Even a missing executable can cost a walk of every PATH entry, including network drives.
+const QString& programPath(std::optional<QString>& cached, const QString& name) {
+  if(!cached) {
+    cached = QStandardPaths::findExecutable(name);
+    if(cached->isEmpty()) {
+      qInfo("GitWatcher: '%s' not on PATH", qUtf8Printable(name));
+    }
+  }
+  return *cached;
+}
+
 bool sameReview(const PrInfo& a, const PrInfo& b) {
   return a.number == b.number && a.projectId == b.projectId && a.url == b.url && a.state == b.state && a.headSha == b.headSha &&
          a.baseRef == b.baseRef && a.author == b.author;
@@ -62,23 +73,12 @@ GitWatcher::GitWatcher(QObject* parent) :
     m_lastRemotePoll.start();
   });
 
-  if(!QStandardPaths::isTestModeEnabled()) {
-    QFile config(QDir::homePath() + QStringLiteral("/.ssh/config"));
-    if(config.open(QIODevice::ReadOnly | QIODevice::Text) && config.size() < 1024LL * 1024) {
-      parseSshConfigHosts(QString::fromUtf8(config.readAll()), nullptr, &m_sshAliases);
-    }
-  }
-  m_gitPath = QStandardPaths::findExecutable(QStringLiteral("git"));
-  if(!QStandardPaths::isTestModeEnabled()) {
-    m_ghPath = QStandardPaths::findExecutable(QStringLiteral("gh"));
-    m_glabPath = QStandardPaths::findExecutable(QStringLiteral("glab"));
-    m_sshPath = QStandardPaths::findExecutable(QStringLiteral("ssh"));
-  }
-  if(m_ghPath.isEmpty() && m_glabPath.isEmpty()) {
-    qInfo("GitWatcher: neither 'gh' nor 'glab' on PATH — PR state disabled");
-  }
-  if(m_gitPath.isEmpty()) {
-    qInfo("GitWatcher: 'git' not on PATH — ahead/behind disabled");
+  if(QStandardPaths::isTestModeEnabled()) {
+    // Tests use local git, but only explicitly supplied SSH and forge tools.
+    m_ghPath.emplace();
+    m_glabPath.emplace();
+    m_sshPath.emplace();
+    m_sshAliases.emplace();
   }
 }
 
@@ -205,7 +205,7 @@ void GitWatcher::addRepo(const QString& path) {
   const auto canonical = QFileInfo(common).canonicalFilePath();
   const RepoConfig cfg{.path = path, .resolvedGitDir = gitDir, .commonGitDir = canonical.isEmpty() ? common : canonical};
   m_configs.insert(path, cfg);
-  m_runners.insert(path, new LocalGitRunner(m_gitPath, path, this));
+  m_runners.insert(path, new LocalGitRunner(programPath(m_gitPath, QStringLiteral("git")), path, this));
   RepoState st;
   st.repoPath = path;
   m_state.insert(path, st);
@@ -216,7 +216,7 @@ void GitWatcher::addRemoteRepo(const RemoteSpec& spec) {
   const QString key = spec.canonical();
   // No git dir here: HEAD and refs are read with git commands over ssh.
   m_configs.insert(key, RepoConfig{.path = key, .resolvedGitDir = {}, .commonGitDir = {}});
-  m_runners.insert(key, new SshGitRunner(m_sshPath, spec, defaultSshOptions(), this));
+  m_runners.insert(key, new SshGitRunner(programPath(m_sshPath, QStringLiteral("ssh")), spec, defaultSshOptions(), this));
   RepoState st;
   st.repoPath = key;
   st.remote = true;
@@ -861,7 +861,7 @@ void GitWatcher::runGitAsync(const QString& repoPath, const QStringList& args, c
   GitRunner* runner = runnerFor(repoPath);
   if(runner == nullptr) {
     // An unwatched folder (the safety net may ask about one).
-    runner = new LocalGitRunner(m_gitPath, repoPath, this);
+    runner = new LocalGitRunner(programPath(m_gitPath, QStringLiteral("git")), repoPath, this);
     runner->run(args, kLocalGitTimeoutMs, [runner, done](const GitResult& r) {
       runner->deleteLater();
       done(r.code, r.out);
@@ -875,8 +875,7 @@ void GitWatcher::runGitAsync(const QString& repoPath, const QStringList& args, c
 
 void GitWatcher::checkWorkingTree(const QString& repoPath) {
   const GitRunner* runner = runnerFor(repoPath);
-  const bool canRun = runner != nullptr ? runner->available() : !m_gitPath.isEmpty();
-  if(!canRun || repoPath.isEmpty()) {
+  if(repoPath.isEmpty() || (runner ? !runner->available() : programPath(m_gitPath, QStringLiteral("git")).isEmpty())) {
     emit workingTreeChecked(repoPath, 0, 0, false);
     return;
   }
@@ -953,8 +952,8 @@ QString GitWatcher::forgeHostFor(const QString& repo) const {
 
 bool GitWatcher::hasGhFor(const QString& prUrl) const {
   const auto host = forgeHostOf(prUrl);
-  return m_prEnabled && !host.isEmpty() && !m_ghPath.isEmpty() && !m_disabledHosts.contains(host) &&
-         forgeAuthCandidates(m_forgeAuths, host).isEmpty();
+  return m_prEnabled && !host.isEmpty() && !m_disabledHosts.contains(host) && forgeAuthCandidates(m_forgeAuths, host).isEmpty() &&
+         !programPath(m_ghPath, QStringLiteral("gh")).isEmpty();
 }
 
 bool GitWatcher::fetchPrChecks(const QString& prUrl, const std::function<void(int, const QByteArray&)>& done) {
@@ -962,7 +961,7 @@ bool GitWatcher::fetchPrChecks(const QString& prUrl, const std::function<void(in
     return false;
   }
   runForge(QDir::tempPath(),
-           m_ghPath,
+           programPath(m_ghPath, QStringLiteral("gh")),
            {QStringLiteral("pr"), QStringLiteral("checks"), prUrl, QStringLiteral("--json"), ghPrChecksJsonFields()},
            [this, done, gen = m_authGen](int code, const QByteArray& output) {
              if(gen == m_authGen) {
@@ -1060,14 +1059,14 @@ void GitWatcher::probeForgeHost(const QString& host) {
   };
   const QString dir = QDir::tempPath();
   runForge(dir,
-           m_ghPath,
+           programPath(m_ghPath, QStringLiteral("gh")),
            {QStringLiteral("auth"), QStringLiteral("status"), QStringLiteral("--hostname"), host},
            [probe, answered](int code, const QByteArray&) {
              probe->gh = code == 0;
              answered();
            });
   runForge(dir,
-           m_glabPath,
+           programPath(m_glabPath, QStringLiteral("glab")),
            {QStringLiteral("auth"), QStringLiteral("status"), QStringLiteral("--hostname"), host},
            [probe, answered](int code, const QByteArray&) {
              probe->glab = code == 0;
@@ -1091,12 +1090,14 @@ bool GitWatcher::forgeToolFor(const QString& repo, QString* tool, bool* glab, QS
       return false;
     }
   }
+  const auto& ghPath = programPath(m_ghPath, QStringLiteral("gh"));
+  const auto& glabPath = programPath(m_glabPath, QStringLiteral("glab"));
   bool useGlab = false;
-  if(m_ghPath.isEmpty() || m_glabPath.isEmpty()) {
-    if(m_ghPath.isEmpty() && m_glabPath.isEmpty()) {
+  if(ghPath.isEmpty() || glabPath.isEmpty()) {
+    if(ghPath.isEmpty() && glabPath.isEmpty()) {
       return false;
     }
-    useGlab = m_ghPath.isEmpty();
+    useGlab = ghPath.isEmpty();
     // The one tool there is cannot answer for the other forge: gh asked
     // about a GitLab host failed, silently, every time.
     const bool hostIsGithub = host == QLatin1String("github.com") || host.endsWith(QLatin1String(".github.com"));
@@ -1119,7 +1120,7 @@ bool GitWatcher::forgeToolFor(const QString& repo, QString* tool, bool* glab, QS
     }
     return false;
   }
-  *tool = useGlab ? m_glabPath : m_ghPath;
+  *tool = useGlab ? glabPath : ghPath;
   *glab = useGlab;
   if(remote) {
     *repoArgs = {QStringLiteral("-R"), useGlab ? glabRepoArg(forge) : ghRepoArg(forge)};
@@ -1347,8 +1348,16 @@ ForgeRepo GitWatcher::forgeRepoOf(const QString& repo) const {
     url = originUrlFromConfig(m_configs.value(repo).commonGitDir);
   }
   auto ref = forgeRepoFromRemoteUrl(url);
-  if(!isRemote(repo) && (!url.contains(QLatin1String("://")) || url.startsWith(QLatin1String("ssh://"), Qt::CaseInsensitive))) {
-    ref.host = m_sshAliases.value(ref.host.toLower(), ref.host);
+  if(!ref.host.isEmpty() && !isRemote(repo) &&
+     (!url.contains(QLatin1String("://")) || url.startsWith(QLatin1String("ssh://"), Qt::CaseInsensitive))) {
+    if(!m_sshAliases) {
+      auto& aliases = m_sshAliases.emplace();
+      QFile config(QDir::homePath() + QStringLiteral("/.ssh/config"));
+      if(config.open(QIODevice::ReadOnly | QIODevice::Text) && config.size() < 1024LL * 1024) {
+        parseSshConfigHosts(QString::fromUtf8(config.readAll()), nullptr, &aliases);
+      }
+    }
+    ref.host = m_sshAliases->value(ref.host.toLower(), ref.host);
   }
   return ref;
 }

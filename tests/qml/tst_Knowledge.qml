@@ -136,8 +136,10 @@ TestCase {
             ]});
             const nv = docsOf();
             const list = findChild(nv, "notes-list-pane");
-            const dlg = findChild(nv, "knowledge-doc-dialog");
+            compare(findChild(nv, "knowledge-doc-dialog"), null);
             list.editItem("snippet", rowsOf(nv, "snippet")[1]);
+            const dlg = findChild(nv, "knowledge-doc-dialog");
+            verify(!!dlg);
             tryCompare(dlg, "opened", true);
             const field = findChild(dlg.contentItem, "knowledge-doc-code");
             field.text = "make local";
@@ -322,7 +324,7 @@ TestCase {
 
     function test_new_uses_current_catalogue_and_keeps_link_input() {
         const nv = docsOf();
-        const dlg = findChild(nv, "knowledge-doc-dialog");
+        compare(findChild(nv, "knowledge-doc-dialog"), null);
         const address = findChild(nv, "docs-link-address");
         nv.selectDocTab("ref");
         nv.runNotesCommand("new");
@@ -333,6 +335,8 @@ TestCase {
         for (const kind of ["snippet", "contact"]) {
             nv.selectDocTab(kind);
             nv.runNotesCommand("new");
+            const dlg = findChild(nv, "knowledge-doc-dialog");
+            verify(!!dlg);
             tryCompare(dlg, "opened", true);
             compare(dlg.kind, kind);
             keyClick(Qt.Key_Escape);

@@ -85,6 +85,10 @@ TestCase {
     }
     function test_altAndClicks() {
         const card = board._cardItem(ids[1]);
+        const action = findChild(card, "tc-dependencies");
+        verify(!!action && action.enabled && action.activeFocusOnTab);
+        const fourth = () => board._cardItem(ids[4]);
+        verify(!!fourth() && !findChild(fourth(), "tc-dependencies"));
         const label = findChild(card, "tc-dependency-caption");
         const tag = label.parent;
         verify(tag.fullText.includes(ids[3]) && tag.fullText.includes(ids[2]), tag.fullText);
@@ -97,6 +101,8 @@ TestCase {
         keyPress(Qt.Key_Alt);
         try {
             tryCompare(overlay, "target", ids[1]);
+            compare(findChild(card, "tc-dependencies"), action, "Alt must reuse the visible action");
+            verify(!findChild(fourth(), "tc-dependencies"), "Alt added an action to an unrelated task");
             compare(board._cardItem(ids[3]).dependencyRole, "before");
             compare(board._cardItem(ids[2]).dependencyRole, "after");
             compare(board._cardItem(ids[3]).dependencyStep, 1);
@@ -131,6 +137,7 @@ TestCase {
         mouseClick(board._cardItem(ids[4]), 25, 16);
         tryCompare(overlay, "selecting", false);
         compare(Planning.summary(ids[4]).first, ids[1]);
+        tryVerify(() => !!fourth() && !!findChild(fourth(), "tc-dependencies"));
         tryVerify(() => !!findChild(overlay, "dependency-after-" + ids[4]));
         const row = findChild(overlay, "dependency-after-" + ids[4]);
         waitForPolish(row);
@@ -141,6 +148,7 @@ TestCase {
         tryCompare(overlay, "reviewing", true);
         compare(overlay.after.length, 1);
         tryVerify(() => !findChild(overlay, "dependency-after-" + ids[4]));
+        tryVerify(() => !!fourth() && !findChild(fourth(), "tc-dependencies"));
         press(findChild(overlay, "dependency-waits-for"));
         press(findChild(overlay, "dependency-find"));
         const picker = findChild(overlay, "work-item-picker");

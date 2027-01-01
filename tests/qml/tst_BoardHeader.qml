@@ -49,6 +49,75 @@ TestCase {
         compare(icons[0].opacity, 0, "hover icons show at rest");
     }
 
+    function test_one_column_menu_follows_the_column_and_closes_if_removed() {
+        const board = openEmptyColumns(createTemporaryQmlObject('import TodoCpp; KanbanBoard { anchors.fill: parent }', host));
+        verify(!board._columnMenuHost);
+        verify(!findChild(board, "related-issue-dialog"));
+        const n = AppController.statuses.length;
+        const first = AppController.statuses[0].id;
+        AppController.addStatus("Menu lifecycle probe", "");
+        const added = AppController.statuses[n].id;
+        try {
+            board.openColumnMenu(board.columnAt(0), null, false);
+            const menus = board._columnMenuHost;
+            verify(!!menus);
+            tryCompare(menus, "headerVisible", true);
+            verify(board.dialogOpen);
+            compare(menus.target.statusId, first);
+            keyClick(Qt.Key_Escape);
+            tryCompare(menus, "showing", false);
+
+            board.openColumnMenu(board.columnAt(n), null, false);
+            compare(board._columnMenuHost, menus);
+            tryCompare(menus, "headerVisible", true);
+            compare(menus.target.statusId, added);
+            AppController.moveStatus(added, 0);
+            tryCompare(menus.target, "index", 0);
+            verify(menus.valid());
+            compare(menus.target.statusId, added);
+            const shown = name => all(tc.Overlay.overlay, name, []).find(row => row.visible);
+            tryVerify(() => !!shown("col-menu-stage"));
+            const stage = shown("col-menu-stage");
+            mouseClick(stage);
+            tryVerify(() => !menus.headerVisible && !!shown("col-stage-todo"));
+            keyClick(Qt.Key_Left);
+            tryVerify(() => menus.headerVisible && stage.activeFocus);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => !menus.headerVisible && !!shown("col-stage-todo"));
+
+            AppController.deleteStatus(added, first);
+            tryCompare(menus, "showing", false);
+            verify(!menus.valid());
+            verify(!menus.target);
+            verify(!board.dialogOpen);
+            compare(AppController.statuses[0].id, first);
+        } finally {
+            if (AppController.statuses.some(s => s.id === added)) AppController.deleteStatus(added, first);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_column_body_menu_never_crosses_profiles() {
+        const owner = AppController.activeProfileId;
+        const other = AppController.createProfile("Board menu boundary");
+        verify(other && other !== owner);
+        try {
+            AppController.activeProfileId = owner;
+            const board = openEmptyColumns(createTemporaryQmlObject('import TodoCpp; KanbanBoard { anchors.fill: parent }', host));
+            board.openColumnMenu(board.columnAt(0), null, true);
+            const menus = board._columnMenuHost;
+            tryCompare(menus, "showing", true);
+            verify(menus.valid());
+            AppController.activeProfileId = other;
+            tryCompare(menus, "showing", false);
+            verify(!menus.valid());
+            verify(!menus.target);
+        } finally {
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(other);
+        }
+    }
+
     function test_column_limits_keep_invalid_input_until_corrected() {
         const board = createTemporaryQmlObject('import TodoCpp; KanbanBoard { anchors.fill: parent }', host);
         const column = AppController.statuses.find(s => s.id !== "done");

@@ -59,9 +59,12 @@ Item {
         root.collapsedParents = next;
         root._layout();
     }
-    RelatedIssueDialog {
+    Loader {
         id: relatedIssue
-        onOpenTask: id => root.taskClicked(id)
+        active: false
+        sourceComponent: RelatedIssueDialog {
+            onOpenTask: id => root.taskClicked(id)
+        }
     }
     signal taskClicked(string id)
     signal otherProfileTaskClicked(string id, string profileId)
@@ -649,7 +652,7 @@ Item {
             footer: Item { width: 1; height: Theme.sp2xl + (AppController.selectionCount > 0 ? Theme.px(42) + Theme.sp2xl : 0) }
             TapHandler { onTapped: { AppController.clearSelection(); root.clearCursor(); } }
 
-            delegate: Item {
+            delegate: Loader {
                 id: row
                 required property var modelData
                 required property int index
@@ -675,71 +678,74 @@ Item {
                 Component.onCompleted: row._arrive()
                 ListView.onReused: row._arrive()
                 NumberAnimation { id: rowFade; target: row; property: "opacity"; to: 1; duration: Theme.durPop; easing.type: Theme.easeEnter }
-                // The text column may wrap during live resizing. Keep the row's
-                // measured height independent of the background's anchors.
-                height: row.isGroup ? groupHead.implicitHeight + (row.index === 0 ? Theme.spLg : Theme.sp2xl) + Theme.spMd
+                // A pooled delegate can change kind. Only its current content
+                // participates in layout, focus, accessibility and model lookups.
+                sourceComponent: row.isGroup ? row.groupContent : row.taskContent
+                readonly property real measured: row.item ? (row.item as Item).implicitHeight : 0
+                height: row.isGroup ? row.measured + (row.index === 0 ? Theme.spLg : Theme.sp2xl) + Theme.spMd
                                     : root.modern ? Math.max(Theme.px(root.roomy ? 53 : 46),
-                                                 Math.ceil(taskCells.implicitHeight) + 2 * Theme.spSm)
-                                    : Math.max(Theme.px(36), Math.ceil(taskCells.implicitHeight) + Theme.spSm)
+                                                 Math.ceil(row.measured) + 2 * Theme.spSm)
+                                    : Math.max(Theme.px(36), Math.ceil(row.measured) + Theme.spSm)
 
                 // ── a group ──
-                Item {
-                    id: groupHead
-                    visible: row.isGroup
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: Theme.spMd
-                    anchors.leftMargin: root._rowInset
-                    implicitHeight: headRow.implicitHeight
-                    readonly property bool folded: row.isGroup && root.isFolded(row.modelData.groupId)
-                    RowLayout {
-                        id: headRow
+                readonly property Component groupContent: Item {
+                    implicitHeight: groupHead.implicitHeight
+                    Item {
+                        id: groupHead
                         anchors.left: parent.left
                         anchors.right: parent.right
-                        spacing: Theme.spMd
-                        StatusRing {
-                            visible: row.isGroup && row.modelData.key === "status"
-                            category: row.isGroup && row.modelData.category ? row.modelData.category : "todo"
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: Theme.spMd
+                        anchors.leftMargin: root._rowInset
+                        implicitHeight: headRow.implicitHeight
+                        readonly property bool folded: row.isGroup && root.isFolded(row.modelData.groupId)
+                        RowLayout {
+                            id: headRow
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            spacing: Theme.spMd
+                            StatusRing {
+                                visible: row.isGroup && row.modelData.key === "status"
+                                category: row.isGroup && row.modelData.category ? row.modelData.category : "todo"
+                            }
+                            SectionHeader {
+                                objectName: "list-group-" + (row.isGroup ? row.modelData.groupId : "")
+                                title: row.isGroup ? root.groupTitle(row.modelData) : ""
+                                // H2-List 15/600, Q-List 14/500 (R3-034).
+                                titleSize: Style.fills ? Theme.fsLg : Theme.px(14)
+                                titleWeight: Style.fills ? Theme.fwHeading : Theme.fwTitle
+                                // Quiet group titles are plain (Q-List).
+                                titleColor: groupToggleCA.hovered ? Theme.accentStrong
+                                          : !Style.fills ? Theme.textMuted
+                                          : row.isGroup && row.modelData.key === "today" ? Theme.signalNow
+                                          : row.isGroup && row.modelData.key === "overdue" ? Theme.signalUrgent
+                                          : Theme.text
+                                note: !row.isGroup ? ""
+                                    : root.foldedSelection.groups[row.modelData.groupId]
+                                        ? I18n.t("selection.hidden").arg(root.foldedSelection.groups[row.modelData.groupId])
+                                    : groupHead.folded ? (Style.chipFill ? I18n.count(row.modelData.count, "list.tasks") + " — " + I18n.t("list.expand")
+                                                                         : "· " + row.modelData.count)
+                                    : root.groupNote(row.modelData)
+                            }
+                            Item { Layout.fillWidth: true }
                         }
-                        SectionHeader {
-                            objectName: "list-group-" + (row.isGroup ? row.modelData.groupId : "")
-                            title: row.isGroup ? root.groupTitle(row.modelData) : ""
-                            // H2-List 15/600, Q-List 14/500 (R3-034).
-                            titleSize: Style.fills ? Theme.fsLg : Theme.px(14)
-                            titleWeight: Style.fills ? Theme.fwHeading : Theme.fwTitle
-                            // Quiet group titles are plain (Q-List).
-                            titleColor: groupToggleCA.hovered ? Theme.accentStrong
-                                      : !Style.fills ? Theme.textMuted
-                                      : row.isGroup && row.modelData.key === "today" ? Theme.signalNow
-                                      : row.isGroup && row.modelData.key === "overdue" ? Theme.signalUrgent
-                                      : Theme.text
-                            note: !row.isGroup ? ""
-                                : root.foldedSelection.groups[row.modelData.groupId]
-                                    ? I18n.t("selection.hidden").arg(root.foldedSelection.groups[row.modelData.groupId])
-                                : groupHead.folded ? (Style.chipFill ? I18n.count(row.modelData.count, "list.tasks") + " — " + I18n.t("list.expand")
-                                                                     : "· " + row.modelData.count)
-                                : root.groupNote(row.modelData)
+                        ClickArea {
+                            id: groupToggleCA
+                            objectName: "list-group-toggle"
+                            // The only group cannot fold (isFolded).
+                            enabled: row.isGroup && root._groupCount > 1
+                            label: (groupHead.folded ? I18n.t("list.expand") : I18n.t("list.collapse")) + " " + (row.isGroup ? root.groupTitle(row.modelData) : "")
+                            showTip: false
+                            onActivated: root.toggleGroup(row.modelData.groupId)
                         }
-                        Item { Layout.fillWidth: true }
-                    }
-                    ClickArea {
-                        id: groupToggleCA
-                        objectName: "list-group-toggle"
-                        // The only group cannot fold (isFolded).
-                        enabled: row.isGroup && root._groupCount > 1
-                        label: (groupHead.folded ? I18n.t("list.expand") : I18n.t("list.collapse")) + " " + (row.isGroup ? root.groupTitle(row.modelData) : "")
-                        showTip: false
-                        onActivated: root.toggleGroup(row.modelData.groupId)
                     }
                 }
 
                 // ── a task ──
-                Rectangle {
+                readonly property Component taskContent: Rectangle {
                     id: taskRow
                     objectName: "list-row"
-                    visible: !row.isGroup
-                    anchors.fill: parent
+                    implicitHeight: taskCells.implicitHeight
                     readonly property bool cursored: root.cursorVisible && (row.elsewhere
                         ? !!root._other && root._other.id === row.taskId && root._other.profileId === row.modelData.profileId
                         : !!row.taskId && root.cursorTaskId === row.taskId)
@@ -936,17 +942,20 @@ Item {
                                     font.weight: row.hasChildren ? Theme.fwTitle : root._archive ? Theme.fwBody : root.modern ? Theme.fwTitle : Theme.fwTaskTitle
                                     elide: Text.ElideRight
                                 }
-                                DependencyCaption {
-                                    objectName: "list-dependencies"
-                                    visible: !!row.dependencies.waits || !!row.dependencies.blocks
+                                Loader {
+                                    active: !!row.dependencies.waits || !!row.dependencies.blocks
+                                    visible: active
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
-                                    showShortcut: false
-                                    tabStop: false
-                                    summary: row.dependencies
-                                    onActivated: {
-                                        if (typeof hostWindow?.showTaskDependencies === "function") hostWindow.showTaskDependencies(row.taskId);
-                                        else root.taskClicked(row.taskId);
+                                    sourceComponent: DependencyCaption {
+                                        objectName: "list-dependencies"
+                                        showShortcut: false
+                                        tabStop: false
+                                        summary: row.dependencies
+                                        onActivated: {
+                                            if (typeof hostWindow?.showTaskDependencies === "function") hostWindow.showTaskDependencies(row.taskId);
+                                            else root.taskClicked(row.taskId);
+                                        }
                                     }
                                 }
                                 Text {
@@ -959,7 +968,9 @@ Item {
                                         tip: parentLabel.text
                                         onActivated: {
                                             const links = AppController.trackerRelations(row.taskId);
-                                            relatedIssue.start(row.taskId, links.parent || links.epic);
+                                            relatedIssue.active = true;
+                                            const dialog = relatedIssue.item as RelatedIssueDialog;
+                                            if (dialog) dialog.start(row.taskId, links.parent || links.epic);
                                         }
                                     }
                                     visible: row.showParent || (!!row.modelData.reminder && !root.showDate

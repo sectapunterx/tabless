@@ -76,16 +76,19 @@ ApplicationWindow {
     }
 
     on_ActiveCanvasPageIdChanged: {
+        if (!win._activeCanvasPageId.length && customPageLoader) win.activateCurrentView();
         if (Workspace.selectedWidgetId.length) Workspace.clearSelection();
         if (!Workspace.editMode) Qt.callLater(win._focusWorkspace);
     }
 
     // Let the canvas and any closing popup settle before moving focus.
     // A hidden editor button can otherwise keep Return after Back.
+    readonly property StudioTopBar wsEditBanner: studioTopBar.item as StudioTopBar
+    readonly property SelectionBar selectionBar: selectionTools.item as SelectionBar
     function _focusWorkspace() {
         if (!win.active || win._layerOpen) return;
         if (Workspace.editMode) {
-            if (wsEditBanner.visible && !Workspace.selectedWidgetId && !win._typing) wsEditBanner.focusWidgets();
+            if (win.wsEditBanner && win.wsEditBanner.visible && !Workspace.selectedWidgetId && !win._typing) win.wsEditBanner.focusWidgets();
             return;
         }
         const current = win.activeFocusItem;
@@ -115,7 +118,24 @@ ApplicationWindow {
     function _ensureSyncLoaded(loader) {
         loader.active = true;
     }
+    // An explicit launch view overrides the saved view. A tray-only start
+    // needs neither page until the main window is actually restored.
+    property bool _waitingForFirstShow: false
+    property bool _viewsReady: false
+    function _startViews() {
+        win._waitingForFirstShow = false;
+        win._viewsReady = true;
+        win.activateCurrentView();
+    }
+    function _prepareRestoredView() {
+        // A minimized window can briefly report Windowed during creation.
+        // Confirm that the restore survived the current window events.
+        if (win._waitingForFirstShow && win.visible
+                && win.visibility !== Window.Hidden && win.visibility !== Window.Minimized)
+            win._startViews();
+    }
     function activateCurrentView() {
+        if (!win._viewsReady || win._activeCanvasPageId.length) return;
         const v = AppController.currentView;
         if (v === "board") win._ensureSyncLoaded(boardLoader);
         else if (v === "today") win._ensureSyncLoaded(todayLoader);
@@ -414,6 +434,7 @@ ApplicationWindow {
         if (win._geometryRestored) geometrySaveTimer.restart();
     }
     onVisibilityChanged: {
+        if (win._waitingForFirstShow) Qt.callLater(win._prepareRestoredView);
         if (!win._geometryRestored) return;
         if (win.visibility === Window.Maximized) {
             geometrySaveTimer.stop();
@@ -758,6 +779,12 @@ ApplicationWindow {
         _restoreFilters();
         Qt.callLater(win._offerSideWidthHint);
         if (win.initialViewAtLaunch) AppController.currentView = win.initialViewAtLaunch;
+        else if (!Workspace.sidebarSections.some(s => s.visible) && Workspace.customPages.length
+                 && AppController.currentView !== "settings")
+            win.activeCustomPageId = Workspace.customPages[0].id;
+        if (win._startHidden && (win.visibility === Window.Hidden || win.visibility === Window.Minimized))
+            win._waitingForFirstShow = true;
+        else win._startViews();
         // First run (APP-271): no tour — Today is the first-run screen
         // until the first task. Otherwise, on the first launch of a week,
         // what moved last week (WEAK PECAP).
@@ -1389,6 +1416,7 @@ ApplicationWindow {
             if (win._maximizeOnShow) win.showMaximized();
             else win.show();
         }
+        if (win._waitingForFirstShow) win._prepareRestoredView();
         win.raise();
         win.requestActivate();
     }
@@ -1702,24 +1730,25 @@ ApplicationWindow {
                 spacing: 0
 
                 // Workspace Studio built-in top toolbar (unobstructed free-canvas editing)
-                StudioTopBar {
-                    id: wsEditBanner
-                    onCancelRequested: win.finishLayout(null)
+                Loader {
+                    id: studioTopBar
                     Layout.fillWidth: true
-                    visible: Workspace.editMode
-                    opacity: Workspace.editMode ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: Theme.durPop; easing.type: Theme.easeEnter } }
-                    activeCustomPageId: win.activeCustomPageId
-                    onElementPicked: (elType, dx, dy) => {
-                        const added = Workspace.addElement(win._activeCanvasPageId, AppController.currentView, elType, dx, dy);
-                        if (!added) return;
-                        if (added.createdPage) win.activeCustomPageId = added.pageId;
-                        Workspace.selectWidget(added.widgetId);
+                    active: Workspace.editMode
+                    visible: active
+                    sourceComponent: StudioTopBar {
+                        onCancelRequested: win.finishLayout(null)
+                        activeCustomPageId: win.activeCustomPageId
+                        onElementPicked: (elType, dx, dy) => {
+                            const added = Workspace.addElement(win._activeCanvasPageId, AppController.currentView, elType, dx, dy);
+                            if (!added) return;
+                            if (added.createdPage) win.activeCustomPageId = added.pageId;
+                            Workspace.selectWidget(added.widgetId);
+                        }
+                        onCustomPageCreated: (pid) => { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
+                        onCustomPageSelected: (pid) => { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
+                        onNavigateViewRequested: (vw) => { win.activeCustomPageId = ""; AppController.currentView = vw; }
+                        onOpenAppearanceSettingsRequested: win.runCommand("settings:appearance")
                     }
-                    onCustomPageCreated: (pid) => { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
-                    onCustomPageSelected: (pid) => { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
-                    onNavigateViewRequested: (vw) => { win.activeCustomPageId = ""; AppController.currentView = vw; }
-                    onOpenAppearanceSettingsRequested: win.runCommand("settings:appearance")
                 }
 
                 // state.json unreadable / from a newer heap / not saving.
@@ -1977,7 +2006,7 @@ ApplicationWindow {
 
                         ViewLoader {
                             id: customPageLoader
-                            active: win._activeCanvasPageId.length > 0
+                            active: win._viewsReady && win._activeCanvasPageId.length > 0
                             visible: active
                             source: "CustomDashboardView.qml"
                         }
@@ -2023,7 +2052,7 @@ ApplicationWindow {
                                 } else win.runCommand(cmd);
                             }
                             function onOpenCustomPageRequested(pid) { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
-                            function onAddElementAtRequested(dx, dy) { wsEditBanner.openElementsAt(dx, dy); }
+                            function onAddElementAtRequested(dx, dy) { if (win.wsEditBanner) win.wsEditBanner.openElementsAt(dx, dy); }
                         }
                         Binding {
                             when: customPageLoader.active
@@ -2132,12 +2161,6 @@ ApplicationWindow {
                             Qt.callLater(win._focusSwitchedView);
                         }
                     }
-                    Component.onCompleted: {
-                        win.activateCurrentView();
-                        if (!Workspace.sidebarSections.some(s => s.visible) && Workspace.customPages.length
-                                && AppController.currentView !== "settings")
-                            win.activeCustomPageId = Workspace.customPages[0].id;
-                    }
                     // Under an open panel the view steps back and a click on
                     // it closes the panel, as on a sheet over a page: the
                     // board read as live and a click there did nothing.
@@ -2225,19 +2248,32 @@ ApplicationWindow {
                         function onClosed(eventId) { win.panelClosed("event:" + eventId); }
                         function onTaskRequested(id, owner) { win.openInProfile(id, owner); }
                     }
-                    SelectionBar {
-                        id: selectionBar
-                        foldedCount: boardLoader.visible && win._boardItem ? win._boardItem.foldedCount
-                            : win._listOn && listLoader.item ? (listLoader.item as TaskListView).foldedSelection.rows.length : 0
-                        onRevealSelected: {
-                            if (boardLoader.visible && win._boardItem) win._boardItem.revealSelected();
-                            else if (win._listOn && listLoader.item) (listLoader.item as TaskListView).revealSelected();
-                        }
-                        onCommandRequested: (id) => win.runCommand(id)
+                    Loader {
+                        id: selectionTools
+                        active: false
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.bottom
                         anchors.bottomMargin: Theme.sp2xl
                         z: 50
+                        function showOnSelection() {
+                            if (AppController.selectionCount > 0) active = true;
+                        }
+                        Component.onCompleted: showOnSelection()
+                        Connections {
+                            target: AppController
+                            enabled: !selectionTools.active
+                            function onSelectedTaskIdsChanged() { selectionTools.showOnSelection(); }
+                        }
+                        sourceComponent: SelectionBar {
+                            availableWidth: viewArea.width
+                            foldedCount: boardLoader.visible && win._boardItem ? win._boardItem.foldedCount
+                                : win._listOn && listLoader.item ? (listLoader.item as TaskListView).foldedSelection.rows.length : 0
+                            onRevealSelected: {
+                                if (boardLoader.visible && win._boardItem) win._boardItem.revealSelected();
+                                else if (win._listOn && listLoader.item) (listLoader.item as TaskListView).revealSelected();
+                            }
+                            onCommandRequested: (id) => win.runCommand(id)
+                        }
                     }
                     }
 
@@ -2255,7 +2291,7 @@ ApplicationWindow {
                         z: 92
                         sourceComponent: ElementInspector {
                             availableWidth: studioInspector.parent.width
-                            lookPanel: wsEditBanner.lookPanel
+                            lookPanel: win.wsEditBanner ? win.wsEditBanner.lookPanel : null
                             pageId: win._activeCanvasPageId
                             dockRight: !Workspace.sidebarRight
                             onOpenPageRequested: (pid) => { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
@@ -3077,14 +3113,14 @@ ApplicationWindow {
             return;
         }
         // The selection's label and carry-on, off the bar since DG-026.
-        if (id === "selection.label") { if (AppController.selectionCount > 0) selectionBar.openLabel(); return; }
+        if (id === "selection.label") { if (AppController.selectionCount > 0 && win.selectionBar) win.selectionBar.openLabel(); return; }
         if (id === "task.someday") {
             const ids = win._keyTaskIds();
             if (ids.length === 0) win.notice(I18n.t("palette.cmd.someday.none"), "info");
             else AppController.carryTasks(ids, "someday");
             return;
         }
-        if (id === "selection.carry") { if (AppController.selectionCount > 0) selectionBar.openCarry(); return; }
+        if (id === "selection.carry") { if (AppController.selectionCount > 0 && win.selectionBar) win.selectionBar.openCarry(); return; }
         // Off the profile menu since DG-151: the profile's import / export
         // and duplicate live in the command line.
         if (id === "profile.duplicate") { rail.duplicateProfileRequested(); return; }

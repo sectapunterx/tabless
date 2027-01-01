@@ -112,6 +112,42 @@ TestCase {
         } finally { unseed(); }
     }
 
+    function test_a_folded_column_counts_and_reveals_selection_before_building_cards() {
+        const saved = AppController.appSettingsJson;
+        const status = AppController.statuses.find(s => AppController.statusCategory(s.id) !== "done").id;
+        const draft = AppController.newTaskDraft(status);
+        draft._isNew = true;
+        draft.title = "Selection under a folded column";
+        verify(AppController.saveTask(draft));
+        let board = null;
+        try {
+            const settings = JSON.parse(saved || "{}");
+            settings.boardCollapsed = [status];
+            AppController.appSettingsJson = JSON.stringify(settings);
+            board = createTemporaryQmlObject('import TodoCpp; KanbanBoard { anchors.fill: parent }', host);
+            waitForRendering(board);
+            const col = board.columnAt(AppController.statuses.findIndex(s => s.id === status));
+            verify(col.folded);
+            verify(col.taskFilter.ids().indexOf(draft.id) >= 0);
+            compare(countCards(col.taskList, { n: 0 }).n, 0);
+            AppController.setSelectedTaskIds([draft.id]);
+            tryCompare(board, "foldedCount", 1);
+            board.revealSelected();
+            tryVerify(() => !col.folded && col.taskList.count === col.taskFilter.count);
+            tryVerify(() => !!col.taskList.itemAtIndex(col.taskFilter.ids().indexOf(draft.id)));
+            verify(AppController.isTaskSelected(draft.id));
+            board.toggleCollapsed(status);
+            verify(col.folded);
+            compare(col.taskList.count, col.taskFilter.count, "folding again detached the live list");
+        } finally {
+            if (board) { board.destroy(); wait(0); }
+            AppController.clearSelection();
+            AppController.appSettingsJson = saved;
+            AppController.deleteTask(draft.id);
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_the_board_builds_one_delegate_per_task_not_per_column() {
         const n = 300;
         seed(n);

@@ -362,7 +362,7 @@ QString ownersReasonForStatus(int status) {
 
 // ---- ForgeApi ----
 
-ForgeApi::ForgeApi(QObject* parent) : QObject(parent), m_nam(heap::net::Network::instance().createManager(this)) {
+ForgeApi::ForgeApi(QObject* parent) : QObject(parent) {
 }
 
 ForgeApi::~ForgeApi() = default;
@@ -622,6 +622,9 @@ void ForgeApi::send(const Pending& p) {
   }
   if(!p.accept.isEmpty()) {
     req.setRawHeader("Accept", p.accept);
+  }
+  if(!m_nam) {
+    m_nam = heap::net::Network::instance().createManager(this);
   }
   ++m_requests;
   QNetworkReply* reply = nullptr;

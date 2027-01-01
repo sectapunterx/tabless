@@ -81,6 +81,39 @@ TestCase {
         verify(!doc.opened);
     }
 
+    function test_closed_card_releases_only_saved_text_and_keeps_a_fast_reopen() {
+        const original = "build 42\r\nstep 2\n".repeat(75);
+        const first = mkTask("release local text", original);
+        const second = mkTask("second", "keep this");
+        const doc = make();
+        doc.open(first);
+        const body = findChild(doc, "task-doc-body");
+        const notes = findChild(doc, "task-doc-notes-editor");
+        verify(!findChild(doc, "task-doc-tracker-body"));
+        verify(!findChild(doc, "task-doc-desc-editor-body"));
+        notes.focusEditor();
+        tryVerify(() => notes.editor.activeFocus);
+        typeText("preserve me");
+        notes.releaseSavedText();
+        compare(notes.editor.text, "preserve me", "a pending keystroke must survive");
+        doc.close();
+        tryCompare(body, "savedText", "");
+        tryCompare(notes, "savedText", "");
+        compare(body.editor.length, 0);
+        compare(notes.source.length, 0);
+        verify(!notes.editor.canUndo && !notes.source.canUndo);
+        compare(AppController.taskLocalNotes(first), "preserve me");
+        doc.open(first);
+        compare(body.rawText, original);
+        compare(notes.editor.text, "preserve me");
+        doc.close();
+        doc.open(second);
+        waitForRendering(doc, 500);
+        compare(body.rawText, "keep this");
+        compare(notes.editor.length, 0);
+        doc.close();
+    }
+
     function test_live_debug_entry_preserves_both_sides_of_the_next_keystroke() {
         const id = mkTask("debug race", "in flight");
         const doc = make();

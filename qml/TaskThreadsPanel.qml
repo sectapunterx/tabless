@@ -45,6 +45,7 @@ ColumnLayout {
     readonly property string forge: root.all.length > 0 && String(root.all[0].url || "").indexOf("/-/merge_requests/") >= 0
                                     ? "GitLab" : "GitHub"
     readonly property var target: root.taskId && AppController.mrRevision >= 0 && AppController.mrThreadsRevision >= 0
+        && AppController.reviewPollingRevision >= 0 && AppController.pausedFeatures.length >= 0
         ? AppController.reviewTarget(root.taskId) : ({})
     readonly property bool liveReview: root.target.connected === true && root.target.open === true
     readonly property bool canInspect: root.liveReview || root.target.draftCount > 0

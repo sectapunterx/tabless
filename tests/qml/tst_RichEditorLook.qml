@@ -76,15 +76,16 @@ TestCase {
     function test_slash_on_an_empty_line_opens_the_insert_menu() {
         const nv = richNotes(note("Slash probe", "words\n"));
         const ed = findChild(nv, "notesEditor");
-        const menu = findChild(nv, "notes-slash-menu");
-        verify(menu !== null, "no insert menu in the rich editor");
+        compare(findChild(nv, "notes-slash-menu"), null);
         ed.forceActiveFocus();
         ed.cursorPosition = 3;
         keyClick(Qt.Key_Slash);
         compare(ed.text, "wor/ds\n", "inside a line it is a character");
-        verify(!menu.opened);
+        compare(findChild(nv, "notes-slash-menu"), null);
         ed.cursorPosition = ed.length;
         keyClick(Qt.Key_Slash);
+        const menu = findChild(nv, "notes-slash-menu");
+        verify(menu !== null, "no insert menu in the rich editor");
         tryVerify(() => menu.opened, 1000, "the menu did not open on the empty line: " + JSON.stringify(ed.text) + " at " + ed.cursorPosition);
         findChild(menu, "md-slash-check").triggered();
         tryVerify(() => !menu.opened);

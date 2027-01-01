@@ -103,6 +103,9 @@ TestCase {
         tryVerify(() => due.visible && !plan.visible);
         compare(marker.name, "flag");
         verify(due.overdue);
+        compare(card._scheduleMore, "");
+        verify(!findChild(card, "tc-scheduled-more"), "a compact card built its hidden details");
+        card.cursored = true;
         compare(findChild(card, "tc-scheduled-more").label, "");
         card.destroy();
     }
@@ -170,8 +173,13 @@ TestCase {
         const details = findChild(card, "tc-details");
         const excerpt = findChild(card, "tc-excerpt");
         const check = findChild(card, "tc-checklist");
+        verify(!findChild(card, "tc-badge"));
+        verify(!findChild(card, "tc-ci-chip"));
+        verify(!findChild(card, "tc-dashed"));
         const rest = card.height;
         card.cursored = true;
+        const chip = findChild(card, "tc-ci-chip");
+        verify(!!chip);
         tryVerify(function () { return details.visible && details.height > 0; }, 2000, "details did not open");
         tryVerify(function () { return excerpt.visible && check.visible; }, 2000);
         compare(excerpt.text.indexOf("Second line"), -1, "only the first line of the description");
@@ -179,6 +187,8 @@ TestCase {
         tryVerify(function () { return card.height > rest; }, 2000, "the card did not grow");
         card.cursored = false;
         tryVerify(function () { return !details.visible; }, 2000, "details did not close");
+        card.cursored = true;
+        compare(findChild(card, "tc-ci-chip"), chip, "returning with the keyboard rebuilt the same controls");
         card.destroy();
     }
 

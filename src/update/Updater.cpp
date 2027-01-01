@@ -464,10 +464,7 @@ QNetworkRequest updaterRequest(const QUrl& url) {
 }  // namespace
 
 Updater::Updater(QString currentVersion, QObject* parent) :
-    QObject(parent),
-    m_currentVersion(std::move(currentVersion)),
-    m_latestUrl(QLatin1String(kLatestReleaseUrl)),
-    m_nam(heap::net::Network::instance().createManager(this)) {
+    QObject(parent), m_currentVersion(std::move(currentVersion)), m_latestUrl(QLatin1String(kLatestReleaseUrl)) {
 }
 
 Updater::~Updater() {
@@ -501,6 +498,9 @@ bool Updater::checkForUpdates(bool manual) {
     req.setRawHeader("If-None-Match", cached.etag);
   }
 
+  if(!m_nam) {
+    m_nam = heap::net::Network::instance().createManager(this);
+  }
   QNetworkReply* reply = m_nam->get(req);
   guardReply(reply, kMaxReleaseJsonBytes);
   connect(reply, &QNetworkReply::finished, this, [this, reply]() {

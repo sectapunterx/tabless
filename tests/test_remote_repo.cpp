@@ -527,6 +527,28 @@ class FakeSshServer : public FakeSsh {
   }
 };
 
+TEST_F(FakeSshServer, AnEmptyProfileDoesNotResolveGitBeforeTheFirstWorkingTree) {
+  std::unique_ptr<GitWatcher> watcher;
+  {
+    // No git on PATH at startup. The first request comes from the safety net
+    // for a folder that has never been added to the watcher.
+    const EnvGuard path("PATH", dir.path().toLocal8Bit());
+    watcher = std::make_unique<GitWatcher>();
+    watcher->setWatchedRepos({});
+    watcher->checkWorkingTree({});
+  }
+  bool checked = false;
+  QObject::connect(watcher.get(), &GitWatcher::workingTreeChecked, [&](const QString& folder, int, int, bool ok) {
+    EXPECT_EQ(folder, repo);
+    EXPECT_TRUE(ok);
+    checked = true;
+  });
+  watcher->checkWorkingTree(repo);
+  ASSERT_TRUE(waitUntil([&] {
+    return checked;
+  }));
+}
+
 TEST_F(FakeSshServer, RunnerReadsHeadAndAFileFromTheBranch) {
   EnvGuard e1("FAKE_SSH_MODE", "sh");
   EnvGuard e2("FAKE_SSH_HOME", dir.path().toLocal8Bit());
@@ -1024,8 +1046,12 @@ TEST_F(FakeSsh, PrChecksAskGhByTheUrl) {
   EnvGuard e1("FAKE_FORGE_RULES", forge.rules.toLocal8Bit());
   EnvGuard e2("FAKE_FORGE_LOG", forge.log.toLocal8Bit());
   GitWatcher w;
-  w.setForgePrograms(forge.gh, QString());
   const QString url = QStringLiteral("https://github.com/acme/app/pull/4");
+  {
+    const EnvGuard path("PATH", forge.dir.toLocal8Bit());
+    EXPECT_FALSE(w.hasGhFor(url)) << "test mode only uses explicitly supplied tools";
+  }
+  w.setForgePrograms(forge.gh, QString());
   int code = -2;
   QByteArray out;
   ASSERT_TRUE(w.fetchPrChecks(url, [&](int c, const QByteArray& o) {
