@@ -34,8 +34,14 @@ TestCase {
               system: false, resolvable: true, resolved: !!resolved }] }]);
     }
     function make() {
-        const b = createTemporaryQmlObject('import TodoCpp; SidebarWaits { width: 260 }', host);
+        const b = createTemporaryQmlObject('import TodoCpp; SidebarWaits { width: Theme.px(260) }', host);
         verify(b !== null);
+        // Initial rows arrive on completion. Wait for the layout to give
+        // them their actual hit targets and choose the matching age label.
+        if (b.visible && b.rows.length) {
+            waitForPolish(b);
+            tryVerify(() => !!row(b, 0) && row(b, 0).width >= Theme.px(236));
+        }
         return b;
     }
     function row(b, i) { return findChild(b, "sidebar-wait-" + i); }

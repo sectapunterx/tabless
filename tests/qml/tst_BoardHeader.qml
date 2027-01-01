@@ -169,7 +169,9 @@ TestCase {
         try {
             for (const kind of ["archive", "wip"]) {
                 const archive = kind === "archive";
-                const dialog = Array.from(board.data).find(item => item.objectName === kind + "-popup");
+                verify(!findChild(board, kind + "-popup"));
+                const dialog = board.limitDialog(archive);
+                compare(dialog.objectName, kind + "-popup");
                 const read = () => archive ? AppController.statusArchiveDays(column.id)
                                            : AppController.statuses.find(s => s.id === column.id).wip || 0;
                 const initial = read();

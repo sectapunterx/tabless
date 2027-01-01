@@ -705,7 +705,7 @@ FocusScope {
         WorkContext.visibleTask = root._workRef;
         const previous = WorkContext.history.read("task", root.taskId);
         root._returnMark = previous.position || null;
-        root._updates = WorkContext.taskChanges(root.taskId, relatedReviews.reviews);
+        root._updates = WorkContext.taskChanges(root.taskId, relatedReviews.reviews, previous, root._workRef);
         if (!restore || !root._returnMark) return;
         const mark = root._returnMark, serial = root._openSerial;
         root.descExpanded = !!mark.desc;
@@ -2122,7 +2122,7 @@ FocusScope {
             Text {
                 id: partOfT
                 objectName: "task-doc-part-of"
-                readonly property var rel: root._rev >= 0 && root._exists ? AppController.trackerRelations(root.taskId) : ({})
+                readonly property var rel: root._exists ? relations.tracker : ({})
                 readonly property var parentIssue: partOfT.rel.parent || partOfT.rel.epic || null
                 Layout.fillWidth: true
                 Layout.maximumWidth: implicitWidth
@@ -4365,20 +4365,13 @@ FocusScope {
     // ── menus ──
     // Menu rows include keyboard navigation, shortcuts and metrics. Keep
     // them out of the first frame and reuse them after the first request.
-    component MenuSlot: QtObject {
-        required property Component factory
-        property AppMenu menu: null
-        function showAt(anchor: Item) {
-            if (!menu) menu = factory.createObject(root) as AppMenu;
-            if (menu) menu.popup(anchor, 0, anchor.height + Theme.spXs);
-        }
-    }
     function _closeMenus() {
         for (const slot of [actionsOptions, statusOptions, priorityOptions, recurOptions, addOptions])
-            if (slot.menu) slot.menu.close();
+            slot.close();
     }
-    MenuSlot {
+    PopupSlot {
         id: actionsOptions
+        host: root
         factory: AppMenu {
             id: actionsMenu
             // Never apply an action to a different task if navigation or the
@@ -4445,8 +4438,9 @@ FocusScope {
             }
         }
     }
-    MenuSlot {
+    PopupSlot {
         id: statusOptions
+        host: root
         factory: AppMenu {
             id: statusMenu
             Instantiator {
@@ -4463,8 +4457,9 @@ FocusScope {
             }
         }
     }
-    MenuSlot {
+    PopupSlot {
         id: priorityOptions
+        host: root
         factory: AppMenu {
             id: priorityMenu
             Instantiator {
@@ -4481,8 +4476,9 @@ FocusScope {
         }
     }
     Component { id: repeatTask; RepeatTaskDialog {} }
-    MenuSlot {
+    PopupSlot {
         id: recurOptions
+        host: root
         factory: AppMenu {
             id: recurMenu
             Instantiator {
@@ -4520,8 +4516,9 @@ FocusScope {
             onOpenTask: id => root.internalLinkActivated("task", id)
         }
     }
-    MenuSlot {
+    PopupSlot {
         id: addOptions
+        host: root
         factory: AppMenu {
             id: addMenu
             objectName: "task-doc-add-menu"

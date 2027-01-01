@@ -1134,7 +1134,7 @@ Rectangle {
                 Layout.fillWidth: !root.wide
                 Layout.preferredWidth: root.wide ? (root.narrow ? Theme.chipH : root.rowH) : -1
                 Layout.preferredHeight: root.rowH
-                readonly property bool active: (!!moreOptions.menu && moreOptions.menu.visible) || (!!tools && tools.visible)
+                readonly property bool active: (!!moreOptions.instance && moreOptions.instance.visible) || (!!tools && tools.visible)
                 property ToolsPopover tools: null
                 function obtainTools(): ToolsPopover {
                     if (!tools) tools = toolsFactory.createObject(moreRow) as ToolsPopover;
@@ -1170,7 +1170,7 @@ Rectangle {
                     label: I18n.t("sidebar.more")
                     showTip: !moreRow.active
                     onActivated: {
-                        if (moreOptions.menu && moreOptions.menu.visible) { moreOptions.menu.close(); return; }
+                        if (moreOptions.instance && moreOptions.instance.visible) { moreOptions.instance.close(); return; }
                         if (moreRow.tools && moreRow.tools.visible) { moreRow.tools.close(); return; }
                         moreCA.showMenu(moreCA.keyboardFocused ? 1 : -1);
                     }
@@ -1192,29 +1192,30 @@ Rectangle {
                             // Returning from hover and from the explicit click
                             // path should land on the same row of More.
                             toolsPopover.returnToParent = true;
-                            moreOptions.menu.dismissBranch();
+                            moreOptions.instance.dismissBranch();
                             toolsPopover.close();
                         }
                         property bool returnToParent: false
                         function restoreParent() : void {
                             if (!toolsPopover.returnToParent || toolsPopover.visible) return;
                             // Enter then Esc can arrive before More finishes fading out.
-                            if (moreOptions.menu.visible && !moreOptions.menu.opened) return;
+                            if (moreOptions.instance.visible && !moreOptions.instance.opened) return;
                             toolsPopover.returnToParent = false;
-                            if (!moreOptions.menu.visible) moreCA.showMenu(2);
-                            moreOptions.menu.currentIndex = 2;
-                            moreOptions.menu.itemAt(2).forceActiveFocus(Qt.BacktabFocusReason);
+                            if (!moreOptions.instance.visible) moreCA.showMenu(2);
+                            moreOptions.instance.currentIndex = 2;
+                            moreOptions.instance.itemAt(2).forceActiveFocus(Qt.BacktabFocusReason);
                         }
                         onClosed: Qt.callLater(toolsPopover.restoreParent)
                         readonly property Connections parentWatch: Connections {
-                            target: moreOptions.menu
+                            target: moreOptions.instance
                             function onClosed() { Qt.callLater(toolsPopover.restoreParent); }
                         }
                         onCommandActivated: (commandId) => root.toolCommandRequested(commandId)
                     }
                 }
-                MenuSlot {
+                PopupSlot {
                     id: moreOptions
+                    host: root
                     factory: AppMenu {
                         id: moreMenu
                         objectName: "sidebar-more-menu"
@@ -1746,17 +1747,10 @@ Rectangle {
 
     // The menu owns shortcut labels, metrics and focus handlers. Create
     // them on first use and keep the same instance for subsequent visits.
-    component MenuSlot: QtObject {
-        required property Component factory
-        property AppMenu menu: null
-        function obtain(): var {
-            if (!menu) menu = factory.createObject(root) as AppMenu;
-            return menu;
-        }
-    }
 
-    MenuSlot {
+    PopupSlot {
         id: savedOptions
+        host: root
         factory: AppMenu {
             id: savedMenu
             objectName: "sidebar-views-menu"
@@ -1812,8 +1806,9 @@ Rectangle {
     }
 
     // ── Edit Mode ПКМ menus for Standard Sections & Custom Screens ──
-    MenuSlot {
+    PopupSlot {
         id: sectionOptions
+        host: root
         factory: AppMenu {
             id: secCtxMenu
             objectName: "sidebar-section-menu"
@@ -1850,8 +1845,9 @@ Rectangle {
         }
     }
 
-    MenuSlot {
+    PopupSlot {
         id: pageOptions
+        host: root
         factory: AppMenu {
             id: customPageCtxMenu
             objectName: "sidebar-page-menu"

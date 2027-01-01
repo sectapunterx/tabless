@@ -52,7 +52,7 @@ ColumnLayout {
     // The item the keyboard is on, kept across a new list (an edit coming
     // back from the controller rebuilds the rows).
     property int _focusIndex: -1
-    readonly property alias statusMenu: statusMenu
+    readonly property var statusMenu: statusOptions.instance
     // Jira addresses a checklist item by index. Only the list that was
     // visible when editing started can give that index its meaning.
     property string _origin: ""
@@ -155,7 +155,7 @@ ColumnLayout {
             root.remember(sent.registry, sent.form.part, false);
     }
     function handleBack() {
-        if (statusMenu.visible) { statusMenu.close(); return true; }
+        if (statusOptions.visible) { statusOptions.close(); return true; }
         if (root.editingIndex < 0 && !root.adding) return false;
         const index = root.editingIndex;
         root.park(false);
@@ -183,8 +183,8 @@ ColumnLayout {
         root._candidate = null;
         root._origin = "";
         root._focusIndex = -1;
-        statusMenu.itemIndex = -1;
-        statusMenu.close();
+        if (root.statusMenu) root.statusMenu.itemIndex = -1;
+        statusOptions.close();
         root.expanded = false;
     }
     function currentEdit(): bool {
@@ -195,7 +195,7 @@ ColumnLayout {
     }
     onItemsChanged: {
         if (!root._long) root.expanded = false;
-        if (root._origin && (root.editingIndex >= 0 || root.adding || statusMenu.visible))
+        if (root._origin && (root.editingIndex >= 0 || root.adding || statusOptions.visible))
             root.currentEdit();
     }
 
@@ -203,13 +203,14 @@ ColumnLayout {
         if (!root.editable || !root.items[index] || root.statuses.length === 0) return;
         root.park(false);
         root._origin = root.revision();
-        statusMenu.itemIndex = index;
-        statusMenu.current = root.labelOf(root.items[index]);
-        statusMenu.popup(anchor, 0, anchor.height + Theme.spXs);
+        const menu = statusOptions.obtain();
+        menu.itemIndex = index;
+        menu.current = root.labelOf(root.items[index]);
+        menu.popup(anchor, 0, anchor.height + Theme.spXs);
         // On the item's own status, so the keys (digits, arrows) are the
         // menu's at once.
-        const at = root.statuses.findIndex(s => String(s.name || "") === statusMenu.current);
-        statusMenu.currentIndex = Math.max(0, at);
+        const at = root.statuses.findIndex(s => String(s.name || "") === menu.current);
+        menu.currentIndex = Math.max(0, at);
     }
     function startEdit(index) {
         if (!root.editable || !root.items[index] || root.items[index].state === "header") return;
@@ -745,32 +746,36 @@ ColumnLayout {
     })
 
     // The project's statuses (Pick-Edit): their names, digits 1–9 pick.
-    AppMenu {
-        id: statusMenu
-        objectName: "smart-cl-status-menu"
-        property int itemIndex: -1
-        property string current: ""
-        Instantiator {
-            model: root.statuses
-            delegate: AppMenuItem {
-                id: stItem
-                required property var modelData
-                required property int index
-                objectName: "smart-cl-status-" + stItem.index
-                text: String(stItem.modelData.name || "")
-                number: stItem.index < 9 ? stItem.index + 1 : 0
-                marked: stItem.text === statusMenu.current
-                onTriggered: if (statusMenu.itemIndex >= 0 && root.currentEdit())
-                                 root.statusPicked(statusMenu.itemIndex, stItem.text)
+    PopupSlot {
+        id: statusOptions
+        host: root
+        factory: AppMenu {
+            id: statusMenu
+            objectName: "smart-cl-status-menu"
+            property int itemIndex: -1
+            property string current: ""
+            Instantiator {
+                model: root.statuses
+                delegate: AppMenuItem {
+                    id: stItem
+                    required property var modelData
+                    required property int index
+                    objectName: "smart-cl-status-" + stItem.index
+                    text: String(stItem.modelData.name || "")
+                    number: stItem.index < 9 ? stItem.index + 1 : 0
+                    marked: stItem.text === statusMenu.current
+                    onTriggered: if (statusMenu.itemIndex >= 0 && root.currentEdit())
+                                     root.statusPicked(statusMenu.itemIndex, stItem.text)
+                }
+                onObjectAdded: (i, o) => statusMenu.insertItem(i, o)
+                onObjectRemoved: (i, o) => statusMenu.removeItem(o)
             }
-            onObjectAdded: (i, o) => statusMenu.insertItem(i, o)
-            onObjectRemoved: (i, o) => statusMenu.removeItem(o)
-        }
-        // The keyboard back on the row it came from.
-        onClosed: if (statusMenu.itemIndex >= 0) {
-            const at = statusMenu.itemIndex;
-            const origin = root._origin;
-            Qt.callLater(() => { if (root && origin === root._origin && origin === root.revision()) root.focusItem(at); });
+            // The keyboard back on the row it came from.
+            onClosed: if (statusMenu.itemIndex >= 0) {
+                const at = statusMenu.itemIndex;
+                const origin = root._origin;
+                Qt.callLater(() => { if (root && origin === root._origin && origin === root.revision()) root.focusItem(at); });
+            }
         }
     }
 }

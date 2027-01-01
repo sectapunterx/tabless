@@ -122,6 +122,33 @@ TestCase {
         panel.close();
     }
 
+    function test_a_single_timing_has_a_label_and_no_repeated_total() {
+        const lang = AppController.language;
+        const panel = make();
+        try {
+            verify(Diagnostics.start());
+            Diagnostics.stop();
+            tryVerify(() => !!panel.report);
+            panel.report = {durationMs: 1250, count: 4, dropped: 0, operations: [
+                {name: "task.open", count: 1, failures: 0, maxMs: 420, totalMs: 420},
+                {name: "state.save", count: 1, failures: 1, maxMs: 25, totalMs: 25},
+                {name: "http.read", count: 2, failures: 0, maxMs: 13, totalMs: 20}
+            ]};
+            tryVerify(() => !!findChild(panel.contentItem, "diagnostic-stats-2"));
+            for (const language of ["en", "ru"]) {
+                AppController.language = language;
+                tryCompare(action(panel, "operation-0"), "text",
+                           language === "ru" ? "Открытие задачи" : "Opening a task");
+                verify(!action(panel, "stats-0").visible);
+                compare(action(panel, "stats-1").text, I18n.count(1, "diagnostics.failures"));
+                verify(action(panel, "stats-2").text.includes(I18n.fmtMilliseconds(20)));
+            }
+        } finally {
+            panel.close();
+            AppController.language = lang;
+        }
+    }
+
     function test_summary_preserves_recorder_order_and_can_show_all_operations() {
         const panel = make();
         verify(Diagnostics.start());

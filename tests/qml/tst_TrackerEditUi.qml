@@ -313,6 +313,7 @@ TestCase {
         row.forceActiveFocus();
         verify(row.activeFocus);
         verify(caret.visible, "no ▾ on the chip of the row the keyboard is on");
+        verify(!list.statusMenu);
         keyClick(Qt.Key_S);
         const menu = list.statusMenu;
         tryCompare(menu, "opened", true);

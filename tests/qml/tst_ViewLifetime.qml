@@ -67,12 +67,13 @@ TestCase {
         const cal = findChild(tc.win.contentItem, "calendar-view");
         verify(cal && month);
         compare(cal.zoom, "month");
-        verify(!findChild(cal, "week-block-menu"));
+        verify(!findChild(cal, "week-hour-scroll"));
         show("today");
         compare(cal.zoom, "month");
-        verify(!findChild(cal, "week-block-menu"));
+        verify(!findChild(cal, "week-hour-scroll"));
         verify(show("week") !== month);
-        verify(!!findChild(cal, "week-block-menu"));
+        verify(!!findChild(cal, "week-hour-scroll"));
+        verify(!findChild(cal, "week-block-menu"));
         compare(show("month"), month);
     }
 

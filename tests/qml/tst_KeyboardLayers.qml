@@ -128,8 +128,8 @@ TestCase {
         const text = "Keep the whole note\n" + data.tag;
         function open() {
             cap.summon("note");
-            verify(!findChild(cap, "capture-task"), "opening a note does not build the task form");
-            note = findChild(cap, "capture-note");
+            verify(!cap.taskPopup, "opening a note does not build the task form");
+            note = cap.notePopup;
             field = findChild(cap, "quicknote-editor");
             verify(!!note && !!field, "the note field is available on the same keystroke");
             tryCompare(cap, "visible", true);

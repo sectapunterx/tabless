@@ -286,7 +286,7 @@ TestCase {
         cw.summon("task");
         const entry = findChild(cw.contentItem, "qc-input");
         verify(!!entry);
-        verify(!findChild(cw, "capture-note"));
+        verify(!cw.notePopup);
         entry.text = "Keep the first character";
         cw.summon("task");
         compare(findChild(cw.contentItem, "qc-input"), entry);
@@ -297,8 +297,8 @@ TestCase {
         cw.summon("note");   // switches popups, stays up
         verify(cw.visible);
         verify(cw.busy);
-        const task = findChild(cw.contentItem, "capture-task");
-        const note = findChild(cw.contentItem, "capture-note");
+        const task = cw.taskPopup;
+        const note = cw.notePopup;
         verify(task !== null && note !== null);
         verify(!task.opened && note.opened, "a second summon switches to the other popup");
         note.close();

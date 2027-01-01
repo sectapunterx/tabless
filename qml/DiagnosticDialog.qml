@@ -126,10 +126,21 @@ SmallDialog {
         Layout.fillWidth: true
         visible: !!root.report
         spacing: Theme.spSm
-        Detail {
-            text: I18n.t(root.report && root.report.operations.length ? "diagnostics.slowest" : "diagnostics.empty")
-            color: Theme.text
-            font.weight: Theme.fwTitle
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spMd
+            Detail {
+                text: I18n.t(root.report && root.report.operations.length ? "diagnostics.slowest" : "diagnostics.empty")
+                color: Theme.text
+                font.weight: Theme.fwTitle
+            }
+            Detail {
+                Layout.fillWidth: false
+                visible: !!root.report && root.report.operations.length > 0
+                text: I18n.t("diagnostics.maximum")
+                color: Theme.text
+                font.weight: Theme.fwTitle
+            }
         }
         Repeater {
             model: !root.report ? [] : root.expanded ? root.report.operations : root.report.operations.slice(0, 5)
@@ -147,10 +158,11 @@ SmallDialog {
                         objectName: "diagnostic-operation-" + row.index
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: row.modelData.name
+                        readonly property string titleKey: "diagnostics.operation." + row.modelData.name
+                        text: I18n.hasLang(I18n.lang, titleKey) ? I18n.t(titleKey) : row.modelData.name
                         textFormat: TextEdit.PlainText
-                        wrapMode: TextEdit.WrapAnywhere
-                        font.family: Theme.fontMono
+                        wrapMode: TextEdit.Wrap
+                        font.family: Theme.fontUi
                         font.pixelSize: Theme.fsSm
                         color: Theme.text
                     }
@@ -165,9 +177,17 @@ SmallDialog {
                     }
                 }
                 Detail {
-                    text: I18n.count(row.modelData.count, "diagnostics.calls") + " · "
-                        + I18n.t("diagnostics.total").arg(I18n.fmtMilliseconds(row.modelData.totalMs))
-                        + (row.modelData.failures ? " · " + I18n.count(row.modelData.failures, "diagnostics.failures") : "")
+                    objectName: "diagnostic-stats-" + row.index
+                    visible: row.modelData.count > 1 || row.modelData.failures > 0
+                    text: {
+                        const fields = [];
+                        if (row.modelData.count > 1) {
+                            fields.push(I18n.count(row.modelData.count, "diagnostics.calls"));
+                            fields.push(I18n.t("diagnostics.total").arg(I18n.fmtMilliseconds(row.modelData.totalMs)));
+                        }
+                        if (row.modelData.failures) fields.push(I18n.count(row.modelData.failures, "diagnostics.failures"));
+                        return fields.join(" · ");
+                    }
                     color: row.modelData.failures ? Theme.warning : Theme.textDim
                 }
             }

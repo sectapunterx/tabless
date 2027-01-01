@@ -77,15 +77,30 @@ TestCase {
         d.estimateMinutes = 45;
         verify(AppController.saveTask(d));
         const w = make('import TodoCpp; WeekView { anchors.fill: parent; chrome: false }');
-        const menu = findChild(w, "week-block-menu");
-        const choices = findChild(w, "week-block-menu-lengths");
+        let menu = null;
+        let choices = null;
         const b = { id: d.id, title: d.title, start: 14, end: 14.75 };
         try {
+            w.openBlockMenu(Object.assign({}, b, {start: 13}), d.scheduledAt);
+            verify(!findChild(w, "week-block-menu"), "a stale block cannot open a menu");
             w.openBlockMenu(b, d.scheduledAt);
+            menu = findChild(w, "week-block-menu");
+            verify(!!menu);
+            verify(!findChild(w, "week-block-menu-lengths"));
             tryCompare(menu, "opened", true);
-            findChild(menu, "week-block-menu-length").click();
+            verify(w.cardMenuOpen);
+            const origin = findChild(menu, "week-block-menu-length");
+            origin.click();
+            tryVerify(() => !!findChild(w, "week-block-menu-lengths"));
+            choices = findChild(w, "week-block-menu-lengths");
             tryCompare(choices, "opened", true);
             tryCompare(choices, "currentIndex", 2);
+            verify(w.cardMenuOpen);
+            keyClick(Qt.Key_Left);
+            tryVerify(() => !choices.visible && menu.opened && origin.activeFocus);
+            keyClick(Qt.Key_Return);
+            tryCompare(choices, "opened", true);
+            compare(findChild(w, "week-block-menu-lengths"), choices);
             const next = new Date(2031, 2, 12, 16, 0);
             verify(AppController.rescheduleTask(d.id, "scheduled", next, true));
             choices.itemAt(0).click();
@@ -95,8 +110,8 @@ TestCase {
             compare(now.estimateMinutes, 45);
             compare(now.blockMinutes, 45);
         } finally {
-            choices.close();
-            menu.close();
+            if (choices) choices.close();
+            if (menu) menu.close();
             AppController.deleteTask(d.id);
             AppController.clearPendingUndo();
         }
@@ -105,6 +120,36 @@ TestCase {
     function test_smoke_load() {
         const wv = make('import TodoCpp; WeekView { anchors.fill: parent }');
         verify(wv !== null);
+        for (const name of ["week-block-menu", "week-block-menu-lengths", "week-slot-menu",
+                           "week-slot-menu-undated-list", "week-more-menu"])
+            verify(!findChild(wv, name), name + " constructed before use");
+    }
+
+    function test_slot_actions_belong_to_the_visible_grid() {
+        const w = make('import TodoCpp; WeekView { anchors.fill: parent; chrome: false; activeView: false }');
+        const day = new Date(2031, 2, 12);
+        w.openSlotMenu(day, 9);
+        verify(!findChild(w, "week-slot-menu"));
+        w.activeView = true;
+        w.openSlotMenu(day, 9);
+        const menu = findChild(w, "week-slot-menu");
+        verify(!!menu);
+        tryCompare(menu, "opened", true);
+        verify(w.cardMenuOpen);
+        const old = w.menuSlot;
+        w.activeView = false;
+        tryVerify(() => !w.cardMenuOpen && !menu.visible);
+        w.activeView = true;
+        w.openSlotMenu(day, 13);
+        tryCompare(menu, "opened", true);
+        compare(findChild(w, "week-slot-menu"), menu);
+        w.chooseUndated(old);
+        verify(!findChild(w, "week-slot-menu-undated-list"), "a deferred action cannot use the previous slot");
+        let picked = -1;
+        w.createRequested.connect(hour => picked = hour);
+        findChild(menu, "week-slot-menu-meeting").click();
+        compare(picked, 13);
+        tryVerify(() => !w.cardMenuOpen);
     }
 
     // Two tasks share one deadline day; the P0 must precede the P1 in that day's
@@ -176,6 +221,48 @@ TestCase {
         const wv = make('import TodoCpp; WeekView { anchors.fill: parent }');
         compare(wv.workStart, AppController.workdayStart);
         compare(wv.workEnd, AppController.workdayEnd);
+    }
+
+    function test_off_hours_cover_exactly_the_time_outside_work() {
+        const w = make('import TodoCpp; WeekView { anchors.fill: parent; chrome: false }');
+        const savedStart = AppController.workdayStart;
+        const savedEnd = AppController.workdayEnd;
+        function check(day, start, end) {
+            const area = findChild(w, "week-create-" + day);
+            verify(!!area);
+            const before = findChild(area.parent, "week-before-work");
+            const after = findChild(area.parent, "week-after-work");
+            verify(!!before && !!after);
+            compare(before.y, 0);
+            compare(before.height, start * w.hourH);
+            compare(after.y, end * w.hourH);
+            compare(after.y + after.height, 24 * w.hourH);
+            compare(area.height, 24 * w.hourH);
+            compare(findChild(w, "week-drop-" + day).height, area.height);
+            for (const band of [before, after]) {
+                compare(band.width, area.width);
+                compare(band.color, Theme.bg2);
+                fuzzyCompare(band.opacity, 0.55, 0.001);
+                compare(band.visible, band.height > 0);
+            }
+        }
+        try {
+            tryVerify(() => !!findChild(w, "week-create-6"));
+            AppController.workdayStart = 0;
+            AppController.workdayEnd = 24;
+            check(0, 0, 24);
+            AppController.workdayStart = 8;
+            AppController.workdayEnd = 17;
+            check(6, 8, 17);
+            w.zoom = "day";
+            AppController.workdayEnd = 24;
+            AppController.workdayStart = 23;
+            check(0, 23, 24);
+        } finally {
+            AppController.workdayStart = 0;
+            AppController.workdayEnd = savedEnd;
+            AppController.workdayStart = savedStart;
+        }
     }
 
     function test_clamp_and_convert_cover_the_whole_day() {

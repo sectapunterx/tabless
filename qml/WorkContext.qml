@@ -228,20 +228,21 @@ QtObject {
     }
     // Derive a small change list from the inbox and the last confirmed facts.
     // Looking at the list never marks anything as read or polls a service.
-    function changesFor(id, baseline) {
+    function changesFor(id, baseline, visit) {
         if (!id) return [];
-        const doc = root.history.read("task", id);
+        const doc = visit || root.history.read("task", id);
         const review = root.history.read("review", id);
         const latest = review.seenAt && (!doc.seenAt || review.seenAt > doc.seenAt) ? review : doc;
         return root.changes(baseline && baseline.seenAt >= (latest.seenAt || 0) ? baseline : latest);
     }
     // Compare the reviews seen on this card, including a CI result read
     // without opening the review. An unlinked or moved review has no match.
-    function taskChanges(id, displayed) {
-        const updates = root.changesFor(id);
-        if (!id || updates.length >= 3) return updates;
-        const visit = root.history.read("task", id);
-        const task = root.history.identify("task", id);
+    function taskChanges(id, displayed, previous, taskRef) {
+        if (!id) return [];
+        const visit = previous || root.history.read("task", id);
+        const updates = root.changesFor(id, null, visit);
+        if (updates.length >= 3) return updates;
+        const task = taskRef || root.history.identify("task", id);
         const last = root.history.reviewFrom(task);
         if (!visit.related && !last.address) return updates;
         const links = displayed || root.linkedReviews(AppController.taskRelations(id));

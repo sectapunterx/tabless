@@ -154,8 +154,8 @@ Item {
             const col = root.columnAt(i);
             if (col) col.renaming = false;
         }
-        for (const popup of [colorPopup, wipPopup, archivePopup, confirmDelete, addColumnPopup])
-            if (popup.visible) popup.close();
+        for (const popup of [colors, wipOptions, archiveOptions, deleteColumn, newColumn])
+            popup.close();
     }
     Connections {
         target: AppController
@@ -414,8 +414,8 @@ Item {
     // One of the board's own dialogs or menus is up (new column, WIP limit,
     // delete confirmation, a card menu). Main.qml keeps Ctrl+Z from acting
     // on the board behind it.
-    readonly property bool dialogOpen: cardMenuOpen || wipPopup.opened || archivePopup.opened || addColumnPopup.opened
-                                       || confirmDelete.opened || colorPopup.opened
+    readonly property bool dialogOpen: cardMenuOpen || wipOptions.opened || archiveOptions.opened || newColumn.opened
+                                       || deleteColumn.opened || colors.opened
                                       || (!!root._columnMenuHost && root._columnMenuHost.showing)
 
     // Only one column can own a menu. Wait for its first use, then reuse the
@@ -484,7 +484,7 @@ Item {
                 AppMenuItem {
                     objectName: "col-menu-new-column"
                     text: I18n.t("kanban.newColumn") + "…"
-                    onTriggered: if (menus.valid()) addColumnPopup.openAfter(menus.target.index)
+                    onTriggered: if (menus.valid()) newColumn.obtain().openAfter(menus.target.index)
                 }
                 AppMenuItem {
                     objectName: "col-menu-rename"
@@ -509,7 +509,7 @@ Item {
                 AppMenuItem {
                     objectName: "col-menu-wip"
                     text: I18n.t("colmenu.wip")
-                    onTriggered: if (menus.valid()) wipPopup.openFor(menus.target.statusId, menus.target.statusName,
+                    onTriggered: if (menus.valid()) root.limitDialog(false).openFor(menus.target.statusId, menus.target.statusName,
                                                                     menus.target.wipLimit, menus.target)
                 }
                 AppMenuItem {
@@ -521,7 +521,7 @@ Item {
                         return days > 0 ? days + " " + I18n.t("common.days")
                                         : I18n.t("settings.tasks.archiveNever").toLowerCase();
                     }
-                    onTriggered: if (menus.valid()) archivePopup.openFor(menus.target.statusId, menus.target.statusName)
+                    onTriggered: if (menus.valid()) root.limitDialog(true).openFor(menus.target.statusId, menus.target.statusName)
                 }
                 AppMenuSeparator {}
                 AppMenuItem {
@@ -883,8 +883,8 @@ Item {
         const c = root.columnAt(idx);
         if (!c) return;
         const sid = String(c["statusId"]);
-        if (kind === "color") colorPopup.openFor(sid, c["statusColor"], c);
-        else if (kind === "archive") archivePopup.openFor(sid, String(c["statusName"]));
+        if (kind === "color") colors.obtain().openFor(sid, c["statusColor"], c);
+        else if (kind === "archive") root.limitDialog(true).openFor(sid, String(c["statusName"]));
         else if (kind === "doing" && sid !== "prog")
             AppController.setStatusDoing(sid, !AppController.isDoingStatus(sid));
     }
@@ -2059,7 +2059,7 @@ Item {
                                         tip: (cntPill.loadHint ? cntPill.loadHint + " · " : "")
                                              + (col.overWip ? I18n.t("kanban.wip.over").arg(col.statusName).arg(col.wipLimit) + " · " : "")
                                            + I18n.t("colmenu.wip")
-                                        onActivated: wipPopup.openFor(col.statusId, col.statusName, col.wipLimit, col)
+                                        onActivated: root.limitDialog(false).openFor(col.statusId, col.statusName, col.wipLimit, col)
                                     }
                                     // The closed card has landed: a small
                                     // pop as the count ticks up.
@@ -2581,7 +2581,7 @@ Item {
                     // changes in membership wait for the same visible frame.
                     ChangeTick {
                         id: estTick
-                        active: root.activeView && !!col.board
+                        active: !!col.board && col.board.activeView
                         Component.onCompleted: if (!estTick.rev) estTick.bump()
                     }
                     readonly property var estimate: {
@@ -2639,7 +2639,7 @@ Item {
                     id: addColCA
                     objectName: "board-add-column"
                     label: I18n.t("kanban.newColumn")
-                    onActivated: addColumnPopup.openAfter(-1)
+                    onActivated: newColumn.obtain().openAfter(-1)
                 }
             }
         }
@@ -2647,58 +2647,62 @@ Item {
 
     // ── Popups ──────────────────────────────────────────────────────────────
 
-    Popup {
-        PopupArrival { popup: colorPopup; dialog: false }
-        id: colorPopup
-        margins: Theme.spSm
-        modal: false
-        focus: true
-        // Parented to the swatch it was opened from (see openFor), so "outside
-        // the parent" is "outside the palette and the swatch" — a press anywhere
-        // else closes it, while a press on the swatch falls through to openFor,
-        // which toggles.
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
-        padding: Theme.spMd
-        background: PopupSurface {}
-        property string forStatusId: ""
+    PopupSlot {
+        id: colors
+        host: root
+        factory: Popup {
+            PopupArrival { popup: colorPopup; dialog: false }
+            id: colorPopup
+            margins: Theme.spSm
+            modal: false
+            focus: true
+            // Parented to the swatch it was opened from (see openFor), so "outside
+            // the parent" is "outside the palette and the swatch" — a press anywhere
+            // else closes it, while a press on the swatch falls through to openFor,
+            // which toggles.
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+            padding: Theme.spMd
+            background: PopupSurface {}
+            property string forStatusId: ""
 
-        readonly property var swatches: Theme.swatches
+            readonly property var swatches: Theme.swatches
 
-        function openFor(id, currentColor, anchorItem) {
-            const sameSwatch = colorPopup.opened && colorPopup.forStatusId === id;
-            colorPopup.close();
-            if (sameSwatch) return;
-            forStatusId = id;
-            if (anchorItem) {
-                colorPopup.parent = anchorItem;
-                const p = anchorItem.mapToItem(root, 0, 0);
-                const wantX = Math.max(8, Math.min(p.x + anchorItem.width / 2 - 90,
-                                                   root.width - colorPopup.width - 8));
-                colorPopup.x = wantX - p.x;
-                colorPopup.y = anchorItem.height + 6;
+            function openFor(id, currentColor, anchorItem) {
+                const sameSwatch = colorPopup.opened && colorPopup.forStatusId === id;
+                colorPopup.close();
+                if (sameSwatch) return;
+                forStatusId = id;
+                if (anchorItem) {
+                    colorPopup.parent = anchorItem;
+                    const p = anchorItem.mapToItem(root, 0, 0);
+                    const wantX = Math.max(8, Math.min(p.x + anchorItem.width / 2 - 90,
+                                                       root.width - colorPopup.width - 8));
+                    colorPopup.x = wantX - p.x;
+                    colorPopup.y = anchorItem.height + 6;
+                }
+                open();
             }
-            open();
-        }
 
-        contentItem: Grid {
-            columns: 5
-            spacing: Theme.spSm
-            Repeater {
-                model: colorPopup.swatches
-                delegate: Rectangle {
-                    id: pickSwatch
-                    required property string modelData
-                    required property int index
-                    width: 22; height: 22; radius: 11
-                    color: modelData
-                    border.color: Theme.border
-                    border.width: 1
-                    ClickArea {
-                        label: I18n.t("kanban.swatch").arg(pickSwatch.index + 1)
-                        showTip: false
-                        onActivated: {
-                            AppController.setStatusColor(colorPopup.forStatusId, pickSwatch.modelData);
-                            colorPopup.close();
+            contentItem: Grid {
+                columns: 5
+                spacing: Theme.spSm
+                Repeater {
+                    model: colorPopup.swatches
+                    delegate: Rectangle {
+                        id: pickSwatch
+                        required property string modelData
+                        required property int index
+                        width: 22; height: 22; radius: 11
+                        color: modelData
+                        border.color: Theme.border
+                        border.width: 1
+                        ClickArea {
+                            label: I18n.t("kanban.swatch").arg(pickSwatch.index + 1)
+                            showTip: false
+                            onActivated: {
+                                AppController.setStatusColor(colorPopup.forStatusId, pickSwatch.modelData);
+                                colorPopup.close();
+                            }
                         }
                     }
                 }
@@ -3008,6 +3012,12 @@ Item {
             else root.createInStatus("");
         }
     }
+
+    function limitDialog(archive: bool): var {
+        return archive ? archiveOptions.obtain() : wipOptions.obtain();
+    }
+    function deletionDialog(): var { return deleteColumn.obtain(); }
+
     // ── Column delete: confirm when it is not empty ───────────────────
     // Deleting a column re-homes every card in it. That is undoable, but a
     // five-second toast is a poor place to discover that thirty cards just
@@ -3027,6 +3037,7 @@ Item {
             AppController.deleteStatus(statusId);
             return;
         }
+        const confirmDelete = root.deletionDialog();
         confirmDelete.statusId = statusId;
         confirmDelete.statusName = statusName;
         confirmDelete.cardCount = count;
@@ -3036,201 +3047,209 @@ Item {
 
     // X-Dlg-Small (R2-041): the question, one line of fact with the undo
     // key, "Перенести задачи в [column ▾]", Отмена / Удалить колонку.
-    SmallDialog {
-        id: confirmDelete
-        objectName: "confirm-delete-column"
-        parent: Overlay.overlay
-        property string statusId: ""
-        property string statusName: ""
-        property int cardCount: 0
-        property var views: []
-        // The other columns, in board order.
-        readonly property var targets: (AppController.statuses || []).filter(st => st.id !== confirmDelete.statusId)
-        // The default target is a column of the same stage: Enter on the Done
-        // column's dialog moved every finished task to Backlog as open work.
-        // The last done-stage column has none, so the person picks one and
-        // is told the tasks reopen (IDIOT-TASKS-12).
-        readonly property string category: AppController.statuses.length > 0 ? AppController.statusCategory(confirmDelete.statusId) : ""
-        function defaultTarget() {
-            for (let i = 0; i < confirmDelete.targets.length; i++)
-                if (AppController.statusCategory(confirmDelete.targets[i].id) === confirmDelete.category) return i;
-            return confirmDelete.category === "done" ? -1 : 0;
-        }
-        readonly property bool reopens: confirmDelete.cardCount > 0 && confirmDelete.category === "done"
-            && (targetBox.currentIndex < 0 || targetBox.currentIndex >= confirmDelete.targets.length
-                || AppController.statusCategory(confirmDelete.targets[targetBox.currentIndex].id) !== "done")
-        readonly property bool canDelete: confirmDelete.cardCount === 0 || targetBox.currentIndex >= 0
+    PopupSlot {
+        id: deleteColumn
+        host: root
+        factory: SmallDialog {
+            id: confirmDelete
+            objectName: "confirm-delete-column"
+            parent: Overlay.overlay
+            property string statusId: ""
+            property string statusName: ""
+            property int cardCount: 0
+            property var views: []
+            // The other columns, in board order.
+            readonly property var targets: (AppController.statuses || []).filter(st => st.id !== confirmDelete.statusId)
+            // The default target is a column of the same stage: Enter on the Done
+            // column's dialog moved every finished task to Backlog as open work.
+            // The last done-stage column has none, so the person picks one and
+            // is told the tasks reopen (IDIOT-TASKS-12).
+            readonly property string category: AppController.statuses.length > 0 ? AppController.statusCategory(confirmDelete.statusId) : ""
+            function defaultTarget() {
+                for (let i = 0; i < confirmDelete.targets.length; i++)
+                    if (AppController.statusCategory(confirmDelete.targets[i].id) === confirmDelete.category) return i;
+                return confirmDelete.category === "done" ? -1 : 0;
+            }
+            readonly property bool reopens: confirmDelete.cardCount > 0 && confirmDelete.category === "done"
+                && (targetBox.currentIndex < 0 || targetBox.currentIndex >= confirmDelete.targets.length
+                    || AppController.statusCategory(confirmDelete.targets[targetBox.currentIndex].id) !== "done")
+            readonly property bool canDelete: confirmDelete.cardCount === 0 || targetBox.currentIndex >= 0
 
-        title: I18n.t("kanban.confirmDelete.title").arg(confirmDelete.statusName)
-        fact: I18n.t("kanban.confirmDelete.fact")
-                .arg(I18n.count(confirmDelete.cardCount, "query.n.tasks"))
-                .arg(I18n.shortcut("undo") || I18n.t("textmenu.undo"))
-        // Enter is the main button, as in every small dialog (X-Dlg-Small);
-        // Tab reaches the column field.
-        onOpened: { targetBox.currentIndex = confirmDelete.defaultTarget(); deleteKeys.forceActiveFocus(); }
-        onAccepted: confirmDelete.deleteNow()
-        function deleteNow() {
-            if (!confirmDelete.canDelete) return;
-            const t = confirmDelete.targets[targetBox.currentIndex];
-            AppController.deleteStatus(confirmDelete.statusId, t ? t.id : "");
-            confirmDelete.close();
-        }
+            title: I18n.t("kanban.confirmDelete.title").arg(confirmDelete.statusName)
+            fact: I18n.t("kanban.confirmDelete.fact")
+                    .arg(I18n.count(confirmDelete.cardCount, "query.n.tasks"))
+                    .arg(I18n.shortcut("undo") || I18n.t("textmenu.undo"))
+            // Enter is the main button, as in every small dialog (X-Dlg-Small);
+            // Tab reaches the column field.
+            onOpened: { targetBox.currentIndex = confirmDelete.defaultTarget(); deleteKeys.forceActiveFocus(); }
+            onAccepted: confirmDelete.deleteNow()
+            function deleteNow() {
+                if (!confirmDelete.canDelete) return;
+                const t = confirmDelete.targets[targetBox.currentIndex];
+                AppController.deleteStatus(confirmDelete.statusId, t ? t.id : "");
+                confirmDelete.close();
+            }
 
-        ColumnLayout {
-            id: deleteKeys
-            Layout.fillWidth: true
-            spacing: Theme.spXs
-            focus: true
-            Keys.onReturnPressed: confirmDelete.accepted()
-            Keys.onEnterPressed: confirmDelete.accepted()
-            Text {
-                visible: confirmDelete.cardCount > 0
-                textFormat: Text.PlainText
-                text: I18n.t("kanban.confirmDelete.into")
-                color: Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-            }
-            AppComboBox {
-                id: targetBox
-                objectName: "confirm-delete-target"
-                visible: confirmDelete.cardCount > 0
-                Accessible.name: I18n.t("kanban.confirmDelete.into")
+            ColumnLayout {
+                id: deleteKeys
                 Layout.fillWidth: true
-                model: confirmDelete.targets.map(st => st.name)
-                displayText: currentIndex < 0 ? I18n.t("column.pick") : currentText
+                spacing: Theme.spXs
+                focus: true
+                Keys.onReturnPressed: confirmDelete.accepted()
+                Keys.onEnterPressed: confirmDelete.accepted()
+                Text {
+                    visible: confirmDelete.cardCount > 0
+                    textFormat: Text.PlainText
+                    text: I18n.t("kanban.confirmDelete.into")
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                }
+                AppComboBox {
+                    id: targetBox
+                    objectName: "confirm-delete-target"
+                    visible: confirmDelete.cardCount > 0
+                    Accessible.name: I18n.t("kanban.confirmDelete.into")
+                    Layout.fillWidth: true
+                    model: confirmDelete.targets.map(st => st.name)
+                    displayText: currentIndex < 0 ? I18n.t("column.pick") : currentText
+                }
+                Text {
+                    objectName: "confirm-delete-reopens"
+                    visible: confirmDelete.reopens
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: I18n.t("kanban.confirmDelete.reopens").arg(I18n.count(confirmDelete.cardCount, "query.n.tasks"))
+                    color: Theme.warning
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    objectName: "confirm-delete-views"
+                    visible: confirmDelete.views.length > 0
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: I18n.t("kanban.confirmDelete.views").arg(confirmDelete.views.join(", "))
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                    wrapMode: Text.Wrap
+                }
             }
-            Text {
-                objectName: "confirm-delete-reopens"
-                visible: confirmDelete.reopens
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: I18n.t("kanban.confirmDelete.reopens").arg(I18n.count(confirmDelete.cardCount, "query.n.tasks"))
-                color: Theme.warning
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-                wrapMode: Text.Wrap
-            }
-            Text {
-                objectName: "confirm-delete-views"
-                visible: confirmDelete.views.length > 0
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: I18n.t("kanban.confirmDelete.views").arg(confirmDelete.views.join(", "))
-                color: Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-                wrapMode: Text.Wrap
-            }
-        }
 
-        buttons: [
-            PillButton {
-                text: I18n.t("common.cancel")
-                onClicked: confirmDelete.close()
-            },
-            PillButton {
-                objectName: "confirm-delete-ok"
-                text: I18n.t("kanban.confirmDelete.ok")
-                danger: true
-                enabled: confirmDelete.canDelete
-                onClicked: confirmDelete.deleteNow()
-            }
-        ]
+            buttons: [
+                PillButton {
+                    text: I18n.t("common.cancel")
+                    onClicked: confirmDelete.close()
+                },
+                PillButton {
+                    objectName: "confirm-delete-ok"
+                    text: I18n.t("kanban.confirmDelete.ok")
+                    danger: true
+                    enabled: confirmDelete.canDelete
+                    onClicked: confirmDelete.deleteNow()
+                }
+            ]
+        }
     }
 
     // ── New column (APP-289) ──────────────────────────────────────────
     // From the "+" tile it goes last; from a column's menu, right of it.
-    QQC.Dialog {
-        PopupArrival { popup: addColumnPopup }
-        id: addColumnPopup
-        objectName: "add-column-popup"
-        property int afterIndex: -1
-        readonly property var swatches: Theme.swatches
-        property color picked: swatches[0]
+    PopupSlot {
+        id: newColumn
+        host: root
+        factory: QQC.Dialog {
+            PopupArrival { popup: addColumnPopup }
+            id: addColumnPopup
+            objectName: "add-column-popup"
+            property int afterIndex: -1
+            readonly property var swatches: Theme.swatches
+            property color picked: swatches[0]
 
-        function openAfter(index) {
-            addColumnPopup.afterIndex = index;
-            addColumnPopup.picked = addColumnPopup.swatches[0];
-            addColNameField.text = "";
-            addColumnPopup.open();
-            addColNameField.forceActiveFocus();
-        }
-
-        modal: true
-        Overlay.modal: ModalScrim {}
-        anchors.centerIn: Overlay.overlay
-        parent: Overlay.overlay
-        padding: Theme.inset
-        title: I18n.t("kanban.newColumn")
-        // The other dialogs' title (DES-24), on one line: a title that
-        // elides or wraps changes its implicitWidth with the width the dialog
-        // gives it, a binding loop on the dialog's implicitWidth (b-23).
-        header: DialogHeader { text: addColumnPopup.title; wrapMode: Text.NoWrap }
-
-        background: ModalSurface {}
-
-        function commit() {
-            const n = addColNameField.text.trim();
-            if (n.length === 0) return;
-            const before = AppController.statuses.length;
-            AppController.addStatus(n, String(addColumnPopup.picked));
-            const list = AppController.statuses;
-            // A taken name adds nothing; the dialog stays for another name.
-            if (list.length === before) return;
-            if (addColumnPopup.afterIndex >= 0 && addColumnPopup.afterIndex + 1 < list.length - 1)
-                AppController.moveStatus(list[list.length - 1].id, addColumnPopup.afterIndex + 1);
-            addColumnPopup.close();
-        }
-
-        contentItem: ColumnLayout {
-            spacing: Theme.spMd
-            TextField {
-                id: addColNameField
-                ContextMenu.menu: TextEditMenu { editor: addColNameField }
-                objectName: "add-column-name"
-                Layout.fillWidth: true
-                Layout.preferredWidth: 280
-                maximumLength: 60
-                placeholderText: I18n.t("kanban.colName.ph")
-                color: Theme.text
-                placeholderTextColor: Theme.textDim
-                font.family: Theme.fontUi
-                background: FieldFrame {}
-                onAccepted: addColumnPopup.commit()
+            function openAfter(index) {
+                addColumnPopup.afterIndex = index;
+                addColumnPopup.picked = addColumnPopup.swatches[0];
+                addColNameField.text = "";
+                addColumnPopup.open();
+                addColNameField.forceActiveFocus();
             }
-            Row {
-                spacing: Theme.spSm
-                Repeater {
-                    model: addColumnPopup.swatches
-                    delegate: Rectangle {
-                        id: newSwatch
-                        required property string modelData
-                        required property int index
-                        readonly property bool isPicked: String(addColumnPopup.picked).toLowerCase() === modelData.toLowerCase()
-                        width: Theme.px(22); height: width; radius: width / 2
-                        color: modelData
-                        border.color: newSwatch.isPicked ? Theme.text : Theme.border
-                        border.width: 2
-                        ClickArea {
-                            label: I18n.t("kanban.swatch").arg(newSwatch.index + 1)
-                            showTip: false
-                            role: Accessible.RadioButton
-                            checkable: true
-                            checked: newSwatch.isPicked
-                            onActivated: addColumnPopup.picked = newSwatch.modelData
+
+            modal: true
+            Overlay.modal: ModalScrim {}
+            anchors.centerIn: Overlay.overlay
+            parent: Overlay.overlay
+            padding: Theme.inset
+            title: I18n.t("kanban.newColumn")
+            // The other dialogs' title (DES-24), on one line: a title that
+            // elides or wraps changes its implicitWidth with the width the dialog
+            // gives it, a binding loop on the dialog's implicitWidth (b-23).
+            header: DialogHeader { text: addColumnPopup.title; wrapMode: Text.NoWrap }
+
+            background: ModalSurface {}
+
+            function commit() {
+                const n = addColNameField.text.trim();
+                if (n.length === 0) return;
+                const before = AppController.statuses.length;
+                AppController.addStatus(n, String(addColumnPopup.picked));
+                const list = AppController.statuses;
+                // A taken name adds nothing; the dialog stays for another name.
+                if (list.length === before) return;
+                if (addColumnPopup.afterIndex >= 0 && addColumnPopup.afterIndex + 1 < list.length - 1)
+                    AppController.moveStatus(list[list.length - 1].id, addColumnPopup.afterIndex + 1);
+                addColumnPopup.close();
+            }
+
+            contentItem: ColumnLayout {
+                spacing: Theme.spMd
+                TextField {
+                    id: addColNameField
+                    ContextMenu.menu: TextEditMenu { editor: addColNameField }
+                    objectName: "add-column-name"
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 280
+                    maximumLength: 60
+                    placeholderText: I18n.t("kanban.colName.ph")
+                    color: Theme.text
+                    placeholderTextColor: Theme.textDim
+                    font.family: Theme.fontUi
+                    background: FieldFrame {}
+                    onAccepted: addColumnPopup.commit()
+                }
+                Row {
+                    spacing: Theme.spSm
+                    Repeater {
+                        model: addColumnPopup.swatches
+                        delegate: Rectangle {
+                            id: newSwatch
+                            required property string modelData
+                            required property int index
+                            readonly property bool isPicked: String(addColumnPopup.picked).toLowerCase() === modelData.toLowerCase()
+                            width: Theme.px(22); height: width; radius: width / 2
+                            color: modelData
+                            border.color: newSwatch.isPicked ? Theme.text : Theme.border
+                            border.width: 2
+                            ClickArea {
+                                label: I18n.t("kanban.swatch").arg(newSwatch.index + 1)
+                                showTip: false
+                                role: Accessible.RadioButton
+                                checkable: true
+                                checked: newSwatch.isPicked
+                                onActivated: addColumnPopup.picked = newSwatch.modelData
+                            }
                         }
                     }
                 }
             }
-        }
 
-        footer: RowLayout {
-            spacing: Theme.spMd
-            Item { Layout.fillWidth: true }
-            PillButton { text: I18n.t("common.cancel"); onClicked: addColumnPopup.close() }
-            PillButton { objectName: "add-column-create"; text: I18n.t("kanban.create"); primary: true; onClicked: addColumnPopup.commit() }
-            Item { Layout.preferredWidth: 10 }
+            footer: RowLayout {
+                spacing: Theme.spMd
+                Item { Layout.fillWidth: true }
+                PillButton { text: I18n.t("common.cancel"); onClicked: addColumnPopup.close() }
+                PillButton { objectName: "add-column-create"; text: I18n.t("kanban.create"); primary: true; onClicked: addColumnPopup.commit() }
+                Item { Layout.preferredWidth: 10 }
+            }
         }
     }
 
@@ -3338,18 +3357,26 @@ Item {
         }
     }
 
-    ColumnLimitDialog {
-        id: wipPopup
-        objectName: "wip-popup"
-        archive: false
-        function openFor(id, name, current, anchorItem) { wipPopup.showLimit(id, name, current); }
+    PopupSlot {
+        id: wipOptions
+        host: root
+        factory: ColumnLimitDialog {
+            id: wipPopup
+            objectName: "wip-popup"
+            archive: false
+            function openFor(id, name, current, anchorItem) { wipPopup.showLimit(id, name, current); }
+        }
     }
 
-    ColumnLimitDialog {
-        id: archivePopup
-        objectName: "archive-popup"
-        archive: true
-        function openFor(id, name) { archivePopup.showLimit(id, name, AppController.statusArchiveDays(id)); }
+    PopupSlot {
+        id: archiveOptions
+        host: root
+        factory: ColumnLimitDialog {
+            id: archivePopup
+            objectName: "archive-popup"
+            archive: true
+            function openFor(id, name) { archivePopup.showLimit(id, name, AppController.statusArchiveDays(id)); }
+        }
     }
 
 }

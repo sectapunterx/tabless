@@ -718,6 +718,7 @@ qt_add_qml_module(heap_core
         qml/AppMenu.qml
         qml/PopEnter.qml
         qml/PopupArrival.qml
+        qml/PopupSlot.qml
         qml/PanelArrival.qml
         qml/AppMenuItem.qml
         qml/AppMenuHeader.qml

@@ -174,11 +174,7 @@ TestCase {
         s.text = "";
 
         const b = tc.win.activeViewItem();
-        const confirm = (function () {
-            const d = b.data || [];
-            for (let i = 0; i < d.length; i++) if (d[i] && d[i].objectName === "confirm-delete-column") return d[i];
-            return null;
-        })();
+        const confirm = b.deletionDialog();
         verify(confirm !== null);
         tc.win.focusActiveView();
         confirm.open();

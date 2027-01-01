@@ -175,7 +175,8 @@ TestCase {
         const cw = findChild(win, "capture-window");
         verify(cw && cw.visible && !win.visible, "expected the standalone capture window only");
         const spy = spyOn(cw);
-        const qc = findChild(cw.contentItem, "capture-task");
+        const qc = cw.taskPopup;
+        verify(!!qc);
         const input = findChild(qc, "qc-input");
         tryVerify(() => qc.opened && input.activeFocus);
         input.text = "напомни сделать что-то";

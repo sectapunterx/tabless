@@ -102,11 +102,6 @@ TestCase {
         return null;
     }
     function byName(root, name) { return find(root, function (it) { return it.objectName === name; }); }
-    function dataByName(root, name) {
-        const d = root.data || [];
-        for (let i = 0; i < d.length; i++) if (d[i] && d[i].objectName === name) return d[i];
-        return null;
-    }
     function closeAll() {
         if (tc.win._taskEditor && tc.win._taskEditor.opened) tc.win._taskEditor.close();
         if (tc.win._eventLog && tc.win._eventLog.opened) tc.win._eventLog.close();
@@ -466,7 +461,7 @@ TestCase {
     // TASKS-5: Enter in the WIP dialog saves the limit.
     function test_wip_dialog_enter_saves() {
         const b = board();
-        const wip = dataByName(b, "wip-popup");
+        const wip = b.limitDialog(false);
         verify(wip !== null);
         b.moveCursor(0, 1);
         const st = AppController.statuses[0];
@@ -487,7 +482,7 @@ TestCase {
         b.searchText = tc.probe;
         b.moveCursor(0, 1);
         tc.win.focusActiveView();
-        const dlg = dataByName(b, "confirm-delete-column");
+        const dlg = b.deletionDialog();
         verify(dlg !== null);
         dlg.focus = false;         // the worst case: a dialog that leaves focus behind
         dlg.open();
