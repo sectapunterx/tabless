@@ -568,7 +568,7 @@ Rectangle {
         const pages = [];
         if (root.mode === "docs") {
             const tree = root._pageTree();
-            if (JSON.stringify(root.pages) !== JSON.stringify(tree)) root.pages = tree;
+            if (!root._sameRows(root.pages, tree)) root.pages = tree;
             const pageHits = needle.length ? new Set(AppController.docPagesMatching(needle)) : null;
             for (const p of tree) {
                 if (pageHits && !pageHits.has(p.id) && !has(p.path)) continue;
@@ -610,8 +610,26 @@ Rectangle {
     // rebuild that changes nothing is not handed to the view at all, and one
     // that does keeps the scroll position.
     property var rows: []
-    property string _rowsKey: ""
     property bool _rebuildQueued: false
+    // The catalog and note metadata contain scalar fields. Compare those
+    // fields in place instead of retaining a JSON copy of every search
+    // result (including the full source of all matching snippets).
+    function _sameRows(a, b) {
+        if (a.length !== b.length) return false;
+        function sameRow(left, right) {
+            const keys = Object.keys(left);
+            if (keys.length !== Object.keys(right).length) return false;
+            for (const key of keys) {
+                if (left[key] === right[key]) continue;
+                if (key === "note" && right.note && sameRow(left.note, right.note)) continue;
+                return false;
+            }
+            return true;
+        }
+        for (let i = 0; i < a.length; ++i)
+            if (!sameRow(a[i], b[i])) return false;
+        return true;
+    }
     function rebuildNow() {
         root._rebuildQueued = false;
         if (filterTimer) filterTimer.stop();
@@ -619,12 +637,10 @@ Rectangle {
         // whole notebook for every query while its rows are hidden.
         if (root.taskScope && !root.docs) return;
         const next = root.buildRows();
-        const key = JSON.stringify(next);
-        if (key === root._rowsKey) return;
+        if (root._sameRows(root.rows, next)) return;
         const y = list.contentY;
         const selected = root.docs ? root.displayRows[list.currentIndex] : null;
         const selectedId = selected && selected.kind === "page" ? selected.id : "";
-        root._rowsKey = key;
         root.rows = next;
         if (selectedId) list.currentIndex = root.displayRows.findIndex(r => r.id === selectedId);
         else if (selected && selected.catalogKey)
@@ -634,7 +650,12 @@ Rectangle {
     function scheduleRebuild() {
         if (root._rebuildQueued) return;
         root._rebuildQueued = true;
-        Qt.callLater(root.rebuildNow);
+        Qt.callLater(root._runQueuedRebuild);
+    }
+    function _runQueuedRebuild() {
+        // Enter may have consumed this request synchronously. A later
+        // query with its own debounce must keep its delay as well.
+        if (root._rebuildQueued && !filterTimer.running) root.rebuildNow();
     }
     // Refresh task notes independently. Ordinary note edits and the
     // running timer must not trigger full-text searches through task logs.

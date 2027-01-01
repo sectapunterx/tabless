@@ -1159,12 +1159,52 @@ TEST_F(FakeSshServer, WorkingTreeDiffIncludesIndexAndLocalEditsWithoutStaleCommi
   EXPECT_EQ(error, QStringLiteral("branchTodos.baseError"));
 }
 
+TEST(GitWatcher, OriginAndUpstreamCanAppearInEitherOrderInTheCommonConfig) {
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const QByteArray origin = "[remote \"origin\"]\n  pushurl = ignored\n  url = ssh://git@corporate.example/repo\n  url = second\n";
+  const QByteArray branch = "[branch \"topic/7\"]\n  remote = review\n  merge = refs/heads/release/v1\n";
+  for(const auto& config : {origin + branch, branch + origin}) {
+    ASSERT_TRUE(writeFile(dir.filePath("config"), config));
+    EXPECT_EQ(GitWatcher::originUrlFromConfig(dir.path()), "ssh://git@corporate.example/repo");
+    EXPECT_EQ(GitWatcher::upstreamForBranch(dir.path(), "topic/7"), "review/release/v1");
+    EXPECT_TRUE(GitWatcher::upstreamForBranch(dir.path(), "topic").isEmpty());
+    EXPECT_TRUE(GitWatcher::upstreamForBranch(dir.path(), "(detached HEAD)").isEmpty());
+  }
+}
+
+TEST_F(FakeSshServer, SharedConfigStaysWatchedAfterRemovingTheMainCheckout) {
+  const auto linked = dir.filePath("linked");
+  ASSERT_EQ(runGit({"worktree", "add", "-q", "-b", "second", linked, "HEAD"}), 0);
+  ASSERT_EQ(runGit({"config", "branch.second.remote", "origin"}), 0);
+  ASSERT_EQ(runGit({"config", "branch.second.merge", "refs/heads/main"}), 0);
+  GitWatcher watcher;
+  watcher.setPrFetchEnabled(false);
+  watcher.setWatchedRepos({repo, linked});
+  const auto upstream = [&] {
+    return watcher.snapshot().value(linked).toMap().value("upstream").toString();
+  };
+  ASSERT_EQ(upstream(), "origin/main");
+  watcher.setWatchedRepos({linked});
+  for(const auto& target : {QStringLiteral("release/1"), QStringLiteral("main")}) {
+    ASSERT_EQ(runGit({"config", "branch.second.merge", "refs/heads/" + target}), 0);
+    ASSERT_TRUE(waitUntil([&] {
+      return upstream() == "origin/" + target;
+    }));
+  }
+}
+
 TEST_F(FakeSshServer, HeadAndTrackingRefsAreRefreshedWithoutSwitchingBranches) {
   ASSERT_EQ(runGit({"update-ref", "refs/remotes/origin/main", "HEAD"}), 0);
   ASSERT_EQ(runGit({"config", "branch.feature/APP-7-remote.remote", "origin"}), 0);
   ASSERT_EQ(runGit({"config", "branch.feature/APP-7-remote.merge", "refs/heads/main"}), 0);
+  QVariantMap previous;
   GitWatcher watcher;
   watcher.setPrFetchEnabled(false);
+  QObject::connect(&watcher, &GitWatcher::repoStateUpdated, [&](const QString&, const QVariantMap& state) {
+    EXPECT_NE(state, previous) << "unchanged rev-list counts must not refresh the board or replay CI";
+    previous = state;
+  });
   watcher.setWatchedRepos({repo});
   const auto current = [&]() {
     return watcher.snapshot().value(repo).toMap();

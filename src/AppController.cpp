@@ -153,6 +153,7 @@
 #include <QTextBoundaryFinder>
 #include <QThread>
 #include <QTime>
+#include <queue>
 #include <QUrl>
 #include <QUuid>
 #include <QWindow>
@@ -15377,6 +15378,146 @@ static heap::ci::Observation reviewObservation(const heap::integrations::Externa
   return o;
 }
 
+namespace {
+
+// A pull only updates rows or appends them. Row numbers stay valid even when
+// the backing vector grows. Nothing in this index survives a pull or a profile
+// switch. Index only addresses that this response could actually touch.
+class TrackerPullIndex {
+ public:
+  TrackerPullIndex(const TaskModel& tasks,
+                   const QString& provider,
+                   const QString& scope,
+                   const QVector<heap::integrations::ExternalTask>& issues) :
+      m_tasks(tasks), m_provider(provider), m_scope(scope) {
+    QSet<QString> urls;
+    QSet<QString> numbers;
+    for(const auto& issue : issues) {
+      if(!issue.url.isEmpty()) {
+        urls.insert(issue.url);
+      }
+      numbers.insert(issue.externalId);
+    }
+    for(int row = 0; row < m_tasks.rowCount(); ++row) {
+      const auto& t = m_tasks.items().at(row);
+      if(!here(t)) {
+        continue;
+      }
+      m_hadCards = true;
+      // Reserve exact URLs for the whole batch. A legacy row with no
+      // recorded project belongs to its URL even if another #5 comes first.
+      if(urls.contains(t.externalUrl)) {
+        m_urls.insert(t.externalUrl, row);
+      } else if(numbers.contains(t.externalId)) {
+        m_numbers.insert(t.externalId, row);
+      }
+    }
+  }
+
+  bool here(const Task& task) const {
+    return task.externalProvider == m_provider && heap::integrations::connections::sameSlot(task.externalMeta.scope, m_scope);
+  }
+
+  bool hadCards() const {
+    return m_hadCards;
+  }
+
+  struct Match {
+    int row = -1;
+    bool ambiguous = false;
+  };
+
+  Match find(const heap::integrations::ExternalTask& issue, QSet<QString>& seenIds) const {
+    Match match;
+    const auto consider = [&](int row) {
+      if(match.row < 0) {
+        match.row = row;
+        return;
+      }
+      // A partial address cannot decide which card owns the update. A
+      // complete pull is not evidence that either card disappeared, either.
+      match.ambiguous = true;
+      seenIds.insert(m_tasks.items().at(match.row).id);
+      seenIds.insert(m_tasks.items().at(row).id);
+    };
+    const auto [firstUrl, endUrl] = m_urls.equal_range(issue.url);
+    if(firstUrl != endUrl) {
+      for(auto it = firstUrl; it != endUrl; ++it) {
+        consider(*it);
+      }
+      return match;
+    }
+    const auto [first, end] = m_numbers.equal_range(issue.externalId);
+    for(auto it = first; it != end; ++it) {
+      const auto& task = m_tasks.items().at(*it);
+      const auto& project = task.externalMeta.project;
+      if(!project.isEmpty() && !issue.project.isEmpty() && project.compare(issue.project, Qt::CaseInsensitive) != 0) {
+        continue;
+      }
+      // Even the project slug and number together can repeat on another site.
+      if(m_fixedUrls && !task.externalUrl.isEmpty() && !issue.url.isEmpty() &&
+         QUrl(task.externalUrl).adjusted(QUrl::StripTrailingSlash) != QUrl(issue.url).adjusted(QUrl::StripTrailingSlash)) {
+        continue;
+      }
+      consider(*it);
+    }
+    return match;
+  }
+
+  double appendRank(const QString& status) {
+    // No rank index for an unchanged pull. Like columnTasks(), include
+    // archived and local rows, negative ranks and ties from legacy profiles.
+    if(m_columns.isEmpty()) {
+      for(int row = 0; row < m_tasks.rowCount(); ++row) {
+        const auto& t = m_tasks.items().at(row);
+        m_columns[t.status].emplace(t.rank, row);
+      }
+    }
+    auto& column = m_columns[status];
+    // A status update keeps its rank but can move the previous maximum
+    // elsewhere. Retire stale entries only when they reach the top.
+    while(!column.empty() && m_tasks.items().at(column.top().second).status != status) {
+      column.pop();
+    }
+    return heap::board::between(column.empty() ? 0.0 : column.top().first, 0.0, !column.empty(), false);
+  }
+
+  // Keep later pages/duplicates in this very response consistent with the
+  // live model. An original URL claim never becomes a number-only candidate.
+  void didUpsert(int row, const Task& before, const Task& task) {
+    const bool added = row < 0;
+    if(added) {
+      row = m_tasks.rowCount() - 1;
+    }
+    if(before.externalUrl != task.externalUrl) {
+      m_urls.remove(before.externalUrl, row);
+      if(!task.externalUrl.isEmpty()) {
+        m_urls.insert(task.externalUrl, row);
+      }
+    }
+    if(added || (before.externalId != task.externalId && m_numbers.remove(before.externalId, row) != 0)) {
+      m_numbers.insert(task.externalId, row);
+    }
+    if(!m_columns.isEmpty() && (added || before.status != task.status)) {
+      m_columns[task.status].emplace(task.rank, row);
+    }
+  }
+
+ private:
+  const TaskModel& m_tasks;
+  const QString& m_provider;
+  const QString& m_scope;
+  const bool m_fixedUrls = m_provider == QLatin1String("jira") || m_provider == QLatin1String("github") ||
+                           m_provider == QLatin1String("gitlab") || m_provider == QLatin1String("redmine") ||
+                           m_provider == QLatin1String("gitea") || m_provider == QLatin1String("forgejo");
+  bool m_hadCards = false;
+  QMultiHash<QString, int> m_urls;
+  QMultiHash<QString, int> m_numbers;
+  QHash<QString, std::priority_queue<std::pair<double, int>>> m_columns;
+};
+
+}  // namespace
+
 AppController::MergeStats AppController::mergeExternalTasks(const QString& providerId,
                                                             const QString& idPrefix,
                                                             const QVector<heap::integrations::ExternalTask>& issues,
@@ -15414,7 +15555,8 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
 
   // Issues the user deleted here. Deleting one is how they say "not mine";
   // re-adding it on the next pull would make the deletion meaningless.
-  const QStringList dismissed = dismissedTasks(providerId);
+  const QStringList dismissedIds = dismissedTasks(providerId);
+  const QSet<QString> dismissed(dismissedIds.cbegin(), dismissedIds.cend());
   // Which filter this batch answers. A card last pulled under another one is
   // not evidence of anything when it is missing (INT-1).
   const QString scopeNow = scopeFingerprintFor(providerId);
@@ -15422,26 +15564,8 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
   QSet<QString> seenIds;
   QStringList closedIds;
 
-  // An issue's URL is unique across a whole provider; its number is not, once a
-  // pull spans projects. Claim by URL first so "#5 of repo A" cannot be matched
-  // to the task that "#5 of repo B" is about to claim. Collected up front
-  // because the decision for one issue depends on the whole batch.
-  QSet<QString> claimedByUrl;
-  const auto here = [&providerId, &scopeNow](const Task& cur) {
-    return cur.externalProvider == providerId && heap::integrations::connections::sameSlot(cur.externalMeta.scope, scopeNow);
-  };
-  const bool hadCardsBefore = std::any_of(m_tasks.items().cbegin(), m_tasks.items().cend(), here);
-  for(const heap::integrations::ExternalTask& ext : issues) {
-    if(ext.url.isEmpty()) {
-      continue;
-    }
-    for(const Task& cur : m_tasks.items()) {
-      if(here(cur) && cur.externalUrl == ext.url) {
-        claimedByUrl.insert(cur.id);
-        break;
-      }
-    }
-  }
+  TrackerPullIndex index(m_tasks, providerId, scopeNow, issues);
+  const bool hadCardsBefore = index.hadCards();
 
   // A merge / pull request about a Jira issue is that issue's work, not a
   // card of its own (APP-293): it shows on the issue's card as "PR #n state"
@@ -15464,6 +15588,12 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
        (!dismissed.isEmpty() && dismissed.contains(dismissalKey(ext.externalId, ext.url)))) {
       continue;
     }
+    const auto match = index.find(ext, seenIds);
+    if(match.ambiguous) {
+      continue;
+    }
+    const int row = match.row;
+    const QString existingId = row < 0 ? QString() : m_tasks.items().at(row).id;
     // Before folding: a review folded into its Jira issue has CI all the
     // same, and it is what the owner works through (dogfood 2026-10-20).
     qsizetype ciAt = -1;
@@ -15484,45 +15614,6 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
         ciAt = ciSeen.size() - 1;
       }
     }
-    // Identity is provider + project + issue id, with the URL bridging rows
-    // stored before the project was ever recorded.
-    QString existingId;
-    if(!ext.url.isEmpty()) {
-      for(const Task& cur : m_tasks.items()) {
-        if(here(cur) && cur.externalUrl == ext.url) {
-          existingId = cur.id;
-          break;
-        }
-      }
-    }
-    if(existingId.isEmpty()) {
-      for(const Task& cur : m_tasks.items()) {
-        if(!here(cur) || cur.externalId != ext.externalId) {
-          continue;
-        }
-        // Another issue in this batch owns that row by URL; leave it alone.
-        if(claimedByUrl.contains(cur.id)) {
-          continue;
-        }
-        // A project key or issue number also exists on another instance.
-        // Keep the address of a known ticket immutable, even when the new
-        // account happens to use the same project slug.
-        if((providerId == QLatin1String("jira") || providerId == QLatin1String("github") || providerId == QLatin1String("gitlab") ||
-            providerId == QLatin1String("redmine") || providerId == QLatin1String("gitea") || providerId == QLatin1String("forgejo")) &&
-           !cur.externalUrl.isEmpty() && !ext.url.isEmpty() &&
-           QUrl(cur.externalUrl).adjusted(QUrl::StripTrailingSlash) != QUrl(ext.url).adjusted(QUrl::StripTrailingSlash)) {
-          continue;
-        }
-        // Projects have to be compatible: either side may not know its own yet.
-        const QString& mine = cur.externalMeta.project;
-        if(!mine.isEmpty() && !ext.project.isEmpty() && mine.compare(ext.project, Qt::CaseInsensitive) != 0) {
-          continue;
-        }
-        existingId = cur.id;
-        break;
-      }
-    }
-
     if(!issueKeys.isEmpty()) {
       const QString reviewKind = ext.details.value(QStringLiteral("kind")).toString();
       if(reviewKind == QLatin1String("pr") || reviewKind == QLatin1String("mr")) {
@@ -15546,9 +15637,10 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
           cand.seenAt = m_reviewSeenAt.value(ext.url);
           cand.link = link;
           if(!cand.url.isEmpty()) {
-            const auto row = m_tasks.indexOfId(issueId);
-            if(row >= 0) {
-              keepReviewRun(cand, linkedReview(m_tasks.items().at(row), heap::integrations::connections::reviewKey(cand.url, cand.scope)));
+            const auto issueRow = m_tasks.indexOfId(issueId);
+            if(issueRow >= 0) {
+              keepReviewRun(cand,
+                            linkedReview(m_tasks.items().at(issueRow), heap::integrations::connections::reviewKey(cand.url, cand.scope)));
             }
             linked[issueId].insert(cand.url, cand);
           }
@@ -15583,7 +15675,6 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
       }
     }
 
-    const int row = existingId.isEmpty() ? -1 : m_tasks.indexOfId(existingId);
     Task t;
     if(row >= 0) {
       t = m_tasks.items().at(row);
@@ -15609,7 +15700,6 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
           ext.statusCategory == QLatin1String("done") ||
               StatusMap::column(ext.status, statusOverrides, QString()) == QLatin1String("done"));
     }
-    const bool needsRank = row < 0;
     const Task before = t;
     const bool isNewRow = row < 0;
     seenIds.insert(t.id);
@@ -15828,13 +15918,13 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
     if(conflicted) {
       stats.conflictKeys.append(externalKeyOf(t));
     }
-    if(needsRank) {
+    if(isNewRow) {
       // A pulled issue lands at the end of its column with a rank of its own;
       // rank 0 tied it with every other synced card (TASKS-3).
-      const QVector<::Task> col = columnTasks(t.status, t.id);
-      t.rank = heap::board::between(col.isEmpty() ? 0.0 : col.last().rank, 0.0, !col.isEmpty(), false);
+      t.rank = index.appendRank(t.status);
     }
     m_tasks.upsert(t);
+    index.didUpsert(row, before, t);
     (row >= 0 ? stats.updated : stats.added)++;
     if(!review && !t.externalUrl.isEmpty()) {
       if(row < 0 && hadCardsBefore) {
@@ -15857,10 +15947,12 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
   // filter changed: the card is out of scope, not gone (INT-1).
   if(complete) {
     for(int i = 0; i < m_tasks.rowCount(); ++i) {
-      Task t = m_tasks.items().at(i);
-      if(!here(t) || t.externalId.isEmpty() || seenIds.contains(t.id) || t.externalMeta.goneUpstream || t.externalMeta.outOfScope) {
+      const Task& cur = m_tasks.items().at(i);
+      if(!index.here(cur) || cur.externalId.isEmpty() || seenIds.contains(cur.id) || cur.externalMeta.goneUpstream ||
+         cur.externalMeta.outOfScope) {
         continue;
       }
+      Task t = cur;
       // An empty scope is a card from before scopes were kept: nothing says
       // which filter it came from, so it gets the benefit of the doubt.
       if(t.externalMeta.scope == scopeNow) {

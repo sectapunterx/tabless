@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import "DesktopKeys.js" as DesktopKeys
 import TodoCpp
 
 // An existing task's personal note in Knowledge. Browsing a second row
@@ -44,9 +43,7 @@ ColumnLayout {
         const row = pane.hit;
         if (!row || row.profile !== AppController.activeProfileId) return;
         if (!row.anchor) { textBuffer.focusEditor(); return; }
-        const text = textBuffer.source.text;
-        const pos = DesktopKeys.matchPosition(text, textBuffer._lineStart(text, row.line || 0), row);
-        textBuffer.revealPosition(pos, text.startsWith(row.anchor, pos) ? row.anchor.length : 0);
+        textBuffer.revealSourceMatch(row.line || 0, row, true);
     }
 
     function flush(): bool {

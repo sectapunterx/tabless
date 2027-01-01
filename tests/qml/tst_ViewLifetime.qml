@@ -3,8 +3,8 @@
 // Every view used to hang off one Loader whose sourceComponent was swapped, so
 // switching away destroyed the item: the board lost its scroll position and
 // column focus, and the notes editor lost its caret, its scroll and its whole
-// undo history. Board, Notes and Docs are kept alive now; the cheap views are
-// still rebuilt on demand.
+// undo history. Each workspace now gets built on first use and survives
+// subsequent visits. A clean launch should not construct the other screens.
 //
 // The window itself is instantiated so this tests the real wiring in Main.qml
 // rather than a look-alike.
@@ -22,11 +22,25 @@ TestCase {
 
     function initTestCase() {
         tc.savedView = AppController.currentView;
+        AppController.markWelcomeSeen();
+        AppController.ackWhatsNew();
+        AppController.currentView = "today";
         const comp = Qt.createComponent("qrc:/qt/qml/TodoCpp/qml/Main.qml");
         tryCompare(comp, "status", Component.Ready, 5000);
         verify(comp.status === Component.Ready, comp.errorString());
         tc.win = comp.createObject(null);
         verify(tc.win !== null);
+        const splash = findChild(tc.win, "splash");
+        verify(splash && !splash.visible, "returning users can read the first frame");
+        tryVerify(() => !!tc.win.activeViewItem() && tc.win.activeViewItem().visible);
+        tc.win.requestActivate();
+        // Cover the former 1.8 s idle timer. An unopened workspace should
+        // still be absent, even after the event loop has been idle.
+        wait(2200);
+        compare(AppController.currentView, "today");
+        verify(!tc.win._boardItem && !tc.win._listItem);
+        for (const name of ["task-doc", "event-panel", "ws-element-inspector", "notes-list-pane"])
+            verify(!findChild(tc.win.contentItem, name), name + " constructed before use");
     }
 
     function cleanupTestCase() {
@@ -44,6 +58,29 @@ TestCase {
         tryVerify(function () { return tc.win.activeViewItem() !== null; }, 3000,
                   "no item for view " + view);
         return tc.win.activeViewItem();
+    }
+
+    function test_the_first_task_opens_synchronously_and_reuses_the_sheet() {
+        const d = AppController.newTaskDraft("todo");
+        d._isNew = true;
+        d.id = "SHEET-1";
+        d.title = "Return to the same issue";
+        verify(AppController.saveTask(d));
+        try {
+            tc.win.openTask(d.id);
+            const first = findChild(tc.win.contentItem, "task-doc");
+            verify(first && first.opened);
+            compare(first.taskId, d.id);
+            verify(!tc.win.eventEditor);
+            first.close();
+            tryCompare(first, "opened", false);
+            tc.win.openTask(d.id);
+            compare(tc.win.taskDoc, first);
+            verify(first.opened);
+        } finally {
+            tc.win.taskDoc?.close();
+            AppController.deleteTask(d.id);
+        }
     }
 
     // The three that hold state the user would notice losing.

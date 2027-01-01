@@ -110,11 +110,8 @@ ApplicationWindow {
     // for the whole window even for an inactive form. Nested deferred dialog
     // content could then exhaust the stack on first opening Notes.
     //
-    // Builds the current view's loader synchronously on visit, and keeps all
-    // main workspace views alive once built so switching tabs costs < 2 ms.
-    // Unvisited main views are quietly pre-warmed synchronously one per idle
-    // tick after startup so even the first click on a tab has no hitch and
-    // teardown never races an in-flight incubator.
+    // Never construct the other workspaces during a user's first keystrokes.
+    // Once visited a view keeps its selection, scroll position and undo stack.
     function _ensureSyncLoaded(loader) {
         loader.active = true;
     }
@@ -126,34 +123,6 @@ ApplicationWindow {
         else if (v === "day" || v === "week" || v === "month") win._ensureSyncLoaded(calendarLoader);
         else if (v === "notes" || v === "docs") win._ensureSyncLoaded(notesLoader);
         else if (v === "settings") win._ensureSyncLoaded(settingsLoader);
-    }
-    Timer {
-        id: idlePrewarmTimer
-        // Loading a large active note also lays out and highlights it.
-        // Leave that work for the first visit if it could stall another view.
-        property bool deferredNote: false
-        interval: 1800
-        repeat: true
-        running: win.visible && win.visibility !== Window.Minimized && AppController.appActive
-                 && !win._typing && !win._modalOpen && (
-            !todayLoader.active || !boardLoader.active || !listLoader.active
-            || !calendarLoader.active || (!notesLoader.active && !deferredNote))
-        onTriggered: {
-            interval = 450;
-            const queue = [todayLoader, boardLoader, notesLoader, calendarLoader, listLoader];
-            for (let i = 0; i < queue.length; i++) {
-                const ldr = queue[i];
-                if (!ldr.active) {
-                    if (ldr === notesLoader && (deferredNote || AppController.notesState.length > 16384)) {
-                        deferredNote = true;
-                        continue;
-                    }
-                    ldr.active = true;
-                    return;
-                }
-            }
-            stop();
-        }
     }
     // Lightweight GPU-composited view entrance without offscreen FBO layers:
     // Enter from the direction of the new section in the user's sidebar.
@@ -184,7 +153,9 @@ ApplicationWindow {
             win._viewFadeTarget.opacity = 1;
             win._viewFadeTarget.slideY = 0;
         }
-        if (Theme.reducedMotion) {
+        // The restored workspace is already the destination. Show it in
+        // the first frame instead of fading in from an empty surface.
+        if (Theme.reducedMotion || !splash || !splash.ready) {
             viewFade.stop();
             loader.opacity = 1;
             loader.slideY = 0;
@@ -302,6 +273,13 @@ ApplicationWindow {
         if (!ldr.active) ldr.active = true;
         return ldr.item;
     }
+    // Closed sheets used to construct both editors, all their menus and two
+    // Markdown documents even for someone who only looked at Today. Load
+    // on the first explicit visit and keep the same panel for return trips.
+    readonly property TaskDocument taskDoc: taskSheet.item as TaskDocument
+    readonly property EventEditor eventEditor: eventSheet.item as EventEditor
+    readonly property bool _taskOpen: !!win.taskDoc && win.taskDoc.opened
+    readonly property bool _eventOpen: !!win.eventEditor && win.eventEditor.opened
     function ensureTaskEditor() { return win._ensureDialog(taskEditorLoader); }
     function ensureEventLog() { return win._ensureDialog(eventLogLoader); }
     function _openTimeMachine() { win._ensureDialog(timeMachineLoader).showNow(); }
@@ -510,7 +488,7 @@ ApplicationWindow {
     // 1500 logical px the sheet takes nearly all of the area and the
     // sidebar folds to its icons (Pick-Narrow).
     readonly property bool smallScreen: Theme.taskNarrowAt(win.width)
-    readonly property bool _docCoversContent: taskDoc.opened && win.smallScreen
+    readonly property bool _docCoversContent: win._taskOpen && win.smallScreen
     readonly property bool _sideAutoFold: !win._sideWidthManual && (Theme.compactAt(win.width) || win._docCoversContent)
     readonly property bool sideRailExpanded: win._sideAutoFold ? _sideRailOnNarrow : _sideRailWanted
     function toggleSideRail() {
@@ -796,7 +774,6 @@ ApplicationWindow {
         // A patch release: one quiet line, with the changelog a key away (A5-19).
         Qt.callLater(win._showUpdatedFrom);
     }
-    Component.onDestruction: idlePrewarmTimer.stop()
     function _showUpdatedFrom() {
         const from = AppController.takeUpdatedFrom();
         if (from.length === 0) return;
@@ -1121,7 +1098,7 @@ ApplicationWindow {
         // keyboard goes, not the board it was opened over (PERSONA-23).
         let inPanel = false;
         for (let p = h; p; p = p.parent)
-            if (p === taskDoc || p === eventEditor) { inPanel = true; break; }
+            if (p === win.taskDoc || p === win.eventEditor) { inPanel = true; break; }
         if (win._panelOpen && !inPanel) { win.focusActiveView(); return; }
         if (h && !idleSearch && h.visible && h.enabled && h.Window.window === win) h.forceActiveFocus();
         else win.focusActiveView();
@@ -1140,7 +1117,7 @@ ApplicationWindow {
             if (p === v) return;
         // A view that lands the keyboard differently on arrival than on a
         // focus hand-back (Knowledge: the caret at the note's end).
-        if (v && !eventEditor.opened && !taskDoc.opened && typeof v.arrive === "function") {
+        if (v && !win._eventOpen && !win._taskOpen && typeof v.arrive === "function") {
             v.arrive();
             return;
         }
@@ -1181,7 +1158,7 @@ ApplicationWindow {
         for (let p = f; p; p = p.parent) {
             // A panel handles its own Esc (IDIOT-DOC-5): a chip in the task
             // document is not a stray control of the view.
-            if (p === v || p === taskDoc || p === eventEditor) return false;
+            if (p === v || p === win.taskDoc || p === win.eventEditor) return false;
             // A view's own keyboard surface (the month grid) is the view:
             // it claims the keys it uses itself and leaves the rest.
             if (p.activeFocusOnTab === true) return !KeyRules.isViewSurface(p);
@@ -1197,11 +1174,11 @@ ApplicationWindow {
     // the open task, e archived it, Ctrl+A then Delete took every card, and
     // j/k/Space moved a cursor nobody could see (IDIOT-DOC-2/3, PERSONA-9).
     // The keys of the task itself (d, t, 1-4, s, i, y…) act on the open task.
-    readonly property bool _panelOpen: taskDoc.opened || eventEditor.opened
+    readonly property bool _panelOpen: win._taskOpen || win._eventOpen
     on_PanelOpenChanged: if (win._panelOpen && toast) toast.retireReceipts()
     readonly property bool _focusInPanel: {
         for (let p = win.activeFocusItem; p; p = p.parent)
-            if (p === taskDoc || p === eventEditor) return true;
+            if (p === win.taskDoc || p === win.eventEditor) return true;
         return false;
     }
     // The keys that belong to the open task while the keyboard is in its
@@ -1252,8 +1229,8 @@ ApplicationWindow {
         // An open panel is where the keyboard goes back to, not the view
         // under its scrim: after any menu or popup the keys landed on the
         // board and Esc could no longer close the document (IDIOT-DOC-4/7/8).
-        if (eventEditor.opened) { eventEditor.takeFocus(); return; }
-        if (taskDoc.opened) { taskDoc.takeFocus(); return; }
+        if (win._eventOpen) { win.eventEditor.takeFocus(); return; }
+        if (win._taskOpen) { win.taskDoc.takeFocus(); return; }
         const v = win.activeViewItem();
         if (v && typeof v.takeFocus === "function") v.takeFocus();
         else if (v) v.forceActiveFocus();
@@ -1299,7 +1276,7 @@ ApplicationWindow {
             }
             // A task opened from Notes can link back into the same view.
             // No section change will dismiss its sheet in that case.
-            if (taskDoc.opened) taskDoc.close();
+            if (win._taskOpen) win.taskDoc.close();
             if (page) AppController.activeDocPageId = id;
             else if (!catalog) AppController.activeNoteId = id;
             win.showOriginal(page || catalog ? "docs" : "notes");
@@ -1326,7 +1303,7 @@ ApplicationWindow {
         AppController.toggleImmersion(win._immersionTaskId());
     }
     function _immersionTaskId() {
-        if (taskDoc.opened && taskDoc.taskId) return taskDoc.taskId;
+        if (win._taskOpen && win.taskDoc.taskId) return win.taskDoc.taskId;
         if (win._taskEditor && win._taskEditor.opened && win._taskEditor._originalId) return win._taskEditor._originalId;
         if (AppController.selectionCount === 1) return AppController.selectedTaskIds[0];
         const cur = win._cursorTaskId();
@@ -1698,8 +1675,8 @@ ApplicationWindow {
             activeCustomPageId: win.activeCustomPageId
             onCustomPageRequested: (pid) => {
                 win.activeCustomPageId = pid;
-                if (taskDoc.opened) taskDoc.close();
-                if (eventEditor.opened) eventEditor.close();
+                if (win._taskOpen) win.taskDoc.close();
+                if (win._eventOpen) win.eventEditor.close();
             }
             onSectionActivated: { win.activeCustomPageId = ""; win.originalView = false; }
             onPaletteRequested: (commands) => { if (commands) cmdPalette.openWith(">"); else cmdPalette.open(); }
@@ -2093,7 +2070,7 @@ ApplicationWindow {
                         target: todayLoader.item as TodayView
                         ignoreUnknownSignals: true
                         function onEventClicked(id, occurrence) { win.openEvent(id, occurrence); }
-                        function onEventEditRequested(event, field) { eventEditor.showForOccurrence(event, field); }
+                        function onEventEditRequested(event, field) { win._ensureDialog(eventSheet).showForOccurrence(event, field); }
                         function onCreateRequested(startHour, endHour, day) { win.createEventAt(startHour, endHour, day); }
                         function onTaskClicked(id) { win.openTask(id); }
                         function onOtherProfileTaskClicked(id, profileId) { win.openInProfile(id, profileId); }
@@ -2146,9 +2123,9 @@ ApplicationWindow {
                             win._viewBefore = AppController.currentView;
                             // The document belongs to the section it was
                             // opened in: another section closes it (DG-064).
-                            if (AppController.currentSection !== win._docSection && taskDoc.opened) taskDoc.close();
+                            if (AppController.currentSection !== win._docSection && win._taskOpen) win.taskDoc.close();
                             // The meeting panel too: it stayed over Knowledge (IDIOT-DOC-18).
-                            if (AppController.currentSection !== win._docSection && eventEditor.opened) eventEditor.close();
+                            if (AppController.currentSection !== win._docSection && win._eventOpen) win.eventEditor.close();
                             win._docSection = AppController.currentSection;
                             win.activateCurrentView();
                             Qt.callLater(win._focusSwitchedView);
@@ -2169,7 +2146,7 @@ ApplicationWindow {
                         // A task that covers the area hides the view anyway;
                         // beside the board (a wide window) the board steps
                         // back under it, inactive (owner review 2026-10-23).
-                        readonly property bool shown: (taskDoc.opened && taskDoc.beside) || eventEditor.opened
+                        readonly property bool shown: (win._taskOpen && win.taskDoc.beside) || win._eventOpen
                         // Over the whole content area, the header and the
                         // query row too, as the panel now is (APP-314): they
                         // stayed live beside it.
@@ -2189,8 +2166,8 @@ ApplicationWindow {
                             // The middle one too: autoscroll under it moved the page.
                             acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                             onClicked: {
-                                if (eventEditor.opened) eventEditor.dismissTop();
-                                else if (taskDoc.opened) taskDoc.close();
+                                if (win._eventOpen) win.eventEditor.dismissTop();
+                                else if (win._taskOpen) win.taskDoc.close();
                             }
                             onWheel: (wheel) => wheel.accepted = true
                         }
@@ -2201,43 +2178,51 @@ ApplicationWindow {
                     // Tasks header and the query row included (DG-060; the
                     // panel too since APP-314: on a small screen those rows
                     // took the height the description needed).
-                    TaskDocument {
-                        id: taskDoc
+                    Loader {
+                        id: taskSheet
+                        active: false
+                        source: "TaskDocument.qml"
                         parent: mainColumn
                         anchors.right: parent.right
                         anchors.top: parent.top
                         anchors.bottom: parent.bottom
-                        // A sheet of its own width over the board (Redo-Sheet-Quiet,
-                        // Pick-Wide); on a narrow window all of the area but a
-                        // strip of the board (Pick-Narrow); on `f` the whole
-                        // area (Pick-Full). Whole pixels: a half one put every
-                        // line of text in it between two.
-                        readonly property bool locatingParent: boardLoader.visible && !!win._boardItem && taskDoc.opened
-                            && win._boardItem.highlightedParent === taskDoc.taskId && !taskDoc.full
+                        z: 60
+                        readonly property bool locatingParent: boardLoader.visible && !!win._boardItem
+                            && win._taskOpen && win._boardItem.highlightedParent === win.taskDoc.taskId && !win.taskDoc.full
                         readonly property real normalWidth: win.smallScreen
                             ? Math.max(Math.min(parent.width, Theme.px(640)), parent.width - Theme.taskSheetPeek)
                             : Math.min(parent.width, win.width / Theme.scale >= 1800 ? Theme.taskSheetWidthWide : Theme.taskSheetWidth)
-                        width: taskDoc.full ? parent.width : !locatingParent ? normalWidth
-                             : Math.min(normalWidth, Math.max(Theme.px(620), parent.width - Theme.px(365)))
-                        windowWidth: win.width
-                        z: 60
-                        onClosed: taskId => win.panelClosed("task:" + taskId)
-                        onInternalLinkActivated: (kind, target) => win.followMdLink(kind, target)
-                        onOpenedChanged: if (taskDoc.opened) eventEditor.close()
+                        width: win.taskDoc && win.taskDoc.full ? parent.width : !locatingParent ? normalWidth
+                            : Math.min(normalWidth, Math.max(Theme.px(620), parent.width - Theme.px(365)))
                     }
-                    // A meeting (DG-120): the same panel, saving on its own.
-                    EventEditor {
-                        id: eventEditor
-                        // Over the scrim, which covers the content area.
+                    Binding {
+                        when: win.taskDoc !== null
+                        target: win.taskDoc
+                        property: "windowWidth"
+                        value: win.width
+                    }
+                    Connections {
+                        target: win.taskDoc
+                        function onClosed(taskId) { win.panelClosed("task:" + taskId); }
+                        function onInternalLinkActivated(kind, target) { win.followMdLink(kind, target); }
+                        function onOpenedChanged() { if (win._taskOpen && win._eventOpen) win.eventEditor.close(); }
+                    }
+                    Loader {
+                        id: eventSheet
+                        active: false
+                        source: "EventEditor.qml"
                         parent: mainColumn
                         anchors.right: parent.right
                         anchors.top: parent.top
                         anchors.bottom: parent.bottom
                         width: Math.min(parent.width, Theme.px(480))
                         z: 61
-                        onOpenedChanged: if (eventEditor.opened) taskDoc.close()
-                        onClosed: eventId => win.panelClosed("event:" + eventId)
-                        onTaskRequested: (id, owner) => win.openInProfile(id, owner)
+                    }
+                    Connections {
+                        target: win.eventEditor
+                        function onOpenedChanged() { if (win._eventOpen && win._taskOpen) win.taskDoc.close(); }
+                        function onClosed(eventId) { win.panelClosed("event:" + eventId); }
+                        function onTaskRequested(id, owner) { win.openInProfile(id, owner); }
                     }
                     SelectionBar {
                         id: selectionBar
@@ -2256,16 +2241,21 @@ ApplicationWindow {
                     }
 
                     // Slide-in universal Element Inspector docked opposite Sidebar
-                    ElementInspector {
+                    Loader {
                         id: studioInspector
-                        lookPanel: wsEditBanner.lookPanel
+                        active: Workspace.editMode
                         anchors.top: parent.top
                         anchors.bottom: parent.bottom
                         anchors.left: Workspace.sidebarRight ? parent.left : undefined
                         anchors.right: !Workspace.sidebarRight ? parent.right : undefined
-                        pageId: win._activeCanvasPageId
-                        dockRight: !Workspace.sidebarRight
-                        onOpenPageRequested: (pid) => { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
+                        z: 92
+                        sourceComponent: ElementInspector {
+                            availableWidth: studioInspector.parent.width
+                            lookPanel: wsEditBanner.lookPanel
+                            pageId: win._activeCanvasPageId
+                            dockRight: !Workspace.sidebarRight
+                            onOpenPageRequested: (pid) => { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
+                        }
                     }
                 }
                 Component {
@@ -2275,7 +2265,7 @@ ApplicationWindow {
                         bottomInset: win._selectionBarSpace
                         planningChain: schedulePopup.visible && !!schedulePopup.chainTarget
                         foldedTaskHost: boardLoader.visible && topBar.visible && topBar.canDock ? topBar.doneHost : null
-                        coveredWidth: taskDoc.locatingParent ? taskDoc.width : 0
+                        coveredWidth: taskSheet.locatingParent ? taskSheet.width : 0
                         onTaskClicked: (id) => win.showTask(AppController.taskById(id))
                         onCreateInStatus: (s) => win.newTask(s, columnAnchor(s))
                         onArchiveRequested: win.openArchive()
@@ -2309,7 +2299,7 @@ ApplicationWindow {
                         onFindMeetingRequested: meetingSearch.begin()
                         onTaskClicked: (id) => win.showTask(AppController.taskById(id))
                         onEventClicked: (id, occurrence) => win.openEvent(id, occurrence)
-                        onEventEditRequested: (event, field) => eventEditor.showForOccurrence(event, field)
+                        onEventEditRequested: (event, field) => win._ensureDialog(eventSheet).showForOccurrence(event, field)
                         // An empty slot or a dragged stretch opens the editor on
                         // a draft: the meeting is named before it exists.
                         onCreateRequested: (startHour, endHour, day) => {
@@ -2399,7 +2389,7 @@ ApplicationWindow {
         id: eventCapture
         onCreated: (id, openDetails) => {
             if (openDetails) {
-                eventEditor.showForId(id);
+                win._ensureDialog(eventSheet).showForId(id);
                 return;
             }
             const event = AppController.eventById(id);
@@ -2656,7 +2646,7 @@ ApplicationWindow {
             AppController.currentView = "week";
             if (eventId && sourceDay && sourceDay.getTime && !isNaN(sourceDay.getTime()))
                 win.openEvent(eventId, Qt.formatDate(sourceDay, "yyyy-MM-dd"));
-            else if (eventId) eventEditor.showForId(eventId);
+            else if (eventId) win._ensureDialog(eventSheet).showForId(eventId);
         }
     }
 
@@ -2709,7 +2699,7 @@ ApplicationWindow {
             }
             t = d;
         }
-        if (t.id) taskDoc.open(t.id, fresh);
+        if (t.id) win._ensureDialog(taskSheet).open(t.id, fresh);
     }
     // A sample is an ordinary workspace. Enter and leave through the same
     // pending-edit checks as the profile picker. Remember the originating
@@ -2832,8 +2822,8 @@ ApplicationWindow {
             occurrence = win._occurrenceOf(id, occurrence);
             if (!occurrence || !occurrence.id) { win.notice(I18n.t("calendar.resultChanged"), "warning"); return; }
         }
-        if (occurrence) eventEditor.showForOccurrence(occurrence);
-        else eventEditor.showForId(id);
+        if (occurrence) win._ensureDialog(eventSheet).showForOccurrence(occurrence);
+        else win._ensureDialog(eventSheet).showForId(id);
     }
     // The occurrence of meeting `id` (a single one, a series master or an
     // override) on ISO day `iso`, as the week opens it: a single meeting kept
@@ -2863,11 +2853,12 @@ ApplicationWindow {
                 return;
             }
             const id = WorkContext.originFor(point)?.id || ref.id;
-            if (!taskDoc.opened || taskDoc.taskId !== id) win.openTask(id);
-            const serial = taskDoc._openSerial;
+            if (!win._taskOpen || win.taskDoc.taskId !== id) win.openTask(id);
+            if (!win._taskOpen || win.taskDoc.taskId !== id) return;
+            const serial = win.taskDoc._openSerial;
             Qt.callLater(() => {
-                if (serial === taskDoc._openSerial && taskDoc.opened && taskDoc.taskId === id
-                        && AppController.activeProfileId === ref.owner) taskDoc.resumeWork(point);
+                if (serial === win.taskDoc._openSerial && win._taskOpen && win.taskDoc.taskId === id
+                        && AppController.activeProfileId === ref.owner) win.taskDoc.resumeWork(point);
             });
         }
     }
@@ -2883,12 +2874,12 @@ ApplicationWindow {
         }
         win.showTask(task);
         if (hit) {
-            taskDoc.revealMatch({id: id, section: "localNotes", line: hit.line || 0,
+            win.taskDoc.revealMatch({id: id, section: "localNotes", line: hit.line || 0,
                                  column: hit.column || 0, anchor: hit.anchor || ""});
         } else {
             Qt.callLater(() => {
-                if (taskDoc.opened && taskDoc.taskId === id && profile === AppController.activeProfileId)
-                    taskDoc.focusPersonalNote();
+                if (win._taskOpen && win.taskDoc.taskId === id && profile === AppController.activeProfileId)
+                    win.taskDoc.focusPersonalNote();
             });
         }
     }
@@ -2902,8 +2893,8 @@ ApplicationWindow {
         }
         win.showTask(task);
         Qt.callLater(() => {
-            if (taskDoc.opened && taskDoc.taskId === task.id && profile === AppController.activeProfileId)
-                taskDoc.openInboxReason(entry);
+            if (win._taskOpen && win.taskDoc.taskId === task.id && profile === AppController.activeProfileId)
+                win.taskDoc.openInboxReason(entry);
         });
     }
     // Another profile's task on Today (A1-17): opened in its own profile,
@@ -2918,14 +2909,14 @@ ApplicationWindow {
             }
             if (other) win.notice(I18n.t("today.openedIn").arg(AppController.profileById(profileId).name || "").arg(id));
             win.showTask(t);
-            if (hit) taskDoc.revealMatch(hit);
+            if (hit) win.taskDoc.revealMatch(hit);
         });
     }
     // The tasks a key acts on: the selection, else the one under the
     // cursor or the pointer in the open view.
     function _keyTaskIds() {
         // With a panel open, never a card behind it: the open task, or none.
-        if (win._panelOpen) return taskDoc.opened && win._focusInPanel ? [taskDoc.taskId] : [];
+        if (win._panelOpen) return win._taskOpen && win._focusInPanel ? [win.taskDoc.taskId] : [];
         if (AppController.selectionCount > 0) return AppController.selectedTaskIds;
         const v = win.activeViewItem();
         if (v && typeof v._actionCardId === "function") {
@@ -2946,8 +2937,8 @@ ApplicationWindow {
         if (KeyRules.isRepeatedDone(key, now, win._lastDoneKey, win._lastDoneAt)) return;
         win._lastDoneKey = key;
         win._lastDoneAt = now;
-        if (taskDoc.opened && ids.length === 1 && ids[0] === taskDoc.taskId) {
-            taskDoc.toggleCompletion();
+        if (win._taskOpen && ids.length === 1 && ids[0] === win.taskDoc.taskId) {
+            win.taskDoc.toggleCompletion();
             return;
         }
         const v = win.activeViewItem();
@@ -3175,8 +3166,8 @@ ApplicationWindow {
                 win._settingsReturn = null;
                 AppController.currentView = r && Workspace.builtinKey(r.view) ? r.view : "today";
             }
-            if (taskDoc.opened) taskDoc.close();
-            if (eventEditor.opened && !eventEditor.close()) break;
+            if (win._taskOpen) win.taskDoc.close();
+            if (win._eventOpen && !win.eventEditor.close()) break;
             Workspace.enterEdit();
             break;
         case "hotkeys.open":         win.openCheatSheet(); break;
@@ -3513,9 +3504,9 @@ ApplicationWindow {
             win.navStep(dir);
             return;
         }
-        if (taskDoc.opened && !win._focusInPopup && !win._overlayOpen && !win._modalOpen && !win._dimmerShown) {
-            if (dir < 0 && taskDoc.handleInputBack()) return;
-            if (taskDoc.stepCard(dir)) return;
+        if (win._taskOpen && !win._focusInPopup && !win._overlayOpen && !win._modalOpen && !win._dimmerShown) {
+            if (dir < 0 && win.taskDoc.handleInputBack()) return;
+            if (win.taskDoc.stepCard(dir)) return;
         }
         if (dir > 0) return;
         // A guarded dialog owns its draft. Never dismiss the sheet underneath
@@ -3530,9 +3521,9 @@ ApplicationWindow {
         // the keyboard back to it; the button closes it.
         if (win._panelOpen && !win._focusInPanel && !win._focusInPopup && !win._overlayOpen && !win._modalOpen
                 && !win._dimmerShown) {
-            if (taskDoc.opened) taskDoc.close();
-            else if (typeof eventEditor.dismissTop === "function") eventEditor.dismissTop();
-            else eventEditor.close();
+            if (win._taskOpen) win.taskDoc.close();
+            else if (typeof win.eventEditor.dismissTop === "function") win.eventEditor.dismissTop();
+            else win.eventEditor.close();
             return;
         }
         keyRouter.sendEscape();
@@ -3548,9 +3539,9 @@ ApplicationWindow {
         if (to !== "settings" || from === "settings") return;
         win._settingsReturn = {
             view: from,
-            taskId: taskDoc.opened ? taskDoc.taskId : "",
-            full: taskDoc.full,
-            scroll: taskDoc.opened ? taskDoc.scrollPos() : 0,
+            taskId: win._taskOpen ? win.taskDoc.taskId : "",
+            full: !!win.taskDoc && win.taskDoc.full,
+            scroll: win._taskOpen ? win.taskDoc.scrollPos() : 0,
             noteId: from === "notes" ? String(AppController.activeNoteId || "") : ""
         };
     }
@@ -3574,9 +3565,9 @@ ApplicationWindow {
         }
         if (r && r.taskId.length > 0 && AppController.taskById(r.taskId).id === r.taskId) {
             win.openTask(r.taskId);
-            taskDoc.full = r.full;
+            win.taskDoc.full = r.full;
             const y = r.scroll;
-            if (y > 0) Qt.callLater(() => taskDoc.setScrollPos(y));
+            if (y > 0) Qt.callLater(() => win.taskDoc.setScrollPos(y));
         }
         if (r && r.onReturn) {
             const owner = AppController.activeProfileId;
@@ -3616,7 +3607,7 @@ ApplicationWindow {
         // The open task's estimate (item 19): only in its document, where
         // the board's e behind it stands down.
         if (KeyRules.baseId(id) === "task.estimate")
-            return taskDoc.opened && win._focusInPanel && !win._typing && !win._focusInPopup && !win._overlayOpen
+            return win._taskOpen && win._focusInPanel && !win._typing && !win._focusInPopup && !win._overlayOpen
                 && !win._modalOpen;
         // F6 leaves a text field too: that is how one gets out of it.
         if (id === "region.next" || id === "region.prev") return !win._modalOpen;
@@ -3624,7 +3615,7 @@ ApplicationWindow {
         const base = KeyRules.baseId(id);
         if (base === "board.open" && Date.now() < win._returnGuardUntil) return false;
         if (routed && win._panelOpen && win._docTaskKeys.indexOf(base) >= 0)
-            return taskDoc.opened && win._focusInPanel && !win._typing && !win._focusInPopup && !win._overlayOpen
+            return win._taskOpen && win._focusInPanel && !win._typing && !win._focusInPopup && !win._overlayOpen
                 && !win.shortcutRecording;
         if (routed ? win._viewKeysBlocked : !win._globalKeysOn) return false;
         const v = AppController.currentView;
@@ -3914,7 +3905,7 @@ ApplicationWindow {
             return;
         }
         win.openTask(id);
-        if (taskDoc.taskId === id) taskDoc.showDependencies();
+        if (win._taskOpen && win.taskDoc.taskId === id) win.taskDoc.showDependencies();
     }
     // The visible card (or row) of a task in the active view, or null.
     function _taskItem(id) {
@@ -4015,7 +4006,7 @@ ApplicationWindow {
         case "nav.back": win.navStep(-1); return;
         case "nav.forward": win.navStep(1); return;
         case "task.done": win.markDone(); return;
-        case "task.estimate": taskDoc.openEstimate(); return;
+        case "task.estimate": if (win._taskOpen) win.taskDoc.openEstimate(); return;
         case "task.openExternal": {
             const ids = win._keyTaskIds();
             // Never a whole multi-selection: one browser tab per card.
@@ -4032,16 +4023,16 @@ ApplicationWindow {
             return;
         }
         case "task.rename": {
-            if (win._panelOpen) { if (taskDoc.opened) taskDoc.focusTitle(); return; }
+            if (win._panelOpen) { if (win._taskOpen) win.taskDoc.focusTitle(); return; }
             const ids = win._keyTaskIds();
-            if (ids.length === 1 && AppController.taskById(ids[0]).id) taskDoc.open(ids[0], true);
+            if (ids.length === 1 && AppController.taskById(ids[0]).id) win._ensureDialog(taskSheet).open(ids[0], true);
             else if (ids.length > 1) win.notice(I18n.t("task.singleTarget"));
             return;
         }
         case "search.focus":
             // "/" in the document does what its hint says: a new line and
             // the insert menu, not the board's filter behind it.
-            if (win._panelOpen) { if (taskDoc.opened) taskDoc.slashInsert(); return; }
+            if (win._panelOpen) { if (win._taskOpen) win.taskDoc.slashInsert(); return; }
             win._focusSearch();
             return;
         case "task.due": win.openSchedule("due"); return;
@@ -4126,7 +4117,7 @@ ApplicationWindow {
         case "cal.taskTimeLater": win._moveViewTask(0, 1); return;
         case "undo":
             if (Workspace.editMode) { Workspace.undoLayout(); return; }
-            if (taskDoc.opened && win._focusInPanel) taskDoc.undo();
+            if (win._taskOpen && win._focusInPanel) win.taskDoc.undo();
             else if (b && typeof b.undoKey === "function") {
                 // Ctrl+Z itself (from a non-Latin layout it comes this way)
                 // goes on past the note's history to the app's; the bare
@@ -4545,7 +4536,7 @@ ApplicationWindow {
         onActivated: {
             if (Workspace.editMode) { Workspace.undoLayout(); return; }
             const b = win.activeViewItem();
-            if (taskDoc.opened && win._focusInPanel) taskDoc.undo();
+            if (win._taskOpen && win._focusInPanel) win.taskDoc.undo();
             else if (b && typeof b.undoKey === "function") b.undoKey(true);
             else AppController.undo();
         }
@@ -4974,9 +4965,9 @@ ApplicationWindow {
                 const task = AppController.taskById(id);
                 if (!task || !task.id) return;
                 win.showTask(task);
-                taskDoc.openBlock("time");
+                win.taskDoc.openBlock("time");
                 Qt.callLater(() => {
-                    if (taskDoc.opened && taskDoc.taskId === id) win.journalRequested(id);
+                    if (win._taskOpen && win.taskDoc.taskId === id) win.journalRequested(id);
                 });
             }
             onOpened: AppController.noteFeatureUsed("endOfDay")
@@ -5032,7 +5023,7 @@ ApplicationWindow {
             if (tray && p === tray) return "tray";
             if (p === rail) return "sidebar";
             if (p === topBar) return "header";
-            if (p === taskDoc) return "panel";
+            if (p === win.taskDoc) return "panel";
         }
         return "content";
     }
@@ -5041,13 +5032,13 @@ ApplicationWindow {
         if (rail.visible && rail.width > 0) out.push("sidebar");
         out.push("content");
         if (win._trayItem()) out.push("tray");
-        if (taskDoc.opened) out.push("panel");
+        if (win._taskOpen) out.push("panel");
         if (topBar.visible) out.push("header");
         return out;
     }
     function _regionItem(r) {
         return r === "sidebar" ? rail : r === "header" ? topBar
-             : r === "panel" ? taskDoc : r === "tray" ? (win._trayItem() || viewArea) : viewArea;
+             : r === "panel" ? win.taskDoc : r === "tray" ? (win._trayItem() || viewArea) : viewArea;
     }
     function _firstTabStop(it) {
         const kids = it ? it.children : [];
@@ -5236,7 +5227,7 @@ ApplicationWindow {
         sequence: win._kbd("task.openExternal")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && !win._inKnowledge && !win._typing && !win._overlayOpen && win._globalKeysOn
-            && (win._panelOpen ? taskDoc.opened && win._focusInPanel
+            && (win._panelOpen ? win._taskOpen && win._focusInPanel
                 : !win._viewKeysBlocked && !!win.activeViewItem() && typeof win.activeViewItem()._actionCardId === "function")
         onActivated: win.runShortcut("task.openExternal")
     }
@@ -5677,8 +5668,8 @@ ApplicationWindow {
         anchors.bottom: parent.bottom
         // Above the "g …" bar while it waits: it covered the toast's Undo
         // (A1-32); above the task document's Done bar too.
-        anchors.bottomMargin: 24 + win._selectionBarSpace + taskDoc.toastLift
-            + (boardLoader.visible && win._boardItem && !taskDoc.opened ? win._boardItem.dependencyTrayHeight : 0)
+        anchors.bottomMargin: 24 + win._selectionBarSpace + (win.taskDoc ? win.taskDoc.toastLift : 0)
+            + (boardLoader.visible && win._boardItem && !win._taskOpen ? win._boardItem.dependencyTrayHeight : 0)
                               + (keyPendingBar.visible ? keyPendingBar.height + Theme.spMd : 0)
         // Suppress passive receipts under the next operation. Undo, errors
         // and actions that require a decision remain reachable.
@@ -5730,16 +5721,17 @@ ApplicationWindow {
         function onOpenTimeMachine() { win._ensureDialog(timeMachineLoader).showNow(); }
     }
 
-    // Launch splash (R3-017, Review 2): leaves as soon as the window has
-    // drawn its first frame; a press or a key in the meantime goes to the
-    // app. Only the crash card (R3-018) waits for an answer.
+    // On a normal return the user can read the restored task immediately.
+    // First launch still introduces Tabless. Only the crash card waits for
+    // an answer. All paths use the same keyboard hand-off at first frame.
     SplashScreen {
         id: splash
         objectName: "splash"
+        visible: splash.crashed || !AppController.welcomeSeen
         anchors.fill: parent
         z: 9999
         onFinished: {
-            if (Theme.reducedMotion) splash.visible = false;
+            if (!splash.visible || Theme.reducedMotion) splash.visible = false;
             else splashFade.start();
             // The view takes the keyboard at launch — on the first run that
             // is the one input on screen, which looked ready and was not

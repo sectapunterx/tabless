@@ -22,6 +22,7 @@
 #include "chrono/ChronoParser.h"
 #include "diag/FrameLog.h"
 #include "diag/PerfLog.h"
+#include "integrations/IntegrationTypes.h"
 #include "markdown/MdDocument.h"
 #include "markdown/MdHighlighter.h"
 
@@ -366,6 +367,84 @@ TEST(PerfBudget, HeavyProfileOperationsWithinBudget) {
       EXPECT_LE(ms, b.budgetMs) << name << " took " << ms << " ms (median), budget " << b.budgetMs
                                 << " ms. Find what got slower before touching tests/PerfBudgets.h.";
     }
+  }
+}
+
+// Isolate the synchronous merge from the network and deferred save. A first
+// pull fills one column. The next pull visits every existing URL in reverse.
+// Report both sizes for scaling comparisons without a machine-specific cutoff.
+TEST(PerfBudget, TrackerBatchFirstAndUnchanged) {
+  AppController app;
+  const int runs = gateArmed() ? 3 : 1;
+  for(const int count : {250, 1000}) {
+    QVector<heap::integrations::ExternalTask> batch(count);
+    AppController::MergeStats stats;
+    const auto pull = [&](int) {
+      stats = app.mergeExternalTasks(QStringLiteral("jira"), QStringLiteral("jira-"), batch, /*complete=*/true);
+    };
+    const double first = medianMs(runs, pull, [&](int run) {
+      app.tasks()->reset({});
+      // Fresh ids on each run so task history sees a creation, not an undo.
+      for(int i = 0; i < count; ++i) {
+        auto& issue = batch[i];
+        issue.providerId = QStringLiteral("jira");
+        issue.project = QStringLiteral("PERF%1").arg(count + run);
+        issue.externalId = issue.project + QChar('-') + QString::number(i + 1);
+        issue.url = QStringLiteral("https://jira.invalid/browse/") + issue.externalId;
+        issue.title = QStringLiteral("Check request ") + issue.externalId;
+        issue.status = QStringLiteral("To Do");
+      }
+    });
+    ASSERT_EQ(stats.added, count);
+    ASSERT_EQ(app.tasks()->rowCount(), count);
+    std::reverse(batch.begin(), batch.end());
+    const double unchanged = medianMs(runs, pull);
+    EXPECT_EQ(stats.added, 0);
+    EXPECT_EQ(stats.updated, 0);
+    EXPECT_EQ(stats.gone, 0);
+    EXPECT_EQ(stats.outOfScope, 0);
+    EXPECT_EQ(app.tasks()->rowCount(), count);
+    std::printf("[ tracker-merge ] %d tasks, %d runs, first %.3f ms, unchanged %.3f ms\n", count, runs, first, unchanged);
+  }
+}
+
+TEST(PerfBudget, NoteAndCalendarIdLookups) {
+  const int runs = gateArmed() ? 3 : 1;
+  for(const int count : {1000, 10000}) {
+    QVector<Note> notes(count);
+    QVector<CalEvent> events(count);
+    for(int row = 0; row < count; ++row) {
+      notes[row].id = events[row].id = QStringLiteral("entry-%1").arg(row);
+    }
+    // Include missing IDs and count the first lookup after loading a profile.
+    QStringList queries;
+    int expected = 0;
+    for(int i = 0; i < 1024; ++i) {
+      const int row = i % 8 == 0 ? -1 : (i * 977) % count;
+      queries.append(QStringLiteral("entry-%1").arg(row));
+      expected += row;
+    }
+    const auto measure = [&](auto& model, const auto& items) {
+      int total = 0;
+      const double ms = medianMs(
+          runs,
+          [&](int) {
+            total = 0;
+            for(const auto& id : queries) {
+              total += model.indexOfId(id);
+            }
+          },
+          [&](int) {
+            model.reset(items);
+          });
+      EXPECT_EQ(total, expected);
+      return ms;
+    };
+    NoteModel noteModel;
+    EventModel eventModel;
+    const double noteMs = measure(noteModel, notes);
+    const double eventMs = measure(eventModel, events);
+    std::printf("[ model-lookup ] %d rows, 1024 lookups, %d runs, notes %.3f ms, calendar %.3f ms\n", count, runs, noteMs, eventMs);
   }
 }
 

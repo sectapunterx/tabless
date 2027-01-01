@@ -309,8 +309,16 @@ TestCase {
         const menu = f.ContextMenu.menu;
         verify(menu !== null, "the field has no menu");
         compare(menu.objectName, "text-edit-menu");
+        compare(menu.count, 0, "an unopened field has no command delegates");
         menu.open();
         tryVerify(() => menu.opened);
+        const firstMenuSize = menu.count;
+        verify(firstMenuSize > 0);
+        menu.close();
+        tryVerify(() => !menu.visible);
+        menu.open();
+        tryVerify(() => menu.opened);
+        compare(menu.count, firstMenuSize, "reopening the menu must not append duplicate rows");
         const names = ["text-edit-undo", "text-edit-redo", "text-edit-cut", "text-edit-copy",
                        "text-edit-paste", "text-edit-paste-plain", "text-edit-select-all"];
         const keys = ["undo", "redo", "cut", "copy", "paste", "pastePlain", "selectAll"];

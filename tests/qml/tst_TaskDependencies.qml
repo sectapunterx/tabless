@@ -64,7 +64,7 @@ TestCase {
         AppController.activeProfileId = test.owner;
         win.searchText = "";
         const doc = findChild(win.contentItem, "task-doc");
-        if (doc.opened) doc.close();
+        if (doc?.opened) doc.close();
         const popup = findChild(win.contentItem, "schedule-popup");
         if (popup.visible) popup.close();
         if (win._cardEstimate?.visible) win._cardEstimate.close();
@@ -221,7 +221,7 @@ TestCase {
             keyRelease(Qt.Key_Alt);
         }
         tryVerify(() => overlay.reviewing && !overlay.held);
-        verify(!findChild(win.contentItem, "task-doc").visible);
+        verify(!findChild(win.contentItem, "task-doc")?.visible);
         keyClick(Qt.Key_Escape);
         tryCompare(overlay, "engaged", false);
     }

@@ -9,6 +9,7 @@
 #include "AttachmentCleanup.h"
 #include "FakeHttpServer.h"
 #include "Models.h"
+#include "StateSerializer.h"
 
 #include "cal/OutlookDesktop.h"
 #include "cal/OutlookWatch.h"
@@ -2689,6 +2690,228 @@ heap::integrations::ExternalTask ghIssue(const QString& id, const QString& url, 
 }
 
 }  // namespace
+
+namespace {
+template<typename Model, typename Item>
+void checkFirstRowIndex() {
+  Model model;
+  QVector<Item> rows(96);
+  for(int row = 0; row < rows.size(); ++row) {
+    rows[row].id = QString::number(row);
+  }
+  rows[60].id = rows.at(4).id;
+  rows[60].title = "second";
+  model.reset(rows);
+  EXPECT_EQ(model.indexOfId("4"), 4);
+  EXPECT_EQ(model.indexOfId("4"), 4);
+  EXPECT_EQ(model.indexOfId("95"), 95);
+  EXPECT_EQ(model.indexOfId("4"), 4);
+
+  // Subscribers must already see the current order when a notification fires.
+  const auto verify = [&]() {
+    QSet<QString> seen;
+    for(int row = 0; row < model.rowCount(); ++row) {
+      const auto& id = model.items().at(row).id;
+      if(!seen.contains(id)) {
+        seen.insert(id);
+        EXPECT_EQ(model.indexOfId(id), row);
+      }
+    }
+    EXPECT_EQ(model.indexOfId("missing"), -1);
+  };
+  QObject::connect(&model, &QAbstractItemModel::rowsInserted, &model, verify);
+  QObject::connect(&model, &QAbstractItemModel::rowsRemoved, &model, verify);
+  QObject::connect(&model, &QAbstractItemModel::modelReset, &model, verify);
+
+  auto edit = rows.at(4);
+  edit.title = "first";
+  model.upsert(edit);
+  EXPECT_EQ(model.items().at(4).title, "first");
+  EXPECT_EQ(model.items().at(60).title, "second");
+  Item appended;
+  appended.id = "new";
+  model.upsert(appended);
+  EXPECT_EQ(model.indexOfId("new"), 96);
+  model.insertAt(0, edit);
+  EXPECT_EQ(model.indexOfId("4"), 0);
+  model.removeById("4");
+  EXPECT_EQ(model.indexOfId("4"), 4);
+  model.removeById("4");
+  ASSERT_EQ(model.indexOfId("4"), 59);
+  EXPECT_EQ(model.items().at(59).title, "second");
+
+  // Same size, different order and one fewer ID after a profile switch.
+  rows.swapItemsAt(0, 95);
+  model.reset(rows);
+  EXPECT_EQ(model.indexOfId("new"), -1);
+  EXPECT_EQ(model.indexOfId("95"), 0);
+  model.reset({});
+  EXPECT_EQ(model.indexOfId("95"), -1);
+  model.upsert(appended);
+  EXPECT_EQ(model.indexOfId("new"), 0);
+}
+}  // namespace
+
+TEST(NoteModelIndex, EditsAndUndoKeepTheFirstDuplicate) {
+  checkFirstRowIndex<NoteModel, Note>();
+}
+
+TEST(EventModelIndex, EditsAndUndoKeepTheFirstDuplicate) {
+  checkFirstRowIndex<EventModel, CalEvent>();
+}
+
+TEST(TaskModelIndex, AppendsAreVisibleToObserversEvenAfterRowsShiftOrTheProfileResets) {
+  TaskModel model;
+  model.reset({mkTask("A", "first")});
+  EXPECT_EQ(model.indexOfId("A"), 0);
+  int observed = 0;
+  QObject::connect(&model, &QAbstractItemModel::rowsInserted, &model, [&](const QModelIndex&, int first, int last) {
+    for(int row = first; row <= last; ++row) {
+      ++observed;
+      EXPECT_EQ(model.indexOfId(model.items().at(row).id), row);
+    }
+  });
+  model.upsert(mkTask("B", "second"));
+  model.insertAt(0, mkTask("C", "top"));
+  EXPECT_EQ(model.indexOfId("B"), 2);
+  model.removeById("A");
+  model.upsert(mkTask("D", "last"));
+  EXPECT_EQ(model.indexOfId("A"), -1);
+  EXPECT_EQ(model.indexOfId("B"), 1);
+  EXPECT_EQ(model.indexOfId("D"), 2);
+  model.reset({mkTask("D", "another profile")});
+  model.upsert(mkTask("B", "new card"));
+  EXPECT_EQ(model.indexOfId("C"), -1);
+  EXPECT_EQ(model.indexOfId("D"), 0);
+  EXPECT_EQ(model.indexOfId("B"), 1);
+  EXPECT_EQ(observed, 4);
+}
+
+TEST_F(AppControllerTest, TrackerPullProtectsAmbiguousNumbersAndUsesExactAddressesOnTheNextPull) {
+  auto a = ghIssue("5", "https://one.invalid/acme/api/issues/5", "one");
+  auto b = ghIssue("5", "https://two.invalid/acme/api/issues/5", "two");
+  a.project = b.project = "acme/api";
+  const auto first = app_->mergeExternalTasks("github", "github-", {a, b}, true);
+  ASSERT_EQ(first.added, 2);
+  auto mine = app_->tasks()->items().at(0);
+  const auto due = QDateTime(QDate(2027, 3, 10), QTime(14, 30));
+  heap::local::setMyDue(mine, due, true);
+  heap::local::setMyPriority(mine, "P0");
+  mine.local.commentDraft = "still typing";
+  mine.estimateMinutes = 45;
+  mine.scheduledMinutes = 75;
+  app_->tasks()->upsert(mine);
+  auto another = mine;
+  another.id = "other-connection";
+  another.externalMeta.scope = "e7603acb-6e5f-4ae3-827e-5d13239dd333:abcdef";
+  app_->tasks()->upsert(another);
+
+  const auto snapshot = app_->tasks()->items();
+  const auto partial = app_->mergeExternalTasks("github", "github-", {ghIssue("5", {}, "unaddressed")}, true);
+  EXPECT_EQ(partial.added, 0);
+  EXPECT_EQ(partial.updated, 0);
+  EXPECT_EQ(partial.gone, 0);
+  EXPECT_EQ(partial.outOfScope, 0);
+  EXPECT_EQ(app_->tasks()->items(), snapshot);
+
+  a.title = "one changed";
+  a.dueAt = due.addDays(1);
+  a.priority = "High";
+  const auto exact = app_->mergeExternalTasks("github", "github-", {b, a}, true);
+  EXPECT_EQ(exact.updated, 1);
+  ASSERT_EQ(app_->tasks()->rowCount(), 3);
+  const auto& updated = app_->tasks()->items().at(0);
+  EXPECT_EQ(updated.id, mine.id);
+  EXPECT_EQ(updated.title, a.title);
+  EXPECT_EQ(updated.dueAt, a.dueAt);
+  EXPECT_EQ(heap::local::effectiveDueAt(updated), due);
+  EXPECT_TRUE(heap::local::effectiveDueHasTime(updated));
+  EXPECT_EQ(heap::local::effectivePriority(updated), "P0");
+  EXPECT_EQ(updated.local, mine.local);
+  EXPECT_EQ(updated.estimateMinutes, 45);
+  EXPECT_EQ(updated.scheduledMinutes, 75);
+  EXPECT_EQ(app_->tasks()->items().at(1), snapshot.at(1));
+  EXPECT_EQ(app_->tasks()->items().at(2), another);
+}
+
+TEST_F(AppControllerTest, TrackerPullRebuildsItsIndexInTheOwningProfile) {
+  const auto owner = app_->activeProfileId();
+  auto issue = ghIssue("8", "https://one.invalid/issues/8", "original");
+  const auto initial = app_->mergeExternalTasks("github", "github-", {issue}, true);
+  ASSERT_EQ(initial.addedIds.size(), 1);
+  const auto id = initial.addedIds.first();
+  const auto other = app_->createProfile("Tracker batch isolation");
+  ASSERT_FALSE(other.isEmpty());
+  const auto restore = qScopeGuard([&]() {
+    app_->setActiveProfileId(owner);
+    app_->deleteProfile(other);
+  });
+  app_->tasks()->reset({mkTask("first", "private"), mkTask(id, "unrelated")});
+  const auto local = app_->tasks()->items();
+  ASSERT_EQ(app_->tasks()->indexOfId(id), 1);
+  issue.title = "updated";
+  app_->mergeExternalTasks("github", "github-", {issue}, true);
+  EXPECT_EQ(app_->tasks()->items(), local);
+
+  app_->setActiveProfileId(owner);
+  EXPECT_EQ(app_->mergeExternalTasks("github", "github-", {issue}, true).updated, 1);
+  ASSERT_EQ(app_->tasks()->rowCount(), 1);
+  EXPECT_EQ(app_->tasks()->indexOfId(id), 0);
+  EXPECT_EQ(app_->tasks()->items().at(0).title, issue.title);
+}
+
+TEST_F(AppControllerTest, TrackerPullTracksAddressRepairsAndRepeatedRowsWithinOneBatch) {
+  auto legacy = mkTask("old-id", "before");
+  legacy.externalProvider = "github";
+  legacy.externalId = "5";
+  legacy.externalMeta.project = "ACME/api";
+  legacy.local.commentDraft = "keep";
+  app_->tasks()->reset({legacy});
+  auto repair = ghIssue("5", "https://one.invalid/acme/api/issues/5", "after");
+  repair.project = "acme/api";
+  auto renamed = repair;
+  renamed.externalId = "6";
+  auto fresh = ghIssue("5", {}, "another card");
+  fresh.project = repair.project;
+  const auto pull = app_->mergeExternalTasks("github", "github-", {repair, renamed, fresh, fresh}, true);
+  ASSERT_EQ(app_->tasks()->rowCount(), 2);
+  EXPECT_EQ(pull.added, 1);
+  EXPECT_EQ(pull.updated, 2);
+  const auto& restored = app_->tasks()->items().at(0);
+  EXPECT_EQ(restored.id, legacy.id);
+  EXPECT_EQ(restored.externalId, renamed.externalId);
+  EXPECT_EQ(restored.externalUrl, repair.url);
+  EXPECT_EQ(restored.local.commentDraft, legacy.local.commentDraft);
+  EXPECT_EQ(app_->tasks()->items().at(1).title, fresh.title);
+}
+
+TEST_F(AppControllerTest, TrackerPullAppendsAfterTheCurrentColumnTailAcrossMovesAndDuplicates) {
+  auto moved = ghIssue("1", "https://one.invalid/issues/1");
+  ASSERT_EQ(app_->mergeExternalTasks("github", "github-", {moved}).added, 1);
+  auto top = app_->tasks()->items().at(0);
+  top.rank = 8192.5;
+  auto local = mkTask("local", "on my board");
+  local.rank = -9000.5;
+  auto archived = mkTask("archived", "also counts");
+  archived.archived = true;
+  archived.rank = -4000.5;
+  app_->tasks()->reset({top, local, archived});
+  auto prog = ghIssue("2", "https://one.invalid/issues/2");
+  auto todo = ghIssue("3", "https://one.invalid/issues/3");
+  auto more = ghIssue("4", "https://one.invalid/issues/4");
+  auto last = ghIssue("5", "https://one.invalid/issues/5");
+  prog.status = moved.status = more.status = "In Progress";
+  const auto result = app_->mergeExternalTasks("github", "github-", {prog, moved, todo, more, todo, last}, true);
+  ASSERT_EQ(result.added, 4);
+  EXPECT_EQ(result.updated, 1);
+  const auto& rows = app_->tasks()->items();
+  ASSERT_EQ(rows.size(), 7);
+  EXPECT_EQ(rows.at(0).status, "prog");
+  EXPECT_EQ(rows.at(3).rank, heap::state::kRankStep);
+  EXPECT_EQ(rows.at(4).rank, archived.rank + heap::state::kRankStep);
+  EXPECT_EQ(rows.at(5).rank, top.rank + heap::state::kRankStep);
+  EXPECT_EQ(rows.at(6).rank, archived.rank + 2 * heap::state::kRankStep);
+}
 
 // The bug: an "assigned to me" pull spans repos, and GitHub's externalId is the
 // bare issue number. #5 of repo A and #5 of repo B used to collapse onto one

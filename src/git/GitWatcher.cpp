@@ -301,9 +301,14 @@ void GitWatcher::rewatchFiles(const RepoConfig& cfg) {
     const auto path = cfg.commonGitDir + "/refs/" + kind + "/" + name;
     watch.insert(path);
     auto dir = QFileInfo(path).dir();
-    while(!dir.exists() && dir.absolutePath().startsWith(cfg.commonGitDir + "/") && dir.cdUp()) {}
-    if(dir.exists() && dir.absolutePath().startsWith(cfg.commonGitDir + "/")) {
-      watch.insert(dir.absolutePath());
+    while(dir.absolutePath().startsWith(cfg.commonGitDir + "/")) {
+      if(dir.exists()) {
+        watch.insert(dir.absolutePath());
+        break;
+      }
+      if(!dir.cdUp()) {
+        break;
+      }
     }
   };
   ref("heads", state.branch);
@@ -312,10 +317,12 @@ void GitWatcher::rewatchFiles(const RepoConfig& cfg) {
   const auto files = m_fsw->files();
   const auto dirs = m_fsw->directories();
   for(const auto& path : std::as_const(watch)) {
-    if(!QFileInfo::exists(path)) {
-      continue;
-    }
     if(!files.contains(path) && !dirs.contains(path)) {
+      // The active watches are already known to Qt. Only new or dropped
+      // paths require another filesystem check (notably on network mounts).
+      if(!QFileInfo::exists(path)) {
+        continue;
+      }
       m_fsw->addPath(path);
     }
     m_watchedFileOwner[path].insert(cfg.path);
@@ -324,6 +331,9 @@ void GitWatcher::rewatchFiles(const RepoConfig& cfg) {
 
 void GitWatcher::onFsPathChanged(const QString& path) {
   const auto repos = m_watchedFileOwner.value(path);
+  if(repos.isEmpty()) {
+    return;
+  }
   m_pendingRepos.unite(repos);
   if(path.contains("/refs/remotes/") || path.endsWith("/refs/remotes") || path.endsWith("/FETCH_HEAD") || path.endsWith("/packed-refs") ||
      path.endsWith("/config")) {
@@ -378,23 +388,46 @@ QString GitWatcher::readShaForBranch(const QString& gitDir, const QString& branc
   return QString();
 }
 
-QString GitWatcher::upstreamForBranch(const QString& gitDir, const QString& branch) {
-  if(branch.isEmpty() || branch == QStringLiteral("(detached HEAD)")) {
-    return QString();
-  }
+namespace {
+
+struct BranchConfig {
+  QString upstream;
+  QString origin;
+};
+
+// Upstream and origin live in the same common config, including for
+// worktrees. Read one version of it for each debounced HEAD check.
+BranchConfig readBranchConfig(const QString& gitDir, const QString& branch) {
   QFile f(gitDir + QStringLiteral("/config"));
-  if(!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-    return QString();
+  if(gitDir.isEmpty() || !f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    return {};
   }
+  BranchConfig result;
   QTextStream ts(&f);
+  const bool wantBranch = !branch.isEmpty() && branch != QStringLiteral("(detached HEAD)");
   const QString header = QStringLiteral("[branch \"") + branch + QChar('"');
   bool inSection = false;
+  bool inOrigin = false;
+  bool foundOrigin = false;
   QString remote;
   QString merge;
   while(!ts.atEnd()) {
     const QString line = ts.readLine().trimmed();
     if(line.startsWith('[')) {
-      inSection = line.startsWith(header);
+      inSection = wantBranch && line.startsWith(header);
+      inOrigin = !foundOrigin && line == QLatin1String("[remote \"origin\"]");
+      continue;
+    }
+    if(inOrigin && line.startsWith(QStringLiteral("url"))) {
+      const int eq = line.indexOf('=');
+      if(eq > 0 && line.left(eq).trimmed() == QLatin1String("url")) {
+        result.origin = line.mid(eq + 1).trimmed();
+        if(!wantBranch) {
+          break;
+        }
+        foundOrigin = true;
+        inOrigin = false;
+      }
       continue;
     }
     if(!inSection) {
@@ -413,14 +446,25 @@ QString GitWatcher::upstreamForBranch(const QString& gitDir, const QString& bran
     }
   }
   if(remote.isEmpty() || merge.isEmpty()) {
-    return QString();
+    return result;
   }
   QString mergeBranch = merge;
   const QString p = QStringLiteral("refs/heads/");
   if(mergeBranch.startsWith(p)) {
     mergeBranch = mergeBranch.mid(p.size());
   }
-  return remote + QChar('/') + mergeBranch;
+  result.upstream = remote + QChar('/') + mergeBranch;
+  return result;
+}
+
+}  // namespace
+
+QString GitWatcher::upstreamForBranch(const QString& gitDir, const QString& branch) {
+  return readBranchConfig(gitDir, branch).upstream;
+}
+
+QString GitWatcher::originUrlFromConfig(const QString& commonGitDir) {
+  return readBranchConfig(commonGitDir, {}).origin;
 }
 
 void GitWatcher::recomputeForRepo(const QString& path) {
@@ -436,10 +480,10 @@ void GitWatcher::recomputeForRepo(const QString& path) {
   const QString headText = readHeadText(cfg.resolvedGitDir);
   const QString branch = BranchTaskMatcher::branchFromHeadText(headText);
   const QString sha = branch == QStringLiteral("(detached HEAD)") ? headText.trimmed() : readShaForBranch(cfg.commonGitDir, branch);
-  const auto upstream = upstreamForBranch(cfg.commonGitDir, branch);
+  const auto config = readBranchConfig(cfg.commonGitDir, branch);
   const auto version = m_repoRevision.value(path);
   const bool fetched = m_upstreamChanged.remove(path);
-  applyHead(path, branch, sha, upstream, std::nullopt, originUrlFromConfig(cfg.commonGitDir));
+  applyHead(path, branch, sha, config.upstream, std::nullopt, config.origin);
   if(!m_configs.contains(path)) {
     return;
   }
@@ -795,7 +839,6 @@ bool GitWatcher::createBranch(const QString& repoPath, const QString& branchName
     // up too, but an explicit recompute makes the banner update
     // deterministic; a remote repo is polled right away).
     if(m_configs.contains(key)) {
-      rewatchFiles(m_configs.value(key));
       recomputeForRepo(key);
     }
     emit branchCreated(repoPath, branchName, true, QString());
@@ -881,35 +924,16 @@ void GitWatcher::fetchAheadBehindAsync(const QString& repoPath, const QString& b
           static const QRegularExpression ws(QStringLiteral("\\s+"));
           const QStringList parts = QString::fromUtf8(out).trimmed().split(ws, Qt::SkipEmptyParts);
           if(parts.size() == 2) {
-            sit->ahead = parts[0].toInt();
-            sit->behind = parts[1].toInt();
+            const int ahead = parts[0].toInt();
+            const int behind = parts[1].toInt();
+            if(sit->ahead != ahead || sit->behind != behind) {
+              sit->ahead = ahead;
+              sit->behind = behind;
+              emit repoStateUpdated(repoPath, sit->toVariant());
+            }
           }
         }
-        emit repoStateUpdated(repoPath, sit->toVariant());
       });
-}
-
-QString GitWatcher::originUrlFromConfig(const QString& commonGitDir) {
-  QFile f(commonGitDir + QStringLiteral("/config"));
-  if(commonGitDir.isEmpty() || !f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-    return {};
-  }
-  QTextStream ts(&f);
-  bool inOrigin = false;
-  while(!ts.atEnd()) {
-    const QString line = ts.readLine().trimmed();
-    if(line.startsWith('[')) {
-      inOrigin = line == QLatin1String("[remote \"origin\"]");
-      continue;
-    }
-    if(inOrigin && line.startsWith(QStringLiteral("url"))) {
-      const int eq = line.indexOf('=');
-      if(eq > 0 && line.left(eq).trimmed() == QLatin1String("url")) {
-        return line.mid(eq + 1).trimmed();
-      }
-    }
-  }
-  return {};
 }
 
 QString GitWatcher::forgeHostFor(const QString& repo) const {

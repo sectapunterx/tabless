@@ -325,7 +325,7 @@ TestCase {
         const home = AppController.activeProfileId;
         const other = AppController.createProfile("Support 02", "");
         verify(other.length > 0);
-        const doc = findChild(tc.win.contentItem, "task-doc");
+        let doc;
         try {
             AppController.activeProfileId = other;
             const d = AppController.newTaskDraft("todo");
@@ -347,6 +347,8 @@ TestCase {
             verify(entry.hit.basis && entry.sub.includes(entry.hit.basis));
             keyClick(Qt.Key_Return);
             tryCompare(AppController, "activeProfileId", other);
+            tryVerify(() => tc.win._taskOpen);
+            doc = findChild(tc.win.contentItem, "task-doc");
             tryCompare(doc, "taskId", d.id);
             const body = findChild(doc, "task-doc-body");
             tryCompare(body.editor, "cursorPosition", d.desc.indexOf("zqv"));

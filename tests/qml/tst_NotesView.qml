@@ -304,6 +304,156 @@ TestCase {
         wait(0);
     }
 
+    function taskBuffer() {
+        return createTemporaryQmlObject('import TodoCpp; TaskTextBuffer { anchors.fill: parent; wholeDocument: true; tailRoom: false }', host);
+    }
+
+    function test_task_document_paste_and_small_edits_data() {
+        return [{ tag: "500 lines", rows: 500 }, { tag: "5000 lines", rows: 5000 },
+                { tag: "one long line", rows: 0 }];
+    }
+    function test_task_document_paste_and_small_edits(data) {
+        const buffer = taskBuffer();
+        const field = buffer.editor;
+        const view = findChild(buffer, "md-block-view");
+        const body = data.rows ? "Stage 1 finished\nStage 2 finished\n\n".repeat(Math.floor(data.rows / 3))
+                                 + "ok\n".repeat(data.rows % 3) : "a".repeat(32768);
+        const pasted = body + "next action";
+        buffer.resetText("");
+        field.forceActiveFocus();
+        field.insert(0, pasted);
+        field.cursorPosition = field.length;
+        keyClick("x");
+        buffer.flush();
+        compare(buffer.rawText, pasted + "x");
+        verify(buffer.dirty);
+        tryVerify(() => view.contentHeight >= Math.floor(field.implicitHeight) && view.contentHeight > view.height);
+        buffer.scrollToTop();
+        buffer.revealPosition(body.length, 4);
+        tryCompare(field, "selectedText", "next");
+        tryVerify(() => view.contentY > view.originY, 3000, "the last match must scroll into view");
+        keyClick("y");
+        buffer.flush();
+        compare(buffer.rawText, body + "y actionx");
+        for (let i = 0; i < 6; ++i) {
+            field.insert(field.length, "!");
+            buffer.flush();
+        }
+        compare(buffer.rawText, body + "y actionx!!!!!!");
+        verify(buffer.undoHere());
+        compare(buffer.rawText, body + "y actionx!!!!!");
+        buffer.source.redo();
+        compare(field.text, body + "y actionx!!!!!!");
+    }
+
+    function test_rich_task_body_has_one_renderer_and_preserves_mixed_endings() {
+        const buffer = taskBuffer();
+        const field = buffer.editor;
+        const original = "first\r\nёж\u00a0😀\nlast\r\n\r\n";
+        buffer.resetText(original);
+        const view = findChild(buffer, "md-block-view");
+        compare(view.count, 0, "the live field should not hide a second list of rendered blocks");
+        verify(!buffer.document.live);
+        const start = field.text.indexOf("last");
+        buffer.revealPosition(start, 4);
+        compare(field.selectedText, "last");
+        keyClick("x");
+        buffer.flush();
+        compare(buffer.rawText, original.replace("last", "x"));
+        buffer.editLine(0, true);
+        compare(field.cursorPosition, 0);
+        verify(field.canUndo, "moving to another line must keep the field's edit history");
+        field.undo();
+        buffer.flush();
+        compare(buffer.rawText, original);
+        verify(!buffer.dirty);
+        field.redo();
+        buffer.flush();
+        compare(buffer.rawText, original.replace("last", "x"));
+        buffer.resetText("other task");
+        verify(!buffer.canUndoHere && !field.canUndo);
+        compare(buffer.rawText, "other task");
+    }
+
+    function test_search_hit_in_large_note_keeps_first_edit_across_switch() {
+        const n = AppController.newNote("search source");
+        const other = AppController.newNote("search destination");
+        tc.madeNotes.push(n, other);
+        const untouched = AppController.noteBody(other);
+        AppController.activeNoteId = n;
+        const prefix = "step finished\r\n".repeat(5000) + "🔎 ";
+        AppController.notesState = prefix + "needle";
+        const nv = make();
+        try {
+            nv.viewMode = "rich";
+            const ed = editorOf(nv);
+            nv.requestedHit = {kind: "note", id: n, profileId: AppController.activeProfileId,
+                               line: 5000, column: 3, anchor: "needle"};
+            tryCompare(ed, "activeFocus", true);
+            tryCompare(ed, "cursorPosition", prefix.length - 5000);
+            keyClick("x");
+            AppController.activeNoteId = other;
+            compare(AppController.noteBody(n), prefix + "xneedle");
+            compare(AppController.noteBody(other), untouched);
+            AppController.activeNoteId = n;
+            compare(ed.text, prefix.replace(/\r\n/g, "\n") + "xneedle");
+            verify(!ed.canUndo);
+        } finally {
+            nv.destroy();
+            wait(0);
+        }
+    }
+
+    function test_backlinks_refresh_after_another_note_changes() {
+        const target = AppController.newNote("Backlink target 145");
+        const source = AppController.newNote("Backlink source 145");
+        tc.madeNotes.push(target, source);
+        AppController.setNoteBody(source, "See [[Backlink target 145]]");
+        AppController.activeNoteId = target;
+        const nv = make();
+        try {
+            const ed = editorOf(nv);
+            verify(nv._incoming.some(link => link.noteId === source));
+            ed.insert(ed.length, "local edit");
+            nv._flushPending();
+            nv._refreshLinks();
+            verify(nv._incoming.some(link => link.noteId === source));
+            AppController.setNoteBody(source, "Removed link");
+            nv._refreshLinks();
+            verify(!nv._incoming.some(link => link.noteId === source));
+            AppController.setNoteBody(source, "See [[Backlink target 145]] again");
+            nv._refreshLinks();
+            verify(nv._incoming.some(link => link.noteId === source));
+        } finally {
+            nv.destroy();
+            wait(0);
+        }
+    }
+
+    function test_unchanged_note_list_keeps_rows_but_rechecks_search_offsets() {
+        const n = AppController.newNote("Row offset probe");
+        tc.madeNotes.push(n);
+        const body = "first line\nperfRowNeedle";
+        AppController.setNoteBody(n, body);
+        const nv = make();
+        try {
+            const list = findChild(nv, "notes-list-pane");
+            list.setFilter("perfRowNeedle");
+            const result = () => list.rows.find(r => r.kind === "note" && r.note.id === n).note;
+            compare(result().offset, body.indexOf("perfRowNeedle"));
+            const previous = list.rows;
+            list.rebuildNow();
+            verify(list.rows === previous, "unchanged results should preserve the ListView delegates");
+            AppController.setNoteBody(n, "preamble\n" + body);
+            list.rebuildNow();
+            compare(result().offset, body.indexOf("perfRowNeedle") + "preamble\n".length);
+            compare(result().excerpt, "perfRowNeedle");
+        } finally {
+            nv.destroy();
+            wait(0);
+        }
+    }
+
     function test_dense_markdown_scroll_keeps_the_viewport_decorated_data() {
         return [{ tag: "short dense note", rows: 240 }, { tag: "long dense note", rows: 500 }];
     }

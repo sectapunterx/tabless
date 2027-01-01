@@ -1045,6 +1045,42 @@ int meetingCount(const QSignalSpy& spy) {
 
 }  // namespace
 
+TEST_F(TimeAudit, LocalAlarmsFollowOneOffMovesButStayOnOneDayOfASeries) {
+  app_->setAppSettingsJson(settingsJson(meetings()));
+  CalEvent daily;
+  daily.id = "sub:work:daily";
+  daily.title = "Morning";
+  daily.date = kMon;
+  daily.start = 10;
+  daily.end = 11;
+  daily.rrule = "FREQ=DAILY";
+  daily.reminderMinutes = CalEvent::kReminderOff;
+  auto other = daily;
+  other.id = "sub:home:daily";
+  auto once = daily;
+  once.id = "sub:work:once";
+  once.title = "Planning";
+  once.rrule.clear();
+  once.start = 11;
+  once.end = 12;
+  app_->events()->reset({daily, other, once});
+  ASSERT_TRUE(app_->setLocalCalendarAlarm(daily.id, kMon, 20));
+  ASSERT_TRUE(app_->setLocalCalendarAlarm(once.id, kMon, 20));
+  once.date = kMon.addDays(1);
+  app_->events()->upsert(once);
+  const QSignalSpy spy(app_.get(), &AppController::notification);
+  app_->runAutomationAt(QDateTime(kMon, QTime(9, 41)));
+  EXPECT_EQ(meetingCount(spy), 1);
+  app_->runAutomationAt(QDateTime(kMon, QTime(10, 41)));
+  EXPECT_EQ(meetingCount(spy), 1);
+  app_->runAutomationAt(QDateTime(once.date, QTime(9, 41)));
+  EXPECT_EQ(meetingCount(spy), 1);
+  app_->runAutomationAt(QDateTime(once.date, QTime(10, 41)));
+  EXPECT_EQ(meetingCount(spy), 2);
+  ASSERT_TRUE(app_->setLocalCalendarAlarm(daily.id, kMon, CalEvent::kReminderDefault));
+  ASSERT_TRUE(app_->setLocalCalendarAlarm(once.id, once.date, CalEvent::kReminderDefault));
+}
+
 TEST_F(TimeAudit, PersonalAlarmFollowsOnlyTheMovedSubscriptionOccurrenceAcrossRefreshAndRestart) {
   app_->setAppSettingsJson(settingsJson(meetings()));
   CalEvent master;

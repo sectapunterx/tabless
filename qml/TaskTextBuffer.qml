@@ -13,7 +13,8 @@ MdBlockEditor {
 
     noteType: true
     headingRules: false
-    wikiTargets: AppController.wikiTargets(buffer.source.text, false)
+    wikiTargets: buffer._isRich || !buffer._srcSeen.includes("[[")
+        ? ({}) : AppController.wikiTargets(buffer._srcSeen, false)
     rich: true
     function acceptText(value: string) {
         savedText = value;
@@ -25,7 +26,7 @@ MdBlockEditor {
         buffer.caretToEnd();
     }
     function refreshText(value: string) {
-        if (value === savedText || dirty || editor.inputMethodComposing || editor.text !== source.text) return;
+        if (value === savedText || dirty || editor.inputMethodComposing || editor.text !== buffer._srcSeen) return;
         savedText = value;
         if (rawText !== value) buffer.loadAtCaret(value);
     }

@@ -104,9 +104,6 @@ Item {
         Qt.callLater(root.filterConsumed);
     }
     onRequestedHitChanged: if (requestedHit) Qt.callLater(root._consumeJump)
-    function _consumeJumpSyncDoc() {
-        if (mdDocument.text !== editor.text) mdDocument.text = editor.text;
-    }
     function _consumeJump() {
         const hit = root.requestedHit;
         if (!hit || !root._loadedOnce) return;
@@ -126,8 +123,7 @@ Item {
                 if (root._loadedNoteId !== hit.id || root._loadedProfileId !== hit.profileId)
                     root._loadFromController();
                 if (hit.line >= 0) {
-                    root._consumeJumpSyncDoc();
-                    root._jumpToOffset(mdDocument.positionForLine(hit.line), hit);
+                    root._jumpToLine(Number(hit.line) + 1, hit);
                 } else if (hit.resume) {
                     // Entering an already loaded view can have focused the
                     // editor before the explicit request reached this view.
@@ -177,23 +173,38 @@ Item {
     // Something to list beside the note (or under it, when narrow).
     readonly property bool _hasLinks: root._taskRefs.length + root._incoming.length + root._taskLinks.length
                                       + webLinks.total > 0
+    // The save runs before both reference timers. Reuse its plain-text
+    // snapshot rather than serialising a large QTextDocument two more times.
+    function _noteSnapshot() {
+        return root._loadedOnce && !root._reloading && !persistTimer.running
+                && root._loadedNoteId === AppController.activeNoteId
+                && root._loadedProfileId === AppController.activeProfileId
+                && root._loadedText.length === editor.length ? root._loadedText : editor.text;
+    }
+    property bool _incomingDirty: true
     function _refreshLinks(snapText) {
         // Beside the note when there is room, under its text when there is
         // not (A4-12): computed whenever a note is on screen.
         if (!root._noteShown) {
+            root._incomingDirty = true;
             root._incoming = []; root._taskRefs = []; root._taskLinks = []; webLinks.clear();
             return;
         }
-        const snap = snapText !== undefined ? snapText : editor.text;
-        root._incoming = AppController.backlinksToNote(AppController.activeNoteId);
+        const snap = snapText !== undefined ? snapText : root._noteSnapshot();
+        // Backlinks depend on the other documents and the target's name.
+        // A body-only edit here cannot change who links to this note.
+        if (root._incomingDirty) {
+            root._incoming = AppController.backlinksToNote(AppController.activeNoteId);
+            root._taskLinks = AppController.tasksLinkingToNote(AppController.activeNoteId);
+            root._incomingDirty = false;
+        }
         root._taskRefs = AppController.noteTaskRefs(snap);
-        root._taskLinks = AppController.tasksLinkingToNote(AppController.activeNoteId);
         webLinks.update(root._loadedProfileId, root._loadedNoteId, snap,
                         root.viewMode === "live" ? liveEditor.document : mdDocument);
     }
     // How each [[target]] reads in the drawn note: a task chip, "no such".
     property var _wiki: ({})
-    onShowBacklinksChanged: _refreshLinks()
+    on_NoteShownChanged: if (root._loadedOnce && root._noteShown) linksTimer.restart()
     Timer {
         id: linksTimer
         interval: editor.length > 100000 ? 1000 : 400
@@ -205,7 +216,7 @@ Item {
         id: referencesTimer
         interval: editor.length > 100000 ? 900 : 300
         onTriggered: {
-            const snap = editor.text;
+            const snap = root._noteSnapshot();
             if (root.viewMode === "live") root._wiki = AppController.wikiTargets(snap);
             root._refreshAttachments(snap);
         }
@@ -659,21 +670,23 @@ Item {
     Connections {
         target: AppController.notes
         function onDataChanged(first, last, roles) {
-            if (root._acNotes && (!roles || !roles.length || roles.includes(AppController.notes.roleOf("title"))
-                    || roles.includes(AppController.notes.roleOf("folder")))) root._acNotes = null;
+            const renamed = !roles || !roles.length || roles.includes(AppController.notes.roleOf("title"))
+                            || roles.includes(AppController.notes.roleOf("folder"));
+            if (renamed) root._acNotes = null;
+            if (renamed || !root._persisting) root._incomingDirty = true;
             root._refreshTitle();
         }
-        function onModelReset() { root._acNotes = null; root._refreshTitle(); root._refreshSource(); meetingTick.bump() }
-        function onRowsInserted() { root._acNotes = null }
-        function onRowsRemoved() { root._acNotes = null; root._refreshTitle() }
+        function onModelReset() { root._incomingDirty = true; root._acNotes = null; root._refreshTitle(); root._refreshSource(); meetingTick.bump() }
+        function onRowsInserted() { root._incomingDirty = true; root._acNotes = null }
+        function onRowsRemoved() { root._incomingDirty = true; root._acNotes = null; root._refreshTitle() }
     }
     Connections {
         target: AppController.tasks
-        enabled: !!root._acTasks
-        function onDataChanged() { root._acTasks = null }
-        function onModelReset() { root._acTasks = null }
-        function onRowsInserted() { root._acTasks = null }
-        function onRowsRemoved() { root._acTasks = null }
+        enabled: !!root._acTasks || !root._incomingDirty
+        function onDataChanged() { root._incomingDirty = true; root._acTasks = null }
+        function onModelReset() { root._incomingDirty = true; root._acTasks = null }
+        function onRowsInserted() { root._incomingDirty = true; root._acTasks = null }
+        function onRowsRemoved() { root._incomingDirty = true; root._acTasks = null }
     }
     Connections {
         target: AppController
@@ -1724,6 +1737,8 @@ Item {
     }
 
     function _hideAutocomplete() {
+        if (!acTrigger && !acMatches.length && !acPopup.visible
+                && !root._acTasks && !root._acNotes && !root._acHeadings) return;
         root._acTasks = root._acNotes = root._acHeadings = null;
         acTrigger = "";
         acTriggerPos = -1;
@@ -1934,9 +1949,10 @@ Item {
     }
 
     // Move the caret to `off` and scroll the editor so it is visible.
-    function _jumpToOffset(off, hit) {
+    function _jumpToOffset(off, hit, snap) {
         if (off < 0) return;
-        off = DesktopKeys.matchPosition(editor.text, off, hit);
+        if (hit && hit.column >= 0)
+            off = DesktopKeys.matchPosition(snap === undefined ? editor.text : snap, off, hit);
         // Live: the block of that line opens, caret at its start. The hidden
         // source field took the focus, and what was typed went in unseen,
         // breaking the heading (KNOW-3).
@@ -1961,15 +1977,22 @@ Item {
     function _jumpToHeading(name) {
         _jumpToOffset(AppController.noteHeadingOffset(editor.text, name));
     }
-    function _jumpToLine(lineNum) {
-        const text = editor.text;
+    function _jumpToLine(lineNum, hit) {
+        // A search hit only needs a UTF-16 position. In rich and plain
+        // editing there is no reason to parse a hidden Markdown preview.
+        const text = root._noteSnapshot();
+        const drawn = root.viewMode === "live" ? liveEditor.document : preview.visible ? mdDocument : null;
+        if (drawn && drawn.text === text) {
+            _jumpToOffset(drawn.positionForLine(lineNum - 1), hit, text);
+            return;
+        }
         let off = 0;
         for (let i = 1; i < lineNum; ++i) {
             const end = text.indexOf("\n", off);
             if (end < 0) { off = text.length; break; }
             off = end + 1;
         }
-        _jumpToOffset(off);
+        _jumpToOffset(off, hit, text);
     }
 
     function copyDocumentLink() {
@@ -2610,6 +2633,7 @@ Item {
                         font.pixelSize: root.viewMode === "rich" ? Theme.fsLg : Theme.fsMd
                         background: Item {}
                         onTextChanged: {
+                            if (root._reloading) return;
                             root._scheduleSave();
                             if (editor.activeFocus) {
                                 root._noteActivity();
@@ -3841,6 +3865,10 @@ Item {
     }
     function _loadFromController() {
         _reloading = true;
+        // This load computes links and attachments once below. Cancel the
+        // previous note's pending scans before replacing the editor contents.
+        linksTimer.stop();
+        referencesTimer.stop();
         if (noteSlash.visible) {
             noteSlash.cancelRefocus();
             noteSlash.slashAt = -1;
@@ -3850,6 +3878,7 @@ Item {
         const switched = root._loadedProfileId !== AppController.activeProfileId || root._loadedNoteId !== AppController.activeNoteId;
         const previousVersion = liveEditor._loadVersion;
         if (switched) {
+            root._incomingDirty = true;
             // Revoke permission before any binding sees the incoming text.
             mdDocument.allowRemoteImages = false;
             liveEditor.document.allowRemoteImages = false;

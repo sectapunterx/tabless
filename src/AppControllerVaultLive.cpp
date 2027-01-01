@@ -13,6 +13,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
+#include <QMultiHash>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScopedValueRollback>
@@ -313,6 +314,9 @@ class VaultLinks final : public QObject {
   QTimer restore;
   QTimer fallback;
   QHash<QString, QString> watched;
+  QMultiHash<QString, QString> notesByPath;
+  QSet<QString> unarmed;
+  bool coverageDirty = false;
   QString watchProfile;
   QHash<QString, QString> state;
   QSet<QString> pending;
@@ -341,6 +345,9 @@ class VaultLinks final : public QObject {
     if(running || pending.isEmpty()) {
       return;
     }
+    if(coverageDirty) {
+      checkCoverage(false);
+    }
     const auto id = *pending.cbegin();
     pending.remove(id);
     if(watched.contains(id) && !request(id, QStringLiteral("poll"), {}, {}).isEmpty()) {
@@ -351,21 +358,49 @@ class VaultLinks final : public QObject {
     }
   }
 
+  // QFileSystemWatcher can drop a watch on replacement or deletion. Take
+  // one snapshot per burst, not a linear files().contains() for each note.
+  void checkCoverage(bool fallbackTick) {
+    const auto files = watcher.files();
+    const QSet<QString> present(files.cbegin(), files.cend());
+    coverageDirty = false;
+    unarmed.clear();
+    for(auto it = watched.cbegin(); it != watched.cend(); ++it) {
+      if(!present.contains(it.value())) {
+        if(fallbackTick) {
+          pending.insert(it.key());
+        }
+        if(pending.contains(it.key())) {
+          unarmed.insert(it.value());
+        }
+      }
+    }
+    if(!fallbackTick && !unarmed.isEmpty()) {
+      // Reattach the whole batch of atomic saves before reading the first
+      // file. Unavailable paths still get another try after their review.
+      const auto failed = watcher.addPaths(unarmed.values());
+      unarmed = QSet<QString>(failed.cbegin(), failed.cend());
+    }
+  }
+
   void arm() {
     const QStringList files = watcher.files();
     const QSet<QString> present(files.cbegin(), files.cend());
     QSet<QString> wanted;
-    for(const auto& path : std::as_const(watched)) {
-      wanted.insert(path);
+    notesByPath.clear();
+    notesByPath.reserve(watched.size());
+    for(auto it = watched.cbegin(); it != watched.cend(); ++it) {
+      wanted.insert(it.value());
+      notesByPath.insert(it.value(), it.key());
     }
     const auto removed = (present - wanted).values();
     const auto added = (wanted - present).values();
     if(!removed.isEmpty()) {
       watcher.removePaths(removed);
     }
-    if(!added.isEmpty()) {
-      watcher.addPaths(added);
-    }
+    coverageDirty = false;
+    const auto failed = added.isEmpty() ? QStringList{} : watcher.addPaths(added);
+    unarmed = QSet<QString>(failed.cbegin(), failed.cend());
     // Fallback for missing files, replacement by rename and watch limits.
     if(wanted.isEmpty()) {
       fallback.stop();
@@ -405,12 +440,16 @@ class VaultLinks final : public QObject {
     arm();
     if(!pending.isEmpty()) {
       changes.start();
+    } else {
+      changes.stop();
     }
     emit app->vaultFileChanged();
   }
 
   void finish(const std::shared_ptr<FileReview>& job) {
     const bool poll = job->action == QLatin1String("poll");
+    const bool missing = job->state == QLatin1String("missing");
+    const auto source = job->path();
     const bool inspect = job->action == QLatin1String("inspect");
     const bool discarded = inspect && inspecting != job->request;
     // Closing a comparison can abandon an inspection. An explicitly
@@ -433,7 +472,7 @@ class VaultLinks final : public QObject {
     }
     const bool active = app->m_activeProfileId == job->profile;
     const int row = app->m_notes.indexOfId(id);
-    const bool current = active && row >= 0 && app->m_notes.items().at(row) == job->local && (!poll || watched.value(id) == job->path());
+    const bool current = active && row >= 0 && app->m_notes.items().at(row) == job->local && (!poll || watched.value(id) == source);
     if(!current || discarded) {
       job->state = job->state == QLatin1String("saved") ? QStringLiteral("savedEarlier") : QStringLiteral("changed");
       if(active && watched.contains(id)) {
@@ -486,12 +525,12 @@ class VaultLinks final : public QObject {
         }
         app->scheduleSave();
       } else if(job->action == QLatin1String("watch") && (job->state == QLatin1String("same") || job->state == QLatin1String("local"))) {
-        grants.setValue(key(id), QStringList{job->local.vaultSource, job->path()});
+        grants.setValue(key(id), QStringList{job->local.vaultSource, source});
         grants.sync();
         if(grants.status() != QSettings::NoError) {
           job->state = QStringLiteral("failed");
         } else {
-          watched.insert(id, job->path());
+          watched.insert(id, source);
           job->state = QStringLiteral("watching");
         }
       }
@@ -502,7 +541,17 @@ class VaultLinks final : public QObject {
         emit app->toast(app->tr_("notes.vault.attention").arg(job->local.title));
       }
     }
-    arm();
+    if(!poll) {
+      arm();
+    } else if(active && !missing && unarmed.contains(source) && watched.value(id) == source) {
+      // Only retry this path once the worker can reach it again. A missing
+      // network volume must not cause another lookup here on the UI thread.
+      if(watcher.addPath(source)) {
+        unarmed.remove(source);
+        // Cover a save between the fallback read and attaching the watch.
+        pending.insert(id);
+      }
+    }
     running = false;
     emit app->vaultFileChanged();
     if(!poll) {
@@ -537,17 +586,23 @@ class VaultLinks final : public QObject {
       QObject(owner),
       app(owner),
       roots(owner->dataDir() + QStringLiteral("/vault-roots.ini"), QSettings::IniFormat),
-      grants(owner->dataDir() + QStringLiteral("/vault-live.ini"), QSettings::IniFormat) {
+      grants(owner->dataDir() + QStringLiteral("/vault-live.ini"), QSettings::IniFormat),
+      watcher(this),
+      fallback(this) {
     changes.setSingleShot(true);
     changes.setInterval(300);
     restore.setSingleShot(true);
     restore.setInterval(0);
+    fallback.setObjectName(QStringLiteral("vaultWatchFallback"));
     fallback.setInterval(60000);
     connect(&watcher, &QFileSystemWatcher::fileChanged, this, [this](const QString& file) {
-      for(auto it = watched.cbegin(); it != watched.cend(); ++it) {
-        if(it.value() == file) {
-          pending.insert(it.key());
-        }
+      const auto [first, end] = std::as_const(notesByPath).equal_range(file);
+      if(first == end) {
+        return;
+      }
+      coverageDirty = true;
+      for(auto it = first; it != end; ++it) {
+        pending.insert(it.value());
       }
       changes.start();
     });
@@ -558,12 +613,8 @@ class VaultLinks final : public QObject {
       load();
     });
     connect(&fallback, &QTimer::timeout, this, [this]() {
-      const auto files = watcher.files();
-      for(auto it = watched.cbegin(); it != watched.cend(); ++it) {
-        if(!files.contains(it.value())) {
-          pending.insert(it.key());
-        }
-      }
+      // Keep checking, even if the previous snapshot was fully covered.
+      checkCoverage(true);
       if(!pending.isEmpty()) {
         changes.start();
       }
@@ -616,6 +667,9 @@ class VaultLinks final : public QObject {
   void stop(const QString& id) {
     watched.remove(id);
     pending.remove(id);
+    if(pending.isEmpty()) {
+      changes.stop();
+    }
     state.remove(id);
     grants.remove(key(id));
     grants.sync();

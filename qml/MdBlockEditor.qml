@@ -154,7 +154,7 @@ Item {
 
     property bool _loading: false
     onTextChanged: {
-        if (root.text === src.text || root.text === root.rawText) return;
+        if (root.text === root._srcSeen || root.text === root.rawText) return;
         root.reload();
     }
     // A different document may have the same body. Reset the editor for it
@@ -175,6 +175,7 @@ Item {
     property int _loadVersion: 0
     function _setSource(t) {
         root._loadVersion++;
+        if (commitTimer) commitTimer.stop();
         root._lastCaret = null;
         if (doc) doc.allowRemoteImages = false;
         if (slashMenu && slashMenu.visible) {
@@ -197,9 +198,9 @@ Item {
     // Rich: the whole source in the field, without taking the keyboard.
     function _openRich() {
         if (!root._isRich) return;
-        const t = src.text;
+        const t = root._srcSeen;
         const caret = field.cursorPosition;
-        view.editRow = view.count > 0 ? 0 : -1;
+        view.editRow = -1;
         view.editFirst = 0;
         view.editLast = Math.max(0, root._lineCount(t) - 1);
         root._fieldLoading = true;
@@ -261,7 +262,7 @@ Item {
         if (!root.visible) return;
         if (!root.finding) {
             root._commit();
-            const start = root.editing ? doc.positionForLine(view.editFirst) : 0;
+            const start = root.editing && view.editFirst > 0 ? doc.positionForLine(view.editFirst) : 0;
             if (root.editing) src.select(start + field.selectionStart, start + field.selectionEnd);
             else src.cursorPosition = 0;
         }
@@ -286,6 +287,11 @@ Item {
             onVisibleChanged: if (!visible && view) view.findRow = -1
             onRevealMatch: offset => {
                 if (offset < 0) { view.findRow = -1; return; }
+                if (root._isRich) {
+                    if (root.scrolls)
+                        DesktopKeys.scrollToY(view, field.positionToRectangle(offset).y - view.height / 3);
+                    return;
+                }
                 const line = doc.lineForPosition(offset);
                 view.findRow = doc.rowForLine(line);
                 if (view.findRow >= 0) view.positionViewAtIndex(view.findRow, ListView.Center);
@@ -293,19 +299,28 @@ Item {
             onReturnToMatch: (offset, size) => root.revealPosition(offset, size)
         }
     }
-    function revealSourceMatch(line, hit) {
-        root.revealPosition(DesktopKeys.matchPosition(src.text, doc.positionForLine(line), hit), 0);
+    function revealSourceMatch(line, hit, selectMatch) {
+        const t = root._srcSeen;
+        const pos = DesktopKeys.matchPosition(t, root._lineStart(t, line), hit);
+        root.revealPosition(pos, selectMatch && hit && hit.anchor && t.startsWith(hit.anchor, pos)
+                            ? hit.anchor.length : 0);
     }
     function revealHeading(offset) {
         root.editLine(doc.lineForPosition(offset), false);
     }
     function revealPosition(offset, size) {
         if (offset < 0 || root.readOnly) { root.focusDocument(); return; }
-        const line = doc.lineForPosition(offset);
-        const row = doc.rowForLine(line);
-        if (root.scrolls && row >= 0) view.positionViewAtIndex(row, ListView.Center);
-        root.editLine(line, true);
-        const start = offset - doc.positionForLine(view.editFirst);
+        let start = offset;
+        if (root._isRich) {
+            field.forceActiveFocus();
+            Qt.callLater(root._reveal);
+        } else {
+            const line = doc.lineForPosition(offset);
+            const row = doc.rowForLine(line);
+            if (root.scrolls && row >= 0) view.positionViewAtIndex(row, ListView.Center);
+            root.editLine(line, true);
+            start -= doc.positionForLine(view.editFirst);
+        }
         if (start < 0 || start > field.length) return;
         if (size > 0 && start + size <= field.length) field.select(start, start + size);
         else field.cursorPosition = start;
@@ -458,7 +473,7 @@ Item {
         if (!root.canUndoHere) return false;
         root._leave(true);
         src.undo();
-        doc.flush();
+        if (!root._isRich) doc.flush();
         return true;
     }
     // The caret back where it was, else at the end of the text. A document
@@ -485,13 +500,13 @@ Item {
     function editTitle() {
         if (!root.visible) return;
         root.editLine(0, false);
-        const m = /^(#{1,6}\s+)(.*)$/.exec(field.text.split("\n")[0]);
+        const m = /^(#{1,6}\s+)(.*)$/.exec(field.text.split("\n", 1)[0]);
         if (m && m[2].length > 0) field.select(m[1].length, m[1].length + m[2].length);
     }
     // The heading's title is what is selected (editTitle's state).
     function _titleSelected() {
         if (view.editFirst !== 0 || field.selectionStart === field.selectionEnd) return false;
-        const m = /^(#{1,6}\s+)(.*)$/.exec(field.text.split("\n")[0]);
+        const m = /^(#{1,6}\s+)(.*)$/.exec(field.text.split("\n", 1)[0]);
         return !!m && field.selectionStart === m[1].length && field.selectionEnd === m[1].length + m[2].length;
     }
     // Enter inside a [[link]] being typed closes it instead of breaking the
@@ -499,6 +514,12 @@ Item {
     // answers to it (PERSONA-21). False when the caret is not in one.
     function _completeLink() {
         const pos = field.cursorPosition;
+        // Most Return presses simply start another line. Only read the
+        // entire field when a link could extend past the local window.
+        const from = Math.max(0, pos - 512);
+        const nearby = field.getText(from, pos);
+        const newline = nearby.lastIndexOf("\n");
+        if ((!from || newline >= 0) && nearby.lastIndexOf("[[") <= newline) return false;
         const t = field.text;
         const lineStart = t.lastIndexOf("\n", pos - 1) + 1;
         const before = t.substring(lineStart, pos);
@@ -523,6 +544,10 @@ Item {
 
     // ── source helpers ──
     function _lineStart(t, line) {
+        if (line <= 0) return 0;
+        // Drawn blocks already have a source map. Reuse it for cursor moves
+        // near the end, especially when skipping several empty lines.
+        if (!root._isRich && t === root._srcSeen && doc.text === t) return doc.positionForLine(line);
         let pos = 0;
         for (let i = 0; i < line; i++) {
             const n = t.indexOf("\n", pos);
@@ -536,7 +561,14 @@ Item {
         const n = t.indexOf("\n", s);
         return n < 0 ? t.length : n;
     }
-    function _lineCount(t) { return t.length === 0 ? 1 : t.split("\n").length; }
+    function _lineCount(t) {
+        if (!t.length) return 1;
+        if (!root._isRich && t === root._srcSeen && doc.text === t)
+            return doc.lineForPosition(t.length) + (t.endsWith("\n") ? 2 : 1);
+        let n = 1;
+        for (let i = t.indexOf("\n"); i >= 0; i = t.indexOf("\n", i + 1)) ++n;
+        return n;
+    }
 
     // The row a source line belongs to. A blank line after the last block
     // (a click below the text) is a new block of its own, not the paragraph
@@ -552,7 +584,17 @@ Item {
     function editLine(line, atStart, hit) {
         if (root.readOnly || !root.visible) return;
         root._commit();
-        const t = src.text;
+        const t = root._srcSeen;
+        // Rich documents stay in the same field, including trailing empty
+        // lines. Moving the caret must not reset selection history or undo.
+        if (root._isRich) {
+            const off = hit ? root._offsetFor(hit, t) : -1;
+            field.cursorPosition = Math.min(field.length, off >= 0 ? off
+                : atStart ? root._lineStart(t, line) : root._lineEnd(t, line));
+            field.forceActiveFocus();
+            Qt.callLater(root._reveal);
+            return;
+        }
         const last = Math.max(0, root._lineCount(t) - 1);
         line = Math.max(0, Math.min(line, last));
         const row = root.wholeDocument ? (view.count > 0 ? 0 : -1) : root._rowFor(t, line);
@@ -716,23 +758,40 @@ Item {
     // back from a dialog or the list (IDIOT-KNOW-6). -1: none in this text.
     property int _lastLine: -1
     // The open block's text into the source, replacing its lines.
-    function _commit() {
+    function _commit(fromTimer) {
+        // Focus changes, search and profile flushes also come here. The field
+        // arms this timer on every edit, including insert, undo and redo.
+        if (!fromTimer && !commitTimer.running) return;
         commitTimer.stop();
         if (!root.editing) return;
-        const t = src.text;
-        const s = root._lineStart(t, view.editFirst);
-        const e = root._lineEnd(t, view.editLast);
-        // One edit, one undo step: as a remove and an insert, Ctrl+Z took
-        // back only the insert and saved the block blank (KNOW-1).
-        root._committing = true;
-        if (t.substring(s, e) !== field.text && !doc.replaceRange(src.textDocument, s, e, field.text)) {
-            src.remove(s, e);
-            src.insert(s, field.text);
+        const t = root._srcSeen;
+        const first = root._isRich ? 0 : root._lineStart(t, view.editFirst);
+        const last = root._isRich ? t.length : root._lineEnd(t, view.editLast);
+        const before = root._isRich ? t : t.slice(first, last);
+        const next = field.text;
+        if (before !== next) {
+            // Keep each commit one undo step. Replacing the whole block here
+            // kept a copy of the entire task body for each pause in typing.
+            const span = Source.changedSpan(before, next);
+            const start = first + span.first, end = last - span.tail;
+            const inserted = next.slice(span.first, next.length - span.tail);
+            root._committing = true;
+            try {
+                if (!doc.replaceRange(src.textDocument, start, end, inserted)) {
+                    src.remove(start, end);
+                    src.insert(start, inserted);
+                }
+            } finally {
+                root._committing = false;
+            }
+            if (root._isRich)
+                view.editLast += root._lineCount(inserted) - root._lineCount(t.slice(start, end));
+            else
+                view.editLast = view.editFirst + root._lineCount(next) - 1;
         }
-        root._committing = false;
-        view.editLast = view.editFirst + root._lineCount(field.text) - 1;
+        if (root._isRich) return;
         doc.flush();
-        view.editRow = root.wholeDocument ? (view.count > 0 ? 0 : -1) : root._rowFor(src.text, view.editFirst);
+        view.editRow = root.wholeDocument ? (view.count > 0 ? 0 : -1) : root._rowFor(root._srcSeen, view.editFirst);
     }
     function _reveal() {
         // Not scrolling itself: the scroll around it keeps the caret in view.
@@ -806,11 +865,11 @@ Item {
         if (!root.editing) root.appendBlock();
         if (!root.editing) return;
         const pos = field.selectionStart, end = field.selectionEnd;
-        const t = field.text;
+        const left = field.getText(Math.max(0, pos - 2), pos);
         let before = "";
-        if (pos > 0 && t.charAt(pos - 1) !== "\n") before = "\n\n";
-        else if (pos > 1 && t.charAt(pos - 2) !== "\n") before = "\n";
-        const after = end < t.length && t.charAt(end) !== "\n" ? "\n\n" : "";
+        if (pos > 0 && !left.endsWith("\n")) before = "\n\n";
+        else if (pos > 1 && !left.endsWith("\n\n")) before = "\n";
+        const after = end < field.length && field.getText(end, end + 1) !== "\n" ? "\n\n" : "";
         mdEditor.replaceRange(pos, end, before + refs + after);
         field.cursorPosition = pos + before.length + refs.length;
     }
@@ -824,21 +883,14 @@ Item {
             const tail = t.endsWith("\n\n") ? "" : (t.endsWith("\n") ? "\n" : "\n\n");
             src.insert(t.length, tail);
         }
-        doc.flush();
-        root.editLine(root._lineCount(src.text) - 1, false);
-    }
-
-    // Rich: the first drawn row holds the field's place once there is one.
-    Connections {
-        target: view
-        enabled: root._isRich
-        function onCountChanged() { if (root.editing) view.editRow = view.count > 0 ? 0 : -1; }
+        if (!root._isRich) doc.flush();
+        root.editLine(root._lineCount(root._srcSeen) - 1, false);
     }
 
     Timer {
         id: commitTimer
         interval: 400
-        onTriggered: root._commit()
+        onTriggered: root._commit(true)
     }
 
     // The whole source; its undo stack is the document's.
@@ -857,11 +909,14 @@ Item {
 
     MdDocument {
         id: doc
-        text: src.text
+        // The whole-document field has its own live decorations. Parsing
+        // drawn blocks as well would do the same work a second time.
+        live: !root._isRich
+        text: root._srcSeen
         allowRemoteImages: false
         imageBaseDir: AppController.dataDir + "/attachments"
-        palette: Theme.mdPalette
-        ticketTitles: AppController.taskTitles
+        palette: root._isRich ? ({}) : Theme.mdPalette
+        ticketTitles: root._isRich ? ({}) : AppController.taskTitles
         wikiTargets: root.wikiTargets
     }
 
@@ -880,6 +935,7 @@ Item {
         wideColumn: root.wideColumn
         paragraphLineHeight: root.paragraphLineHeight
         document: doc
+        model: root._isRich ? null : doc.model
         editorDocument: src.textDocument
         clickToEdit: !root.readOnly
         editHeight: field.implicitHeight
@@ -894,11 +950,15 @@ Item {
         footer: Item {
             id: tailHost
             width: view.width
+            // Reserve the one live field's height without rendering any
+            // invisible list delegates underneath it.
+            readonly property real fieldHeight: root._isRich ? field.implicitHeight : 0
             height: tailLoader.y + tailLoader.height + (root.tailRoom ? Theme.px(160) : 0)
             Loader {
                 id: tailLoader
                 x: view.sideMargin
-                y: placeholderText.visible ? placeholderText.y + placeholderText.height + Theme.spLg : Theme.spSm
+                y: placeholderText.visible ? placeholderText.y + placeholderText.height + Theme.spLg
+                                           : tailHost.fieldHeight + Theme.spSm
                 width: view.width - 2 * view.sideMargin
                 active: root.tail !== null
                 sourceComponent: root.tail
@@ -906,7 +966,7 @@ Item {
             Text {
                 id: placeholderText
                 objectName: "md-block-placeholder"
-                visible: src.text.trim().length === 0 && !root.editing
+                visible: !root.editing && root._srcSeen.trim().length === 0
                 x: view.sideMargin
                 y: Theme.spSm
                 width: view.width - 2 * view.sideMargin
@@ -921,7 +981,8 @@ Item {
             // block. The tail's own rows take their clicks.
             Item {
                 width: parent.width
-                height: tailLoader.y
+                y: tailHost.fieldHeight
+                height: tailLoader.y - y
                 TapHandler {
                     enabled: !root.readOnly
                     onTapped: root.appendBlock()
@@ -1069,7 +1130,7 @@ Item {
                         const line = view.editFirst;
                         root._leave(false);
                         src.undo();
-                        doc.flush();
+                        if (!root._isRich) doc.flush();
                         root.editLine(line, false);
                         event.accepted = true;
                     } else if (AppController.hasPendingUndo) {
@@ -1084,7 +1145,7 @@ Item {
                         const line = view.editFirst;
                         root._leave(false);
                         src.redo();
-                        doc.flush();
+                        if (!root._isRich) doc.flush();
                         root.editLine(line, false);
                         event.accepted = true;
                     } else if (AppController.canRedo) {
@@ -1266,7 +1327,7 @@ Item {
                 // The "/" is typed as it is (sheet: "/" and the caret over
                 // the menu); a pick replaces it, Esc leaves it.
                 if (event.text === "/" && (field.cursorPosition === 0
-                        || field.text.charAt(field.cursorPosition - 1) === "\n")) {
+                    || field.getText(field.cursorPosition - 1, field.cursorPosition) === "\n")) {
                     root.openSlashMenu();
                     event.accepted = true;
                     return;
@@ -1318,13 +1379,13 @@ Item {
     Keys.onPressed: (event) => {
         if (root._drawnFocus && !root.readOnly && event.matches(StandardKey.Undo) && src.canUndo) {
             src.undo();
-            doc.flush();
+            if (!root._isRich) doc.flush();
             event.accepted = true;
             return;
         }
         if (root._drawnFocus && !root.readOnly && event.matches(StandardKey.Redo) && src.canRedo) {
             src.redo();
-            doc.flush();
+            if (!root._isRich) doc.flush();
             event.accepted = true;
             return;
         }
@@ -1338,7 +1399,7 @@ Item {
         root.focusEnd();
         if (!root.editing) return;
         const at = field.cursorPosition;
-        if (event.text === "/" && (at === 0 || field.text.charAt(at - 1) === "\n")) root.openSlashMenu();
+        if (event.text === "/" && (at === 0 || field.getText(at - 1, at) === "\n")) root.openSlashMenu();
         else field.insert(at, event.text);
         event.accepted = true;
     }

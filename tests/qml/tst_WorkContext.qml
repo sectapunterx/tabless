@@ -9,7 +9,7 @@ TestCase {
     name: "WorkContext"
     when: windowShown
     property var win: null
-    property var doc: null
+    readonly property var doc: tc.win ? tc.win.taskDoc : null
     property string home: ""
     property string owner: ""
     property string first: ""
@@ -50,8 +50,6 @@ TestCase {
         verify(!!tc.win);
         wait(1000);
         tc.win.requestActivate();
-        tc.doc = findChild(tc.win.contentItem, "task-doc");
-        verify(!!tc.doc);
     }
     function init() {
         AppController.activeProfileId = tc.owner;
@@ -67,7 +65,7 @@ TestCase {
             const o = tc.popup(name);
             if (o && o.visible) o.close();
         }
-        if (tc.doc.opened) tc.doc.close();
+        if (tc.doc?.opened) tc.doc.close();
         AppController.clearTaskCommentDraft(tc.first);
         AppController.stopTaskTimer(tc.first);
         AppController.setQuickNoteDraft("", "");

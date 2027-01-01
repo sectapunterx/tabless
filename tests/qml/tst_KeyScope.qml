@@ -137,9 +137,9 @@ TestCase {
         const id = tc.seeded[0];
         const card = board()._cardItem(id);
         tryVerify(() => !!card && card.visible && tc.win.active);
-        const doc = byName(tc.win.contentItem, "task-doc");
         const cue = byName(tc.win.contentItem, "return-to-source");
         tc.win.openTask(id);
+        const doc = byName(tc.win.contentItem, "task-doc");
         tryCompare(doc, "opened", true);
         doc.focusDocument();
         waitForPolish(doc);
@@ -216,7 +216,6 @@ TestCase {
     // and what was typed next went into that task.
     function test_second_enter_after_capture_stays_put() {
         const qc = popup("QuickCapturePopup");
-        const doc = byName(tc.win.contentItem, "task-doc");
         const b = board();
         b.searchText = tc.probe;
         b.moveCursor(0, 1);
@@ -233,12 +232,13 @@ TestCase {
         keyClick(Qt.Key_Return);
         tryCompare(qc, "opened", false);
         wait(100);
-        compare(doc.opened, false, "the second Enter opened the card under the cursor");
+        compare(tc.win._taskOpen, false, "the second Enter opened the card under the cursor");
         compare(AppController.taskById(cursor).title, title);
         tryVerify(function () { return AppController.tasks.rowCount() === before + 1; }, 1000, "the capture made no task");
         // …and Return opens the card again once the moment has passed.
         wait(450);
         keyClick(Qt.Key_Return);
+        const doc = byName(tc.win.contentItem, "task-doc");
         tryCompare(doc, "opened", true);
         keyClick(Qt.Key_Escape);
         tryCompare(doc, "opened", false);
@@ -555,12 +555,12 @@ TestCase {
     // Esc takes the popover away and leaves the document open.
     function test_e_in_the_document_is_the_estimate() {
         const scheme = AppController.keymapScheme;
-        const doc = byName(tc.win.contentItem, "task-doc");
         const id = tc.seeded[0];
         const runs = [["vim", Qt.Key_E, Qt.NoModifier], ["classic", Qt.Key_E, Qt.AltModifier]];
         for (let i = 0; i < runs.length; i++) {
             AppController.keymapScheme = runs[i][0];
             tc.win.openTask(id);
+            const doc = byName(tc.win.contentItem, "task-doc");
             tryCompare(doc, "opened", true);
             doc.focusDocument();
             wait(50);
@@ -581,7 +581,6 @@ TestCase {
     // way in. From "+ свойство" the typed "1.5h" and Enter went into the
     // text behind it and the popover stayed open.
     function estimateRun(how) {
-        const doc = byName(tc.win.contentItem, "task-doc");
         const id = tc.seeded[1];
         const t = AppController.taskById(id);
         t._originalId = id;
@@ -589,6 +588,7 @@ TestCase {
         t.estimateMinutes = how === "menu" ? 0 : 30;
         AppController.saveTask(t);
         tc.win.openTask(id);
+        const doc = byName(tc.win.contentItem, "task-doc");
         tryCompare(doc, "opened", true);
         const body = findChild(doc, "task-doc-body");
         body.focusEditor();

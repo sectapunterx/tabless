@@ -20,11 +20,13 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QSaveFile>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -32,6 +34,7 @@
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextLayout>
+#include <QTimer>
 #include <QUrl>
 #include <QUuid>
 
@@ -1521,6 +1524,82 @@ TEST_F(KnowAuditTest, WatchingReceivesEditsAndRenamedFilesRequireAnExplicitLocat
   ASSERT_EQ(review(id, QStringLiteral("pull"), movedInfo.value("token").toString()).value("state").toString(), QStringLiteral("pulled"));
   EXPECT_EQ(app_->notes()->items().first().vaultPath, QStringLiteral("guide-new.md"));
   EXPECT_FALSE(app_->vaultFileInfo(id).value("watching").toBool());
+}
+
+TEST_F(KnowAuditTest, AtomicVaultSavesRearmTheBatchAndKeepLocalConflicts) {
+  writeFile("tree/A.md", "A");
+  writeFile("tree/B.md", "B");
+  app_->importNotesFolder(url("tree"));
+  ASSERT_NE(byTitle("A"), nullptr);
+  ASSERT_NE(byTitle("B"), nullptr);
+  const auto a = byTitle("A")->id;
+  const auto b = byTitle("B")->id;
+  for(const auto& id : {a, b}) {
+    const auto token = review(id).value("token").toString();
+    ASSERT_EQ(review(id, "watch", token).value("state").toString(), "watching");
+  }
+  const auto replace = [this](const QString& name, const QByteArray& text) {
+    QSaveFile file(path(name));
+    return file.open(QIODevice::WriteOnly) && file.write(text) == text.size() && file.commit();
+  };
+  ASSERT_TRUE(replace("tree/A.md", "A1"));
+  ASSERT_TRUE(replace("tree/B.md", "B1"));
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app_->noteBody(a) == "A1" && app_->noteBody(b) == "B1";
+      },
+      10000));
+  app_->setNoteBody(a, "my edit");
+  ASSERT_TRUE(replace("tree/B.md", "B2"));
+  ASSERT_TRUE(replace("tree/A.md", "A2"));
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app_->vaultFileInfo(a).value("status").toString() == "conflict" && app_->noteBody(b) == "B2";
+      },
+      10000));
+  EXPECT_EQ(app_->noteBody(a), "my edit");
+  EXPECT_EQ(readFile(path("tree/A.md")), "A2");
+  app_->stopVaultWatch(a);
+  app_->stopVaultWatch(b);
+}
+
+TEST_F(KnowAuditTest, VaultFallbackRecoversALostWatchAndStopsWithTheLastGrant) {
+  const QString md = QStringLiteral("tree/sub/Guide.md");
+  writeFile(md, "one");
+  app_->importNotesFolder(url("tree"));
+  const auto id = app_->activeNoteId();
+  const auto token = review(id).value("token").toString();
+  ASSERT_EQ(review(id, "watch", token).value("state").toString(), "watching");
+  auto* timer = app_->findChild<QTimer*>("vaultWatchFallback");
+  ASSERT_NE(timer, nullptr);
+  ASSERT_TRUE(timer->isActive());
+  auto* watcher = timer->parent()->findChild<QFileSystemWatcher*>();
+  ASSERT_NE(watcher, nullptr);
+  // Simulate a lost OS watch without a fileChanged signal, e.g. after a
+  // disconnected volume. Exercise the real fallback without waiting a minute.
+  const QString watched = QDir::fromNativeSeparators(app_->vaultFileInfo(id).value("path").toString());
+  ASSERT_TRUE(watcher->removePath(watched));
+  ASSERT_TRUE(QFile::remove(path(md)));
+  ASSERT_TRUE(QDir().rmdir(path("tree/sub")));
+  ASSERT_TRUE(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app_->vaultFileInfo(id).value("status").toString() == "missing";
+      },
+      10000));
+  EXPECT_EQ(app_->noteBody(id), "one");
+  EXPECT_TRUE(app_->vaultFileInfo(id).value("fallback").toBool());
+  writeFile(md, "back online");
+  ASSERT_TRUE(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app_->noteBody(id) == "back online" && watcher->files().contains(watched);
+      },
+      10000));
+  EXPECT_FALSE(app_->vaultFileInfo(id).value("fallback").toBool());
+  app_->stopVaultWatch(id);
+  EXPECT_FALSE(timer->isActive());
+  EXPECT_FALSE(watcher->files().contains(watched));
 }
 
 TEST_F(KnowAuditTest, ReviewedImportRejectsAChangedChecklistOrAttachmentAndCommitsOnlyOnce) {

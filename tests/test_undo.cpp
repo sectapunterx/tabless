@@ -41,6 +41,34 @@ Task makeTask(const QString& id, const QString& status) {
 
 }  // namespace
 
+TEST(UndoDiff, SharedCollectionsSkipIndexingAndDetachedEditsStillCompare) {
+  const QVector<Task> before{makeTask(QStringLiteral("T-1"), QStringLiteral("todo")),
+                             makeTask(QStringLiteral("T-2"), QStringLiteral("todo"))};
+  auto after = before;
+  int visits = 0;
+  const auto idOf = [&visits](const Task& task) {
+    ++visits;
+    return task.id;
+  };
+  EXPECT_TRUE(heap::undo::diff(before, after, idOf).isEmpty());
+  EXPECT_EQ(visits, 0);
+
+  after[1].title = QStringLiteral("Edited");
+  const auto edits = heap::undo::diff(before, after, idOf);
+  ASSERT_EQ(edits.size(), 1);
+  EXPECT_EQ(edits.first().id, QStringLiteral("T-2"));
+  EXPECT_EQ(edits.first().before.title, QStringLiteral("T-2"));
+  EXPECT_EQ(edits.first().after.title, QStringLiteral("Edited"));
+
+  after[1].title = before[1].title;
+  EXPECT_TRUE(heap::undo::diff(before, after, idOf).isEmpty());
+  after.removeFirst();
+  const auto removed = heap::undo::diff(before, after, idOf);
+  ASSERT_EQ(removed.size(), 1);
+  EXPECT_EQ(removed.first().id, QStringLiteral("T-1"));
+  EXPECT_FALSE(removed.first().existsAfter);
+}
+
 class UndoTest : public ::testing::Test {
  protected:
   void SetUp() override {

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 # C is enabled for the vendored md4c parser (third_party/md4c), the only C in
 # the tree.
-project(heap VERSION 0.14.4 LANGUAGES C CXX)
+project(heap VERSION 0.14.5 LANGUAGES C CXX)
 
 # Windows resource compiler (windres on mingw / rc.exe on MSVC). Required so
 # design/brand-export/tabless/tabless-icon.rc is actually compiled into tabless.exe —
@@ -546,6 +546,7 @@ qt_add_qml_module(heap_core
         qml/SectionHeader.qml
         qml/MeetingIcon.qml
         qml/Icon.qml
+        qml/IconGlyphs.js
         qml/IssueTypeIcon.qml
         qml/IssueType.js
         qml/AutoScrollMarker.qml

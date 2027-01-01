@@ -15,6 +15,8 @@
 #include <QTimer>
 #include <QVariantMap>
 
+#include <optional>
+
 namespace heap::notify {
 
 namespace {
@@ -118,10 +120,18 @@ class TrayBackend : public NotificationCenter {
     if(!m_menu || (!m_opening && m_menu->isVisible())) {
       return;
     }
+    // The minute tick and the menu opening often give the same snapshot.
+    // Compare action IDs too: two profiles can show identical labels.
+    const QFontMetrics metrics = m_menu->fontMetrics();
+    if(m_menuMetrics && *m_menuMetrics == metrics && m_menuHeader == header && m_menuItems == items) {
+      return;
+    }
+    m_menuMetrics = metrics;
+    m_menuHeader = header;
+    m_menuItems = items;
     m_menu->clear();
     QAction* head = m_menu->addAction(header);
     head->setEnabled(false);
-    const QFontMetrics metrics = m_menu->fontMetrics();
     const auto label = [&metrics](const QString& text, int em) {
       // Imported titles may contain tabs, line breaks and literal ampersands.
       // Only our own separator may enter QMenu's shortcut column.
@@ -160,7 +170,7 @@ class TrayBackend : public NotificationCenter {
   }
 
   void setTrayToolTip(const QString& text) override {
-    if(m_tray) {
+    if(m_tray && m_tray->toolTip() != text) {
       m_tray->setToolTip(text);
     }
   }
@@ -191,6 +201,9 @@ class TrayBackend : public NotificationCenter {
   bool m_opening = false;
   QSystemTrayIcon* m_tray{};
   QMenu* m_menu{};
+  std::optional<QFontMetrics> m_menuMetrics;
+  QString m_menuHeader;
+  QVector<TrayItem> m_menuItems;
   QString m_lastId;
 };
 
