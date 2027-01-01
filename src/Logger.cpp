@@ -236,8 +236,25 @@ bool rotate(QFile& file) {
   }
   QDir dir = QFileInfo(path).dir();
   const auto old = dir.entryList({QStringLiteral("tabless.log.*")}, QDir::Files | QDir::NoSymLinks, QDir::Time);
-  for(qsizetype i = kKeepRotated; i < old.size(); ++i) {
-    dir.remove(old.at(i));
+  // A user may keep a backup or export under the same prefix. Only prune
+  // names we can generate, and keep this roll even if file times are tied.
+  const QRegularExpression generation(QStringLiteral(R"(\Atabless\.log\.([0-9]{8})-([0-9]{9})(?:-[1-9][0-9]*)?\z)"));
+  const auto newest = QFileInfo(rolled).fileName();
+  int retained = 1;
+  for(const auto& name : old) {
+    if(name == newest) {
+      continue;
+    }
+    const auto match = generation.match(name);
+    if(!match.hasMatch() || !QDate::fromString(match.captured(1), QStringLiteral("yyyyMMdd")).isValid() ||
+       !QTime::fromString(match.captured(2), QStringLiteral("HHmmsszzz")).isValid()) {
+      continue;
+    }
+    if(retained < kKeepRotated) {
+      ++retained;
+    } else {
+      dir.remove(name);
+    }
   }
   return true;
 }
@@ -273,9 +290,7 @@ void writeJournal(const QString& directory) {
     Batch finished;
     {
       const std::lock_guard lock(s.mutex);
-      if(roll) {
-        s.committed.clear();
-      }
+      // The report covers this process, even across a file rotation.
       if(writable) {
         s.committed.append(bytes);
         if(s.committed.size() > kHistoryBytes) {

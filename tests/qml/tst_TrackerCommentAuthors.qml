@@ -503,6 +503,7 @@ TestCase {
         verify(findChild(d, "task-doc-draft-clear").visible);
         d.taskId = "other";
         compare(d.api.drafts["work.pay"], "Pending edit");
+        verify(!d.editor.activeFocus);
         tryVerify(() => !findChild(d, "task-doc-draft-send"));
         compare(d.editor.text, "");
         d.taskId = "pay";

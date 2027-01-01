@@ -284,6 +284,14 @@ TestCase {
     function test_capture_window_hides_after_close() {
         const cw = make('import TodoCpp; CaptureWindow {}');
         cw.summon("task");
+        const entry = findChild(cw.contentItem, "qc-input");
+        verify(!!entry);
+        verify(!findChild(cw, "capture-note"));
+        entry.text = "Keep the first character";
+        cw.summon("task");
+        compare(findChild(cw.contentItem, "qc-input"), entry);
+        compare(entry.text, "Keep the first character");
+        entry.text = "";
         verify(cw.visible, "summon must show the window");
         verify(cw.busy);
         cw.summon("note");   // switches popups, stays up

@@ -29,6 +29,20 @@ TestCase {
         return button;
     }
 
+    function test_timings_use_the_selected_language_even_for_submillisecond_work() {
+        const lang = AppController.language;
+        try {
+            AppController.language = "en";
+            compare(I18n.fmtMilliseconds(1.5), "1.5 ms");
+            compare(I18n.fmtMilliseconds(0.002), "<0.01 ms");
+            AppController.language = "ru";
+            compare(I18n.fmtMilliseconds(1.5), "1,5 мс");
+            compare(I18n.fmtMilliseconds(0.002), "<0,01 мс");
+        } finally {
+            AppController.language = lang;
+        }
+    }
+
     function test_recording_survives_escape_and_unsaved_report_requires_confirmation() {
         const panel = make();
         const primary = action(panel, "action");
@@ -90,7 +104,8 @@ TestCase {
         action(panel, "action").click();
         tryCompare(panel, "visible", false);
         const stop = findChild(rail, "sidebar-stop-diagnostics");
-        verify(stop && stop.visible && stop.width > 0);
+        verify(!!stop);
+        tryVerify(() => stop.visible && stop.width > 0 && stop.height > 0);
         compare(stop.label, I18n.t("diagnostics.stop"));
         rail.expanded = true;
         tryVerify(() => stop.visible && stop.width > 0);

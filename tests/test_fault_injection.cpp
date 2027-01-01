@@ -15,6 +15,7 @@
 // reopen to a fresh demo seed on top of the user's data.
 
 #include "AppController.h"
+#include "Diagnostics.h"
 #include "RecoveryLog.h"
 
 #include <QApplication>
@@ -223,6 +224,8 @@ TEST_F(FaultInjectionTest, CorruptWithNoBackupKeepsTheDamagedFileAndSaysSo) {
 }
 
 TEST_F(FaultInjectionTest, AFailedWriteIsRecordedInTheFaultLog) {
+  Diagnostics diagnostic;
+  ASSERT_TRUE(diagnostic.start());
   AppController::setStateWriterForTesting([](const QString&, const QByteArray&) {
     return false;
   });
@@ -240,6 +243,22 @@ TEST_F(FaultInjectionTest, AFailedWriteIsRecordedInTheFaultLog) {
     sawWriteFailure = sawWriteFailure || v.toMap().value(QStringLiteral("kind")).toString() == QLatin1String(heap::recovery::kWriteFailed);
   }
   EXPECT_TRUE(sawWriteFailure) << "a failed save left no local record";
+
+  diagnostic.stop();
+  const auto operations = diagnostic.summary().value(QStringLiteral("operations")).toList();
+  bool prepared = false;
+  bool failed = false;
+  for(const QVariant& row : operations) {
+    const auto op = row.toMap();
+    const QString name = op.value(QStringLiteral("name")).toString();
+    if(name == QLatin1String("state.prepare")) {
+      prepared = true;
+    } else if(name == QLatin1String("state.save")) {
+      failed = op.value(QStringLiteral("failures")).toInt() > 0;
+    }
+  }
+  EXPECT_TRUE(prepared);
+  EXPECT_TRUE(failed) << "a queued snapshot is not a successful write";
 }
 
 TEST_F(FaultInjectionTest, RecoveryExportRefusesTheLiveLogAndAlternateSpellings) {

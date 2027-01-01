@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <mutex>
 #include <thread>
 
@@ -225,9 +226,20 @@ TEST_F(LoggerTest, NoLegacyOrPreviousSessionBytesInReportEvenAfterReinstallation
 }
 
 TEST_F(LoggerTest, RotatesBeforeWritingTheNextBatchAndKeepsFiveGenerations) {
-  seed(logFilePath(), QByteArray(1024 * 1024, 'x'));
-  for(int n = 0; n < 5; ++n) {
-    seed(logFilePath() + QStringLiteral(".old-%1").arg(n), "previous\n");
+  const QByteArray full(1024 * 1024, 'x');
+  seed(logFilePath(), full);
+  const QString stamp = logFilePath() + QStringLiteral(".20261231-235959123");
+  seed(stamp, "previous\n");
+  for(int n = 1; n <= 4; ++n) {
+    seed(stamp + QStringLiteral("-%1").arg(n), "previous\n");
+  }
+  const QStringList personal = {logFilePath() + QStringLiteral(".backup"),
+                                stamp + QStringLiteral("-1.txt"),
+                                stamp + QStringLiteral("-0"),
+                                logFilePath() + QStringLiteral(".20260231-235959123"),
+                                logFilePath() + QStringLiteral(".20261231-256099123")};
+  for(const auto& path : personal) {
+    seed(path, "PRIVATE copy\n");
   }
   installFileLogger();
   activeHandler()(QtInfoMsg, {}, QStringLiteral("app.start"));
@@ -235,7 +247,49 @@ TEST_F(LoggerTest, RotatesBeforeWritingTheNextBatchAndKeepsFiveGenerations) {
   const auto current = readLog(logFilePath());
   EXPECT_EQ(current, logTail().toUtf8());
   EXPECT_TRUE(current.endsWith("INFO  app.start\n"));
-  EXPECT_EQ(QDir(logDirPath()).entryList({QStringLiteral("tabless.log.*")}, QDir::Files).size(), 5);
+  const QDir folder(logDirPath());
+  const auto copies = folder.entryList({QStringLiteral("tabless.log.*")}, QDir::Files);
+  EXPECT_EQ(copies.size(), 5 + personal.size());
+  for(const auto& path : personal) {
+    EXPECT_EQ(readLog(path), QByteArray("PRIVATE copy\n"));
+  }
+  bool keptLatest = false;
+  for(const auto& name : copies) {
+    if(readLog(folder.filePath(name)) == full) {
+      keptLatest = true;
+    }
+  }
+  EXPECT_TRUE(keptLatest);
+}
+
+TEST_F(LoggerTest, ReportKeepsOnlyCurrentSessionLinesAcrossRotation) {
+  const QString path = logFilePath();
+  // Enough room for one line. Wait for its batch to land before the next
+  // message so the two records are on opposite sides of the rotation.
+  const QByteArray old = QByteArray(1024 * 1024 - 64, 'x') + "PRIVATE\n";
+  seed(path, old);
+  installFileLogger();
+  const auto handler = activeHandler();
+  handler(QtInfoMsg, {}, QStringLiteral("app.start"));
+  QByteArray first;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while(std::chrono::steady_clock::now() < deadline) {
+    QFile file(path);
+    if(file.open(QIODevice::ReadOnly) && file.seek(old.size())) {
+      first = file.readAll();
+      if(first.endsWith('\n')) {
+        break;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_TRUE(first.endsWith("INFO  app.start\n"));
+  handler(QtWarningMsg, {}, QStringLiteral("storage.write-failed"));
+  closeFileLogger();
+  const auto second = readLog(path);
+  EXPECT_EQ(second.count('\n'), 1);
+  EXPECT_TRUE(second.endsWith("WARN  storage.write-failed\n"));
+  EXPECT_EQ(logTail().toUtf8(), first + second);
 }
 
 TEST_F(LoggerTest, ConcurrentProducersAreAccountedForAndDrainOnFatal) {

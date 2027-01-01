@@ -583,7 +583,7 @@ MdHighlighter::ListIndent MdHighlighter::listIndent(const QString& line) const {
 
 namespace {
 
-// Decorations have recorded the boundaries of ordinary code blocks. The
+// Decorations and caret movements record ordinary code block boundaries. The
 // index is cleared on text changes. A table fence deliberately has no entry
 // because moving the caret inside it reveals every source row.
 QMap<int, int>::const_iterator containingFence(const QMap<int, int>& ends, int position) {
@@ -602,8 +602,8 @@ QMap<int, int>::const_iterator containingFence(const QMap<int, int>& ends, int p
 QPair<QTextBlock, QTextBlock> MdHighlighter::revealUnit(const QTextBlock& block) const {
   // A table is drawn as one grid and a fence as one box: the caret on any of
   // their lines shows all of their source.
-  if(m_textSteady && block.isValid() && !m_fenceEnds.isEmpty() &&
-     (block.userState() == InFence || block.previous().userState() == InFence)) {
+  const bool steadyFence = m_textSteady && block.isValid() && (block.userState() == InFence || block.previous().userState() == InFence);
+  if(steadyFence && !m_fenceEnds.isEmpty()) {
     const auto it = containingFence(m_fenceEnds, block.position());
     if(it != m_fenceEnds.cend()) {
       const auto* doc = block.document();
@@ -617,7 +617,10 @@ QPair<QTextBlock, QTextBlock> MdHighlighter::revealUnit(const QTextBlock& block)
     const QString text = b.text();
     return text.contains(QLatin1Char('|')) && tableRowRx().match(text).hasMatch();
   };
-  if(isTable(block)) {
+  // Before the first decoration pass a log record such as "| INFO | 42 |"
+  // still belongs to the surrounding fence, not an inline Markdown table.
+  const auto* meta = steadyFence ? blockMetaOf(block) : nullptr;
+  if((meta == nullptr || !meta->logFence) && isTable(block)) {
     // Every row of a table asks this, so the walk over the table is kept:
     // a walk a row made a pass over a 200-row table 40 000 matches (E2-1).
     // It holds while the text does - an edit opens a new revision - and
@@ -662,12 +665,16 @@ QPair<QTextBlock, QTextBlock> MdHighlighter::revealUnit(const QTextBlock& block)
                      !inFence(block.previous());
   if(inFence(block) || inFence(block.previous()) || opens) {
     QTextBlock first = block;
-    while(inFence(first.previous())) {
-      first = first.previous();
+    for(QTextBlock prev = first.previous(); inFence(prev); prev = prev.previous()) {
+      first = prev;
     }
     QTextBlock last = block;
-    while(inFence(last) && last.next().isValid()) {
-      last = last.next();
+    while(inFence(last)) {
+      const QTextBlock next = last.next();
+      if(!next.isValid()) {
+        break;
+      }
+      last = next;
     }
     return {first, last};
   }
@@ -722,12 +729,32 @@ void MdHighlighter::revealMoved(int oldStart, int oldEnd) {
     const QTextLayout* tl = b.layout();
     return (tl != nullptr && tl->lineCount() > 0) ? tl->boundingRect().height() : -1.0;
   };
+  // Ctrl+V moves the caret before the queued viewport pass. Reuse the
+  // bounds we just walked for the marker checks and the next viewport.
+  // Never infer an end from a partial highlighting pass, or skip the
+  // body of a CSV/TSV fence: its individual rows change on reveal.
+  const auto endpoint = [&](int pos) {
+    const auto unit = revealUnit(doc->findBlock(pos));
+    const auto& [first, last] = unit;
+    if(first != last && first.userState() == InFence && last.userState() == Normal && !m_fenceEnds.contains(first.position())) {
+      const auto* meta = blockMetaOf(first);
+      if(meta != nullptr && meta->logFence && !meta->delimitedFence) {
+        const auto start = fenceRx().match(first.text());
+        const auto end = fenceRx().match(last.text());
+        if(start.hasMatch() && isLogLanguage(start.captured(2)) && end.hasMatch() && end.captured(2).isEmpty()) {
+          m_fenceEnds.insert(first.position(), last.position());
+        }
+      }
+    }
+    return unit;
+  };
   const auto refresh = [&](int a, int b) {
-    if(a < 0) {
+    if(a < 0 || a >= doc->characterCount()) {
       return;
     }
-    QTextBlock block = revealUnit(doc->findBlock(a)).first;
-    const QTextBlock last = revealUnit(doc->findBlock(b)).second;
+    const auto left = endpoint(a);
+    QTextBlock block = left.first;
+    const QTextBlock last = a == b ? left.second : endpoint(std::min(b, doc->characterCount() - 1)).second;
     while(block.isValid()) {
       // Only re-highlight blocks whose visible/hidden markup look actually changes:
       // moving the caret within a line or across plain prose touches nothing.
@@ -2451,14 +2478,18 @@ const QRegularExpression& commentRxFor(const QString& language) {
 }  // namespace
 
 void MdHighlighter::highlightCodeLine(const QString& text, const QString& language, bool logFence) {
-  setFormat(0, static_cast<int>(text.size()), m_code);
   if(text.isEmpty()) {
     return;
   }
   // A log (APP-315): its level, time, paths and quotes, as the drawn note
   // has them (LogSyntax).
   if(logFence) {
+    // Log spans are sorted and disjoint. Paint each character only once.
+    int next = 0;
     for(const LogSpan& s : logSpans(text)) {
+      if(s.start > next) {
+        setFormat(next, s.start - next, m_code);
+      }
       const QTextCharFormat* f = &m_codeString;
       switch(s.kind) {
         case LogKind::Error:
@@ -2478,9 +2509,14 @@ void MdHighlighter::highlightCodeLine(const QString& text, const QString& langua
           break;
       }
       setFormat(s.start, s.length, *f);
+      next = s.start + s.length;
+    }
+    if(next < text.size()) {
+      setFormat(next, static_cast<int>(text.size()) - next, m_code);
     }
     return;
   }
+  setFormat(0, static_cast<int>(text.size()), m_code);
 
   // A language the docs viewer knows ("java", "sql", "yaml", …): its own
   // rules (CodeHighlighter), so a snippet in a note or a ticket's

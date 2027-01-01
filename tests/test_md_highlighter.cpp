@@ -1108,6 +1108,101 @@ TEST(TableGrid, ALongCellWrapsAndItsRowGrows) {
   EXPECT_DOUBLE_EQ(heap::md::wrappedTextHeight(QString(), style.body, 50), line) << "an empty cell is a line";
 }
 
+TEST(MdHighlighterLive, PastedLogSharesCaretBoundsBeforeTheFirstViewport) {
+  QString body;
+  constexpr int rows = 5000;
+  for(int i = 0; i < rows; ++i) {
+    if(i > 0) {
+      body += QLatin1Char('\n');
+    }
+    body += QStringLiteral("12:31:45 INFO request %1 completed").arg(i);
+  }
+  QTextDocument doc;
+  CountingHighlighter hl;
+  hl.setDocument(&doc);
+  doc.setPlainText(QStringLiteral("After"));
+  doc.documentLayout();
+  hl.setLivePreview(true);
+  hl.setRevealRange(0, 0);
+
+  // Ctrl+V inserts everything in one edit. The caret moves from the new
+  // opening marker to the following paragraph before the event loop runs.
+  QTextCursor cursor(&doc);
+  cursor.beginEditBlock();
+  cursor.insertText(QStringLiteral("```log\n") + body + QStringLiteral("\n```\n"));
+  cursor.endEditBlock();
+  ASSERT_EQ(doc.blockCount(), rows + 3);
+  hl.calls = 0;
+  hl.setRevealRange(cursor.position(), cursor.position());
+  EXPECT_LE(hl.calls, 2);
+  EXPECT_TRUE(rowHidden(doc, 0));
+  EXPECT_TRUE(rowHidden(doc, rows + 1));
+  EXPECT_EQ(hl.fencedCode(0), body);
+
+  const int middle = doc.findBlockByNumber(rows / 2).position();
+  hl.calls = 0;
+  hl.setRevealRange(middle, middle);
+  EXPECT_EQ(hl.calls, 2);
+  EXPECT_FALSE(rowHidden(doc, 0));
+  EXPECT_FALSE(rowHidden(doc, rows + 1));
+  hl.calls = 0;
+  hl.setRevealRange(middle + 1, middle + 1);
+  EXPECT_EQ(hl.calls, 0);
+}
+
+TEST(MdHighlighterLive, UnindexedLogWithPipesAndAdjacentCsvRevealIndependently) {
+  Rich r(QStringLiteral("```log\n| INFO | 42 |\n```\n```csv\nfirst,last\nalpha,beta\n```\nAfter"));
+  const auto pos = [&](int row) {
+    return r.m_doc.findBlockByNumber(row).position();
+  };
+  r.m_hl.setRevealRange(pos(1), pos(1));
+  EXPECT_EQ(r.m_hl.fencedCode(0), QStringLiteral("| INFO | 42 |"));
+  EXPECT_FALSE(rowHidden(r.m_doc, 0));
+  EXPECT_FALSE(rowHidden(r.m_doc, 2));
+  EXPECT_TRUE(rowHidden(r.m_doc, 4));
+  EXPECT_TRUE(rowHidden(r.m_doc, 5));
+
+  r.m_hl.setRevealRange(pos(1), pos(5));
+  for(int row = 0; row <= 6; ++row) {
+    EXPECT_FALSE(rowHidden(r.m_doc, row)) << row;
+  }
+  r.m_hl.setRevealRange(pos(5), pos(5));
+  EXPECT_TRUE(rowHidden(r.m_doc, 0));
+  EXPECT_TRUE(rowHidden(r.m_doc, 2));
+  EXPECT_FALSE(rowHidden(r.m_doc, 4));
+  EXPECT_FALSE(rowHidden(r.m_doc, 5));
+  r.m_hl.setRevealRange(pos(7), pos(7));
+  for(int row = 3; row <= 6; ++row) {
+    EXPECT_TRUE(rowHidden(r.m_doc, row)) << row;
+  }
+  EXPECT_TRUE(r.m_hl.fencedCode(pos(3)).isEmpty());
+  const QVariantList boxes = r.m_hl.viewportDecorations(0, 0);
+  ASSERT_EQ(boxes.size(), 2);
+  EXPECT_EQ(boxes.last().toMap().value("kind").toString(), QStringLiteral("table"));
+}
+
+TEST(MdHighlighterLive, CaretBoundsAreInvalidatedWhenClosingMarkerIsEditedUndoneAndRedone) {
+  Rich r(QStringLiteral("```log\nERROR 42\n```\nAfter"));
+  const int inside = r.m_doc.findBlockByNumber(1).position();
+  r.m_hl.setRevealRange(inside, inside);
+  ASSERT_EQ(r.m_hl.fencedCode(0), QStringLiteral("ERROR 42"));
+
+  QTextCursor edit(r.m_doc.findBlockByNumber(2));
+  edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+  edit.insertText(QStringLiteral("end"));
+  r.m_hl.setRevealRange(inside + 1, inside + 1);
+  EXPECT_TRUE(r.m_hl.fencedCode(0).isEmpty()) << "the caret cannot infer a missing closing marker";
+  r.m_doc.undo();
+  r.m_hl.setRevealRange(inside + 2, inside + 2);
+  EXPECT_EQ(r.m_hl.fencedCode(0), QStringLiteral("ERROR 42"));
+  ASSERT_TRUE(r.m_doc.isRedoAvailable());
+  r.m_doc.redo();
+  r.m_hl.setRevealRange(inside + 3, inside + 3);
+  EXPECT_TRUE(r.m_hl.fencedCode(0).isEmpty());
+  EXPECT_FALSE(r.m_hl.viewportDecorations(0, 0).value(0).toMap().value("closed").toBool());
+  EXPECT_EQ(r.m_hl.fencedCode(0), QStringLiteral("ERROR 42\nend\nAfter"));
+}
+
 TEST(MdHighlighterLive, ScrollingWithinALogKeepsOnlyBoundsAndCopiesTheEntireBody) {
   const QString prefix = QStringLiteral("Before\n```log\n");
   const QString body = QStringLiteral("line\t1\n\n") + QStringLiteral("Build log\n").repeated(500) + QStringLiteral("  last\u00a0line  ");

@@ -4103,30 +4103,7 @@ void AppController::completionSoundOnMove_(const QString& fromStatus, const QStr
   playSound_(static_cast<int>(heap::platform::SoundCue::Done));
 }
 
-void AppController::meetingChimesAt(const QDateTime& now) {
-  if(s_headless) {
-    return;
-  }
-  const QVariantMap s = settingsMap();
-  const heap::platform::SoundSettings sound = heap::platform::soundSettingsFrom(s);
-  if(!sound.enabled || !sound.meetingChimes) {
-    return;
-  }
-  const QDate today = now.date();
-  QVector<CalEvent> occurrences = reminderOccurrences(today);
-  // The standup is a meeting too, at the time from the settings.
-  const QVariantMap notif = s.value(QStringLiteral("notifications")).toMap();
-  const QTime standup = heap::cal::clockTime(
-      s.value(QStringLiteral("calendar")).toMap().value(QStringLiteral("standupTime"), QStringLiteral("10:00")).toString());
-  if(notif.value(QStringLiteral("standupReminder"), true).toBool() && isWorkDay(today) && standup.isValid()) {
-    CalEvent st;
-    st.id = QStringLiteral("standup");
-    st.type = QStringLiteral("standup");
-    st.date = today;
-    st.start = standup.hour() + (standup.minute() / 60.0);
-    st.end = st.start + 0.25;
-    occurrences.append(st);
-  }
+void AppController::meetingChimesAt(const QDateTime& now, const QVector<CalEvent>& occurrences, const QList<int>& chimeMinutes) {
   // What the user snoozed stays quiet until the snooze brings the
   // notification back — and that brings no chime either.
   QSet<QString> snoozed;
@@ -4137,7 +4114,7 @@ void AppController::meetingChimesAt(const QDateTime& now) {
       snoozed.insert(meeting.start.isValid() ? heap::cal::meetingReminderKey(meeting.id, meeting.start) : ref);
     }
   }
-  const QVector<heap::cal::DueChime> due = heap::cal::dueMeetingChimes(occurrences, now, sound.chimeMinutes, sentReminderKeys(), snoozed);
+  const QVector<heap::cal::DueChime> due = heap::cal::dueMeetingChimes(occurrences, now, chimeMinutes, sentReminderKeys(), snoozed);
   if(due.isEmpty()) {
     return;
   }
@@ -20063,7 +20040,7 @@ void AppController::saveStateNow() {
   if(m_loading || m_saveBlocked) {
     return;
   }
-  const heap::frame::Span span(heap::trace::Step::StateSave);
+  const heap::frame::Span span(heap::trace::Step::StatePrepare);
 
   // Push live model state back into the active profile.
   snapshotActiveProfile();
@@ -20107,6 +20084,7 @@ void AppController::saveStateNow() {
               forUpdate,
               forImport,
               forRestore]() {
+    const heap::trace::Timer save;
     QJsonObject root = head;
     QJsonArray profilesArr;
     for(const Profile& p : profiles) {
@@ -20129,10 +20107,10 @@ void AppController::saveStateNow() {
     outcome.bytes = bytes.size();
     QString error;
     outcome.ok = writer ? writer(path, bytes) : defaultStateWriter(path, bytes, &error);
+    save.finish(heap::trace::Step::StateSave, outcome.ok ? heap::trace::Result::Completed : heap::trace::Result::Failed);
     if(!outcome.ok) {
       outcome.error = error.isEmpty() ? QStringLiteral("write failed") : error;
-      // A failed write is the fault the user never sees. Leave a local record
-      // so "heap lost my edit" has evidence attached to the next bug report.
+      // Record the failed write without persisting the error or path.
       heap::recovery::append(QString::fromLatin1(heap::recovery::kWriteFailed), {{QStringLiteral("bytes"), bytes.size()}});
     } else if(forUpdate) {
       outcome.updateSnapshot =
@@ -22107,11 +22085,9 @@ void AppController::onGlobalHotkey(int id) {
       emit quickCaptureNotesRequested();
       break;
     case HotkeyCompanion:
-      heap::perf::begin(QStringLiteral("companion"));
       emit companionRequested();
       break;
     case HotkeyDevTools:
-      heap::perf::begin(QStringLiteral("devtools"));
       emit devToolsRequested();
       break;
     default:
@@ -23487,8 +23463,8 @@ void AppController::runAutomationAt(const QDateTime& now) {
   // Reminders sent during this tick reach reminders.json once, at its end.
   ++m_reminderBatchDepth;
   const auto flushReminders = qScopeGuard([this]() {
-    if(--m_reminderBatchDepth == 0 && m_reminderSavePending) {
-      m_reminderSavePending = false;
+    if(--m_reminderBatchDepth == 0 && m_pendingReminderClock) {
+      m_pendingReminderClock.reset();
       saveSentReminders();
     }
   });
@@ -23810,9 +23786,17 @@ void AppController::runAutomationAt(const QDateTime& now) {
   // promise the app did not keep. The occurrences are what is on the calendar
   // — a series is one stored row, and a deleted occurrence is not a meeting —
   // and tomorrow is included, for a 00:05 call and a 23:55 reminder.
-  if(notif.value("meetingReminders", true).toBool()) {
-    const int lead = qMax(0, notif.value("meetingLead", 5).toInt());
-    const QVector<CalEvent> occurrences = reminderOccurrences(today);
+  const int lead = qMax(0, notif.value("meetingLead", 5).toInt());
+  const bool remindMeetings = notif.value("meetingReminders", true).toBool();
+  const auto sound = heap::platform::soundSettingsFrom(s);
+  const bool chime = !s_headless && sound.enabled && sound.meetingChimes && !sound.chimeMinutes.isEmpty();
+  // Expand recurring meetings just once per minute, including exceptions
+  // and per-subscription overrides. The same snapshot feeds all three checks.
+  QVector<CalEvent> occurrences;
+  if(remindMeetings || chime) {
+    occurrences = reminderOccurrences(today);
+  }
+  if(remindMeetings) {
     for(const heap::cal::DueReminder& due : heap::cal::dueMeetingReminders(occurrences, now, lead, sentReminderKeys())) {
       markReminderSent(due.key, now);
       // N/X-Ntf-OS (R3-025): "1:1 с Олегом через 5 мин" / "11:00–11:30 · Zoom".
@@ -23835,20 +23819,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
   if(notif.value("standupReminder", true).toBool() && isWorkDay(today)) {
     const QVariantMap cal = s.value("calendar").toMap();
     const QTime standup = heap::cal::clockTime(cal.value("standupTime", "10:00").toString());
-    const int lead = qMax(0, notif.value("meetingLead", 5).toInt());
-    // A standup on the calendar that day has its own reminder; a second
-    // "Standup soon" was noise (IDIOT-CAL-9) — and at its own hour, when the
-    // real one is at 02:00 for a team in New York, it was wrong (A6-19).
-    bool onCalendar = false;
     if(standup.isValid()) {
-      for(const CalEvent& e : heap::cal::expandedEvents(m_events.items(), today, today)) {
-        if(e.type == QStringLiteral("standup") && !e.allDay && e.date == today) {
-          onCalendar = true;
-          break;
-        }
-      }
-    }
-    if(standup.isValid() && !onCalendar) {
       CalEvent st;
       st.id = QStringLiteral("standup");
       st.title = tr_("notify.standupTitle");
@@ -23857,6 +23828,16 @@ void AppController::runAutomationAt(const QDateTime& now) {
       st.start = standup.hour() + (standup.minute() / 60.0);
       st.end = st.start + 0.25;
       for(const heap::cal::DueReminder& due : heap::cal::dueMeetingReminders({st}, now, lead, sentReminderKeys())) {
+        // A real standup on this day suppresses the synthetic reminder.
+        // With only standups enabled, look at the calendar solely when due.
+        if(!remindMeetings && !chime) {
+          occurrences = heap::cal::expandedEvents(m_events.items(), today, today);
+        }
+        if(std::any_of(occurrences.cbegin(), occurrences.cend(), [today](const CalEvent& event) {
+             return event.type == QStringLiteral("standup") && !event.allDay && event.date == today;
+           })) {
+          break;
+        }
         markReminderSent(due.key, now);
         const auto ref = heap::notify::occurrenceRef(m_activeProfileId, QStringLiteral("standup"), due.startsAt);
         const auto routeId = heap::notify::routingId(QStringLiteral("standup"), ref);
@@ -23866,11 +23847,16 @@ void AppController::runAutomationAt(const QDateTime& now) {
                           QStringLiteral("standup"),
                           routeId);
       }
+      if(chime) {
+        occurrences.append(std::move(st));
+      }
     }
   }
 
   // 5b. The chimes as a meeting comes closer (APP-178).
-  meetingChimesAt(now);
+  if(chime) {
+    meetingChimesAt(now, occurrences, sound.chimeMinutes);
+  }
 
   // 6. The safety net (APP-157…): each off unless switched on.
   checkEndOfDayAt(now);
@@ -24145,14 +24131,19 @@ QSet<QString> AppController::sentReminderKeys() const {
 }
 
 void AppController::markReminderSent(const QString& key, const QDateTime& at) {
+  // A notification can re-enter automation. Publish each key immediately,
+  // but scan the history only on the first delivery at a given tick time.
   m_sentReminders.insert(key, at);
+  if(m_reminderBatchDepth > 0 && m_pendingReminderClock == at) {
+    return;
+  }
   // Three days is longer than any reminder stays due.
   const QDateTime horizon = at.addDays(-3);
   for(auto it = m_sentReminders.begin(); it != m_sentReminders.end();) {
     it = it.value() < horizon ? m_sentReminders.erase(it) : std::next(it);
   }
   if(m_reminderBatchDepth > 0) {
-    m_reminderSavePending = true;
+    m_pendingReminderClock = at;
     return;
   }
   saveSentReminders();

@@ -2967,6 +2967,8 @@ class AppController : public QObject {
   // ago, url}] waiting on me, threads set aside left out), who, since, ago,
   // openUrl, ci (ciOf state), ciFailed (job names), ciAgo, taskId}].
   Q_INVOKABLE QVariantList mrWaitRows() const;
+  // Closed sidebar: {liveCount, hasAny}. Today's history still opens with a zero badge.
+  Q_INVOKABLE QVariantMap mrWaitSummary() const;
   Q_INVOKABLE bool selectWaitReview(const QString& taskId, const QString& profile, const QString& scope, const QString& url);
   // The task's request: {count (threads waiting on me), ago} for the card.
   Q_INVOKABLE QVariantMap mrThreadsBrief(const QString& taskId) const;
@@ -3610,7 +3612,7 @@ class AppController : public QObject {
   // system allow it.
   void playSound_(int cue, const QDateTime& at = QDateTime());
   // The meeting chimes due at `now` (APP-178): one melody per tick at most.
-  void meetingChimesAt(const QDateTime& now);
+  void meetingChimesAt(const QDateTime& now, const QVector<CalEvent>& occurrences, const QList<int>& chimeMinutes);
   QVector<CalEvent> reminderOccurrences(const QDate& day) const;
   // Providers whose next tasksFetched answers a quiet follow-up pull.
   QSet<QString> m_settlePulls;
@@ -3874,10 +3876,10 @@ class AppController : public QObject {
   bool reminderSent(const QString& key) const;
   QSet<QString> sentReminderKeys() const;
   void markReminderSent(const QString& key, const QDateTime& at);
-  // While > 0, markReminderSent() leaves the file to the end of the batch:
-  // the minute tick used to rewrite reminders.json once per reminder.
+  // Only the outermost tick writes reminders.json. The last delivery time
+  // identifies which three-day window was pruned in this pending batch.
   int m_reminderBatchDepth = 0;
-  bool m_reminderSavePending = false;
+  std::optional<QDateTime> m_pendingReminderClock;
   void holdNotification(const HeldNotification& n);
   void flushHeldNotifications(const QDateTime& now);
   // settings.calendar.workDays, Monday to Friday by default.
@@ -4854,6 +4856,8 @@ class AppController : public QObject {
   // Whether `mr` waits on me: false when it cannot be judged (closed, who I
   // am unknown, its threads not read); `out` gets the verdict then.
   bool judgeWaitMr(const ThreadMr& mr, heap::git::MrWaits* out) const;
+  int collectMrWaits(QVariantList* rows) const;
+  bool collectGoneWaits(QVariantList* rows) const;
   QString taskIdForMrUrl(const QString& url) const;
   QString mrUrlForTask(const QString& taskId) const;
   // Repos whose branch the watcher has reported since launch (the first

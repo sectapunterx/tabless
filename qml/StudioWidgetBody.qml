@@ -16,6 +16,10 @@ Item {
 
     property string pageId: ""
     property var widget: ({})
+    property bool activeView: visible
+    function requestTimer(taskId: string, allowPause: bool) {
+        TaskTimer.request(root.Window.window, taskId, allowPause);
+    }
     property bool inViewport: visible
     // Use this revision in the result of each controller query. An unused
     // read does not reliably subscribe a compiled binding to changes.
@@ -293,7 +297,7 @@ Item {
                             text: tItem.modelData.isTiming ? "⏸" : "▶"
                             actionHint: I18n.t(tItem.modelData.isTiming ? "taskcard.stopTimer" : "taskcard.startTimer")
                             onClicked: {
-                                TaskTimer.request(tItem.Window.window, tItem.modelData.id, true);
+                                root.requestTimer(tItem.modelData.id, true);
                                 root.revBump();
                             }
                         }
@@ -548,7 +552,7 @@ Item {
                         actionHint: I18n.t(ptCol.pt && ptCol.pt.isTiming ? "taskcard.stopTimer" : "taskcard.startTimer")
                         onClicked: {
                             if (!ptCol.pt) return;
-                            TaskTimer.request(ptCol.Window.window, ptCol.tid, true);
+                            root.requestTimer(ptCol.tid, true);
                             root.revBump();
                         }
                     }
@@ -936,7 +940,7 @@ Item {
             // Align with minute boundaries and wake immediately after a pause.
             interval: (root.wCfg.showSeconds ? 1000 : 60000) - clockRoot.nowDt.getTime() % (root.wCfg.showSeconds ? 1000 : 60000)
             repeat: true
-            running: clockRoot.visible && root.inViewport && AppController.appActive
+            running: clockRoot.visible && root.activeView && root.inViewport && AppController.appActive
             onRunningChanged: if (running) clockRoot.nowDt = new Date()
             onTriggered: clockRoot.nowDt = new Date()
         }
@@ -1001,7 +1005,7 @@ Item {
         Timer {
             interval: 1000
             repeat: true
-            running: ftCol.visible && ftCol.active && AppController.appActive
+            running: ftCol.visible && ftCol.active && root.activeView && root.inViewport && AppController.appActive
             triggeredOnStart: true
             onTriggered: ftCol.nowMs = Date.now()
         }
@@ -1047,7 +1051,7 @@ Item {
                     id: timerPicker
                     openOnly: true
                     onPicked: id => {
-                        TaskTimer.request(ftCol.Window.window, id, false);
+                        root.requestTimer(id, false);
                         root.revBump();
                     }
                 }

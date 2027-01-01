@@ -15,7 +15,9 @@ FocusScope {
     objectName: "custom-dashboard-view"
 
     property string pageId: ""
+    property bool activeView: visible
     property int _rev: 0
+    property bool _dirtyWhileInactive: false
 
     property bool _dragActive: false
     property real _previewPxX: 0
@@ -73,7 +75,7 @@ FocusScope {
     }
     onVisibleChanged: {
         root._scrollOwner = "";
-        if (visible) { root.refreshSoon(); scrollRestore.restart(); }
+        if (visible) scrollRestore.restart();
         else if (widgetPopup.visible) widgetPopup.close();
     }
     Component.onCompleted: scrollRestore.restart()
@@ -134,21 +136,33 @@ FocusScope {
     readonly property var summary: root.needsSummary && root._rev >= 0
                                    ? AppController.widgetTaskPage({type:"summary"},0,0) : ({})
     function refreshSoon() {
-        if (visible && !refresh.running) refresh.start();
+        if (!root.activeView) root._dirtyWhileInactive = true;
+        else if (!refresh.running) refresh.start();
+    }
+    // Keep the current page, drafts and selections intact while the window
+    // is in the tray. A refresh queued just before hiding must survive too.
+    onActiveViewChanged: {
+        if (!root.activeView && refresh.running) {
+            refresh.stop();
+            root._dirtyWhileInactive = true;
+        } else if (root.activeView && root._dirtyWhileInactive) {
+            root._dirtyWhileInactive = false;
+            root._rev++;
+        }
     }
     Timer {
         id: refresh
         interval: 32
-        onTriggered: if (root.visible) root._rev++
+        onTriggered: if (root.activeView) root._rev++
     }
     Timer {
         interval: 60000
         repeat: true
-        running: root.timeDependent && AppController.appActive
+        running: root.activeView && root.timeDependent && AppController.appActive
         onTriggered: root.refreshSoon()
     }
     component ModelWatcher: Connections {
-        enabled: root.visible
+        enabled: !root._dirtyWhileInactive
         function onDataChanged() { root.refreshSoon(); }
         function onModelReset() { root.refreshSoon(); }
         function onRowsInserted() { root.refreshSoon(); }
@@ -161,6 +175,7 @@ FocusScope {
     ModelWatcher { target: AppController.people }
     Connections {
         target: AppController
+        enabled: !root._dirtyWhileInactive
         function onMrThreadsChanged() { root.refreshSoon(); }
         function onStatusesChanged() { root.refreshSoon(); }
         function onGitSyncChanged() { root.refreshSoon(); }
@@ -1125,7 +1140,8 @@ FocusScope {
                                     Layout.fillHeight: true
                                     pageId: root.pageId
                                     widget: card.wData
-                                    inViewport: root.visible && (card.expanded || !["note", "clock"].includes(card.wData.type) ||
+                                    activeView: root.activeView
+                                    inViewport: root.visible && (card.expanded || !["note", "clock", "focusTimer"].includes(card.wData.type) ||
                                         (gridScroll.viewport && card.y + card.height > gridScroll.viewport.contentY
                                          && card.y < gridScroll.viewport.contentY + gridScroll.viewport.height))
                                     rev: root._rev

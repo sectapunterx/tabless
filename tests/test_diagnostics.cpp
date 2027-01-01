@@ -76,6 +76,21 @@ TEST(DiagnosticSession, AutoStopDoesNotEraseOrTransmitTheResult) {
   EXPECT_FALSE(log.hasData());
 }
 
+TEST(DiagnosticSession, WallDeadlineBlocksAResumedWorkerBeforeTheNextGuiTick) {
+  Diagnostics log;
+  ASSERT_TRUE(log.startFor(50ms));
+  const auto append = heap::trace::detail::sink.load();
+  ASSERT_NE(append, nullptr);
+  // Simulate a steady clock that stood still while the laptop slept.
+  // Leave the GUI timer unprocessed until the late event arrives.
+  const auto beforeSleep = heap::trace::detail::now();
+  QThread::msleep(100);
+  ASSERT_TRUE(log.recording());
+  append({Step::NetworkRead, Result::Completed, beforeSleep, 0});
+  log.stop();
+  EXPECT_EQ(log.summary().value("count").toInt(), 0);
+}
+
 TEST(DiagnosticSession, TheBoundCountsOverwrittenEventsAndALateWorkerCannotWriteAfterStop) {
   Diagnostics log;
   ASSERT_TRUE(log.start());

@@ -36,6 +36,8 @@ const char* name(Step step) noexcept {
       return "calendar.apply";
     case Step::Automation:
       return "automation.tick";
+    case Step::StatePrepare:
+      return "state.prepare";
     case Step::StateSave:
       return "state.save";
     case Step::ProfileRead:
@@ -128,7 +130,10 @@ struct DiagnosticRecording {
 
   static void append(const Record& event) noexcept {
     const QMutexLocker lock(&registry);
-    if(!current || event.startNs < current->beginNs || event.startNs + event.elapsedNs > current->endNs) {
+    // On systems where steady_clock pauses during sleep, a worker can
+    // resume before the first GUI tick and outlive the recording deadline.
+    if(!current || event.startNs < current->beginNs || event.startNs + event.elapsedNs > current->endNs ||
+       QDateTime::currentMSecsSinceEpoch() >= current->wallDeadlineMs) {
       return;
     }
     current->data[current->total++ % kCapacity] = event;

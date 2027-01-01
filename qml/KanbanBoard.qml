@@ -13,6 +13,7 @@ import "TaskViewport.js" as TaskViewport
 
 Item {
     id: root
+    property bool activeView: visible
     property string searchText: ""
     // Save before changing a proxy. Reading the old row in countChanged
     // would address the filtered model, even if its delegate still exists.
@@ -2576,6 +2577,19 @@ Item {
                         }
                     }
 
+                    // Track the proxy, not the entire board. Both edits and
+                    // changes in membership wait for the same visible frame.
+                    ChangeTick {
+                        id: estTick
+                        active: root.activeView && !!col.board
+                        Component.onCompleted: if (!estTick.rev) estTick.bump()
+                    }
+                    readonly property var estimate: {
+                        // Reading count here would bypass the paused tick.
+                        const ids = estTick.rev > 0 ? colFilter.ids() : [];
+                        return ids.length ? AppController.estimateSummary(ids) : ({ minutes: 0, without: 0 });
+                    }
+
                     // The column's own view of the task model: its status, plus
                     // whatever the filter bar and the search box say. Filtering
                     // in C++ is what keeps the delegate count proportional to
@@ -2584,7 +2598,11 @@ Item {
                         id: colFilter
                         // Bulk moves emit row changes for each card. Read the
                         // final selection once after the models have settled.
-                        onCountChanged: if (AppController.selectionCount) Qt.callLater(root._syncSelectedColumns)
+                        onCountChanged: {
+                            estTick.bump();
+                            if (AppController.selectionCount) Qt.callLater(root._syncSelectedColumns);
+                        }
+                        onDataChanged: estTick.bump()
                         onFilterChanged: if (AppController.selectionCount) Qt.callLater(root._syncSelectedColumns)
                         sourceModel: AppController.tasks
                         status: col.statusId
@@ -2600,14 +2618,6 @@ Item {
                         today: AppController.today
                         newIds: AppController.syncNewTaskIds
                     }
-                    // An edited estimate changes no count: its own tick.
-                    ChangeTick { id: estTick }
-                    Connections {
-                        target: AppController.tasks
-                        function onDataChanged() { estTick.bump() }
-                    }
-                    readonly property var estimate: (estTick.rev >= 0 && colFilter.count > 0)
-                        ? AppController.estimateSummary(colFilter.ids()) : ({ minutes: 0, without: 0 })
                 }
             }
 

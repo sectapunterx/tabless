@@ -145,9 +145,17 @@ QList<LogSpan> logSpans(const QString& line) {
     static const QRegularExpression path(QStringLiteral(R"((?:[A-Za-z]:\\|/|\.{1,2}/|\G|(?<![\w.-]))(?:[\w.-]+[/\\])+[\w.-]+(?::\d+)?|)") +
                                          fileName);
     scan(path, LogKind::Path);
-  } else if(prefix.contains(QLatin1Char('.'))) {
-    static const QRegularExpression file(fileName);
-    scan(file, LogKind::Path);
+  } else {
+    // All supported extensions start with a lower-case ASCII letter.
+    // Fractional seconds and dotted version numbers need no filename scan.
+    for(qsizetype pos = prefix.indexOf(QLatin1Char('.')); pos >= 0 && pos + 1 < prefix.size();
+        pos = prefix.indexOf(QLatin1Char('.'), pos + 1)) {
+      if(const QChar first = prefix.at(pos + 1); first >= QLatin1Char('a') && first <= QLatin1Char('z')) {
+        static const QRegularExpression file(fileName);
+        scan(file, LogKind::Path);
+        break;
+      }
+    }
   }
 
   static const QRegularExpression level(
@@ -159,7 +167,10 @@ QList<LogSpan> logSpans(const QString& line) {
       QStringLiteral(R"(\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?|)"
                      R"(\b\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\b|[+]\d+(?:\.\d+)?s\b|\[\s*\d+\.\d+\])"));
   scan(level, LogKind::Quiet);
-  scan(time, LogKind::Time);
+  if(prefix.contains(QLatin1Char(':')) || prefix.contains(QLatin1Char('-')) || prefix.contains(QLatin1Char('+')) ||
+     prefix.contains(QLatin1Char('['))) {
+    scan(time, LogKind::Time);
+  }
   std::sort(out.begin(), out.end(), [](const LogSpan& a, const LogSpan& b) {
     return a.start < b.start;
   });

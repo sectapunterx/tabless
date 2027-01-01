@@ -577,7 +577,11 @@ TestCase {
             const sb = bar(true);
             verify(!findChild(sb.profileSwitcher, "sidebar-profile-picker"));
             const trigger = findChild(sb.profileSwitcher, "sidebar-profile");
-            tryVerify(() => trigger.visible && trigger.width > 0 && trigger.height > 0);
+            // The profile name acquires a width before the row is laid out.
+            // Click once the full target is inside the clipped rail.
+            tryVerify(() => trigger.visible && trigger.width > 0 && trigger.height > 0
+                      && trigger.mapToItem(sb, 0, 0).x >= 0
+                      && trigger.mapToItem(sb, trigger.width, 0).x <= sb.width);
             mouseClick(trigger);
             const picker = findChild(sb.profileSwitcher, "sidebar-profile-picker");
             verify(!!picker);

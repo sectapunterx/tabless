@@ -36,7 +36,8 @@ enum class Step : quint8 {
   Task,
   QuickCapture,
   QuickNote,
-  FrameDelay
+  FrameDelay,
+  StatePrepare
 };
 enum class Result : quint8 { Completed, Failed, Cancelled, Timeout };
 const char* name(Step step) noexcept;

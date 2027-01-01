@@ -484,9 +484,13 @@ function build(i18n, lang, catalog, shortcuts, statusSources = "", trayAvailable
         ["app.report", "settings.jump.report", "palette.kw.report"]
     ]) {
         const also = i18n.t(words);
+        // Diagnostics has a dedicated setting. Keep issue reporting as a
+        // secondary match for that keyword, as in the command palette.
+        const actions = also.split(" ").filter(word => command !== "app.report" ||
+                                               !SYNONYMS["settings.about.logs"].includes(word));
         out.push({id: "action:" + command, command, kind: "action", key: "",
                   section: "general", title: i18n.t(label), titleEn: _en(i18n, label),
-                  hint: "", hintEn: "", aliases: also.split(" ").concat(
+                  hint: "", hintEn: "", aliases: actions.concat(
                     command === "workspace.customize" ? ["рабочее пространство", "workspace studio"] : []),
                   also});
     }

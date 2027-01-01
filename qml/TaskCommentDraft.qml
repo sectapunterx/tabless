@@ -113,6 +113,7 @@ ColumnLayout {
         return ok && !current.conflict;
     }
     function bindTask() {
+        if (field.activeFocus && field.inputMethodComposing) InputMethod.commit();
         saveTimer.stop();
         if (root._dirty && root._origin.taskId && root._owner === root.api.activeProfileId)
             root.api.saveTaskInput(root._origin.taskId, root._origin, field.text);
@@ -123,6 +124,9 @@ ColumnLayout {
         if (root.confirming) root._confirmation.close();
         root._open = false;
         root.load(root.api.taskInput(root.taskId, "comment"));
+        // A popup can return focus to the previous task's editor on close.
+        // Never let the next keystroke start a reply on another ticket.
+        field.focus = false;
     }
     onTaskIdChanged: root.bindTask()
     onVisibleChanged: if (!visible && root.confirming) root._confirmation.close()
@@ -390,6 +394,8 @@ ColumnLayout {
                 if (task === root.taskId && profile === root._owner && root.visible && !root.sending
                         && field.visible && field.enabled)
                     field.forceActiveFocus(Qt.TabFocusReason);
+                else if (field.activeFocus && (task !== root.taskId || profile !== root._owner))
+                    field.focus = false;
                 confirmation.destroy();
             }
             buttons: [

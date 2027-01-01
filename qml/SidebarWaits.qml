@@ -45,12 +45,14 @@ ColumnLayout {
     property bool expandable: !inPopover
     property bool showAge: true
     onVisibleChanged: {
-        if (root.visible) {
-            if (root.inPopover) root._rev++;
-        } else {
+        if (!root.visible) {
             root.hidePreview();
             if (root._menuVisible) root._menu.close();
             root.showGone = false;
+            // The open list already supplied the badge for this revision.
+            if (root.inPopover) root._details = null;
+        } else if (root.inPopover) {
+            root.refresh();
         }
     }
     // A narrow sidebar (SidebarWidth sheet): each row is its number and
@@ -60,7 +62,35 @@ ColumnLayout {
     // Where the row's card goes: beside the sidebar (the sidebar's width).
     property real cardX: root.width + Theme.spSm
 
-    property int _rev: 0
+    // The collapsed sidebar decides whether to show the section from
+    // hasAny, including when there's only history. Keep that value
+    // independent of the visible binding that controls the rows.
+    property bool _ready: false
+    property var _details: null
+    property int liveCount: 0
+    property bool hasAny: false
+    readonly property var rows: root._details ? root._details.rows : []
+    readonly property var gone: root._details ? root._details.gone : []
+    readonly property var syncedAt: root._details ? root._details.syncedAt : null
+    function refresh() {
+        if (!root._ready) return;
+        if (root.inPopover && !root.visible) {
+            root._details = null;
+            const summary = AppController.mrWaitSummary();
+            root.liveCount = summary.liveCount;
+            root.hasAny = summary.hasAny;
+            return;
+        }
+        const current = AppController.mrWaitRows();
+        const history = AppController.mrWaitsGoneToday();
+        root._details = { rows: current, gone: history, syncedAt: AppController.mrWaitsSyncedAt() };
+        root.liveCount = current.filter(r => !r.leaving).length;
+        root.hasAny = current.length > 0 || history.length > 0;
+    }
+    Component.onCompleted: {
+        root._ready = true;
+        root.refresh();
+    }
     Connections {
         target: AppController
         function onActiveProfileChanged() {
@@ -68,22 +98,21 @@ ColumnLayout {
             if (root._menuVisible) root._menu.close();
             root.showGone = false;
             root._focusAfter = -1;
-            root._rev++;
+            root.refresh();
         }
-        function onMrThreadsChanged() { root._rev++; }
-        // "✕ CI" follows the card's CI (dogfood 2026-10-22).
-        function onMrRevisionChanged() { root._rev++; }
-        function onAppSettingsJsonChanged() { root._rev++; }
-        function onLanguageChanged() { root._rev++; }
+        function onMrThreadsChanged() { root.refresh(); }
+        // CI and translated ages affect the card, never the badge.
+        function onMrRevisionChanged() { if (root.visible && root.rows.length) root.refresh(); }
+        function onAppSettingsJsonChanged() { root.refresh(); }
+        function onLanguageChanged() { if (root._details) root.refresh(); }
     }
     // "· 2 ч" ages.
     Timer {
         interval: 60 * 1000
         running: root.visible && AppController.appActive
         repeat: true
-        onTriggered: root._rev++
+        onTriggered: root.refresh()
     }
-    readonly property var rows: root._rev >= 0 ? AppController.mrWaitRows() : []
     function source(r) { return ReviewAddress.project(r); }
     function fullSource(r) { return ReviewAddress.fullSource(r); }
     function matches(a, b) {
@@ -98,16 +127,10 @@ ColumnLayout {
         if (!fits) AppController.showToast(I18n.t("waits.changed"));
         return fits;
     }
-    // What went today ("ушло N"), and the last sync that landed.
-    readonly property var gone: root._rev >= 0 ? AppController.mrWaitsGoneToday() : []
-    readonly property var syncedAt: root._rev >= 0 ? AppController.mrWaitsSyncedAt() : null
     readonly property bool synced: root.syncedAt instanceof Date && !isNaN(root.syncedAt.getTime())
     property bool showGone: false
-    // The header's count: the rows still waiting (not one fading out).
-    readonly property int liveCount: root.rows.filter(r => !r.leaving).length
-    readonly property bool hasAny: root.rows.length > 0 || root.gone.length > 0
-    readonly property var shownRows: root.inPopover && !root.visible ? []
-                                    : !root.expandable || root.showAll || root.rows.length <= root.limit ? root.rows : root.rows.slice(0, root.limit)
+    readonly property var shownRows: !root.expandable || root.showAll || root.rows.length <= root.limit
+                                     ? root.rows : root.rows.slice(0, root.limit)
     visible: root.inPopover || root.hasAny
 
     // "CI · ответить в 3 тредах · просят твоё ревью" without the ✕ (drawn

@@ -655,6 +655,52 @@ TestCase {
             Workspace.cancelDraft();
         }
     }
+    function test_06_hidden_dashboard_resumes_once_with_its_page_and_draft() {
+        Workspace.enterEdit();
+        const draft = AppController.newTaskDraft("todo");
+        draft.title = "Work added in the tray";
+        draft._isNew = true;
+        let field = null;
+        try {
+            const page = Workspace.addCustomPage("Paused dashboard", "columns", "");
+            Workspace.addWidget(page, "pulse", {});
+            Workspace.addWidget(page, "miniBoard", {statuses: ["todo"], maxPerCol: 5});
+            Workspace.addWidget(page, "quickAdd", {});
+            const dash = createTemporaryObject(dashboard, host, {pageId: page});
+            tryVerify(() => dash.needsSummary && dash.summary.open > 0);
+            const col = findChild(dash, "studio-column-todo");
+            field = findChild(dash, "studio-quick-add");
+            verify(col && field);
+            col.offset = 5;
+            field.text = "Resume the release checklist";
+            field.cursorPosition = 7;
+            const open = dash.summary.open;
+            const total = col.result.total;
+            const rev = dash._rev;
+
+            // Hide during a coalesced refresh. The next edits arrive while
+            // the minimized page is still the window's selected workspace.
+            verify(AppController.saveTask(draft));
+            dash.activeView = false;
+            AppController.moveTask(draft.id, "testing");
+            AppController.moveTask(draft.id, "todo");
+            wait(70);
+            compare(dash._rev, rev);
+            compare(dash.summary.open, open);
+            compare(col.result.total, total);
+            dash.activeView = true;
+            tryVerify(() => dash.summary.open === open + 1 && col.result.total === total + 1);
+            wait(70);
+            compare(dash._rev, rev + 1);
+            compare(col.offset, 5);
+            compare(field.text, "Resume the release checklist");
+            compare(field.cursorPosition, 7);
+        } finally {
+            if (field) field.clear();
+            if (AppController.taskById(draft.id).id) AppController.deleteTask(draft.id);
+            Workspace.cancelDraft();
+        }
+    }
     function test_06a_both_sync_widgets_follow_the_configured_destination() {
         const card = widget("gitStatus", {});
         const shortcut = widget("actionButton", {action:"sync.git"});

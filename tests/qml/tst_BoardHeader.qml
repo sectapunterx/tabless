@@ -49,6 +49,49 @@ TestCase {
         compare(icons[0].opacity, 0, "hover icons show at rest");
     }
 
+    function test_hidden_estimates_refresh_once_for_edits_and_membership_changes() {
+        const status = AppController.statuses[0].id;
+        const probe = "estimateprobe" + Date.now();
+        const seeded = [];
+        function add(minutes) {
+            const draft = AppController.newTaskDraft(status);
+            draft._isNew = true;
+            draft.title = probe + " " + minutes;
+            draft.estimateMinutes = minutes;
+            verify(AppController.saveTask(draft));
+            seeded.push(draft.id);
+        }
+        try {
+            add(25);
+            const board = createTemporaryQmlObject('import TodoCpp; KanbanBoard { anchors.fill: parent }', host);
+            board.searchText = probe;
+            tryVerify(() => board.columnAt(0)?.estimate.minutes === 25);
+            const col = board.columnAt(0);
+            let updates = 0;
+            col.estimateChanged.connect(() => ++updates);
+            board.activeView = false;
+            const task = AppController.taskById(seeded[0]);
+            task.estimateMinutes = 50;
+            verify(AppController.saveTask(task));
+            add(35);
+            tryCompare(col, "visibleCount", 2);
+            wait(50);
+            compare(updates, 0);
+            compare(col.estimate.minutes, 25);
+            board.activeView = true;
+            tryVerify(() => col.estimate.minutes === 85);
+            wait(50);
+            compare(updates, 1);
+            const sameCount = AppController.taskById(seeded[0]);
+            sameCount.estimateMinutes = 10;
+            verify(AppController.saveTask(sameCount));
+            tryVerify(() => col.estimate.minutes === 45);
+        } finally {
+            for (const id of seeded) AppController.deleteTask(id);
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_one_column_menu_follows_the_column_and_closes_if_removed() {
         const board = openEmptyColumns(createTemporaryQmlObject('import TodoCpp; KanbanBoard { anchors.fill: parent }', host));
         verify(!board._columnMenuHost);

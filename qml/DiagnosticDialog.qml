@@ -28,7 +28,7 @@ SmallDialog {
         if (Diagnostics.recording) return I18n.t("diagnostics.continues");
         if (!root.report) return I18n.t("diagnostics.instructions");
         const ms = root.report.durationMs;
-        const duration = ms < 1000 ? root.millis(ms) : I18n.fmtElapsed(ms / 1000);
+        const duration = ms < 1000 ? I18n.fmtMilliseconds(ms) : I18n.fmtElapsed(ms / 1000);
         return I18n.t("diagnostics.summary").arg(I18n.count(root.report.count, "diagnostics.events")).arg(duration);
     }
     factColor: Theme.textMuted
@@ -42,12 +42,6 @@ SmallDialog {
     function focusAction() {
         if (root.opened && !confirmClear.visible && !filePicker.visible)
             (primaryButton.enabled ? primaryButton : closeButton).forceActiveFocus(Qt.TabFocusReason);
-    }
-    function millis(value) {
-        const n = Math.max(0, Number(value));
-        const precision = n > 0 && n < 1 ? 2 : n < 100 && !Number.isInteger(n) ? 1 : 0;
-        const text = (n > 0 ? Math.max(n, 0.01) : 0).toLocaleString(I18n.locale, "f", precision);
-        return I18n.t("diagnostics.ms").arg(n > 0 && n < 0.01 ? "<" + text : text);
     }
     function loadReport() {
         // The recorder ranks by longest call once, just as in the saved file.
@@ -161,7 +155,7 @@ SmallDialog {
                         color: Theme.text
                     }
                     Text {
-                        text: root.millis(row.modelData.maxMs)
+                        text: I18n.fmtMilliseconds(row.modelData.maxMs)
                         textFormat: Text.PlainText
                         font.family: Theme.fontUi
                         font.features: Theme.tabularNums
@@ -172,7 +166,7 @@ SmallDialog {
                 }
                 Detail {
                     text: I18n.count(row.modelData.count, "diagnostics.calls") + " · "
-                        + I18n.t("diagnostics.total").arg(root.millis(row.modelData.totalMs))
+                        + I18n.t("diagnostics.total").arg(I18n.fmtMilliseconds(row.modelData.totalMs))
                         + (row.modelData.failures ? " · " + I18n.count(row.modelData.failures, "diagnostics.failures") : "")
                     color: row.modelData.failures ? Theme.warning : Theme.textDim
                 }

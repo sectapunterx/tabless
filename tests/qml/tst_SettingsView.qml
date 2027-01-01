@@ -743,7 +743,7 @@ TestCase {
             "settings-report-issue-open-click": I18n.t("settings.help.report") + ": " + I18n.t("settings.help.open"),
             "settings-open-logs-diagnostics-click": sv.opt(I18n.t("settings.about.diagnostics")),
             "settings-open-logs-open-click": sv.opt(I18n.t("settings.about.openLogs")),
-            "settings-licenses-open-click": I18n.t("settings.about.licenses") + ": " + sv.opt(I18n.t("common.open")),
+            "settings-licenses-open-click": I18n.t("settings.about.licenses") + ": " + sv.opt(I18n.t("settings.help.open")),
             "settings-check-updates-click": I18n.t("settings.about.checkUpdates")
         };
         for (const id in names) {

@@ -2074,6 +2074,12 @@ ApplicationWindow {
                             property: "pageId"
                             value: win._activeCanvasPageId
                         }
+                        Binding {
+                            when: customPageLoader.item !== null
+                            target: customPageLoader.item
+                            property: "activeView"
+                            value: customPageLoader.visible && win._onScreen
+                        }
 
                     // The board, list and calendar only follow the window's
                     // task query while on screen, so typing a filter in one
@@ -2314,6 +2320,7 @@ ApplicationWindow {
                 Component {
                     id: boardComp
                     KanbanBoard {
+                        activeView: boardLoader.visible && win._onScreen
                         foldedSummary: topBar.countSummary
                         bottomInset: win._selectionBarSpace
                         planningChain: schedulePopup.visible && !!schedulePopup.chainTarget
