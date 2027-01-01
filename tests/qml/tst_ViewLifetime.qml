@@ -61,6 +61,41 @@ TestCase {
         return tc.win.activeViewItem();
     }
 
+    function test_00_first_month_does_not_build_a_second_calendar() {
+        const month = show("month");
+        const cal = findChild(tc.win.contentItem, "calendar-view");
+        verify(cal && month);
+        compare(cal.zoom, "month");
+        verify(!findChild(cal, "week-block-menu"));
+        show("today");
+        compare(cal.zoom, "month");
+        verify(!findChild(cal, "week-block-menu"));
+        verify(show("week") !== month);
+        verify(!!findChild(cal, "week-block-menu"));
+        compare(show("month"), month);
+    }
+
+    function test_tray_pauses_visible_rebuilds_and_coalesces_updates() {
+        const today = show("today");
+        tryCompare(today, "activeView", true);
+        wait(0);
+        try {
+            tc.win.hide();
+            tryCompare(today, "activeView", false);
+            const rev = today._rev;
+            for (let i = 0; i < 50; ++i) today.requestRefresh();
+            wait(0);
+            compare(today._rev, rev);
+            verify(today._dirtyWhileInactive);
+            tc.win.showNormal();
+            tryCompare(today, "activeView", true);
+            compare(today._rev, rev + 1);
+            verify(!today._dirtyWhileInactive);
+        } finally {
+            tc.win.showNormal();
+        }
+    }
+
     function test_the_first_task_opens_synchronously_and_reuses_the_sheet() {
         const d = AppController.newTaskDraft("todo");
         d._isNew = true;
@@ -136,6 +171,9 @@ TestCase {
         compare(show("docs"), notes);
         compare(AppController.currentView, "docs");
         compare(notes.mode, "docs");
+        show("today");
+        compare(notes.mode, "docs", "leaving Docs must not switch a hidden editor into Notes");
+        compare(show("docs"), notes);
         show("notes");
         compare(notes.mode, "notes");
     }

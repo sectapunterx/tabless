@@ -31,14 +31,20 @@ TestCase {
     // R2-024 + 0.13.0: the eight rows of the sheet, with the markdown keys on the right.
     function test_slash_menu_rows() {
         const ed = make('import TodoCpp; MdBlockEditor { width: 600; height: 400 }');
+        verify(!findChild(ed, "md-slash-menu"));
+        ed.focusEditor();
+        ed.openSlashMenu();
         const menu = findChild(ed, "md-slash-menu");
         verify(menu);
+        tryCompare(menu, "opened", true);
         const names = [];
         for (let i = 0; i < menu.count; i++) names.push(menu.itemAt(i).objectName);
         compare(names, ["md-slash-check", "md-slash-code", "md-slash-task", "md-slash-file", "md-slash-table", "md-slash-ref", "md-slash-hyp", "md-slash-log"]);
         compare(menu.itemAt(0).keyText, "[]");
         compare(menu.itemAt(1).keyText, "```");
         compare(menu.itemAt(2).keyText, "[[");
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
     }
 
     // The "/" is typed; Esc leaves it, a pick replaces it.

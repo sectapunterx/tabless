@@ -318,6 +318,7 @@ void MdHighlighter::ensureDocumentConnected() {
     disconnect(m_layoutSizeWatch);
     m_layoutUndo.clear();
     m_layoutRedo.clear();
+    m_fenceEnds.clear();
     m_watchedDoc = doc;
     m_lastDocSize = QSizeF();
     if(doc != nullptr) {
@@ -332,6 +333,7 @@ void MdHighlighter::ensureDocumentConnected() {
         if(m_applyingLook || m_inRevealMoved) {
           return;
         }
+        m_fenceEnds.clear();
         if(!doc->isRedoAvailable()) {
           m_layoutRedo.clear();
         }
@@ -1221,7 +1223,8 @@ void appendBlockRangeDecorations(QVariantList* out,
                                  QTextBlock first,
                                  const std::function<bool(const QTextBlock&)>& pastEnd,
                                  const QVariantMap& ticketTitles,
-                                 QSet<int>* emittedTables) {
+                                 QSet<int>* emittedTables,
+                                 QMap<int, int>& fenceEnds) {
   if(!first.isValid()) {
     return;
   }
@@ -1253,26 +1256,37 @@ void appendBlockRangeDecorations(QVariantList* out,
     // Fenced code: one box from the opening fence to the closing one.
     if(mayBeFenceLine(line)) {
       if(const auto f = fenceRx().match(line); f.hasMatch()) {
-        QTextBlock cur = b.next();
+        const QString language = f.captured(2);
+        const bool delimited = !separatorForLanguage(language, QStringLiteral("a,b")).isNull();
         QTextBlock last = b;
         QStringList body;
         bool closed = false;
-        while(cur.isValid()) {
-          const QString cl = cur.text();
-          if(mayBeFenceLine(cl)) {
-            if(const auto cf = fenceRx().match(cl); cf.hasMatch() && cf.captured(2).isEmpty()) {
-              closed = true;
-              last = cur;
-              break;
+        if(const auto saved = fenceEnds.constFind(lineStart); saved != fenceEnds.cend()) {
+          closed = *saved >= 0;
+          last = closed ? b.document()->findBlock(*saved) : b.document()->lastBlock();
+        } else {
+          // A log can span thousands of lines. Only delimited tables need
+          // their contents to draw a viewport, ordinary code needs the box.
+          for(QTextBlock cur = b.next(); cur.isValid(); cur = cur.next()) {
+            last = cur;
+            const QString cl = cur.text();
+            if(mayBeFenceLine(cl)) {
+              if(const auto cf = fenceRx().match(cl); cf.hasMatch() && cf.captured(2).isEmpty()) {
+                closed = true;
+                break;
+              }
+            }
+            if(delimited) {
+              body << cl;
             }
           }
-          body << cl;
-          last = cur;
-          cur = cur.next();
+          if(!delimited) {
+            fenceEnds.insert(lineStart, closed ? last.position() : -1);
+          }
         }
-        const int lastEnd = last.position() + static_cast<int>(last.text().size());
+        const int lastEnd = last.position() + last.length() - 1;
         const QString joined = body.join(QLatin1Char('\n'));
-        if(const QChar sep = separatorForLanguage(f.captured(2), joined); closed && !sep.isNull() && !body.isEmpty()) {
+        if(const QChar sep = separatorForLanguage(language, joined); closed && !sep.isNull() && !body.isEmpty()) {
           QVariantList rows;
           bool quoted = false;
           QString record;
@@ -1300,14 +1314,17 @@ void appendBlockRangeDecorations(QVariantList* out,
           b = last.next();
           continue;
         }
-        out->append(QVariantMap{{"kind", "code"},
-                                {"start", lineStart},
-                                {"end", lastEnd},
-                                {"bodyAt", b.next().isValid() ? b.next().position() : lineEndPos},
-                                {"language", f.captured(2)},
-                                {"closed", closed},
-                                {"fenced", true},
-                                {"code", joined}});
+        QVariantMap code{{"kind", "code"},
+                         {"start", lineStart},
+                         {"end", lastEnd},
+                         {"bodyAt", b.next().isValid() ? b.next().position() : lineEndPos},
+                         {"language", language},
+                         {"closed", closed},
+                         {"fenced", true}};
+        if(delimited) {
+          code.insert(QStringLiteral("code"), joined);
+        }
+        out->append(code);
         b = last.next();
         continue;
       }
@@ -1579,9 +1596,16 @@ void appendBlockRangeDecorations(QVariantList* out,
   }
 }
 
-QTextBlock stepBackToMultiLineOpen(QTextBlock first) {
+QTextBlock stepBackToMultiLineOpen(QTextBlock first, const QMap<int, int>& fenceEnds) {
   if(!first.isValid()) {
     return first;
+  }
+  auto opening = fenceEnds.upperBound(first.position());
+  if(opening != fenceEnds.cbegin()) {
+    --opening;
+    if(*opening < 0 || first.position() <= *opening) {
+      return first.document()->findBlock(opening.key());
+    }
   }
   while(first.previous().isValid() && first.previous().userState() == 5 /* InTable */) {
     first = first.previous();
@@ -1636,7 +1660,7 @@ QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportH
   // height. A dense 200-line checklist still has hundreds of decorations.
   const qreal height = layout != nullptr ? layout->documentSize().height() : 0;
   if(viewportHeight <= 0.0 || (height > 0.0 && height <= viewportHeight)) {
-    appendBlockRangeDecorations(&out, doc->begin(), nullptr, m_ticketTitles, &emittedTables);
+    appendBlockRangeDecorations(&out, doc->begin(), nullptr, m_ticketTitles, &emittedTables, m_fenceEnds);
     return out;
   }
 
@@ -1645,7 +1669,7 @@ QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportH
     const QTextBlock anchor = m_revealStart >= 0 ? doc->findBlock(m_revealStart) : doc->begin();
     const int startNum = std::max(0, (anchor.isValid() ? anchor.blockNumber() : 0) - 60);
     const int stopNum = startNum + 120;
-    const QTextBlock first = stepBackToMultiLineOpen(doc->findBlockByNumber(startNum));
+    const QTextBlock first = stepBackToMultiLineOpen(doc->findBlockByNumber(startNum), m_fenceEnds);
     appendBlockRangeDecorations(
         &out,
         first,
@@ -1653,7 +1677,8 @@ QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportH
           return b.blockNumber() > stopNum;
         },
         m_ticketTitles,
-        &emittedTables);
+        &emittedTables,
+        m_fenceEnds);
   } else {
     const qreal top = std::max<qreal>(0.0, viewportY);
     const qreal bottom = std::max(top + 1.0, viewportY + viewportHeight);
@@ -1665,7 +1690,7 @@ QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportH
     while(first.previous().isValid() && layout->blockBoundingRect(first.previous()).bottom() >= top) {
       first = first.previous();
     }
-    first = stepBackToMultiLineOpen(first);
+    first = stepBackToMultiLineOpen(first, m_fenceEnds);
     const int firstNum = first.blockNumber();
     appendBlockRangeDecorations(
         &out,
@@ -1674,7 +1699,8 @@ QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportH
           return b.blockNumber() > firstNum && layout->blockBoundingRect(b).top() > bottom;
         },
         m_ticketTitles,
-        &emittedTables);
+        &emittedTables,
+        m_fenceEnds);
   }
 
   if(!extraPositions.isEmpty()) {
@@ -1705,10 +1731,28 @@ QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportH
             return b.blockNumber() > headerNum;
           },
           m_ticketTitles,
-          &emittedTables);
+          &emittedTables,
+          m_fenceEnds);
     }
   }
   return out;
+}
+
+QString MdHighlighter::fencedCode(int start) const {
+  QTextDocument* doc = document();
+  const auto closing = m_fenceEnds.constFind(start);
+  if(doc == nullptr || doc != m_watchedDoc || closing == m_fenceEnds.cend()) {
+    return {};
+  }
+  const QTextBlock first = doc->findBlock(start).next();
+  const int end = *closing < 0 ? doc->characterCount() - 1 : *closing - 1;
+  if(!first.isValid() || end <= first.position()) {
+    return {};
+  }
+  QTextCursor cursor(doc);
+  cursor.setPosition(first.position());
+  cursor.setPosition(end, QTextCursor::KeepAnchor);
+  return cursor.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
 }
 
 QString MdHighlighter::cellHtml(const QString& cell, QStringList* plainOut) {

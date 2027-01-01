@@ -764,7 +764,7 @@ void TaskModel::setBlockedStuckIds(const QSet<QString>& ids) {
   int lo = m_items.size();
   int hi = -1;
   for(int i = 0; i < m_items.size(); ++i) {
-    if(changed.contains(m_items[i].id)) {
+    if(changed.contains(m_items.at(i).id)) {
       lo = std::min(i, lo);
       hi = std::max(i, hi);
     }

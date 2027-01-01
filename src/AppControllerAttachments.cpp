@@ -1142,20 +1142,17 @@ bool AppController::clipboardHasAttachment() const {
   return !clipboardFiles(mime).isEmpty() || clipboardImageWins(mime);
 }
 
-QString AppController::clipboardTableMarkdown() const {
+QVariantMap AppController::clipboardNotePaste() const {
   const QClipboard* cb = QGuiApplication::clipboard();
   const QMimeData* mime = cb != nullptr ? cb->mimeData() : nullptr;
   if(mime == nullptr || !clipboardFiles(mime).isEmpty()) {
     return {};
   }
-  // Check plain text length first so pasting multi-megabyte rich text from an
-  // IDE or browser never materialises tens of megabytes of syntax-coloured HTML.
+  // Keep the text used for detection and the original text undo restores
+  // together. A delayed clipboard provider may render each request afresh.
   const QString text = mime->hasText() ? mime->text() : QString();
-  if(text.size() > 256 * 1024) {
-    return {};
-  }
-  const QString html = mime->hasHtml() ? mime->html() : QString();
-  return heap::md::tableMarkdownForPaste(html, text);
+  const QString table = heap::md::looksLikeLog(text) ? QString() : heap::md::tableMarkdownFromClipboard(*mime, text);
+  return {{QStringLiteral("text"), text}, {QStringLiteral("table"), table}};
 }
 
 QString AppController::clipboardPlainText() const {

@@ -65,7 +65,8 @@ Day buildDay(const QDate& date,
              double workEnd,
              bool workday,
              std::pair<double, double> lunch,
-             int minGap) {
+             int minGap,
+             OverlapNames overlapNames) {
   Day d;
   d.date = date;
   d.workday = workday;
@@ -158,12 +159,20 @@ Day buildDay(const QDate& date,
   std::stable_sort(d.blocks.begin(), d.blocks.end(), [](const Block& a, const Block& b) {
     return a.start < b.start || (a.start == b.start && a.end < b.end);
   });
-  // Overlaps: each block names what shares its time.
-  for(int i = 0; i < d.blocks.size(); ++i) {
-    for(int j = 0; j < d.blocks.size(); ++j) {
-      if(i != j && d.blocks.at(i).busy && d.blocks.at(j).busy && d.blocks[i].start < d.blocks[j].end &&
-         d.blocks[j].start < d.blocks[i].end) {
-        d.blocks[i].overlapsWith << d.blocks[j].title;
+  // Visit each pair once in timeline order. Earlier titles have already
+  // reached each block by the time we append the later ones.
+  if(overlapNames == OverlapNames::Include) {
+    for(qsizetype i = 0; i < d.blocks.size(); ++i) {
+      auto& left = d.blocks[i];
+      if(!left.busy) {
+        continue;
+      }
+      for(qsizetype j = i + 1; j < d.blocks.size() && d.blocks.at(j).start < left.end; ++j) {
+        auto& right = d.blocks[j];
+        if(right.busy && left.start < right.end) {
+          left.overlapsWith << right.title;
+          right.overlapsWith << left.title;
+        }
       }
     }
   }
@@ -196,8 +205,8 @@ Day buildDay(const QDate& date,
       meetingSpans.append({b.start, b.end});
     }
   }
-  const QVector<Span> meetingsU = merged(meetingSpans);
-  const QVector<Span> busyU = merged(allSpans);
+  const QVector<Span> meetingsU = merged(std::move(meetingSpans));
+  const QVector<Span> busyU = merged(std::move(allSpans));
   d.load.meetings = minutes(length(meetingsU));
   d.load.tasks = minutes(length(busyU) - length(meetingsU));
   if(workday) {
@@ -210,7 +219,7 @@ Day buildDay(const QDate& date,
     const double workLength = (workEnd - workStart) - length(lunchIn);
     QVector<Span> taken = busyU;
     taken += lunchIn;
-    const QVector<Span> inWork = clipped(merged(taken), workStart, workEnd);
+    const QVector<Span> inWork = clipped(merged(std::move(taken)), workStart, workEnd);
     d.load.free = std::max(0, minutes((workEnd - workStart) - length(inWork)));
     d.load.overWork = std::max(0, minutes(length(busyU) - workLength));
     // The free windows, as facts.

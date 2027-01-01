@@ -77,7 +77,8 @@ TestCase {
         AppController.setTaskLocalNotes(tc.other, "Check the runner");
         AppController.setArchived(tc.jira, false);
         tc.panel.setFilter("");
-        tryVerify(() => !tc.panel.taskSearchBusy && tc.panel.taskRows.length === 3);
+        tryVerify(() => !tc.panel.taskSearchBusy && tc.panel.taskNoteCount === 3);
+        compare(tc.panel.taskRows.length, 0, "the collapsed group has no previews");
     }
     function cleanup() {
         if (tc.doc && tc.doc.opened) tc.doc.close();
@@ -124,7 +125,7 @@ TestCase {
     function enterTaskNotes() {
         verify(!tc.panel.taskScope);
         clickInWindow(control("task-notes-toggle"));
-        tryVerify(() => tc.panel.taskScope && tc.panel.tasksExpanded && tc.panel.listFocused);
+        tryVerify(() => tc.panel.taskScope && tc.panel.tasksExpanded && tc.panel.listFocused && !tc.panel.taskSearchBusy);
         compare(tc.panel.displayRows.length, 3);
         verify(tc.panel.displayRows.every(r => r.kind === "taskNote"));
         preview(tc.panel.taskRows[0].id);
@@ -133,6 +134,37 @@ TestCase {
         waitForPolish(tc.panel.parent);
         waitForRendering(tc.panel, 500);
         waitForPolish(tc.panel.parent);
+    }
+
+    function test_collapsed_count_ignores_blank_notes_and_pending_previews() {
+        AppController.setTaskLocalNotes(tc.local, "   \n\t   ");
+        AppController.setTaskLocalNotes(tc.jira, "\n   Work in progress   \n");
+        tryVerify(() => !tc.panel.taskSearchBusy && tc.panel.taskNoteCount === 2);
+        compare(tc.panel.taskRows.length, 0);
+        tc.panel.toggleTaskNotes();
+        tryVerify(() => !tc.panel.taskSearchBusy && tc.panel.taskRows.length === 2);
+        verify(tc.panel.taskRows.some(row => row.id === tc.jira));
+        verify(!tc.panel.taskRows.some(row => row.id === tc.local));
+        tc.panel.leaveTaskNotes();
+        tc.panel.toggleTaskNotes();
+        tc.panel.leaveTaskNotes();
+        tryVerify(() => !tc.panel.taskSearchBusy && tc.panel.taskNoteCount === 2);
+        compare(tc.panel.taskRows.length, 0);
+        compare(tc.panel.taskCursor, "");
+        compare(AppController.activeNoteId, tc.regular);
+    }
+
+    function test_open_and_step_while_first_previews_are_pending() {
+        tc.panel.toggleTaskNotes();
+        verify(tc.panel.taskSearchBusy);
+        tc.panel.step(1);
+        tryVerify(() => !tc.panel.taskSearchBusy && tc.panel.taskCursor === tc.panel.taskRows[1].id);
+        tc.panel.leaveTaskNotes();
+        tc.panel.toggleTaskNotes();
+        verify(tc.panel.taskSearchBusy);
+        tc.panel.openSelected();
+        tryVerify(() => !tc.panel.taskSearchBusy && tc.panel.taskRows.length === 3);
+        tryCompare(preview(tc.panel.taskRows[0].id).editor, "activeFocus", true);
     }
 
     function test_arrows_preview_enter_edits_and_escape_returns_to_the_notebook() {
@@ -267,7 +299,8 @@ TestCase {
         compare(AppController.taskLocalNotes(second), untouched);
         clickInWindow(control("task-notes-toggle"));
         tryCompare(tc.panel, "taskScope", false);
-        tryVerify(() => !tc.panel.taskSearchBusy && tc.panel.taskRows.length === 3);
+        tryVerify(() => !tc.panel.taskSearchBusy && tc.panel.taskNoteCount === 3);
+        compare(tc.panel.taskRows.length, 0);
         enterTaskNotes();
         clickInWindow(control("task-note-row-" + first));
         preview(first);
@@ -306,7 +339,8 @@ TestCase {
     function test_last_deletion_cannot_fall_through_to_an_ordinary_note() {
         AppController.setTaskLocalNotes(tc.local, "");
         AppController.setTaskLocalNotes(tc.jira, "");
-        tryVerify(() => !tc.panel.taskSearchBusy && tc.panel.taskRows.length === 1);
+        tryVerify(() => !tc.panel.taskSearchBusy && tc.panel.taskNoteCount === 1);
+        compare(tc.panel.taskRows.length, 0);
         clickInWindow(control("task-notes-toggle"));
         preview(tc.other);
         keyClick(Qt.Key_Delete);

@@ -339,8 +339,7 @@ Rectangle {
         }
         if (mrDots.ciText || mrDots.mergeText)
             parts.push([mrDots.ciText, mrDots.mergeText].filter(s => s.length > 0).join(" · "));
-        const moveHint = factsLoader.item ? factsLoader.item["moveHint"] : "";
-        if (moveHint) parts.push(moveHint);
+        if (card._facts && card._facts.moveHint) parts.push(card._facts.moveHint);
         const labels = card.task.labels || [];
         if (labels.length > 2) parts.push(labels.slice(2).map(l => l.id).join(", "));
         if (localMarks.tip.length > 0) parts.push(localMarks.tip);
@@ -517,7 +516,8 @@ Rectangle {
             && (card._ticket.details.kind === "mr" || card._ticket.details.kind === "pr"))
     readonly property var _mr: mrDots.mr
     readonly property string _scheduleMore: dueT.visible && !card._sameDates ? schedT.caption : ""
-    readonly property Item _ciChip: factsLoader.item ? factsLoader.item["ciAction"] : null
+    readonly property CardFacts _facts: factsLoader.item as CardFacts
+    readonly property Item _ciChip: card._facts ? card._facts.ciAction : null
     readonly property bool _hasFacts: card._scheduleMore.length > 0 || card._prState.length > 0 || card._ci.length > 0
         || (!card._timing && card._tracked > 0)
         || !!(card.task && card.task.recurrence && String(card.task.recurrence).length > 0)
@@ -1199,9 +1199,9 @@ Rectangle {
                     readonly property bool requested: card.detailsOpen || card._restLine === "failed"
                     onRequestedChanged: if (factsLoader.requested) factsLoader.active = true
                     visible: card.detailsOpen ? card._hasFacts : card._restLine === "failed"
-                    sourceComponent: detailsCol.factsBody
+                    sourceComponent: CardFacts {}
                 }
-                readonly property Component factsBody: Flow {
+                component CardFacts: Flow {
                     id: metaFlow
                     readonly property alias ciAction: ciChip
                     readonly property string moveHint: moveChip.visible ? moveChip.tip : ""
@@ -1315,12 +1315,12 @@ Rectangle {
                             const n = card.task ? (card.task.prNumber || 0) : 0;
                             return n > 0 ? "#" + n : "";
                         }
-                        readonly property string state: String(card._mr.state || prT.prState)
+                        readonly property string reviewState: String(card._mr.state || prT.prState)
                         // "!481" once: the key line already says it on an
                         // MR card; then only merged / closed is left to say.
                         readonly property bool refShown: prT.ref.length > 0 && keyT.fullKey === prT.ref
-                        readonly property string stateText: prT.state === "merged" || prT.state === "closed"
-                                                            ? I18n.t("mr.state." + prT.state) : ""
+                        readonly property string stateText: prT.reviewState === "merged" || prT.reviewState === "closed"
+                                                            ? I18n.t("mr.state." + prT.reviewState) : ""
                         visible: Workspace.cardField("branchPr") && card.detailsOpen && text.length > 0
                         text: prT.ref.length === 0 ? ""
                             : prT.refShown ? prT.stateText

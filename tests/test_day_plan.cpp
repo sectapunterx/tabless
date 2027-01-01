@@ -61,6 +61,41 @@ TEST(DayPlan, OverlapsAreNamedAndCountedOnce) {
   EXPECT_EQ(d.load.tasks, 60) << "the hour under the meeting is not counted twice";
 }
 
+TEST(DayPlan, OrderedOverlapsAcrossMidnightAndSlotSearchShareTheSameFreeTime) {
+  auto night = meeting("deploy", 23.5, 1.5);
+  night.date = kDay.addDays(-1);
+  night.endDate = kDay;
+  auto optional = meeting("info", 0.5, 2.75);
+  optional.transparency = QStringLiteral("TRANSPARENT");
+  const QVector<EventIn> events{meeting("first", 0.25, 1.25), optional, night, meeting("second", 0.25, 1.25), meeting("next", 1.25, 2)};
+  const QVector<TaskIn> tasks{task("task", 1, 45)};
+  const auto day = buildDay(kDay, kNoon, events, tasks, 0, 4, true, {2.5, 3});
+  ASSERT_EQ(day.blocks.size(), 6);
+  const auto& overnight = day.blocks.at(0);
+  EXPECT_TRUE(overnight.fromPrevDay);
+  EXPECT_DOUBLE_EQ(overnight.realStart, 23.5);
+  EXPECT_DOUBLE_EQ(overnight.start, 0);
+  EXPECT_DOUBLE_EQ(overnight.end, 1.5);
+  EXPECT_EQ(overnight.overlapsWith, QStringList({"first", "second", "task", "next"}));
+  EXPECT_EQ(day.blocks.at(1).overlapsWith, QStringList({"deploy", "second", "task"}));
+  EXPECT_EQ(day.blocks.at(2).overlapsWith, QStringList({"deploy", "first", "task"}));
+  EXPECT_TRUE(day.blocks.at(3).overlapsWith.isEmpty());
+  EXPECT_EQ(day.blocks.at(4).overlapsWith, QStringList({"deploy", "first", "second", "next"}));
+  EXPECT_EQ(day.blocks.at(5).overlapsWith, QStringList({"deploy", "task"}));
+
+  const auto slotsOnly = buildDay(kDay, kNoon, events, tasks, 0, 4, true, {2.5, 3}, 30, heap::plan::OverlapNames::Omit);
+  EXPECT_EQ(slotsOnly.load.free, 90);
+  ASSERT_EQ(day.free.size(), 2);
+  ASSERT_EQ(slotsOnly.free.size(), day.free.size());
+  for(qsizetype i = 0; i < day.free.size(); ++i) {
+    EXPECT_DOUBLE_EQ(slotsOnly.free.at(i).start, day.free.at(i).start);
+    EXPECT_DOUBLE_EQ(slotsOnly.free.at(i).end, day.free.at(i).end);
+  }
+  for(const auto& block : slotsOnly.blocks) {
+    EXPECT_TRUE(block.overlapsWith.isEmpty());
+  }
+}
+
 TEST(DayPlan, ATaskWithItsOwnBlockIsDrawnOnce) {
   EventIn focus = meeting("focus-1", 15, 16);
   focus.type = QStringLiteral("focus");

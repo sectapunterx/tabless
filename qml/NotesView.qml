@@ -107,6 +107,7 @@ Item {
     // way back (IDIOT-KNOW-7).
     onVisibleChanged: {
         if (visible) return;
+        if (root._loadedOnce) root._flushPending();
         if (root._loadedOnce && root._noteShown && root._loadedProfileId === AppController.activeProfileId
                 && root._loadedNoteId === AppController.activeNoteId) root._rememberCaret();
         if (requestedFilter.length === 0) notesList.setFilter("");
@@ -189,7 +190,19 @@ Item {
     // note's links out of Tabless.
     property var  _taskRefs: []
     property var  _taskLinks: []
-    NoteWebLinks { id: webLinks; objectName: "note-web-links" }
+    NoteWebLinks {
+        id: webLinks
+        objectName: "note-web-links"
+        onBusyChanged: if (!busy) root._resolveTaskRefs()
+    }
+    function _resolveTaskRefs() {
+        const keys = webLinks.taskKeys;
+        // The worker extracts spelling only. Resolve titles, status and
+        // ambiguous external IDs against the current profile on the UI thread.
+        root._taskRefs = keys.length && root._noteShown
+                && root._loadedProfileId === AppController.activeProfileId
+                && root._loadedNoteId === AppController.activeNoteId ? AppController.noteTaskTargets(keys) : [];
+    }
     readonly property var _external: webLinks.rows
     // Something to list beside the note (or under it, when narrow).
     readonly property bool _hasBacklinks: root._incoming.length > 0 || root._taskLinks.length > 0
@@ -219,9 +232,10 @@ Item {
             root._taskLinks = AppController.tasksLinkingToNote(AppController.activeNoteId);
             root._incomingDirty = false;
         }
-        root._taskRefs = AppController.noteTaskRefs(snap);
         webLinks.update(root._loadedProfileId, root._loadedNoteId, snap,
                         root.viewMode === "live" && root._blocks ? root._blocks.document : mdDocument);
+        // The same body can be refreshed after a linked task changed.
+        if (!webLinks.busy || !webLinks.taskKeys.length) root._resolveTaskRefs();
     }
     // How each [[target]] reads in the drawn note: a task chip, "no such".
     property var _wiki: ({})
@@ -361,22 +375,23 @@ Item {
     // one Ctrl+Z after a table you did not want leaves the plain paste
     // (review 2026-10-19). Ctrl+Shift+V is "paste as plain text" outright.
     function pasteBlock() {
-        if (!root._noteShown || root.viewMode === "live" || editor.readOnly) return false;
-        mdEditor.setSelection(editor.selectionStart, editor.selectionEnd);
-        if (mdEditor.pasteLog(AppController.clipboardPlainText())) return true;
-        const md = AppController.clipboardTableMarkdown();
-        if (!md.length || mdEditor.insideFence()) return false;
-        const plain = AppController.clipboardPlainText();
-        if (plain.length) {
-            const s = editor.selectionStart, e = editor.selectionEnd;
-            const before = editor.length;
-            mdEditor.setSelection(s, e);
-            mdEditor.paste(plain);
-            // What went in, as the document took it (line breaks and all).
-            editor.select(s, s + editor.length - before + (e - s));
+        if (!root._noteShown || root.viewMode === "live" || editor.readOnly || editor.inputMethodComposing) return false;
+        const paste = AppController.clipboardNotePaste();
+        if (!paste.text && !paste.table) return false;
+        const start = editor.selectionStart, end = editor.selectionEnd;
+        mdEditor.setSelection(start, end);
+        if (mdEditor.pasteLog(paste.text)) return true;
+        const table = !!paste.table && !mdEditor.insideFence();
+        if (paste.text) {
+            // Replace the selection literally, including a URL. Use the actual
+            // inserted length because Qt folds a CRLF into one document position.
+            const tail = editor.length - end;
+            mdEditor.replaceRange(start, end, paste.text);
+            if (table) editor.select(start, editor.length - tail);
+            else editor.cursorPosition = editor.length - tail;
         }
-        root.insertTableMarkdown(md);
-        return true;
+        if (table) root.insertTableMarkdown(paste.table);
+        return table || !!paste.text;
     }
     function insertTableMarkdown(md: string) {
         const s = editor.selectionStart, e = editor.selectionEnd;
@@ -4051,8 +4066,8 @@ Item {
     }
 
     // A pending edit is only in the editor until the 250 ms debounce fires.
-    // Main.qml swaps views through a Loader, so this item is destroyed on
-    // every view switch — without a flush the last keystrokes are lost.
+    // Switching away keeps the editor alive. Commit to its owner before
+    // the next view or profile can issue its own edits.
     function _flushPending() {
         if (root._taskPane) root._taskPane.flush();
         if (root._blocks) root._blocks.flush();

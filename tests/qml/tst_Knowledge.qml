@@ -248,6 +248,12 @@ TestCase {
         AppController.setNoteBody(noteId, "about " + draft.id);
         verify(AppController.notesMentioningTask(draft.id).some((n) => n.id === noteId));
         compare(AppController.noteTaskRefs("about " + draft.id)[0].id, draft.id);
+        const row = "note-task-" + draft.id;
+        tryVerify(() => !!findChild(nv, row));
+        let opened = "";
+        nv.taskRequested.connect(id => { opened = id; });
+        findChild(nv, row).activated();
+        compare(opened, draft.id);
         AppController.deleteTask(draft.id);
         AppController.deleteNote(noteId);
     }

@@ -1,6 +1,7 @@
 #include "markdown/MdHtml.h"
 #include "markdown/MdParser.h"
 #include "markdown/NoteWebLinks.h"
+#include "notes/NoteLinks.h"
 
 #include <QHash>
 #include <QThread>
@@ -59,8 +60,12 @@ void NoteWebLinks::update(const QString& profile, const QString& note, const QSt
   m_profile = profile;
   m_note = note;
   // Avoid launching a worker for ordinary short notes. Leave larger scans to the worker.
-  m_source = source.size() <= 16384 && !mayHaveWebLinks(source) ? QString{} : source;
+  const bool skip = source.size() <= 16384 && !mayHaveWebLinks(source) && !mayHaveTaskReferences(source);
+  m_source = skip ? QString{} : source;
   m_cached = {};
+  if(switching || m_source.isEmpty()) {
+    setTaskKeys({});
+  }
   if(switching || (m_source.isEmpty() && !m_links.isEmpty())) {
     m_links.clear();
     m_matches.clear();
@@ -86,18 +91,29 @@ void NoteWebLinks::update(const QString& profile, const QString& note, const QSt
 
 void NoteWebLinks::start() {
   const auto revision = m_revision;
-  const auto result = std::make_shared<QVector<WebLink>>();
-  auto* worker = QThread::create([result, cached = std::exchange(m_cached, {}), source = m_source]() {
-    if(cached.isValid()) {
-      *result = collect(cached);
-    } else if(mayHaveWebLinks(source)) {
-      *result = collect(heap::md::parse(source));
+
+  struct Result {
+    QVector<WebLink> links;
+    QStringList keys;
+  };
+
+  const auto result = std::make_shared<Result>();
+  auto* worker = QThread::create([result, cached = std::exchange(m_cached, {}), source = m_source]() mutable {
+    if(cached.isValid() || mayHaveWebLinks(source)) {
+      if(!cached.isValid()) {
+        cached = heap::md::parse(source);
+      }
+      result->links = collect(cached);
     }
+    result->keys = taskReferences(source, cached);
   });
   connect(worker, &QThread::finished, worker, &QObject::deleteLater);
   connect(worker, &QThread::finished, this, [this, revision, result]() {
-    if(m_revision == revision && m_links != *result) {
-      m_links = std::move(*result);
+    if(m_revision == revision) {
+      setTaskKeys(std::move(result->keys));
+    }
+    if(m_revision == revision && m_links != result->links) {
+      m_links = std::move(result->links);
       if(total() <= pageSize() && !m_filter.isEmpty()) {
         m_filter.clear();
         emit filterChanged();
@@ -112,6 +128,13 @@ void NoteWebLinks::start() {
     emit busyChanged();
   });
   worker->start(QThread::LowPriority);
+}
+
+void NoteWebLinks::setTaskKeys(QStringList keys) {
+  if(keys != m_taskKeys) {
+    m_taskKeys = std::move(keys);
+    emit taskKeysChanged();
+  }
 }
 
 void NoteWebLinks::setFilter(const QString& text) {

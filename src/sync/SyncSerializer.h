@@ -34,6 +34,10 @@ class SyncSerializer {
   static QVector<CalEvent> deserializeEvents(const QByteArray& json);
 
   // ── Building blocks (exposed for reuse / testing) ──
+  // The merge already has JSON objects. Use the same field projection and validation
+  // as the files without generating and parsing an intermediate UTF-8 document.
+  static QJsonObject profileToJson(const Profile& p);
+  static std::optional<Profile> profileFromJson(QJsonObject root);
   static QJsonObject taskToJson(const Task& t);
   static Task taskFromJson(const QJsonObject& o);
   static QJsonObject personToJson(const Person& p);

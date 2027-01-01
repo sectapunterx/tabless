@@ -4,12 +4,13 @@
 
 #include <QObject>
 #include <QQmlEngine>
+#include <QStringList>
 #include <QVariantList>
 
 namespace heap::notes {
 
-// A view over all web links in one note. Only a page crosses into QML.
-// Read the same Markdown tree as the editor, including reference links.
+// One scan of a note's Markdown for web links and task keys. Only a page
+// of URLs crosses into QML. Task addresses are resolved against live profiles.
 class NoteWebLinks : public QObject {
   Q_OBJECT
   QML_ELEMENT
@@ -20,6 +21,7 @@ class NoteWebLinks : public QObject {
   Q_PROPERTY(int pageSize READ pageSize CONSTANT)
   Q_PROPERTY(QString filter READ filter WRITE setFilter NOTIFY filterChanged)
   Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+  Q_PROPERTY(QStringList taskKeys READ taskKeys NOTIFY taskKeysChanged)
 
  public:
   explicit NoteWebLinks(QObject* parent = nullptr) : QObject(parent) {
@@ -55,12 +57,17 @@ class NoteWebLinks : public QObject {
     return m_busy;
   }
 
+  QStringList taskKeys() const {
+    return m_taskKeys;
+  }
+
   void setFilter(const QString& text);
 
  signals:
   void changed();
   void filterChanged();
   void busyChanged();
+  void taskKeysChanged();
 
  private:
   struct WebLink {
@@ -73,6 +80,7 @@ class NoteWebLinks : public QObject {
   static QVector<WebLink> collect(const heap::md::MdAst& ast);
   void start();
   void refresh();
+  void setTaskKeys(QStringList keys);
 
   // Keep the latest request only. An in-flight job holds its own immutable
   // source or shared AST, never a pointer back into a live editor.
@@ -82,6 +90,7 @@ class NoteWebLinks : public QObject {
   heap::md::MdAst m_cached;
   QString m_filter;
   QVector<WebLink> m_links;
+  QStringList m_taskKeys;
   QVector<int> m_matches;
   quint64 m_revision = 0;
   bool m_busy = false;

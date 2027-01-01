@@ -13,12 +13,17 @@ class TaskNoteSearch : public QObject {
  public:
   using QObject::QObject;
   ~TaskNoteSearch() override;
-  Q_INVOKABLE void search(TaskModel* tasks, const QString& profile, const QString& query);
+  Q_INVOKABLE void search(TaskModel* tasks, const QString& profile, const QString& query, bool countOnly);
   Q_INVOKABLE void cancel();
 
  signals:
-  void ready(const QVariantList& rows);
+  void ready(const QVariantList& rows, int count);
 
  private:
-  QFutureWatcher<QVariantList>* m_current = nullptr;
+  struct Result {
+    QVariantList rows;
+    int count = 0;
+  };
+
+  QFutureWatcher<Result>* m_current = nullptr;
 };

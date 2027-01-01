@@ -14,6 +14,8 @@ Item {
     id: root
 
     property bool activeView: true
+    property date anchorDate: AppController.selectedDate
+    property date filterDay: AppController.today
     property string searchText: ""
     property string sourceWarning: ""
     property string emptyAction: ""
@@ -524,7 +526,7 @@ Item {
         // Any column of the Done kind, not only "done" (IDIOT-CAL-4).
         if (AppController.statusCategory(t.status) === "done") return false;
         // Clauses filter structurally, leftover words stay a substring test.
-        if (!Search.accepts(AppController, root.searchText, root.taskRev + ":" + AppController.today, t)) return false;
+        if (!Search.accepts(AppController, root.searchText, root.taskRev + ":" + root.filterDay, t)) return false;
         let any = false;
         for (const k in root.prioritiesFilter) if (root.prioritiesFilter[k]) { any = true; break; }
         if (any && !root.prioritiesFilter[t.priority]) return false;
@@ -551,11 +553,11 @@ Item {
         function onModelReset()   { eventTick.bump() }
     }
 
-    // Declarative binding: re-evaluates on AppController.selectedDate and
-    // Theme.weekStart changes — no manual Connections needed.
-    property var weekStart: root.dayZoom
-        ? new Date(AppController.selectedDate.getFullYear(), AppController.selectedDate.getMonth(), AppController.selectedDate.getDate())
-        : startOfWeek(AppController.selectedDate)
+    // A typed date stays equal when the cursor moves within this week.
+    // Changing the selected column alone must not expand events again.
+    readonly property date weekStart: root.dayZoom
+        ? new Date(root.anchorDate.getFullYear(), root.anchorDate.getMonth(), root.anchorDate.getDate())
+        : startOfWeek(root.anchorDate)
 
     // Every event in the model, in the shape Segments.js reads. Its own
     // binding rather than a local inside buildDays(), because the all-day strip
@@ -1576,8 +1578,8 @@ Item {
                         y: 0
                         width: root.dayZoom ? headerBand.width : gridHost.dayW
                         height: headerBand.height
-                        readonly property bool isToday: root.isSameDay(modelData.date, AppController.today)
-                        readonly property bool selectedDay: root.isSameDay(modelData.date, AppController.selectedDate)
+                        readonly property bool isToday: root.isSameDay(modelData.date, root.filterDay)
+                        readonly property bool selectedDay: root.isSameDay(modelData.date, root.anchorDate)
                         // The cursor on a day with nothing on it (APP-276).
                         FocusRing {
                             objectName: "week-cursor-day"
@@ -2090,7 +2092,7 @@ Item {
                             y: 0
                             width: gridHost.dayW
                             height: (root.hoursEnd - root.hoursStart) * root.hourH
-                            readonly property bool isToday: root.isSameDay(modelData.date, AppController.today)
+                            readonly property bool isToday: root.isSameDay(modelData.date, root.filterDay)
 
                             // Hairline columns (H2/Q-Calendar); the bold
                             // style tints today's column, the quiet one not.

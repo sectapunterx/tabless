@@ -65,13 +65,30 @@ Item {
     // What the shell's keys act on (step, moves): the grid on screen.
     readonly property var calendarView: root.zoom === "month" ? monthLoader.item : gridLoader.item
     function step(dir) { if (root.calendarView) root.calendarView.step(dir); }
+    // Keep each visited grid and its scroll position, but only give new
+    // dates and filters to the grid in use. In particular leaving Day for
+    // Month must not build seven days in the hidden grid.
+    readonly property var _inputs: ({
+        zoom: root.zoom, date: AppController.selectedDate, today: AppController.today,
+        search: root.searchText, priorities: root.prioritiesFilter,
+        archived: root.showArchived, layers: Theme.calendarLayers
+    })
+    property bool _ready: false
     function _activateZoom() {
-        if (root.zoom === "month") monthLoader.active = true;
-        else gridLoader.active = true;
+        const loader = root._inputs.zoom === "month" ? monthLoader : gridLoader;
+        if (loader.inputs !== root._inputs) loader.inputs = root._inputs;
+        if (!loader.active) loader.active = true;
     }
-    onZoomChanged: { tray.armedId = ""; tray.cancelDrag(); root._activateZoom(); }
-    Component.onCompleted: root._activateZoom()
-    onActiveViewChanged: if (!activeView) tray.armedId = ""
+    on_InputsChanged: if (root._ready && root.activeView) root._activateZoom()
+    onZoomChanged: { tray.armedId = ""; tray.cancelDrag(); }
+    Component.onCompleted: {
+        root._ready = true;
+        root._activateZoom();
+    }
+    onActiveViewChanged: {
+        if (!activeView) tray.armedId = "";
+        else if (root._ready) root._activateZoom();
+    }
     Connections {
         target: AppController
         function onActiveProfileChanged() { tray.armedId = ""; }
@@ -332,6 +349,7 @@ Item {
                 Layout.fillHeight: true
                 Loader {
                     id: gridLoader
+                    property var inputs
                     anchors.fill: parent
                     active: false
                     visible: root.zoom !== "month"
@@ -339,6 +357,7 @@ Item {
                 }
                 Loader {
                     id: monthLoader
+                    property var inputs
                     anchors.fill: parent
                     active: false
                     visible: root.zoom === "month"
@@ -378,11 +397,13 @@ Item {
         WeekView {
             activeView: root.activeView && root.zoom !== "month"
             chrome: false
-            zoom: root.zoom === "day" ? "day" : "week"
-            searchText: root.searchText
-            prioritiesFilter: root.prioritiesFilter
-            showArchived: root.showArchived
-            layers: Theme.calendarLayers
+            zoom: gridLoader.inputs.zoom
+            anchorDate: gridLoader.inputs.date
+            filterDay: gridLoader.inputs.today
+            searchText: gridLoader.inputs.search
+            prioritiesFilter: gridLoader.inputs.priorities
+            showArchived: gridLoader.inputs.archived
+            layers: gridLoader.inputs.layers
             sourceWarning: root.sourceNotice ? root.sourceNotice.text : ""
             emptyAction: root.emptyAction
             onEmptyActionRequested: showLayers => root.useEmptyAction(showLayers)
@@ -405,10 +426,12 @@ Item {
         MonthView {
             activeView: root.activeView && root.zoom === "month"
             chrome: false
-            searchText: root.searchText
-            prioritiesFilter: root.prioritiesFilter
-            showArchived: root.showArchived
-            layers: Theme.calendarLayers
+            anchorDate: monthLoader.inputs.date
+            filterDay: monthLoader.inputs.today
+            searchText: monthLoader.inputs.search
+            prioritiesFilter: monthLoader.inputs.priorities
+            showArchived: monthLoader.inputs.archived
+            layers: monthLoader.inputs.layers
             sourceWarning: root.sourceNotice ? root.sourceNotice.text : ""
             emptyAction: root.emptyAction
             onEmptyActionRequested: showLayers => root.useEmptyAction(showLayers)

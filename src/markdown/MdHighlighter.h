@@ -4,6 +4,7 @@
 
 #include <QFont>
 #include <QHash>
+#include <QMap>
 #include <QPointer>
 #include <qqmlregistration.h>
 #include <QQuickTextDocument>
@@ -179,6 +180,9 @@ class MdHighlighter : public QSyntaxHighlighter {
   //   image: at, src, alt (a line that is only ![alt](src))
   Q_INVOKABLE static QVariantList decorations(const QString& text, const QVariantMap& ticketTitles = {});
   Q_INVOKABLE QVariantList viewportDecorations(qreal viewportY, qreal viewportHeight, const QVariantList& extraPositions = {});
+  // Ordinary fenced blocks in a viewport carry positions, not a second
+  // copy of the entire block. Read their contents only on Copy.
+  Q_INVOKABLE QString fencedCode(int start) const;
 
   // What a click at pos opens, in MdView's link form: "heap://task/<id>",
   // "heap://note/<target>", "heap://fn/<id>", "heap://tag/<t>",
@@ -340,6 +344,9 @@ class MdHighlighter : public QSyntaxHighlighter {
   // or the whole of revealMoved (m_textSteady), which edits no text.
   mutable QPair<int, int> m_tableUnit{-1, -1};
   mutable int m_tableUnitRevision = -1;
+  // Opening position -> closing position (-1 for an unterminated block).
+  // Only visited fences are indexed. Scrolling inside one reuses both ends.
+  QMap<int, int> m_fenceEnds;
   bool m_textSteady = false;
   bool m_inRevealMoved = false;
   bool m_lookPending = false;

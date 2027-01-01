@@ -906,13 +906,16 @@ TEST_F(StorageSafety, AnUnknownViewLandsOnTodayAndIsNeverPersisted) {
 
 TEST_F(StorageSafety, AutoArchiveReachesInactiveProfiles) {
   const QDateTime old = QDateTime::currentDateTime().addDays(-30);
-  writeRaw(statePath(), stateDoc({profileJson("a", {taskJson("A-1", "todo")}), profileJson("b", {taskJson("B-1", "done", old)})}, "a"));
+  const auto pending = profileJson("b", {taskJson("B-1", "done", old), taskJson("B-2", "todo", old), taskJson("B-3", "done", old)});
+  writeRaw(statePath(), stateDoc({profileJson("a", {taskJson("A-1", "todo")}), pending}, "a"));
   AppController app;
   QMetaObject::invokeMethod(&app, "runAutomation");
   app.setActiveProfileId(QStringLiteral("b"));
-  const int row = app.tasks()->indexOfId(QStringLiteral("B-1"));
-  ASSERT_GE(row, 0);
-  EXPECT_TRUE(app.tasks()->items().at(row).archived);
+  for(const auto& id : {QStringLiteral("B-1"), QStringLiteral("B-2"), QStringLiteral("B-3")}) {
+    const int row = app.tasks()->indexOfId(id);
+    ASSERT_GE(row, 0);
+    EXPECT_EQ(app.tasks()->items().at(row).archived, id != QStringLiteral("B-2"));
+  }
 }
 
 // ── PLAT-20: a person keeps a name ──

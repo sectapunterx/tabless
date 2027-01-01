@@ -95,6 +95,53 @@ TestCase {
         compare(timer.running, false);
     }
 
+    function test_only_the_grid_in_use_follows_dates_and_filters() {
+        const lens = makeLens("day");
+        const grid = lens.calendarView;
+        const dayRows = grid.days;
+        lens.zoom = "month";
+        const month = lens.calendarView;
+        verify(month && month !== grid);
+        const later = new Date(2031, 5, 18);
+        AppController.selectedDate = later;
+        lens.searchText = "api";
+        lens.showArchived = true;
+        verify(sameDay(month.anchorDate, later));
+        compare(month.searchText, "api");
+        compare(grid.zoom, "day");
+        compare(grid.searchText, "");
+        verify(grid.days === dayRows, "the hidden day never expanded to a week");
+
+        const monthRows = month.cells;
+        lens.zoom = "week";
+        compare(lens.calendarView, grid);
+        verify(grid.days.some(d => sameDay(d.date, later)));
+        compare(grid.searchText, "api");
+        verify(grid.showArchived);
+        const weekRows = grid.days;
+        AppController.selectedDate = new Date(2031, 5, 19);
+        verify(grid.days === weekRows, "moving within a week reuses its events");
+        AppController.selectedDate = tc.wed;
+        lens.searchText = "";
+        verify(grid.days.some(d => sameDay(d.date, tc.wed)));
+        verify(month.cells === monthRows);
+        compare(month.searchText, "api");
+
+        lens.activeView = false;
+        const previous = grid.days;
+        AppController.selectedDate = AppController.today;
+        lens.zoom = "month";
+        lens.showArchived = false;
+        verify(grid.days === previous);
+        verify(month.cells === monthRows);
+        lens.activeView = true;
+        compare(lens.calendarView, month);
+        verify(sameDay(month.anchorDate, AppController.today));
+        verify(month.cells.some(c => sameDay(c.date, AppController.today)));
+        compare(month.searchText, "");
+        verify(!month.showArchived);
+    }
+
     function test_the_zoom_is_one_grid_at_one_or_seven_days() {
         const lens = makeLens("day");
         compare(lens.calendarView.days.length, 1, "the day zoom is the selected day alone");

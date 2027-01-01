@@ -209,7 +209,7 @@ QJsonObject profileForMerge(Profile profile) {
       }
     }
   }
-  return toJsonObj(portableProfile(profile));
+  return SyncSerializer::profileToJson(withoutRunningTimers(std::move(profile)));
 }
 
 bool hasTask(const SyncStateBundle& bundle, const QString& profileId, const QString& taskId) {
@@ -263,7 +263,7 @@ bool restoreRunningTimers(const Profile& source,
 }
 
 bool decodeProfile(const QJsonObject& json, SyncStateBundle& bundle, QString* error) {
-  auto p = SyncSerializer::deserializeProfile(QJsonDocument(json).toJson(QJsonDocument::Compact));
+  auto p = SyncSerializer::profileFromJson(json);
   if(!p || p->id.isEmpty() || !json.value("tasks").isArray() || !json.value("statuses").isArray() || !json.value("people").isArray()) {
     return fail(error, QStringLiteral("Incomplete or unsupported profile in the sync repository"));
   }
@@ -793,7 +793,7 @@ bool copyAttachments(const SyncStateBundle& local, const GitSyncOptions& options
 bool saveSyncBase(const QString& baseDir, const SyncStateBundle& bundle, QString* error) {
   QJsonArray profiles;
   for(const Profile& p : bundle.profiles) {
-    profiles.append(toJsonObj(portableProfile(p)));
+    profiles.append(SyncSerializer::profileToJson(withoutRunningTimers(p)));
   }
   QJsonObject base{{"profiles", profiles}, {"events", state::eventsToJson(bundle.events)}};
   if(!bundle.profileAliases.isEmpty()) {
@@ -991,7 +991,7 @@ BundleMergeResult mergeBundles(const SyncStateBundle& ancestor,
   QMap<QString, Profile> profiles;
   const auto items = merged.merged.value("profiles").toArray();
   for(const auto& item : items) {
-    auto p = SyncSerializer::deserializeProfile(QJsonDocument(item.toObject()).toJson(QJsonDocument::Compact));
+    auto p = SyncSerializer::profileFromJson(item.toObject());
     if(!p || p->id.isEmpty() || profiles.contains(p->id)) {
       out.error = QStringLiteral("The merged profile is incomplete");
       return out;

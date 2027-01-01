@@ -7226,13 +7226,12 @@ void AppController::doNotDisturbFor(int minutes, const QDateTime& now) {
   setAppSettingsJson(QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(s)).toJson(QJsonDocument::Compact)));
 }
 
-QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const {
-  QVariantMap out;
-  const QDateTime now = QDateTime::currentDateTime();
-  const QVector<heap::plan::EventIn> events = dayEvents(m_events.items(), date, m_activeProfileId);
+namespace {
 
-  // The tasks: this profile's, or every profile's with its name.
-  struct Src {
+// The picker and Today must agree on reservations. Only the full view needs
+// the other lists (in progress, deadlines, unfinished work) and their labels.
+struct TodayRows {
+  struct Source {
     const Task* task;
     QString profileName;
     bool own;
@@ -7241,58 +7240,84 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     bool waiting;
   };
 
-  QVector<Src> all;
-  all.reserve(m_tasks.items().size());
+  QVector<Source> all;
+  QHash<QString, QString> colors;
+};
+
+QVector<heap::plan::TaskIn> dayReservations(const QDate& date,
+                                            const QVector<Task>& activeTasks,
+                                            const QVariantList& activeStatuses,
+                                            const QString& activeProfile,
+                                            const QVector<Profile>& profiles,
+                                            bool allProfiles,
+                                            int fallbackMinutes,
+                                            TodayRows* rows = nullptr) {
+  QVector<heap::plan::TaskIn> timed;
+  if(rows) {
+    rows->all.reserve(activeTasks.size());
+  }
   const auto appendProfile = [&](const QVector<Task>& tasks, const QVariantList& statuses, const QString& name, const QString& id) {
-    const auto stages = heap::board::columnStages(statuses);
+    const auto stages = rows ? heap::board::columnStages(statuses) : QHash<QString, heap::board::ColumnStage>{};
     std::optional<QSet<QString>> blocked;
     for(const Task& t : tasks) {
-      const auto stage = heap::board::stageFor(stages, t.status);
-      if(stage.doing && !blocked) {
-        blocked = heap::query::openlyBlockedIds(tasks, [&](const Task& item) {
-          return heap::board::stageFor(stages, item.status).category == QLatin1String("done");
-        });
+      if(rows) {
+        const auto stage = heap::board::stageFor(stages, t.status);
+        if(stage.doing && !blocked) {
+          blocked = heap::query::openlyBlockedIds(tasks, [&](const Task& item) {
+            return heap::board::stageFor(stages, item.status).category == QLatin1String("done");
+          });
+        }
+        const bool waiting = stage.doing && (t.someday || stage.category == QLatin1String("blocked") || blocked->contains(t.id));
+        rows->all.append({&t, name, id.isEmpty(), id, stage, waiting});
       }
-      const bool waiting = stage.doing && (t.someday || stage.category == QLatin1String("blocked") || blocked->contains(t.id));
-      all.append({&t, name, id.isEmpty(), id, stage, waiting});
-    }
-  };
-  appendProfile(m_tasks.items(), m_statuses, {}, {});
-  QHash<QString, QString> colorOf;
-  if(allProfiles) {
-    for(const Profile& p : m_profiles) {
-      if(p.id == m_activeProfileId) {
+      if(t.archived || !t.scheduledHasTime) {
         continue;
       }
-      colorOf.insert(p.id, p.color);
+      const auto scheduled = heap::local::displayScheduledAt(t);
+      if(scheduled.date() != date) {
+        continue;
+      }
+      heap::plan::TaskIn in;
+      in.id = t.id;
+      in.profileId = id;
+      in.scheduledAt = scheduled;
+      const int minutes = heap::integrations::planMinutes(t);
+      in.minutes = minutes > 0 ? minutes : fallbackMinutes;
+      if(rows) {
+        in.ticketKey = displayTicketKey(t);
+        in.title = t.title;
+        in.status = t.status;
+        in.category = rows->all.constLast().stage.category;
+        in.profileName = name;
+      }
+      timed.append(std::move(in));
+    }
+  };
+  appendProfile(activeTasks, activeStatuses, {}, {});
+  if(allProfiles) {
+    for(const Profile& p : profiles) {
+      if(p.id == activeProfile) {
+        continue;
+      }
+      if(rows) {
+        rows->colors.insert(p.id, p.color);
+      }
       appendProfile(p.tasks, p.statuses, p.name, p.id);
     }
   }
+  return timed;
+}
 
-  // Every profile's block is as long as its own profile draws it: its
-  // estimate, else the focus block length (F1-new-11). Another profile's
-  // used to fall back to a flat hour.
-  const int noEstimateMin = taskBlockMinutes(QString());
-  QVector<heap::plan::TaskIn> timed;
-  for(const Src& s : std::as_const(all)) {
-    const Task& t = *s.task;
-    const auto scheduled = heap::local::displayScheduledAt(t);
-    if(t.archived || !t.scheduledHasTime || scheduled.date() != date) {
-      continue;
-    }
-    heap::plan::TaskIn in;
-    in.id = t.id;
-    in.ticketKey = displayTicketKey(t);
-    in.title = t.title;
-    in.status = t.status;
-    in.category = s.stage.category;
-    in.scheduledAt = scheduled;
-    in.minutes = heap::integrations::planMinutes(t) > 0 ? heap::integrations::planMinutes(t) : noEstimateMin;
-    in.profileName = s.profileName;
-    in.profileId = s.profileId;
-    timed.append(in);
-  }
+}  // namespace
 
+QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const {
+  QVariantMap out;
+  const QDateTime now = QDateTime::currentDateTime();
+  const auto events = dayEvents(m_events.items(), date, m_activeProfileId);
+  TodayRows rows;
+  const auto timed =
+      dayReservations(date, m_tasks.items(), m_statuses, m_activeProfileId, m_profiles, allProfiles, taskBlockMinutes({}), &rows);
+  const auto& colorOf = rows.colors;
   const heap::plan::Day day = heap::plan::buildDay(date, now, events, timed, m_workdayStart, m_workdayEnd, isWorkDay(date), lunchSpan());
   out["date"] = day.date;
   out["workday"] = day.workday;
@@ -7354,7 +7379,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
   const int horizon = deadlineHorizon();
   int dueToday = 0;
   int undated = 0;
-  for(const Src& s : std::as_const(all)) {
+  for(const auto& s : std::as_const(rows.all)) {
     const Task& t = *s.task;
     const auto& cat = s.stage.category;
     if(t.archived || cat == QLatin1String("done")) {
@@ -10334,7 +10359,16 @@ QVector<QPair<double, double>> AppController::busySpans(const QDate& date,
       timed.append(in);
     }
   }
-  const heap::plan::Day day = heap::plan::buildDay(date, now, events, timed, m_workdayStart, m_workdayEnd, true);
+  const heap::plan::Day day = heap::plan::buildDay(date,
+                                                   now,
+                                                   events,
+                                                   timed,
+                                                   m_workdayStart,
+                                                   m_workdayEnd,
+                                                   true,
+                                                   {-1, -1},
+                                                   heap::plan::kDefaultGapMinutes,
+                                                   heap::plan::OverlapNames::Omit);
   QVector<QPair<double, double>> out;
   for(const heap::plan::Block& b : day.allDay) {
     if(b.busy) {
@@ -10398,13 +10432,25 @@ QVariantMap AppController::todaySlotChoices(
   // before rounding the actual start up so a block never starts in the past.
   const int first = qMax(qRound(start * 60), static_cast<int>(std::ceil(earliest * 60)));
   const int last = static_cast<int>(std::floor(end * 60 + 1e-8));
-  if(last <= first) {
+  if(last <= first || !isWorkDay(date)) {
     return {};
   }
-  const auto gaps = todayData(date, allProfiles).value("free").toList();
-  if(std::none_of(gaps.cbegin(), gaps.cend(), [&](const QVariant& value) {
-       const auto gap = value.toMap();
-       return first >= gap.value("start").toDouble() * 60 - 1e-8 && last <= gap.value("end").toDouble() * 60 + 1e-8;
+  const auto& tasks = m_tasks.items();
+  const int fallback = taskBlockMinutes({});
+  const auto timed = dayReservations(date, tasks, m_statuses, m_activeProfileId, m_profiles, allProfiles, fallback);
+  const auto gaps = heap::plan::buildDay(date,
+                                         now,
+                                         dayEvents(m_events.items(), date, m_activeProfileId),
+                                         timed,
+                                         m_workdayStart,
+                                         m_workdayEnd,
+                                         true,
+                                         lunchSpan(),
+                                         heap::plan::kDefaultGapMinutes,
+                                         heap::plan::OverlapNames::Omit)
+                        .free;
+  if(std::none_of(gaps.cbegin(), gaps.cend(), [&](const heap::plan::Gap& gap) {
+       return first >= gap.start * 60 - 1e-8 && last <= gap.end * 60 + 1e-8;
      })) {
     return {};
   }
@@ -10414,24 +10460,29 @@ QVariantMap AppController::todaySlotChoices(
     int total;
     int score;
     int releases;
-    QString priority;
+    heap::plan::WorkLeft work;
   };
 
   QVector<Pick> picks;
-  const auto& tasks = m_tasks.items();
-  const int fallback = taskBlockMinutes(QString());
+  QHash<QString, bool> done;
   const auto dependencies = heap::plan::Dependencies::build(tasks, m_statuses);
   for(int row = 0; row < tasks.size(); ++row) {
     const auto& task = tasks.at(row);
-    if((!requestedId.isEmpty() && task.id != requestedId) ||
+    if((!requestedId.isEmpty() && task.id != requestedId) || task.archived || task.someday || task.scheduledHasTime ||
+       task.scheduledAt.date() > date) {
+      continue;
+    }
+    if(!done.contains(task.status)) {
+      done.insert(task.status, statusCategory(task.status) == QLatin1String("done"));
+    }
+    if(done.value(task.status) ||
        (!contains.isEmpty() && !task.id.contains(contains, Qt::CaseInsensitive) && !task.title.contains(contains, Qt::CaseInsensitive) &&
-        !displayTicketKey(task).contains(contains, Qt::CaseInsensitive)) ||
-       task.archived || task.someday || task.scheduledHasTime || task.scheduledAt.date() > date ||
-       statusCategory(task.status) == QLatin1String("done")) {
+        !displayTicketKey(task).contains(contains, Qt::CaseInsensitive))) {
       continue;
     }
     const auto priority = heap::local::effectivePriority(task);
-    const int estimate = heap::plan::WorkLeft::forTask(task).remaining();
+    const auto work = heap::plan::WorkLeft::forTask(task);
+    const int estimate = work.remaining();
     const int total = estimate > 0 ? estimate : fallback;
     int score = std::min(3, heap::local::priorityRank(priority));
     // Keep an explicit choice possible, but put feasible work first. A
@@ -10447,15 +10498,22 @@ QVariantMap AppController::todaySlotChoices(
     if(!task.scheduledAt.isValid()) {
       score += 4;
     }
-    picks.append({row, total, score, dependencies.releases(task.id), priority});
+    picks.append({row, total, score, dependencies.releases(task.id), work});
   }
-  std::stable_sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) {
-    return a.score != b.score ? a.score < b.score : a.releases > b.releases;
+  // Only rank the requested page. The source row keeps equally good options
+  // in model order as the page grows or a filtered search is cleared.
+  const auto shown = std::min<qsizetype>(picks.size(), qMax(1, limit));
+  std::partial_sort(picks.begin(), picks.begin() + shown, picks.end(), [](const Pick& a, const Pick& b) {
+    if(a.score != b.score) {
+      return a.score < b.score;
+    }
+    return a.releases != b.releases ? a.releases > b.releases : a.row < b.row;
   });
   QVariantList out;
-  for(const auto& pick : std::as_const(picks)) {
+  out.reserve(shown);
+  for(qsizetype i = 0; i < shown; ++i) {
+    const auto& pick = picks.at(i);
     const auto& task = tasks.at(pick.row);
-    const auto work = heap::plan::WorkLeft::forTask(task);
     const auto blockers = dependencies.before.value(task.id);
     out.append(QVariantMap{{"id", task.id},
                            {"title", task.title},
@@ -10464,19 +10522,16 @@ QVariantMap AppController::todaySlotChoices(
                            {"day", date.toString(Qt::ISODate)},
                            {"first", first},
                            {"last", last},
-                           {"priority", pick.priority},
+                           {"priority", heap::local::effectivePriority(task)},
                            {"planned", task.scheduledAt.toString(Qt::ISODate)},
-                           {"estimate", work.estimate},
-                           {"logged", work.logged},
+                           {"estimate", pick.work.estimate},
+                           {"logged", pick.work.logged},
                            {"waiting", dependencies.waiting(task.id)},
                            {"blockers", blockers},
                            {"firstBlocker", blockers.isEmpty() ? QString() : displayKey(blockers.constFirst())},
                            {"releases", pick.releases},
                            {"total", pick.total},
                            {"minutes", qMin(pick.total, last - first)}});
-    if(out.size() >= qMax(1, limit)) {
-      break;
-    }
   }
   return {{"rows", out}, {"total", picks.size()}, {"more", out.size() < picks.size()}};
 }
@@ -19395,13 +19450,15 @@ void AppController::applyProfileToModels(const Profile& p) {
       columns.insert(v.toMap().value(QStringLiteral("id")).toString());
     }
     const QString first = p.statuses.constFirst().toMap().value(QStringLiteral("id")).toString();
-    for(Task& t : tasks) {
+    // Keep an unchanged list shared with the profile and any outstanding save.
+    for(qsizetype row = 0; row < tasks.size(); ++row) {
+      const auto& t = tasks.at(row);
       if(!columns.contains(t.status) && !builtIn.contains(t.status) && t.externalProvider.isEmpty() && !first.isEmpty()) {
-        t.status = first;
+        tasks[row].status = first;
       }
     }
   }
-  m_tasks.reset(tasks);
+  m_tasks.reset(std::move(tasks));
   m_foldedReviews.clear();
   // The reset dropped every "PR #n" the issues showed, and a coach mark
   // pointing at the last profile's card.
@@ -19432,12 +19489,13 @@ void AppController::applyProfileToModels(const Profile& p) {
   }
   // Notes saved before APP-1 kept "Untitled note" whatever they said; they
   // take the title their text suggests now. Saved with the next write.
-  for(Note& n : notes) {
+  for(qsizetype i = 0; i < notes.size(); ++i) {
+    const auto& n = notes.at(i);
     if(isPlaceholderNoteTitle(n.title)) {
       const QString t = titleFromBody(n.body);
-      if(!t.isEmpty() && heap::notes::backlinksTo(n.id, notes).isEmpty() &&
+      if(!t.isEmpty() && t != n.title && heap::notes::backlinksTo(n.id, notes).isEmpty() &&
          !IncomingNoteLinks{n.id, notes, *m_taskReadCache}.needsTitle(m_tasks.items(), p.docPages)) {
-        n.title = t;
+        notes[i].title = t;
       }
     }
   }
@@ -19446,7 +19504,7 @@ void AppController::applyProfileToModels(const Profile& p) {
     activeId.clear();
   }
   if(activeId.isEmpty() && !notes.isEmpty() && p.notesState.trimmed().isEmpty()) {
-    activeId = notes.first().id;
+    activeId = notes.constFirst().id;
   }
   m_activeNoteId = activeId;
   m_freshNoteId.clear();
@@ -23317,8 +23375,8 @@ void AppController::runAutomationAt(const QDateTime& now) {
     const auto& tasks = own ? m_tasks.items() : profile.tasks;
     QSet<QString> stuck;
     for(const auto& t : tasks) {
-      if(t.archived || t.someday || heap::local::displayScheduledAt(t).date() > today || !blocked.contains(t.status) ||
-         !t.statusChangedAt.isValid()) {
+      if(t.archived || t.someday || !blocked.contains(t.status) || !t.statusChangedAt.isValid() ||
+         heap::local::displayScheduledAt(t).date() > today) {
         continue;
       }
       if(t.statusChangedAt.daysTo(now) >= stuckDays) {
@@ -23360,14 +23418,16 @@ void AppController::runAutomationAt(const QDateTime& now) {
       dropFutureFocusBlocks(id);
       persistedAny = true;
     }
-    for(Profile& p : m_profiles) {
-      if(p.id == m_activeProfileId) {
+    for(qsizetype i = 0; i < m_profiles.size(); ++i) {
+      if(m_profiles.at(i).id == m_activeProfileId) {
         continue;
       }
-      const QHash<QString, int> theirs = archiveDaysByStatus(p.statuses, doneDays);
-      for(Task& t : p.tasks) {
-        if(archiveDue(t, theirs)) {
-          t.archived = true;
+      const auto theirs = archiveDaysByStatus(m_profiles.at(i).statuses, doneDays);
+      // The minute tick commonly overlaps a save or a Git sync snapshot. Only
+      // detach the affected profile's task list when an item really expires.
+      for(qsizetype row = 0; row < m_profiles.at(i).tasks.size(); ++row) {
+        if(archiveDue(m_profiles.at(i).tasks.at(row), theirs)) {
+          m_profiles[i].tasks[row].archived = true;
           persistedAny = true;
         }
       }
@@ -23444,7 +23504,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
     for(const Task& t : m_tasks.items()) {
       consider(m_activeProfileId, t);
     }
-    for(const Profile& p : m_profiles) {
+    for(const Profile& p : std::as_const(m_profiles)) {
       if(p.id != m_activeProfileId) {
         doneIds = heap::board::doneColumnIds(p.statuses);
         for(const Task& t : p.tasks) {
@@ -23522,7 +23582,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
     for(const Task& t : m_tasks.items()) {
       consider(m_activeProfileId, t);
     }
-    for(const Profile& p : m_profiles) {
+    for(const Profile& p : std::as_const(m_profiles)) {
       if(p.id != m_activeProfileId) {
         doneIds = heap::board::doneColumnIds(p.statuses);
         for(const Task& t : p.tasks) {
@@ -23584,7 +23644,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
     for(const Task& t : m_tasks.items()) {
       remind(m_activeProfileId, t);
     }
-    for(const Profile& p : m_profiles) {
+    for(const Profile& p : std::as_const(m_profiles)) {
       if(p.id != m_activeProfileId) {
         doneIds = heap::board::doneColumnIds(p.statuses);
         for(const Task& t : p.tasks) {

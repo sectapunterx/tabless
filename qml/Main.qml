@@ -120,6 +120,7 @@ ApplicationWindow {
     }
     // An explicit launch view overrides the saved view. A tray-only start
     // needs neither page until the main window is actually restored.
+    readonly property bool _onScreen: win.visible && win.visibility !== Window.Hidden && win.visibility !== Window.Minimized
     property bool _waitingForFirstShow: false
     property bool _viewsReady: false
     function _startViews() {
@@ -130,8 +131,7 @@ ApplicationWindow {
     function _prepareRestoredView() {
         // A minimized window can briefly report Windowed during creation.
         // Confirm that the restore survived the current window events.
-        if (win._waitingForFirstShow && win.visible
-                && win.visibility !== Window.Hidden && win.visibility !== Window.Minimized)
+        if (win._waitingForFirstShow && win._onScreen)
             win._startViews();
     }
     function activateCurrentView() {
@@ -140,9 +140,15 @@ ApplicationWindow {
         if (v === "board") win._ensureSyncLoaded(boardLoader);
         else if (v === "today") win._ensureSyncLoaded(todayLoader);
         else if (v === "list") win._ensureSyncLoaded(listLoader);
-        else if (v === "day" || v === "week" || v === "month") win._ensureSyncLoaded(calendarLoader);
-        else if (v === "notes" || v === "docs") win._ensureSyncLoaded(notesLoader);
-        else if (v === "settings") win._ensureSyncLoaded(settingsLoader);
+        else if (v === "day" || v === "week" || v === "month") {
+            // Set the lens before constructing the grid. A first visit to
+            // Month must never instantiate a hidden Week as well.
+            calendarLoader.lastZoom = v;
+            win._ensureSyncLoaded(calendarLoader);
+        } else if (v === "notes" || v === "docs") {
+            notesLoader.lastMode = v;
+            win._ensureSyncLoaded(notesLoader);
+        } else if (v === "settings") win._ensureSyncLoaded(settingsLoader);
     }
     // Lightweight GPU-composited view entrance without offscreen FBO layers:
     // Enter from the direction of the new section in the user's sidebar.
@@ -1942,6 +1948,7 @@ ApplicationWindow {
                         }
                         ViewLoader {
                             id: notesLoader
+                            property string lastMode: "notes"
                             visible: win._activeCanvasPageId.length === 0 && (AppController.currentView === "notes" || AppController.currentView === "docs")
                             active: false
                             sourceComponent: notesComp
@@ -1996,6 +2003,7 @@ ApplicationWindow {
                         }
                         ViewLoader {
                             id: calendarLoader
+                            property string lastZoom: "week"
                             readonly property bool isCal: AppController.currentView === "day"
                                                        || AppController.currentView === "week"
                                                        || AppController.currentView === "month"
@@ -2076,10 +2084,9 @@ ApplicationWindow {
                     Binding { when: win._listOn; restoreMode: Binding.RestoreNone; target: listLoader.item; property: "showArchived"; value: win.tasksShowArchived }
                     Binding { when: win._listOn; restoreMode: Binding.RestoreNone; target: listLoader.item; property: "groupBy"; value: win.listGroupEffective }
 
-                    Binding { when: calendarLoader.isCal && calendarLoader.item !== null; target: calendarLoader.item; property: "zoom"; value: AppController.currentView }
-                    Binding { when: calendarLoader.visible && calendarLoader.item !== null; target: calendarLoader.item; property: "searchText"; value: win.searchText }
-                    Binding { when: calendarLoader.visible && calendarLoader.item !== null; target: calendarLoader.item; property: "prioritiesFilter"; value: win.prioritiesFilter }
-                    Binding { when: calendarLoader.visible && calendarLoader.item !== null; target: calendarLoader.item; property: "showArchived"; value: win.tasksShowArchived }
+                    Binding { when: calendarLoader.visible && calendarLoader.item !== null; restoreMode: Binding.RestoreNone; target: calendarLoader.item; property: "searchText"; value: win.searchText }
+                    Binding { when: calendarLoader.visible && calendarLoader.item !== null; restoreMode: Binding.RestoreNone; target: calendarLoader.item; property: "prioritiesFilter"; value: win.prioritiesFilter }
+                    Binding { when: calendarLoader.visible && calendarLoader.item !== null; restoreMode: Binding.RestoreNone; target: calendarLoader.item; property: "showArchived"; value: win.tasksShowArchived }
                     // "show them" under an all-done list (EYE-27): the default
                     // "not done" lets go. Wired here, not in listComp, where
                     // win is out of qmllint's sight.
@@ -2315,13 +2322,13 @@ ApplicationWindow {
                 Component {
                     id: todayComp
                     TodayView {
-                        activeView: todayLoader.visible
+                        activeView: todayLoader.visible && win._onScreen
                     }
                 }
                 Component {
                     id: listComp
                     TaskListView {
-                        activeView: listLoader.visible
+                        activeView: listLoader.visible && win._onScreen
                         deferEdits: win._modalOpen
                         onCreateRequested: win.newTask("")
                         onArchiveRequested: win.openArchive()
@@ -2334,7 +2341,8 @@ ApplicationWindow {
                 Component {
                     id: calendarComp
                     CalendarView {
-                        activeView: calendarLoader.visible
+                        zoom: calendarLoader.lastZoom
+                        activeView: calendarLoader.visible && win._onScreen
                         onNewMeetingRequested: eventCapture.openAt(null)
                         onFindMeetingRequested: meetingSearch.begin()
                         onTaskClicked: (id) => win.showTask(AppController.taskById(id))
@@ -2359,7 +2367,7 @@ ApplicationWindow {
                 Component {
                     id: notesComp
                     NotesView {
-                        mode: AppController.currentView === "docs" ? "docs" : "notes"
+                        mode: notesLoader.lastMode
                         // A palette hit in a note asks for the line its
                         // section starts on; clearing it afterwards lets the
                         // same line be requested twice.
@@ -4921,8 +4929,7 @@ ApplicationWindow {
     // overlay closing.
     function _maybeShowRecap() {
         if (!AppController.welcomeSeen) return;
-        const onScreen = win.visible && win.visibility !== Window.Minimized && win.visibility !== Window.Hidden;
-        weeklyRecap.showIfDue(onScreen, win.active && !win._captureActive, win._overlayOpen);
+        weeklyRecap.showIfDue(win._onScreen, win.active && !win._captureActive, win._overlayOpen);
     }
     onActiveChanged: if (win.active) Qt.callLater(win._maybeShowRecap)
     on_OverlayOpenChanged: if (!win._overlayOpen) Qt.callLater(win._maybeShowRecap)

@@ -10,6 +10,7 @@
 import QtQuick
 import QtTest
 import TodoCpp
+import "../../qml/TaskViewport.js" as TaskViewport
 
 TestCase {
     id: tc
@@ -70,6 +71,32 @@ TestCase {
         const index = list.indexAt(15, list.contentY + 10);
         const item = index >= 0 ? list.itemAtIndex(index) : null;
         return item ? {id: item.taskId, index, offset: Math.round(item.y - list.contentY)} : {id:"", index:-1, offset:0};
+    }
+    function test_list_round_trip_reads_only_the_anchor_and_its_neighbours() {
+        let visited = 0, bulkReads = 0, positioned = -1;
+        const view = {
+            count: 10000, height: 300, originY: 0, contentY: 150007, contentHeight: 300000,
+            indexAt: (x, y) => Math.floor(y / 30),
+            itemAtIndex: i => ({ y: i * 30, height: 30 }),
+            cancelFlick: () => {}, forceLayout: () => {},
+            positionViewAtIndex: i => { positioned = i; }
+        };
+        const read = i => { ++visited; return "id-" + i; };
+        const keys = () => { ++bulkReads; return ["other", "id-4999", "id-5001"]; };
+        const anchor = TaskViewport.capture(view, keys, read);
+        compare(visited, 3);
+        view.contentY = 0;
+        TaskViewport.restore(view, anchor, keys, read);
+        compare(visited, 4);
+        compare(bulkReads, 0);
+        compare(positioned, 5000);
+        compare(view.contentY, 150007);
+
+        // The task was removed while away. Prefer the next over the previous.
+        view.count = 3;
+        TaskViewport.restore(view, anchor, keys, i => i < view.count ? "other" : "");
+        compare(bulkReads, 1);
+        compare(positioned, 2);
     }
     function test_temporary_search_restores_task_and_offset_in_both_views() {
         seed(140);

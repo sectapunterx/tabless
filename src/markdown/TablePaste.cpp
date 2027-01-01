@@ -726,20 +726,22 @@ QString gluedTableToMarkdown(const QString& rawText) {
   return markdownTable(table);
 }
 
-QString tableMarkdownForPaste(const QString& html, const QString& text) {
-  // Past these sizes the paste is not a table to tidy - read as plain text,
-  // and no Ctrl+V waits on a parse of a whole file.
-  constexpr qsizetype kMaxText = 256 * 1024;
-  constexpr qsizetype kMaxHtml = 4 * 1024 * 1024;  // a spreadsheet's HTML is mostly styles
-  if(text.size() > kMaxText || html.size() > kMaxHtml) {
-    return {};
+namespace {
+
+constexpr qsizetype kMaxPasteRows = 500;
+
+bool tableTextFits(const QString& text) {
+  if(text.size() > 256 * 1024) {
+    return false;
   }
-  // Nor a table longer than a note's table is read (E2-1): a spreadsheet's
-  // 6000 short rows fit in 256 KB and as a grid would hang the editor. A
-  // row is a line of the text, or a <tr> of the HTML.
-  constexpr qsizetype kMaxRows = 500;
+  // 6,000 short spreadsheet rows fit in 256 KB but freeze the editor as a grid.
   const qsizetype lines = text.count(QLatin1Char('\n')) + (text.endsWith(QLatin1Char('\n')) ? 0 : 1);
-  if(lines > kMaxRows || html.count(QLatin1String("<tr"), Qt::CaseInsensitive) > kMaxRows) {
+  return lines <= kMaxPasteRows;
+}
+
+QString convertPaste(const QString& html, const QString& text) {
+  constexpr qsizetype kMaxHtml = 4 * 1024 * 1024;
+  if(html.size() > kMaxHtml || html.count(QLatin1String("<tr"), Qt::CaseInsensitive) > kMaxPasteRows) {
     return {};
   }
   if(!html.isEmpty() && html.contains(QLatin1String("<table"), Qt::CaseInsensitive)) {
@@ -751,6 +753,19 @@ QString tableMarkdownForPaste(const QString& html, const QString& text) {
     return md;
   }
   return gluedTableToMarkdown(text);
+}
+
+}  // namespace
+
+QString tableMarkdownForPaste(const QString& html, const QString& text) {
+  return tableTextFits(text) ? convertPaste(html, text) : QString();
+}
+
+QString tableMarkdownFromClipboard(const QMimeData& mime, const QString& text) {
+  if(!tableTextFits(text)) {
+    return {};
+  }
+  return convertPaste(mime.hasHtml() ? mime.html() : QString(), text);
 }
 
 }  // namespace heap::md

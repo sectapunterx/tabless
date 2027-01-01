@@ -287,6 +287,30 @@ TestCase {
         compare(index.total, 0);
     }
 
+    function test_link_scan_keeps_issue_keys_and_urls_in_the_same_revision() {
+        const index = createTemporaryQmlObject("import TodoCpp; NoteWebLinks {}", host);
+        const body = "APP-1 then [[APP-2|retry]] and #APP-1 `APP-3` [Docs](https://corp.example/guide)";
+        index.update("work", "same", body, null);
+        tryCompare(index, "busy", false);
+        compare(index.taskKeys.join(","), "APP-1,APP-2");
+        compare(index.total, 1);
+        index.update("work", "same", "Deploying...\n".repeat(1600) + "\n#OLD-4 " + body, null);
+        index.update("home", "same", "[[HOME-5]]", null);
+        compare(index.taskKeys.length, 0);
+        compare(index.total, 0);
+        tryCompare(index, "busy", false);
+        compare(index.taskKeys.join(","), "HOME-5");
+        compare(index.total, 0);
+        index.update("home", "same", "nothing linked", null);
+        compare(index.taskKeys.length, 0);
+        verify(!index.busy);
+        index.update("home", "same", body, null);
+        index.clear();
+        tryCompare(index, "busy", false);
+        compare(index.taskKeys.length, 0);
+        compare(index.total, 0);
+    }
+
     function test_doc_page_editor_has_the_markdown_keyboard() {
         const id = AppController.newDocPage("Keys probe");
         tc.pages.push(id);

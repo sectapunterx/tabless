@@ -1060,6 +1060,64 @@ TEST(TableGrid, ALongCellWrapsAndItsRowGrows) {
   EXPECT_DOUBLE_EQ(heap::md::wrappedTextHeight(QString(), style.body, 50), line) << "an empty cell is a line";
 }
 
+TEST(MdHighlighterLive, ScrollingWithinALogKeepsOnlyBoundsAndCopiesTheEntireBody) {
+  const QString prefix = QStringLiteral("Before\n```log\n");
+  const QString body = QStringLiteral("line\t1\n\n") + QStringLiteral("Build log\n").repeated(500) + QStringLiteral("  last\u00a0line  ");
+  const QString text = prefix + body + QStringLiteral("\n```\nAfter");
+  Rich r(text);
+  r.m_doc.setTextWidth(640);
+  const auto* layout = r.m_doc.documentLayout();
+  ASSERT_GT(layout->documentSize().height(), 500);
+  const int start = static_cast<int>(prefix.indexOf(QLatin1Char('`')));
+  for(const int line : {260, 20, 470, 300}) {
+    const qreal y = layout->blockBoundingRect(r.m_doc.findBlockByNumber(line)).top();
+    const auto slice = r.m_hl.viewportDecorations(y, 400);
+    ASSERT_EQ(slice.size(), 1);
+    const auto code = slice.front().toMap();
+    EXPECT_EQ(code.value("kind").toString(), QStringLiteral("code"));
+    EXPECT_EQ(code.value("start").toInt(), start);
+    EXPECT_EQ(code.value("bodyAt").toInt(), prefix.size());
+    EXPECT_EQ(code.value("end").toInt(), text.indexOf(QStringLiteral("\nAfter")));
+    EXPECT_TRUE(code.value("closed").toBool());
+    EXPECT_FALSE(code.contains("code")) << "a scroll must not copy all lines into the QML model";
+  }
+  EXPECT_EQ(r.m_hl.fencedCode(start), body);
+}
+
+TEST(MdHighlighterLive, FenceBoundsFollowEditsUndoAndDocumentChanges) {
+  QTextDocument replacement;
+  replacement.setPlainText(QStringLiteral("```cpp\nnext\n```"));
+  Rich r(QStringLiteral("```log\nfirst\n```\nafter"));
+  const auto code = [&]() {
+    return r.m_hl.viewportDecorations(0, 0).value(0).toMap();
+  };
+  ASSERT_TRUE(code().value("closed").toBool());
+  EXPECT_EQ(r.m_hl.fencedCode(0), QStringLiteral("first"));
+
+  // No change in line count or document length. The old closing fence
+  // is now part of the text, together with everything that followed it.
+  QTextCursor edit(r.m_doc.findBlockByNumber(2));
+  edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+  edit.insertText(QStringLiteral("end"));
+  EXPECT_TRUE(r.m_hl.fencedCode(0).isEmpty()) << "the old viewport cannot copy a stale range";
+  EXPECT_FALSE(code().value("closed").toBool());
+  EXPECT_EQ(r.m_hl.fencedCode(0), QStringLiteral("first\nend\nafter"));
+  r.m_doc.undo();
+  ASSERT_TRUE(code().value("closed").toBool());
+  EXPECT_EQ(r.m_hl.fencedCode(0), QStringLiteral("first"));
+
+  QTextCursor prefix(&r.m_doc);
+  prefix.insertText(QStringLiteral("new\n"));
+  EXPECT_EQ(code().value("start").toInt(), 4);
+  EXPECT_TRUE(r.m_hl.fencedCode(0).isEmpty());
+  EXPECT_EQ(r.m_hl.fencedCode(4), QStringLiteral("first"));
+  r.m_hl.setDocument(&replacement);
+  r.m_hl.rehighlight();
+  EXPECT_TRUE(r.m_hl.fencedCode(4).isEmpty());
+  EXPECT_EQ(code().value("language").toString(), QStringLiteral("cpp"));
+  EXPECT_EQ(r.m_hl.fencedCode(0), QStringLiteral("next"));
+}
+
 TEST(MdHighlighterLive, ViewportDecorationsSlicesLargeNotesAndIncludesMatchedTables) {
   const QString small = QStringLiteral("# Title\n\n- one\n- [x] two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
   Rich smallRich(small);

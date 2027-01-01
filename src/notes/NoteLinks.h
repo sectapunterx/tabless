@@ -6,6 +6,10 @@
 #include <QVariantList>
 #include <QVector>
 
+namespace heap::md {
+struct MdAst;
+}
+
 namespace heap::notes {
 
 struct WikiSpan {
@@ -17,7 +21,11 @@ struct WikiSpan {
 };
 
 QVector<WikiSpan> wikiSpans(const QString& markdown);
+// Fast candidate check only. The parsed tree excludes code, links and escapes.
+bool mayHaveTaskReferences(const QString& markdown);
 QStringList taskReferences(const QString& markdown);
+// The caller already parsed this exact, unmodified Markdown for web links.
+QStringList taskReferences(const QString& markdown, const md::MdAst& cached);
 QString markLinkedChecklists(const QString& markdown, const QStringList& keys, bool done);
 QString remapTaskLinks(const QString& markdown, const QHash<QString, QString>& ids);
 QString lineFingerprint(QStringView line);

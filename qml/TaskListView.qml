@@ -191,12 +191,17 @@ Item {
 
     property var _beforeFilter: null
     property var _paused: null
-    function _rowKeys() {
-        return root._rows.map(r => r.kind === "group" ? "group:" + r.groupId : JSON.stringify([r.profileId, r.id]));
+    function _rowKey(r) {
+        return r.kind === "group" ? "group:" + r.groupId : JSON.stringify([r.profileId, r.id]);
     }
+    function _keyAt(index) {
+        const row = root._rows[index];
+        return row ? root._rowKey(row) : "";
+    }
+    function _rowKeys() { return root._rows.map(r => root._rowKey(r)); }
     function _place() {
         return { owner: AppController.activeProfileId, group: root.groupBy, query: root.searchText,
-                 anchor: TaskViewport.capture(list, root._rowKeys) };
+                 anchor: TaskViewport.capture(list, root._rowKeys, root._keyAt) };
     }
     function _restorePlace() {
         if (!root.activeView || refreshSoon.running) return;
@@ -209,7 +214,7 @@ Item {
         if (leaving) root._beforeFilter = null;
         if (place && place.owner === AppController.activeProfileId && place.group === root.groupBy
                 && (leaving || place.query === root.searchText))
-            TaskViewport.restore(list, place.anchor, root._rowKeys);
+            TaskViewport.restore(list, place.anchor, root._rowKeys, root._keyAt);
     }
     function refresh() {
         root._pendingEdits = false;

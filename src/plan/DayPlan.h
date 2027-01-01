@@ -117,6 +117,11 @@ struct Day {
   Load load;
 };
 
+// Slot searches need the same occupied intervals as the timeline but do not
+// display pairwise overlap titles (potentially thousands of repeated strings).
+enum class OverlapNames { Include, Omit };
+inline constexpr int kDefaultGapMinutes = 30;
+
 Day buildDay(const QDate& date,
              const QDateTime& now,
              const QVector<EventIn>& events,
@@ -125,6 +130,7 @@ Day buildDay(const QDate& date,
              double workEnd,
              bool workday,
              std::pair<double, double> lunch = {-1, -1},
-             int minGap = 30);
+             int minGap = kDefaultGapMinutes,
+             OverlapNames overlapNames = OverlapNames::Include);
 
 }  // namespace heap::plan

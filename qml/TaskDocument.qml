@@ -927,7 +927,7 @@ FocusScope {
     }
     function close() {
         if (!root.opened) return;
-        actionsMenu.close();
+        root._closeMenus();
         root.flush();
         root._leavePlace();
         root._resetEdits();
@@ -1243,7 +1243,7 @@ FocusScope {
         if (!root.taskId)
             Qt.callLater(root._releaseClosedBuffers, root._openSerial, root._profileId);
         estPopup.close();
-        actionsMenu.close();
+        root._closeMenus();
         root._shown = [];
         root._tagsEditing = false;
         root._branchTodos = [];
@@ -2178,7 +2178,7 @@ FocusScope {
                 iconOnly: true
                 icon: "more"
                 text: I18n.t("taskdoc.actions")
-                onActivated: actionsMenu.popup(taskActions, 0, taskActions.height + Theme.spXs)
+                onActivated: actionsOptions.showAt(taskActions)
             }
             // "⤢ На весь экран f", over the whole area "⤡ Панелью f".
             // Not on a narrow window: the sheet is the area there.
@@ -2446,7 +2446,7 @@ FocusScope {
                                 onClicked: {
                                     const locked = IntegrationActivity.columnLock(root._ticket);
                                     if (locked) AppController.showToast(locked);
-                                    else statusMenu.popup(statusChip, 0, statusChip.height + Theme.spXs);
+                                    else statusOptions.showAt(statusChip);
                                 }
                             }
                             PropertyChip {
@@ -2457,7 +2457,7 @@ FocusScope {
                                 value: root.task.priority || ""
                                 // Colour only where it asks for action: P0.
                                 valueColor: String(root.task.priority || "") === "P0" ? Theme.danger : Theme.text
-                                onClicked: priorityMenu.popup(priorityChip, 0, priorityChip.height + Theme.spXs)
+                                onClicked: priorityOptions.showAt(priorityChip)
                             }
                             DateChip {
                                 objectName: "task-doc-scheduled"
@@ -2548,7 +2548,7 @@ FocusScope {
                                 visible: root._visible("recurrence")
                                 key: root._key(I18n.t("taskdoc.prop.repeat"))
                                 value: root._recurLabel(root.task.recurrence)
-                                onClicked: recurMenu.popup(recurChip, 0, recurChip.height + Theme.spXs)
+                                onClicked: recurOptions.showAt(recurChip)
                             }
                             DesktopField {
                                 id: recurField
@@ -2656,7 +2656,7 @@ FocusScope {
                                 objectName: "task-doc-add"
                                 add: true
                                 value: I18n.t("taskdoc.addProp")
-                                onClicked: addMenu.popup(addChip, 0, addChip.height + Theme.spXs)
+                                onClicked: addOptions.showAt(addChip)
                             }
                         }
 
@@ -4251,125 +4251,151 @@ FocusScope {
     }
 
     // ── menus ──
-    AppMenu {
-        id: actionsMenu
-        // Never apply an action to a different task if navigation or the
-        // active profile changes while the menu is open.
-        property string task: ""
-        property string profile: ""
-        onAboutToShow: {
-            task = root.taskId;
-            profile = AppController.activeProfileId;
+    // Menu rows include keyboard navigation, shortcuts and metrics. Keep
+    // them out of the first frame and reuse them after the first request.
+    component MenuSlot: QtObject {
+        required property Component factory
+        property AppMenu menu: null
+        function showAt(anchor: Item) {
+            if (!menu) menu = factory.createObject(root) as AppMenu;
+            if (menu) menu.popup(anchor, 0, anchor.height + Theme.spXs);
         }
-        function current() {
-            return root._exists && task === root.taskId && profile === AppController.activeProfileId;
-        }
-        AppMenuItem {
-            visible: !sheetHeader.shortcutsFit
-            height: visible ? implicitHeight : 0
-            text: I18n.t("work.jumpNoteTip")
-            onTriggered: if (actionsMenu.current()) root._jumpNotes()
-        }
-        AppMenuItem {
-            visible: !sheetHeader.shortcutsFit && sheetHeader.ticketDiscussion
-            height: visible ? implicitHeight : 0
-            text: jumpDiscussion.tip
-            onTriggered: if (actionsMenu.current()) root._jumpComment(jumpDiscussion.pending)
-        }
-        AppMenuItem {
-            visible: !sheetHeader.shortcutsFit && docScroll.contentY > Theme.sp3xl
-            height: visible ? implicitHeight : 0
-            text: I18n.t("work.jumpTop")
-            onTriggered: if (actionsMenu.current()) { root.focusDocument(); root._scrollTo(0); root._visit("top"); }
-        }
-        AppMenuItem {
-            visible: root._isTicket && !!sheetHeader.externalUrl && !externalButton.visible
-            height: visible ? implicitHeight : 0
-            text: I18n.t("taskcard.openIn").arg(root._trackerName)
-            onTriggered: if (actionsMenu.current()) AppController.openTaskExternal(root.taskId)
-        }
-        AppMenuItem {
-            visible: relations.jira && !relations.localCopy
-            height: visible ? implicitHeight : 0
-            text: I18n.t("ticketForm.issueFields")
-            onTriggered: if (actionsMenu.current()) relations.viewFields(root.task)
-        }
-        AppMenuItem {
-            text: I18n.t("taskcard.copyId")
-            onTriggered: if (actionsMenu.current()) AppController.copyTaskKey(crumbKey.text)
-        }
-        AppMenuItem {
-            visible: root._isTicket && !!sheetHeader.externalUrl
-            height: visible ? implicitHeight : 0
-            text: I18n.t("taskdoc.copyExternal").arg(root._trackerName)
-            onTriggered: if (actionsMenu.current()) {
-                AppController.copyToClipboard(sheetHeader.externalUrl);
-                AppController.showToast(I18n.t("md.link.copied"));
+    }
+    function _closeMenus() {
+        for (const slot of [actionsOptions, statusOptions, priorityOptions, recurOptions, addOptions])
+            if (slot.menu) slot.menu.close();
+    }
+    MenuSlot {
+        id: actionsOptions
+        factory: AppMenu {
+            id: actionsMenu
+            // Never apply an action to a different task if navigation or the
+            // active profile changes while the menu is open.
+            property string task: ""
+            property string profile: ""
+            onAboutToShow: {
+                task = root.taskId;
+                profile = AppController.activeProfileId;
             }
-        }
-        AppMenuItem {
-            objectName: "task-doc-copy-link"
-            text: I18n.t(root._isTicket ? "taskdoc.copyLocalHint" : "taskdoc.copyLink")
-            onTriggered: if (actionsMenu.current()) {
-                AppController.copyToClipboard(AppController.taskDeepLink(root.taskId));
-                AppController.showToast(I18n.t("taskdoc.linkCopied"));
+            function current() {
+                return root._exists && task === root.taskId && profile === AppController.activeProfileId;
+            }
+            AppMenuItem {
+                visible: !sheetHeader.shortcutsFit
+                height: visible ? implicitHeight : 0
+                text: I18n.t("work.jumpNoteTip")
+                onTriggered: if (actionsMenu.current()) root._jumpNotes()
+            }
+            AppMenuItem {
+                visible: !sheetHeader.shortcutsFit && sheetHeader.ticketDiscussion
+                height: visible ? implicitHeight : 0
+                text: jumpDiscussion.tip
+                onTriggered: if (actionsMenu.current()) root._jumpComment(jumpDiscussion.pending)
+            }
+            AppMenuItem {
+                visible: !sheetHeader.shortcutsFit && docScroll.contentY > Theme.sp3xl
+                height: visible ? implicitHeight : 0
+                text: I18n.t("work.jumpTop")
+                onTriggered: if (actionsMenu.current()) { root.focusDocument(); root._scrollTo(0); root._visit("top"); }
+            }
+            AppMenuItem {
+                visible: root._isTicket && !!sheetHeader.externalUrl && !externalButton.visible
+                height: visible ? implicitHeight : 0
+                text: I18n.t("taskcard.openIn").arg(root._trackerName)
+                onTriggered: if (actionsMenu.current()) AppController.openTaskExternal(root.taskId)
+            }
+            AppMenuItem {
+                visible: relations.jira && !relations.localCopy
+                height: visible ? implicitHeight : 0
+                text: I18n.t("ticketForm.issueFields")
+                onTriggered: if (actionsMenu.current()) relations.viewFields(root.task)
+            }
+            AppMenuItem {
+                text: I18n.t("taskcard.copyId")
+                onTriggered: if (actionsMenu.current()) AppController.copyTaskKey(crumbKey.text)
+            }
+            AppMenuItem {
+                visible: root._isTicket && !!sheetHeader.externalUrl
+                height: visible ? implicitHeight : 0
+                text: I18n.t("taskdoc.copyExternal").arg(root._trackerName)
+                onTriggered: if (actionsMenu.current()) {
+                    AppController.copyToClipboard(sheetHeader.externalUrl);
+                    AppController.showToast(I18n.t("md.link.copied"));
+                }
+            }
+            AppMenuItem {
+                objectName: "task-doc-copy-link"
+                text: I18n.t(root._isTicket ? "taskdoc.copyLocalHint" : "taskdoc.copyLink")
+                onTriggered: if (actionsMenu.current()) {
+                    AppController.copyToClipboard(AppController.taskDeepLink(root.taskId));
+                    AppController.showToast(I18n.t("taskdoc.linkCopied"));
+                }
             }
         }
     }
-    AppMenu {
-        id: statusMenu
-        Instantiator {
-            model: AppController.statuses
-            delegate: AppMenuItem {
-                required property var modelData
-                text: modelData.name
-                marked: modelData.id === root.task.status
-                note: modelData.id === root.task.status ? I18n.t("taskdoc.now") : ""
-                onTriggered: AppController.moveTaskTo(root.taskId, modelData.id, "")
+    MenuSlot {
+        id: statusOptions
+        factory: AppMenu {
+            id: statusMenu
+            Instantiator {
+                model: AppController.statuses
+                delegate: AppMenuItem {
+                    required property var modelData
+                    text: modelData.name
+                    marked: modelData.id === root.task.status
+                    note: modelData.id === root.task.status ? I18n.t("taskdoc.now") : ""
+                    onTriggered: AppController.moveTaskTo(root.taskId, modelData.id, "")
+                }
+                onObjectAdded: (i, o) => statusMenu.insertItem(i, o)
+                onObjectRemoved: (i, o) => statusMenu.removeItem(o)
             }
-            onObjectAdded: (i, o) => statusMenu.insertItem(i, o)
-            onObjectRemoved: (i, o) => statusMenu.removeItem(o)
         }
     }
-    AppMenu {
-        id: priorityMenu
-        Instantiator {
-            model: ["P0", "P1", "P2", "P3"]
-            delegate: AppMenuItem {
-                required property string modelData
-                text: modelData
-                marked: modelData === root.task.priority
-                onTriggered: AppController.setTaskPriority(root.taskId, modelData)
+    MenuSlot {
+        id: priorityOptions
+        factory: AppMenu {
+            id: priorityMenu
+            Instantiator {
+                model: ["P0", "P1", "P2", "P3"]
+                delegate: AppMenuItem {
+                    required property string modelData
+                    text: modelData
+                    marked: modelData === root.task.priority
+                    onTriggered: AppController.setTaskPriority(root.taskId, modelData)
+                }
+                onObjectAdded: (i, o) => priorityMenu.insertItem(i, o)
+                onObjectRemoved: (i, o) => priorityMenu.removeItem(o)
             }
-            onObjectAdded: (i, o) => priorityMenu.insertItem(i, o)
-            onObjectRemoved: (i, o) => priorityMenu.removeItem(o)
         }
     }
     Component { id: repeatTask; RepeatTaskDialog {} }
-    AppMenu {
-        id: recurMenu
-        Instantiator {
-            model: root._recurOptions
-            delegate: AppMenuItem {
-                required property string modelData
-                objectName: modelData === "custom" ? "task-doc-recur-custom-row" : ""
-                text: modelData === "" ? I18n.t("taskdoc.repeat.none")
-                    : modelData === "custom" ? I18n.t("recur.custom") : root._recurLabel(modelData)
-                marked: String(root.task.recurrence || "") === modelData
-                onTriggered: modelData === "custom" ? root.startCustomRecur() : root._setField("recurrence", modelData)
+    MenuSlot {
+        id: recurOptions
+        factory: AppMenu {
+            id: recurMenu
+            Instantiator {
+                model: root._recurOptions
+                delegate: AppMenuItem {
+                    required property string modelData
+                    objectName: modelData === "custom" ? "task-doc-recur-custom-row" : ""
+                    text: modelData === "" ? I18n.t("taskdoc.repeat.none")
+                        : modelData === "custom" ? I18n.t("recur.custom") : root._recurLabel(modelData)
+                    marked: String(root.task.recurrence || "") === modelData
+                    onTriggered: modelData === "custom" ? root.startCustomRecur() : root._setField("recurrence", modelData)
+                }
+                onObjectAdded: (i, o) => recurMenu.insertItem(i, o)
+                onObjectRemoved: (i, o) => recurMenu.removeItem(o)
             }
-            onObjectAdded: (i, o) => recurMenu.insertItem(i, o)
-            onObjectRemoved: (i, o) => recurMenu.removeItem(o)
-        }
-        AppMenuSeparator {}
-        AppMenuItem {
-            objectName: "task-doc-repeat-now"
-            text: I18n.t("repeatTask.action")
-            onTriggered: {
-                root.flush();
-                const dialog = repeatTask.createObject(root.Window.window.contentItem,
-                                                       { taskId: root.taskId, owner: root._profileId }) as RepeatTaskDialog;
-                if (dialog) Qt.callLater(dialog.start);
+            AppMenuSeparator {}
+            AppMenuItem {
+                objectName: "task-doc-repeat-now"
+                text: I18n.t("repeatTask.action")
+                onTriggered: {
+                    root.flush();
+                    const dialog = repeatTask.createObject(root.Window.window.contentItem,
+                                                           { taskId: root.taskId, owner: root._profileId }) as RepeatTaskDialog;
+                    if (dialog) Qt.callLater(dialog.start);
+                }
             }
         }
     }
@@ -4382,56 +4408,59 @@ FocusScope {
             onOpenTask: id => root.internalLinkActivated("task", id)
         }
     }
-    AppMenu {
-        id: addMenu
-        objectName: "task-doc-add-menu"
-        Instantiator {
-            model: ["scheduled", "due", "priority", "labels", "tags", "recurrence", "estimate", "remind", "waiting", "plan", "link", "ticket"]
-            delegate: AppMenuItem {
-                required property string modelData
-                objectName: "task-doc-add-" + modelData
-                visible: modelData === "plan" ? !(root._plan && root._plan.visible)
-                       : modelData === "waiting" ? waitingQuestion.available && !waitingQuestion.link
-                       : modelData === "ticket" ? AppController.mrRevision >= 0 && AppController.ticketSources(root.taskId).length > 0
-                       : modelData === "link" ? true : !root._visible(modelData)
-                height: visible ? implicitHeight : 0
-                text: modelData === "waiting" ? I18n.t("waiting.pick") : I18n.t("taskdoc.add." + modelData)
-                onTriggered: {
-                    if (modelData === "waiting") {
-                        // Let the menu release its pointer and focus grab before
-                        // opening the picker. The next frame may show a new task.
-                        const task = root.taskId;
-                        const profile = root._profileId;
-                        Qt.callLater(() => {
-                            if (root.opened && root.taskId === task && root._profileId === profile && !waitingQuestion.link)
-                                waitingQuestion.choose();
-                        });
-                        return;
+    MenuSlot {
+        id: addOptions
+        factory: AppMenu {
+            id: addMenu
+            objectName: "task-doc-add-menu"
+            Instantiator {
+                model: ["scheduled", "due", "priority", "labels", "tags", "recurrence", "estimate", "remind", "waiting", "plan", "link", "ticket"]
+                delegate: AppMenuItem {
+                    required property string modelData
+                    objectName: "task-doc-add-" + modelData
+                    visible: modelData === "plan" ? !(root._plan && root._plan.visible)
+                           : modelData === "waiting" ? waitingQuestion.available && !waitingQuestion.link
+                           : modelData === "ticket" ? AppController.mrRevision >= 0 && AppController.ticketSources(root.taskId).length > 0
+                           : modelData === "link" ? true : !root._visible(modelData)
+                    height: visible ? implicitHeight : 0
+                    text: modelData === "waiting" ? I18n.t("waiting.pick") : I18n.t("taskdoc.add." + modelData)
+                    onTriggered: {
+                        if (modelData === "waiting") {
+                            // Let the menu release its pointer and focus grab before
+                            // opening the picker. The next frame may show a new task.
+                            const task = root.taskId;
+                            const profile = root._profileId;
+                            Qt.callLater(() => {
+                                if (root.opened && root.taskId === task && root._profileId === profile && !waitingQuestion.link)
+                                    waitingQuestion.choose();
+                            });
+                            return;
+                        }
+                        if (modelData === "plan") { root.startPlan(); return; }
+                        if (modelData === "link") { root.startLink("related"); return; }
+                        if (modelData === "ticket") {
+                            root.flush();
+                            if (!root.ticketDialog) root.ticketDialog = ticketDialogComponent.createObject(root);
+                            root.ticketDialog.start(root.taskId);
+                            return;
+                        }
+                        if (modelData === "estimate") { root.openEstimate(); return; }
+                        root._shown = root._shown.concat([modelData]);
+                        if (modelData === "priority") {
+                            const id = root.taskId;
+                            const profile = root._profileId;
+                            Qt.callLater(() => {
+                                if (root.opened && root.taskId === id && root._profileId === profile)
+                                    priorityOptions.showAt(priorityChip);
+                            });
+                        }
+                        if (modelData === "tags") { root._tagsEditing = true; Qt.callLater(tagsEditor.open); }
+                        if (modelData === "remind") Qt.callLater(remindChip.clicked);
                     }
-                    if (modelData === "plan") { root.startPlan(); return; }
-                    if (modelData === "link") { root.startLink("related"); return; }
-                    if (modelData === "ticket") {
-                        root.flush();
-                        if (!root.ticketDialog) root.ticketDialog = ticketDialogComponent.createObject(root);
-                        root.ticketDialog.start(root.taskId);
-                        return;
-                    }
-                    if (modelData === "estimate") { root.openEstimate(); return; }
-                    root._shown = root._shown.concat([modelData]);
-                    if (modelData === "priority") {
-                        const id = root.taskId;
-                        const profile = root._profileId;
-                        Qt.callLater(() => {
-                            if (root.opened && root.taskId === id && root._profileId === profile)
-                                priorityMenu.popup(priorityChip, 0, priorityChip.height + Theme.spXs);
-                        });
-                    }
-                    if (modelData === "tags") { root._tagsEditing = true; Qt.callLater(tagsEditor.open); }
-                    if (modelData === "remind") Qt.callLater(remindChip.clicked);
                 }
+                onObjectAdded: (i, o) => addMenu.insertItem(i, o)
+                onObjectRemoved: (i, o) => addMenu.removeItem(o)
             }
-            onObjectAdded: (i, o) => addMenu.insertItem(i, o)
-            onObjectRemoved: (i, o) => addMenu.removeItem(o)
         }
     }
 

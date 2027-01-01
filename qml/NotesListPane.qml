@@ -98,6 +98,8 @@ Rectangle {
     property bool taskNotesActive: root.visible && !root.docs
     property var reader: null
     property var taskRows: []
+    property int taskNoteCount: 0
+    readonly property bool _countOnly: !root.taskScope && !root.filter.trim()
     property string taskCursor: ""
     readonly property string quickDraft: !root.docs && root.visible && AppController.activeProfileId
         && WorkContext.revision >= 0 ? AppController.quickNoteDraft().text || "" : ""
@@ -668,6 +670,7 @@ Rectangle {
         if (clear || !root.taskNotesActive) {
             root.pendingTaskKey = "";
             root.taskRows = [];
+            root.taskNoteCount = 0;
         }
         if (!root.taskNotesActive) return;
         root.taskSearchBusy = true;
@@ -676,13 +679,14 @@ Rectangle {
     Timer {
         id: taskSearchTimer
         interval: root.filter.trim().length ? 90 : 0
-        onTriggered: taskSearch.search(AppController.tasks, AppController.activeProfileId, root.filter)
+        onTriggered: taskSearch.search(AppController.tasks, AppController.activeProfileId, root.filter, root._countOnly)
     }
     TaskNoteSearch {
         id: taskSearch
-        onReady: hits => {
+        onReady: (hits, count) => {
             root.taskSearchBusy = false;
             if (!root.taskNotesActive) return;
+            root.taskNoteCount = count;
             const previousOffset = list.contentY - list.originY;
             const preserveScroll = root.taskScope && root.taskRows.length > 0;
             root.taskRows = hits;
@@ -720,12 +724,16 @@ Rectangle {
             if (root.taskScope && !root.taskCursor && hits.length) root.showTaskNote(hits[0], false);
             const action = root.pendingTaskKey;
             root.pendingTaskKey = "";
-            if (action && filterField.activeFocus) {
+            if (action && (filterField.activeFocus || (root.taskScope && list.activeFocus))) {
                 if (action === "open") root._openFirstHit();
+                else if (action === "next") root.step(1);
                 else root.enterResults(action === "last");
             }
         }
     }
+    // A real query already includes task previews in the ordinary list.
+    // Otherwise only build them while browsing the dedicated group.
+    onTaskScopeChanged: if (!root.filter.trim()) root.refreshTaskNotes(true)
     onTaskNotesActiveChanged: {
         if (!root.taskNotesActive) root.leaveTaskNotes(false);
         root.refreshTaskNotes(true);
@@ -1149,7 +1157,10 @@ Rectangle {
         const exact = root.rows.find(r => r.kind === "note" && r.note.title.toLowerCase() === q);
         if (!root.taskScope && exact) { root.openNoteHit(exact.note); return; }
         if (root.draftMatches && q) { root.openQuickDraft(); return; }
-        if ((q || root.taskScope) && root.taskSearchBusy && filterField.activeFocus) { root.pendingTaskKey = "open"; return; }
+        if ((q || root.taskScope) && root.taskSearchBusy && (filterField.activeFocus || (root.taskScope && list.activeFocus))) {
+            root.pendingTaskKey = "open";
+            return;
+        }
         if (root.tasksExpanded) { root.showTaskNote(root.taskRows[0], true); return; }
         const match = root.rows.find(r => r.kind === "note");
         if (match) root.openNoteHit(match.note);
@@ -1160,7 +1171,7 @@ Rectangle {
             draftAction.forceActiveFocus(Qt.TabFocusReason);
             return;
         }
-        if (root.taskSearchBusy && filterField.activeFocus) { root.pendingTaskKey = last ? "last" : "first"; return; }
+        if (!root._countOnly && root.taskSearchBusy && filterField.activeFocus) { root.pendingTaskKey = last ? "last" : "first"; return; }
         if (!root.displayRows.length) return;
         const i = last ? root.displayRows.length - 1 : root.displayRows.findIndex(r => r.kind !== "header");
         const row = root.displayRows[i];
@@ -1192,6 +1203,10 @@ Rectangle {
         if (root.docs || root.taskScope || (root.tasksExpanded && !notesOnly)) {
             if (root._rebuildQueued) root.rebuildNow();
             if (delta === 0) return;
+            if (root.taskScope && root.taskSearchBusy && !root.taskRows.length && list.activeFocus) {
+                root.pendingTaskKey = delta > 0 ? "next" : "first";
+                return;
+            }
             const at = root.docs ? list.currentIndex : root.displayRows.findIndex(r =>
                 root.taskCursor ? r.kind === "taskNote" && r.id === root.taskCursor
                                 : r.kind === "note" && r.note.id === AppController.activeNoteId);
@@ -1727,7 +1742,7 @@ Rectangle {
         // without having to know where the text was written.
         Rectangle {
             objectName: "task-notes-group"
-            visible: !root.docs && !root.taskScope && root.taskRows.length > 0
+            visible: !root.docs && !root.taskScope && root.taskNoteCount > 0
             Layout.fillWidth: true
             implicitHeight: Math.max(Theme.px(32), taskGroupTitle.implicitHeight + 2 * Theme.spSm)
             radius: Theme.radiusMd
@@ -1754,7 +1769,7 @@ Rectangle {
                     color: Theme.text
                 }
                 Text {
-                    text: String(root.taskRows.length)
+                    text: String(root.taskNoteCount)
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
                     color: Theme.textMuted
@@ -1764,7 +1779,7 @@ Rectangle {
             ClickArea {
                 id: taskToggle
                 objectName: root.taskScope ? "" : "task-notes-toggle"
-                label: taskGroupTitle.text + " · " + root.taskRows.length
+                label: taskGroupTitle.text + " · " + root.taskNoteCount
                 showTip: false
                 onActivated: root.toggleTaskNotes()
                 Keys.onDownPressed: {
@@ -1777,7 +1792,7 @@ Rectangle {
         EmptyState {
             objectName: "notes-empty"
             // No notes, even with pinned links and snippets listed (R3-134).
-            visible: !root.taskScope && !root.draftMatches && root.displayRows.length === 0 && !root.taskSearchBusy && !root.taskRows.length
+            visible: !root.taskScope && !root.draftMatches && root.displayRows.length === 0 && !root.taskSearchBusy && !root.taskNoteCount
                 && !root.firstLink && !(root.docs && root.docTab === "page" && !root.filter)
             Layout.fillWidth: true
             Layout.topMargin: root.fullList && !root.compact ? Theme.px(74) : Theme.sp2xl

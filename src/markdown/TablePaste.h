@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QList>
+#include <QMimeData>
 #include <QString>
 #include <QStringList>
 
@@ -45,5 +46,8 @@ QString gluedTableToMarkdown(const QString& text);
 // Text over 256 KB or HTML over 4 MB is never read, nor more than 500 rows
 // (lines of the text, <tr> of the HTML): "" straight away, a plain paste.
 QString tableMarkdownForPaste(const QString& html, const QString& text);
+
+// Check the text limits before the clipboard owner generates formatted HTML.
+QString tableMarkdownFromClipboard(const QMimeData& mime, const QString& text);
 
 }  // namespace heap::md

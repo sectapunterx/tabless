@@ -112,7 +112,7 @@ Item {
     AttachmentImport {
         id: blockImport
         onRejected: {
-            slashMenu.slashAt = -1;
+            if (root._slashMenu) root._slashMenu.slashAt = -1;
             if (root.editing) field.forceActiveFocus();
         }
     }
@@ -178,10 +178,10 @@ Item {
         if (commitTimer) commitTimer.stop();
         root._lastCaret = null;
         if (doc) doc.allowRemoteImages = false;
-        if (slashMenu && slashMenu.visible) {
-            slashMenu.cancelRefocus();
-            slashMenu.slashAt = -1;
-            slashMenu.close();
+        if (root._slashMenu && root._slashMenu.visible) {
+            root._slashMenu.cancelRefocus();
+            root._slashMenu.slashAt = -1;
+            root._slashMenu.close();
         }
         if (findLoader) findLoader.active = false;
         root._loading = true;
@@ -384,7 +384,7 @@ Item {
     // Copy), where g t typed "gt" into the note and Esc did nothing
     // (VB5-R1). The stop lets go, so the document itself holds it.
     function _holdView() {
-        slashMenu.cancelRefocus();
+        if (root._slashMenu) root._slashMenu.cancelRefocus();
         view.forceActiveFocus();
         for (let i = 0; i < 4 && root._onStop(); i++) {
             const f = root.Window.activeFocusItem;
@@ -855,7 +855,8 @@ Item {
     // The "/" typed at the caret and the insert menu over it.
     function openSlashMenu() {
         if (root.readOnly || !root.editing) return;
-        slashMenu.openAtCaret();
+        if (!root._slashMenu) root._slashMenu = root._slashFactory.createObject(root) as MdSlashMenu;
+        if (root._slashMenu) root._slashMenu.openAtCaret();
     }
     // Links to stored files, each in a paragraph of its own: at the caret of
     // the open block, else in a new block at the end. Dropped files went to
@@ -1094,7 +1095,7 @@ Item {
             onCursorPositionChanged: if (field.activeFocus && !root._fieldLoading) Qt.callLater(root._reveal)
             // Not while the "/" menu or its file picker holds the keyboard.
             onActiveFocusChanged: if (!activeFocus && !field.contextOpen && !blockImport.pending
-                && !slashMenu.opened && slashMenu.slashAt < 0) root._leave(true)
+                && (!root._slashMenu || (!root._slashMenu.opened && root._slashMenu.slashAt < 0))) root._leave(true)
 
             Keys.priority: Keys.BeforeItem
             Keys.onShortcutOverride: (event) => {
@@ -1417,14 +1418,14 @@ Item {
     }
 
     // What "/" inserts (MdSlashMenu, shared with the note's rich editor).
-    MdSlashMenu {
-        id: slashMenu
+    property MdSlashMenu _slashMenu: null
+    readonly property Component _slashFactory: MdSlashMenu {
         field: field
         live: root.editing
         holding: fileDialog.visible || blockImport.pending
         onFileRequested: {
             fileDialog.line = view.editFirst;
-            fileDialog.at = slashMenu.slashAt;
+            fileDialog.at = root._slashMenu.slashAt;
             fileDialog.version = root._loadVersion;
             fileDialog.owner = AppController.activeProfileId;
             fileDialog.body = field.text;
@@ -1458,15 +1459,15 @@ Item {
                 if (!fileDialog.sameTarget() || source !== root.rawText) return false;
                 if (!root.editing && fileDialog.line >= 0) root.editLine(fileDialog.line, false);
                 if (!fileDialog.sameTarget() || field.text.charAt(fileDialog.at) !== "/") return false;
-                slashMenu.slashAt = fileDialog.at;
+                root._slashMenu.slashAt = fileDialog.at;
                 field.cursorPosition = Math.min(Math.max(0, fileDialog.at + 1), field.length);
-                slashMenu.put(added.map(a => a.ref).join("\n\n"));
+                root._slashMenu.put(added.map(a => a.ref).join("\n\n"));
                 return true;
             });
         }
         onRejected: {
             if (!sameTarget()) return;
-            slashMenu.slashAt = -1;
+            root._slashMenu.slashAt = -1;
             if (!root.editing && fileDialog.line >= 0) root.editLine(fileDialog.line, false);
             else field.forceActiveFocus();
         }

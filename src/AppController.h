@@ -787,10 +787,9 @@ class AppController : public QObject {
   // importAttachments(urls, true).
   Q_INVOKABLE bool clipboardHasAttachment() const;
   Q_INVOKABLE QVariantList importClipboardAttachments();
-  // A table on the clipboard (a web page's <table>, a spreadsheet's
-  // tab-separated rows, a spec page's glued cells) as a markdown pipe table,
-  // ready to insert; "" when the clipboard holds no table (TablePaste).
-  Q_INVOKABLE QString clipboardTableMarkdown() const;
+  // One clipboard snapshot for a note: the source text and its optional
+  // Markdown table. A log or oversized text skips the HTML representation.
+  Q_INVOKABLE QVariantMap clipboardNotePaste() const;
   // Notes → Import → a table (dogfood 2026-10-23 #9). `source` is a file
   // (url or path) or "clipboard". .xlsx / .csv / .tsv read as sheets; any
   // other file as text whose separator is found or chosen. options:

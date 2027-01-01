@@ -11,6 +11,7 @@
 #include <QVariantMap>
 
 #include <algorithm>
+#include <optional>
 
 namespace heap::notes {
 
@@ -20,16 +21,32 @@ QString lineFingerprint(QStringView line) {
 
 namespace {
 
-// One parse serves whichever question was asked. These are called from QML on
-// every keystroke in the notes view, so the work is kept to a single pass over
-// the document rather than a regular expression per line.
 struct Parsed {
   md::MdSourceMap src;
   md::MdAst ast;
 
-  explicit Parsed(const QString& markdown) : src(markdown), ast(md::parse(src)) {
+  explicit Parsed(const QString& markdown, const md::MdAst* cached = nullptr) :
+      src(markdown), ast(cached && cached->isValid() ? *cached : md::parse(src)) {
   }
 };
+
+// One lazily materialised tree for wiki links, issue keys and checklist anchors.
+// A log with no candidates never builds a source map or a Markdown tree.
+struct LinkScan {
+  const QString& text;
+  const md::MdAst* cached = nullptr;
+  std::optional<Parsed> parsed = std::nullopt;
+
+  const Parsed& original() {
+    return parsed ? *parsed : parsed.emplace(text, cached);
+  }
+};
+
+const QRegularExpression& taskKeyPattern(bool includeBare) {
+  static const QRegularExpression marked(QStringLiteral(R"((?<![\w./:\\-])#([A-Z][A-Z0-9_]*-\d+)(?![\w-]))"));
+  static const QRegularExpression any(QStringLiteral(R"((?<![\w./:\\-])#?([A-Z][A-Z0-9_]*-\d+)(?![\w-]))"));
+  return includeBare ? any : marked;
+}
 
 }  // namespace
 
@@ -60,7 +77,10 @@ QStringList ReadCache::tags(const QString& id, const QString& body) {
   return data.tags;
 }
 
-QVector<WikiSpan> wikiSpans(const QString& markdown) {
+namespace {
+
+QVector<WikiSpan> scanWikiLinks(LinkScan& scan) {
+  const QString& markdown = scan.text;
   if(!markdown.contains(QLatin1String("[["))) {
     return {};
   }
@@ -81,7 +101,8 @@ QVector<WikiSpan> wikiSpans(const QString& markdown) {
       }
     }
   }
-  const Parsed parsed(source);
+  std::optional<Parsed> masked;
+  const Parsed& parsed = source == markdown ? scan.original() : masked.emplace(source);
   QVector<WikiSpan> out;
   for(const md::MdWikiRef& ref : md::wikiRefs(parsed.src, parsed.ast)) {
     const qsizetype start = ref.utf16Offset;
@@ -96,28 +117,25 @@ QVector<WikiSpan> wikiSpans(const QString& markdown) {
   return out;
 }
 
-namespace {
-
 struct TaskReference {
   qsizetype offset;
   QString key;
   bool wiki = false;
 };
 
-QVector<TaskReference> taskSpans(const QString& markdown, bool includeBare) {
+QVector<TaskReference> taskSpans(LinkScan& scan, bool includeBare) {
+  const QString& markdown = scan.text;
   QVector<TaskReference> refs;
-  for(const WikiSpan& span : wikiSpans(markdown)) {
+  for(const WikiSpan& span : scanWikiLinks(scan)) {
     const QString raw = markdown.mid(span.start, span.length).section(QLatin1Char('|'), 0, 0);
     const QString name = raw.trimmed();
     if(!name.isEmpty()) {
       refs.append({span.start + raw.indexOf(name), name, true});
     }
   }
-  static const QRegularExpression marked(QStringLiteral(R"((?<![\w./:\\-])#([A-Z][A-Z0-9_]*-\d+)(?![\w-]))"));
-  static const QRegularExpression any(QStringLiteral(R"((?<![\w./:\\-])#?([A-Z][A-Z0-9_]*-\d+)(?![\w-]))"));
-  const auto& key = includeBare ? any : marked;
-  if(key.match(markdown).hasMatch()) {
-    const Parsed parsed(markdown);
+  const auto& key = taskKeyPattern(includeBare);
+  if(markdown.contains(QLatin1Char('-')) && key.match(markdown).hasMatch()) {
+    const Parsed& parsed = scan.original();
     QSet<int> protectedNodes;
     for(const md::MdBlock& block : parsed.ast.blocks) {
       if(block.type == md::BlockType::CodeBlock || block.type == md::BlockType::HtmlBlock || block.type == md::BlockType::Frontmatter ||
@@ -169,13 +187,27 @@ QVector<TaskReference> taskSpans(const QString& markdown, bool includeBare) {
 
 }  // namespace
 
+QVector<WikiSpan> wikiSpans(const QString& markdown) {
+  LinkScan scan{markdown};
+  return scanWikiLinks(scan);
+}
+
+bool mayHaveTaskReferences(const QString& markdown) {
+  return markdown.contains(QLatin1String("[[")) || (markdown.contains(QLatin1Char('-')) && taskKeyPattern(true).match(markdown).hasMatch());
+}
+
 QStringList taskReferences(const QString& markdown) {
+  return taskReferences(markdown, {});
+}
+
+QStringList taskReferences(const QString& markdown, const md::MdAst& cached) {
   if(!markdown.contains(QLatin1Char('-')) && !markdown.contains(QLatin1String("[["))) {
     return {};
   }
   QSet<QString> seen;
   QStringList keys;
-  for(const TaskReference& ref : taskSpans(markdown, true)) {
+  LinkScan scan{markdown, &cached};
+  for(const TaskReference& ref : taskSpans(scan, true)) {
     if(!seen.contains(ref.key)) {
       keys.append(ref.key);
       seen.insert(ref.key);
@@ -185,9 +217,10 @@ QStringList taskReferences(const QString& markdown) {
 }
 
 QString markLinkedChecklists(const QString& markdown, const QStringList& keys, bool done) {
-  const Parsed parsed(markdown);
+  LinkScan scan{markdown};
+  const Parsed& parsed = scan.original();
   QSet<int> linked;
-  for(const auto& ref : taskSpans(markdown, true)) {
+  for(const auto& ref : taskSpans(scan, true)) {
     if(!keys.contains(ref.key, Qt::CaseInsensitive)) {
       continue;
     }
@@ -221,7 +254,8 @@ QString remapTaskLinks(const QString& markdown, const QHash<QString, QString>& i
   }
   QString out;
   qsizetype start = 0;
-  for(const TaskReference& ref : taskSpans(markdown, false)) {
+  LinkScan scan{markdown};
+  for(const TaskReference& ref : taskSpans(scan, false)) {
     const auto replacement = ids.constFind(ref.key);
     if(replacement == ids.cend() || ref.offset < start) {
       continue;
