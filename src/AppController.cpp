@@ -327,7 +327,7 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"dur.m", {"%1 min", "%1 мин"}},
       {"task.fromTemplate", {"Created a task from the “%1” template", "Задача создана по шаблону «%1»"}},
       {"recovery.saved", {"Recovery log saved", "Журнал восстановления сохранён"}},
-      {"recovery.empty", {"No recovery log to export", "Журнал восстановления пуст"}},
+      {"recovery.empty", {"No recovery data or the file could not be saved", "Нет данных о восстановлении или не удалось сохранить файл"}},
       {"update.checking", {"Checking for updates…", "Проверка обновлений…"}},
       {"update.downloading", {"Downloading %1…", "Скачивание %1…"}},
       {"update.verifying", {"Checking the SHA-256 checksum…", "Проверка контрольной суммы SHA-256…"}},
@@ -1805,7 +1805,7 @@ AppController::AppController(QObject* parent) :
   {
     QString why;
     if(m_storageState == QLatin1String("ok") && !heap::storage::probeWritableDir(heap::paths::dataDir(), &why)) {
-      qWarning("data directory is not writable: %s", qUtf8Printable(why));
+      qWarning("storage.unwritable");
       setStorageStateT(QStringLiteral("writeFailed"), {{QStringLiteral("storage.dirUnwritable"), {why}}});
     }
   }
@@ -1935,8 +1935,8 @@ AppController::AppController(QObject* parent) :
     m_updateStatusArg.clear();
     emit updateStatusChanged();
   });
-  connect(m_updater.get(), &heap::update::Updater::checkFailed, this, [this](int kind, const QString& error) {
-    qWarning() << "update check failed:" << kind << error;
+  connect(m_updater.get(), &heap::update::Updater::checkFailed, this, [this](int kind, const QString&) {
+    qWarning("update.check-failed");
     m_updatePhase.clear();
     m_availableVersion.clear();
     m_latestReleaseUrl.clear();
@@ -1975,8 +1975,8 @@ AppController::AppController(QObject* parent) :
     setUpdatePhase(QStringLiteral("ready"), QStringLiteral("update.verified"), version);
     emit updateReadyToInstall(version, sha);
   });
-  connect(m_updater.get(), &heap::update::Updater::downloadFailed, this, [this](int kind, const QString& error) {
-    qWarning() << "update download failed:" << kind << error;
+  connect(m_updater.get(), &heap::update::Updater::downloadFailed, this, [this](int kind, const QString&) {
+    qWarning("update.download-failed");
     using heap::update::DownloadFailure;
     if(kind == static_cast<int>(DownloadFailure::ChecksumMismatch)) {
       setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.mismatch"));
@@ -5169,7 +5169,7 @@ void AppController::onTaskPushed(const QString& providerId,
     }
   }
   if(!ok) {
-    qWarning() << providerId << "push failed for" << externalId << ":" << error;
+    qWarning("tracker.push-failed");
     const QString message = tr_("sync.pushFailed").arg(externalKeyOf(t), providerReason(error));
     logEvent(QStringLiteral("error"), message, {t.id});
     emit trackerPushFailed(t.id, message);
@@ -7229,7 +7229,7 @@ QVariantList AppController::eventOccurrences(const QDate& from, const QDate& to)
   QDate covered;
   const QVector<heap::cal::Occurrence> occurrences = heap::cal::expandEvents(m_events.items(), from, to, &covered);
   if(covered.isValid() && covered < to) {
-    qWarning() << "eventOccurrences: range" << from << "…" << to << "cut short at" << covered;
+    qWarning("calendar.range-limited");
   }
   for(const heap::cal::Occurrence& o : occurrences) {
     QVariantMap m = occurrenceToVariant(o.event);
@@ -9301,7 +9301,7 @@ bool AppController::refuseSubscriptionEdit(const QString& id, const QString& mas
 }
 
 void AppController::applyCalendarSubscriptions() {
-  const heap::frame::Span span("applyCalendarSubscriptions");
+  const heap::frame::Span span(heap::trace::Step::CalendarApply);
   const QVariantList list = calendarSubscriptionSettings();
   if(m_calTimer) {
     if(list.isEmpty()) {
@@ -9664,7 +9664,7 @@ bool AppController::exportIcsToFile(const QUrl& fileUrl, const QVariantMap& opti
   const QString doc = heap::cal::toIcs(selected, QTimeZone::systemTimeZone(), QDateTime::currentDateTimeUtc(), icsUidDomain());
   QSaveFile f(path);
   if(!f.open(QIODevice::WriteOnly)) {
-    qWarning("todocpp: cannot open %s for writing: %s", qUtf8Printable(path), qUtf8Printable(f.errorString()));
+    qWarning("calendar.export-failed");
     return false;
   }
   const QByteArray bytes = doc.toUtf8();
@@ -12789,24 +12789,48 @@ QVariantMap AppController::parseDateTime(const QString& input, const QDateTime& 
 }
 
 void AppController::perfMarkShown(const QString& name, QObject* item) const {
-  if(!heap::perf::enabled()) {
+  const heap::trace::Timer timer;
+  const bool toLog = heap::perf::enabled() && (name == QLatin1String("capture") || name == QLatin1String("capture-notes"));
+  if(!timer.active() && !toLog) {
     return;
   }
-  heap::perf::beginIfIdle(name);
+  using heap::trace::Step;
+  static const QHash<QString, Step> steps{{QStringLiteral("capture"), Step::QuickCapture},
+                                          {QStringLiteral("capture-notes"), Step::QuickNote},
+                                          {QStringLiteral("task"), Step::Task},
+                                          {QStringLiteral("paste"), Step::Paste},
+                                          {QStringLiteral("today"), Step::Today},
+                                          {QStringLiteral("board"), Step::Board},
+                                          {QStringLiteral("list"), Step::List},
+                                          {QStringLiteral("day"), Step::Calendar},
+                                          {QStringLiteral("week"), Step::Calendar},
+                                          {QStringLiteral("month"), Step::Calendar},
+                                          {QStringLiteral("notes"), Step::Notes},
+                                          {QStringLiteral("docs"), Step::Docs}};
+  const auto step = steps.value(name, Step::Workspace);
+  if(toLog) {
+    heap::perf::beginIfIdle(name);
+  }
   const auto* quickItem = qobject_cast<QQuickItem*>(item);
   const QQuickWindow* window = quickItem != nullptr ? quickItem->window() : nullptr;
   if(window == nullptr) {
-    heap::perf::end(name);
+    if(toLog) {
+      heap::perf::end(name);
+    }
+    timer.finish(step, heap::trace::Result::Cancelled);
     return;
   }
-  // frameSwapped comes from the render thread under the threaded loop; the
-  // perf log is thread-safe, so the end is stamped right there.
+  // Only the two fixed --perf-log names may cross this boundary as text.
+  // A workspace name can otherwise contain a personal label or an ID.
   QObject::connect(
       window,
       &QQuickWindow::frameSwapped,
       window,
-      [name]() {
-        heap::perf::end(name);
+      [timer, step, perfName = toLog ? name : QString{}]() {
+        timer.finish(step);
+        if(!perfName.isEmpty()) {
+          heap::perf::end(perfName);
+        }
       },
       static_cast<Qt::ConnectionType>(Qt::DirectConnection | Qt::SingleShotConnection));
 }
@@ -14776,14 +14800,19 @@ QString AppController::issueReportBody() const {
   const auto scrubbed = [](const QString& text) {
     return heap::diag::scrubDiagnostics(text, QDir::homePath(), heap::diag::currentUserName());
   };
-  QString out = QStringLiteral("Diagnostics · Tabless %1 · %2 (%3) · Qt %4")
-                    .arg(appVersion(), QSysInfo::prettyProductName(), QSysInfo::currentCpuArchitecture(), QString::fromLatin1(qVersion()));
+  // OS branding files and application names can contain arbitrary local text.
+  // Report only a platform family fixed at build time.
+  QString out = QStringLiteral("Diagnostics · Tabless %1 · %2 · Qt %3")
+                    .arg(appVersion(), heap::diag::platformFamily(), QString::fromLatin1(qVersion()));
   const auto append = [&](const QString& label, const QString& lines) {
     if(!lines.trimmed().isEmpty()) {
       // Indented Markdown code blocks cannot be closed by pasted fences.
       out += QStringLiteral("\n\n") + label + QStringLiteral("\n\n    ") + QString(lines).replace(QChar('\n'), QStringLiteral("\n    "));
     }
   };
+  if(const auto dropped = heap::logging::droppedMessageCount(); dropped > 0) {
+    out += QStringLiteral("\nDropped diagnostics: %1").arg(dropped);
+  }
   append(QStringLiteral("Log"), heap::diag::tailLines(scrubbed(heap::logging::logTail()), 25, 1500));
   append(QStringLiteral("Recovery log"), heap::diag::tailLines(scrubbed(heap::recovery::tail()), 8, 600));
   return out;
@@ -14972,7 +15001,7 @@ void AppController::finishExitSave(const heap::storage::SaveOutcome& outcome) {
   if(install) {
     QString error;
     if(!m_startInstall || !m_startInstall(error)) {
-      qWarning() << "update install failed:" << error;
+      qWarning("update.install-failed");
       setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.installFailed"), error);
       emit toast(updateStatus(), QStringLiteral("warning"));
       reportExitResult(false);
@@ -15701,7 +15730,7 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
                                                             bool complete,
                                                             QStringList* goneCandidates) {
   using heap::integrations::StatusMap;
-  const heap::frame::Span span("mergeExternalTasks");
+  const heap::frame::Span span(heap::trace::Step::TrackerMerge, issues.size());
   MergeStats stats;
   // CI of my open merge / pull requests as this pull saw it (APP-318,
   // dogfood 2026-10-20): news is decided after the loop, folded or not.
@@ -19178,7 +19207,7 @@ void AppController::refreshOAuthToken(const QString& providerId, std::function<v
           return;
         }
         if(!r.ok) {
-          qWarning() << providerId << "token refresh failed:" << r.httpStatus << r.error;
+          qWarning("tracker.refresh-failed");
           if(!r.grantRejected) {
             // No answer, a timeout, a 5xx, a captive portal: the network's
             // problem, not the session's (INT-5). Stay signed in, say
@@ -19689,7 +19718,7 @@ AppController::StateWriter g_stateWriter;
 
 bool defaultStateWriter(const QString& path, const QByteArray& bytes, QString* error) {
   if(!heap::storage::writeAtomically(path, bytes, error)) {
-    qWarning("todocpp: cannot write state.json: %s", qUtf8Printable(error ? *error : QString()));
+    qWarning("storage.write-failed");
     return false;
   }
   return true;
@@ -19930,22 +19959,18 @@ QString AppController::quarantineCorruptState(const QString& path, const QByteAr
     target = fi.absolutePath() + "/state.corrupt-" + stamp + "-" + QString::number(n++) + ".json";
   }
   if(QFile::rename(path, target)) {
-    heap::recovery::append(QString::fromLatin1(heap::recovery::kQuarantined),
-                           {{QStringLiteral("from"), path}, {QStringLiteral("to"), target}});
+    heap::recovery::append(QString::fromLatin1(heap::recovery::kQuarantined));
     return QFileInfo(target).fileName();
   }
   // A lock that lets us read but not rename (sync clients, some AV) — keep a
   // byte-identical copy of what we read instead. The original stays where it
   // is and is replaced by the next atomic save.
-  QString error;
-  if(heap::storage::writeAtomically(target, bytes, &error)) {
-    heap::recovery::append(QString::fromLatin1(heap::recovery::kQuarantined),
-                           {{QStringLiteral("from"), path}, {QStringLiteral("to"), target}, {QStringLiteral("copied"), true}});
+  if(heap::storage::writeAtomically(target, bytes)) {
+    heap::recovery::append(QString::fromLatin1(heap::recovery::kQuarantined), {{QStringLiteral("copied"), true}});
     return QFileInfo(target).fileName();
   }
-  qWarning("todocpp: could not quarantine corrupt state.json to %s: %s", qUtf8Printable(target), qUtf8Printable(error));
-  heap::recovery::append(QString::fromLatin1(heap::recovery::kQuarantineFailed),
-                         {{QStringLiteral("path"), path}, {QStringLiteral("error"), error}});
+  qWarning("storage.quarantine-failed");
+  heap::recovery::append(QString::fromLatin1(heap::recovery::kQuarantineFailed));
   return {};
 }
 
@@ -20038,7 +20063,7 @@ void AppController::saveStateNow() {
   if(m_loading || m_saveBlocked) {
     return;
   }
-  const heap::frame::Span span("saveStateNow");
+  const heap::frame::Span span(heap::trace::Step::StateSave);
 
   // Push live model state back into the active profile.
   snapshotActiveProfile();
@@ -20108,9 +20133,7 @@ void AppController::saveStateNow() {
       outcome.error = error.isEmpty() ? QStringLiteral("write failed") : error;
       // A failed write is the fault the user never sees. Leave a local record
       // so "heap lost my edit" has evidence attached to the next bug report.
-      heap::recovery::append(
-          QString::fromLatin1(heap::recovery::kWriteFailed),
-          {{QStringLiteral("path"), path}, {QStringLiteral("bytes"), bytes.size()}, {QStringLiteral("error"), outcome.error}});
+      heap::recovery::append(QString::fromLatin1(heap::recovery::kWriteFailed), {{QStringLiteral("bytes"), bytes.size()}});
     } else if(forUpdate) {
       outcome.updateSnapshot =
           !heap::history::write(historyDir, bytes, heap::history::summarize(root), QDateTime::currentDateTime(), QStringLiteral("update"))
@@ -20272,6 +20295,7 @@ void AppController::reloadStateFromDisk(const PreparedSnapshot* prepared) {
   emit pendingUndoChanged();
   clearSelection();
   emit aboutToChangeActiveNote();
+  m_fullTextIndex.clear();
   m_profiles.clear();
   m_activeProfileId.clear();
   m_rootExtra = {};
@@ -20308,9 +20332,8 @@ void AppController::enterUnreadableMode(const QString& error) {
   // session must never do is write over it.
   m_saveBlocked = true;
   const QString path = stateFilePath();
-  heap::recovery::append(QString::fromLatin1(heap::recovery::kUnreadable),
-                         {{QStringLiteral("path"), path}, {QStringLiteral("error"), error}});
-  qWarning("state.json could not be opened (%s) — read-only session, nothing will be saved", qUtf8Printable(error));
+  heap::recovery::append(QString::fromLatin1(heap::recovery::kUnreadable));
+  qWarning("storage.read-failed");
 
   // Show the newest backup so the user can still look things up, clearly
   // flagged; without one, an empty workspace — never the demo, which would
@@ -20373,8 +20396,7 @@ void AppController::loadStateOnStart() {
   const QJsonDocument doc = QJsonDocument::fromJson(read.bytes, &parseError);
   // The damaged-file card says where the file stops reading (R4-104).
   m_storageDamagedAt = doc.isNull() ? parseError.offset : -1;
-  QString shapeError;
-  const bool ok = !doc.isNull() && doc.isObject() && heap::storage::validateShape(doc.object(), &shapeError);
+  const bool ok = !doc.isNull() && doc.isObject() && heap::storage::validateShape(doc.object());
 
   if(!ok) {
     const QString kept = quarantineCorruptState(path, read.bytes);
@@ -20390,12 +20412,10 @@ void AppController::loadStateOnStart() {
       // Promote the recovered backup to be the live state so future saves
       // continue from good data. An atomic write: the original may still be
       // there when the quarantine had to copy rather than move it.
-      QString error;
-      if(!heap::storage::writeAtomically(path, QJsonDocument(recovered).toJson(QJsonDocument::Indented), &error)) {
-        qWarning("todocpp: could not promote backup %s: %s", qUtf8Printable(recoveredFrom), qUtf8Printable(error));
+      if(!heap::storage::writeAtomically(path, QJsonDocument(recovered).toJson(QJsonDocument::Indented))) {
+        qWarning("storage.restore-failed");
       }
-      heap::recovery::append(QString::fromLatin1(heap::recovery::kRecovered),
-                             {{QStringLiteral("from"), recoveredFrom}, {QStringLiteral("reason"), shapeError}});
+      heap::recovery::append(QString::fromLatin1(heap::recovery::kRecovered));
       loadStateDocument(recovered, /*viewOnly=*/false);
       // A banner that stays up, not a toast (PLAT-6): whatever changed after
       // the backup was taken is not in it, and the user has to know where the
@@ -20409,8 +20429,7 @@ void AppController::loadStateOnStart() {
       // What opens is an empty workspace with a banner saying so — never the
       // demo and the welcome tour, which read as "a new install" and invited
       // working on in sample data (PLAT-6).
-      heap::recovery::append(QString::fromLatin1(heap::recovery::kUnrecovered),
-                             {{QStringLiteral("path"), path}, {QStringLiteral("reason"), shapeError}});
+      heap::recovery::append(QString::fromLatin1(heap::recovery::kUnrecovered));
       Profile p = makeStartingProfile(tr_("profile.personal"), QString());
       p.id = QStringLiteral("default");
       m_profiles.push_back(p);
@@ -20464,7 +20483,7 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly, const Pre
         {{QStringLiteral("data.schemaTooNew"), {QString::number(onDiskSchema), QString::number(heap::state::kSchemaVersion)}}});
     heap::recovery::append(QString::fromLatin1(heap::recovery::kSchemaTooNew),
                            {{QStringLiteral("onDisk"), onDiskSchema}, {QStringLiteral("supported"), heap::state::kSchemaVersion}});
-    qWarning("state.json schema v%d is newer than this build's v%d — saving disabled", onDiskSchema, heap::state::kSchemaVersion);
+    qWarning("storage.schema-newer");
   }
 
   // Keys this build does not know: kept (PLAT-26), from the first version that
@@ -20837,8 +20856,7 @@ void AppController::retainPreMigrationBackup(const QString& path, int fromVersio
   if(QFile::exists(target) || !QFile::copy(path, target)) {
     return;
   }
-  heap::recovery::append(QString::fromLatin1(heap::recovery::kPreMigration),
-                         {{QStringLiteral("from"), path}, {QStringLiteral("to"), target}, {QStringLiteral("schema"), fromVersion}});
+  heap::recovery::append(QString::fromLatin1(heap::recovery::kPreMigration), {{QStringLiteral("schema"), fromVersion}});
   if(fromNewer) {
     QDir d(dir);
     QStringList copies = d.entryList({prefix + "*.json"}, QDir::Files, QDir::Name);
@@ -21040,6 +21058,7 @@ void AppController::deleteProfile(const QString& id) {
   m_undo.pushProfileRemoval(std::move(entry));
   emit pendingUndoChanged();
   const QString name = m_profiles[i].name;
+  m_fullTextIndex.removeProfile(id);
   m_profiles.removeAt(i);
 
   // If we deleted the active one, fall back to its neighbour.
@@ -21610,7 +21629,7 @@ QVariantList AppController::commandPaletteEntries() const {
 
   // Only the command list's preview is capped. The local index keeps
   // complete notes, pages, snippets, links and contact details.
-  constexpr int kBodyCap = 8000;
+  constexpr int kBodyCap = heap::search::FullTextIndex::kCommandPreviewLimit;
   const auto cap = [](QString s) {
     if(s.size() > kBodyCap) {
       s.truncate(kBodyCap);
@@ -23463,7 +23482,7 @@ void AppController::runAutomation() {
 }
 
 void AppController::runAutomationAt(const QDateTime& now) {
-  const heap::frame::Span span("runAutomation");
+  const heap::frame::Span span(heap::trace::Step::Automation);
   const QScopedValueRollback<QDateTime> automationClock(m_automationNow, now);
   // Reminders sent during this tick reach reminders.json once, at its end.
   ++m_reminderBatchDepth;

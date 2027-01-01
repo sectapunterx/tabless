@@ -751,6 +751,44 @@ TEST_F(AppControllerTest, CalDavRefusesABadAddressAndAPasswordOverPlainHttp) {
   EXPECT_TRUE(app_->calendarSubscriptions().isEmpty());
 }
 
+namespace {
+
+QVariantMap calDavSource(const AppController& app, const QString& id) {
+  for(const auto& item : app.calendarSubscriptions()) {
+    const auto source = item.toMap();
+    if(source.value("id").toString() == id) {
+      return source;
+    }
+  }
+  return {};
+}
+
+// Let Qt dispatch socket events without continuously reparsing the settings.
+// Signals for other calendars must not restart this read's five-second budget.
+::testing::AssertionResult waitForCalDavRead(AppController& app, const QString& id, const heap::testing::FakeHttpServer& server) {
+  QSignalSpy changed(&app, &AppController::calendarSubscriptionsChanged);
+  QElapsedTimer timer;
+  timer.start();
+  auto source = calDavSource(app, id);
+  while(source.value("busy").toBool()) {
+    const auto remaining = 5000 - timer.elapsed();
+    if(remaining <= 0) {
+      break;
+    }
+    changed.wait(static_cast<int>(remaining));
+    source = calDavSource(app, id);
+  }
+  if(source.contains("busy") && !source.value("busy").toBool()) {
+    return ::testing::AssertionSuccess();
+  }
+  const auto& requests = server.requests();
+  return ::testing::AssertionFailure() << "CalDAV " << (source.isEmpty() ? "source missing" : "read did not finish") << " after "
+                                       << timer.elapsed() << " ms, requests: " << requests.size()
+                                       << ", last method: " << (requests.isEmpty() ? "none" : requests.last().method.toStdString());
+}
+
+}  // namespace
+
 TEST_F(AppControllerTest, CalDavPasswordRetryIsExplicitAndBoundToTheSameSource) {
   heap::testing::FakeHttpServer server;
   using Reply = heap::testing::FakeHttpServer::Response;
@@ -766,13 +804,11 @@ TEST_F(AppControllerTest, CalDavPasswordRetryIsExplicitAndBoundToTheSameSource) 
   const auto added = app_->addCalDavCalendar("Work", endpoint, "alice", "old-only", 15);
   ASSERT_TRUE(added.value("ok").toBool());
   const auto id = added.value("id").toString();
-  const auto source = [this] {
-    return app_->calendarSubscriptions().first().toMap();
-  };
-  ASSERT_TRUE(heap::testing::waitUntil([&] {
-    return !source().value("busy").toBool();
-  }));
-  ASSERT_FALSE(source().value("error").toString().isEmpty());
+  const auto cleanup = qScopeGuard([this, id] {
+    app_->removeCalendarSubscription(id);
+  });
+  ASSERT_TRUE(waitForCalDavRead(*app_, id, server));
+  ASSERT_FALSE(calDavSource(*app_, id).value("error").toString().isEmpty());
   const auto before = server.requests().size();
   EXPECT_FALSE(app_->retryCalDavPassword(id, endpoint + "other", "alice", "new-only"));
   EXPECT_FALSE(app_->retryCalDavPassword(id, endpoint, "bob", "new-only"));
@@ -780,16 +816,16 @@ TEST_F(AppControllerTest, CalDavPasswordRetryIsExplicitAndBoundToTheSameSource) 
   EXPECT_EQ(server.requests().size(), before);
   ASSERT_TRUE(app_->retryCalDavPassword(id, endpoint, "alice", "new-only"));
   EXPECT_FALSE(app_->retryCalDavPassword(id, endpoint, "alice", "again"));
-  ASSERT_TRUE(heap::testing::waitUntil([&] {
-    return !source().value("busy").toBool();
-  }));
-  EXPECT_TRUE(source().value("error").toString().isEmpty());
-  EXPECT_FALSE(source().value("lastSync").toString().isEmpty());
-  EXPECT_FALSE(source().value("writeEnabled").toBool());
-  EXPECT_EQ(source().value("id").toString(), id);
-  EXPECT_EQ(server.lastRequest("PROPFIND /work/").headers.value("authorization"), "Basic " + QByteArray("alice:new-only").toBase64());
+  ASSERT_TRUE(waitForCalDavRead(*app_, id, server));
+  const auto source = calDavSource(*app_, id);
+  EXPECT_TRUE(source.value("error").toString().isEmpty());
+  EXPECT_FALSE(source.value("lastSync").toString().isEmpty());
+  EXPECT_FALSE(source.value("writeEnabled").toBool());
+  EXPECT_EQ(source.value("id").toString(), id);
+  const bool usedReplacement =
+      server.lastRequest("PROPFIND /work/").headers.value("authorization") == "Basic " + QByteArray("alice:new-only").toBase64();
+  EXPECT_TRUE(usedReplacement);
   EXPECT_FALSE(app_->appSettingsJson().contains("new-only"));
-  app_->removeCalendarSubscription(id);
 }
 
 // A calendar collection read end to end: its meetings land as read-only
@@ -812,15 +848,19 @@ TEST_F(AppControllerTest, CalDavCalendarIsReadIntoSubscriptionEvents) {
   const QVariantMap r = app_->addCalDavCalendar(QStringLiteral("Team"), server.base() + QStringLiteral("/cal/"), {}, {}, 15);
   ASSERT_TRUE(r.value(QStringLiteral("ok")).toBool());
   const QString id = r.value(QStringLiteral("id")).toString();
+  const auto cleanup = qScopeGuard([this, id] {
+    if(app_) {
+      app_->removeCalendarSubscription(id);
+    }
+  });
   // A CalDAV UID is only unique in its own collection. The actual resource
   // address scopes it even on a read-only mirror, unlike a flat ICS feed.
   const auto href = QUrl(server.base() + QStringLiteral("/cal/a.ics")).toEncoded();
   const auto resource = QString::fromLatin1(QCryptographicHash::hash(href, QCryptographicHash::Sha256).toHex());
   const QString eventId = QStringLiteral("sub:%1:dav-%2-standup-1").arg(id, resource);
-  ASSERT_TRUE(heap::testing::waitUntil([&]() {
-    return app_->events()->indexOfId(eventId) >= 0;
-  }));
-  const QVariantMap sub = app_->calendarSubscriptions().first().toMap();
+  ASSERT_TRUE(waitForCalDavRead(*app_, id, server));
+  ASSERT_GE(app_->events()->indexOfId(eventId), 0);
+  const QVariantMap sub = calDavSource(*app_, id);
   EXPECT_EQ(sub.value(QStringLiteral("kind")).toString(), QStringLiteral("caldav"));
   const auto lastRead = sub.value("lastSync").toString();
   EXPECT_FALSE(lastRead.isEmpty());
@@ -836,22 +876,21 @@ TEST_F(AppControllerTest, CalDavCalendarIsReadIntoSubscriptionEvents) {
   // A broken next response must keep the last successfully mirrored events.
   server.route("REPORT /cal/", {207, "<d:multistatus xmlns:d=\"DAV:\"><d:response>", {}});
   app_->refreshCalendarSubscription(id);
-  ASSERT_TRUE(heap::testing::waitUntil([&]() {
-    return !app_->calendarSubscriptions().first().toMap().value(QStringLiteral("error")).toString().isEmpty();
-  }));
+  ASSERT_TRUE(waitForCalDavRead(*app_, id, server));
+  const auto failed = calDavSource(*app_, id);
+  ASSERT_FALSE(failed.value(QStringLiteral("error")).toString().isEmpty());
   EXPECT_GE(app_->events()->indexOfId(eventId), 0);
-  EXPECT_EQ(app_->calendarSubscriptions().first().toMap().value("lastSync").toString(), lastRead);
+  EXPECT_EQ(failed.value("lastSync").toString(), lastRead);
   app_->setCalendarSubscriptionAuto(id, false);
   app_->flushSave();
   app_.reset();
   app_ = std::make_unique<AppController>();
-  ASSERT_FALSE(app_->calendarSubscriptions().isEmpty());
-  const auto cached = app_->calendarSubscriptions().first().toMap();
+  const auto cached = calDavSource(*app_, id);
+  ASSERT_FALSE(cached.isEmpty());
   EXPECT_EQ(cached.value("lastSync").toString(), lastRead);
   EXPECT_TRUE(cached.value("cached").toBool());
   EXPECT_FALSE(cached.value("writeEnabled").toBool());
   EXPECT_GE(app_->events()->indexOfId(eventId), 0);
-  app_->removeCalendarSubscription(id);
 }
 
 // ─── Shortcut catalog ─────────────────────────────────────────────────

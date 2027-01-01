@@ -156,6 +156,97 @@ TestCase {
         return ed;
     }
 
+    function test_picture_sizes_survive_typing_and_scrolling_but_follow_the_document() {
+        failOnWarning(/Binding loop detected/);
+        const src = "attachments/" + stored(tc.smallFile);
+        const body = "Start\n\n![shot](" + src + ")\n\n" + "line\n".repeat(150);
+        const ed = richReadOnly(body);
+        ed.readOnly = false;
+        ed.edited.connect(text => { ed.text = text; });
+        const preview = child(ed, "md-live-preview");
+        verify(preview !== null);
+        tryVerify(() => !!preview._figures[src]);
+        const version = ed._loadVersion;
+        const height = preview._figures[src].h;
+        ed.editor.insert(0, "Test ");
+        ed.flush();
+        compare(ed.text, "Test " + body);
+        compare(ed._loadVersion, version);
+        compare(preview._figures[src].h, height);
+        ed.setScrollPos(1800);
+        tryVerify(() => preview._winTop > 0 && !child(ed, "md-live-image"));
+        compare(preview._figures[src].h, height);
+        ed.setScrollPos(0);
+        tryVerify(() => !!child(ed, "md-live-image"));
+        compare(preview._figures[src].h, height);
+
+        // The same picture in another document must report its size again.
+        // Neither the old dimensions nor an in-flight batch may carry over.
+        preview._figureSeen("file:///old.png", 30, 40);
+        ed.load(ed.text);
+        compare(preview._figureCount, 0);
+        tryVerify(() => !!preview._figures[src]);
+        compare(preview._figures[src].h, height);
+        compare(preview._figureCount, 1);
+        ed.load("No images");
+        compare(Object.keys(preview._figures).length, 0);
+    }
+
+    function test_picture_measurements_bound_long_urls_and_counts_without_evicting_scroll_margins() {
+        const ed = richReadOnly("A paste with many pictures");
+        const preview = child(ed, "md-live-preview");
+        const first = "file:///0.png";
+        for (let i = 0; i <= preview._figureLimit; ++i)
+            preview._figureSeen("file:///" + i + ".png", 20, 40);
+        tryVerify(() => !!preview._figures[first]);
+        compare(Object.keys(preview._figures).length, preview._figureLimit);
+        compare(preview._figures[first].h, 40);
+        verify(!preview._figures["file:///" + preview._figureLimit + ".png"]);
+        const charge = preview._figureBytes;
+        preview._figureSeen(first, 20, 50);
+        tryCompare(preview, "_figureUpdates", null);
+        compare(preview._figures[first].h, 50);
+        compare(preview._figureBytes, charge);
+
+        ed.load("Different files");
+        const prefix = "file:///" + "x".repeat(8192);
+        for (let i = 0; i < 32; ++i) preview._figureSeen(prefix + i, 20, 30);
+        tryVerify(() => !!preview._figures[prefix + "0"]);
+        verify(preview._figureCount < 32);
+        verify(preview._figureBytes <= preview._figureBudget);
+        compare(Object.keys(preview._figures).length, preview._figureCount);
+    }
+
+    function test_picture_measurements_cannot_cross_profiles_with_the_same_ticket_id() {
+        const owner = AppController.activeProfileId;
+        const other = AppController.createProfile("Inline pictures " + Date.now(), "");
+        verify(other && other !== owner);
+        try {
+            AppController.activeProfileId = owner;
+            const ed = richReadOnly("Same text");
+            ed.imageTaskId = "APP-1";
+            const preview = child(ed, "md-live-preview");
+            const src = "file:///x.png";
+            preview._figureSeen(src, 10, 20);
+            tryVerify(() => !!preview._figures[src]);
+            preview._figureSeen("file:///pending.png", 10, 20);
+            AppController.activeProfileId = other;
+            compare(ed.imageTaskId, "APP-1");
+            compare(preview._figureCount, 0);
+            compare(preview._figureBytes, 0);
+            preview._figureSeen(src, 40, 60);
+            tryVerify(() => !!preview._figures[src]);
+            compare(preview._figures[src].h, 60);
+            compare(Object.keys(preview._figures).length, 1);
+            ed.imageTaskId = "APP-2";
+            compare(preview._figureCount, 0);
+        } finally {
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(other);
+            AppController.clearPendingUndo();
+        }
+    }
+
     // The figure a read text draws is clicked: the picture opens whole.
     function test_a_click_on_a_drawn_picture_opens_it() {
         const big = stored(tc.bigFile);

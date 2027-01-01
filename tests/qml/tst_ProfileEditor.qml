@@ -126,16 +126,25 @@ TestCase {
             verify(!!proceed);
             proceed = null; // user cancelled the exit question
             picker.requestDeletion(target);
-            const dialog = findChild(picker, "profile-delete-dialog");
-            verify(dialog !== null && !dialog.visible);
+            verify(!findChild(picker, "profile-delete-dialog"), "the exit guard precedes the confirmation");
+            verify(!findChild(picker, "sidebar-profile-picker"));
             verify(!!proceed);
             proceed();
+            const dialog = findChild(picker, "profile-delete-dialog");
+            verify(!!dialog);
             tryCompare(dialog, "opened", true);
             const field = findChild(dialog.contentItem, "profile-delete-confirm");
             field.text = dialog.profileName;
             verify(dialog.confirmed);
             AppController.renameProfile(target, "pe-probe-revised");
             dialog.submit();
+            tryCompare(dialog, "visible", false);
+            compare(AppController.profileById(target).name, "pe-probe-revised");
+            picker.requestDeletion(target);
+            proceed();
+            tryCompare(dialog, "opened", true);
+            compare(field.text, "");
+            AppController.activeProfileId = owner;
             tryCompare(dialog, "visible", false);
             compare(AppController.profileById(target).name, "pe-probe-revised");
         } finally {

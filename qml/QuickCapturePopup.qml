@@ -649,7 +649,8 @@ Popup {
         rows[index] = Object.assign({}, row, {book: !row.book});
         root._batchRows = rows;
         root._hint = "";
-        previewRows.positionViewAtIndex(index, ListView.Contain);
+        const rowsView = previewRows.item as ListView;
+        if (rowsView) rowsView.positionViewAtIndex(index, ListView.Contain);
     }
     // "One with a description": the first line is the task, the rest its text.
     function _submitAsOne() {
@@ -741,7 +742,13 @@ Popup {
         root._persist();
         root.widgetRequest = null;
     }
-    onClosed: root.columnAnchor = null
+    onClosed: {
+        root.columnAnchor = null;
+        // The draft keeps just the booking choices. Don't retain a second
+        // parsed copy of every pasted line between captures.
+        root._askLines = false;
+        root._batchRows = [];
+    }
     onOpened: root._loadInput()
     function _loadInput() {
         root._origin = AppController.activeProfileId;
@@ -841,6 +848,36 @@ Popup {
         _openText = "";
         readingArea.contentY = 0;
         inputField.forceActiveFocus();
+    }
+
+    // A profile may have many columns. Build choices on the first click,
+    // never on the hotkey path, and release them with the owning popup.
+    component CaptureMenu: Loader {
+        id: host
+        active: false
+        visible: false
+        function showAt(anchor: Item) {
+            host.active = true;
+            const menu = host.item as AppMenu;
+            menu.popup(anchor, 0, anchor.height + Theme.spXs);
+        }
+        readonly property Connections owner: Connections {
+            target: root
+            enabled: host.active
+            function onAboutToHide() {
+                const menu = host.item as AppMenu;
+                if (menu && menu.visible) menu.close();
+                host.active = false;
+            }
+        }
+    }
+
+    // Keep an interpreted chip once shown. Changing the words can hide
+    // and reveal the same chip again during a single edit.
+    component ReadingChip: Loader {
+        active: false
+        onVisibleChanged: if (visible) active = true
+        Component.onCompleted: if (visible) active = true
     }
 
     background: ModalSurface {}
@@ -1048,30 +1085,35 @@ Popup {
                     label: I18n.t("capture.inProfile").arg(root._targetName)
                     tip: I18n.t("capture.inProfileHint")
                     enabled: AppController.profiles.length > 1
-                    onActivated: profileMenu.popup(profRow, 0, profRow.height + Theme.spXs)
+                    onActivated: profileChoices.showAt(profRow)
                 }
-                AppMenu {
-                    id: profileMenu
-                    Instantiator {
-                        model: AppController.profiles
-                        delegate: AppMenuItem {
-                            id: profItem
-                            required property var modelData
-                            text: profItem.modelData.name + (AppController.profiles.filter(
-                                      p => p.name.trim().toLowerCase() === profItem.modelData.name.trim().toLowerCase()
-                                  ).length > 1 ? " · " + profItem.modelData.id : "")
-                            onTriggered: Qt.callLater(() => inputField.forceActiveFocus())
+                CaptureMenu {
+                    id: profileChoices
+                    sourceComponent: AppMenu {
+                        id: profileMenu
+                        parent: profRow
+                        objectName: "qc-profile-menu"
+                        Instantiator {
+                            model: AppController.profiles
+                            delegate: AppMenuItem {
+                                id: profItem
+                                required property var modelData
+                                text: profItem.modelData.name + (AppController.profiles.filter(
+                                          p => p.name.trim().toLowerCase() === profItem.modelData.name.trim().toLowerCase()
+                                      ).length > 1 ? " · " + profItem.modelData.id : "")
+                                onTriggered: Qt.callLater(() => inputField.forceActiveFocus())
+                            }
+                            // The pick and its mark are wired here, in the file's
+                            // scope, not inside the delegate (qmllint unqualified).
+                            onObjectAdded: (idx, obj) => {
+                                profileMenu.insertItem(idx, obj);
+                                obj.marked = Qt.binding(() => root._askLines
+                                    ? obj.modelData.id === (root._pickedProfileId || root._origin)
+                                    : !root._parsed.profileAmbiguous && obj.modelData.id === root._targetId);
+                                obj.triggered.connect(() => root._pickProfile(obj.modelData.id));
+                            }
+                            onObjectRemoved: (idx, obj) => profileMenu.removeItem(obj)
                         }
-                        // The pick and its mark are wired here, in the file's
-                        // scope, not inside the delegate (qmllint unqualified).
-                        onObjectAdded: (idx, obj) => {
-                            profileMenu.insertItem(idx, obj);
-                            obj.marked = Qt.binding(() => root._askLines
-                                ? obj.modelData.id === (root._pickedProfileId || root._origin)
-                                : !root._parsed.profileAmbiguous && obj.modelData.id === root._targetId);
-                            obj.triggered.connect(() => root._pickProfile(obj.modelData.id));
-                        }
-                        onObjectRemoved: (idx, obj) => profileMenu.removeItem(obj)
                     }
                 }
             }
@@ -1403,94 +1445,109 @@ Popup {
                             onPrimaryClicked: datesMark.finish()
                         }
                     }
-                    PropertyChip {
-                        outlined: true
-                        objectName: "qc-when"
-                        removeOnHover: true
+                    ReadingChip {
                         visible: !!(root._preview && root._preview.start)
-                        small: false
-                        removable: true
-                        key: I18n.t("capture.when")
-                        // The end of a range said with it ("23:00-01:00"), too.
-                        readonly property bool _hasEnd: visible && root._preview.hasTime && !!root._preview.end
-                                                        && !!root._preview.end.getTime && !isNaN(root._preview.end.getTime())
-                        value: visible ? root._chipWhen(root._preview.start, root._preview.hasTime)
-                                         + (_hasEnd ? "–" + I18n.fmtTime(root._preview.end) : "")
-                                         + (root._preview.whenPast ? " · " + I18n.t("capture.past") : "") : ""
-                        valueColor: visible && root._preview.whenPast ? Theme.textDim : Theme.text
-                        onRemoved: root.rejectSpan("when")
+                        sourceComponent: PropertyChip {
+                            outlined: true
+                            objectName: "qc-when"
+                            removeOnHover: true
+                            small: false
+                            removable: true
+                            key: I18n.t("capture.when")
+                            // The end of a range said with it ("23:00-01:00"), too.
+                            readonly property bool _hasEnd: visible && root._preview.hasTime && !!root._preview.end
+                                                            && !!root._preview.end.getTime && !isNaN(root._preview.end.getTime())
+                            value: visible ? root._chipWhen(root._preview.start, root._preview.hasTime)
+                                             + (_hasEnd ? "–" + I18n.fmtTime(root._preview.end) : "")
+                                             + (root._preview.whenPast ? " · " + I18n.t("capture.past") : "") : ""
+                            valueColor: visible && root._preview.whenPast ? Theme.textDim : Theme.text
+                            onRemoved: root.rejectSpan("when")
+                        }
                     }
-                    PropertyChip {
-                        outlined: true
-                        objectName: "qc-due"
-                        removeOnHover: true
+                    ReadingChip {
                         visible: !!(root._preview && root._preview.due)
-                        small: false
-                        removable: true
-                        key: I18n.t("capture.due")
-                        value: visible ? root._chipWhen(root._preview.due, root._preview.dueHasTime)
-                                         + (root._preview.duePast ? " · " + I18n.t("capture.past") : "") : ""
-                        valueColor: visible && root._preview.duePast ? Theme.textDim : Theme.text
-                        onRemoved: root.rejectSpan("due")
+                        sourceComponent: PropertyChip {
+                            outlined: true
+                            objectName: "qc-due"
+                            removeOnHover: true
+                            small: false
+                            removable: true
+                            key: I18n.t("capture.due")
+                            value: visible ? root._chipWhen(root._preview.due, root._preview.dueHasTime)
+                                             + (root._preview.duePast ? " · " + I18n.t("capture.past") : "") : ""
+                            valueColor: visible && root._preview.duePast ? Theme.textDim : Theme.text
+                            onRemoved: root.rejectSpan("due")
+                        }
                     }
                     // "напомни в 15:00" (APP-319): when the reminder comes.
-                    PropertyChip {
-                        outlined: true
-                        objectName: "qc-remind"
-                        removeOnHover: true
+                    ReadingChip {
                         visible: !!(root._preview && root._preview.remind)
-                        small: false
-                        removable: true
-                        key: I18n.t("capture.remind")
-                        value: visible ? root._chipWhen(root._preview.remind, true) : ""
-                        onRemoved: root.rejectSpan("remind")
+                        sourceComponent: PropertyChip {
+                            outlined: true
+                            objectName: "qc-remind"
+                            removeOnHover: true
+                            small: false
+                            removable: true
+                            key: I18n.t("capture.remind")
+                            value: visible ? root._chipWhen(root._preview.remind, true) : ""
+                            onRemoved: root.rejectSpan("remind")
+                        }
                     }
                     // A repeat said in the line, before Enter (A2-21): "каждый
                     // понедельник" read the same as a one-off "в понедельник".
-                    PropertyChip {
-                        outlined: true
-                        objectName: "qc-repeat"
+                    ReadingChip {
                         visible: !!(root._parsed && root._parsed.recurrence)
-                        small: false
-                        key: I18n.t("capture.repeat")
-                        value: visible ? root._recurLabel(root._parsed.recurrence) : ""
+                        sourceComponent: PropertyChip {
+                            outlined: true
+                            objectName: "qc-repeat"
+                            small: false
+                            key: I18n.t("capture.repeat")
+                            value: visible ? root._recurLabel(root._parsed.recurrence) : ""
+                        }
                     }
-                    PropertyChip {
-                        outlined: true
-                        objectName: "qc-estimate"
-                        removeOnHover: true
+                    ReadingChip {
                         visible: !!(root._preview && root._preview.estimate > 0)
-                        small: false
-                        removable: true
-                        key: I18n.t("capture.estimate")
-                        value: visible ? I18n.fmtMinutes(root._preview.estimate) : ""
-                        onRemoved: root.rejectSpan("estimate")
+                        sourceComponent: PropertyChip {
+                            outlined: true
+                            objectName: "qc-estimate"
+                            removeOnHover: true
+                            small: false
+                            removable: true
+                            key: I18n.t("capture.estimate")
+                            value: visible ? I18n.fmtMinutes(root._preview.estimate) : ""
+                            onRemoved: root.rejectSpan("estimate")
+                        }
                     }
-                    PropertyChip {
-                        outlined: true
-                        objectName: "qc-priority"
+                    ReadingChip {
                         visible: root._overridePriority.length > 0 || !!(root._parsed && root._parsed.priority)
-                        small: false
-                        key: I18n.t("capture.priority")
-                        value: root._overridePriority.length > 0
-                               ? root._overridePriority
-                               : (visible && root._parsed && root._parsed.priority ? root._parsed.priority : "")
-                        // Plain, as the sheet writes "приоритет P1" (R3-098).
-                        valueColor: Theme.text
-                        onClicked: qcPriMenu.open()
-                        AppMenu {
-                            id: qcPriMenu
-                            objectName: "qc-pri-menu"
-                            y: parent.height + Theme.spXs
-                            AppMenuItem { text: "P0"; onTriggered: root._overridePriority = "P0" }
-                            AppMenuItem { text: "P1"; onTriggered: root._overridePriority = "P1" }
-                            AppMenuItem { text: "P2"; onTriggered: root._overridePriority = "P2" }
-                            AppMenuItem { text: "P3"; onTriggered: root._overridePriority = "P3" }
-                            AppMenuSeparator { visible: root._overridePriority.length > 0 }
-                            AppMenuItem {
-                                visible: root._overridePriority.length > 0
-                                text: I18n.t("capture.priorityClear")
-                                onTriggered: root._overridePriority = ""
+                        sourceComponent: PropertyChip {
+                            id: priorityChip
+                            outlined: true
+                            objectName: "qc-priority"
+                            small: false
+                            key: I18n.t("capture.priority")
+                            value: root._overridePriority.length > 0
+                                   ? root._overridePriority
+                                   : (visible && root._parsed && root._parsed.priority ? root._parsed.priority : "")
+                            // Plain, as the sheet writes "приоритет P1" (R3-098).
+                            valueColor: Theme.text
+                            onClicked: priorityChoices.showAt(priorityChip)
+                            CaptureMenu {
+                                id: priorityChoices
+                                sourceComponent: AppMenu {
+                                    parent: priorityChip
+                                    objectName: "qc-pri-menu"
+                                    AppMenuItem { text: "P0"; onTriggered: root._overridePriority = "P0" }
+                                    AppMenuItem { text: "P1"; onTriggered: root._overridePriority = "P1" }
+                                    AppMenuItem { text: "P2"; onTriggered: root._overridePriority = "P2" }
+                                    AppMenuItem { text: "P3"; onTriggered: root._overridePriority = "P3" }
+                                    AppMenuSeparator { visible: root._overridePriority.length > 0 }
+                                    AppMenuItem {
+                                        visible: root._overridePriority.length > 0
+                                        text: I18n.t("capture.priorityClear")
+                                        onTriggered: root._overridePriority = ""
+                                    }
+                                }
                             }
                         }
                     }
@@ -1536,23 +1593,28 @@ Popup {
                         small: false
                         key: I18n.t("capture.column")
                         value: root._status ? root._statusName(root._status) : I18n.t("column.pick")
-                        onClicked: columnMenu.popup(columnChip, 0, columnChip.height + Theme.spXs)
-                        AppMenu {
-                            id: columnMenu
-                            Instantiator {
-                                model: workflow.columns
-                                delegate: AppMenuItem {
-                                    id: colRow
-                                    required property var modelData
-                                    text: colRow.modelData.name
-                                    marked: colRow.modelData.id === root._status
-                                    onTriggered: {
-                                        workflow.choose(colRow.modelData.id);
-                                        root._hint = "";
+                        onClicked: columnChoices.showAt(columnChip)
+                        CaptureMenu {
+                            id: columnChoices
+                            sourceComponent: AppMenu {
+                                id: columnMenu
+                                parent: columnChip
+                                objectName: "qc-column-menu"
+                                Instantiator {
+                                    model: workflow.columns
+                                    delegate: AppMenuItem {
+                                        id: colRow
+                                        required property var modelData
+                                        text: colRow.modelData.name
+                                        marked: colRow.modelData.id === root._status
+                                        onTriggered: {
+                                            workflow.choose(colRow.modelData.id);
+                                            root._hint = "";
+                                        }
                                     }
+                                    onObjectAdded: (idx, obj) => columnMenu.insertItem(idx, obj)
+                                    onObjectRemoved: (idx, obj) => columnMenu.removeItem(obj)
                                 }
-                                onObjectAdded: (idx, obj) => columnMenu.insertItem(idx, obj)
-                                onObjectRemoved: (idx, obj) => columnMenu.removeItem(obj)
                             }
                         }
                     }
@@ -1660,44 +1722,47 @@ Popup {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
         }
-        ListView {
+        Loader {
             id: previewRows
-            objectName: "qc-preview-lines"
-            visible: root._askLines
+            active: root.opened && root._askLines
+            visible: active
             Layout.fillWidth: true
             Layout.leftMargin: root.gutter; Layout.rightMargin: root.gutter
-            Layout.preferredHeight: Theme.px(32) * Math.min(root._compact ? 4 : 6, count)
+            Layout.preferredHeight: Theme.px(32) * Math.min(root._compact ? 4 : 6, root._batchRows.length)
             Layout.minimumHeight: Theme.px(32)
-            clip: true
-            model: root._batchRows
-            currentIndex: root._batchCursor
-            ScrollBar.vertical: ScrollBar {}
-            delegate: RowLayout {
-                id: previewLine
-                required property var modelData
-                required property int index
-                width: ListView.view.width
-                height: Theme.px(32)
-                spacing: Theme.spXs
-                Text {
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: root._commonDestination ? previewLine.modelData.summary : previewLine.modelData.label
-                    elide: Text.ElideRight
-                    color: previewLine.modelData.valid ? Theme.text : Theme.accentStrong
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                    ToolTip.visible: labelHover.hovered && truncated
-                    ToolTip.text: text
-                    HoverHandler { id: labelHover }
-                }
-                CheckBox {
-                    objectName: "qc-line-meeting-" + previewLine.index
-                    visible: !!previewLine.modelData.canBook
-                    text: I18n.t("calendar.meeting") + (previewLine.index === root._batchCursor
-                          ? " · " + AppController.keyText("Ctrl+M") : "")
-                    checked: !!previewLine.modelData.book
-                    onToggled: root._batchRows[previewLine.index].book = checked
+            sourceComponent: ListView {
+                objectName: "qc-preview-lines"
+                clip: true
+                model: root._batchRows
+                currentIndex: root._batchCursor
+                ScrollBar.vertical: ScrollBar {}
+                delegate: RowLayout {
+                    id: previewLine
+                    required property var modelData
+                    required property int index
+                    width: ListView.view.width
+                    height: Theme.px(32)
+                    spacing: Theme.spXs
+                    Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: root._commonDestination ? previewLine.modelData.summary : previewLine.modelData.label
+                        elide: Text.ElideRight
+                        color: previewLine.modelData.valid ? Theme.text : Theme.accentStrong
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        ToolTip.visible: labelHover.hovered && truncated
+                        ToolTip.text: text
+                        HoverHandler { id: labelHover }
+                    }
+                    CheckBox {
+                        objectName: "qc-line-meeting-" + previewLine.index
+                        visible: !!previewLine.modelData.canBook
+                        text: I18n.t("calendar.meeting") + (previewLine.index === root._batchCursor
+                              ? " · " + AppController.keyText("Ctrl+M") : "")
+                        checked: !!previewLine.modelData.book
+                        onToggled: root._batchRows[previewLine.index].book = checked
+                    }
                 }
             }
         }

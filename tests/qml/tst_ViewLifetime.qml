@@ -40,7 +40,8 @@ TestCase {
         compare(AppController.currentView, "today");
         verify(!tc.win._boardItem && !tc.win._listItem);
         for (const name of ["task-doc", "event-panel", "ws-element-inspector", "notes-list-pane",
-                            "first-run", "ci-popover", "git-context", "git-work-dialog"])
+                            "first-run", "ci-popover", "git-context", "git-work-dialog", "person-editor", "person-picker",
+                            "profile-editor", "profile-move-dialog", "calendar-export-options"])
             verify(!findChild(tc.win, name), name + " constructed before use");
     }
 
@@ -117,6 +118,23 @@ TestCase {
             tc.win.taskDoc?.close();
             AppController.deleteTask(d.id);
         }
+    }
+
+    function test_profile_command_owns_its_modal_scope_and_keeps_the_editor() {
+        tc.win.runCommand("profile.new");
+        const editor = findChild(tc.win, "profile-editor");
+        verify(!!editor);
+        tryCompare(editor, "opened", true);
+        verify(tc.win._contactOrProfileOpen);
+        verify(tc.win._modalOpen);
+        verify(!findChild(tc.win, "person-editor"));
+        editor.close();
+        tryCompare(tc.win, "_contactOrProfileOpen", false);
+        tc.win.runCommand("profile.new");
+        tryCompare(editor, "opened", true);
+        compare(findChild(tc.win, "profile-editor"), editor);
+        editor.close();
+        tryCompare(editor, "visible", false);
     }
 
     function test_git_requests_load_only_the_requested_form() {

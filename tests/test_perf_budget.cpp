@@ -539,7 +539,7 @@ TEST(FrameLogTest, OffWithoutTheVariableAndASpanCostsNothing) {
   }
   heap::frame::installFromEnvironment();
   EXPECT_FALSE(heap::frame::enabled());
-  const heap::frame::Span span("nothing");  // must not touch a log that is not there
+  const heap::frame::Span span(heap::trace::Step::TrackerMerge);  // must not touch a log that is not there
 }
 
 TEST(FrameLogTest, AStallNamesTheWorkThatCausedItAndTheSummaryCountsIt) {
@@ -550,14 +550,15 @@ TEST(FrameLogTest, AStallNamesTheWorkThatCausedItAndTheSummaryCountsIt) {
   ASSERT_TRUE(heap::frame::enabled());
 
   QQuickWindow window;
+  window.setTitle(QStringLiteral("private-window-project"));
   window.resize(120, 80);
   window.show();
   spinEventLoop(50);
   {
-    const heap::frame::Span span("rebuild");
+    const heap::frame::Span span(heap::trace::Step::TrackerMerge);
     blockFor(45);
   }
-  qWarning("frame-note: after the rebuild");
+  qWarning("frame-note: private-ticket-and-user");
   spinEventLoop(50);
   heap::frame::shutdown();
   EXPECT_FALSE(heap::frame::enabled());
@@ -565,24 +566,24 @@ TEST(FrameLogTest, AStallNamesTheWorkThatCausedItAndTheSummaryCountsIt) {
   const QString log = readAll(path);
   EXPECT_TRUE(log.contains(QStringLiteral("window\t"))) << qPrintable(log);
   EXPECT_TRUE(log.contains(QStringLiteral("span\t"))) << qPrintable(log);
-  EXPECT_TRUE(log.contains(QStringLiteral("\trebuild\t"))) << qPrintable(log);
+  EXPECT_TRUE(log.contains(QStringLiteral("\ttracker.merge\t"))) << qPrintable(log);
   // The watchdog saw the event loop blocked, and says by what.
   bool stallNamesSpan = false;
   for(const QString& line : log.split(QChar('\n'))) {
-    if(line.startsWith(QLatin1String("stall\t")) && line.contains(QLatin1String("rebuild"))) {
+    if(line.startsWith(QLatin1String("stall\t")) && line.contains(QLatin1String("tracker.merge"))) {
       stallNamesSpan = true;
     }
   }
   EXPECT_TRUE(stallNamesSpan) << qPrintable(log);
-  EXPECT_TRUE(log.contains(QStringLiteral("note\t"))) << qPrintable(log);
-  EXPECT_TRUE(log.contains(QStringLiteral("after the rebuild"))) << qPrintable(log);
+  EXPECT_FALSE(log.contains(QStringLiteral("private-ticket-and-user")));
+  EXPECT_FALSE(log.contains(QStringLiteral("private-window-project")));
   EXPECT_TRUE(log.contains(QStringLiteral("summary\t"))) << qPrintable(log);
   EXPECT_FALSE(log.contains(QStringLiteral("stalls=0\t"))) << qPrintable(log);
 
   // Closed: nothing more is written.
   const qsizetype before = log.size();
   {
-    const heap::frame::Span span("after close");
+    const heap::frame::Span span(heap::trace::Step::TrackerMerge);
     blockFor(5);
   }
   EXPECT_EQ(readAll(path).size(), before);
@@ -593,9 +594,9 @@ TEST(FrameLogTest, ShortWorkIsNotLogged) {
   ASSERT_TRUE(dir.isValid());
   const QString path = dir.filePath(QStringLiteral("frames.log"));
   heap::frame::installForTests(path);
-  { const heap::frame::Span span("tiny"); }
+  { const heap::frame::Span span(heap::trace::Step::TrackerMerge); }
   heap::frame::shutdown();
-  EXPECT_FALSE(readAll(path).contains(QStringLiteral("tiny")));
+  EXPECT_FALSE(readAll(path).contains(QStringLiteral("tracker.merge")));
 }
 
 int main(int argc, char** argv) {

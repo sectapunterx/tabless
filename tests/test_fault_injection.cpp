@@ -18,16 +18,21 @@
 #include "RecoveryLog.h"
 
 #include <QApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
 #include <gtest/gtest.h>
+
+#include <filesystem>
 
 namespace {
 
@@ -235,6 +240,136 @@ TEST_F(FaultInjectionTest, AFailedWriteIsRecordedInTheFaultLog) {
     sawWriteFailure = sawWriteFailure || v.toMap().value(QStringLiteral("kind")).toString() == QLatin1String(heap::recovery::kWriteFailed);
   }
   EXPECT_TRUE(sawWriteFailure) << "a failed save left no local record";
+}
+
+TEST_F(FaultInjectionTest, RecoveryExportRefusesTheLiveLogAndAlternateSpellings) {
+  const QString source = heap::recovery::recoveryLogPath();
+  const QByteArray record = "{\"kind\":\"recovered\"}\r\n";
+  writeRaw(source, record);
+  EXPECT_FALSE(heap::recovery::exportTo(source));
+  ASSERT_EQ(readRaw(source), record);
+  EXPECT_FALSE(heap::recovery::exportTo(QFileInfo(source).absolutePath() + "/./recovery.log"));
+  EXPECT_EQ(readRaw(source), record);
+}
+
+TEST_F(FaultInjectionTest, RecoveryExportRefusesAHardLinkToTheLiveLog) {
+  const QString source = heap::recovery::recoveryLogPath();
+  const QString alias = appDataDir() + "/also-recovery.log";
+  const QByteArray record = "{\"kind\":\"write-failed\"}\n";
+  writeRaw(source, record);
+  std::error_code error;
+  std::filesystem::create_hard_link(QFileInfo(source).filesystemFilePath(), QFileInfo(alias).filesystemFilePath(), error);
+  if(error) {
+    GTEST_SKIP() << "Hard links unavailable on this test filesystem: " << error.message();
+  }
+  EXPECT_FALSE(heap::recovery::exportTo(alias));
+  EXPECT_EQ(readRaw(source), record);
+  EXPECT_TRUE(std::filesystem::equivalent(QFileInfo(source).filesystemFilePath(), QFileInfo(alias).filesystemFilePath(), error));
+}
+
+TEST_F(FaultInjectionTest, RecoveryExportKeepsPreviousCopyUntilItHasANewLog) {
+  const QString source = heap::recovery::recoveryLogPath();
+  const QString dest = appDataDir() + "/exported-recovery.log";
+  const QByteArray previous = "{\"kind\":\"previous\"}\n";
+  writeRaw(dest, previous);
+  writeRaw(source, {});
+  EXPECT_FALSE(heap::recovery::exportTo(dest));
+  EXPECT_EQ(readRaw(dest), previous);
+  writeRaw(source, "PRIVATE_ONLY\n{\"kind\":\"PRIVATE_ONLY\"}\n");
+  EXPECT_FALSE(heap::recovery::exportTo(dest));
+  EXPECT_EQ(readRaw(dest), previous);
+
+  const QByteArray records = QByteArray("{\"kind\":\"quarantined\"}\r\n").repeated(4096) + "{\"kind\":\"recovered\"}\n";
+  writeRaw(source, records);
+  ASSERT_TRUE(heap::recovery::exportTo(dest));
+  QByteArray normalized = records;
+  normalized.replace("\r\n", "\n");
+  EXPECT_EQ(readRaw(dest), normalized);
+  const QByteArray last = "{\"kind\":\"recovered\"}\n";
+  EXPECT_EQ(heap::recovery::tail(static_cast<int>(last.size())).toUtf8(), last);
+  EXPECT_TRUE(heap::recovery::tail(static_cast<int>(last.size()) - 1).isEmpty());
+  EXPECT_EQ(readRaw(source), records);
+}
+
+TEST_F(FaultInjectionTest, RecoveryLogWritesOnlyTechnicalFieldsForTheEvent) {
+  const auto source = heap::recovery::recoveryLogPath();
+  writeRaw(source, {});
+  const auto version = QCoreApplication::applicationVersion();
+  const auto restore = qScopeGuard([version] {
+    QCoreApplication::setApplicationVersion(version);
+  });
+  const QString marker = QStringLiteral("PRIVATE_RECOVERY_DATA");
+  QCoreApplication::setApplicationVersion("0.14.5-" + marker);
+  const QVariantMap details{{"kind", marker},
+                            {"at", marker},
+                            {"version", marker},
+                            {"path", "C:/Users/" + marker + "/state.json"},
+                            {"error", "https://" + marker + ".example.invalid/issue"},
+                            {"stack", marker + "\nbranch/" + marker},
+                            {"profile", marker},
+                            {"title", marker},
+                            {"bytes", 1234},
+                            {"from", 11},
+                            {"to", 12},
+                            {"copied", true}};
+  heap::recovery::append(marker, details);
+  EXPECT_TRUE(readRaw(source).isEmpty());
+  heap::recovery::append(QString::fromLatin1(heap::recovery::kWriteFailed), details);
+  const auto bytes = readRaw(source);
+  EXPECT_FALSE(bytes.contains(marker.toUtf8()));
+  auto row = QJsonDocument::fromJson(bytes).object();
+  EXPECT_EQ(row.take("kind").toString(), QStringLiteral("write-failed"));
+  EXPECT_EQ(row.take("bytes").toInt(), 1234);
+  EXPECT_TRUE(QDateTime::fromString(row.take("at").toString(), Qt::ISODateWithMs).isValid());
+  EXPECT_TRUE(row.isEmpty());
+}
+
+TEST_F(FaultInjectionTest, RecoveryLogFiltersLegacyRecordsBeforeDisplayExportAndReporting) {
+  AppController app;
+  const auto source = heap::recovery::recoveryLogPath();
+  const auto oldFile = appDataDir() + "/logs/recovery.log";
+  const auto dest = appDataDir() + "/exported-recovery.log";
+  ASSERT_NE(source, oldFile);
+  writeRaw(oldFile, "PRIVATE_LEGACY_FILE\n");
+  QByteArray input(64 * 1024, 'x');
+  input += "{\"kind\":\"unreadable\"}\n";  // The tail of one oversized, invalid record.
+  input += R"({"at":"2026-03-04T10:11:12Z","kind":"recovered","version":"0.14.4","from":"PRIVATE_BACKUP","reason":"PRIVATE_TASK"})"
+           "\r\n"
+           R"({"kind":"write-failed","bytes":"123","error":"PRIVATE_ERROR","at":"PRIVATE_DATE","version":"0.14.5-PRIVATE_BUILD"})"
+           "\n"
+           R"({"kind":"migrated","from":11,"to":12,"extra":{"name":"PRIVATE_PROFILE"}})"
+           "\n"
+           R"({"kind":"premigration","schema":11,"from":"PRIVATE_PATH","to":"PRIVATE_FILE"})"
+           "\n"
+           R"({"kind":"schema-too-new","onDisk":13,"supported":12,"path":"PRIVATE_NAME"})"
+           "\n"
+           R"({"kind":"quarantined","copied":true,"from":11,"to":12})"
+           "\n"
+           R"({"kind":"PRIVATE_KIND","bytes":123})"
+           "\n"
+           "PRIVATE_TEXT\n";
+  writeRaw(source, input);
+  const QByteArray expected = R"({"at":"2026-03-04T10:11:12.000Z","kind":"recovered","version":"0.14.4"})"
+                              "\n"
+                              R"({"kind":"write-failed"})"
+                              "\n"
+                              R"({"from":11,"kind":"migrated","to":12})"
+                              "\n"
+                              R"({"kind":"premigration","schema":11})"
+                              "\n"
+                              R"({"kind":"schema-too-new","onDisk":13,"supported":12})"
+                              "\n"
+                              R"({"copied":true,"kind":"quarantined"})"
+                              "\n";
+  const auto entries = app.recoveryLog();
+  ASSERT_EQ(entries.size(), 6);
+  EXPECT_FALSE(QJsonDocument::fromVariant(entries).toJson().contains("PRIVATE_"));
+  EXPECT_EQ(heap::recovery::tail().toUtf8(), expected);
+  EXPECT_FALSE(app.issueReportBody().contains("PRIVATE_"));
+  ASSERT_TRUE(app.exportRecoveryLog(QUrl::fromLocalFile(dest)));
+  EXPECT_EQ(readRaw(dest), expected);
+  EXPECT_EQ(readRaw(source), input);
+  EXPECT_EQ(readRaw(oldFile), QByteArray("PRIVATE_LEGACY_FILE\n"));
 }
 
 // The bug-report capture must read only local files. The controller owns a

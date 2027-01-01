@@ -2935,6 +2935,7 @@ Popup {
         id: descPreview
         editor: descField
         controller: descMd
+        documentKey: JSON.stringify([root._targetProfileId, root._fileOwner])
         flickable: descScroll.contentItem as Flickable
         headingScale: 1.3
         onInternalLinkActivated: (kind, target) => root.descLinkActivated(kind, target)

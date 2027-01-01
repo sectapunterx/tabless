@@ -1,5 +1,6 @@
 #include "TaskNoteSearch.h"
 
+#include "diag/Trace.h"
 #include "local/IssueIndex.h"
 #include "notes/FindMatches.h"
 
@@ -53,6 +54,7 @@ void addMatch(QVariantMap& row, QStringView text, qsizetype at, qsizetype length
 }
 
 QVariantList results(const QVector<Entry>& entries, const QString& profile, const QString& query, const auto& job) {
+  const heap::trace::Span searchTime(heap::trace::Step::NotesSearch, entries.size());
   QVector<heap::notes::LiteralSearch> words;
   for(const auto& term : query.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
     words.emplaceBack().reset(term, Qt::CaseInsensitive);

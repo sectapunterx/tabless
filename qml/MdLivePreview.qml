@@ -22,6 +22,8 @@ Item {
 
     required property QQC.TextArea editor
     required property MarkdownEditorController controller
+    // The owner and document (or load generation), independent of typing.
+    required property string documentKey
     // Optional enclosing Flickable: when given, decorations are windowed to
     // the visible viewport (+ overscan) rather than built for the whole note.
     property Flickable flickable: null
@@ -139,13 +141,54 @@ Item {
     // never enlarged; a very tall one stops at figureMax. The size is the
     // file's, as the drawn Image reports it; until then the stand-in box.
     readonly property int figureMax: Theme.px(640)
+    // Measurements above the viewport set the margins below them. Never
+    // evict those while scrolling. Beyond the budget, the remaining images
+    // keep their standard boxes and Image.PreserveAspectFit.
+    readonly property int _figureLimit: 1024
+    readonly property int _figureBudget: 256 * 1024
+    property int _figureCount: 0
+    property int _figureBytes: 0
     property var _figureNatural: ({})
+    property var _figureUpdates: null
+    onDocumentKeyChanged: {
+        // Even with the same URL, a different document needs its own Ready
+        // notification. Drop the old delegates, including pending loads.
+        for (const d of root.decorations || []) {
+            if (!d || d.kind !== "image") continue;
+            root.decorations = [];
+            Qt.callLater(root._refreshDecorations);
+            break;
+        }
+        if (root._figureCount) {
+            root._figureCount = 0;
+            root._figureBytes = 0;
+            root._figureUpdates = null;
+            root._figureNatural = ({});
+        }
+    }
     function _figureSeen(src: string, w: real, h: real) {
-        const had = root._figureNatural[src];
+        if (!src || !(w > 0 && h > 0) || !isFinite(w) || !isFinite(h)) return;
+        const had = (root._figureUpdates || root._figureNatural)[src];
         if (had && had.w === w && had.h === h) return;
-        const next = Object.assign({}, root._figureNatural);
-        next[src] = { w: w, h: h };
-        root._figureNatural = next;
+        if (!had) {
+            const cost = 128 + 2 * src.length; // key and estimated record cost
+            if (root._figureCount >= root._figureLimit || root._figureBytes + cost > root._figureBudget) return;
+            root._figureCount++;
+            root._figureBytes += cost;
+        }
+        // Several images often finish together. Publish one metrics change
+        // for the batch, since each one triggers a full rehighlight.
+        if (!root._figureUpdates) {
+            root._figureUpdates = Object.assign({}, root._figureNatural);
+            Qt.callLater(root._publishFigures);
+        }
+        root._figureUpdates[src] = { w: w, h: h };
+    }
+    function _publishFigures() {
+        if (!root._figureUpdates) return;
+        const batch = root._figureUpdates;
+        root._figureUpdates = null;
+        root._figureNatural = batch;
     }
     readonly property var _figures: {
         const column = Math.max(0, root.editor.width - root.proseRight);

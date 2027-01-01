@@ -28,7 +28,12 @@ Item {
     // in place — how Knowledge shows a page, DG-070).
     property string mode: "split"
     function linkAtPosition(pos) { return mdEditor.linkAtPosition(pos); }
-    function openMarkdownTarget(link) { preview._handleLink(link, 0); }
+    function openMarkdownTarget(link) {
+        // The text editor uses the same link handling even outside split mode.
+        previewHost.active = true;
+        const preview = previewHost.item as MdView;
+        preview._handleLink(link, 0);
+    }
     function sourceLine() {
         return root.mode === "live" ? live.sourceLine() : mdEditor.lineAtPosition(area.selectionStart);
     }
@@ -425,24 +430,28 @@ Item {
                 color: Theme.border
             }
 
-            MdView {
-                id: preview
-                objectName: "docpage-preview"
-                linkDocument: root._loadedId
+            Loader {
+                id: previewHost
+                active: false
                 visible: root.mode === "split"
+                onVisibleChanged: if (visible) active = true
+                Component.onCompleted: if (visible) active = true
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.preferredWidth: 1
-                document: previewDoc
-                scrollCue: true
-                // Checkboxes write through the editor, so a tick is one undo
-                // step there; links follow the same rules as in notes.
-                editorDocument: area.textDocument
-                onSourceRequested: (line) => {
-                    area.forceActiveFocus();
-                    area.cursorPosition = previewDoc.positionForLine(line);
+                sourceComponent: MdView {
+                    objectName: "docpage-preview"
+                    linkDocument: root._loadedId
+                    document: previewDoc
+                    scrollCue: true
+                    // A tick in the preview is one undo step in the editor.
+                    editorDocument: area.textDocument
+                    onSourceRequested: (line) => {
+                        area.forceActiveFocus();
+                        area.cursorPosition = previewDoc.positionForLine(line);
+                    }
+                    onInternalLinkActivated: (kind, target) => root.internalLinkActivated(kind, target)
                 }
-                onInternalLinkActivated: (kind, target) => root.internalLinkActivated(kind, target)
             }
         }
     }
@@ -465,13 +474,14 @@ Item {
 
     MdDocument {
         id: previewDoc
-        // The preview follows the text field rather than the stored body, so it
-        // keeps up while typing instead of lagging by the debounce.
+        // Keep source navigation available in plain text. positionForLine()
+        // parses on demand there; only the split view needs a second live tree.
+        live: previewHost.visible && !root._loading
         text: area.text
         allowRemoteImages: false
         // Relative image paths resolve here; absolute local paths work anywhere.
         imageBaseDir: AppController.dataDir + "/attachments"
         palette: Theme.mdPalette
-        ticketTitles: AppController.taskTitles
+        ticketTitles: previewHost.active ? AppController.taskTitles : ({})
     }
 }

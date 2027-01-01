@@ -60,6 +60,7 @@ Rectangle {
     signal newTaskRequested()
     signal paletteRequested(bool commands)
     signal quickNoteRequested()
+    signal stopDiagnosticsRequested()
 
     // ── Profile (forwarded from the switcher) ──
     signal syncStatusRequested()
@@ -251,6 +252,8 @@ Rectangle {
         });
     }
     function _openSavedMenu(item, id, index) {
+        const savedMenu = savedOptions.obtain();
+        if (!savedMenu) return;
         savedMenu.targetId = id;
         savedMenu.targetIndex = index;
         savedMenu.popup(item, item.width - Theme.spMd, item.height / 2);
@@ -607,6 +610,8 @@ Rectangle {
                     onTapped: (ev) => {
                         if (!Workspace.editMode) Workspace.enterEdit();
                         Workspace.selectTarget("sidebar:sec:" + stdNav.sid);
+                        const secCtxMenu = sectionOptions.obtain();
+                        if (!secCtxMenu) return;
                         secCtxMenu.targetId = stdNav.sid;
                         secCtxMenu.targetVisible = stdNav.secVisible;
                         secCtxMenu.popup(stdNav, ev.position.x, ev.position.y);
@@ -759,6 +764,8 @@ Rectangle {
                     onTapped: (ev) => {
                         if (!Workspace.editMode) Workspace.enterEdit();
                         Workspace.selectTarget("sidebar:page:" + cpNav.pageId);
+                        const customPageCtxMenu = pageOptions.obtain();
+                        if (!customPageCtxMenu) return;
                         customPageCtxMenu.targetId = cpNav.pageId;
                         customPageCtxMenu.popup(cpNav, ev.position.x, ev.position.y);
                     }
@@ -1032,6 +1039,50 @@ Rectangle {
             }
         }
 
+        // A temporary stop action stays reachable even on the collapsed rail.
+        Loader {
+            active: Diagnostics.recording
+            visible: active
+            Layout.fillWidth: true
+            Layout.preferredHeight: root.rowH
+            sourceComponent: Rectangle {
+                radius: Theme.radiusMd
+                color: stopRecording.hovered ? Theme.panel2 : "transparent"
+                Rectangle {
+                    id: stopMark
+                    anchors.left: root.wide ? parent.left : undefined
+                    anchors.leftMargin: root.wide ? Theme.spMd : 0
+                    anchors.horizontalCenter: root.wide ? undefined : parent.horizontalCenter
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.px(12)
+                    height: width
+                    radius: Theme.px(2)
+                    color: Theme.danger
+                }
+                Text {
+                    visible: root.wide
+                    anchors.left: stopMark.right
+                    anchors.leftMargin: root.narrow ? Theme.spSm : Theme.spLg
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: stopRecording.label
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    elide: Text.ElideRight
+                }
+                ClickArea {
+                    id: stopRecording
+                    objectName: "sidebar-stop-diagnostics"
+                    label: I18n.t("diagnostics.stop")
+                    tip: hovered || keyboardFocused
+                         ? label + "\n" + I18n.t("diagnostics.remaining").arg(I18n.fmtElapsed(Diagnostics.remainingSeconds)) : ""
+                    onActivated: root.stopDiagnosticsRequested()
+                }
+            }
+        }
+
         // Settings and a single permanent entry to the secondary actions.
         // Neither one can be hidden in the workspace editor.
         GridLayout {
@@ -1083,7 +1134,16 @@ Rectangle {
                 Layout.fillWidth: !root.wide
                 Layout.preferredWidth: root.wide ? (root.narrow ? Theme.chipH : root.rowH) : -1
                 Layout.preferredHeight: root.rowH
-                readonly property bool active: moreMenu.visible || toolsPopover.visible
+                readonly property bool active: (!!moreOptions.menu && moreOptions.menu.visible) || (!!tools && tools.visible)
+                property ToolsPopover tools: null
+                function obtainTools(): ToolsPopover {
+                    if (!tools) tools = toolsFactory.createObject(moreRow) as ToolsPopover;
+                    return tools;
+                }
+                function showTools(): void {
+                    const popup = moreRow.obtainTools();
+                    if (popup) popup.openAt(moreRow);
+                }
                 Rectangle {
                     anchors.fill: parent
                     radius: Theme.radiusMd
@@ -1110,88 +1170,97 @@ Rectangle {
                     label: I18n.t("sidebar.more")
                     showTip: !moreRow.active
                     onActivated: {
-                        if (moreMenu.visible) { moreMenu.close(); return; }
-                        if (toolsPopover.visible) { toolsPopover.close(); return; }
+                        if (moreOptions.menu && moreOptions.menu.visible) { moreOptions.menu.close(); return; }
+                        if (moreRow.tools && moreRow.tools.visible) { moreRow.tools.close(); return; }
                         moreCA.showMenu(moreCA.keyboardFocused ? 1 : -1);
                     }
                     function showMenu(index: int) : void {
+                        const moreMenu = moreOptions.obtain();
+                        if (!moreMenu) return;
                         const bottom = moreRow.mapToItem(root, 0, moreRow.height).y;
                         const x = Workspace.sidebarRight ? -moreMenu.implicitWidth - Theme.spSm : root.width + Theme.spSm;
                         moreMenu.popup(root, x, bottom - moreMenu.implicitHeight);
                         if (index >= 0) moreMenu.currentIndex = index;
                     }
                 }
-                ToolsPopover {
-                    id: toolsPopover
-                    onBackRequested: {
-                        // Returning from hover and from the explicit click
-                        // path should land on the same row of More.
-                        toolsPopover.returnToParent = true;
-                        moreMenu.dismissBranch();
-                        toolsPopover.close();
-                    }
-                    property bool returnToParent: false
-                    function restoreParent() : void {
-                        if (!toolsPopover.returnToParent || toolsPopover.visible) return;
-                        // Enter then Esc can arrive before More finishes fading out.
-                        if (moreMenu.visible && !moreMenu.opened) return;
-                        toolsPopover.returnToParent = false;
-                        if (!moreMenu.visible) moreCA.showMenu(2);
-                        moreMenu.currentIndex = 2;
-                        moreMenu.itemAt(2).forceActiveFocus(Qt.BacktabFocusReason);
-                    }
-                    onClosed: Qt.callLater(toolsPopover.restoreParent)
-                    readonly property Connections parentWatch: Connections {
-                        target: moreMenu
-                        function onClosed() { Qt.callLater(toolsPopover.restoreParent); }
-                    }
-                    onCommandActivated: (commandId) => root.toolCommandRequested(commandId)
-                }
-                AppMenu {
-                    id: moreMenu
-                    objectName: "sidebar-more-menu"
-                    margins: Theme.spMd
-                    minWidth: Theme.px(268)
-                    AppMenuHeader { text: I18n.t("sidebar.more") }
-                    FooterAction {
-                        objectName: "sidebar-palette"
-                        iconName: "search"
-                        text: I18n.t("cmd.group.commands")
-                        shortcutId: "palette.open"
-                        onTriggered: Qt.callLater(() => root.paletteRequested(true))
-                    }
-                    FooterAction {
-                        objectName: "sidebar-tools"
-                        iconName: "bolt"
-                        text: I18n.t("sidebar.tools")
-                        listProvider: () => toolsPopover
-                        onTriggered: {
-                            moreMenu.close();
-                            Qt.callLater(() => toolsPopover.openAt(moreRow));
+                Component {
+                    id: toolsFactory
+                    ToolsPopover {
+                        id: toolsPopover
+                        parent: moreRow
+                        onBackRequested: {
+                            // Returning from hover and from the explicit click
+                            // path should land on the same row of More.
+                            toolsPopover.returnToParent = true;
+                            moreOptions.menu.dismissBranch();
+                            toolsPopover.close();
                         }
+                        property bool returnToParent: false
+                        function restoreParent() : void {
+                            if (!toolsPopover.returnToParent || toolsPopover.visible) return;
+                            // Enter then Esc can arrive before More finishes fading out.
+                            if (moreOptions.menu.visible && !moreOptions.menu.opened) return;
+                            toolsPopover.returnToParent = false;
+                            if (!moreOptions.menu.visible) moreCA.showMenu(2);
+                            moreOptions.menu.currentIndex = 2;
+                            moreOptions.menu.itemAt(2).forceActiveFocus(Qt.BacktabFocusReason);
+                        }
+                        onClosed: Qt.callLater(toolsPopover.restoreParent)
+                        readonly property Connections parentWatch: Connections {
+                            target: moreOptions.menu
+                            function onClosed() { Qt.callLater(toolsPopover.restoreParent); }
+                        }
+                        onCommandActivated: (commandId) => root.toolCommandRequested(commandId)
                     }
-                    AppMenuSeparator {}
-                    FooterAction {
-                        objectName: "sidebar-customize"
-                        iconName: "layout"
-                        text: Workspace.editMode ? I18n.t("ws.editing") : I18n.t("ws.customizeBtn")
-                        shortcutId: "workspace.customize"
-                        onTriggered: Qt.callLater(() => root.customizeRequested())
-                    }
-                    FooterAction {
-                        objectName: "sidebar-theme-toggle"
-                        iconName: Theme.dark ? "sun" : "moon"
-                        text: Theme.dark ? I18n.t("sidebar.themeLight") : I18n.t("sidebar.themeDark")
-                        shortcutId: "theme.toggle"
-                        onTriggered: AppController.theme = Theme.dark ? "light" : "dark"
-                    }
-                    AppMenuSeparator {}
-                    FooterAction {
-                        objectName: "sidebar-hotkeys"
-                        iconName: "keyboard"
-                        text: I18n.t("sidebar.shortcutKeys")
-                        shortcutId: "hotkeys.open.alt"
-                        onTriggered: Qt.callLater(() => root.toolCommandRequested("hotkeys.open"))
+                }
+                MenuSlot {
+                    id: moreOptions
+                    factory: AppMenu {
+                        id: moreMenu
+                        objectName: "sidebar-more-menu"
+                        margins: Theme.spMd
+                        minWidth: Theme.px(268)
+                        AppMenuHeader { text: I18n.t("sidebar.more") }
+                        FooterAction {
+                            objectName: "sidebar-palette"
+                            iconName: "search"
+                            text: I18n.t("cmd.group.commands")
+                            shortcutId: "palette.open"
+                            onTriggered: Qt.callLater(() => root.paletteRequested(true))
+                        }
+                        FooterAction {
+                            objectName: "sidebar-tools"
+                            iconName: "bolt"
+                            text: I18n.t("sidebar.tools")
+                            listProvider: () => moreRow.obtainTools()
+                            onTriggered: {
+                                moreMenu.close();
+                                Qt.callLater(moreRow.showTools);
+                            }
+                        }
+                        AppMenuSeparator {}
+                        FooterAction {
+                            objectName: "sidebar-customize"
+                            iconName: "layout"
+                            text: Workspace.editMode ? I18n.t("ws.editing") : I18n.t("ws.customizeBtn")
+                            shortcutId: "workspace.customize"
+                            onTriggered: Qt.callLater(() => root.customizeRequested())
+                        }
+                        FooterAction {
+                            objectName: "sidebar-theme-toggle"
+                            iconName: Theme.dark ? "sun" : "moon"
+                            text: Theme.dark ? I18n.t("sidebar.themeLight") : I18n.t("sidebar.themeDark")
+                            shortcutId: "theme.toggle"
+                            onTriggered: AppController.theme = Theme.dark ? "light" : "dark"
+                        }
+                        AppMenuSeparator {}
+                        FooterAction {
+                            objectName: "sidebar-hotkeys"
+                            iconName: "keyboard"
+                            text: I18n.t("sidebar.shortcutKeys")
+                            shortcutId: "hotkeys.open.alt"
+                            onTriggered: Qt.callLater(() => root.toolCommandRequested("hotkeys.open"))
+                        }
                     }
                 }
             }
@@ -1675,125 +1744,147 @@ Rectangle {
         }
     }
 
-    AppMenu {
-        id: savedMenu
-        objectName: "sidebar-views-menu"
-        property string targetId: ""
-        property int targetIndex: -1
-        readonly property string targetName: targetIndex >= 0 && targetIndex < root._savedViews.length
-            ? String(root._savedViews[targetIndex].name || "") : ""
-        // X-Menus-Other: "Вид «Заблокировано»", then Open (g N), Edit
-        // query…, Rename (F2); Up / Down (Shift K / J); Delete view.
-        AppMenuHeader {
-            text: I18n.t("siderail.saved.header").arg(savedMenu.targetName)
+    // The menu owns shortcut labels, metrics and focus handlers. Create
+    // them on first use and keep the same instance for subsequent visits.
+    component MenuSlot: QtObject {
+        required property Component factory
+        property AppMenu menu: null
+        function obtain(): var {
+            if (!menu) menu = factory.createObject(root) as AppMenu;
+            return menu;
         }
-        AppMenuItem {
-            objectName: "sidebar-view-apply"
-            text: I18n.t("siderail.saved.open")
-            shortcutId: savedMenu.targetIndex >= 0 && savedMenu.targetIndex < 9 ? "savedView." + (savedMenu.targetIndex + 1) + ".alt" : ""
-            onTriggered: root.savedViewActivated(savedMenu.targetId)
-        }
-        AppMenuItem {
-            objectName: "sidebar-view-edit"
-            text: I18n.t("siderail.saved.editQuery")
-            onTriggered: root.savedViewEditRequested(savedMenu.targetId)
-        }
-        AppMenuItem {
-            objectName: "sidebar-view-rename"
-            text: I18n.t("siderail.saved.rename")
-            keyText: "F2"
-            onTriggered: root.savedViewRenameRequested(savedMenu.targetId)
-        }
-        AppMenuSeparator {}
-        AppMenuItem {
-            objectName: "sidebar-view-up"
-            text: I18n.t("siderail.saved.moveUp")
-            keyText: AppController.keyText("Shift+K")
-            enabled: savedMenu.targetIndex > 0
-            onTriggered: root._moveSavedView(savedMenu.targetId, savedMenu.targetIndex, -1)
-        }
-        AppMenuItem {
-            objectName: "sidebar-view-down"
-            text: I18n.t("siderail.saved.moveDown")
-            keyText: AppController.keyText("Shift+J")
-            enabled: savedMenu.targetIndex >= 0 && savedMenu.targetIndex < root._savedViews.length - 1
-            onTriggered: root._moveSavedView(savedMenu.targetId, savedMenu.targetIndex, 1)
-        }
-        AppMenuSeparator {}
-        AppMenuItem {
-            objectName: "sidebar-view-delete"
-            text: I18n.t("siderail.saved.delete")
-            danger: true
-            onTriggered: root._deleteSavedView(savedMenu.targetId, savedMenu.targetIndex)
+    }
+
+    MenuSlot {
+        id: savedOptions
+        factory: AppMenu {
+            id: savedMenu
+            objectName: "sidebar-views-menu"
+            property string targetId: ""
+            property int targetIndex: -1
+            readonly property string targetName: targetIndex >= 0 && targetIndex < root._savedViews.length
+                ? String(root._savedViews[targetIndex].name || "") : ""
+            // X-Menus-Other: "Вид «Заблокировано»", then Open (g N), Edit
+            // query…, Rename (F2); Up / Down (Shift K / J); Delete view.
+            AppMenuHeader {
+                text: I18n.t("siderail.saved.header").arg(savedMenu.targetName)
+            }
+            AppMenuItem {
+                objectName: "sidebar-view-apply"
+                text: I18n.t("siderail.saved.open")
+                shortcutId: savedMenu.targetIndex >= 0 && savedMenu.targetIndex < 9 ? "savedView." + (savedMenu.targetIndex + 1) + ".alt" : ""
+                onTriggered: root.savedViewActivated(savedMenu.targetId)
+            }
+            AppMenuItem {
+                objectName: "sidebar-view-edit"
+                text: I18n.t("siderail.saved.editQuery")
+                onTriggered: root.savedViewEditRequested(savedMenu.targetId)
+            }
+            AppMenuItem {
+                objectName: "sidebar-view-rename"
+                text: I18n.t("siderail.saved.rename")
+                keyText: "F2"
+                onTriggered: root.savedViewRenameRequested(savedMenu.targetId)
+            }
+            AppMenuSeparator {}
+            AppMenuItem {
+                objectName: "sidebar-view-up"
+                text: I18n.t("siderail.saved.moveUp")
+                keyText: AppController.keyText("Shift+K")
+                enabled: savedMenu.targetIndex > 0
+                onTriggered: root._moveSavedView(savedMenu.targetId, savedMenu.targetIndex, -1)
+            }
+            AppMenuItem {
+                objectName: "sidebar-view-down"
+                text: I18n.t("siderail.saved.moveDown")
+                keyText: AppController.keyText("Shift+J")
+                enabled: savedMenu.targetIndex >= 0 && savedMenu.targetIndex < root._savedViews.length - 1
+                onTriggered: root._moveSavedView(savedMenu.targetId, savedMenu.targetIndex, 1)
+            }
+            AppMenuSeparator {}
+            AppMenuItem {
+                objectName: "sidebar-view-delete"
+                text: I18n.t("siderail.saved.delete")
+                danger: true
+                onTriggered: root._deleteSavedView(savedMenu.targetId, savedMenu.targetIndex)
+            }
         }
     }
 
     // ── Edit Mode ПКМ menus for Standard Sections & Custom Screens ──
-    AppMenu {
-        id: secCtxMenu
-        property string targetId: ""
-        property bool targetVisible: true
-        AppMenuItem {
-            text: I18n.t("ws.menu.configureTab")
-            onTriggered: Workspace.selectTarget("sidebar:sec:" + secCtxMenu.targetId)
-        }
-        AppMenuItem {
-            text: secCtxMenu.targetVisible ? I18n.t("ws.menu.hideTab") : I18n.t("ws.menu.showTab")
-            onTriggered: Workspace.toggleSection(secCtxMenu.targetId)
-        }
-        AppMenuItem {
-            text: I18n.t("ws.insp.moveUp")
-            onTriggered: Workspace.moveSection(secCtxMenu.targetId, -1)
-        }
-        AppMenuItem {
-            text: I18n.t("ws.insp.moveDown")
-            onTriggered: Workspace.moveSection(secCtxMenu.targetId, 1)
-        }
-        AppMenuSeparator {}
-        AppMenuItem {
-            text: "+ " + I18n.t("ws.newScreenEmpty")
-            onTriggered: {
-                const pid = Workspace.addCustomPage("", "columns", "");
-                root.customPageRequested(pid);
+    MenuSlot {
+        id: sectionOptions
+        factory: AppMenu {
+            id: secCtxMenu
+            objectName: "sidebar-section-menu"
+            property string targetId: ""
+            property bool targetVisible: true
+            AppMenuItem {
+                text: I18n.t("ws.menu.configureTab")
+                onTriggered: Workspace.selectTarget("sidebar:sec:" + secCtxMenu.targetId)
             }
-        }
-        AppMenuItem {
-            text: Workspace.sidebarRight ? I18n.t("ws.menu.moveSidebarLeft") : I18n.t("ws.menu.moveSidebarRight")
-            onTriggered: Workspace.toggleSidebarPosition()
+            AppMenuItem {
+                text: secCtxMenu.targetVisible ? I18n.t("ws.menu.hideTab") : I18n.t("ws.menu.showTab")
+                onTriggered: Workspace.toggleSection(secCtxMenu.targetId)
+            }
+            AppMenuItem {
+                text: I18n.t("ws.insp.moveUp")
+                onTriggered: Workspace.moveSection(secCtxMenu.targetId, -1)
+            }
+            AppMenuItem {
+                text: I18n.t("ws.insp.moveDown")
+                onTriggered: Workspace.moveSection(secCtxMenu.targetId, 1)
+            }
+            AppMenuSeparator {}
+            AppMenuItem {
+                text: "+ " + I18n.t("ws.newScreenEmpty")
+                onTriggered: {
+                    const pid = Workspace.addCustomPage("", "columns", "");
+                    root.customPageRequested(pid);
+                }
+            }
+            AppMenuItem {
+                text: Workspace.sidebarRight ? I18n.t("ws.menu.moveSidebarLeft") : I18n.t("ws.menu.moveSidebarRight")
+                onTriggered: Workspace.toggleSidebarPosition()
+            }
         }
     }
 
-    AppMenu {
-        id: customPageCtxMenu
-        property string targetId: ""
-        AppMenuItem {
-            text: I18n.t("ws.insp.openScreen")
-            onTriggered: root.customPageRequested(customPageCtxMenu.targetId)
-        }
-        AppMenuItem {
-            text: I18n.t("ws.menu.configureTab")
-            onTriggered: Workspace.selectTarget("sidebar:page:" + customPageCtxMenu.targetId)
-        }
-        AppMenuItem {
-            text: I18n.t("ws.menu.duplicate")
-            onTriggered: {
-                const dup = Workspace.duplicateCustomPage(customPageCtxMenu.targetId);
-                if (dup.length) root.customPageRequested(dup);
+    MenuSlot {
+        id: pageOptions
+        factory: AppMenu {
+            id: customPageCtxMenu
+            objectName: "sidebar-page-menu"
+            property string targetId: ""
+            AppMenuItem {
+                text: I18n.t("ws.insp.openScreen")
+                onTriggered: root.customPageRequested(customPageCtxMenu.targetId)
             }
-        }
-        AppMenuItem {
-            text: I18n.t("ws.insp.moveUp")
-            onTriggered: Workspace.moveCustomPage(customPageCtxMenu.targetId, -1)
-        }
-        AppMenuItem {
-            text: I18n.t("ws.insp.moveDown")
-            onTriggered: Workspace.moveCustomPage(customPageCtxMenu.targetId, 1)
-        }
-        AppMenuSeparator {}
-        AppMenuItem {
-            text: I18n.t("common.delete")
-            danger: true
-            onTriggered: Workspace.deleteCustomPage(customPageCtxMenu.targetId)
+            AppMenuItem {
+                text: I18n.t("ws.menu.configureTab")
+                onTriggered: Workspace.selectTarget("sidebar:page:" + customPageCtxMenu.targetId)
+            }
+            AppMenuItem {
+                text: I18n.t("ws.menu.duplicate")
+                onTriggered: {
+                    const dup = Workspace.duplicateCustomPage(customPageCtxMenu.targetId);
+                    if (dup.length) root.customPageRequested(dup);
+                }
+            }
+            AppMenuItem {
+                text: I18n.t("ws.insp.moveUp")
+                onTriggered: Workspace.moveCustomPage(customPageCtxMenu.targetId, -1)
+            }
+            AppMenuItem {
+                text: I18n.t("ws.insp.moveDown")
+                onTriggered: Workspace.moveCustomPage(customPageCtxMenu.targetId, 1)
+            }
+            AppMenuSeparator {}
+            AppMenuItem {
+                text: I18n.t("common.delete")
+                danger: true
+                onTriggered: Workspace.deleteCustomPage(customPageCtxMenu.targetId)
+            }
         }
     }
 

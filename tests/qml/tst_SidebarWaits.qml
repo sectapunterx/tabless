@@ -44,6 +44,37 @@ TestCase {
         const b = make();
         compare(b.rows.length, 0);
         verify(!b.visible, "nobody waits: no block");
+        verify(!findChild(b, "sidebar-wait-detail"));
+        verify(!findChild(b, "sidebar-wait-menu"));
+    }
+
+    function test_hidden_waits_keep_the_count_without_the_preview_or_context_menu() {
+        verify(AppController.setMrThreadsForTest("gitlab", tc.url479, "Review me", "ira", ["fin"], "fin", "[]"));
+        const b = createTemporaryQmlObject('import TodoCpp; SidebarWaits { inPopover: true; visible: false; width: 260 }', host);
+        compare(b.liveCount, 1);
+        verify(!row(b, 0));
+        verify(!findChild(b, "sidebar-wait-detail"));
+        verify(!findChild(b, "sidebar-wait-menu"));
+        b.visible = true;
+        tryVerify(() => !!row(b, 0));
+        const anchor = row(b, 0);
+        b.rowActive(0, anchor, false);
+        b.rowIdle(0);
+        verify(!findChild(b, "sidebar-wait-detail"), "passing over a row skips the preview");
+        findChild(anchor, "sidebar-wait-open").forceActiveFocus();
+        const card = findChild(b, "sidebar-wait-detail");
+        verify(!!card);
+        tryCompare(card, "opened", true);
+        verify(!findChild(b, "sidebar-wait-menu"));
+        keyClick(Qt.Key_Menu);
+        const menu = findChild(b, "sidebar-wait-menu");
+        verify(!!menu);
+        tryCompare(menu, "opened", true);
+        tryCompare(card, "visible", false);
+        b.visible = false;
+        tryCompare(menu, "visible", false);
+        compare(b.liveCount, 1);
+        compare(b.detailIndex, -1);
     }
 
     function test_rows_oldest_first_with_reason_and_age() {
@@ -84,9 +115,17 @@ TestCase {
         compare(b.rows[0].threads[0].last, "103");
         const home = AppController.activeProfileId;
         compare(b.rows[0].profileId, home);
+        tryVerify(() => !!row(b, 0));
+        mouseClick(findChild(row(b, 0), "sidebar-wait-open"), 16, 8, Qt.RightButton);
+        const menu = findChild(b, "sidebar-wait-menu");
+        verify(!!menu);
+        tryCompare(menu, "opened", true);
+        const original = menu.target;
         const spare = AppController.createProfile("queue isolation");
         try {
             verify(!!spare);
+            tryCompare(menu, "visible", false);
+            verify(!b.snoozeRow(original, 0, true), "the previous profile's menu can no longer snooze");
             compare(b.rows.length, 0);
             compare(AppController.mrWaitsGoneToday().length, 0);
         } finally {

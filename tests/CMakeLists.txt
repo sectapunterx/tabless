@@ -1256,6 +1256,11 @@ set_tests_properties(heap_md_bench_tests heap_save_bench_tests heap_filter_bench
 # optimised build without sanitizers or coverage — elsewhere the numbers are
 # meaningless as a pass/fail signal, so the table is printed and nothing fails.
 heap_add_appcontroller_test(heap_perf_tests test_perf_budget.cpp)
+heap_add_appcontroller_test(heap_diagnostics_tests test_diagnostics.cpp)
+add_executable(heap_logger_tests test_logger.cpp ../src/Logger.cpp ../src/platform/Paths.cpp)
+target_include_directories(heap_logger_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(heap_logger_tests PRIVATE Qt6::Core GTest::gtest_main)
+add_test(NAME heap_logger_tests COMMAND heap_logger_tests)
 heap_add_appcontroller_test(heap_daily_driver_tests test_daily_driver.cpp)
 if (NOT HEAP_ENABLE_SANITIZERS AND NOT HEAP_ENABLE_COVERAGE
         AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")

@@ -95,7 +95,10 @@ Rectangle {
     property bool taskScope: false
     property string previousQuery: ""
     property int afterTaskRemoval: -1
-    property bool taskNotesActive: root.visible && !root.docs
+    // The list itself may be folded on a narrow screen. The current
+    // workspace still needs its page tree and keyboard navigation.
+    property bool workspaceVisible: root.visible
+    readonly property bool taskNotesActive: root.workspaceVisible && !root.docs
     property var reader: null
     property var taskRows: []
     property int taskNoteCount: 0
@@ -652,12 +655,15 @@ Rectangle {
     function scheduleRebuild() {
         if (root._rebuildQueued) return;
         root._rebuildQueued = true;
-        Qt.callLater(root._runQueuedRebuild);
+        if (root.workspaceVisible) Qt.callLater(root._runQueuedRebuild);
     }
+    // Hold model notifications while away. Commands may still consume
+    // the queued change synchronously before the next paint.
+    onWorkspaceVisibleChanged: if (root.workspaceVisible) root._runQueuedRebuild()
     function _runQueuedRebuild() {
         // Enter may have consumed this request synchronously. A later
         // query with its own debounce must keep its delay as well.
-        if (root._rebuildQueued && !filterTimer.running) root.rebuildNow();
+        if (root._rebuildQueued && root.workspaceVisible && !filterTimer.running) root.rebuildNow();
     }
     // Refresh task notes independently. Ordinary note edits and the
     // running timer must not trigger full-text searches through task logs.
@@ -1249,11 +1255,13 @@ Rectangle {
     // The labels in notes (APP-320), as chips that filter by the tag: read
     // a moment after the notes change, never from the row build.
     property int _tagRev: 0
-    readonly property var tagChips: root.visible && root._tagRev >= 0 && !root.docs && !root.taskScope
+    readonly property bool _showTags: root.visible && !root.docs && !root.taskScope
+    readonly property var tagChips: root._showTags && root._tagRev >= 0
         ? AppController.noteTagCounts().slice(0, 12) : []
     Timer { id: tagTimer; interval: 400; onTriggered: root._tagRev++ }
     Connections {
         target: AppController.notes
+        enabled: root._showTags
         function onRowsInserted() { tagTimer.restart() }
         function onRowsRemoved() { tagTimer.restart() }
         function onDataChanged() { tagTimer.restart() }
@@ -1266,6 +1274,7 @@ Rectangle {
     }
     Connections {
         target: AppController
+        enabled: root._showTags
         function onNotesStateChanged() { tagTimer.restart() }
     }
     Connections {

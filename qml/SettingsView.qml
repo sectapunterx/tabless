@@ -323,6 +323,7 @@ Item {
     // person came from (dogfood 2026-10-22 #4). Main does the going back.
     signal leaveRequested()
     signal actionRequested(string id)
+    signal diagnosticsRequested()
     onVisibleChanged: {
         if (visible) root.returnToPlace();
         else root.rememberPlace();
@@ -8226,6 +8227,21 @@ Item {
                     }
                 }
             }
+            SettingsGroup {
+                ActRow {
+                    objectName: "settings-open-logs"
+                    label: I18n.t("settings.about.logs")
+                    hint: I18n.t("settings.about.logs.hint")
+                    status: Diagnostics.recording ? I18n.t("diagnostics.recording")
+                          : Diagnostics.hasData ? I18n.t("diagnostics.ready") : ""
+                    actions: [ ({ value: "diagnostics", label: I18n.t("settings.about.diagnostics") }),
+                               ({ value: "open", label: I18n.t("settings.about.openLogs") }) ]
+                    onTriggered: value => {
+                        if (value === "diagnostics") root.diagnosticsRequested();
+                        else if (value === "open") AppController.openLogsFolder();
+                    }
+                }
+            }
             MoreBlock {
                 AboutRow {
                     objectName: "settings-about-version"
@@ -8248,12 +8264,6 @@ Item {
                 }
                 AboutRow {
                     label: I18n.t("settings.about.engine"); value: "Qt " + AppController.qtVersion + " · QML"
-                }
-                ActRow {
-                    objectName: "settings-open-logs"
-                    label: I18n.t("settings.about.logs")
-                    actions: [ ({ value: "open", label: I18n.t("settings.about.openLogs") }) ]
-                    onTriggered: AppController.openLogsFolder()
                 }
                 ActRow {
                     objectName: "settings-licenses"

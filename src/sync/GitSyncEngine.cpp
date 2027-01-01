@@ -1,5 +1,6 @@
 #include "StateSerializer.h"
 
+#include "diag/Trace.h"
 #include "git/GitCommand.h"
 #include "local/Sessions.h"
 #include "notes/MeetingNotes.h"
@@ -17,6 +18,7 @@
 #include <QMap>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSet>
 #include <QTemporaryDir>
 
@@ -1053,6 +1055,9 @@ GitSyncResult runGitSync(const QString& gitExecutable,
                          const QDateTime& now,
                          const GitSyncOptions& options) {
   GitSyncResult res;
+  const auto report = qScopeGuard([&res, timer = trace::Timer{}] {
+    timer.finish(trace::Step::GitSync, res.ok ? trace::Result::Completed : trace::Result::Failed);
+  });
   res.syncedAt = now;
   res.merged = local;
   const QString url = remoteUrl.trimmed();

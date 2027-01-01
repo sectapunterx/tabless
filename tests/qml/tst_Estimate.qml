@@ -258,6 +258,41 @@ TestCase {
         AppController.saveTask(d);
         return d.id;
     }
+    function test_pending_estimate_and_unsubmitted_input_stay_with_the_original_card() {
+        const first = localTask("first estimate owner");
+        const second = localTask("second estimate owner");
+        const doc = make();
+        doc.open(first);
+        verify(!doc.estimatePopup && !popupOf(doc));
+        doc.openEstimate();
+        const popup = doc.estimatePopup;
+        verify(popup);
+        // The property menu has one event turn to release the keyboard.
+        // Closing and reopening in that turn must cancel the pending action.
+        doc.close();
+        doc.open(first, true);
+        wait(0);
+        verify(!popup.visible && !findChild(doc, "task-doc-estimate").visible);
+        tryCompare(findChild(doc, "task-doc-title"), "activeFocus", true);
+
+        doc.openEstimate();
+        compare(openedPopup(doc), popup);
+        typeIn(popup, "4h");
+        doc.open(second, true);
+        tryCompare(popup, "visible", false);
+        tryCompare(findChild(doc, "task-doc-title"), "activeFocus", true);
+        compare(AppController.taskById(first).estimateMinutes, 0);
+        compare(AppController.taskById(second).estimateMinutes, 0);
+        doc.openEstimate();
+        compare(openedPopup(doc), popup);
+        compare(findChild(popup.contentItem, "estimate-input").text, "");
+        keyClick(Qt.Key_Escape);
+        tryCompare(popup, "visible", false);
+        verify(doc.opened && !findChild(doc, "task-doc-estimate").visible);
+        doc.close();
+        AppController.deleteTask(first);
+        AppController.deleteTask(second);
+    }
     function caretInBody(doc) {
         const body = findChild(doc, "task-doc-body");
         body.focusEditor();

@@ -242,12 +242,12 @@ var ITEMS = [
     ["about", "row", "settings.about.updates"],
     ["about", "row", "settings.about.feature"],
     ["about", "row", "settings.about.whatsNew"],
+    ["about", "row", "settings.about.logs"],
     ["about", "row", "settings.about.licenses"],
     ["about", "row", "settings.about.version"],
     ["about", "row", "settings.about.channel"],
     ["about", "row", "settings.about.storage"],
     ["about", "row", "settings.about.engine"],
-    ["about", "row", "settings.about.logs"],
 ];
 
 // The registry also feeds background sync. Keep the display order local to
@@ -271,6 +271,8 @@ var SYNONYMS = {
     "settings.sync.status": ["синхронизировать", "синхронизировать сейчас", "состояние синхронизации", "sync now", "sync status"],
     "settings.sync.group": ["синхронизировать данные", "синхронизация данных", "синхронизация через git", "git sync", "sync data"],
     "settings.about.updates": ["обновить приложение", "обновить tabless", "обновление приложения", "проверить обновления", "update app", "check for updates"],
+    "settings.about.logs": ["диагностика", "запись", "логи", "журнал", "производительность", "тормозит", "зависает",
+                            "diagnostics", "recording", "logs", "performance", "slow", "freeze", "trace"],
     "settings.notif.quietHours": ["не беспокоить", "тишина", "do not disturb", "dnd"],
     "settings.notif.desktopNotif": ["уведомление", "напоминание", "напоминания", "reminder", "reminders", "пуш", "push"],
     "settings.cal.ics": ["CalDAV", "Outlook", "ics", "iCalendar", "подписки", "подключить календарь", "Google Calendar", "Google Календарь", "подписка на календарь", "calendar subscription"],

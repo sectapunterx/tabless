@@ -171,7 +171,7 @@ class WinToastBackend : public NotificationCenter {
 
   void post(const Notification& n) override {
     if(!showToast(n) && m_fallback) {
-      qWarning("notify: toast failed, showing a tray balloon instead");
+      qWarning("notification.toast-failed");
       m_fallback->post(n);
     }
   }

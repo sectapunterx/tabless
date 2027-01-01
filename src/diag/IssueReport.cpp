@@ -7,6 +7,18 @@
 
 namespace heap::diag {
 
+QString platformFamily() {
+#if defined(Q_OS_WIN)
+  return QStringLiteral("Windows");
+#elif defined(Q_OS_MACOS)
+  return QStringLiteral("macOS");
+#elif defined(Q_OS_LINUX)
+  return QStringLiteral("Linux");
+#else
+  return QStringLiteral("Other");
+#endif
+}
+
 QString scrubPersonalPaths(const QString& text, const QString& homePath, const QString& userName) {
   QString out = text;
   QString home = QDir::fromNativeSeparators(homePath);

@@ -8,6 +8,7 @@ namespace heap::diag {
 // A diagnostic draft stays local until a person chooses to open GitHub.
 // An invalid URL means the encoded body exceeds the hand-off limit.
 QUrl issueDraftUrl(const QString& body);
+QString platformFamily();
 QString scrubDiagnostics(const QString& text, const QString& homePath, const QString& userName);
 
 // `text` with the home directory replaced by "~" (either slash direction, any

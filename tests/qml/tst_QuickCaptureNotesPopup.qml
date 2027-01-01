@@ -126,6 +126,61 @@ TestCase {
         return walk(qc.contentItem);
     }
 
+    function test_first_key_destination_and_attachment_picker_keep_the_draft() {
+        const owner = AppController.activeProfileId;
+        const before = AppController.quickNoteDraft();
+        const label = "destination" + Date.now();
+        const note = AppController.appendNoteEntry("Destination", label);
+        const qc = make('import TodoCpp; QuickCaptureNotesPopup { standalone: true }');
+        const editor = editorOf(qc);
+        try {
+            AppController.setQuickNoteDraft("", "");
+            verify(!!editor);
+            qc.open();
+            tryCompare(qc, "opened", true);
+            verify(editor.activeFocus);
+            keyClick(Qt.Key_X);
+            compare(editor.text, "x");
+            for (const name of ["quick-note-task-picker", "quick-note-attach-menu", "quick-note-target-menu"])
+                compare(findChild(qc, name), null);
+
+            qc.label = label;
+            const target = findChild(qc, "quick-note-target");
+            tryVerify(() => target.visible && target.width > 0);
+            waitForRendering(target);
+            mouseClick(target);
+            const destination = findChild(qc, "quick-note-target-menu");
+            tryCompare(destination, "opened", true);
+            mouseClick(findChild(destination, "quick-note-force-new"));
+            tryCompare(qc, "forceNew", true);
+            tryCompare(editor, "activeFocus", true);
+
+            mouseClick(findChild(qc, "quick-note-attach"));
+            const attach = findChild(qc, "quick-note-attach-menu");
+            tryCompare(attach, "opened", true);
+            compare(findChild(qc, "quick-note-task-picker"), null);
+            mouseClick(findChild(attach, "quick-note-attach-choose"));
+            tryVerify(() => !!findChild(qc, "quick-note-task-picker")?.opened);
+            const picker = findChild(qc, "quick-note-task-picker");
+            keyClick(Qt.Key_Escape);
+            tryCompare(picker, "visible", false);
+            verify(qc.opened);
+            compare(editor.text, "x");
+            editor.forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            tryCompare(qc, "visible", false);
+            compare(AppController.quickNoteDraft().text, "x");
+            tryVerify(() => !findChild(qc, "quick-note-task-picker") && !findChild(qc, "quick-note-attach-menu"));
+        } finally {
+            qc.close();
+            tryCompare(qc, "visible", false);
+            AppController.setQuickNoteDraft(before.text || "", before.attachId || "", before.label || "", owner,
+                                            !!before.forceNew, before.targetId || "");
+            AppController.deleteNote(note);
+            AppController.clearPendingUndo();
+        }
+    }
+
     // APP-209: Enter and Shift+Enter start a new line, Ctrl+Enter saves.
     function test_enter_is_a_new_line_and_ctrl_enter_saves() {
         const qc = make('import TodoCpp; QuickCaptureNotesPopup { }');

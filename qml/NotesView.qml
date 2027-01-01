@@ -270,7 +270,8 @@ Item {
     // its own so an image renders as an image. One edit: one Ctrl+Z.
     // A directory, link or snippet shown in Docs has no note editor. A page
     // being composed owns its attachments until that page is committed.
-    readonly property bool _canAttach: root._noteShown || !!root._documents && (root._documents.draft.visible || root._documents.page.visible)
+    readonly property bool _canAttach: root._noteShown || !!root._documents
+        && ((!!root._documents.draft && root._documents.draft.visible) || (!!root._documents.page && root._documents.page.visible))
     function insertAttachmentRefs(added) {
         if (!root._canAttach || !added || added.length === 0) return 0;
         const refs = added.map(a => a.ref).join("\n\n");
@@ -378,6 +379,7 @@ Item {
         if (!root._noteShown || root.viewMode === "live" || editor.readOnly || editor.inputMethodComposing) return false;
         const paste = AppController.clipboardNotePaste();
         if (!paste.text && !paste.table) return false;
+        if (Diagnostics.recording) AppController.perfMarkShown("paste", editor);
         const start = editor.selectionStart, end = editor.selectionEnd;
         mdEditor.setSelection(start, end);
         if (mdEditor.pasteLog(paste.text)) return true;
@@ -788,7 +790,7 @@ Item {
     // The page, draft and snippet editors are a single workspace. Keep a
     // visited workspace for parked drafts and each page's cursor history.
     readonly property var _documents: docsHost.item
-    readonly property bool pageDirty: root._pagePending && !!root._documents && root._documents.draft.dirty
+    readonly property bool pageDirty: root._pagePending && !!root._documents && !!root._documents.draft && root._documents.draft.dirty
     // A profile may change outside this view (capture, command palette, hotkeys).
     // Only the owner sees its forms. Never persist uncommitted text to disk.
     property string _draftOwner: ""
@@ -862,7 +864,7 @@ Item {
                 if (returning.page) {
                     notesList.pages = notesList._pageTree();
                     docsHost.active = true;
-                    root._documents.draft.restore(returning.page);
+                    root._documents.ensureDraft().restore(returning.page);
                     root._pagePending = true;
                 }
                 notesList.restoreDrafts(returning.forms);
@@ -892,9 +894,10 @@ Item {
         const page = edit ? notesList.pages.find(p => p.id === (id || root.pageId)) : null;
         if (edit && !page) return;
         docsHost.active = true;
+        const draft = root._documents.ensureDraft();
         root._pagePending = true;
         root._showDocList = false;
-        root._documents.draft.start(page ? page.id : "", page ? page.name : "", page ? page.parentId : parentId);
+        draft.start(page ? page.id : "", page ? page.name : "", page ? page.parentId : parentId);
     }
     function startLink() {
         root.selectDocTab("ref");
@@ -929,7 +932,7 @@ Item {
             if (root.pageId) AppController.activeDocPageId = root.pageId;
             notesList.revealPage(root.pageId);
             root.takeFocus();
-        } else if (root._documents) root._documents.page.focusEditor();
+        } else if (root._documents && root._documents.page) root._documents.page.focusEditor();
     }
     // A selected snippet follows the actual entry, even when a sibling
     // above it is removed or the catalogue order changes during sync.
@@ -967,6 +970,7 @@ Item {
         root._showDocList = false;
         root.pageId = "";
         const changed = !root.shownDocData || root.shownDocData.catalogKey !== r.catalogKey;
+        root._documents.snippet.active = true;
         root.shownDoc = notesList.snapshotSnippet(r);
         if (changed) {
             root._documents.snippetSource.cursorPosition = 0;
@@ -983,7 +987,10 @@ Item {
         if (root.pageId.length > 0 && row < 0) root.pageId = "";
     }
     onPageIdChanged: {
-        if (root.pageId && docsHost) docsHost.active = true;
+        if (root.pageId && docsHost) {
+            docsHost.active = true;
+            root._documents.ensurePage();
+        }
         _refreshPage();
         linksTimer.restart();
     }
@@ -1031,7 +1038,7 @@ Item {
         const edited = ago.length > 0 ? I18n.t("know.edited").arg(ago) : "";
         // The keyboard on the drawn document, not in its text: the line
         // says how to write (A4-4).
-        const reading = page ? root._documents && root._documents.page.liveEditor.documentFocused
+        const reading = page ? root._documents && root._documents.page && root._documents.page.liveEditor.documentFocused
                              : root.viewMode === "live" && root._blocks && root._blocks.documentFocused;
         const hint = reading ? I18n.t("know.hint.write") : "";
         let out = edited;
@@ -1096,7 +1103,7 @@ Item {
         case "recent":     root._openRecent(1); break;
         case "recentBack": root._openRecent(-1); break;
         case "close":      root.closeNote(); break;
-        default:           console.warn("notes: no command", cmd);
+        default:           console.warn("notes: no command");
         }
     }
 
@@ -1360,7 +1367,7 @@ Item {
         Qt.callLater(function () {
             if (!root.visible || root._taskPane || owner !== AppController.activeProfileId || root.pageId !== page
                     || (!page && note !== AppController.activeNoteId) || root._focusInPopup) return;
-            if (root.docs && (!root._documents || !root._documents.page.visible || !root.pageId)) {
+            if (root.docs && (!root._documents || !root._documents.page || !root._documents.page.visible || !root.pageId)) {
                 root.takeFocus();
                 return;
             }
@@ -1453,7 +1460,7 @@ Item {
     // The drawn editor on screen (a page's or the note's), or null.
     function _shownLive() {
         if (root._taskPane) return root._taskPane.buffer;
-        if (root.docs && (!root._documents || !root._documents.page.visible)) return null;
+        if (root.docs && (!root._documents || !root._documents.page || !root._documents.page.visible)) return null;
         if (root.pageId.length > 0) return root._documents.page.liveEditor;
         if (root.viewMode === "live" && root._noteShown) return root._blocks;
         return null;
@@ -1559,12 +1566,12 @@ Item {
         if (!root.visible || root._focusInPopup) return false;
         if (acPopup.visible) { root._hideAutocomplete(); return true; }
         if (findBar.visible) { findBar.close(); return true; }
-        if (root._documents && root._documents.find.visible) { root._documents.find.close(); return true; }
+        if (root._documents && root._documents.find && root._documents.find.visible) { root._documents.find.close(); return true; }
         const blocks = root._shownLive();
         if (blocks && blocks.finding) { blocks.closeFind(); return true; }
         if (root._taskPane || notesList.taskScope) { notesList.taskBack(); return true; }
         if (notesList.filtering) { notesList.setFilter(""); return true; }
-        if (root._documents && root._documents.draft.visible) { root.leavePage(() => root.takeFocus()); return true; }
+        if (root._documents && root._documents.draft && root._documents.draft.visible) { root.leavePage(() => root.takeFocus()); return true; }
         if (root.docs && notesList.links && notesList.addingLink) { notesList.cancelLink(); return true; }
         if (root._narrowDocs && root._listShown && (root.pageId || root._creatingPage || root.shownDocData)) {
             root._showDocList = false;
@@ -2111,7 +2118,7 @@ Item {
             id: notesList
             objectName: "notes-list-pane"
             visible: root._listShown
-            taskNotesActive: root.visible && !root.docs
+            workspaceVisible: root.visible
             reader: root._taskPane
             Layout.fillWidth: root.docs && !docColumn.visible
             Layout.preferredWidth: !visible ? 0 : root.docs
@@ -2516,6 +2523,7 @@ Item {
                         id: livePreview
                         editor: editor
                         controller: mdEditor
+                        documentKey: JSON.stringify([root._loadedProfileId, root._loadedNoteId])
                         flickable: notesScroll
                         rich: root.viewMode === "rich"
                         // The note's text at 1.7, as the drawn note (a-02, R3-083).
@@ -3036,38 +3044,43 @@ Item {
                 Loader {
                     id: docsHost
                     active: false
-                    // Open the first page after the embedded editors finish setting
-                    // up their plain-text buffers. Earlier assignment would replace
-                    // the original CRLF and non-breaking spaces with Qt's display text.
-                    property bool initialized: false
-                    onLoaded: initialized = true
                     visible: root.docs || root.pageId.length > 0
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     sourceComponent: RowLayout {
+                        id: documents
                         spacing: 0
-                        readonly property alias page: pageEditor
-                        readonly property alias draft: pageDraft
+                        // A visit to Links needs none of the three editors. Once
+                        // opened, keep each one for selection, undo and drafts.
+                        readonly property MdEditorPane page: pageHost.item as MdEditorPane
+                        readonly property DocsPageDraft draft: draftHost.item as DocsPageDraft
                         readonly property alias snippet: docItemView
                         readonly property alias empty: noPage
-                        readonly property alias find: snippetFind
-                        readonly property alias snippetSource: snippetText
-                        // A page from the former Docs catalogue, drawn and edited in
-                        // place like a note (DG-070): pages stay where the list shows
-                        // them instead of in a second screen.
-                        DocsPageDraft {
-                            id: pageDraft
+                        readonly property var snippetPane: docItemView.item
+                        readonly property NoteFindBar find: snippetPane ? snippetPane.find : null
+                        readonly property SelectableText snippetSource: snippetPane ? snippetPane.snippetSource : null
+                        function ensurePage() { pageHost.active = true; }
+                        function ensureDraft() {
+                            draftHost.active = true;
+                            return documents.draft;
+                        }
+                        Loader {
+                            id: draftHost
+                            active: false
                             visible: root.docs && root._creatingPage
-                            pages: notesList.pages
-                            onPasteRequested: if (!root.pasteAttachment()) pageDraft.contentEditor.paste()
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             Layout.margins: Theme.sp2xl
-                            onCancelled: root.leavePage(() => root.takeFocus())
-                            onCommitted: id => {
-                                notesList.setFilter("");
-                                if (id === root.pageId) pageEditor.load();
-                                root.openPage(id);
+                            sourceComponent: DocsPageDraft {
+                                id: pageDraft
+                                pages: notesList.pages
+                                onPasteRequested: if (!root.pasteAttachment()) pageDraft.contentEditor.paste()
+                                onCancelled: root.leavePage(() => root.takeFocus())
+                                onCommitted: id => {
+                                    notesList.setFilter("");
+                                    if (id === root.pageId && documents.page) documents.page.load();
+                                    root.openPage(id);
+                                }
                             }
                         }
                         // Docs with no page open: what to do, in one line.
@@ -3094,100 +3107,112 @@ Item {
                         }
                         // A snippet's code, to read and select; copy and edit beside
                         // the title.
-                        ColumnLayout {
+                        Loader {
                             id: docItemView
                             objectName: "docs-item-view"
+                            active: false
                             readonly property var d: root.shownDocData
                             readonly property string tag: d ? d.lang : ""
                             visible: root.docs && root.pageId.length === 0 && !!d
-                            onVisibleChanged: if (snippetFind && !visible) snippetFind.dismiss()
-                            onDChanged: if (snippetFind) snippetFind.dismiss()
+                            onVisibleChanged: if (!visible && documents.find) documents.find.dismiss()
+                            onDChanged: if (documents.find) documents.find.dismiss()
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             Layout.topMargin: Theme.spLg
-                            spacing: Theme.spMd
-                            RowLayout {
-                                Layout.fillWidth: true
+                            sourceComponent: ColumnLayout {
+                                readonly property alias find: snippetFind
+                                readonly property alias snippetSource: snippetText
                                 spacing: Theme.spMd
-                                Text {
-                                    objectName: "docs-item-title"
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    textFormat: Text.PlainText
-                                    text: docItemView.d ? (docItemView.d.title || docItemView.d.lang) : ""
-                                    color: Theme.text
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsLg
-                                    font.weight: Theme.fwHeading
-                                    elide: Text.ElideRight
-                                }
-                                Text {
-                                    visible: docItemView.tag.length > 0
-                                    textFormat: Text.PlainText
-                                    text: docItemView.tag
-                                    color: Theme.textDim
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: Theme.fsXs
-                                }
-                                PillButton {
-                                    objectName: "docs-item-copy"
-                                    text: I18n.t("docs.copy")
-                                    onClicked: notesList.copyItem(docItemView.d)
-                                }
-                                PillButton {
-                                    objectName: "docs-item-edit"
-                                    text: I18n.t("knowledge.edit")
-                                    onClicked: notesList.editItem(docItemView.d.kind, docItemView.d)
-                                }
-                            }
-                            NoteFindBar {
-                                id: snippetFind
-                                objectName: "docs-snippet-find"
-                                Layout.alignment: Qt.AlignRight
-                                Layout.preferredWidth: implicitWidth
-                                Layout.preferredHeight: implicitHeight
-                                editor: snippetText
-                                flickable: snippetViewport.contentItem as Flickable
-                            }
-                            ScrollView {
-                                id: snippetViewport
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                // Match highlights are siblings of the text. Do not let
-                                // them disable ScrollView's single-child size inference.
-                                Layout.preferredWidth: 0
-                                Layout.preferredHeight: 0
-                                contentWidth: snippetText.implicitWidth
-                                contentHeight: snippetText.implicitHeight
-                                clip: true
-                                background: FieldFrame {}
-                                SelectableText {
-                                    id: snippetText
-                                    objectName: "docs-item-text"
-                                    Keys.onPressed: event => {
-                                        DesktopKeys.pageByKey(snippetViewport.contentItem as Flickable, event, snippetText);
+                                    spacing: Theme.spMd
+                                    Text {
+                                        objectName: "docs-item-title"
+                                        Layout.fillWidth: true
+                                        textFormat: Text.PlainText
+                                        text: docItemView.d ? (docItemView.d.title || docItemView.d.lang) : ""
+                                        color: Theme.text
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsLg
+                                        font.weight: Theme.fwHeading
+                                        elide: Text.ElideRight
                                     }
-                                    padding: Theme.spMd
-                                    textFormat: TextEdit.PlainText
-                                    text: docItemView.d ? docItemView.d.code : ""
-                                    color: Theme.text
-                                    selectionColor: Theme.accentSoft
-                                    selectedTextColor: Theme.text
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: Theme.fsSm
-                                    wrapMode: TextEdit.NoWrap
+                                    Text {
+                                        visible: docItemView.tag.length > 0
+                                        textFormat: Text.PlainText
+                                        text: docItemView.tag
+                                        color: Theme.textDim
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: Theme.fsXs
+                                    }
+                                    PillButton {
+                                        objectName: "docs-item-copy"
+                                        text: I18n.t("docs.copy")
+                                        onClicked: notesList.copyItem(docItemView.d)
+                                    }
+                                    PillButton {
+                                        objectName: "docs-item-edit"
+                                        text: I18n.t("knowledge.edit")
+                                        onClicked: notesList.editItem(docItemView.d.kind, docItemView.d)
+                                    }
+                                }
+                                NoteFindBar {
+                                    id: snippetFind
+                                    objectName: "docs-snippet-find"
+                                    Layout.alignment: Qt.AlignRight
+                                    Layout.preferredWidth: implicitWidth
+                                    Layout.preferredHeight: implicitHeight
+                                    editor: snippetText
+                                    flickable: snippetViewport.contentItem as Flickable
+                                }
+                                ScrollView {
+                                    id: snippetViewport
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    // Match highlights are siblings of the text. Do not let
+                                    // them disable ScrollView's single-child size inference.
+                                    Layout.preferredWidth: 0
+                                    Layout.preferredHeight: 0
+                                    contentWidth: snippetText.implicitWidth
+                                    contentHeight: snippetText.implicitHeight
+                                    clip: true
+                                    background: FieldFrame {}
+                                    SelectableText {
+                                        id: snippetText
+                                        objectName: "docs-item-text"
+                                        Keys.onPressed: event => {
+                                            DesktopKeys.pageByKey(snippetViewport.contentItem as Flickable, event, snippetText);
+                                        }
+                                        padding: Theme.spMd
+                                        textFormat: TextEdit.PlainText
+                                        text: docItemView.d ? docItemView.d.code : ""
+                                        color: Theme.text
+                                        selectionColor: Theme.accentSoft
+                                        selectedTextColor: Theme.text
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: Theme.fsSm
+                                        wrapMode: TextEdit.NoWrap
+                                    }
                                 }
                             }
                         }
-                        MdEditorPane {
-                            id: pageEditor
-                            objectName: "knowledge-page"
+                        Loader {
+                            id: pageHost
+                            active: false
                             visible: root.pageId.length > 0 && !root._creatingPage
-                            bare: true
-                            mode: root.docs ? "live" : root.viewMode === "edit" ? "edit" : root.viewMode === "live" ? "live" : "split"
-                            pageId: docsHost.initialized ? root.pageId : ""
+                            // Load the first body after both text buffers exist.
+                            // Otherwise Qt normalises CRLF and non-breaking spaces.
+                            property bool initialized: false
+                            onLoaded: initialized = true
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            onInternalLinkActivated: (kind, target) => root._followLink(kind, target)
+                            sourceComponent: MdEditorPane {
+                                objectName: "knowledge-page"
+                                bare: true
+                                mode: root.docs ? "live" : root.viewMode === "edit" ? "edit" : root.viewMode === "live" ? "live" : "split"
+                                pageId: pageHost.initialized ? root.pageId : ""
+                                onInternalLinkActivated: (kind, target) => root._followLink(kind, target)
+                            }
                         }
                     }
                 }
@@ -4076,7 +4101,7 @@ Item {
         if (root._blocks) root._blocks.flush();
         // The open page's last words too: a profile switch flushes through
         // here (IDIOT-KNOW-1).
-        if (root._documents) root._documents.page.flush();
+        if (root._documents && root._documents.page) root._documents.page.flush();
         if (!persistTimer.running) return;
         persistTimer.stop();
         _persistNow();
@@ -4086,6 +4111,7 @@ Item {
         root._draftOwner = AppController.activeProfileId;
         viewMode = _readViewMode();
         if (root.docs || root.pageId) docsHost.active = true;
+        if (root.pageId) root._documents.ensurePage();
         root._prepareMode();
         _loadFromController();
         _loadedOnce = true;

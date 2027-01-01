@@ -42,11 +42,13 @@
 #include <QImageReader>
 #include <QLocale>
 #include <QMessageBox>
+#include <QMessageLogger>
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -56,6 +58,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -181,7 +184,7 @@ CliOptions parseCommandLine(const QStringList& args) {
     parser.showVersion();
   }
   if(!parsed) {
-    usageError(parser, parser.errorText());
+    usageError(parser, QStringLiteral("invalid command-line option (see tabless help)"));
   }
   // heap takes no positional arguments but a notification click's URI (the
   // verbs are answered before this parser runs). A path left over from a
@@ -199,7 +202,7 @@ CliOptions parseCommandLine(const QStringList& args) {
        positional.constFirst().startsWith(QLatin1String("heap://capture"), Qt::CaseInsensitive)) {
       usageError(parser, QStringLiteral("invalid Tabless link. Check its target, profile and text."));
     }
-    usageError(parser, QStringLiteral("unexpected argument '%1' (see tabless help)").arg(positional.constFirst()));
+    usageError(parser, QStringLiteral("unexpected argument (see tabless help)"));
   }
 
   opts.initialView = parser.value(viewOption);
@@ -215,8 +218,7 @@ CliOptions parseCommandLine(const QStringList& args) {
   opts.openTaskProfile = parser.value(openTaskProfileOption).trimmed();
   opts.perfLog = parser.isSet(perfLogOption);
   if(parser.isSet(viewOption) && !heap::views::isKnown(opts.initialView)) {
-    usageError(parser,
-               QStringLiteral("unknown view '%1' (valid: %2)").arg(opts.initialView, heap::views::all().join(QStringLiteral(", "))));
+    usageError(parser, QStringLiteral("unknown view (valid: %1)").arg(heap::views::all().join(QStringLiteral(", "))));
   }
   // `--data-dir ""` (an unset shell variable) must never mean "the real
   // profile" — keeping a run away from it is what the flag is for (PLAT-22).
@@ -234,74 +236,90 @@ CliOptions parseCommandLine(const QStringList& args) {
 // in a Windows GUI-subsystem build is OutputDebugString, so a redirected
 // stderr stayed empty (PLAT-2). The run's whole log is also kept next to the
 // profile it was given — see LogCloser.
-int smokeVerdict(const QQmlApplicationEngine& engine, const QList<QQmlError>& qmlWarnings) {
-  QStringList problems;
+int smokeVerdict(const QQmlApplicationEngine& engine, qsizetype qmlWarnings) {
+  // The explicit stderr path bypasses Qt's message filter. Emit fixed
+  // diagnostics only, never QML source, font names or storage errors.
+  qsizetype problems = 0;
+  const auto problem = [&](const char* code, qsizetype count = 1) {
+    problems += count;
+    qCritical("smoke: %s", code);
+    static_cast<void>(fprintf(stderr, "smoke: %s\n", code));
+  };
 
   const QList<QObject*> roots = engine.rootObjects();
   if(roots.isEmpty() || qobject_cast<QQuickWindow*>(roots.constFirst()) == nullptr) {
-    problems << QStringLiteral("Main.qml did not create a window");
+    problem("no-window");
   }
-  for(const QQmlError& warning : qmlWarnings) {
-    problems << QStringLiteral("QML: ") + warning.toString();
+  if(qmlWarnings > 0) {
+    problem("qml-warning", qmlWarnings);
   }
   // The brand icons and logos are SVG; a bundle without the qsvg plugin (the
   // v0.4.3 Windows zip) starts fine and quietly shows no icons.
   if(!QImageReader::supportedImageFormats().contains("svg")) {
-    problems << QStringLiteral("no svg image format plugin");
+    problem("missing-svg");
   }
   if(QApplication::windowIcon().pixmap(32, 32).isNull()) {
-    problems << QStringLiteral("window icon did not render");
+    problem("missing-icon");
   }
   // The UI is set in the bundled fonts; without them it silently falls back
   // to whatever the system has (Segoe UI / Consolas on Windows).
-  for(const QString& missing : heap::platform::missingBundledFonts()) {
-    problems << QStringLiteral("bundled font not available: ") + missing;
+  const auto missingFonts = heap::platform::missingBundledFonts();
+  if(!missingFonts.isEmpty()) {
+    problem("missing-font", missingFonts.size());
   }
   // A profile that did not load (damaged, newer, read-only) is not "OK"
   // (DATA-15): the window opened, but on something else.
   if(auto* controller = const_cast<QQmlApplicationEngine&>(engine).singletonInstance<AppController*>("TodoCpp", "AppController")) {
     if(heap::perf::enabled()) {
-      qInfo("perf: smoke view %s, %d tasks", qUtf8Printable(controller->currentView()), controller->tasks()->rowCount());
+      static const QStringList builtInViews = {QStringLiteral("board"),
+                                               QStringLiteral("list"),
+                                               QStringLiteral("today"),
+                                               QStringLiteral("week"),
+                                               QStringLiteral("month"),
+                                               QStringLiteral("day"),
+                                               QStringLiteral("notes"),
+                                               QStringLiteral("docs"),
+                                               QStringLiteral("settings")};
+      const QString view = controller->currentView();
+      if(builtInViews.contains(view)) {
+        qInfo("perf: smoke view %s, %d tasks", qUtf8Printable(view), controller->tasks()->rowCount());
+      }
     }
     if(controller->storageState() != QLatin1String("ok")) {
-      problems << QStringLiteral("data: ") + controller->storageMessage();
+      problem("storage-error");
     }
   }
 
-  for(const QString& problem : problems) {
-    qCritical("smoke: %s", qUtf8Printable(problem));
-    static_cast<void>(fprintf(stderr, "smoke: %s\n", qUtf8Printable(problem)));
-  }
-  const QString verdict = QStringLiteral("smoke: %1 (%2 problem(s))")
-                              .arg(problems.isEmpty() ? QStringLiteral("OK") : QStringLiteral("FAILED"))
-                              .arg(problems.size());
+  const QString verdict =
+      QStringLiteral("smoke: %1 (%2 problem(s))").arg(problems == 0 ? QStringLiteral("OK") : QStringLiteral("FAILED")).arg(problems);
   qInfo("%s", qUtf8Printable(verdict));
   static_cast<void>(fprintf(stderr, "%s\n", qUtf8Printable(verdict)));
   static_cast<void>(fflush(stderr));
-  return problems.isEmpty() ? 0 : 1;
+  return problems == 0 ? 0 : 1;
 }
 
-// Closes lowkey.log when it goes out of scope. Declared between the smoke temp
+// Drain the writer on every exit. Declared between the smoke temp
 // dir and the QML engine, so it runs after the engine (and AppController's
 // final save) and before the temp dir is removed: an open log is what used to
 // keep every --smoke run's %TEMP%\heap-XXXXXX behind (PLAT-16).
 //
-// With --data-dir, the closed log is first copied to <dir>/logs/smoke.log:
+// With --data-dir, save this session's log to <dir>/logs/smoke.log:
 // the temp folder goes, and with it the only record of *why* a packaged build
-// failed its smoke test (PLAT-2). The profile's own lowkey.log is not touched.
+// failed its smoke test (PLAT-2). The profile's own tabless.log is not touched.
 struct LogCloser {
-  bool enabled = false;
-  QString keepAs;  // where the smoke run's log is copied; empty = nowhere
+  QString keepAs;  // where the smoke run's log is saved; empty = nowhere
 
   ~LogCloser() {
-    if(!enabled) {
-      return;
-    }
     heap::logging::closeFileLogger();
-    if(!keepAs.isEmpty() && QDir().mkpath(QFileInfo(keepAs).absolutePath())) {
-      QFile::remove(keepAs);
-      if(!QFile::copy(heap::logging::logFilePath(), keepAs)) {
-        static_cast<void>(fprintf(stderr, "tabless: could not keep the smoke log as %s\n", qUtf8Printable(keepAs)));
+    if(!keepAs.isEmpty()) {
+      // Only export this run's filtered records. Keep the previous artifact
+      // intact if opening or writing the new file fails.
+      const auto bytes = heap::logging::logTail(std::numeric_limits<int>::max()).toUtf8();
+      const QFileInfo target(keepAs);
+      QSaveFile file(keepAs);
+      if(bytes.isEmpty() || target.isSymLink() || !QDir().mkpath(target.absolutePath()) || !file.open(QIODevice::WriteOnly) ||
+         file.write(bytes) != bytes.size() || !file.commit()) {
+        static_cast<void>(fputs("tabless: could not keep the smoke log\n", stderr));
       }
     }
   }
@@ -315,6 +333,9 @@ int main(int argc, char* argv[]) {
     return heap::cli::run(argc, argv);
   }
 
+  // CLI commands install their own quiet handler before QCoreApplication.
+  // Protect all other paths, including the upgrade helper and UI teardown.
+  const heap::logging::ScopedMessageFilter messageFilter;
 #ifdef Q_OS_MACOS
   if(const int result = heap::update::runMacUpgradeIfRequested(argc, argv); result >= 0) {
     return result;
@@ -364,7 +385,7 @@ int main(int argc, char* argv[]) {
   // real profile: it always runs in a temporary one, removed on exit. With
   // --data-dir, that profile's state.json is copied in first, so the smoke
   // test loads real data without migrating or rewriting it (PLAT-16).
-  const QTemporaryDir smokeDataDir;
+  std::optional<QTemporaryDir> smokeDataDir;
   QString dataDir = cli.dataDirSet ? cli.dataDir : qEnvironmentVariable("HEAP_DATA_DIR");
   QString smokeLogKeep;
 
@@ -380,12 +401,16 @@ int main(int argc, char* argv[]) {
     return 0;
   }
   if(cli.smoke) {
+    if(!smokeDataDir.emplace().isValid()) {
+      static_cast<void>(fputs("tabless: cannot create temporary smoke directory\n", stderr));
+      return 1;
+    }
     heap::platform::setSoundSuppressed(true);
     const QString source = dataDir;
     if(!source.isEmpty()) {
       smokeLogKeep = QDir(source).filePath(QStringLiteral("logs/smoke.log"));
     }
-    dataDir = smokeDataDir.path();
+    dataDir = smokeDataDir->path();
     if(!source.isEmpty()) {
       QFile::copy(QDir(source).filePath(QStringLiteral("state.json")), QDir(dataDir).filePath(QStringLiteral("state.json")));
     }
@@ -441,7 +466,7 @@ int main(int argc, char* argv[]) {
   {
     QString why;
     if(!heap::storage::probeWritableDir(heap::paths::dataDir(), &why)) {
-      fputs(qPrintable(QStringLiteral("tabless: data directory is not writable, nothing will be saved: %1\n").arg(why)), stderr);
+      static_cast<void>(fputs("tabless: data directory is not writable, nothing will be saved\n", stderr));
     }
   }
 
@@ -501,21 +526,14 @@ int main(int argc, char* argv[]) {
   // Route qDebug/qWarning/… to a rotating log file (must come after the
   // org/app names are set so AppDataLocation resolves to the heap folder).
   heap::logging::installFileLogger();
-  LogCloser logCloser{cli.smoke, smokeLogKeep};
-  qInfo("Tabless %s starting", qUtf8Printable(app.applicationVersion()));
+  LogCloser logCloser{smokeLogKeep};
+  qInfo("app.start");
   if(legacyMove.kind == heap::platform::legacy::MoveKind::Moved) {
-    qInfo("copied %d file(s) of %s data from %s to %s",
-          legacyMove.files,
-          qUtf8Printable(legacyMove.legacyName),
-          qUtf8Printable(legacyMove.from),
-          qUtf8Printable(legacyMove.to));
+    qInfo("storage.legacy-moved");
   }
   // A login entry that still starts heap 0.7's binary becomes lowkey's own.
   if(!cli.smoke && !heap::paths::dataDirOverridden()) {
     heap::platform::autostart::adoptLegacyEntry();
-  }
-  if(heap::paths::dataDirOverridden()) {
-    qInfo("data directory overridden: %s", qUtf8Printable(heap::paths::dataDir()));
   }
 
   // Before any QML asks for "Tabless Inter" / "Tabless Golos Text" / "Tabless JetBrains Mono" (Theme.qml); after
@@ -556,6 +574,7 @@ int main(int argc, char* argv[]) {
   using Reset = heap::storage::LocalReset;
   std::shared_ptr<const Reset> reset;
   QHash<Reset::Status, QString> resetMessages;
+  qsizetype smokeWarnings = 0;
   auto engineOwner = std::make_unique<QQmlApplicationEngine>();
   auto& engine = *engineOwner;
   // Pictures in notes are fetched by the engine: through Settings → Network
@@ -572,12 +591,13 @@ int main(int argc, char* argv[]) {
   const bool captureAtLaunch = cli.capture && !clicked.ok && launchLink.isEmpty() && cli.openTask.isEmpty();
   engine.setInitialProperties({{QStringLiteral("initialViewAtLaunch"), cli.initialView},
                                {QStringLiteral("_startHidden"), (cli.minimized || !clickWantsWindow || captureAtLaunch) && !cli.smoke}});
-  QList<QQmlError> smokeWarnings;
-  if(cli.smoke) {
-    QObject::connect(&engine, &QQmlEngine::warnings, &app, [&smokeWarnings](const QList<QQmlError>& warnings) {
-      smokeWarnings += warnings;
-    });
-  }
+  // A QML error can include the whole line of source, a URL or user data.
+  // Do not let the engine write those directly to stderr.
+  engine.setOutputWarningsToStandardError(false);
+  QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&smokeWarnings](const QList<QQmlError>& warnings) {
+    smokeWarnings += warnings.size();
+    QMessageLogger(nullptr, 0, nullptr, "qt.qml").warning("qt.qml");
+  });
   QObject::connect(
       &engine,
       &QQmlApplicationEngine::objectCreationFailed,
@@ -795,6 +815,7 @@ int main(int argc, char* argv[]) {
        {},
        QStringLiteral("tabless: local reset in progress. Nothing changed by this command. Reopen Tabless before retrying.\n")}));
   engineOwner.reset();
+  heap::logging::closeFileLogger();
   // Large attachment caches can take time to remove. Answer other launches
   // with an explicit refusal while the worker holds the reviewed plan.
   Reset::Result result;

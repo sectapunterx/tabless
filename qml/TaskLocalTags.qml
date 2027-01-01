@@ -20,7 +20,9 @@ ColumnLayout {
     signal done()
     signal revealRequested(Item field)
 
-    readonly property var catalog: root.rev >= 0 ? AppController.localTagCatalog() : []
+    // Building the catalogue walks every task. A closed editor should
+    // neither retain it nor rebuild it on unrelated task changes.
+    readonly property var catalog: root.visible && !!root._form && root.rev >= 0 ? AppController.localTagCatalog() : []
     property bool _manage: false
     property int _pick: -1
     property var _form: null
@@ -32,6 +34,11 @@ ColumnLayout {
 
     function open() {
         if (!root.visible) return;
+        if (root._form) {
+            field.forceActiveFocus();
+            root.revealRequested(tagsForm);
+            return;
+        }
         const form = Form.context(AppController, root.taskId, "tags");
         if (!form) return;
         const draft = Form.snapshot(AppController, form);

@@ -1,5 +1,6 @@
 #include "CodeHighlighter.h"
 
+#include "diag/Trace.h"
 #include "markdown/LogSyntax.h"
 #include "markdown/MdHighlighter.h"
 #include "markdown/MdMath.h"
@@ -7,6 +8,7 @@
 #include "markdown/TableText.h"
 
 #include <QAbstractTextDocumentLayout>
+#include <QCache>
 #include <QElapsedTimer>
 #include <QFontInfo>
 #include <QFontMetricsF>
@@ -1789,36 +1791,47 @@ QString MdHighlighter::fencedCode(int start) const {
 }
 
 QString MdHighlighter::cellHtml(const QString& cell, QStringList* plainOut) {
-  // decorations() runs on every keystroke and a pasted spec table is a
-  // formula a cell: kept by the cell's text, a keystroke elsewhere
-  // typesets nothing again (review 2026-10-19). Bounded: cleared when full.
+  // Keep the formulas touched on every keystroke warm. A row pasted from a
+  // log can dwarf a whole spec table, especially after HTML escaping.
   struct Typeset {
     QString html;
     QString plain;
   };
 
+  constexpr qsizetype budget = 1024 * 1024;
+  constexpr qsizetype minCost = budget / 4096;                 // also bound the number of short cells
+  constexpr qsizetype overhead = 128;                          // estimate for the node and three QStrings
+  constexpr qsizetype maxUnits = (budget / 8 - overhead) / 2;  // UTF-16 units in one entry
+  if(cell.size() > maxUnits) {
+    return cellHtmlUncached(cell, plainOut);
+  }
+
   static QMutex cacheLock;
-  static QHash<QString, Typeset> cache;
+  static QCache<QString, Typeset> cache(budget);
   {
     const QMutexLocker lock(&cacheLock);
-    if(const auto it = cache.constFind(cell); it != cache.constEnd()) {
+    if(const auto* hit = cache.object(cell)) {
       if(plainOut != nullptr) {
-        *plainOut << it->plain;
+        *plainOut << hit->plain;
       }
-      return it->html;
+      return hit->html;
     }
   }
+  // Own the key, even if the caller supplied a borrowed or over-reserved
+  // string. Render outside the lock and charge the actual output buffers.
+  const QString key(cell.constData(), cell.size());
   QStringList plainOne;
-  const QString html = cellHtmlUncached(cell, &plainOne);
-  {
+  const QString html = cellHtmlUncached(key, &plainOne);
+  const QString plain = plainOne.value(0);
+  const qsizetype htmlUnits = std::max(html.size(), html.capacity());
+  const qsizetype plainUnits = std::max(plain.size(), plain.capacity());
+  if(htmlUnits <= maxUnits - key.size() && plainUnits <= maxUnits - key.size() - htmlUnits) {
+    const qsizetype cost = std::max(minCost, overhead + 2 * (key.size() + htmlUnits + plainUnits));
     const QMutexLocker lock(&cacheLock);
-    if(cache.size() >= 4096) {
-      cache.clear();
-    }
-    cache.insert(cell, Typeset{html, plainOne.value(0)});
+    cache.insert(key, new Typeset{html, plain}, cost);
   }
   if(plainOut != nullptr) {
-    *plainOut << plainOne.value(0);
+    *plainOut << plain;
   }
   return html;
 }
@@ -2642,6 +2655,7 @@ void MdHighlighter::applyBlockLook() {
   if(doc->isRedoAvailable()) {
     return;
   }
+  const heap::trace::Span layoutTime(heap::trace::Step::MarkdownLayout, doc->blockCount());
 
   struct Look {
     bool fixed = false;

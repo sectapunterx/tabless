@@ -82,7 +82,12 @@ measurement and limit together, and include the reason in your PR.
 
 - `tabless --perf-log` or `HEAP_PERF_LOG=1` records startup and Quick Capture
   timings in the application log.
-- `HEAP_FRAME_LOG=<file>` records late frames and UI thread stalls. See
+- [Performance diagnostics](docs/DATA.md#performance-diagnostics-and-bug-reports)
+  records a short local trace. Add new operations as typed steps in
+  [Trace.h](src/diag/Trace.h). Keep strings, IDs, paths and raw errors
+  out of every log, including debug output.
+- `HEAP_FRAME_LOG=<file>` records late frames and UI thread stalls in a
+  new file. Choose an unused filename for each run. See
   [FrameLog.h](src/diag/FrameLog.h) for instrumentation. Use an actual display
   to measure frame presentation. The stall watchdog also works offscreen.
 

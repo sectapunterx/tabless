@@ -909,6 +909,26 @@ TestCase {
         compare(p.ignoredThreads.length, 0);
     }
 
+    function test_keyboard_menu_is_scoped_to_the_current_ticket() {
+        const p = setUp(false).panel;
+        const row = ready(p, 0);
+        const waiting = AppController.mrWaitRows().length;
+        verify(!findChild(p, "task-thread-menu"));
+        row.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_F10, Qt.ShiftModifier);
+        tryVerify(() => !!p._threadMenu && p._threadMenu.opened);
+        verify(p._threadMenu.fromKeyboard);
+        compare(p._threadMenu.target.id, p.shown[0].id);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !p._threadMenu && !findChild(p, "task-thread-menu"));
+        tryCompare(row, "activeFocus", true);
+        keyClick(Qt.Key_Menu);
+        tryVerify(() => !!p._threadMenu && p._threadMenu.opened);
+        p.taskId = "";
+        tryVerify(() => !p._threadMenu && !findChild(p, "task-thread-menu"));
+        compare(AppController.mrWaitRows().length, waiting);
+    }
+
     function test_middle_button_and_the_menu() {
         const s = setUp(false);
         const p = s.panel;
@@ -918,6 +938,7 @@ TestCase {
         tryVerify(() => p.threads.length === 1, 1000, "the middle button did not set it aside");
         compare(AppController.lastOpenedThreadUrlForTest(), opened, "the middle button opened the thread");
 
+        verify(!findChild(p, "task-thread-menu"));
         // The menu: open, copy, then ignore.
         mouseClick(ready(p, 0), 20, 10, Qt.RightButton);
         const menu = findChild(p, "task-thread-menu");
@@ -929,6 +950,7 @@ TestCase {
         compare(ignore.keyText, I18n.t("threads.ignoreKeys"));
         ignore.triggered();
         menu.close();
+        tryVerify(() => !p._threadMenu && !findChild(p, "task-thread-menu"));
         tryVerify(() => p.threads.length === 0, 1000, "the menu did not set it aside");
         verify(p.visible, "the block stays while something is aside");
         compare(AppController.mrWaitRows().length, 0, "nothing waits in the sidebar");
@@ -941,17 +963,18 @@ TestCase {
         tryVerify(() => p.threads.length === 1, 1000, "вернуть did not bring it back");
         // The menu of a thread aside says the way back.
         mouseClick(ready(p, 1), 20, 10, Qt.RightButton);
-        tryVerify(() => menu.opened, 1000);
-        compare(findChild(menu, "task-thread-menu-ignore").text, I18n.t("threads.menu.unignore"));
-        menu.close();
+        tryVerify(() => !!p._threadMenu && p._threadMenu.opened, 1000);
+        compare(findChild(p._threadMenu, "task-thread-menu-ignore").text, I18n.t("threads.menu.unignore"));
+        p._threadMenu.close();
     }
 
     function test_a_menu_cannot_ignore_a_reply_that_arrived_after_it_opened() {
         const p = setUp(false).panel;
-        const menu = findChild(p, "task-thread-menu");
+        verify(!findChild(p, "task-thread-menu"));
         const index = p.threads.findIndex(row => row.id === "d1");
         verify(index >= 0);
         mouseClick(ready(p, index), 20, 10, Qt.RightButton);
+        const menu = findChild(p, "task-thread-menu");
         tryVerify(() => menu.opened);
         const shown = menu.target;
         verify(AppController.setMrThreadsForTest("gitlab", tc.url, "Retry webhooks on 5xx", "fin", [], "fin", tc.threads(true)));

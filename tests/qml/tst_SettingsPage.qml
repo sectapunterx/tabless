@@ -520,6 +520,8 @@ TestCase {
                     ["напоминание", "settings.notif.desktopNotif"], ["reminder", "settings.notif.desktopNotif"],
                     ["резервное   копирование", "settings.data.backups"], ["backup", "settings.data.backups"],
                     ["обновить приложение", "settings.about.updates"], ["обновлять задачи", "settings.trk.live"],
+                    ["диагностика", "settings.about.logs"], ["diagnostics", "settings.about.logs"],
+                    ["тормозит", "settings.about.logs"], ["performance", "settings.about.logs"],
                     ["синхронизировать данные", "settings.sync.group"], ["писать в jira", "settings.trk.group.access"]
                 ]) {
                     sv.searchText = q;

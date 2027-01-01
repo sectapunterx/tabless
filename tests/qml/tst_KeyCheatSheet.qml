@@ -71,6 +71,30 @@ TestCase {
         return out;
     }
 
+    function test_groups_wait_for_first_open_and_survive_an_unchanged_reopen() {
+        const s = make();
+        const sections = () => groups(s.contentItem, []);
+        compare(sections().length, 0);
+        verify(AppController.setShortcut("task.copyId", "Ctrl+Alt+I"));
+        compare(sections().length, 0);
+        s.open();
+        tryCompare(s, "opened", true);
+        tryVerify(() => sections().length > 0);
+        const first = sections()[0];
+        const search = findChild(s.contentItem, "key-sheet-search");
+        tryCompare(search, "activeFocus", true);
+        compare(s.keysOf({ids: ["task.copyId"]}), [AppController.keyText("Ctrl+Alt+I")]);
+        s.close();
+        tryCompare(s, "visible", false);
+        s.open();
+        tryCompare(s, "opened", true);
+        verify(sections()[0] === first, "reopening the unchanged sheet reuses its groups");
+        tryCompare(search, "activeFocus", true);
+        AppController.resetShortcut("task.copyId");
+        compare(s.keysOf({ids: ["task.copyId"]}), ["y y"]);
+        s.close();
+    }
+
     // DG-133: the areas of X-Keys and "Changed in 0.8.0", and nothing else —
     // no area for the rest of the catalogue, no row without a key.
     function test_only_the_sheet_areas_and_no_unbound_rows() {

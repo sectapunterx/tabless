@@ -469,10 +469,14 @@ TestCase {
         const lang = AppController.language;
         AppController.language = "en";
         const a = mkView("Alpha", "svprobe");
-        mouseClick(railRow(0), 20, 10, Qt.RightButton);
+        const first = railRow(0);
+        verify(!railMenu(), "a saved view needs no context menu until the first request");
+        mouseClick(first, 20, 10, Qt.RightButton);
         const menu = railMenu();
-        verify(menu !== null);
+        verify(!!menu);
         tryCompare(menu, "opened", true);
+        compare(menu.targetId, a);
+        compare(menu.targetIndex, 0);
         verify(findMenuItem(menu, "sidebar-view-duplicate") === null);
         AppController.duplicateSavedView(a);
         tryVerify(function () { return AppController.savedViews.length === 2; });
@@ -495,9 +499,7 @@ TestCase {
     function railMenu() {
         let rail = byName("sidebar-views-head");
         while (rail && rail._savedViews === undefined) rail = rail.parent;
-        const d = rail.data;
-        for (let i = 0; i < d.length; i++) if (d[i] && d[i].objectName === "sidebar-views-menu") return d[i];
-        return null;
+        return rail ? findChild(rail, "sidebar-views-menu") : null;
     }
     function findMenuItem(menu, name) {
         for (let i = 0; i < menu.count; i++) {

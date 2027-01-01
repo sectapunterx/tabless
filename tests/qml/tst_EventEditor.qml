@@ -559,8 +559,8 @@ TestCase {
         const day = new Date(2032, 0, 7);
         const input = findChild(cap.contentItem, "event-capture-input");
         const chip = findChild(cap.contentItem, "event-capture-when");
-        const picker = findChild(cap, "event-capture-picker");
-        verify(input && chip && picker);
+        verify(input && chip);
+        compare(findChild(cap, "event-capture-picker"), null);
         try {
             AppController.saveCaptureDraft(owner, {}, cap._draftKey);
             cap.openAt({date:day, start:14.5, end:15.25});
@@ -568,9 +568,11 @@ TestCase {
             tryCompare(input, "activeFocus", true);
             input.text = "Review PAY-341";
             verify(!cap.parsed.fromLine && cap.parsed.title === input.text);
+            compare(findChild(cap, "event-capture-picker"), null);
             tryVerify(() => chip.visible && chip.width > 0 && chip.height > 0);
             waitForRendering(chip);
             mouseClick(chip);
+            const picker = findChild(cap, "event-capture-picker");
             tryCompare(picker, "opened", true);
             compare(picker.hour, 14);
             compare(picker.minute, 30);

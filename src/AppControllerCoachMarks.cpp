@@ -58,7 +58,7 @@ QDateTime AppController::hintNow() const {
 
 bool AppController::offerCoachMark(const QString& id, const QVariantMap& payload) {
   if(!heap::hints::isCoachMark(id)) {
-    qWarning() << "offerCoachMark: unknown coach mark" << id;
+    qWarning("guide.unknown");
     return false;
   }
   if(!m_coachMarksEnabled) {

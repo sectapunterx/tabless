@@ -4,17 +4,12 @@
 #include <QVariantList>
 #include <QVariantMap>
 
-// Durability audit trail (HEAP-156). Every time the app quarantines a damaged
-// state.json, recovers from a backup, or fails to write state, one JSON line is
-// appended to …/AppDataLocation/logs/recovery.log. The file is the evidence a
-// solo maintainer otherwise never gets: with no telemetry, a recovery that fires
-// on a user's machine is invisible.
-//
-// Strictly local. Nothing in this module opens a socket; the only way a record
-// leaves the machine is the user pasting an exported copy into a bug report.
+// Local recovery diagnostics (HEAP-156). Each JSON line contains a known
+// event code, UTC time, numeric release version and permitted measurements.
+// File names and explanations for the user belong in the local storage banner.
 namespace heap::recovery {
 
-// Record kinds, written verbatim into the "kind" field.
+// Unknown kinds are ignored on both write and read.
 inline constexpr auto kQuarantined = "quarantined";      // state.json was damaged and moved aside
 inline constexpr auto kRecovered = "recovered";          // a backup was promoted to live state
 inline constexpr auto kUnrecovered = "unrecovered";      // damaged, and no usable backup existed
@@ -27,19 +22,19 @@ inline constexpr auto kQuarantineFailed = "quarantine-failed";  // damaged, and 
 
 QString recoveryLogPath();
 
-// Appends one record. `details` is merged into the line alongside a UTC
-// timestamp, the app version and `kind`. Best-effort: a log that cannot be
-// written must never take the app down with it.
+// Only pass the fields relevant to the event: copied (boolean), bytes, or
+// schema numbers (schema, from/to, onDisk/supported). No free-form strings.
+// Logging is best-effort and must never block recovery of the actual data.
 void append(const QString& kind, const QVariantMap& details = {});
 
-// Every record, oldest first. Unparseable lines are skipped.
+// Technical fields only, oldest first. Legacy files are never rewritten.
 QVariantList entries();
 
-// Writes the whole log to `destPath`. Returns false if there is nothing to
-// export or the copy fails.
+// Atomically exports sanitized records. No valid records or any I/O failure
+// leaves the destination untouched and returns false.
 bool exportTo(const QString& destPath);
 
-// Last `maxBytes` of the log, trimmed to whole lines — for the bug-report body.
+// Sanitized whole lines from the last `maxBytes` for the bug-report body.
 QString tail(int maxBytes = 2000);
 
 }  // namespace heap::recovery

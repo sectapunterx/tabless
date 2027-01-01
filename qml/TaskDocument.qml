@@ -142,8 +142,17 @@ FocusScope {
     // answers trackerEditFinished once.
     // Where the calls go: AppController, or a stand-in in a test.
     property var trackerApi: AppController
-    readonly property alias trackerDuePicker: trackerDuePicker
-    readonly property alias assigneePicker: assigneePicker
+    // Popups belong to their chip, but a document that only reads the task
+    // needs neither a calendar nor a directory search.
+    readonly property DatePickerPopup trackerDuePicker: dueLoader.item as DatePickerPopup
+    readonly property TrackerAssigneePicker assigneePicker: assigneeLoader.item as TrackerAssigneePicker
+    function _sameCard(serial: int): bool {
+        return serial === root._openSerial && root.opened && root._exists && root._loadedId === root.taskId
+                && root._profileId === AppController.activeProfileId;
+    }
+    function _pickerReady(serial: int, field: string): bool {
+        return root._sameCard(serial) && root._canEdit && !root._pending[field] && !root.trackerConfirmation?.visible;
+    }
     readonly property string _provider: root._isTicket ? String(root._ticket.provider || "") : ""
     readonly property string _trackerName: String(root._badge.name || root._provider || "")
     readonly property var _connection: root._isTicket && root._rev >= 0 && AppController.appSettingsJson.length >= 0
@@ -215,6 +224,8 @@ FocusScope {
         root._discards = ({});
         trackerDraftTimer.stop();
         smartList.resetEditor();
+        root.trackerDuePicker?.close();
+        root.assigneePicker?.close();
         root.trackerConfirmation?.close();
         root.descEditing = false;
         root._descDraft = "";
@@ -269,6 +280,7 @@ FocusScope {
         if (root._canEdit) {
             Qt.callLater(root._resumeTrackerDrafts);
         } else {
+            const picking = root.trackerDuePicker?.visible || root.assigneePicker?.visible;
             root._revokingEdit = true;
             try {
                 if (root.descEditing) root.descEditor.flush();
@@ -282,6 +294,7 @@ FocusScope {
                 root._loading = false;
             }
             root._resetEdits();
+            if (picking && root._exists) root.focusDocument();
         }
     }
 
@@ -597,7 +610,8 @@ FocusScope {
                 };
                 editNoteTimer.stop();
                 root._editNote = ({});
-                Qt.callLater(() => { if (root._conflict) conflictPanel.focusFirst(); });
+                conflictLoader.active = true;
+                Qt.callLater(root._focusConflict, root._openSerial);
                 return;
             }
             // Refused, failed, or not sent at all: said here, and the
@@ -611,6 +625,11 @@ FocusScope {
                 root._resumeTrackerDrafts();
             }
         }
+    }
+
+    function _focusConflict(serial: int) {
+        const panel = conflictLoader.item as TrackerEditConflict;
+        if (panel && root._conflict && root._sameCard(serial)) panel.focusFirst();
     }
 
     // ── opening and closing ──
@@ -679,6 +698,7 @@ FocusScope {
         root._visited = false;
         root._updates = [];
         root._openSerial++;
+        root._closeLocalEditors();
     }
     function _arrive(restore) {
         root._workRef = WorkContext.history.identify("task", root.taskId);
@@ -1014,6 +1034,7 @@ FocusScope {
         if (AppController.taskById(root.taskId).id) { root._rev++; return; }
         // A deletion from another view can race the two typing timers.
         root.flush();
+        root._closeLocalEditors();
         root.taskId = "";
         root.full = false;
         root.closed("");
@@ -1220,20 +1241,48 @@ FocusScope {
     // E in the document (Alt+E in Classic), Enter on the chip, the add
     // menu: the popover under the chip, which comes out for it.
     property bool _estChipAdded: false
-    readonly property alias estimatePopup: estPopup
+    readonly property EstimatePopup estimatePopup: estimateLoader.item as EstimatePopup
     function openEstimate() {
-        if (!root.opened || !root._exists) return;
-        root._estChipAdded = !root._visible("estimate");
-        if (root._estChipAdded) root._shown = root._shown.concat(["estimate"]);
-        Qt.callLater(root._openEstimatePopup);
+        if (!root._sameCard(root._openSerial) || root.estimatePopup?.visible) return;
+        estimateLoader.active = true;
+        if (!root.estimatePopup) return;
+        if (!root._visible("estimate")) {
+            root._estChipAdded = true;
+            root._shown = root._shown.concat(["estimate"]);
+        }
+        // Give the property menu its focus grab back before opening. Never
+        // apply a pending shortcut to a different or re-opened document.
+        Qt.callLater(root._openEstimatePopup, root._openSerial);
     }
-    function _openEstimatePopup() {
-        estPopup.openTask(root.task);
+    function _openEstimatePopup(serial: int) {
+        if (root._sameCard(serial)) root.estimatePopup.openTask(root.task);
+    }
+    function _removeEmptyEstimate() {
+        if (root._estChipAdded && !root._has("estimate"))
+            root._shown = root._shown.filter((k) => k !== "estimate");
+        root._estChipAdded = false;
+    }
+    function _closeLocalEditors() {
+        root.estimatePopup?.close();
+        root._removeEmptyEstimate();
+        root._tagsEditing = false;
     }
     readonly property var _tv: root._rev >= 0 && root._exists ? AppController.trackerValues(root.taskId) : ({})
     readonly property bool _mine: root._isTicket && (String(root._tv.myPriority || "").length > 0 || root._valid(root._tv.myDueAt))
     readonly property var _localTags: root._exists && root.task.localTags ? root.task.localTags : []
     property bool _tagsEditing: false
+    readonly property TaskLocalTags _tagsEditor: tagsLoader.item as TaskLocalTags
+    function openTags(fromMenu: bool) {
+        if (!root._sameCard(root._openSerial)) return;
+        tagsLoader.active = true;
+        if (!root._tagsEditor) return;
+        root._tagsEditing = true;
+        if (fromMenu) Qt.callLater(root._beginTags, root._openSerial);
+        else root._beginTags(root._openSerial);
+    }
+    function _beginTags(serial: int) {
+        if (root._tagsEditing && root._sameCard(serial)) root._tagsEditor.open();
+    }
     function _visible(key) { return root._has(key) || root._shown.indexOf(key) >= 0; }
     function _releaseClosedBuffers(serial, owner) {
         if (root.opened || root._openSerial !== serial || root._profileId !== owner || root._loading) return;
@@ -1250,7 +1299,6 @@ FocusScope {
         // and a destroyed sheet must also drop its deferred call.
         if (!root.taskId)
             Qt.callLater(root._releaseClosedBuffers, root._openSerial, root._profileId);
-        estPopup.close();
         root._closeMenus();
         root._shown = [];
         root._tagsEditing = false;
@@ -1389,7 +1437,7 @@ FocusScope {
     // the card's history. Give the focused editor first refusal.
     function handleInputBack(): bool {
         if (!root.opened) return false;
-        const fields = [tagsEditor, smartList, relations, sessionList, root._plan];
+        const fields = [root._tagsEditor, smartList, relations, sessionList, root._plan];
         for (let it = root.Window.window && root.Window.window.activeFocusItem; it; it = it.parent) {
             if (fields.includes(it) && it.visible && it.handleBack()) return true;
             if (it === root) break;
@@ -2499,15 +2547,42 @@ FocusScope {
                                 key: root._key(I18n.t("taskdoc.edit.due")) + " " + root._trackerName
                                 value: (root._valid(root._tv.trackerDueAt) ? root._when(root._tv.trackerDueAt, false, 0) : "—")
                                        + (root._pending.due ? " · " + I18n.t("taskdoc.edit.sendingShort") : "")
-                                onClicked: trackerDuePicker.openAt(root._valid(root._tv.trackerDueAt) ? root._tv.trackerDueAt : null, trackerDueChip)
-                                DatePickerPopup {
-                                    id: trackerDuePicker
-                                    objectName: "task-doc-tracker-due-picker"
-                                    clearable: true
-                                    y: trackerDueChip.height + Theme.spXs
-                                    onPicked: (d) => root.editTrackerDue(Qt.formatDate(d, "yyyy-MM-dd"))
-                                    onCleared: root.editTrackerDue("")
-                                    onClosed: trackerDueChip.focusChip()
+                                onClicked: {
+                                    if (!root._pickerReady(root._openSerial, "due")) return;
+                                    dueLoader.active = true;
+                                    root.trackerDuePicker?.openAt(root._valid(root._tv.trackerDueAt) ? root._tv.trackerDueAt : null, trackerDueChip);
+                                }
+                                Loader {
+                                    id: dueLoader
+                                    active: false
+                                    visible: false
+                                    sourceComponent: DatePickerPopup {
+                                        id: duePicker
+                                        objectName: "task-doc-tracker-due-picker"
+                                        parent: trackerDueChip
+                                        clearable: true
+                                        y: trackerDueChip.height + Theme.spXs
+                                        property int serial: -1
+                                        property string previewKey: ""
+                                        onAboutToShow: {
+                                            serial = root._openSerial;
+                                            previewKey = String(AppController.trackerEditPreview(root.taskId, "due").key || "");
+                                        }
+                                        function choose(iso: string) {
+                                            if (!visible || !root._pickerReady(serial, "due")) return;
+                                            if (!previewKey || previewKey !== AppController.trackerEditPreview(root.taskId, "due").key) {
+                                                root._editChanged();
+                                                return;
+                                            }
+                                            root.editTrackerDue(iso);
+                                        }
+                                        onPicked: d => duePicker.choose(Qt.formatDate(d, "yyyy-MM-dd"))
+                                        onCleared: duePicker.choose("")
+                                        onClosed: {
+                                            previewKey = "";
+                                            if (trackerDueChip.visible && root._pickerReady(serial, "due")) trackerDueChip.focusChip();
+                                        }
+                                    }
                                 }
                             }
                             PropertyChip {
@@ -2517,14 +2592,31 @@ FocusScope {
                                 key: root._key(I18n.t("taskdoc.edit.assignee"))
                                 value: (String(root.task.assignee || "").length > 0 ? String(root.task.assignee) : "—")
                                        + (root._pending.assignee ? " · " + I18n.t("taskdoc.edit.sendingShort") : "")
-                                onClicked: assigneePicker.openAt(assigneeChip)
-                                TrackerAssigneePicker {
-                                    id: assigneePicker
-                                    api: root.trackerApi
-                                    taskId: root.taskId
-                                    current: String(root.task.assignee || "")
-                                    onPicked: (who) => root.editTrackerAssignee(who)
-                                    onClosed: if (!root.trackerConfirmation?.visible && assigneeChip.visible) assigneeChip.focusChip()
+                                onClicked: {
+                                    if (!root._pickerReady(root._openSerial, "assignee")) return;
+                                    assigneeLoader.active = true;
+                                    root.assigneePicker?.openAt(assigneeChip);
+                                }
+                                Loader {
+                                    id: assigneeLoader
+                                    active: false
+                                    visible: false
+                                    sourceComponent: TrackerAssigneePicker {
+                                        id: assigneePopup
+                                        parent: assigneeChip
+                                        api: root.trackerApi
+                                        taskId: root.taskId
+                                        current: String(root.task.assignee || "")
+                                        property int serial: -1
+                                        onAboutToShow: serial = root._openSerial
+                                        onPicked: who => {
+                                            if (root._pickerReady(serial, "assignee") && assigneePopup.valid())
+                                                root.editTrackerAssignee(who);
+                                        }
+                                        onClosed: {
+                                            if (assigneeChip.visible && root._pickerReady(serial, "assignee")) assigneeChip.focusChip();
+                                        }
+                                    }
                                 }
                             }
                             TextChip {
@@ -2548,7 +2640,7 @@ FocusScope {
                                 visible: root._visible("tags")
                                 key: root._key(I18n.t("local.tags.key"))
                                 value: root._localTags.map(l => "#" + l.id).join(" ")
-                                onClicked: { root._tagsEditing = true; tagsEditor.open(); }
+                                onClicked: root.openTags(false)
                             }
                             PropertyChip {
                                 id: recurChip
@@ -2598,18 +2690,24 @@ FocusScope {
                                 value: root._effort.shown ? root._effort.text : root._key(I18n.t("capture.estimate"))
                                 valueColor: root._effort.over ? Theme.warning : root._effort.shown ? Theme.text : Theme.textMuted
                                 onClicked: root.openEstimate()
-                                EstimatePopup {
-                                    id: estPopup
-                                    y: estChip.height + Theme.spXs
-                                    taskId: root.taskId
-                                    provider: root._estProvider
-                                    providerName: root._badge.name || root._estProvider
-                                    onFinished: (byKey) => {
-                                        if (root._estChipAdded && !root._has("estimate"))
-                                            root._shown = root._shown.filter((k) => k !== "estimate");
-                                        root._estChipAdded = false;
-                                        if (byKey && estChip.visible) estChip.focusChip();
-                                        else if (byKey) root.focusDocument();
+                                Loader {
+                                    id: estimateLoader
+                                    active: false
+                                    visible: false
+                                    sourceComponent: EstimatePopup {
+                                        parent: estChip
+                                        y: estChip.height + Theme.spXs
+                                        taskId: root.taskId
+                                        provider: root._estProvider
+                                        providerName: root._badge.name || root._estProvider
+                                        property int serial: -1
+                                        onAboutToShow: serial = root._openSerial
+                                        onFinished: byKey => {
+                                            if (!root._sameCard(serial)) return;
+                                            root._removeEmptyEstimate();
+                                            if (byKey && estChip.visible) estChip.focusChip();
+                                            else if (byKey) root.focusDocument();
+                                        }
                                     }
                                 }
                             }
@@ -2969,21 +3067,24 @@ FocusScope {
                             }
                         }
 
-                        TaskLocalTags {
-                            id: tagsEditor
+                        Loader {
+                            id: tagsLoader
+                            active: false
                             Layout.fillWidth: true
                             Layout.topMargin: Theme.spLg
                             visible: root._tagsEditing
-                            taskId: root.taskId
-                            rev: root._rev
-                            tags: root._localTags
-                            onRevealRequested: item => root.revealInput(item)
-                            onDone: {
-                                root._tagsEditing = false;
-                                if (tagsChip.visible) {
-                                    tagsChip.focusChip();
-                                    root.revealInput(tagsChip);
-                                } else root.focusDocument();
+                            sourceComponent: TaskLocalTags {
+                                taskId: root.taskId
+                                rev: root._rev
+                                tags: root._localTags
+                                onRevealRequested: item => root.revealInput(item)
+                                onDone: {
+                                    root._tagsEditing = false;
+                                    if (tagsChip.visible) {
+                                        tagsChip.focusChip();
+                                        root.revealInput(tagsChip);
+                                    } else root.focusDocument();
+                                }
                             }
                         }
 
@@ -3145,21 +3246,24 @@ FocusScope {
                         }
                         // An edit that met the tracker's own change: both
                         // versions, and which one stays.
-                        TrackerEditConflict {
-                            id: conflictPanel
-                            taskId: root.taskId
-                            field: root._conflict ? root._conflict.field : ""
+                        Loader {
+                            id: conflictLoader
+                            active: false
                             Layout.fillWidth: true
                             Layout.topMargin: Theme.spLg
                             visible: !!root._conflict
-                            fieldLabel: root._conflict ? root._fieldLabel(root._conflict.field) : ""
-                            trackerName: root._trackerName
-                            mine: root._conflict ? root._conflict.mine : ""
-                            theirs: root._conflict ? root._conflict.theirs : ""
-                            canOverwrite: !!root._conflict && root._conflict.field !== "checklist"
-                            onKeepMine: root.keepMyEdit()
-                            onTakeTheirs: root.takeTrackerEdit()
-                            onDismissed: root.dismissConflict()
+                            sourceComponent: TrackerEditConflict {
+                                taskId: root.taskId
+                                field: root._conflict ? root._conflict.field : ""
+                                fieldLabel: root._conflict ? root._fieldLabel(root._conflict.field) : ""
+                                trackerName: root._trackerName
+                                mine: root._conflict ? root._conflict.mine : ""
+                                theirs: root._conflict ? root._conflict.theirs : ""
+                                canOverwrite: !!root._conflict && root._conflict.field !== "checklist"
+                                onKeepMine: root.keepMyEdit()
+                                onTakeTheirs: root.takeTrackerEdit()
+                                onDismissed: root.dismissConflict()
+                            }
                         }
 
                         Loader {
@@ -4462,7 +4566,7 @@ FocusScope {
                                     priorityOptions.showAt(priorityChip);
                             });
                         }
-                        if (modelData === "tags") { root._tagsEditing = true; Qt.callLater(tagsEditor.open); }
+                        if (modelData === "tags") root.openTags(true);
                         if (modelData === "remind") Qt.callLater(remindChip.clicked);
                     }
                 }
@@ -4473,46 +4577,51 @@ FocusScope {
     }
 
     // Both versions are local. Selecting one changes the editor only.
-    component InputChoice: ColumnLayout {
+    component InputChoice: Loader {
         id: choice
+        // The competing values live in the editor model. Only their
+        // presentation needs to exist while there is a choice to make.
         required property var inputState
-        visible: !!choice.inputState.conflict
+        active: !!choice.inputState?.conflict
+        visible: active
         Layout.fillWidth: true
-        spacing: Theme.spXs
         function choose(other: bool) {
-            const shown = choice.inputState;
+            const shown = choice.inputState, serial = root._openSerial;
             root.flush();
-            AppController.resolveTaskInput(root.taskId, shown, other);
+            if (root._sameCard(serial)) AppController.resolveTaskInput(root.taskId, shown, other);
         }
-        Text {
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            color: Theme.textMuted
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
-            text: I18n.t("local.input.second")
-        }
-        Text {
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            color: Theme.text
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
-            text: String(choice.inputState.other || I18n.t("local.input.empty"))
-        }
-        Flow {
-            Layout.fillWidth: true
-            spacing: Theme.spSm
-            PillButton {
-                text: I18n.t("local.input.current")
-                onClicked: choice.choose(false)
+        sourceComponent: ColumnLayout {
+            spacing: Theme.spXs
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                text: I18n.t("local.input.second")
             }
-            PillButton {
-                objectName: choice.objectName + "-use"
-                text: I18n.t("local.input.other")
-                onClicked: choice.choose(true)
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+                text: String(choice.inputState.other || I18n.t("local.input.empty"))
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: Theme.spSm
+                PillButton {
+                    text: I18n.t("local.input.current")
+                    onClicked: choice.choose(false)
+                }
+                PillButton {
+                    objectName: choice.objectName + "-use"
+                    text: I18n.t("local.input.other")
+                    onClicked: choice.choose(true)
+                }
             }
         }
     }

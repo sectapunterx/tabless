@@ -1,3 +1,4 @@
+#include "diag/Trace.h"
 #include "markdown/MdHtml.h"
 #include "markdown/MdParser.h"
 #include "markdown/NoteWebLinks.h"
@@ -99,6 +100,7 @@ void NoteWebLinks::start() {
 
   const auto result = std::make_shared<Result>();
   auto* worker = QThread::create([result, cached = std::exchange(m_cached, {}), source = m_source]() mutable {
+    const heap::trace::Span linkTime(heap::trace::Step::NoteLinks);
     if(cached.isValid() || mayHaveWebLinks(source)) {
       if(!cached.isValid()) {
         cached = heap::md::parse(source);

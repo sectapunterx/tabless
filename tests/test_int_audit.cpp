@@ -4,6 +4,7 @@
 
 #include "AppController.h"
 #include "FakeHttpServer.h"
+#include "Logger.h"
 #include "Models.h"
 
 #include "diag/IssueReport.h"
@@ -1204,9 +1205,26 @@ TEST(IssueReport, TailKeepsWholeLastLines) {
 }
 
 TEST_F(IntAudit, IssueReportBody_IsShortAndCarriesNoHomePath) {
-  qWarning() << "audit probe" << QDir::homePath() + QStringLiteral("/secret/file.txt");
+  Task task;
+  task.id = QStringLiteral("PRIVATE-9912");
+  task.title = QStringLiteral("PRIVATE_title");
+  task.desc = QStringLiteral("PRIVATE_body");
+  task.status = QStringLiteral("todo");
+  task.externalUrl = QStringLiteral("https://PRIVATE.example/ticket");
+  app_->tasks()->reset({task});
+
+  heap::logging::installFileLogger();
+  qWarning() << "audit probe" << QDir::homePath() + QStringLiteral("/secret/file.txt") << task.externalUrl;
+  qWarning().noquote() << task.id << task.title << task.desc << "PRIVATE person";
+  qWarning("tracker.refresh-failed");
   const QString body = app_->issueReportBody();
+  heap::logging::closeFileLogger();
+
+  EXPECT_TRUE(body.contains(QStringLiteral("tracker.refresh-failed")));
   EXPECT_FALSE(body.contains(QDir::homePath(), Qt::CaseInsensitive));
+  EXPECT_FALSE(body.contains(QStringLiteral("audit probe")));
+  EXPECT_FALSE(body.contains(QStringLiteral("secret/file")));
+  EXPECT_FALSE(body.contains(QStringLiteral("PRIVATE")));
   EXPECT_LT(body.size(), 3000);
 }
 

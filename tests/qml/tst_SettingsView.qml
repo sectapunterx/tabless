@@ -741,12 +741,14 @@ TestCase {
         settingsSaved = true;
         const names = {
             "settings-report-issue-open-click": I18n.t("settings.help.report") + ": " + I18n.t("settings.help.open"),
-            "settings-open-logs-open-click": I18n.t("settings.about.logs") + ": " + I18n.t("settings.about.openLogs"),
+            "settings-open-logs-diagnostics-click": sv.opt(I18n.t("settings.about.diagnostics")),
+            "settings-open-logs-open-click": sv.opt(I18n.t("settings.about.openLogs")),
+            "settings-licenses-open-click": I18n.t("settings.about.licenses") + ": " + sv.opt(I18n.t("common.open")),
             "settings-check-updates-click": I18n.t("settings.about.checkUpdates")
         };
         for (const id in names) {
             sv.openSection(id === "settings-report-issue-open-click" ? "help" : "about");
-            if (id === "settings-open-logs-open-click") {
+            if (id === "settings-licenses-open-click") {
                 const about = findChild(sv, "settings-block-about");
                 const more = findChild(about, "settings-more-click");
                 verify(more && more.visible && more.activeFocusOnTab);
@@ -762,6 +764,13 @@ TestCase {
             verify(b.activeFocusOnTab, id + " is not on the Tab path");
             compare(b.Accessible.role, Accessible.Button, id);
             compare(b.Accessible.name, names[id], id);
+            if (id === "settings-open-logs-diagnostics-click") {
+                let opened = 0;
+                sv.diagnosticsRequested.connect(() => ++opened);
+                b.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                compare(opened, 1);
+            }
         }
     }
 

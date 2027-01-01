@@ -129,9 +129,10 @@ TestCase {
             }
             compare(dialog.options(), prior);
             const from = findChild(dialog.contentItem, "calendar-export-from");
-            const grid = findChild(dialog.contentItem, "date-picker-grid");
             from.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
+            const grid = findChild(dialog.contentItem, "date-picker-grid");
+            verify(!!grid);
             tryCompare(grid, "visible", true);
             keyClick(Qt.Key_PageDown);
             mouseClick(tc.win.contentItem, 8, 8, Qt.BackButton);
@@ -172,9 +173,9 @@ TestCase {
         // The popup is shown in the window overlay, outside its visual
         // content tree. Follow the owning sheet so other date pickers
         // elsewhere in Main cannot satisfy this assertion.
+        from.clicked();
         const today = findChild(dialog.contentItem, "date-picker-today");
         verify(!!today);
-        from.clicked();
         tryCompare(today, "visible", true);
         keyClick(Qt.Key_Right);
         keyClick(Qt.Key_Return);

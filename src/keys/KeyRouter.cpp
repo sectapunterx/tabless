@@ -328,7 +328,7 @@ QString KeyRouter::callHandler(const QStringList& ids, bool dry) {
   QJSValue fn = m_handler;
   const QJSValue r = fn.call({QJSValue(ids.join(QLatin1Char(','))), QJSValue(dry)});
   if(r.isError()) {
-    qWarning("KeyRouter: handler threw: %s", qPrintable(r.toString()));
+    qWarning("shortcut.handler-error");
     return {};
   }
   if(r.isString()) {

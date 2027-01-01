@@ -1,6 +1,7 @@
 #include "GitWatcher.h"
 #include "PrFacts.h"
 
+#include "diag/Trace.h"
 #include "net/FeatureGate.h"
 #include "safety/EndOfDay.h"
 
@@ -38,7 +39,7 @@ const QString& programPath(std::optional<QString>& cached, const QString& name) 
   if(!cached) {
     cached = QStandardPaths::findExecutable(name);
     if(cached->isEmpty()) {
-      qInfo("GitWatcher: '%s' not on PATH", qUtf8Printable(name));
+      qInfo("git.tool-missing");
     }
   }
   return *cached;
@@ -195,7 +196,7 @@ void GitWatcher::pollRemoteNow() {
 void GitWatcher::addRepo(const QString& path) {
   const QString gitDir = BranchTaskMatcher::resolveGitDir(path);
   if(gitDir.isEmpty()) {
-    qInfo("GitWatcher: skipping '%s' — no .git found", qUtf8Printable(path));
+    qInfo("git.checkout-missing");
     return;
   }
   // A worktree's .git file can name /private/var/... while the checkout
@@ -515,37 +516,39 @@ void GitWatcher::pollRemote(const QString& key) {
     return;  // the poll already on its way answers this one too
   }
   m_workingTreeChecks.insert(inflightKey);
-  runner->runBatch(
-      remotePollCommands(), kRemoteGitTimeoutMs, [this, key, inflightKey](const QList<GitResult>& results, const GitResult& overall) {
-        m_workingTreeChecks.remove(inflightKey);
-        const auto sit = m_state.find(key);
-        if(sit == m_state.end()) {
-          return;
-        }
-        const RemoteHead head = parseRemotePoll(results);
-        RemoteFailure failure = classifyRemoteFailure(overall.code, overall.err);
-        if(failure == RemoteFailure::None && !head.ok) {
-          failure = RemoteFailure::Other;
-        }
-        const QString error = remoteFailureKey(failure);
-        if(!head.ok) {
-          if(sit->error != error) {
-            sit->error = error;
-            qInfo("GitWatcher: remote '%s' — %s", qUtf8Printable(key), qUtf8Printable(error));
-            emit repoStateUpdated(key, sit->toVariant());
-          }
-          return;
-        }
-        const bool errorCleared = !sit->error.isEmpty();
-        sit->checkedAt = QDateTime::currentDateTime();
-        sit->error.clear();
-        const QString oldBranch = sit->branch;
-        const QString oldSha = sit->headSha;
-        applyHead(key, head.branch, head.sha, head.upstream, std::make_pair(head.ahead, head.behind), head.originUrl);
-        if(errorCleared && oldBranch == head.branch && oldSha == head.sha) {
-          emit repoStateUpdated(key, m_state.value(key).toVariant());
-        }
-      });
+  runner->runBatch(remotePollCommands(),
+                   kRemoteGitTimeoutMs,
+                   [this, key, inflightKey, timer = trace::Timer{}](const QList<GitResult>& results, const GitResult& overall) {
+                     m_workingTreeChecks.remove(inflightKey);
+                     const auto sit = m_state.find(key);
+                     if(sit == m_state.end()) {
+                       return;
+                     }
+                     const RemoteHead head = parseRemotePoll(results);
+                     timer.finish(trace::Step::GitRefresh, head.ok ? trace::Result::Completed : trace::Result::Failed);
+                     RemoteFailure failure = classifyRemoteFailure(overall.code, overall.err);
+                     if(failure == RemoteFailure::None && !head.ok) {
+                       failure = RemoteFailure::Other;
+                     }
+                     const QString error = remoteFailureKey(failure);
+                     if(!head.ok) {
+                       if(sit->error != error) {
+                         sit->error = error;
+                         qInfo("git.refresh-failed");
+                         emit repoStateUpdated(key, sit->toVariant());
+                       }
+                       return;
+                     }
+                     const bool errorCleared = !sit->error.isEmpty();
+                     sit->checkedAt = QDateTime::currentDateTime();
+                     sit->error.clear();
+                     const QString oldBranch = sit->branch;
+                     const QString oldSha = sit->headSha;
+                     applyHead(key, head.branch, head.sha, head.upstream, std::make_pair(head.ahead, head.behind), head.originUrl);
+                     if(errorCleared && oldBranch == head.branch && oldSha == head.sha) {
+                       emit repoStateUpdated(key, m_state.value(key).toVariant());
+                     }
+                   });
 }
 
 void GitWatcher::applyHead(const QString& path,

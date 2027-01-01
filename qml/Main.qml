@@ -383,7 +383,7 @@ ApplicationWindow {
             if (handle.length === 0) return;
             const draft = AppController.newContactDraft(handle);
             draft.state = "idle";
-            personEditor.showFor(draft);
+            win._ensureDialog(personEditorLoader).showFor(draft);
             return;
         }
         if (kind === "note") mdLinks.follow(target);
@@ -1019,7 +1019,7 @@ ApplicationWindow {
     // type-ahead or a read-only Text would otherwise swallow the keystroke or
     // let the shortcut fire over the dialog (HEAP-117).
     readonly property bool _overlayOpen: Boolean(win._taskEditor && win._taskEditor.opened) || AppController.immersion
-        || personEditor.opened || profileEditor.opened
+        || win._contactOrProfileOpen
         || cmdPalette.opened || quickCapture.opened || quickCaptureNotes.opened || eventCapture.opened
         || cheatSheet.opened || closeAsk.opened || goToDatePopup.opened
         || weeklyRecap.opened || Boolean(win._retroDialog && win._retroDialog.opened) || Boolean(win._contextBreadcrumb && win._contextBreadcrumb.opened)
@@ -1225,9 +1225,9 @@ ApplicationWindow {
     // editor, Ctrl+K opened the palette over a dialog. The side-rail
     // popovers are not modal and keep them.
     readonly property bool _modalOpen: Boolean(win._taskEditor && win._taskEditor.opened) || AppController.immersion
-        || personEditor.opened || profileEditor.opened
+        || win._contactOrProfileOpen
         || cmdPalette.opened || quickCapture.opened || quickCaptureNotes.opened || eventCapture.opened || cheatSheet.opened
-        || closeAsk.opened || goToDatePopup.opened || Boolean(win._eventLog && win._eventLog.opened) || profileMoveDialog.opened
+        || closeAsk.opened || goToDatePopup.opened || Boolean(win._eventLog && win._eventLog.opened) || Boolean((profileMoveLoader.item as ProfileMoveDialog)?.opened)
         || _focusInPopup || _dimmerShown
         // The crash card waits for an answer over the whole window (A7-2).
         || splash.waiting
@@ -1674,23 +1674,28 @@ ApplicationWindow {
             onNewTaskRequested: win.newTask("")
             // Every source and how it is doing (R2-048).
             onSyncStatusRequested: syncPopover.openAt(rail.profileSwitcher)
+            onStopDiagnosticsRequested: {
+                if (!Diagnostics.recording) return;
+                Diagnostics.stop();
+                diagnosticLoader.present();
+            }
             onTimerTaskRequested: (id) => win.showTask(AppController.taskById(id))
             onPersonRequested: (id) => win._ensureDialog(peopleDialogLoader).showFor(id)
-            onPersonEditRequested: (id) => personEditor.showFor(AppController.personById(id))
-            onPersonAddRequested: personPicker.open_()
+            onPersonEditRequested: (id) => win._ensureDialog(personEditorLoader).showFor(AppController.personById(id))
+            onPersonAddRequested: win._ensureDialog(personPickerLoader).open_()
             onUpdateNotesRequested: AppController.openLatestRelease()
-            onNewProfileRequested: profileEditor.showCreate()
+            onNewProfileRequested: win._ensureDialog(profileEditorLoader).showCreate()
             onRenameProfileRequested: {
                 const list = AppController.profiles;
                 const id = AppController.activeProfileId;
                 for (let i = 0; i < list.length; i++) if (list[i].id === id)
-                    profileEditor.showRename(list[i].id, list[i].name, list[i].color);
+                    win._ensureDialog(profileEditorLoader).showRename(list[i].id, list[i].name, list[i].color);
             }
             onDuplicateProfileRequested: {
                 const list = AppController.profiles;
                 const id = AppController.activeProfileId;
                 for (let i = 0; i < list.length; i++) if (list[i].id === id)
-                    profileEditor.showDuplicate(list[i].id, list[i].name, list[i].color);
+                    win._ensureDialog(profileEditorLoader).showDuplicate(list[i].id, list[i].name, list[i].color);
             }
             onExportJsonRequested: exportJsonDialog.choose()
             onImportJsonRequested: importJsonDialog.choose()
@@ -1987,6 +1992,7 @@ ApplicationWindow {
                             ignoreUnknownSignals: true
                             function onLeaveRequested() { win.leaveSettings(); }
                             function onActionRequested(id) { win.runCommand(id); }
+                            function onDiagnosticsRequested() { diagnosticLoader.present(); }
                         }
 
                         ViewLoader {
@@ -2036,8 +2042,8 @@ ApplicationWindow {
                             }
                             function onOriginalRequested() { win.showOriginal(AppController.currentView); }
                             function onOpenDayRequested(day) { AppController.selectedDate = day; win.showOriginal("day"); }
-                            function onPersonEditRequested(id) { personEditor.showFor(AppController.personById(id)); }
-                            function onPersonAddRequested() { personPicker.open_(); }
+                            function onPersonEditRequested(id) { win._ensureDialog(personEditorLoader).showFor(AppController.personById(id)); }
+                            function onPersonAddRequested() { win._ensureDialog(personPickerLoader).open_(); }
                             function onOpenNoteRequested(noteId, line) {
                                 win.openKnowledgeAt(AppController.activeProfileId, "note", noteId, line);
                             }
@@ -2137,8 +2143,8 @@ ApplicationWindow {
                         function onExampleRequested() { win.openExample(); }
                         function onLeaveExampleRequested() { win.leaveExample(); }
                         function onPeopleRequested(id) { win._ensureDialog(peopleDialogLoader).showFor(id); }
-                        function onPersonEditRequested(id) { personEditor.showFor(AppController.personById(id)); }
-                        function onPersonAddRequested() { personPicker.open_(); }
+                        function onPersonEditRequested(id) { win._ensureDialog(personEditorLoader).showFor(AppController.personById(id)); }
+                        function onPersonAddRequested() { win._ensureDialog(personPickerLoader).open_(); }
                         function onOpenCustomizerRequested() { Workspace.enterEdit(); }
                         function onOpenSettingsRequested() { win.runCommand("settings:appearance"); }
                     }
@@ -2421,15 +2427,18 @@ ApplicationWindow {
     Connections {
         target: peopleDialogLoader.item
         ignoreUnknownSignals: true
-        function onEditRequested(id) { personEditor.showFor(AppController.personById(id)); }
-        function onAddRequested() { personPicker.open_(); }
+        function onEditRequested(id) { win._ensureDialog(personEditorLoader).showFor(AppController.personById(id)); }
+        function onAddRequested() { win._ensureDialog(personPickerLoader).open_(); }
         function onTaskRequested(id) { win.openTask(id); }
         function onMeetingRequested(id, occurrence) { win.openEvent(id, occurrence); }
     }
-    PersonPicker  {
-        id: personPicker
-        onPersonPicked: (id) => win._ensureDialog(peopleDialogLoader).showFor(id)
-        onDraftRequested: (draft) => personEditor.showFor(draft)
+    Loader {
+        id: personPickerLoader
+        active: false
+        sourceComponent: PersonPicker {
+            onPersonPicked: (id) => win._ensureDialog(peopleDialogLoader).showFor(id)
+            onDraftRequested: (draft) => win._ensureDialog(personEditorLoader).showFor(draft)
+        }
     }
     // Keep the grid visible after quick entry. The second action goes
     // straight to the editor for attendees, conferencing and the agenda.
@@ -2453,8 +2462,14 @@ ApplicationWindow {
             });
         }
     }
-    PersonEditor  { id: personEditor }
-    ProfileEditor { id: profileEditor; profileRoute: win.routeProfile }
+    Loader { id: personEditorLoader; active: false; source: "PersonEditor.qml" }
+    Loader {
+        id: profileEditorLoader
+        active: false
+        sourceComponent: ProfileEditor { profileRoute: win.routeProfile }
+    }
+    readonly property bool _contactOrProfileOpen:
+        Boolean((personEditorLoader.item as PersonEditor)?.opened || (profileEditorLoader.item as ProfileEditor)?.opened)
     Connections {
         target: AppController
         // "С чего начать" (welcome.replay): the guide, not a tour (DG-131).
@@ -2747,7 +2762,10 @@ ApplicationWindow {
             }
             t = d;
         }
-        if (t.id) win._ensureDialog(taskSheet).open(t.id, fresh);
+        if (t.id) {
+            if (Diagnostics.recording) AppController.perfMarkShown("task", win.contentItem);
+            win._ensureDialog(taskSheet).open(t.id, fresh);
+        }
     }
     // A sample is an ordinary workspace. Enter and leave through the same
     // pending-edit checks as the profile picker. Remember the originating
@@ -2812,11 +2830,12 @@ ApplicationWindow {
             win.notice(I18n.t("moveProfile.title") + ": " + I18n.t("moveProfile.why.one"), "info");
             return;
         }
-        profileMoveDialog.openFor(ids);
+        win._ensureDialog(profileMoveLoader).openFor(ids);
     }
-    ProfileMoveDialog {
-        id: profileMoveDialog
-        onClosed: Qt.callLater(win.focusActiveView)
+    Loader {
+        id: profileMoveLoader
+        active: false
+        sourceComponent: ProfileMoveDialog { onClosed: Qt.callLater(win.focusActiveView) }
     }
 
     // On the small-dialog template (X-Dlg-Small, R4-063).
@@ -3054,6 +3073,7 @@ ApplicationWindow {
         target: AppController
         function onCurrentViewChanged() {
             const v = AppController.currentView;
+            if (Diagnostics.recording && win._onScreen) AppController.perfMarkShown(v, win.contentItem);
             if (v === "day" || v === "week" || v === "month") win._calendarView = v;
             win._rangeMode = false;
             win._syncSelectionFilter();
@@ -3193,11 +3213,11 @@ ApplicationWindow {
         case "people.open":          win._ensureDialog(peopleDialogLoader).showFor(""); break;
         case "rail.toggle":          win.toggleSideRail(); break;
         case "theme.toggle":         AppController.theme = (Theme.slot === "dark" ? "light" : "dark"); break;
-        case "person.new":           personPicker.open_(); break;
+        case "person.new":           win._ensureDialog(personPickerLoader).open_(); break;
         case "profile.open":         rail.profileSwitcher.openMenu(); break;
         case "app.report":           win._openReportIssue(); break;
         case "app.quit":             win.requestExit(false); break;
-        case "profile.new":          profileEditor.showCreate(); break;
+        case "profile.new":          win._ensureDialog(profileEditorLoader).showCreate(); break;
         case "profile.next":         win._cycleProfile(1); break;
         case "profile.prev":         win._cycleProfile(-1); break;
         case "profile.exportMd":     AppController.copyActiveProfileMarkdownToClipboard(); break;
@@ -3249,7 +3269,7 @@ ApplicationWindow {
         case "zoom.in":              win.zoomInterface(1); break;
         case "zoom.out":             win.zoomInterface(-1); break;
         case "zoom.reset":           win.zoomInterface(0); break;
-        default:                     console.warn("palette: no command", id);
+        default:                     console.warn("palette: no command");
         }
     }
 
@@ -4381,13 +4401,13 @@ ApplicationWindow {
         sequence: win._kbd("person.new")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: personPicker.open_()
+        onActivated: win._ensureDialog(personPickerLoader).open_()
     }
     Shortcut {
         sequence: win._kbd("profile.new")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: profileEditor.showCreate()
+        onActivated: win._ensureDialog(profileEditorLoader).showCreate()
     }
     // Ctrl+[ is Esc to a Vim hand, and the keymap is Vim-based: while a field
     // takes typed text it leaves the field, and neither profile key switches
@@ -4946,6 +4966,21 @@ ApplicationWindow {
     TrackerStatusQueue { objectName: "tracker-status-queue" }
     // Errors & sync (0.8.1): the damaged-file card at launch, the keychain
     // card, the report form, the sync sources, what's new (R2-037…054).
+    // Reviewing a recording must not navigate away from the work that produced it.
+    Loader {
+        id: diagnosticLoader
+        active: false
+        source: "DiagnosticDialog.qml"
+        function present() {
+            const panel = win._ensureDialog(diagnosticLoader) as DiagnosticDialog;
+            if (panel && !panel.visible) panel.open();
+        }
+        onLoaded: (item as DiagnosticDialog).reportReady.connect(diagnosticLoader.offerReport)
+        function offerReport() {
+            toast.showWithAction(I18n.t("diagnostics.ready"), I18n.t("diagnostics.review"), 12,
+                                 () => diagnosticLoader.present());
+        }
+    }
     Loader { id: damagedFileLoader; active: false; source: "DamagedFileDialog.qml" }
     Loader {
         id: keychainCardLoader
@@ -5331,7 +5366,7 @@ ApplicationWindow {
                 if (picker) picker.invalidateIfStale();
             if (calendarTransfer && calendarTransfer.visible && calendarTransfer.profileId !== AppController.activeProfileId) {
                 calendarTransfer.close();
-                exportSelection.closePicker();
+                calendarTransfer.selection?.closePicker();
                 win.notice(I18n.t("dialog.profileFile.changed"), "warning");
             }
         }
@@ -5416,7 +5451,7 @@ ApplicationWindow {
         onAboutToShow: reviewScroller.contentY = 0
         onOpened: {
             if (calendarTransfer.importing) transferCancel.forceActiveFocus(Qt.TabFocusReason);
-            else exportSelection.focusRange();
+            else calendarTransfer.selection.focusRange();
         }
         function beginImport(file) {
             profileId = AppController.activeProfileId;
@@ -5426,14 +5461,16 @@ ApplicationWindow {
             if (review.error) { win.notice(review.error, "error"); return; }
             open();
         }
+        readonly property CalendarExportOptions selection: exportOptionsLoader.item as CalendarExportOptions
         function beginExport() {
             profileId = AppController.activeProfileId;
             importing = false;
-            exportSelection.start();
+            exportOptionsLoader.active = true;
+            calendarTransfer.selection.start();
             refresh();
             open();
         }
-        function options() { return exportSelection.options(); }
+        function options() { return calendarTransfer.selection.options(); }
         function refresh() { review = AppController.previewCalendarExport(options()); }
         function proceed() {
             if (!visible || profileId !== AppController.activeProfileId || !review.token) return;
@@ -5485,12 +5522,15 @@ ApplicationWindow {
                     font.pixelSize: Theme.fsSm
                     text: visible ? String(calendarTransfer.source).split("/").pop() : ""
                 }
-                CalendarExportOptions {
-                    id: exportSelection
-                    visible: !calendarTransfer.importing
+                Loader {
+                    id: exportOptionsLoader
+                    active: false
+                    visible: active && !calendarTransfer.importing
                     Layout.fillWidth: true
-                    profileId: calendarTransfer.profileId
-                    onChanged: calendarTransfer.refresh()
+                    sourceComponent: CalendarExportOptions {
+                        profileId: calendarTransfer.profileId
+                        onChanged: if (calendarTransfer.selection && !calendarTransfer.importing) calendarTransfer.refresh()
+                    }
                 }
                 Text {
                     Layout.fillWidth: true

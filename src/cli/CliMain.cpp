@@ -140,10 +140,10 @@ QString readLog(const QTemporaryDir& staging, QString& attachmentId) {
 
 Response headless(const Request& request) {
   // The same models and save path as the window, minus everything that
-  // reaches outside the data dir (see AppController::setHeadless). The log
-  // goes to lowkey.log only: the quiet handler installed first drops the echo.
+  // reaches outside the data dir (see AppController::setHeadless). Only a
+  // technical event enters the log. The quiet handler drops its console echo.
   heap::logging::installFileLogger();
-  qInfo("command line: %s", qPrintable(verbName(request.verb)));
+  qInfo("cli.headless");
   AppController::setHeadless(true);
   const Response r = applyHeadless(request, QDateTime::currentDateTime());
   heap::logging::closeFileLogger();

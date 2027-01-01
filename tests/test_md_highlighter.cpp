@@ -745,6 +745,51 @@ TEST(MdHighlighterLive, TableCellsCarryTheirFormulasTypeset) {
   EXPECT_EQ(plain.at(1), QStringLiteral("a"));
 }
 
+TEST(MdHighlighterLive, TableCacheDropsColdBytesAndKeepsFrequentlyUsedFormulas) {
+  using heap::md::MdHighlighter;
+  const QString hotKey = QStringLiteral("$\\infty$ **kept**");
+  const QString coldKey = QStringLiteral("[cold](link) & discarded");
+  const QString hot = MdHighlighter::cellHtml(hotKey, nullptr);
+  const QString cold = MdHighlighter::cellHtml(coldKey, nullptr);
+
+  // Keep the original buffers alive. Cached QStrings share their data, so
+  // we can check eviction without a timer or exposing cache internals.
+  const QString padding(4096, QLatin1Char('x'));
+  for(int row = 0; row < 64; ++row) {
+    const QString key = QString::number(row) + padding;
+    ASSERT_EQ(MdHighlighter::cellHtml(key, nullptr), key);
+    const QString again = MdHighlighter::cellHtml(hotKey, nullptr);
+    ASSERT_EQ(again.constData(), hot.constData());
+  }
+  QStringList plain{QStringLiteral("first")};
+  EXPECT_EQ(MdHighlighter::cellHtml(hotKey, &plain), hot);
+  const QString rendered = MdHighlighter::cellHtml(coldKey, &plain);
+  EXPECT_EQ(rendered, cold);
+  EXPECT_NE(rendered.constData(), cold.constData());
+  EXPECT_EQ(plain,
+            (QStringList{QStringLiteral("first"), QString(QChar(0x221E)) + QStringLiteral(" kept"), QStringLiteral("cold & discarded")}));
+}
+
+TEST(MdHighlighterLive, LargeTableCellsRenderInFullWithoutRetainingInputOrExpandedMarkup) {
+  using heap::md::MdHighlighter;
+  // A short-lived scratch buffer with a tiny key must not be pinned.
+  QString scratch = QStringLiteral("**tiny** [value](url)");
+  scratch.reserve(512 * 1024);
+  EXPECT_EQ(MdHighlighter::cellHtml(scratch, nullptr), QStringLiteral("tiny value"));
+  EXPECT_TRUE(scratch.isDetached());
+
+  for(const QString& body : {QString(80000, QLatin1Char('x')), QString(18000, QLatin1Char('&'))}) {
+    const QString key = body + QStringLiteral(" **end**");
+    QStringList plain;
+    const QString first = MdHighlighter::cellHtml(key, &plain);
+    const QString again = MdHighlighter::cellHtml(key, nullptr);
+    EXPECT_EQ(first, body.toHtmlEscaped() + QStringLiteral(" end"));
+    EXPECT_EQ(again, first);
+    EXPECT_NE(first.constData(), again.constData());
+    EXPECT_EQ(plain, QStringList{body + QStringLiteral(" end")});
+  }
+}
+
 // Review 2026-10-19: decorations() runs on every keystroke in rich mode and
 // typeset every formula of every table each time - a note with a big spec
 // table lagged. A keystroke in the prose above it now re-typesets nothing:

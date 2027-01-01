@@ -387,6 +387,7 @@ qt_add_library(heap_core STATIC
     src/integrations/IntegrationI18n.cpp
     src/diag/IssueReport.cpp
     src/diag/PerfLog.cpp
+    src/Diagnostics.cpp
     src/diag/FrameLog.cpp
     # ── audit-int: end ──
     # ── audit-perf: begin ──
@@ -532,6 +533,7 @@ qt_add_qml_module(heap_core
         qml/JiraIssueFields.qml
         qml/RelatedIssueDialog.qml
         qml/RelatedIssueHost.qml
+        qml/DiagnosticDialog.qml
         qml/TicketDialog.qml
         qml/JiraCreateOptions.qml
         qml/TrackerFormFields.qml
@@ -816,6 +818,7 @@ qt_add_qml_module(heap_core
         qml/KeyRules.js
     SOURCES
         src/AppController.h
+        src/Diagnostics.h
         src/ProfileTransfer.h
         src/Models.h
         src/TaskFilterProxy.h

@@ -522,7 +522,7 @@ bool ScrollFeel::startAutoscroll(QQuickWindow* window, QPointF scene_pos) {
     } else {
       delete made;
       if(component.isError()) {
-        qWarning() << "AutoScrollMarker:" << component.errors();
+        qWarning("scroll.marker-error");
       }
     }
   }

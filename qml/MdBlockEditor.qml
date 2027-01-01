@@ -1354,6 +1354,7 @@ Item {
             MdLivePreview {
                 editor: field
                 controller: mdEditor
+                documentKey: JSON.stringify([AppController.activeProfileId, root.imageTaskId, root._loadVersion])
                 viewport: root
                 readOnly: root.readOnly
                 imageTaskId: root.imageTaskId

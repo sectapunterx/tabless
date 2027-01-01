@@ -132,26 +132,33 @@ Popup {
         { label: "keys.changed.date", was: I18n.t("keys.changed.date.was"), ids: ["palette.commands"] }
     ]
 
-    // Every catalogue id the areas do not show. Not an area of its own (the
-    // sheet has none): these rows come up only under a search, so a key
-    // that exists can always be found.
-    readonly property var otherRows: {
+    // The shortcut catalogue changes on remapping. A fresh snapshot drops
+    // the old index, but only the first actual lookup builds it. Search and
+    // rendering share one pass over the C++ list.
+    readonly property var _catalog: ({ shortcuts: AppController.shortcuts })
+    function _index() {
+        const catalog = root._catalog;
+        if (catalog.actions) return catalog;
         const shown = {};
         for (const g of root.groups)
             for (const r of g.rows)
                 for (const id of r.ids) shown[id] = true;
-        const out = [];
-        const list = AppController.shortcuts;
-        for (let i = 0; i < list.length; i++)
-            if (!shown[list[i].id]) out.push({ ids: [list[i].id] });
-        return out;
+        const actions = {};
+        const other = [];
+        for (const action of catalog.shortcuts) {
+            actions[action.id] = action;
+            if (!shown[action.id]) other.push({ ids: [action.id] });
+        }
+        catalog.actions = actions;
+        catalog.otherRows = other;
+        return catalog;
     }
 
     // Every id the sheet shows (a test compares it with the catalogue).
     function allIds() {
         const out = [];
         for (const g of root.groups) for (const r of g.rows) for (const id of r.ids) out.push(id);
-        for (const r of root.otherRows) out.push(r.ids[0]);
+        for (const r of root._index().otherRows) out.push(r.ids[0]);
         return out;
     }
 
@@ -160,16 +167,11 @@ Popup {
         const own = "keys.group." + id + ".classic";
         return !root.vim && I18n.tLang("en", own) !== own ? I18n.t(own) : I18n.t("keys.group." + id);
     }
-    readonly property var actions: {
-        const byId = {};
-        for (const action of AppController.shortcuts) byId[action.id] = action;
-        return byId;
-    }
-    function _seq(id) { return (root.actions[id] || {}).sequence || ""; }
+    function _seq(id) { return (root._index().actions[id] || {}).sequence || ""; }
     function _label(row) {
         if (row.label) return I18n.t(row.label);
         if (row.ids.length === 0) return "";
-        return (root.actions[row.ids[0]] || {}).label || row.ids[0];
+        return (root._index().actions[row.ids[0]] || {}).label || row.ids[0];
     }
     // The keys of a row as written beside it: each bound id, or a run.
     function keysOf(row) {
@@ -200,7 +202,7 @@ Popup {
         // says the action does: "статус" found nothing (PERSONA-12).
         if (row.words && I18n.t(row.words).toLowerCase().indexOf(query) >= 0) return true;
         for (const id of row.ids)
-            if (String(AppController.shortcutDescription(id)).toLowerCase().indexOf(query) >= 0) return true;
+            if (String(root._index().actions[id]?.description || "").toLowerCase().indexOf(query) >= 0) return true;
         const sequences = row.fixed ? [row.fixed] : row.ids.map(id => root._seq(id)).filter(Boolean);
         if (KeyRules.filterMatches(filter, sequences)) return true;
         const keys = root.keysOf(row).join("  ").toLowerCase();
@@ -209,13 +211,15 @@ Popup {
             if (v.length > 0 && keys.indexOf(v) >= 0) return true;
         return false;
     }
+    property bool _rowsRequested: false
     readonly property var _shownGroups: {
+        if (!root._rowsRequested) return [];
         const q = search.text.trim();
         const filter = KeyRules.keyFilter(q);
         const out = root.groups.map(g => Object.assign({}, g));
         // What moved from 0.7 to the Vim keymap: news only on that keymap.
         if (root.vim) out.push({ id: "changed", col: 0, rows: root.changedRows });
-        if (q.length > 0) out.push({ id: "other", col: 3, rows: root.otherRows });
+        if (q.length > 0) out.push({ id: "other", col: 3, rows: root._index().otherRows });
         for (const group of out) {
             group.rows = group.rows.filter(r => (r.fixed || r.ids.some(id => root._seq(id)))
                                            && root.matches(r, q, filter));
@@ -245,7 +249,11 @@ Popup {
     }
     readonly property bool scrolls: flick.contentHeight > flick.height + 1
 
-    onAboutToShow: { search.text = ""; flick.contentY = 0; }
+    onAboutToShow: {
+        search.text = "";
+        root._rowsRequested = true;
+        flick.contentY = 0;
+    }
     onOpened: search.forceActiveFocus()
     // Nothing on the sheet answers the search: a blank panel said nothing
     // (PERSONA-12).
@@ -255,7 +263,7 @@ Popup {
     // The key that opens the sheet closes it, as Ctrl+K does the palette;
     // the global keys stand down behind it (IDIOT-SHELL-15).
     Shortcut {
-        sequence: AppController.shortcuts.length >= 0 ? AppController.shortcutFor("hotkeys.open") : ""
+        sequence: root._rowsRequested ? root._seq("hotkeys.open") : ""
         context: Qt.WindowShortcut
         enabled: root.opened && String(sequence).length > 0
         onActivated: root.close()
