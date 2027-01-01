@@ -2255,8 +2255,7 @@ FocusScope {
                                     required property var modelData
                                     objectName: "today-inbox-entry-" + modelData.id
                                     readonly property bool ci: modelData.kind === "ci"
-                                    readonly property string reason: ci ? I18n.t(modelData.state === "failed" ? "inbox.failed" : "inbox.passed")
-                                        : I18n.t("inbox." + modelData.kind)
+                                    readonly property string reason: WorkContext.inboxReason(modelData, false)
                                     readonly property string action: I18n.t(ci ? "today.openCi" : modelData.kind === "review"
                                         ? "today.openReview" : modelData.kind === "thread" ? "today.openThread" : "today.openComments")
                                     Layout.fillWidth: true

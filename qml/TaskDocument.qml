@@ -653,9 +653,13 @@ FocusScope {
         if (WorkContext.history.remember(root._workRef, pos)) root._returnMark = pos;
     }
     Timer { id: rememberPosition; interval: 450; onTriggered: root._storePlace() }
+    function _observePlace() {
+        if (root._workRef && root._workRef.id === root.taskId)
+            WorkContext.history.observe(root._workRef, relatedReviews.displayedLinks());
+    }
     function _leavePlace() {
         root._storePlace();
-        if (root._workRef) WorkContext.history.observe(root._workRef);
+        root._observePlace();
         if (root._workRef && WorkContext.visibleTask?.address === root._workRef.address)
             WorkContext.visibleTask = null;
         root._workRef = null;
@@ -670,7 +674,7 @@ FocusScope {
         WorkContext.visibleTask = root._workRef;
         const previous = WorkContext.history.read("task", root.taskId);
         root._returnMark = previous.position || null;
-        root._updates = WorkContext.taskChanges(root.taskId);
+        root._updates = WorkContext.taskChanges(root.taskId, relatedReviews.reviews);
         if (!restore || !root._returnMark) return;
         const mark = root._returnMark, serial = root._openSerial;
         root.descExpanded = !!mark.desc;
@@ -734,7 +738,8 @@ FocusScope {
         root._updates = root._updates.filter(item => item.kind !== change.kind || item.task.address !== change.task.address);
         if (!WorkContext.changeCurrent(change)) { AppController.showToast(I18n.t("work.changed")); return; }
         if (change.host) {
-            const link = relatedReviews.reviews.find(row => row.target === change.task.id);
+            const link = relatedReviews.reviews.find(row => row.target === change.task.id &&
+                                                        (!change.linkId || row.linkId === change.linkId));
             if (!relatedReviews.current(link) || change.address !== WorkContext.hash(link.reviewTarget.returnAddress)) {
                 AppController.showToast(I18n.t("work.changed"));
                 return;
@@ -1074,7 +1079,7 @@ FocusScope {
         target: Qt.application
         function onAboutToQuit() {
             root.flush();
-            if (root._workRef) WorkContext.history.observe(root._workRef);
+            root._observePlace();
         }
     }
     // Another profile is about to be opened: what is typed goes into this

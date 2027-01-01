@@ -7,6 +7,7 @@
 #include "FakeHttpServer.h"
 #include "Models.h"
 #include "ReviewSummary.h"
+#include "WorkHistory.h"
 
 #include "integrations/IntegrationTypes.h"
 #include "integrations/JiraProvider.h"
@@ -2079,6 +2080,50 @@ TEST_F(TrackerWrites, GitlabThreadsIgnoreAndSnoozeStayWithTheirOriginalConnectio
   EXPECT_TRUE(app_->mrWaitSnoozed(url));
   EXPECT_TRUE(app_->mrThreadsOf(first).value(0).toMap().value("ignored").toBool());
   EXPECT_TRUE(app_->mrThreadsOf(second).isEmpty());
+}
+
+TEST_F(TrackerWrites, ReadingJiraKeepsSeparateBaselinesForTheLinkedReviewsWithoutMovingTheDraft) {
+  const FakeHttpServer server;
+  app_->setIntegrationSecret("gitlab", "token", "test-token");
+  writeConfig("gitlab", {{"connected", true}, {"profileId", app_->activeProfileId()}, {"host", server.base()}});
+  const auto issue = QStringLiteral("jira-HT-7");
+  app_->mergeExternalTasks("jira", "jira-", {jiraIssue("HT-7")}, true);
+  auto first = mergeRequest("MR opened", "opened");
+  first.url = server.base() + "/acme/app/-/merge_requests/17";
+  first.details.insert("headSha", "first");
+  auto second = first;
+  second.externalId = QStringLiteral("!18");
+  second.url = server.base() + "/acme/app/-/merge_requests/18";
+  second.details.insert("headSha", "second");
+  app_->mergeExternalTasks("gitlab", "gitlab-", {first, second}, true);
+  ASSERT_TRUE(app_->addRelatedLink(issue, "gitlab-MR17"));
+  ASSERT_TRUE(app_->addRelatedLink(issue, "gitlab-MR18"));
+  const auto links = app_->taskRelations(issue);
+  ASSERT_EQ(links.size(), 2);
+
+  WorkHistory history;
+  history.setController(app_.get());
+  const auto ticket = history.identify("task", issue);
+  const auto review = history.identify("review", "gitlab-MR17");
+  ASSERT_TRUE(history.remember(review, {{"draft", true}, {"caret", 8}}));
+  history.observe(ticket, links);
+  const auto related = history.read("task", issue).value("related").toMap();
+  ASSERT_EQ(related.size(), 2);
+  for(const auto& item : links) {
+    const auto link = item.toMap();
+    const auto row = related.value(history.fingerprint(link.value("linkId").toString())).toMap();
+    const auto target = link.value("target").toString();
+    EXPECT_EQ(row.value("address"), history.identify("review", target).value("address"));
+    EXPECT_EQ(row.value("head").toString(), history.fingerprint(target == "gitlab-MR17" ? "first" : "second"));
+    EXPECT_FALSE(row.contains("title"));
+    EXPECT_FALSE(row.contains("body"));
+  }
+  EXPECT_EQ(history.read("review", "gitlab-MR17").value("position").toMap().value("caret").toInt(), 8);
+  EXPECT_TRUE(history.read("review", "gitlab-MR18").isEmpty());
+  EXPECT_EQ(history.recent(4).size(), 1);
+  history.observe(ticket);
+  EXPECT_FALSE(history.read("task", issue).contains("related"));
+  EXPECT_TRUE(server.seen().isEmpty());
 }
 
 TEST_F(TrackerWrites, ASharedGitlabMergeRequestKeepsItsOwnHeadAndDraftInEachConnection) {

@@ -212,31 +212,61 @@ QtObject {
         if (fixedTask) return root.forTask(fixedTask);
         return root.checkout() || root.destinations(1, false)[0] || null;
     }
+    // OnMe includes an initial review, an @mention and an actual reply.
+    // The last author is not necessarily the person who mentioned us.
+    function inboxReason(entry, detailed) {
+        if (entry.kind === "thread") {
+            if (entry.reason === "mention") return I18n.t(detailed ? "work.mentioned" : "inbox.mention");
+            if (entry.reason === "replied") {
+                if (!detailed) return I18n.t("inbox.reply");
+                const who = String(entry.actor || "").trim();
+                return who ? I18n.t("work.replyFrom").arg(who) : I18n.t("work.newReply");
+            }
+        }
+        if (entry.kind === "ci") return I18n.t(entry.state === "failed" ? "inbox.failed" : "inbox.passed");
+        return I18n.t("inbox." + entry.kind);
+    }
     // Derive a small change list from the inbox and the last confirmed facts.
     // Looking at the list never marks anything as read or polls a service.
-    function changesFor(id) {
+    function changesFor(id, baseline) {
         if (!id) return [];
         const doc = root.history.read("task", id);
         const review = root.history.read("review", id);
-        return root.changes(review.seenAt && (!doc.seenAt || review.seenAt > doc.seenAt) ? review : doc);
+        const latest = review.seenAt && (!doc.seenAt || review.seenAt > doc.seenAt) ? review : doc;
+        return root.changes(baseline && baseline.seenAt >= (latest.seenAt || 0) ? baseline : latest);
     }
-    // Surface activity from the review the developer actually opened here.
-    // Unrelated pull requests with the same issue number never qualify.
-    function taskChanges(id) {
+    // Compare the reviews seen on this card, including a CI result read
+    // without opening the review. An unlinked or moved review has no match.
+    function taskChanges(id, displayed) {
         const updates = root.changesFor(id);
         if (!id || updates.length >= 3) return updates;
+        const visit = root.history.read("task", id);
         const task = root.history.identify("task", id);
-        const review = root.history.reviewFrom(task);
-        if (!review.address) return updates;
-        const point = root.point(review);
-        if (!point || root.originFor(point)?.address !== task.address) return updates;
-        const title = root.reviewKey(AppController.reviewTarget(review.id));
-        for (const change of root.changesFor(review.id)) {
-            if (change.kind !== "thread" && change.kind !== "files" && change.kind !== "ci") continue;
-            updates.push(Object.assign({}, change, {host:task, source:title}));
-            if (updates.length === 3) break;
+        const last = root.history.reviewFrom(task);
+        if (!visit.related && !last.address) return updates;
+        const links = displayed || root.linkedReviews(AppController.taskRelations(id));
+        const linked = [];
+        for (const link of links) {
+            const prior = visit.related?.[root.hash(link.linkId)];
+            let baseline = null;
+            if (prior) {
+                const ref = root.history.identify("review", link.target);
+                if (!ref.address || ref.address !== prior.address || prior.review !== root.hash(link.reviewTarget.returnAddress)) continue;
+                baseline = Object.assign({}, ref, {facts:prior, seenAt:visit.seenAt});
+            } else {
+                // A direct jump can open a review hidden under “more”.
+                if (link.target !== last.id || (visit.seenAt && last.seenAt <= visit.seenAt)) continue;
+                const point = root.point(last);
+                if (!point || root.originFor(point)?.address !== task.address) continue;
+            }
+            for (const change of root.changesFor(link.target, baseline)) {
+                if (change.kind !== "thread" && change.kind !== "files" && change.kind !== "ci") continue;
+                const entry = Object.assign({}, change, {host:task, source:root.reviewKey(link.reviewTarget), linkId:link.linkId});
+                if (entry.kind === "ci" && entry.state === "failed") linked.unshift(entry);
+                else linked.push(entry);
+            }
         }
-        return updates;
+        return updates.concat(linked).slice(0, 3);
     }
     function changes(ref) {
         const seen = ref && (ref.seenAt || ref.at);
@@ -262,7 +292,7 @@ QtObject {
             if (same && item.kind === "thread") {
                 const target = AppController.reviewTarget(ref.id);
                 if (!now.threadSubject || item.provider !== target.provider || root.hash(item.subject) !== now.threadSubject) continue;
-                add("thread", item.actor ? I18n.t("work.replyFrom").arg(item.actor) : I18n.t("work.newReply"), item);
+                add("thread", root.inboxReason(item, true), item);
             } else if (item.kind === "comments" && now.subject && item.provider === task.provider && root.hash(item.subject) === now.subject)
                 add("comments", I18n.t("work.newComments"), item);
             if (delta.length >= 3) break;

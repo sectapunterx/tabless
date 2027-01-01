@@ -287,6 +287,20 @@ TestCase {
         compare(WorkContext.changes(other).length, 0);
     }
 
+    function test_only_an_actual_reply_names_a_responder() {
+        const event = {kind:"thread", actor:"Anna", reason:"started"};
+        compare(WorkContext.inboxReason(event, true), I18n.t("inbox.thread"));
+        compare(WorkContext.inboxReason(event, false), I18n.t("inbox.thread"));
+        event.reason = "mention";
+        compare(WorkContext.inboxReason(event, true), I18n.t("work.mentioned"));
+        compare(WorkContext.inboxReason(event, false), I18n.t("inbox.mention"));
+        event.reason = "replied";
+        compare(WorkContext.inboxReason(event, true), I18n.t("work.replyFrom").arg("Anna"));
+        compare(WorkContext.inboxReason(event, false), I18n.t("inbox.reply"));
+        event.actor = "";
+        compare(WorkContext.inboxReason(event, true), I18n.t("work.newReply"));
+    }
+
     function test_updates_are_actionable_and_scoped_to_the_same_issue() {
         const address = WorkContext.history.identify("task", tc.first);
         WorkContext.history.observe(address);

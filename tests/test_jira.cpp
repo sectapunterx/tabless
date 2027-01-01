@@ -1214,47 +1214,47 @@ TEST(JiraSprint, AnIssueCarriesItsSprintOnlyWhenTheSiteHasTheField) {
 
 TEST_F(JiraNetwork, DisconnectedSearchRetriesTheSamePageOnlyOnceOnCloudAndServer) {
   for(const auto deployment : {heap::integrations::JiraDeployment::Cloud, heap::integrations::JiraDeployment::Server}) {
-    FakeJira server;
     const QByteArray search =
         deployment == heap::integrations::JiraDeployment::Cloud ? "POST /rest/api/3/search/jql" : "POST /rest/api/2/search";
-    server.routeSequence(search, {{0}, {200, R"({"isLast":true,"issues":[{"key":"LTE-1","fields":{"summary":"one"}}]})"}});
-    heap::integrations::JiraProvider p;
-    p.setConfig(server.base(), QStringLiteral("me@example.com"), QStringLiteral("tok"), QStringLiteral("project = LTE"));
-    p.setDeployment(deployment);
-    int successes = 0;
-    int failures = 0;
-    QObject::connect(&p, &heap::integrations::IntegrationProvider::tasksFetched, &p, [&](const QVector<ExternalTask>& tasks) {
-      ++successes;
-      ASSERT_EQ(tasks.size(), 1);
-      EXPECT_EQ(tasks.first().externalId, QStringLiteral("LTE-1"));
-    });
-    QObject::connect(&p, &heap::integrations::IntegrationProvider::pullFailed, &p, [&](int, const QString&) {
-      ++failures;
-    });
-    p.pullTasks();
-    ASSERT_TRUE(heap::testing::waitUntil([&] {
-      return successes + failures > 0;
-    }));
-    EXPECT_EQ(successes, 1);
-    EXPECT_EQ(failures, 0);
-    QList<QByteArray> bodies;
-    for(const auto& req : server.requests()) {
-      if(req.key() == search) {
-        bodies.append(req.body);
+    // Isolate both disconnects. Reusing the previous successful connection
+    // can consume the first attempt before it reaches the test server.
+    for(const bool recovers : {true, false}) {
+      SCOPED_TRACE(search.toStdString() + (recovers ? " then success" : " then disconnect"));
+      FakeJira server;
+      QList<FakeJira::Response> sequence{{.status = 0, .headers = {}}};
+      if(recovers) {
+        sequence.append({.body = R"({"isLast":true,"issues":[{"key":"LTE-1","fields":{"summary":"one"}}]})", .headers = {}});
       }
+      server.routeSequence(search, sequence);
+      heap::integrations::JiraProvider p;
+      p.setConfig(server.base(), QStringLiteral("me@example.com"), QStringLiteral("tok"), QStringLiteral("project = LTE"));
+      p.setDeployment(deployment);
+      int successes = 0;
+      int failures = 0;
+      QObject::connect(&p, &heap::integrations::IntegrationProvider::tasksFetched, &p, [&](const QVector<ExternalTask>& tasks) {
+        ++successes;
+        ASSERT_EQ(tasks.size(), 1);
+        EXPECT_EQ(tasks.first().externalId, QStringLiteral("LTE-1"));
+      });
+      QObject::connect(&p, &heap::integrations::IntegrationProvider::pullFailed, &p, [&](int, const QString&) {
+        ++failures;
+      });
+      p.pullTasks();
+      ASSERT_TRUE(heap::testing::waitUntil([&] {
+        return successes + failures > 0;
+      }));
+      EXPECT_EQ(successes, recovers ? 1 : 0);
+      EXPECT_EQ(failures, recovers ? 0 : 1);
+      QList<QByteArray> bodies;
+      for(const auto& req : server.requests()) {
+        if(req.key() == search) {
+          bodies.append(req.body);
+        }
+      }
+      ASSERT_EQ(bodies.size(), 2);
+      EXPECT_FALSE(bodies.first().isEmpty());
+      EXPECT_EQ(bodies.first(), bodies.last());
     }
-    ASSERT_EQ(bodies.size(), 2);
-    EXPECT_FALSE(bodies.first().isEmpty());
-    EXPECT_EQ(bodies.first(), bodies.last());
-
-    server.routeSequence(search, {{0}});
-    p.pullTasks();
-    ASSERT_TRUE(heap::testing::waitUntil([&] {
-      return successes + failures > 1;
-    }));
-    EXPECT_EQ(successes, 1);
-    EXPECT_EQ(failures, 1);
-    EXPECT_EQ(server.seen().count(search), 4);
   }
 }
 

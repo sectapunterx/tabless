@@ -23,7 +23,7 @@ class WorkHistory : public QObject {
   using QObject::QObject;
 
   AppController* controller() const;
-  void setController(AppController* controller);
+  void setController(AppController* app);
 
   int revision() const {
     return m_revision;
@@ -36,7 +36,7 @@ class WorkHistory : public QObject {
   Q_INVOKABLE QVariantList recent(int limit);
   Q_INVOKABLE QVariantList draftTasks(int limit) const;
   Q_INVOKABLE bool remember(const QVariantMap& ref, const QVariantMap& position, bool promote = true);
-  Q_INVOKABLE void observe(const QVariantMap& ref);
+  Q_INVOKABLE void observe(const QVariantMap& ref, const QVariantList& reviews = {});
   Q_INVOKABLE bool forget(const QVariantMap& ref);
   Q_INVOKABLE QVariantMap facts(const QVariantMap& ref) const;
   Q_INVOKABLE bool valid(const QVariantMap& ref) const;

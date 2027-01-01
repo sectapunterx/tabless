@@ -195,6 +195,9 @@ QVariantMap WorkHistory::resolve(const QJsonObject& record) const {
   ref["at"] = record.value("at").toInteger();
   ref["seenAt"] = record.value("seenAt").toInteger(ref.value("at").toLongLong());
   ref["facts"] = record.value("facts").toObject().toVariantMap();
+  if(record.contains("related")) {
+    ref["related"] = record.value("related").toObject().toVariantMap();
+  }
   return ref;
 }
 
@@ -321,12 +324,37 @@ bool WorkHistory::remember(const QVariantMap& ref, const QVariantMap& position, 
 
 // Reading a card establishes a baseline for the next visit. It must not
 // displace the draft, code or note the user was actually working on.
-void WorkHistory::observe(const QVariantMap& ref) {
+void WorkHistory::observe(const QVariantMap& ref, const QVariantList& reviews) {
   if(ref.value("kind").toString() != QLatin1String("task") || !valid(ref)) {
     return;
   }
   const auto current = facts(ref);
-  if(ref.value("provider").toString().isEmpty() && !current.contains("review")) {
+  // Seeing a build on an issue is meaningful even without opening its PR.
+  // Keep the baseline on that issue, without moving the PR's reading mark.
+  QJsonObject related;
+  for(const auto& item : reviews) {
+    const auto link = item.toMap();
+    const auto key = fingerprint(link.value("linkId").toString());
+    const auto review = identify(QStringLiteral("review"), link.value("target").toString());
+    if(key.isEmpty() || review.isEmpty() || review.value("archived").toBool() || review.value("done").toBool()) {
+      continue;
+    }
+    const auto snapshot = facts(review);
+    if(!snapshot.contains("review")) {
+      continue;
+    }
+    QJsonObject row{{"address", review.value("address").toString()}};
+    for(const auto* field : {"review", "head", "ci", "run"}) {
+      if(snapshot.contains(field)) {
+        row.insert(field, snapshot.value(field).toString());
+      }
+    }
+    related.insert(key, row);
+    if(related.size() >= kLimit) {
+      break;
+    }
+  }
+  if(ref.value("provider").toString().isEmpty() && !current.contains("review") && related.isEmpty()) {
     return;
   }
   load();
@@ -337,6 +365,11 @@ void WorkHistory::observe(const QVariantMap& ref) {
   }
   next.insert("seenAt", QDateTime::currentMSecsSinceEpoch());
   next.insert("facts", QJsonObject::fromVariantMap(current));
+  if(related.isEmpty()) {
+    next.remove("related");
+  } else {
+    next.insert("related", related);
+  }
   retain(i, next, false);
 }
 
@@ -346,8 +379,8 @@ void WorkHistory::retain(int previous, const QJsonObject& next, bool promote) {
   }
   if(m_records.size() >= kLimit) {
     // Drop the oldest passive visit before evicting any working location.
-    int oldest = m_records.size() - 1;
-    for(int i = 0; i < m_records.size(); ++i) {
+    qsizetype oldest = m_records.size() - 1;
+    for(qsizetype i = 0; i < m_records.size(); ++i) {
       const auto item = m_records.at(i).toObject();
       if(item.value("at").toInteger() == 0 &&
          (m_records.at(oldest).toObject().value("at").toInteger() != 0 ||
@@ -357,7 +390,8 @@ void WorkHistory::retain(int previous, const QJsonObject& next, bool promote) {
     }
     m_records.removeAt(oldest);
   }
-  m_records.insert(promote ? 0 : previous < 0 ? m_records.size() : previous, next);
+  const qsizetype place = previous < 0 ? m_records.size() : previous;
+  m_records.insert(promote ? 0 : place, next);
   store();
 }
 

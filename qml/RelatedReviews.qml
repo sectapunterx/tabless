@@ -12,6 +12,10 @@ ColumnLayout {
     required property var reviews
     signal openTask(string id)
     property bool expanded: false
+    readonly property int shownCount: root.expanded ? root.reviews.length : Math.min(2, root.reviews.length)
+    function displayedLinks() {
+        return root.reviews.slice(0, root.shownCount).map(row => ({linkId:row.linkId, target:row.target}));
+    }
     property var viewer: null
     Component { id: reader; ReviewDialog { originTask: root.taskId } }
     visible: root.reviews.length > 0
@@ -42,7 +46,7 @@ ColumnLayout {
 
     Repeater {
         // A refresh should not replace the controls under the cursor.
-        model: root.expanded ? root.reviews.length : Math.min(2, root.reviews.length)
+        model: root.shownCount
         delegate: ReviewEntry {
             id: entry
             required property int index

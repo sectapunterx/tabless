@@ -21,6 +21,7 @@
   "work.ci": "Open CI",
   "work.changed": "This item has changed. Reopen the task or note.",
   "work.newReply": "New review reply",
+  "work.mentioned": "You were mentioned in the review",
   "work.replyFrom": "Reply from %1",
   "work.newComments": "New comments",
   "work.status": "Status changed to “%1”",
