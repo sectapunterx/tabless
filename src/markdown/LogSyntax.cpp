@@ -2,6 +2,7 @@
 #include "markdown/TerminalText.h"
 
 #include <QRegularExpression>
+#include <QVarLengthArray>
 
 #include <algorithm>
 #include <utility>
@@ -85,44 +86,19 @@ QString logMarkdown(QString text, bool literal) {
 }
 
 QList<LogSpan> logSpans(const QString& line) {
-  struct Rule {
-    QRegularExpression rx;
-    LogKind kind;
-  };
-
-  // Earlier rules win where two would cover the same characters: a quote
-  // and a file name ("sinr-error-data.cc") before the levels.
-  static const QList<Rule> rules = {
-      {QRegularExpression(QStringLiteral("^\\s*E/")), LogKind::Error},
-      {QRegularExpression(QStringLiteral("^\\s*W/")), LogKind::Warn},
-      {QRegularExpression(QStringLiteral("^\\s*[IDV]/")), LogKind::Quiet},
-      {QRegularExpression(QStringLiteral(R"rx((?i)"(?:level|severity|lvl)"\s*:\s*"\K(?:error|fatal|critical|panic)(?="))rx")),
-       LogKind::Error},
-      {QRegularExpression(QStringLiteral(R"rx((?i)"(?:level|severity|lvl)"\s*:\s*"\Kwarn(?:ing)?(?="))rx")), LogKind::Warn},
-      {QRegularExpression(QStringLiteral(R"rx((?i)"(?:level|severity|lvl)"\s*:\s*"\K(?:info|debug|trace)(?="))rx")), LogKind::Quiet},
-      {QRegularExpression(QStringLiteral("\"(?:[^\"\\\\]|\\\\.)*\"")), LogKind::Quoted},
-      {QRegularExpression(
-           QStringLiteral("(?:[A-Za-z]:\\\\|/|\\.{1,2}/)?(?:[\\w.-]+[/\\\\])+[\\w.-]+(?::\\d+)?|"
-                          "\\b[\\w-]+\\.(?:c|cc|cpp|cxx|h|hpp|py|js|ts|go|rs|java|kt|qml|log|txt|json|yaml|yml|xml|sh)(?::\\d+)?\\b")),
-       LogKind::Path},
-      {QRegularExpression(QStringLiteral("\\b(?:ERROR|ERR|FATAL|CRITICAL|CRIT|PANIC|FAIL(?:ED|URE)?|SEVERE|ALERT|EMERG)\\b|"
-                                         "\\bTraceback\\b|\\bException\\b|\\bterminate called\\b"),
-                          QRegularExpression::CaseInsensitiveOption),
-       LogKind::Error},
-      {QRegularExpression(QStringLiteral("\\b(?:WARN(?:ING)?|WRN)\\b"), QRegularExpression::CaseInsensitiveOption), LogKind::Warn},
-      {QRegularExpression(QStringLiteral("\\b(?:INFO|INF|DEBUG|DBG|TRACE|TRC|VERBOSE|NOTICE)\\b"),
-                          QRegularExpression::CaseInsensitiveOption),
-       LogKind::Quiet},
-      {QRegularExpression(QStringLiteral("\\b\\d{4}-\\d{2}-\\d{2}(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:[.,]\\d+)?)?(?:Z|[+-]\\d{2}:?\\d{2})?)?|"
-                                         "\\b\\d{1,2}:\\d{2}:\\d{2}(?:[.,]\\d+)?\\b|[+]\\d+(?:\\.\\d+)?s\\b|\\[\\s*\\d+\\.\\d+\\]")),
-       LogKind::Time},
-  };
-  QList<LogSpan> out;
-  // Keep the expensive path/quote matches bounded for long JSON payloads.
+  // Bound work on a single JSON payload even if it is many megabytes.
   const auto prefix = QStringView(line).left(4096);
-  QList<bool> taken(prefix.size(), false);
-  for(const Rule& r : rules) {
-    for(auto it = r.rx.globalMatchView(prefix); it.hasNext();) {
+  if(prefix.isEmpty()) {
+    return {};
+  }
+
+  QList<LogSpan> out;
+  QVarLengthArray<bool, 256> taken(prefix.size());
+  std::fill(taken.begin(), taken.end(), false);
+  // Preserve precedence independently of the order of tokens in the line.
+  // A quoted file name such as "sinr-error-data.cc" owns the whole match.
+  const auto scan = [&](const QRegularExpression& rx, LogKind kind) {
+    for(auto it = rx.globalMatchView(prefix); it.hasNext();) {
       const auto m = it.next();
       const qsizetype s = m.capturedStart();
       const qsizetype e = m.capturedEnd();
@@ -132,9 +108,58 @@ QList<LogSpan> logSpans(const QString& line) {
         continue;
       }
       std::fill(taken.begin() + s, taken.begin() + e, true);
-      out.append({static_cast<int>(s), static_cast<int>(e - s), r.kind});
+      // The three severity patterns have disjoint alternatives, ordered as
+      // (error), (warning), quiet. This keeps one pass for all level words.
+      LogKind matched = kind;
+      if(kind == LogKind::Quiet) {
+        if(m.capturedStart(1) >= 0) {
+          matched = LogKind::Error;
+        } else if(m.capturedStart(2) >= 0) {
+          matched = LogKind::Warn;
+        }
+      }
+      out.append({static_cast<int>(s), static_cast<int>(e - s), matched});
     }
+  };
+
+  const bool slash = prefix.contains(QLatin1Char('/'));
+  if(slash) {
+    static const QRegularExpression android(QStringLiteral(R"(^\s*(?:(E)|(W)|[IDV])/)"));
+    scan(android, LogKind::Quiet);
   }
+  if(prefix.contains(QLatin1Char('"'))) {
+    static const QRegularExpression jsonLevel(QStringLiteral(
+        R"rx((?i)"(?:level|severity|lvl)"\s*:\s*"\K(?:(error|fatal|critical|panic)|(warn(?:ing)?)|info|debug|trace)(?="))rx"));
+    static const QRegularExpression quoted(QStringLiteral(R"rx("(?:[^"\\]|\\.)*")rx"));
+    scan(jsonLevel, LogKind::Quiet);
+    scan(quoted, LogKind::Quoted);
+  }
+
+  // Without a separator there can only be a bare file name. Avoid trying a
+  // directory match at every position in a timestamp, request ID or blob.
+  static const QString fileName =
+      QStringLiteral(R"(\b[\w-]+\.(?:c|cc|cpp|cxx|h|hpp|py|js|ts|go|rs|java|kt|qml|log|txt|json|yaml|yml|xml|sh)(?::\d+)?\b)");
+  if(slash || prefix.contains(QLatin1Char('\\'))) {
+    // A component starts at a boundary or immediately after the previous
+    // match (\G), e.g. after the line number in "src/a.cc:2x/y.js:10".
+    static const QRegularExpression path(QStringLiteral(R"((?:[A-Za-z]:\\|/|\.{1,2}/|\G|(?<![\w.-]))(?:[\w.-]+[/\\])+[\w.-]+(?::\d+)?|)") +
+                                         fileName);
+    scan(path, LogKind::Path);
+  } else if(prefix.contains(QLatin1Char('.'))) {
+    static const QRegularExpression file(fileName);
+    scan(file, LogKind::Path);
+  }
+
+  static const QRegularExpression level(
+      QStringLiteral(
+          R"(\b(?:(ERROR|ERR|FATAL|CRITICAL|CRIT|PANIC|FAIL(?:ED|URE)?|SEVERE|ALERT|EMERG|Traceback|Exception|terminate called)|)"
+          R"((WARN(?:ING)?|WRN)|INFO|INF|DEBUG|DBG|TRACE|TRC|VERBOSE|NOTICE)\b)"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression time(
+      QStringLiteral(R"(\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?|)"
+                     R"(\b\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\b|[+]\d+(?:\.\d+)?s\b|\[\s*\d+\.\d+\])"));
+  scan(level, LogKind::Quiet);
+  scan(time, LogKind::Time);
   std::sort(out.begin(), out.end(), [](const LogSpan& a, const LogSpan& b) {
     return a.start < b.start;
   });

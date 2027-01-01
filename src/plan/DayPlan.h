@@ -3,7 +3,6 @@
 #include <QDate>
 #include <QDateTime>
 #include <QString>
-#include <QStringList>
 #include <QVector>
 
 #include <utility>
@@ -82,7 +81,7 @@ struct Block {
   QDate lastDay;
   int dayNo = 0;
   int dayCount = 0;
-  QStringList overlapsWith;  // titles of what shares its time
+  bool conflict = false;
   bool busy = true;          // transparent and declined meetings are informational
 };
 
@@ -117,9 +116,6 @@ struct Day {
   Load load;
 };
 
-// Slot searches need the same occupied intervals as the timeline but do not
-// display pairwise overlap titles (potentially thousands of repeated strings).
-enum class OverlapNames { Include, Omit };
 inline constexpr int kDefaultGapMinutes = 30;
 
 Day buildDay(const QDate& date,
@@ -130,7 +126,6 @@ Day buildDay(const QDate& date,
              double workEnd,
              bool workday,
              std::pair<double, double> lunch = {-1, -1},
-             int minGap = kDefaultGapMinutes,
-             OverlapNames overlapNames = OverlapNames::Include);
+             int minGap = kDefaultGapMinutes);
 
 }  // namespace heap::plan

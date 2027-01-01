@@ -2806,6 +2806,126 @@ struct IncomingNoteLinks {
   }
 };
 
+// Old profiles may contain thousands of "Untitled note" entries. Their
+// Markdown is fixed during migration, but the catalogue changes in order:
+// an ambiguous link may protect the last remaining note with that name.
+struct LegacyTitleLinks {
+  struct Link {
+    QString target;
+    QString author;
+    bool fromNote;
+  };
+
+  QVector<Link> links;
+  QSet<QString> names;
+  QSet<QString> pinned;
+  QSet<QString> watch;
+  bool dirty = true;
+
+  LegacyTitleLinks(const QVector<Note>& notes, const QVector<Task>& tasks, const QVector<DocPage>& pages) {
+    QSet<QString> possible;
+    bool uniqueIds = true;
+    const auto scan = [&](const QString& text, const QString& author, bool fromNote) {
+      if(!text.contains(QLatin1String("[["))) {
+        return;
+      }
+      for(const auto& span : heap::notes::wikiSpans(text)) {
+        // Most wiki links in a working notebook name unrelated notes.
+        // Only keep links which can address an as-yet unnamed one.
+        if(possible.isEmpty()) {
+          QSet<QString> seen;
+          for(const auto& n : notes) {
+            if(n.id.isEmpty() || seen.contains(n.id)) {
+              uniqueIds = false;
+            }
+            seen.insert(n.id);
+            if(isPlaceholderNoteTitle(n.title)) {
+              possible.insert(heap::notes::detail::normalise(n.title));
+              possible.insert(heap::notes::detail::normalise(QStringLiteral("id:") + n.id));
+              if(!n.folder.isEmpty()) {
+                possible.insert(heap::notes::detail::normalise(n.folder + QLatin1Char('/') + n.title));
+              }
+            }
+          }
+        }
+        const auto target = text.mid(span.start, span.length);
+        const auto splits = heap::notes::detail::nameSplits(target);
+        if(uniqueIds && std::ranges::none_of(splits, [&](const auto& split) {
+             return possible.contains(heap::notes::detail::normalise(split.name));
+           })) {
+          continue;
+        }
+        links.append({target, author, fromNote});
+        for(const auto& split : splits) {
+          names.insert(heap::notes::detail::normalise(split.name));
+        }
+      }
+    };
+    for(const auto& n : notes) {
+      scan(n.body, n.id, true);
+    }
+    for(const auto& page : pages) {
+      scan(page.body, {}, false);
+    }
+    for(const auto& task : tasks) {
+      scan(task.desc, {}, false);
+      scan(task.local.notes, {}, false);
+    }
+  }
+
+  void resolve(const QVector<Note>& notes) {
+    dirty = false;
+    pinned.clear();
+    watch.clear();
+    const heap::notes::BacklinkIndex index(notes);
+    auto first = index.byId;
+    if(first.size() != notes.size()) {
+      // backlinksTo reads the first title even in a malformed legacy
+      // catalogue. Link resolution itself still uses the original index.
+      for(int i = static_cast<int>(notes.size()) - 1; i >= 0; --i) {
+        first.insert(notes.at(i).id, i);
+      }
+    }
+    for(const auto& link : std::as_const(links)) {
+      const auto target = heap::notes::resolveLink(link.target, notes, link.author, &index);
+      if(target.kind == heap::notes::LinkTarget::Ambiguous) {
+        // Two unchanged top candidates suffice to keep a link ambiguous.
+        // Prefer the last two because migration proceeds in catalogue order.
+        watch.insert(target.candidates.constLast());
+        watch.insert(target.candidates.at(target.candidates.size() - 2));
+      }
+      if(first.contains(target.noteId)) {
+        const bool stableId = heap::notes::noteNameOf(link.target) == QStringLiteral("id:") + target.noteId;
+        if(!stableId || first.size() != notes.size()) {
+          watch.insert(target.noteId);
+        }
+        // Match backlinksTo for note authors, and IncomingNoteLinks for
+        // tasks and Docs, whose stable id links survive a title change.
+        if(link.fromNote ? link.author != target.noteId && !notes.at(first.value(target.noteId)).title.trimmed().isEmpty() : !stableId) {
+          pinned.insert(target.noteId);
+        }
+      }
+    }
+  }
+
+  bool mayRename(const QVector<Note>& notes, const Note& note, const QString& title) {
+    if(links.isEmpty()) {
+      return true;
+    }
+    if(dirty) {
+      resolve(notes);
+    }
+    if(pinned.contains(note.id)) {
+      return false;
+    }
+    // A newly introduced literal title can also outrank a previous match
+    // on a heading, alias or a different folder.
+    dirty = watch.contains(note.id) || names.contains(heap::notes::detail::normalise(title)) ||
+            (!note.folder.isEmpty() && names.contains(heap::notes::detail::normalise(note.folder + QLatin1Char('/') + title)));
+    return true;
+  }
+};
+
 }  // namespace
 
 void AppController::syncActiveNoteBody() {
@@ -7163,7 +7283,7 @@ QVariantMap blockToVariant(const heap::plan::Block& b) {
           {"dayNo", b.dayNo},
           {"dayCount", b.dayCount},
           {"busy", b.busy},
-          {"overlapsWith", b.overlapsWith}};
+          {"conflict", b.conflict}};
 }
 
 // Meetings from every profile that touch `date`: the day before too, for one
@@ -7335,16 +7455,34 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
   QVariantList blocks;
   // Who a task waits on (R3-002): the day row and the deadline line say it.
   QHash<QString, QString> waitingName;
-  for(const WaitingOn& w : m_waitingOn) {
-    const int row = m_people.indexOfId(w.personId);
-    if(row >= 0) {
-      waitingName.insert(w.taskId, m_people.items().at(row).name);
+  if(!m_waitingOn.isEmpty()) {
+    // Index just the requested people. Keep indexOfId's first match even
+    // in an old profile with duplicate ids, then replay links in order.
+    QHash<QString, const Person*> requested;
+    for(const WaitingOn& w : m_waitingOn) {
+      requested.insert(w.personId, nullptr);
+    }
+    qsizetype left = requested.size();
+    for(const Person& person : m_people.items()) {
+      auto it = requested.find(person.id);
+      if(it != requested.end() && !it.value()) {
+        it.value() = &person;
+        if(--left == 0) {
+          break;
+        }
+      }
+    }
+    for(const WaitingOn& w : m_waitingOn) {
+      if(const auto* person = requested.value(w.personId)) {
+        waitingName.insert(w.taskId, person->name);
+      }
     }
   }
   int meetings = static_cast<int>(day.allDay.size());
   int planned = 0;
   for(const heap::plan::Block& b : day.blocks) {
     QVariantMap bm = blockToVariant(b);
+    bm["blockIndex"] = static_cast<int>(blocks.size());
     if(!b.profileId.isEmpty()) {
       bm["profileColor"] = colorOf.value(b.profileId);
     }
@@ -10359,16 +10497,7 @@ QVector<QPair<double, double>> AppController::busySpans(const QDate& date,
       timed.append(in);
     }
   }
-  const heap::plan::Day day = heap::plan::buildDay(date,
-                                                   now,
-                                                   events,
-                                                   timed,
-                                                   m_workdayStart,
-                                                   m_workdayEnd,
-                                                   true,
-                                                   {-1, -1},
-                                                   heap::plan::kDefaultGapMinutes,
-                                                   heap::plan::OverlapNames::Omit);
+  const heap::plan::Day day = heap::plan::buildDay(date, now, events, timed, m_workdayStart, m_workdayEnd, true);
   QVector<QPair<double, double>> out;
   for(const heap::plan::Block& b : day.allDay) {
     if(b.busy) {
@@ -10438,17 +10567,10 @@ QVariantMap AppController::todaySlotChoices(
   const auto& tasks = m_tasks.items();
   const int fallback = taskBlockMinutes({});
   const auto timed = dayReservations(date, tasks, m_statuses, m_activeProfileId, m_profiles, allProfiles, fallback);
-  const auto gaps = heap::plan::buildDay(date,
-                                         now,
-                                         dayEvents(m_events.items(), date, m_activeProfileId),
-                                         timed,
-                                         m_workdayStart,
-                                         m_workdayEnd,
-                                         true,
-                                         lunchSpan(),
-                                         heap::plan::kDefaultGapMinutes,
-                                         heap::plan::OverlapNames::Omit)
-                        .free;
+  const auto gaps =
+      heap::plan::buildDay(
+          date, now, dayEvents(m_events.items(), date, m_activeProfileId), timed, m_workdayStart, m_workdayEnd, true, lunchSpan())
+          .free;
   if(std::none_of(gaps.cbegin(), gaps.cend(), [&](const heap::plan::Gap& gap) {
        return first >= gap.start * 60 - 1e-8 && last <= gap.end * 60 + 1e-8;
      })) {
@@ -19489,16 +19611,23 @@ void AppController::applyProfileToModels(const Profile& p) {
   }
   // Notes saved before APP-1 kept "Untitled note" whatever they said; they
   // take the title their text suggests now. Saved with the next write.
+  std::optional<LegacyTitleLinks> titleLinks;
   for(qsizetype i = 0; i < notes.size(); ++i) {
     const auto& n = notes.at(i);
     if(isPlaceholderNoteTitle(n.title)) {
       const QString t = titleFromBody(n.body);
-      if(!t.isEmpty() && t != n.title && heap::notes::backlinksTo(n.id, notes).isEmpty() &&
-         !IncomingNoteLinks{n.id, notes, *m_taskReadCache}.needsTitle(m_tasks.items(), p.docPages)) {
+      if(t.isEmpty() || t == n.title) {
+        continue;
+      }
+      if(!titleLinks) {
+        titleLinks.emplace(notes, m_tasks.items(), p.docPages);
+      }
+      if(titleLinks->mayRename(notes, n, t)) {
         notes[i].title = t;
       }
     }
   }
+  titleLinks.reset();
   m_notes.reset(notes);
   if(!activeId.isEmpty() && m_notes.indexOfId(activeId) < 0) {
     activeId.clear();

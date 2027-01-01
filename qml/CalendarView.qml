@@ -74,10 +74,18 @@ Item {
         archived: root.showArchived, layers: Theme.calendarLayers
     })
     property bool _ready: false
+    component ZoomLoader: Loader {
+        anchors.fill: parent
+        active: false
+        property var inputs
+        function activate(snapshot: var) {
+            if (inputs !== snapshot) inputs = snapshot;
+            if (!active) active = true;
+        }
+    }
     function _activateZoom() {
-        const loader = root._inputs.zoom === "month" ? monthLoader : gridLoader;
-        if (loader.inputs !== root._inputs) loader.inputs = root._inputs;
-        if (!loader.active) loader.active = true;
+        if (root._inputs.zoom === "month") monthLoader.activate(root._inputs);
+        else gridLoader.activate(root._inputs);
     }
     on_InputsChanged: if (root._ready && root.activeView) root._activateZoom()
     onZoomChanged: { tray.armedId = ""; tray.cancelDrag(); }
@@ -347,19 +355,13 @@ Item {
             Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Loader {
+                ZoomLoader {
                     id: gridLoader
-                    property var inputs
-                    anchors.fill: parent
-                    active: false
                     visible: root.zoom !== "month"
                     sourceComponent: gridComp
                 }
-                Loader {
+                ZoomLoader {
                     id: monthLoader
-                    property var inputs
-                    anchors.fill: parent
-                    active: false
                     visible: root.zoom === "month"
                     sourceComponent: monthComp
                 }

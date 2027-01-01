@@ -542,6 +542,9 @@ TEST(MdHighlighterRich, MovingThroughLongCodePreservesSyntaxAndRevealsBothFences
   };
   const QTextCharFormat comment = r.formatAt(250, 19);
   ASSERT_NE(comment, r.formatAt(250, 0));
+  // Populate the same visible range index the editor uses while scrolling.
+  ASSERT_FALSE(r.m_hl.viewportDecorations(0, 400).isEmpty());
+  ASSERT_EQ(r.m_hl.fencedCode(0), body.chopped(1));
   EXPECT_TRUE(hidden(0));
   EXPECT_TRUE(hidden(501));
   for(const int line : {1, 250, 500, 35, 503}) {

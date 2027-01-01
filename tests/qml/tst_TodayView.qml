@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Shapes
 import QtTest
 import TodoCpp
+import "../../qml/DayPlanRows.js" as DayPlanRows
 
 TestCase {
     id: tc
@@ -160,6 +161,36 @@ TestCase {
         tc.events.push(d.id);
         const v = createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', host);
         compare(findChild(v, "today-facts").text, I18n.count(1, "today.n.allDay"));
+    }
+
+    function test_overlap_titles_follow_day_order_and_not_ticket_identity() {
+        const day = tc.probeDay();
+        for (const [title, hour, minute, estimate] of [["deploy", 9, 0, 90], ["first", 9, 15, 60],
+                                                     ["second", 9, 15, 60], ["task", 10, 0, 45], ["next", 10, 15, 45]]) {
+            const d = AppController.newTaskDraft("todo");
+            d._isNew = true;
+            d.title = title;
+            d.scheduledAt = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, minute);
+            d.scheduledHasTime = true;
+            d.estimateMinutes = estimate;
+            AppController.saveTask(d);
+            tc.tasks.push(d.id);
+        }
+        const blocks = AppController.todayData(day, false).blocks;
+        compare(blocks.length, 5);
+        // Equal starts and durations keep the order of the loaded profile.
+        const first = blocks[1].title, second = blocks[2].title;
+        compare(DayPlanRows.overlapTitles(blocks[0], blocks), [first, second, "task", "next"]);
+        compare(DayPlanRows.overlapTitles(blocks[1], blocks), ["deploy", second, "task"]);
+        compare(DayPlanRows.overlapTitles(blocks[2], blocks), ["deploy", first, "task"]);
+        compare(DayPlanRows.overlapTitles(blocks[3], blocks), ["deploy", first, second, "next"]);
+        compare(DayPlanRows.overlapTitles(blocks[4], blocks), ["deploy", "task"]);
+        const duplicateIds = [
+            {blockIndex: 0, id: "DEV-1", start: 9, end: 12, busy: true, conflict: true, title: "work"},
+            {blockIndex: 1, id: "DEV-1", start: 9, end: 13, busy: true, conflict: true, title: "personal"},
+            {blockIndex: 2, id: "other", start: 9, end: 10, busy: false, conflict: false, title: "optional"}
+        ];
+        compare(DayPlanRows.overlapTitles(duplicateIds[0], duplicateIds), ["personal"]);
     }
 
     function test_the_day_shows_blocks_free_time_and_facts() {

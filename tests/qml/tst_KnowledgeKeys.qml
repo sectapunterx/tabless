@@ -203,8 +203,10 @@ TestCase {
         verify(tc.win._typing, "the caret went into the text");
         AppController.flushSave();
         tc.win.focusActiveView();
-        wait(500);
-        verify(AppController.noteBody(id).indexOf("firstq") >= 0, AppController.noteBody(id));
+        // Leaving the live block commits its text immediately. The note
+        // itself is saved by the separate, debounced document writer.
+        compare(byName("notesEditor").text, "# Type probe\n\nfirstq");
+        tryVerify(() => AppController.noteBody(id) === "# Type probe\n\nfirstq", 1000);
     }
 
     function test_esc_steps_out_and_stays_out() {

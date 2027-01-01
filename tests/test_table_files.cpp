@@ -99,6 +99,18 @@ TEST(LogSyntaxTest, JsonRecordsDistinguishTheLevelFromAQuotedMessage) {
   EXPECT_EQ(errors, 1);
 }
 
+TEST(LogSyntaxTest, PathsBesideLineNumbersAndQuotedLevelsKeepTheirPrecedence) {
+  const QString line = QStringLiteral(R"( W/App src/a.cc:2x/y.js:10 "WARN error.log" ERROR later failed)");
+  QStringList parts;
+  QList<LogKind> kinds;
+  for(const LogSpan& span : logSpans(line)) {
+    parts.append(line.mid(span.start, span.length));
+    kinds.append(span.kind);
+  }
+  EXPECT_EQ(parts, (QStringList{" W/", "src/a.cc:2", "x/y.js:10", "\"WARN error.log\"", "ERROR"}));
+  EXPECT_EQ(kinds, (QList<LogKind>{LogKind::Warn, LogKind::Path, LogKind::Path, LogKind::Quoted, LogKind::Error}));
+}
+
 TEST(LogSyntaxTest, ReadsLevelsTimesAndPaths) {
   const auto quiet = logSpans(QStringLiteral("INFO no error, request failed elsewhere"));
   ASSERT_EQ(quiet.size(), 1);

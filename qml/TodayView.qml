@@ -372,8 +372,8 @@ FocusScope {
         // Where a meeting across midnight really ends (A3-3, A6-3).
         if (b.toNextDay) parts.push(I18n.t("today.untilNextDay").arg(root._hm(b.realEnd)));
         if (b.fromPrevDay) parts.push(I18n.t("today.untilNext").arg(root._hm(b.end)));
-        if ((b.overlapsWith || []).length > 0) parts.push(root.workday || root.stacked ? I18n.t("today.overlapShort")
-            : I18n.t("today.overlaps").arg(b.overlapsWith.join(", ")));
+        if (b.conflict) parts.push(root.workday || root.stacked ? I18n.t("today.overlapShort")
+            : I18n.t("today.overlaps").arg(DayPlanRows.overlapTitles(b, root.dayData.blocks).join(", ")));
         return parts.join(" · ");
     }
 
@@ -3440,7 +3440,7 @@ FocusScope {
         readonly property bool meeting: dr.modelData.kind !== "task"
         readonly property bool planRow: root.workday && root._inPlan(dr.modelData)
         readonly property string source: dr.planRow && !root._isOther(dr.b) && dr.b.id ? String((AppController.taskById(dr.b.id).ticket || {}).provider || "") : ""
-        readonly property bool conflict: root.workday && (dr.b.overlapsWith || []).length > 0
+        readonly property bool conflict: root.workday && !!dr.b.conflict
         readonly property bool slimAgenda: root.workday && !dr.planRow && dr.width < Theme.px(450)
         readonly property string returnKey: dr.item ? root._rowKey(dr.modelData) : ""
         // A meeting going on (dogfood 2026-10-30): the same card, quietly
@@ -3823,7 +3823,8 @@ FocusScope {
                                                    : drActions.visible ? drActions.width + Theme.spXl : 0))
             height: parent.height
             label: dr.b.title || ""
-            tip: dr.conflict ? label + " · " + I18n.t("today.overlaps").arg(dr.b.overlapsWith.join(", ")) : label
+            tip: dr.conflict && (hovered || keyboardFocused)
+                 ? label + " · " + I18n.t("today.overlaps").arg(DayPlanRows.overlapTitles(dr.b, root.dayData.blocks).join(", ")) : label
             acceptedButtons: dr.meeting || !root._isOther(dr.b) ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
             onContextRequested: {
                 if (dr.meeting) eventMenu.showFor(dr.b.id, dr.b.occurrence);

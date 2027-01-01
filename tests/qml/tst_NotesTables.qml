@@ -187,6 +187,26 @@ TestCase {
         compare(ed.text, "ya\tb\nc\td");
     }
 
+    function test_undo_after_typing_keeps_the_pasted_line() {
+        const nv = make("");
+        const ed = editorOf(nv);
+        const line = "x".repeat(32761) + "token-9";
+        copyText(line);
+        ed.forceActiveFocus();
+        keyClick(Qt.Key_V, Qt.ControlModifier);
+        verify(ed.text === line);
+        keyClick("x");
+        verify(ed.text === line + "x");
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        verify(ed.text === line, "Undo should remove only the last keystroke");
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        compare(ed.text, "");
+        keySequence(StandardKey.Redo);
+        verify(ed.text === line);
+        keySequence(StandardKey.Redo);
+        verify(ed.text === line + "x");
+    }
+
     function test_paste_replaces_a_selection_literally_and_preserves_the_suffix() {
         const nv = make("left slot right");
         const ed = editorOf(nv);

@@ -65,8 +65,7 @@ Day buildDay(const QDate& date,
              double workEnd,
              bool workday,
              std::pair<double, double> lunch,
-             int minGap,
-             OverlapNames overlapNames) {
+             int minGap) {
   Day d;
   d.date = date;
   d.workday = workday;
@@ -159,21 +158,20 @@ Day buildDay(const QDate& date,
   std::stable_sort(d.blocks.begin(), d.blocks.end(), [](const Block& a, const Block& b) {
     return a.start < b.start || (a.start == b.start && a.end < b.end);
   });
-  // Visit each pair once in timeline order. Earlier titles have already
-  // reached each block by the time we append the later ones.
-  if(overlapNames == OverlapNames::Include) {
-    for(qsizetype i = 0; i < d.blocks.size(); ++i) {
-      auto& left = d.blocks[i];
-      if(!left.busy) {
-        continue;
-      }
-      for(qsizetype j = i + 1; j < d.blocks.size() && d.blocks.at(j).start < left.end; ++j) {
-        auto& right = d.blocks[j];
-        if(right.busy && left.start < right.end) {
-          left.overlapsWith << right.title;
-          right.overlapsWith << left.title;
-        }
-      }
+  // A block intersects an earlier busy interval iff it intersects the one
+  // that ends last. Every shorter live interval already met that one.
+  // Today asks for names only for a visible row, never for every pair.
+  Block* latest = nullptr;
+  for(Block& b : d.blocks) {
+    if(!b.busy) {
+      continue;
+    }
+    if(latest != nullptr && latest->end > b.start && latest->start < b.end) {
+      latest->conflict = true;
+      b.conflict = true;
+    }
+    if(latest == nullptr || latest->end < b.end) {
+      latest = &b;
     }
   }
 

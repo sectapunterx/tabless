@@ -450,6 +450,47 @@ TEST(ProfileMoveApp, CaptureReadsTheSigilAndHashStaysALabel) {
 
 // ── A1-17: Today with every profile ──
 
+TEST(ProfileMoveApp, TodayMatchesWaitingPeopleInProfileAndLinkOrder) {
+  const QDate today = QDate::currentDate();
+  const QString at = QDateTime(today, QTime(10, 0)).toString(Qt::ISODate);
+  const auto plan = [&](const QString& id) {
+    return taskJson(id, {{"scheduledAt", at}, {"scheduledHasTime", true}});
+  };
+  const auto link = [&](const QString& id, const QString& who) {
+    return QJsonObject{{"task", id}, {"person", who}, {"since", at}};
+  };
+  auto work = profileJson("work", {plan("SAME-1"), plan("SAME-2"), plan("MISSING-1")});
+  work["people"] = QJsonArray{QJsonObject{{"id", "sam"}, {"name", "First Sam"}},
+                              QJsonObject{{"id", "sam"}, {"name", "Second Sam"}},
+                              QJsonObject{{"id", "jo"}, {"name", "Jo"}}};
+  work["waitingOn"] =
+      QJsonArray{link("SAME-1", "jo"), link("SAME-1", "sam"), link("SAME-1", "gone"), link("SAME-2", "jo"), link("MISSING-1", "gone")};
+  auto home = profileJson("home", {plan("SAME-1")});
+  home["people"] = QJsonArray{QJsonObject{{"id", "sam"}, {"name", "Other Sam"}}};
+  home["waitingOn"] = QJsonArray{link("SAME-1", "sam")};
+  writeState({work, home}, "work");
+  AppController app;
+  const auto names = [&] {
+    QHash<QString, QString> out;
+    for(const auto& item : app.todayData(today, true).value("blocks").toList()) {
+      const auto row = item.toMap();
+      const auto key = row.value("profileId").toString() + "/" + row.value("id").toString();
+      out.insert(key, row.value("waiting").toString());
+    }
+    return out;
+  };
+  const auto fromWork = names();
+  ASSERT_EQ(fromWork.size(), 4);
+  EXPECT_EQ(fromWork.value("/SAME-1"), QStringLiteral("First Sam"));
+  EXPECT_EQ(fromWork.value("/SAME-2"), QStringLiteral("Jo"));
+  EXPECT_TRUE(fromWork.value("/MISSING-1").isEmpty());
+  EXPECT_TRUE(fromWork.value("home/SAME-1").isEmpty());
+  app.setActiveProfileId(QStringLiteral("home"));
+  const auto fromHome = names();
+  EXPECT_EQ(fromHome.value("/SAME-1"), QStringLiteral("Other Sam"));
+  EXPECT_TRUE(fromHome.value("work/SAME-1").isEmpty());
+}
+
 // F1-new-11: another profile's block is as long seen from here as from its
 // own profile - its estimate, else the focus block length, never a flat hour.
 TEST(ProfileMoveApp, TodayWithEveryProfileDrawsTheirBlocksTheirLength) {

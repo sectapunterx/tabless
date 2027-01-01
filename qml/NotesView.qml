@@ -382,6 +382,9 @@ Item {
         mdEditor.setSelection(start, end);
         if (mdEditor.pasteLog(paste.text)) return true;
         const table = !!paste.table && !mdEditor.insideFence();
+        // Qt's native paste keeps a single-line insertion separate from
+        // the next typed word in Undo. A bare insertText can merge them.
+        if (!table && !paste.text.includes("\n") && !paste.text.includes("\r")) return false;
         if (paste.text) {
             // Replace the selection literally, including a URL. Use the actual
             // inserted length because Qt folds a CRLF into one document position.

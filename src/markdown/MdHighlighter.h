@@ -287,7 +287,7 @@ class MdHighlighter : public QSyntaxHighlighter {
 
   void rebuildFormats();
   void highlightInline(const QString& text);
-  void highlightCodeLine(const QString& text, const QString& language);
+  void highlightCodeLine(const QString& text, const QString& language, bool logFence);
   // Whether the line holds the caret or part of the selection.
   bool revealed(const QTextBlock& block) const;
   // Re-highlights the lines whose revealed state changes when the reveal
@@ -414,6 +414,7 @@ class MdHighlighter : public QSyntaxHighlighter {
   QTextCharFormat m_codeType;
   QTextCharFormat m_codeBuiltin;
   QTextCharFormat m_logError;
+  QTextCharFormat m_logMuted;
   QTextCharFormat m_logWarn;
 };
 

@@ -12,3 +12,17 @@ function addGaps(rows, gaps, isToday, hour) {
         rows.push({ kind: "free", start: start, end: gap.end });
     }
 }
+
+// A row is addressed by its position in this immutable day snapshot. Two
+// profiles can carry the same key, and a recurring event can occur twice.
+function overlapTitles(block, blocks) {
+    const titles = [];
+    if (!block.conflict) return titles;
+    for (let i = 0; i < blocks.length; ++i) {
+        const other = blocks[i];
+        if (other.start >= block.end) break;
+        if (i !== block.blockIndex && other.busy && block.start < other.end)
+            titles.push(other.title);
+    }
+    return titles;
+}
