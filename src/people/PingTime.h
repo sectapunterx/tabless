@@ -154,8 +154,6 @@ inline QString whenShort(const QDateTime& at, bool hasTime, const QDateTime& now
   if(!at.isValid() || !now.isValid()) {
     return {};
   }
-  static const char* const kRu[] = {"пн", "вт", "ср", "чт", "пт", "сб", "вс"};
-  static const char* const kEn[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
   const qint64 days = now.date().daysTo(at.date());
   QString day;
   if(days == 0) {
@@ -165,7 +163,8 @@ inline QString whenShort(const QDateTime& at, bool hasTime, const QDateTime& now
   } else if(days == -1) {
     day = ru ? QStringLiteral("вчера") : QStringLiteral("yesterday");
   } else if(days > 1 && days < 7) {
-    day = QString::fromUtf8((ru ? kRu : kEn)[at.date().dayOfWeek() - 1]);
+    const auto locale = heap::text::uiLocale(ru ? QStringLiteral("ru") : QStringLiteral("en"));
+    day = locale.dayName(at.date().dayOfWeek(), QLocale::ShortFormat);
   } else {
     day = at.date().toString(ru ? QStringLiteral("dd.MM") : QStringLiteral("MMM d"));
   }
