@@ -350,7 +350,7 @@ TEST_F(FaultInjectionTest, RecoveryLogFiltersLegacyRecordsBeforeDisplayExportAnd
   const auto dest = appDataDir() + "/exported-recovery.log";
   ASSERT_NE(source, oldFile);
   writeRaw(oldFile, "PRIVATE_LEGACY_FILE\n");
-  QByteArray input(64 * 1024, 'x');
+  QByteArray input(64 * 1024LL, 'x');
   input += "{\"kind\":\"unreadable\"}\n";  // The tail of one oversized, invalid record.
   input += R"({"at":"2026-03-04T10:11:12Z","kind":"recovered","version":"0.14.4","from":"PRIVATE_BACKUP","reason":"PRIVATE_TASK"})"
            "\r\n"

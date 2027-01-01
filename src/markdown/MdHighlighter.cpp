@@ -1825,7 +1825,7 @@ QString MdHighlighter::cellHtml(const QString& cell, QStringList* plainOut) {
     QString plain;
   };
 
-  constexpr qsizetype budget = 1024 * 1024;
+  constexpr qsizetype budget = 1024 * 1024LL;
   constexpr qsizetype minCost = budget / 4096;                 // also bound the number of short cells
   constexpr qsizetype overhead = 128;                          // estimate for the node and three QStrings
   constexpr qsizetype maxUnits = (budget / 8 - overhead) / 2;  // UTF-16 units in one entry

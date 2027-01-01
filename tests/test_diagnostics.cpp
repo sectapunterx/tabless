@@ -131,7 +131,7 @@ TEST(DiagnosticSession, TheBoundCountsOverwrittenEventsAndALateWorkerCannotWrite
 }
 
 TEST(DiagnosticSession, RealNetworkFailureAndProfileDataStayOutOfTheFile) {
-  QTemporaryDir tmp;
+  const QTemporaryDir tmp;
   ASSERT_TRUE(tmp.isValid());
   const auto path = tmp.filePath(QStringLiteral("private-name.json"));
   const QUrl file = QUrl::fromLocalFile(path);

@@ -120,7 +120,7 @@ TEST_F(LoggerTest, AcceptsOnlyCompleteTechnicalRecordsAndKeepsWholeTailLines) {
   info(QStringLiteral("perf: startup first-frame 1234567890 ms"));
   info(QStringLiteral("smoke: OK (0 problem(s)) PRIVATE"));
   info(QStringLiteral("Authorization: Bearer PRIVATE"));
-  info(QString(128 * 1024, QLatin1Char('x')) + QStringLiteral("PRIVATE"));
+  info(QString(128 * 1024LL, QLatin1Char('x')) + QStringLiteral("PRIVATE"));
   handler(QtCriticalMsg, context, QStringLiteral("smoke: missing-font"));
   const auto immediate = logTail().toUtf8();
   ASSERT_TRUE(immediate.endsWith("CRIT  smoke: missing-font\n"));
@@ -214,7 +214,7 @@ TEST_F(LoggerTest, NoLegacyOrPreviousSessionBytesInReportEvenAfterReinstallation
   EXPECT_FALSE(logTail().contains(QStringLiteral("app.start")));
   EXPECT_FALSE(logTail().contains(QStringLiteral("PRIVATE")));
   EXPECT_TRUE(logTail().contains(QStringLiteral("storage.legacy-moved")));
-  QTemporaryDir other;
+  const QTemporaryDir other;
   ASSERT_TRUE(other.isValid());
   heap::paths::setDataDir(other.path());
   installFileLogger();
@@ -226,7 +226,7 @@ TEST_F(LoggerTest, NoLegacyOrPreviousSessionBytesInReportEvenAfterReinstallation
 }
 
 TEST_F(LoggerTest, RotatesBeforeWritingTheNextBatchAndKeepsFiveGenerations) {
-  const QByteArray full(1024 * 1024, 'x');
+  const QByteArray full(1024 * 1024LL, 'x');
   seed(logFilePath(), full);
   const QString stamp = logFilePath() + QStringLiteral(".20261231-235959123");
   seed(stamp, "previous\n");
@@ -332,7 +332,7 @@ TEST_F(LoggerTest, FileFailureIsCountedAndDoesNotContaminateTheNextSession) {
   closeFileLogger();
   EXPECT_EQ(droppedMessageCount(), 1u);
   EXPECT_TRUE(logTail().isEmpty());
-  QTemporaryDir other;
+  const QTemporaryDir other;
   ASSERT_TRUE(other.isValid());
   heap::paths::setDataDir(other.path());
   installFileLogger();

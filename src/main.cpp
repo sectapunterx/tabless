@@ -526,7 +526,7 @@ int main(int argc, char* argv[]) {
   // Route qDebug/qWarning/… to a rotating log file (must come after the
   // org/app names are set so AppDataLocation resolves to the heap folder).
   heap::logging::installFileLogger();
-  LogCloser logCloser{smokeLogKeep};
+  const LogCloser logCloser{smokeLogKeep};
   qInfo("app.start");
   if(legacyMove.kind == heap::platform::legacy::MoveKind::Moved) {
     qInfo("storage.legacy-moved");

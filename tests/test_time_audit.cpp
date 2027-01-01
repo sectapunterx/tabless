@@ -1463,7 +1463,7 @@ TEST_F(TimeAudit, DeadlineHistoryIsPrunedOnTheFirstActualDeliveryAtEachClock) {
   // and replay the current tick. The first key must already be visible and
   // the second delivery must reapply the current three-day cutoff.
   const QSignalSpy delivered(app_.get(), &AppController::reminderToast);
-  QObject observer;
+  const QObject observer;
   QObject::connect(
       app_.get(),
       &AppController::reminderToast,

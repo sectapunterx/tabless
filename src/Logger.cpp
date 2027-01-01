@@ -22,12 +22,12 @@
 
 namespace {
 
-constexpr qint64 kMaxLogBytes = 1024 * 1024;
+constexpr qint64 kMaxLogBytes = 1024 * 1024LL;
 constexpr int kKeepRotated = 5;
-constexpr qsizetype kHistoryBytes = 64 * 1024;
+constexpr qsizetype kHistoryBytes = 64 * 1024LL;
 // Include the batch currently being written. Never retain a large backing
 // allocation from a caller (or borrow a QMessageLogContext across threads).
-constexpr qsizetype kMaxBytes = 128 * 1024;
+constexpr qsizetype kMaxBytes = 128 * 1024LL;
 constexpr qsizetype kMaxMessages = 1024;
 constexpr qsizetype kMaxCodeChars = 96;
 

@@ -204,12 +204,12 @@ struct DiagnosticRecording {
       }
       rows.append(row);
     }
-    QJsonObject root{{"format", QStringLiteral("tabless-diagnostics-1")},
-                     {"version", QStringLiteral(HEAP_VERSION)},
-                     {"qt", QString::fromLatin1(qVersion())},
-                     {"platform", heap::diag::platformFamily()},
-                     {"summary", QJsonObject::fromVariantMap(summary())},
-                     {"events", rows}};
+    const QJsonObject root{{"format", QStringLiteral("tabless-diagnostics-1")},
+                           {"version", QStringLiteral(HEAP_VERSION)},
+                           {"qt", QString::fromLatin1(qVersion())},
+                           {"platform", heap::diag::platformFamily()},
+                           {"summary", QJsonObject::fromVariantMap(summary())},
+                           {"events", rows}};
     const auto bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
     return file.write(bytes) == bytes.size() && file.commit();
   }

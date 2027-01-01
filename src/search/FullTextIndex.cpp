@@ -310,7 +310,8 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
   const auto first = scope && scope->firstProfile > 0 && scope->firstProfile < profiles.size() ? scope->firstProfile : 0;
   for(qsizetype pos = 0; pos < profiles.size(); ++pos) {
     // Visit the active profile first without detaching the profile vector.
-    const auto& p = profiles.at(pos == 0 ? first : pos <= first ? pos - 1 : pos);
+    const auto remaining = pos <= first ? pos - 1 : pos;
+    const auto& p = profiles.at(pos == 0 ? first : remaining);
     if(within && p.id != scope->profileId) {
       continue;
     }

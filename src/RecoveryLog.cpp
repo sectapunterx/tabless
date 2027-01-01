@@ -85,7 +85,7 @@ bool visitRecords(QFile& file, Visitor visit, int tailBytes = 0) {
     if(!file.seek(remaining - tailBytes - 1)) {
       return false;
     }
-    remaining = qint64(tailBytes) + 1;
+    remaining = static_cast<qint64>(tailBytes) + 1;
   }
   while(remaining > 0) {
     const QByteArray line = file.readLine(qMin<qint64>(remaining, 64 * 1024) + 1);

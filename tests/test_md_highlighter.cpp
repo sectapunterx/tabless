@@ -774,7 +774,7 @@ TEST(MdHighlighterLive, LargeTableCellsRenderInFullWithoutRetainingInputOrExpand
   using heap::md::MdHighlighter;
   // A short-lived scratch buffer with a tiny key must not be pinned.
   QString scratch = QStringLiteral("**tiny** [value](url)");
-  scratch.reserve(512 * 1024);
+  scratch.reserve(512 * 1024LL);
   EXPECT_EQ(MdHighlighter::cellHtml(scratch, nullptr), QStringLiteral("tiny value"));
   EXPECT_TRUE(scratch.isDetached());
 

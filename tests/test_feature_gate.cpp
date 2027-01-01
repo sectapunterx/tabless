@@ -191,7 +191,7 @@ TEST(FeaturePause, RetryOnceLetsExactlyOneRequestThrough) {
 TEST(FeaturePause, LogOnlyIncludesFailureKindAndValidHttpStatus) {
   FeatureRecord r;
   for(int i = 0; i < 5; ++i) {
-    noteFailure(r, 500, QStringLiteral("PRIVATE.example"), 0, t0().addSecs(i * 600));
+    noteFailure(r, 500, QStringLiteral("PRIVATE.example"), 0, t0().addSecs(i * 600LL));
   }
   EXPECT_EQ(pauseLogLine(r), QStringLiteral("sync.paused-http-500"));
   for(const int value : {0, 99, 600, 1234567}) {
