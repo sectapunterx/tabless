@@ -1299,6 +1299,7 @@ ApplicationWindow {
             win.showOriginal(page || catalog ? "docs" : "notes");
             if (page) notesBridge.requestedPage = id;
             notesBridge.requestedHit = { profileId: owner, kind: kind, id: id, line: line >= 0 ? line : -1,
+                resume: !!(hit && hit.resume),
                 column: hit && hit.column >= 0 ? hit.column : -1, anchor: hit ? hit.anchor || "" : "",
                 offset: hit && hit.matchOffset >= 0 ? hit.matchOffset : -1, length: hit ? hit.matchLength || 0 : 0,
                 matchText: hit ? hit.matchText || "" : "" };
@@ -2842,6 +2843,25 @@ ApplicationWindow {
     signal journalRequested(string taskId)
     function openTask(id) {
         win.showTask(AppController.taskById(id));
+    }
+    Connections {
+        target: WorkContext
+        function onRequested(point) {
+            if (!WorkContext.current(point)) return;
+            const ref = point.ref;
+            if (ref.kind === "quick") { win._showQuickCapture("note"); return; }
+            if (ref.kind === "note") {
+                win.openKnowledgeAt(ref.owner, "note", ref.id, -1, {resume:true});
+                return;
+            }
+            const id = WorkContext.originFor(point)?.id || ref.id;
+            if (!taskDoc.opened || taskDoc.taskId !== id) win.openTask(id);
+            const serial = taskDoc._openSerial;
+            Qt.callLater(() => {
+                if (serial === taskDoc._openSerial && taskDoc.opened && taskDoc.taskId === id
+                        && AppController.activeProfileId === ref.owner) taskDoc.resumeWork(point);
+            });
+        }
     }
     // Today writes at the end. Notes opens the matching line, or the
     // beginning of the entry when browsing without a text match.

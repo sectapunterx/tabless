@@ -94,6 +94,15 @@ Rectangle {
     // destination for Enter, never a target for Rename or Delete.
     property var taskRows: []
     property string taskCursor: ""
+    readonly property string quickDraft: !root.docs && root.visible && AppController.activeProfileId
+        && WorkContext.revision >= 0 ? AppController.quickNoteDraft().text || "" : ""
+    readonly property bool draftMatches: !!root.quickDraft && (!root.filter.trim()
+        || root.quickDraft.toLowerCase().includes(root.filter.trim().toLowerCase()))
+    function openQuickDraft() {
+        const draft = WorkContext.history.identify("quick", "");
+        const point = WorkContext.point(draft);
+        if (point) WorkContext.open(point);
+    }
     property int taskChoice: -1
     readonly property bool tasksExpanded: !root.docs && root.taskRows.length > 0
         && (taskChoice < 0 ? !!root.filter.trim() || !root.rows.length : taskChoice === 1)
@@ -923,13 +932,18 @@ Rectangle {
         const q = root.filter.trim().toLowerCase();
         const exact = root.rows.find(r => r.kind === "note" && r.note.title.toLowerCase() === q);
         if (exact) { root.openNoteHit(exact.note); return; }
+        if (root.draftMatches && q) { root.openQuickDraft(); return; }
         if (q && root.taskSearchBusy && filterField.activeFocus) { root.pendingTaskKey = "open"; return; }
         if (root.tasksExpanded) { root.openTaskNote(root.taskRows[0]); return; }
         const match = root.rows.find(r => r.kind === "note");
         if (match) root.openNoteHit(match.note);
     }
-    function enterResults(last) {
+    function enterResults(last, skipDraft = false) {
         if (root._rebuildQueued) root.rebuildNow();
+        if (!skipDraft && root.draftMatches && (!last || !root.displayRows.length)) {
+            draftAction.forceActiveFocus(Qt.TabFocusReason);
+            return;
+        }
         if (root.taskSearchBusy && filterField.activeFocus) { root.pendingTaskKey = last ? "last" : "first"; return; }
         if (!root.displayRows.length) return;
         const i = last ? root.displayRows.length - 1 : root.displayRows.findIndex(r => r.kind !== "header");
@@ -1401,6 +1415,49 @@ Rectangle {
             }
         }
 
+        // A quick note closed with Escape is still the original, editable
+        // draft. There is no second Note id, sync target or Delete action.
+        Rectangle {
+            objectName: "quick-note-draft-row"
+            visible: root.draftMatches
+            Layout.fillWidth: true
+            implicitHeight: quickText.implicitHeight + 2 * Theme.spSm
+            radius: Theme.radiusMd
+            color: draftAction.hovered ? Theme.panel2 : "transparent"
+            Column {
+                id: quickText
+                x: Theme.spMd
+                width: Math.max(0, parent.width - 2 * x)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.spXs
+                Text {
+                    width: parent.width
+                    text: I18n.t("work.quickDraft")
+                    color: Theme.accentStrong
+                    font.pixelSize: Theme.fsSm
+                    font.family: Theme.fontUi
+                    elide: Text.ElideRight
+                }
+                Text {
+                    id: draftTitle
+                    width: parent.width
+                    text: Plain.prefix(root.quickDraft, 100).text.replace(/\s+/g, " ").trim()
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: Theme.text
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsMd
+                }
+            }
+            ClickArea {
+                id: draftAction
+                objectName: "quick-note-continue"
+                label: I18n.t("work.quick") + " · " + draftTitle.text
+                onActivated: root.openQuickDraft()
+                Keys.onUpPressed: root.focusFilter()
+                Keys.onDownPressed: root.enterResults(false, true)
+            }
+        }
         // A single disclosure above the list. While searching, matching
         // entries are already open so finding one requires no mode switch.
         Rectangle {
@@ -1456,7 +1513,7 @@ Rectangle {
         EmptyState {
             objectName: "notes-empty"
             // No notes, even with pinned links and snippets listed (R3-134).
-            visible: root.displayRows.length === 0 && !root.taskSearchBusy && !root.taskRows.length
+            visible: !root.draftMatches && root.displayRows.length === 0 && !root.taskSearchBusy && !root.taskRows.length
                 && !root.firstLink && !(root.docs && root.docTab === "page" && !root.filter)
             Layout.fillWidth: true
             Layout.topMargin: root.fullList && !root.compact ? Theme.px(74) : Theme.sp2xl

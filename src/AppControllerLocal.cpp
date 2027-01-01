@@ -760,6 +760,7 @@ QVariantList AppController::taskRelations(const QString& id) const {
     if(r >= 0) {
       const Task& t = m_tasks.items().at(r);
       m[QStringLiteral("isTask")] = true;
+      m[QStringLiteral("review")] = isReviewItem(t);
       m[QStringLiteral("exists")] = true;
       m[QStringLiteral("title")] = t.title;
       m[QStringLiteral("key")] = externalKeyOf(t).isEmpty() ? t.id : externalKeyOf(t);

@@ -20,7 +20,14 @@ ColumnLayout {
     signal revealRequested(Item field)
     signal returnToDocument()
 
-    readonly property var links: root.rev >= 0 && root.taskId.length > 0 ? AppController.taskRelations(root.taskId) : []
+    readonly property var allLinks: root.rev >= 0 && root.taskId.length > 0 ? AppController.taskRelations(root.taskId) : []
+    // Only the explicit, symmetric "related" link can move to Code.
+    // Dependencies and offline snapshots keep their normal label.
+    property bool groupReviews: false
+    readonly property var reviews: root.groupReviews && AppController.mrRevision >= 0 && AppController.mrThreadsRevision >= 0
+        ? WorkContext.linkedReviews(root.allLinks) : []
+    readonly property var links: root.reviews.length
+        ? root.allLinks.filter(link => !root.reviews.some(row => row.linkId === link.linkId)) : root.allLinks
     // The issues the tracker puts around this one (dogfood 2026-10-30 #12),
     // read only and above the hand-drawn ones: part of, sub-tasks, an
     // epic's issues, the tracker's own links by kind. Never removed here.

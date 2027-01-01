@@ -603,13 +603,167 @@ FocusScope {
     }
 
     // ── opening and closing ──
+    // A real edit, a step or scrolling changes the destination. Merely
+    // opening a card (including under a review) must not reorder recent work.
+    property var _workRef: null
+    property var _returnMark: null
+    property var _updates: []
+    property string _workSection: ""
+    property bool _visited: false
+    property int _openSerial: 0
+    function _sectionItem(kind) {
+        if (kind === "notes") return myNotesSection;
+        if (kind === "steps") return beforeNotes;
+        if (kind === "body") return localDescription;
+        if (kind === "check") return checkSection;
+        if (kind === "desc") return descSection;
+        if (kind === "comments") return commentsSection;
+        return null;
+    }
+    function _readingSection() {
+        const y = docScroll.contentY - docContent.y + Theme.spLg;
+        for (const kind of ["comments", "notes", "steps", "body", "check", "desc"]) {
+            const item = root._sectionItem(kind);
+            if (item && item.visible && item.y <= y) return kind;
+        }
+        return "top";
+    }
+    function _visit(kind) {
+        if (root._loading || !root._workRef || !root.opened || root._workRef.id !== root.taskId) return;
+        root._visited = true;
+        root._workSection = kind;
+        rememberPosition.restart();
+    }
+    function _storePlace() {
+        rememberPosition.stop();
+        if (!root._visited || !root._workRef || root._workRef.id !== root.taskId || root._loading) return;
+        const section = root._workSection || root._readingSection();
+        const item = root._sectionItem(section);
+        const pos = {section:section, y:docScroll.contentY, sideY:sideScroll.contentY,
+                     desc:root.descExpanded, meta:root.metaOpen, comments:commentsSection.choice > 0};
+        if (item && item.visible && docScroll.contentY >= item.y) pos.offset = docScroll.contentY - item.y;
+        const field = section === "notes" ? personalNotes.editor : section === "body" ? body.editor
+            : section === "comments" && commentDraft._shown ? commentDraft.editor : null;
+        if (field) Object.assign(pos, WorkContext.caret(field));
+        if (section === "steps") {
+            if (checklist._focusId) pos.step = WorkContext.hash(checklist._focusId);
+            else Object.assign(pos, checklist.markInput());
+        }
+        root._visited = false;
+        if (WorkContext.history.remember(root._workRef, pos)) root._returnMark = pos;
+    }
+    Timer { id: rememberPosition; interval: 450; onTriggered: root._storePlace() }
+    function _leavePlace() {
+        root._storePlace();
+        if (root._workRef) WorkContext.history.observe(root._workRef);
+        if (root._workRef && WorkContext.visibleTask?.address === root._workRef.address)
+            WorkContext.visibleTask = null;
+        root._workRef = null;
+        root._returnMark = null;
+        root._workSection = "";
+        root._visited = false;
+        root._updates = [];
+        root._openSerial++;
+    }
+    function _arrive(restore) {
+        root._workRef = WorkContext.history.identify("task", root.taskId);
+        WorkContext.visibleTask = root._workRef;
+        const previous = WorkContext.history.read("task", root.taskId);
+        root._returnMark = previous.position || null;
+        root._updates = WorkContext.taskChanges(root.taskId);
+        if (!restore || !root._returnMark) return;
+        const mark = root._returnMark, serial = root._openSerial;
+        root.descExpanded = !!mark.desc;
+        root.metaOpen = !!mark.meta;
+        if (mark.comments) commentsSection.choice = 1;
+        Qt.callLater(() => {
+            if (serial !== root._openSerial || root._visited || root._jumpTarget || root._activeText || docScroll.moving) return;
+            const item = root._sectionItem(mark.section);
+            const y = item && item.visible && mark.offset !== undefined ? item.y + Math.min(item.height, mark.offset) : mark.y;
+            root.setScrollPos(y || 0);
+            sideScroll.contentY = Math.max(0, Math.min(mark.sideY || 0, sideScroll.contentHeight - sideScroll.height));
+        });
+    }
+    function _jumpNotes() {
+        const mark = root._returnMark;
+        root.focusPersonalNote();
+        if (mark && mark.section === "notes") WorkContext.restoreCaret(personalNotes.editor, mark);
+        root._visit("notes");
+    }
+    function _jumpSteps(resume) {
+        const mark = resume ? root._returnMark : null;
+        const step = WorkContext.savedStep(checklist.items, mark);
+        if (step) checklist.focusItem(step.id);
+        else if (resume && checklist.stepInput.value) checklist.startAdding(mark);
+        else if (root._unfinished) root.showUnfinished();
+        else checklist.startAdding();
+        root._visit("steps");
+    }
+    function _jumpComment(compose) {
+        if (!commentsSection.visible) return;
+        root.jumpTo("comments");
+        if (compose) {
+            commentDraft.continueDraft();
+            if (root._returnMark && root._returnMark.section === "comments")
+                WorkContext.restoreCaret(commentDraft.editor, root._returnMark);
+        }
+        root._visit("comments");
+    }
+    function resumeWork(point) {
+        if (!root.opened || !WorkContext.current(point)) return;
+        if (point.ref.id !== root.taskId) {
+            if (WorkContext.originFor(point)?.address === root._workRef?.address)
+                relatedReviews.inspect(relatedReviews.reviews.find(link => link.target === point.ref.id), "", point);
+            else AppController.showToast(I18n.t("work.changed"));
+            return;
+        }
+        if (point.change) { root.followChange(point.change); return; }
+        if (point.ref.kind === "review") { threadsPanel.continueReview(point); return; }
+        if (point.action === "personal") root._jumpNotes();
+        else if (point.action === "steps" || point.action === "finishStep") root._jumpSteps(true);
+        else if (point.action === "comment" && AppController.taskCommentDraft(root.taskId)) root._jumpComment(true);
+        else if (point.action === "description" && !root._isTicket) {
+            body.focusEditor();
+            WorkContext.restoreCaret(body.editor, point.ref.position);
+            root._requestCaret();
+        }
+    }
+    function followChange(change) {
+        if (!root._workRef || !WorkContext.history.valid(root._workRef) || !change?.task
+                || (change.host || change.task).address !== root._workRef.address) return;
+        root._updates = root._updates.filter(item => item.kind !== change.kind || item.task.address !== change.task.address);
+        if (!WorkContext.changeCurrent(change)) { AppController.showToast(I18n.t("work.changed")); return; }
+        if (change.host) {
+            const link = relatedReviews.reviews.find(row => row.target === change.task.id);
+            if (!relatedReviews.current(link) || change.address !== WorkContext.hash(link.reviewTarget.returnAddress)) {
+                AppController.showToast(I18n.t("work.changed"));
+                return;
+            }
+            if (change.event) {
+                const entry = AppController.inboxAction(change.event.id, change.event.revision, "open");
+                if (entry.id && entry.taskId === link.target) relatedReviews.inspect(link, "conversation", null, entry.thread);
+                else AppController.showToast(I18n.t("work.changed"));
+            } else relatedReviews.inspect(link, change.kind, null);
+            return;
+        }
+        if (change.event) {
+            const entry = AppController.inboxAction(change.event.id, change.event.revision, "open");
+            if (entry.id) root.openInboxReason(entry);
+            else AppController.showToast(I18n.t("work.changed"));
+        } else if (change.kind === "comments") root._jumpComment(false);
+        else if (change.kind === "status") { root._scrollTo(0); root._visit("top"); }
+        else if (change.address && change.address === WorkContext.hash(threadsPanel.target.returnAddress)
+                 && threadsPanel.liveReview) threadsPanel.inspect("", change.kind === "ci");
+        else AppController.showToast(I18n.t("work.changed"));
+    }
     // Following a subtask or another card should keep the reader's place.
     // These are positions, never copies of a task or of a draft.
     property var _previousCards: []
     property var _nextCards: []
     function _cardPosition() {
         return { id: root.taskId, scroll: root.scrollPos(), sideScroll: sideScroll.contentY, full: root.full,
-            desc: root.descExpanded, meta: root.metaOpen, profile: root._profileId };
+            desc: root.descExpanded, meta: root.metaOpen, profile: root._profileId,
+            address: root._workRef?.address, comments: commentsSection.choice };
     }
     function _clearCards() {
         root._previousCards = [];
@@ -620,8 +774,8 @@ FocusScope {
         const items = (direction < 0 ? root._previousCards : root._nextCards).slice();
         while (items.length) {
             const place = items.pop();
-            if (place.profile !== root._profileId || place.id === root.taskId
-                || AppController.taskById(place.id).id !== place.id) continue;
+            if (place.profile !== root._profileId || place.id === root.taskId || !place.address ||
+                    WorkContext.history.identify("task", place.id).address !== place.address) continue;
             if (direction < 0) {
                 root._previousCards = items;
                 root._nextCards = root._nextCards.concat([root._cardPosition()]);
@@ -633,8 +787,11 @@ FocusScope {
             root.full = place.full;
             root.descExpanded = place.desc;
             root.metaOpen = place.meta;
+            commentsSection.choice = place.comments;
+            const serial = root._openSerial;
             Qt.callLater(() => {
-                if (root._profileId === place.profile && root.taskId === place.id) {
+                if (root._profileId === place.profile && root.taskId === place.id && serial === root._openSerial
+                        && !root._visited && !root._jumpTarget && !docScroll.moving) {
                     root.setScrollPos(place.scroll);
                     sideScroll.contentY = Math.max(0, Math.min(place.sideScroll, sideScroll.contentHeight - sideScroll.height));
                 }
@@ -652,6 +809,7 @@ FocusScope {
         // Re-opening this task from a search result must not reload the
         // backing model before the debounce has saved today's last edit.
         if (root.opened) root.flush();
+        root._leavePlace();
         if (root.taskId !== id || root._profileId !== AppController.activeProfileId) root._doneClickAt = 0;
         root._resetEdits();
         root._loadedId = "";
@@ -659,14 +817,15 @@ FocusScope {
         root.taskId = id;
         root._load();
         root._resumeTrackerDrafts();
-        // From the top, the description folded again (it kept the place it
-        // was scrolled to, 0.9.4), the narrow line's rest folded.
+        // Reset the outgoing card first. Restore a validated position only
+        // when there isn't a more specific navigation target.
         root.descExpanded = false;
         root.metaOpen = false;
         commentsSection.choice = -1;
         root._scrollTo(0);
         sideScroll.contentY = 0;
         root._notesLast = root._isTicket;
+        root._arrive(!restoring && !intoTitle);
         if (intoTitle === true) root.focusTitle();
         else root.takeFocus();
         // The first tracker text opened says whose it is, once (coach mark).
@@ -762,6 +921,7 @@ FocusScope {
         if (!root.opened) return;
         actionsMenu.close();
         root.flush();
+        root._leavePlace();
         root._resetEdits();
         const id = root.taskId;
         root._clearCards();
@@ -804,6 +964,7 @@ FocusScope {
         personalNotes.flush();
         saveTimer.stop();
         if (root._dirtyTitle || body.dirty || personalNotes.dirty) root._save();
+        root._storePlace();
     }
     // The plan (my checklist) and the links, asked for from "+ свойство".
     function startPlan() { if (root._plan) root._plan.startAdding(); }
@@ -911,7 +1072,10 @@ FocusScope {
     function _cleanTitle(t) { return String(t || "").replace(/\s*\n\s*/g, " ").trim().substring(0, 500); }
     Connections {
         target: Qt.application
-        function onAboutToQuit() { root.flush(); }
+        function onAboutToQuit() {
+            root.flush();
+            if (root._workRef) WorkContext.history.observe(root._workRef);
+        }
     }
     // Another profile is about to be opened: what is typed goes into this
     // one's task first (PRES-1), and the document closes with it.
@@ -921,6 +1085,7 @@ FocusScope {
         function onAboutToChangeActiveNote() { if (root.opened) root.flush(); }
         function onActiveProfileChanged() {
             if (!root.opened || root._profileId === AppController.activeProfileId) return;
+            root._leavePlace();
             root._resetEdits();
             root._clearCards();
             root.taskId = "";
@@ -1508,6 +1673,8 @@ FocusScope {
     property bool _caretPending: false
     on_ActiveTextChanged: {
         root._caretPending = false;
+        if (root._activeText) root._visit(root._activeText === commentDraft.editor ? "comments"
+            : root._activeText === personalNotes.editor ? "notes" : root._activeText === body.editor ? "body" : "desc");
         if (root._activeText === commentDraft.editor) root.revealInput(commentDraft.editor);
         if (root._activeText === personalNotes.editor || root._activeText === body.editor) {
             root._notesLast = root._activeText === personalNotes.editor;
@@ -1531,6 +1698,11 @@ FocusScope {
     Connections {
         target: root._activeText
         function onCursorRectangleChanged() { root._requestCaret(); }
+        function onCursorPositionChanged() {
+            if (root._activeText && root._activeText.activeFocus)
+                root._visit(root._activeText === commentDraft.editor ? "comments"
+                    : root._activeText === personalNotes.editor ? "notes" : root._activeText === body.editor ? "body" : "desc");
+        }
     }
 
     // The one scroll of the text column.
@@ -1729,6 +1901,9 @@ FocusScope {
         }
         readonly property string sourceAddress: String(root._ticket.url || root.task.externalUrl || "")
         readonly property string externalUrl: root._connection.noSource ? "" : sourceAddress
+        readonly property bool shortcutsFit: navRow.width >= Theme.px(partOfT.visible ? 615 : 464)
+        readonly property bool namedShortcuts: navRow.width >= Theme.px(partOfT.visible ? 1020 : 830)
+        readonly property bool ticketDiscussion: commentsSection.visible && (!commentsSection.sameReview || commentDraft._shown)
         Rectangle { anchors.bottom: parent.bottom; x: navRow.x; width: navRow.width; height: 1; color: Theme.border }
         RowLayout {
             id: navRow
@@ -1913,11 +2088,41 @@ FocusScope {
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsXs
             }
+            // Stable positions, even as the last edit is saved. The footer
+            // already jumps to outstanding steps.
+            HeadButton {
+                objectName: "task-doc-jump-top"
+                visible: sheetHeader.shortcutsFit && docScroll.contentY > titleField.height + Theme.sp3xl
+                icon: "arrow-up"
+                iconOnly: true
+                text: I18n.t("work.jumpTop")
+                onActivated: { root.focusDocument(); root._scrollTo(0); root._visit("top"); }
+            }
+            HeadButton {
+                objectName: "task-doc-jump-note"
+                visible: sheetHeader.shortcutsFit
+                icon: "notebook"
+                iconOnly: !sheetHeader.namedShortcuts
+                text: I18n.t("work.jumpNote")
+                tip: I18n.t("work.jumpNoteTip")
+                onActivated: root._jumpNotes()
+            }
+            HeadButton {
+                id: jumpDiscussion
+                objectName: "task-doc-jump-comment"
+                visible: sheetHeader.shortcutsFit && sheetHeader.ticketDiscussion
+                readonly property bool pending: !!commentDraft._stored || commentDraft._dirty
+                icon: pending ? "pen" : "message"
+                iconOnly: !sheetHeader.namedShortcuts
+                text: I18n.t(pending ? "work.jumpDraft" : "work.jumpReply")
+                tip: I18n.t(pending ? "work.comment" : "work.jumpReplyTip")
+                onActivated: root._jumpComment(pending)
+            }
             HeadButton {
                 id: historyButton
                 objectName: "task-doc-show-history"
                 visible: root._sideShown && root._historyRows.length > 0
-                iconOnly: sheetRow.width < Theme.px(920)
+                iconOnly: true
                 icon: "clock"
                 text: I18n.t("taskdoc.history")
                 onActivated: {
@@ -1975,6 +2180,15 @@ FocusScope {
             Layout.fillHeight: true
             spacing: 0
 
+            WorkChanges {
+                objectName: "task-doc-updates"
+                Layout.fillWidth: true
+                Layout.leftMargin: root._padX
+                Layout.rightMargin: root._padX
+                Layout.topMargin: Theme.spXs
+                updates: root._updates
+                onFollow: change => root.followChange(change)
+            }
             // A pull changed the text while you were in it: said quietly.
             Text {
                 objectName: "task-doc-changed"
@@ -2062,7 +2276,9 @@ FocusScope {
                         root._caretPending = false;
                         root._jumpTarget = null;
                     }
+                    onMovementEnded: root._visit("")
                     onContentYChanged: {
+                        if (docScroll.moving) root._visit("");
                         if (!root._jumpTarget) return;
                         // A shorter document can clamp contentY before the
                         // new section positions arrive. Keep that jump.
@@ -2377,6 +2593,14 @@ FocusScope {
                                 onCommitted: (text) => { if (String(text) !== remindChip.value) AppController.setTaskReminder(root.taskId, text); }
                             }
                             PropertyChip {
+                                objectName: "task-doc-first-step"
+                                visible: root._exists && !checklist._shown && !root._done && !root._unfinished
+                                add: true
+                                value: I18n.t("work.step")
+                                hint: I18n.t("local.checklist.add")
+                                onClicked: root.startPlan()
+                            }
+                            PropertyChip {
                                 id: addChip
                                 objectName: "task-doc-add"
                                 add: true
@@ -2388,7 +2612,7 @@ FocusScope {
                         // Keep the entry outside the collapsed metadata at laptop widths.
                         ColumnLayout {
                             id: reviewNarrow
-                            visible: !root._sideShown && threadsPanel.liveReview
+                            visible: !root._sideShown && (threadsPanel.liveReview || relations.reviews.length > 0)
                             Layout.fillWidth: true
                             Layout.topMargin: Theme.spLg
                         }
@@ -3223,6 +3447,7 @@ FocusScope {
                             target: body
                         }
                         Item {
+                            id: localDescription
                             visible: !root._isTicket
                             Layout.fillWidth: true
                             Layout.topMargin: Theme.spXl
@@ -3248,6 +3473,7 @@ FocusScope {
                             spacing: Theme.spLg
                             TaskLocalChecklist {
                                 id: checklist
+                                onStepVisited: root._visit("steps")
                                 onRevealRequested: item => root.revealInput(item)
                                 Layout.fillWidth: true
                                 taskId: root.taskId
@@ -3267,6 +3493,7 @@ FocusScope {
 
                         SectionDivider { visible: root._isTicket }
                         ColumnLayout {
+                            id: myNotesSection
                             objectName: "task-doc-mynotes"
                             Layout.fillWidth: true
                             spacing: 0
@@ -3486,6 +3713,7 @@ FocusScope {
                 Flickable {
                     id: sideScroll
                     objectName: "task-doc-side-scroll"
+                    onMovementEnded: root._visit(root._workSection)
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     contentWidth: width
@@ -3544,7 +3772,7 @@ FocusScope {
 
             ColumnLayout {
                 id: reviewSide
-                visible: root._sideShown && threadsPanel.liveReview
+                visible: root._sideShown && (threadsPanel.liveReview || relations.reviews.length > 0)
                 Layout.fillWidth: true
                 Layout.bottomMargin: Theme.sp2xl
                 ReviewEntry {
@@ -3561,6 +3789,16 @@ FocusScope {
                     cached: taskCi.cached
                     ciHint: [root._ciWords, root._ciWhen, taskCi.checkedLabel].filter(Boolean).join(" · ")
                     onRequested: section => threadsPanel.inspect("", section === "ci", section === "conversation")
+                    onDraftRequested: point => threadsPanel.continueReview(point)
+                }
+                RelatedReviews {
+                    id: relatedReviews
+                    parent: root._sideShown ? reviewSide : reviewNarrow
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    taskId: root.taskId
+                    reviews: relations.reviews
+                    onOpenTask: id => root.openOther(id)
                 }
             }
 
@@ -3699,7 +3937,8 @@ FocusScope {
                 // and their logs, on demand.
                 Text {
                     objectName: "task-ci-coverage"
-                    visible: !threadsPanel.liveReview && !!root.task.branch && root._prNumber <= 0 && !root._ciState && !taskCi.targetKey
+                    visible: !threadsPanel.liveReview && !relations.reviews.length && !!root.task.branch
+                        && root._prNumber <= 0 && !root._ciState && !taskCi.targetKey
                     Layout.fillWidth: true
                     text: I18n.t("ci.branchOnly")
                     textFormat: Text.PlainText
@@ -3809,6 +4048,7 @@ FocusScope {
             // Links drawn by hand (APP-240): only while there are any.
             TaskRelations {
                 id: relations
+                groupReviews: !root._ticket.review && !threadsPanel.liveReview
                 localCopy: !!root._connection.missing
                 Layout.fillWidth: true
                 Layout.bottomMargin: Theme.sp3xl
@@ -3990,6 +4230,24 @@ FocusScope {
         }
         function current() {
             return root._exists && task === root.taskId && profile === AppController.activeProfileId;
+        }
+        AppMenuItem {
+            visible: !sheetHeader.shortcutsFit
+            height: visible ? implicitHeight : 0
+            text: I18n.t("work.jumpNoteTip")
+            onTriggered: if (actionsMenu.current()) root._jumpNotes()
+        }
+        AppMenuItem {
+            visible: !sheetHeader.shortcutsFit && sheetHeader.ticketDiscussion
+            height: visible ? implicitHeight : 0
+            text: jumpDiscussion.tip
+            onTriggered: if (actionsMenu.current()) root._jumpComment(jumpDiscussion.pending)
+        }
+        AppMenuItem {
+            visible: !sheetHeader.shortcutsFit && docScroll.contentY > Theme.sp3xl
+            height: visible ? implicitHeight : 0
+            text: I18n.t("work.jumpTop")
+            onTriggered: if (actionsMenu.current()) { root.focusDocument(); root._scrollTo(0); root._visit("top"); }
         }
         AppMenuItem {
             visible: root._isTicket && !!sheetHeader.externalUrl && !externalButton.visible
@@ -4231,6 +4489,7 @@ FocusScope {
         rich: true
         onEdited: if (!root._loading) {
             dirty = rawText !== savedText;
+            if (dirty) root._visit(textArea === personalNotes ? "notes" : "body");
             saveTimer.restart();
         }
         onEscaped: root.close()
@@ -4390,23 +4649,6 @@ FocusScope {
     }
 
     // "Читать целиком · ещё 2 экрана ↓": a button that is only its words.
-    component QuietButton: Text {
-        id: qb
-        property string areaName: ""
-        signal activated()
-        color: qbCA.hovered || qbCA.keyboardFocused ? Theme.text : Theme.textMuted
-        font.family: Theme.fontUi
-        font.pixelSize: Theme.fsSm
-        font.underline: qbCA.hovered
-        ClickArea {
-            id: qbCA
-            objectName: qb.areaName
-            label: qb.text
-            showTip: false
-            onActivated: qb.activated()
-        }
-    }
-
     // A dashed hairline ("Конец описания") painted once on Canvas.
     component DashedRule: Canvas {
         id: dr
@@ -4615,12 +4857,21 @@ FocusScope {
     }
 
     component RemainingSteps: QuietButton {
+        readonly property var previous: WorkContext.savedStep(checklist.items, root._returnMark)
+        readonly property var nextStep: previous || checklist.items.find(t => !t.done) || null
+        readonly property bool inView: beforeNotes.visible && beforeNotes.y >= docScroll.contentY
+            && beforeNotes.y + beforeNotes.height <= docScroll.contentY + docScroll.height
+        readonly property string counter: I18n.count(root._unfinished, "taskdoc.stepsLeft")
         Layout.alignment: Qt.AlignHCenter
         Layout.topMargin: Theme.spSm
+        Layout.maximumWidth: root._sideShown ? root._sideW - 2 * root._sideInset : root._lineWidth
         verticalAlignment: Text.AlignVCenter
         Layout.minimumHeight: Theme.px(26)
-        text: I18n.count(root._unfinished, "taskdoc.stepsLeft")
-        onActivated: root.showUnfinished()
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        text: !inView && nextStep ? I18n.t("work.next").arg(nextStep.text) : counter
+        actionTip: [counter, nextStep ? nextStep.text : I18n.t("work.jumpStepsTip")].join(" · ")
+        onActivated: root._jumpSteps(!!previous)
     }
     component PublishHint: Text {
         visible: root._confirmStatus

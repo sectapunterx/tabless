@@ -177,6 +177,11 @@ given one.
 
 ## Search and commands
 
+Open **Search and commands** and press `Enter` on a **Continue** result
+to resume an edit. Type `drafts` or `черновики` to find unfinished replies
+and quick captures in the active profile. Use `has:draft` to filter tasks
+with drafts. Opening a result never sends a reply.
+
 `Ctrl+K` opens it, `Ctrl+K` again closes it. What you type is read in the
 language quick capture speaks: `p0` … `p3` priority, `until fri` / `до пт`
 a due date, `#label`, a column by the start of a word (`block`, `заблок`),

@@ -128,7 +128,13 @@ Item {
                 if (hit.line >= 0) {
                     root._consumeJumpSyncDoc();
                     root._jumpToOffset(mdDocument.positionForLine(hit.line), hit);
-                } else root.takeFocus();
+                } else if (hit.resume) {
+                    // Entering an already loaded view can have focused the
+                    // editor before the explicit request reached this view.
+                    root._restoreCaret();
+                    root._focusEditor(true);
+                }
+                else root.takeFocus();
             }
         }
         if (root.requestedHit === hit) root.jumpConsumed();
@@ -1108,24 +1114,51 @@ Item {
         altHintDelay.stop();
         root._altHeld = false;
     }
+    // Saving a note or moving the caret is activity. Rendering a new preview,
+    // changing profiles or an external file refresh is not.
+    property bool _workedInNote: false
+    function _noteActivity() {
+        if (root._reloading || !root.visible || !root._noteShown || !root._loadedOnce
+                || root._loadedProfileId !== AppController.activeProfileId || root._loadedNoteId !== AppController.activeNoteId) return;
+        root._workedInNote = true;
+        rememberNote.restart();
+    }
+    Timer { id: rememberNote; interval: 450; onTriggered: root._rememberCaret() }
     function _rememberCaret() {
+        rememberNote.stop();
+        const promote = root._workedInNote;
+        root._workedInNote = false;
         if (!root._loadedNoteId || !root._loadedProfileId) return;
         const blocks = root.viewMode === "live";
         const key = JSON.stringify([root._loadedProfileId, root._loadedNoteId, blocks]);
         if (blocks) {
             const mark = liveEditor.caretMark();
-            if (mark) root._caretByNote[key] = mark;
-            return;
+            if (!mark) return;
+            root._caretByNote[key] = mark;
+        } else {
+            if (!root._noteShown) return;
+            const anchor = editor.cursorPosition === editor.selectionStart ? editor.selectionEnd : editor.selectionStart;
+            root._caretByNote[key] = Object.assign(WorkContext.caret(editor), { anchor:anchor, y:notesScroll.contentY,
+                selected: anchor === editor.cursorPosition ? "" : Qt.md5(editor.selectedText) });
         }
-        if (!root._noteShown) return;
-        const anchor = editor.cursorPosition === editor.selectionStart ? editor.selectionEnd : editor.selectionStart;
-        root._caretByNote[key] = { anchor: anchor, caret: editor.cursorPosition, y: notesScroll.contentY,
-            selected: anchor === editor.cursorPosition ? "" : Qt.md5(editor.selectedText) };
+        if (!promote || root._loadedProfileId !== AppController.activeProfileId || root._loadedNoteId !== AppController.activeNoteId) return;
+        const ref = WorkContext.history.identify("note", root._loadedNoteId);
+        WorkContext.history.remember(ref, Object.assign({blocks:blocks}, root._caretByNote[key]));
     }
     function _restoreCaret() {
         const blocks = root.viewMode === "live";
         const key = JSON.stringify([AppController.activeProfileId, AppController.activeNoteId, blocks]);
-        const pos = root._caretByNote[key];
+        let pos = root._caretByNote[key];
+        if (!pos) {
+            const saved = WorkContext.history.read("note", AppController.activeNoteId).position;
+            if (!saved || !!saved.blocks !== blocks) return false;
+            if (!blocks) {
+                if (!root._noteShown || !WorkContext.restoreCaret(editor, saved)) return false;
+                notesScroll.contentY = Math.max(0, Math.min(saved.y || 0, notesScroll.contentHeight - notesScroll.height));
+                return true;
+            }
+            pos = saved;
+        }
         if (!pos) return false;
         if (blocks) return liveEditor.restoreCaret(pos);
         if (!root._noteShown) return false;
@@ -2525,11 +2558,15 @@ Item {
                         background: Item {}
                         onTextChanged: {
                             root._scheduleSave();
-                            if (editor.activeFocus) root._detectAutocomplete();
+                            if (editor.activeFocus) {
+                                root._noteActivity();
+                                root._detectAutocomplete();
+                            }
                             referencesTimer.restart();
                             linksTimer.restart();
                         }
                         onCursorPositionChanged: if (editor.activeFocus && !root._reloading) {
+                            root._noteActivity();
                             Qt.callLater(root._revealNoteCaret);
                             root._detectAutocomplete();
                         }
@@ -2818,8 +2855,18 @@ Item {
                 // @ # [[ in the open block (KNOW-8).
                 Connections {
                     target: liveEditor.editor
-                    function onTextChanged() { if (liveEditor.editor.activeFocus) root._detectAutocomplete(liveEditor.editor) }
-                    function onCursorPositionChanged() { if (liveEditor.editor.activeFocus) root._detectAutocomplete(liveEditor.editor) }
+                    function onTextChanged() {
+                        if (liveEditor.editor.activeFocus) {
+                            root._noteActivity();
+                            root._detectAutocomplete(liveEditor.editor);
+                        }
+                    }
+                    function onCursorPositionChanged() {
+                        if (liveEditor.editor.activeFocus) {
+                            root._noteActivity();
+                            root._detectAutocomplete(liveEditor.editor);
+                        }
+                    }
                     function onActiveFocusChanged() { if (!liveEditor.editor.activeFocus && root._acField === liveEditor.editor) root._hideAutocomplete() }
                 }
 
@@ -3860,6 +3907,7 @@ Item {
     Connections {
         target: Qt.application
         function onAboutToQuit() {
+            if (root._workedInNote) root._rememberCaret();
             root._flushPending();
             AppController.flushSave();
         }

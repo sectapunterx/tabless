@@ -217,7 +217,29 @@ TestCase {
             const embedded = findChild(pop, "task-ci");
             verify(embedded && embedded.visible && embedded.inspectFailure);
             compare(embedded.runKey, first);
-            embedded.inspectedRun = first;
+            verify(!!p.ci.runAddress && p.ci.runAddress !== AppController.ciOf(ids.two).runAddress);
+            const failed = [{id:"inaccessible",name:"no details",hasLog:false}];
+            for (let i=1; i<=14; ++i)
+                failed.push({id:String(i), name:"test" + i, hasLog:false, summary:"failed check " + i});
+            AppController.ciJobsLoaded(ids.one, failed, "");
+            tryCompare(embedded, "logJob", "1");
+            compare(p.logJob, ""); // no automatic reads on the card
+            embedded.openLog(failed[1]);
+            embedded.inspectFailureLog();
+            compare(embedded.logJob, ""); // stay folded
+            embedded.showPage(embedded.jobsPerPage);
+            embedded.openLog(failed[13]);
+            const place = embedded.readingPlace();
+            verify(!!place.run && !!place.job && place.job !== "13");
+            embedded._reset();
+            embedded.restoreReading(place);
+            AppController.ciJobsLoaded(ids.one, failed, "");
+            tryCompare(embedded, "logJob", "13");
+            compare(embedded.firstJob, embedded.jobsPerPage);
+            embedded._reset();
+            embedded.restoreReading({run:"another attempt",job:place.job});
+            AppController.ciJobsLoaded(ids.one, failed, "");
+            tryCompare(embedded, "logJob", "1");
             settings.clear();
             findChild(embedded, "task-ci-access-settings").clicked();
             compare(settings.count, 1);

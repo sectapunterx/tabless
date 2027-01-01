@@ -86,6 +86,22 @@ For a single item, open **Search and commands** (`Ctrl+K`), type `Review login`
 and check the profile before opening the result. To change profiles, press
 `F1` and look for **Switch profile**.
 
+## Pick up where you left off
+
+Open a task and choose **Note** to write down a test result. Close the task,
+press `Ctrl+K` and choose **Resume task note**. If the text still matches,
+you can continue typing at the same spot.
+
+For a thought that can wait, press `Ctrl+Shift+N`, type it and press `Esc`.
+The draft is in **Notes**. Choose the suggested task only if you want to
+link it. Press `Ctrl+Enter` when you want to save the entry.
+
+If you opened a linked review from an issue, **Resume reply** returns to
+the discussion with the issue underneath. A changed revision can take you
+to the saved draft instead. Check the new code before posting. **Since
+your last visit** uses changes Tabless has already received. A disconnected
+tracker can still have newer information.
+
 ## Finish the day
 
 - On the Board, select the review and press `Ctrl+T` to start or stop its timer.

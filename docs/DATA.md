@@ -29,6 +29,13 @@ the attachment store. Treat the whole folder as private. Standard release
 builds keep new sign-in credentials in the
 [system keychain](INTEGRATIONS.md#where-secrets-live).
 
+`work-places.ini` remembers up to 64 places per profile on this device.
+It stores item IDs, positions, timestamps and fingerprints used to check
+whether a document, review or build has changed. It does not contain a
+second copy of note text, replies, diffs or logs. With Tabless closed,
+removing this file clears these shortcuts and the comparison with your
+last visit. Your documents, drafts and review reading history stay intact.
+
 For a complete local copy, quit Tabless, including its tray process, and
 back up the entire data folder. Separately back up original Markdown files
 and repositories outside it. You may need to sign in again on another

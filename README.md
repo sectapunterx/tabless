@@ -33,7 +33,7 @@ You still need to send two requests in parallel. Put that step on **PAY-211**.
 It’s right there on the board when you get back.
 
 - **Make room for the fix.** Block 45 minutes on your calendar. Move the block if a meeting runs over. The ticket’s due date stays put.
-- **Resume a review.** Save a reply before the call. Search Tasks for `has:draft` to find it again, check the thread and decide when to send it.
+- **Resume a review.** Leave a reply half written before a call. Pick **Resume reply** on **Today** to get back to the conversation. Check the code and decide when to send it.
 - **Keep your plan personal.** Move a card or add a private checklist. Tracker connections start read-only. You choose which actions to enable and confirm changes before they go out.
 
 [See Today](docs/assets/img/readme/today.png) · [Open the task](docs/assets/img/readme/task.png) · [Read the investigation notes](docs/assets/img/readme/knowledge.png)

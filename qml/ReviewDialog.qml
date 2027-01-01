@@ -113,7 +113,7 @@ QQC.Popup {
     }
     readonly property var waits: root.visible && root.taskId && AppController.mrThreadsRevision >= 0
         ? AppController.mrThreadsOf(root.taskId) : []
-    readonly property string source: [target.project, target.ref].filter(Boolean).join(" ")
+    readonly property string source: WorkContext.reviewKey(root.target)
     // A confirmation must identify both the repository and the instance.
     // The full path remains available from the header and in Details.
     readonly property string sendTo: [
@@ -252,6 +252,107 @@ QQC.Popup {
     // A permission change may rebuild the provider. Resume only the same
     // account, profile and review, obtaining a fresh key for all operations.
     property var returning: null
+    property string originTask: ""
+    property string _origin: ""
+    property var _workRef: null
+    property var _resumeDraft: null
+    property bool _parkedDraft: false
+    property string _readDiscussion: ""
+    // ReviewReading owns file/page/row. Keep only the route and the caret
+    // here, so a branch switch and a restart use the same validated path.
+    function keepWork() {
+        rememberWork.stop();
+        if (!root._workRef || root._parkedDraft || !root.visible || root.comparing || root.localOnly || root.moved
+                || !root.openedAddress || root.target.key !== root.targetKey || root.target.returnAddress !== root.openedAddress) return;
+        const selected = root.draftsOpen ? root.saved : null;
+        const hasDraft = !root.ciOpen && (selected ? !!selected.body && !selected.localKey : !!draft.text.trim() && (root.line || root.editing));
+        if (root.busy && !hasDraft && !root.ciOpen) return;
+        const pos = {
+            section:root.ciOpen ? "ci" : root.draftsOpen ? "drafts" : root.inThread ? "discussion" : "files",
+            review:WorkContext.hash(root.openedAddress), head:WorkContext.hash(root.head || root.target.head), origin:root._origin,
+            discussion:WorkContext.hash(selected ? selected.thread : root.threadId || root.lineDiscussion || (root.inThread ? root._readDiscussion : "")),
+            inThread:root.inThread, fromCode:root.backToCode, composing:root.composing, draft:hasDraft
+        };
+        if (root.backToCode && root.file.path) {
+            pos.file = WorkContext.hash(root.file.path);
+            pos.base = WorkContext.hash(JSON.stringify([root.version.base, root.version.start, root.version.target]));
+            pos.page = root.filePage;
+            pos.y = fileView.offset;
+        }
+        if (hasDraft && !selected) Object.assign(pos, WorkContext.caret(draft));
+        if (root.ciOpen && ciView.panel) Object.assign(pos, ciView.panel.readingPlace());
+        WorkContext.history.remember(root._workRef, pos);
+    }
+    Timer { id: rememberWork; interval: 550; onTriggered: { root.saveReading(); root.keepWork(); } }
+    function saveLocation() {
+        if (!root.visible || !root._workRef) return;
+        root.finishInput();
+        root.saveReading();
+        root.keepWork();
+    }
+    Connections {
+        target: Qt.application
+        function onAboutToQuit() { root.saveLocation(); }
+    }
+    function continueWork(point) {
+        if (!WorkContext.current(point)) return;
+        const id = point.ref.id, mark = point.ref.position || {};
+        const target = AppController.reviewTarget(id);
+        const drafts = target.draftCount ? AppController.reviewDraftsForTarget(id, target.key) : [];
+        const saved = drafts.find(row => !row.localKey && WorkContext.hash(row.thread) === point.discussion);
+        const wantsReply = point.action === "reply";
+        const thread = point.action === "discussion" || (wantsReply && saved && !saved.path && saved.thread)
+            ? AppController.reviewConversations(id).find(row => WorkContext.hash(row.id) === point.discussion) : null;
+        const unsafe = wantsReply && (!saved || saved.uncertain || target.moved || saved.head !== target.head
+            || (saved.thread && !saved.path && !thread));
+        if (wantsReply && !saved && !drafts.length) { AppController.showToast(I18n.t("work.changed")); return; }
+        if (point.action === "drafts" || unsafe) {
+            root.start(id, "", false, false);
+            if (root.visible) root.showDrafts(saved ? saved.thread : "");
+            return;
+        }
+        if (point.action === "ci") {
+            root.start(id, "", true, false);
+            if (ciView.panel) ciView.panel.restoreReading(mark);
+            return;
+        }
+        if (point.action === "discussion" && !thread) {
+            root.start(id, "", false, true);
+            if (point.discussion) root.feedback = I18n.t("review.missingThread");
+            return;
+        }
+        if (thread && mark.fromCode && mark.file && mark.head && mark.head === WorkContext.hash(target.head)) {
+            root.start(id, "", false, false);
+            if (!root.visible) return;
+            root.returning = { head:target.head, address:target.returnAddress, file:mark.file, base:mark.base, page:mark.page,
+                               lineDiscussion:thread.id, composing:wantsReply, offset:mark.y || 0 };
+            if (wantsReply) root._resumeDraft = { thread:saved.thread, head:saved.head, position:mark };
+            return;
+        }
+        root.start(id, thread ? thread.id : "", false, !!thread);
+        if (!root.visible) return;
+        if (wantsReply) {
+            root._resumeDraft = { thread:saved.thread, head:saved.head, position:mark };
+            if (saved.path) {
+                root.showDrafts(saved.thread);
+                root.jumpToDraft = saved.thread;
+            } else root.editHere();
+        }
+    }
+    function restoreDraftCaret() {
+        const saved = root._resumeDraft;
+        if (!saved || !root.visible || root.busy || root.draftsOpen || root.returning || root.afterPage || !root.head) return;
+        root._resumeDraft = null;
+        if (saved.thread !== root.threadId || saved.head !== root.head || root.moved || root.oldDraft) {
+            root.showDrafts(saved.thread);
+            root.feedback = I18n.t("work.moved");
+            return;
+        }
+        if (draft.enabled && draft.visible && draft.text.length) {
+            if (!WorkContext.restoreCaret(draft, saved.position)) draft.cursorPosition = draft.length;
+            draft.forceActiveFocus(Qt.TabFocusReason);
+        }
+    }
     readonly property var hostWindow: root.contentItem.Window.window
     function openAccess() {
         if (root.comparing || root.moved || root.localOnly || root.ciOpen || draftBox.blocked) return;
@@ -288,8 +389,15 @@ QQC.Popup {
             root.load(point.page);
             return;
         }
-        const index = root.files.findIndex(f => f.path === point.path);
-        if (index < 0) return;
+        const index = root.files.findIndex(f => point.file ? WorkContext.hash(f.path) === point.file : f.path === point.path);
+        if (index < 0 || (point.base && point.base !== WorkContext.hash(JSON.stringify([root.version.base, root.version.start, root.version.target])))) {
+            if (point.lineDiscussion) {
+                root.showSection("conversation");
+                if (root.discussions.some(t => t.id === point.lineDiscussion)) root.chooseThread(point.lineDiscussion);
+                root.feedback = I18n.t("review.missingSource");
+            }
+            return;
+        }
         root.fileIndex = index;
         root.chooseFile();
         if (point.lineDiscussion) {
@@ -315,6 +423,11 @@ QQC.Popup {
         Qt.callLater(() => fileView.scrollTo(point.offset));
     }
     function start(id, addressedThread, showCi, showThreads) {
+        rememberWork.stop();
+        root._parkedDraft = false;
+        root._readDiscussion = "";
+        root._resumeDraft = null;
+        root._workRef = null;
         root.expanded = false;
         fileList.folded = new Set();
         versions.clear();
@@ -328,6 +441,8 @@ QQC.Popup {
         root.anchoredRow = -1;
         root.localOnly = local;
         root.taskId = id;
+        root._workRef = WorkContext.history.identify("review", id);
+        root._origin = root.originTask ? WorkContext.history.identify("task", root.originTask).address || "" : "";
         root.openedAddress = String(target.returnAddress || "");
         root.hadWriteAccess = !!target.canComment || !!target.canReview;
         root.targetKey = target.key;
@@ -570,6 +685,8 @@ QQC.Popup {
         root.openLineNote(item.note);
     }
     function showSection(name) {
+        root._resumeDraft = null;
+        root._parkedDraft = false;
         versions.cancel();
         root.leaveComparison(false);
         root.finishInput();
@@ -611,7 +728,10 @@ QQC.Popup {
     // The model coalesces changes and may clear reviewBusy one turn after
     // delivering a page. Resume only once the same review is interactive.
     property var afterPage: null
-    onBusyChanged: if (!busy && afterPage) Qt.callLater(applyNavigation)
+    onBusyChanged: if (!busy) {
+        if (afterPage) Qt.callLater(applyNavigation);
+        if (root._resumeDraft) Qt.callLater(root.restoreDraftCaret);
+    }
     function applyNavigation() {
         const nav = root.afterPage;
         if (root.busy || !nav) return;
@@ -632,8 +752,14 @@ QQC.Popup {
             else root.feedback = I18n.t("review.missingSource");
         }
         if (nav.resume) root.restoreFile(nav.resume);
-        if (nav.jump && root.draftsOpen && nav.jump === root.saved.thread && root.original && root.original.kind === "line")
-            root.openOriginal();
+        if (nav.jump && root.draftsOpen && nav.jump === root.saved.thread) {
+            if (root.original && (root.original.kind === "line" || root.original.kind === "page")) root.openOriginal();
+            else if (root._resumeDraft) {
+                root._resumeDraft = null;
+                root.feedback = I18n.t("work.moved");
+            }
+        }
+        if (root._resumeDraft) Qt.callLater(root.restoreDraftCaret);
     }
     property bool extending: false
     property string requestedThread: ""
@@ -731,6 +857,7 @@ QQC.Popup {
             .filter(Boolean).join(" · ");
     }
     function showDrafts(thread) {
+        root._parkedDraft = false;
         versions.cancel();
         root.leaveComparison(false);
         root.finishInput();
@@ -792,8 +919,10 @@ QQC.Popup {
     }
     function lineInFiles(item) {
         if (item.head !== root.head) return null;
+        if (["base", "start", "target"].some(key => item[key] && item[key] !== root.version[key])) return null;
         const index = root.files.findIndex(f => f.path === item.path);
         if (index < 0) return item.page > 0 && item.page !== root.version.page ? {kind:"page"} : null;
+        if (item.oldPath && item.oldPath !== (root.files[index].oldPath || item.path)) return null;
         const lines = root.fileRows(index);
         const row = lines.anchor(item.side, item.line);
         if (row < 0 || lines.row(row).side !== item.side) return null;
@@ -846,6 +975,7 @@ QQC.Popup {
     }
     property string lastThread: ""
     function chooseFile() {
+        root._parkedDraft = false;
         root.lineDiscussion = "";
         if (root.comparing) {
             root.anchoredRow = -1;
@@ -866,6 +996,8 @@ QQC.Popup {
         root.restoreReading();
     }
     function chooseThread(id) {
+        root._parkedDraft = false;
+        root._readDiscussion = id || "";
         root.saveReading();
         if (id && id !== root.lineDiscussion) root.lineDiscussion = "";
         root.pickingFile = false;
@@ -879,6 +1011,7 @@ QQC.Popup {
         if (id) notes.locate(id);
     }
     function editHere() {
+        root._parkedDraft = false;
         root.composing = true;
         root.composerFocus = true;
         if (!root.head && !root.busy && !root.localOnly) root.load(1);
@@ -891,6 +1024,12 @@ QQC.Popup {
         }
     }
     function collapseComposer() {
+        // Esc closes the editor before the review. The second Esc must
+        // not replace an unfinished reply with the top of the file list.
+        root.finishInput();
+        const keep = !!draft.text.trim() && (root.composing || root.line);
+        if (keep) root.keepWork();
+        root._resumeDraft = null;
         root.composerFocus = false;
         if (root.inThread) {
             root.chooseThread("");
@@ -902,6 +1041,7 @@ QQC.Popup {
             root.restore("");
             fileView.focusCode();
         }
+        root._parkedDraft = keep;
     }
     function locateFile(thread) {
         if (root.busy || root.moved) return;
@@ -978,8 +1118,11 @@ QQC.Popup {
         confirmation.open();
     }
 
-    onAboutToHide: { root.finishInput(); root.saveReading(); }
+    onAboutToHide: root.saveLocation()
     onClosed: {
+        rememberWork.stop();
+        root._resumeDraft = null;
+        root._workRef = null;
         versions.clear();
         root.liveReview = null;
         root.sentDecision = "";
@@ -1073,6 +1216,8 @@ QQC.Popup {
     Connections {
         target: AppController
         enabled: root.visible
+        function onAboutToChangeActiveNote() { root.saveLocation(); }
+        function onFlushEditorsRequested() { root.saveLocation(); }
         function onActiveProfileChanged() { root.close(); }
         function onReviewHistoryReady(id: string, key: string, thread: string, last: string, before: string,
                                       history: var, error: string) {
@@ -2126,6 +2271,16 @@ QQC.Popup {
                         }
                         ReviewFeed {
                             id: notes
+                            onMovementEnded: {
+                                if (root.threadId || root.backToCode) return;
+                                const at = notes.indexAt(notes.width / 2, notes.contentY + Theme.spLg);
+                                const topic = notes.ordered[at];
+                                if (topic) {
+                                    root._readDiscussion = topic.id;
+                                    root._parkedDraft = false;
+                                    rememberWork.restart();
+                                }
+                            }
                             function focusAtSelection() {
                                 if (visible) notes.forceActiveFocus(Qt.TabFocusReason);
                             }
@@ -2201,7 +2356,7 @@ QQC.Popup {
             QQC.ScrollView {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(Theme.px(100), Math.max(Theme.px(56),
-                                         (root.shortFeed ? QQC.Overlay.overlay.height : root.height) * 0.14))
+                                         (root.shortFeed && QQC.Overlay.overlay ? QQC.Overlay.overlay.height : root.height) * 0.14))
                 visible: root.editing && (!root.inThread || root.thread.reply === true || root.general || draft.text.length > 0)
                 clip: true
                 QQC.TextArea {
@@ -2240,7 +2395,11 @@ QQC.Popup {
                         radius: Theme.radiusMd
                     }
                     readOnly: root.lineUnconfirmed
-                    onTextChanged: root.storeDraft()
+                    onTextChanged: {
+                        root.storeDraft();
+                        if (!root.restoring && root.visible && draft.activeFocus) rememberWork.restart();
+                    }
+                    onCursorPositionChanged: if (!root.restoring && root.visible && draft.activeFocus) rememberWork.restart()
                 }
             }
             Caption {

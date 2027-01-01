@@ -232,6 +232,7 @@ qt_add_library(heap_core STATIC
     src/local/Sessions.cpp
     src/CodeHighlighter.cpp
     src/ReviewIndex.cpp
+    src/WorkHistory.cpp
     src/chrono/ChronoTokenizer.cpp
     src/chrono/ChronoLocale_en.cpp
     src/chrono/ChronoLocale_ru.cpp
@@ -456,6 +457,7 @@ set_source_files_properties(qml/I18n.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 set_source_files_properties(qml/IntegrationActivity.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 set_source_files_properties(qml/Workspace.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 set_source_files_properties(qml/TaskTimer.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+set_source_files_properties(qml/WorkContext.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
 # These scripts use the context of their explicit importers (for example
 # I18n, Theme and AppController). Exporting them in qmldir would evaluate
@@ -514,6 +516,8 @@ qt_add_qml_module(heap_core
         qml/CursorBar.qml
         qml/TextCaret.qml
         qml/TaskCiPanel.qml
+        qml/CiObservation.qml
+        qml/RelatedReviews.qml
         qml/ReviewDialog.qml
         qml/ReviewDrafts.qml
         qml/ReviewVersions.qml
@@ -766,6 +770,9 @@ qt_add_qml_module(heap_core
         qml/FocusState.qml
         qml/TimerSwitchDialog.qml
         qml/TaskTimer.qml
+        qml/WorkContext.qml
+        qml/WorkChanges.qml
+        qml/QuietButton.qml
         qml/FocusPillWindow.qml
         qml/QuickCaptureNotesPopup.qml
         qml/MentionAutocomplete.qml
@@ -802,6 +809,7 @@ qt_add_qml_module(heap_core
         src/SampleData.h
         src/CodeHighlighter.h
         src/ReviewIndex.h
+        src/WorkHistory.h
         src/capture/SpanHighlighter.h
         src/cal/EventClamp.h
         src/chrono/ChronoTypes.h

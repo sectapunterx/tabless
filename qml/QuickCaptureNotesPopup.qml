@@ -46,9 +46,22 @@ Popup {
     signal captured(string title, string body, string taskId, var receipt)
 
     readonly property bool hasText: editor.text.trim().length > 0
-    // The task the entry is attached to ("" = none): the one the git branch
-    // names by default, or one picked from the list.
+    // A branch or timer is a suggestion, not consent to file the note under
+    // a task. Freeze that suggestion while typing even when HEAD changes.
     property string attachId: ""
+    property var suggestion: null
+    property var _place: null
+    property var _savedCaret: null
+    property string _attachment: ""
+    property bool _changed: false
+    function _attach(id) {
+        root.attachId = id;
+        root._attachment = id ? WorkContext.history.identify("task", id).address || "" : "";
+        root._missingTask = !!id && !root._attachment;
+        root._changed = true;
+        if (root.hasText) draftTimer.restart();
+        editor.forceActiveFocus();
+    }
     // The label the note goes under (APP-320), written as its #tag.
     property string label: ""
     property bool forceNew: false
@@ -74,6 +87,7 @@ Popup {
     }
     Connections {
         target: AppController
+        function onAboutToChangeActiveNote() { if (root.visible) root._keepDraft(); }
         function onActiveProfileChanged() {
             if (root.visible && AppController.activeProfileId !== root._owner) root.close();
         }
@@ -97,7 +111,8 @@ Popup {
             root.close();
             return;
         }
-        if (root.attachId && !AppController.taskById(root.attachId).id) {
+        if (root.attachId && (!root._attachment ||
+            WorkContext.history.identify("task", root.attachId).address !== root._attachment)) {
             root._missingTask = true;
             editor.forceActiveFocus();
             return;
@@ -117,6 +132,7 @@ Popup {
         editor.text = "";
         draftTimer.stop();
         AppController.setQuickNoteDraft("", "", "", root._owner);
+        if (root._place) WorkContext.history.forget(root._place);
         root._owner = "";
         at.dismiss();
         root.close();
@@ -139,15 +155,25 @@ Popup {
     // stops, so a crash keeps it, and again on close.
     function _keepDraft() {
         draftTimer.stop();
-        if (root._owner) AppController.setQuickNoteDraft(editor.text, root.attachId, root.label,
+        if (!root._owner) return;
+        AppController.setQuickNoteDraft(editor.text, root.attachId, root.label,
             root._owner, root.forceNew, root._targetMoved ? root._originalTargetId : root._targetId);
+        if (!root._place || root._owner !== AppController.activeProfileId) return;
+        if (!root.hasText) WorkContext.history.forget(root._place);
+        else {
+            const pos = Object.assign(WorkContext.caret(editor), {textStamp:root._attachment});
+            WorkContext.history.remember(root._place, pos, root._changed || !root._savedCaret);
+            root._savedCaret = pos;
+        }
+        root._changed = false;
     }
     Timer {
         id: draftTimer
-        interval: 600
-        onTriggered: root._keepDraft()
+        interval: 230
+        onTriggered: if (!editor.inputMethodComposing) root._keepDraft()
     }
     onAboutToHide: {
+        if (editor.activeFocus && editor.inputMethodComposing) InputMethod.commit();
         at.dismiss();
         if (taskPicker.visible) taskPicker.close();
         if (destinationMenu.visible) destinationMenu.close();
@@ -157,6 +183,7 @@ Popup {
     }
     onAttachIdChanged: {
         root._missingTask = false;
+        root._attachment = root.attachId ? WorkContext.history.identify("task", root.attachId).address || "" : "";
         if (root.opened && root.hasText) draftTimer.restart();
     }
 
@@ -166,25 +193,33 @@ Popup {
     onAboutToShow: {
         AppController.perfMarkShown("capture-notes", contentItem);
         root._owner = AppController.activeProfileId;
+        root._place = WorkContext.history.identify("quick", "");
         // The stored draft is the one truth (the main window and the
         // capture window each have a popup): from an earlier open, this run
         // or one before a quit, with the task it was attached to.
         const draft = AppController.quickNoteDraft();
-        root._restored = !!draft.text;
         root.label = draft.label || "";
         root.forceNew = !!draft.forceNew;
         root._refreshTarget();
         root._originalTargetId = draft.targetId || "";
-        root._targetMoved = root._restored && !root.forceNew && draft.targetId !== undefined && draft.targetId !== root._targetId;
+        root._targetMoved = !!draft.text && !root.forceNew && draft.targetId !== undefined && draft.targetId !== root._targetId;
         labelBox.labels = [];
         editor.text = draft.text || "";
-        root.attachId = draft.text ? (draft.attachId || "") : (AppController.taskById(AppController.focusedTaskId || "").id || "");
-        root._missingTask = !!root.attachId && !AppController.taskById(root.attachId).id;
+        // A newly created window fires textChanged synchronously while
+        // setting the initial value. Only later edits dismiss this state.
+        root._restored = !!draft.text;
+        root._savedCaret = root._restored ? WorkContext.history.read("quick", "").position || null : null;
+        root.suggestion = WorkContext.suggestedTask();
+        root.attachId = draft.text ? (draft.attachId || "") : "";
+        root._attachment = root.attachId && root._savedCaret && root._savedCaret.textStamp
+            ? root._savedCaret.textStamp : root.attachId ? WorkContext.history.identify("task", root.attachId).address || "" : "";
+        root._missingTask = !!root.attachId && (!root._attachment || root._attachment !== WorkContext.history.identify("task", root.attachId).address);
+        root._changed = false;
         draftTimer.stop();
         at.dismiss();
     }
     onOpened: {
-        editor.cursorPosition = editor.length;
+        if (!WorkContext.restoreCaret(editor, root._savedCaret)) editor.cursorPosition = editor.length;
         editor.forceActiveFocus();
     }
 
@@ -194,6 +229,7 @@ Popup {
     component MenuChoice: Item {
         id: choice
         required property string text
+        property string actionHint: ""
         property bool available: true
         signal activated()
         implicitWidth: caption.implicitWidth + (choice.available ? chevron.width + Theme.spXs : 0)
@@ -224,6 +260,7 @@ Popup {
             id: choiceArea
             enabled: choice.available
             label: choice.text
+            tip: choice.actionHint || (caption.truncated ? choice.text : "")
             onActivated: choice.activated()
         }
     }
@@ -274,7 +311,7 @@ Popup {
                 Layout.maximumWidth: root.availableWidth * (root.availableWidth < Theme.px(450) ? 0.56 : 0.43)
                 Layout.minimumWidth: 0
                 textFormat: Text.PlainText
-                text: root._restored ? I18n.t("capture.draftResumed") : I18n.t("quickNote.hintEsc")
+                text: root._restored ? I18n.t("capture.draftResumed") : I18n.t("work.savedQuick")
                 elide: Text.ElideRight
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -350,9 +387,12 @@ Popup {
 
                 onTextChanged: {
                     at.refresh();
-                    if (root.opened) draftTimer.restart();
+                    if (root.opened) { root._restored = false; root._changed = true; draftTimer.restart(); }
                 }
-                onCursorPositionChanged: at.refresh()
+                onCursorPositionChanged: {
+                    at.refresh();
+                    if (root.opened && editor.activeFocus && root.hasText) draftTimer.restart();
+                }
 
                 Keys.onPressed: (e) => {
                     if (editor.inputMethodComposing) return;
@@ -428,7 +468,7 @@ Popup {
 
         GridLayout {
             id: footer
-            readonly property bool narrow: root.availableWidth < Theme.px(458)
+            readonly property bool narrow: root.availableWidth < Theme.px(root.suggestion && !root.attachId ? 528 : 458)
             Layout.fillWidth: true
             columns: 2
             rowSpacing: Theme.spSm
@@ -436,7 +476,7 @@ Popup {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.columnSpan: footer.narrow ? 2 : 1
-                spacing: Theme.spLg
+                spacing: footer.columnSpacing
                 // The common combo virtualizes the whole tag catalogue. Build
                 // that list only when asked, never on a global quick-note key.
                 AppComboBox {
@@ -464,13 +504,28 @@ Popup {
                         }
                     }
                 }
+                PillButton {
+                    id: suggested
+                    objectName: "quick-note-suggest"
+                    visible: !!root.suggestion && !root.attachId && (!footer.narrow || root.availableWidth >= Theme.px(318))
+                    small: true
+                    Layout.maximumWidth: root.availableWidth * (footer.narrow ? 0.32 : 0.25)
+                    text: root.suggestion ? "+ " + (root.suggestion.key || root.suggestion.id) : ""
+                    actionHint: root.suggestion ? I18n.t("work.pickTask").arg(WorkContext.label(root.suggestion)) : ""
+                    onClicked: {
+                        if (root.suggestion && WorkContext.history.valid(root.suggestion)) root._attach(root.suggestion.id);
+                        else { root.suggestion = null; editor.forceActiveFocus(); }
+                    }
+                }
                 MenuChoice {
                     id: attachButton
                     objectName: "quick-note-attach"
-                    Layout.maximumWidth: Math.max(0, root.availableWidth - labelBox.Layout.maximumWidth
+                    Layout.maximumWidth: Math.max(0, root.availableWidth - Math.min(labelBox.Layout.preferredWidth, labelBox.Layout.maximumWidth)
+                        - (suggested.visible ? suggested.width + footer.columnSpacing : 0)
                         - (footer.narrow ? 0 : saveButton.implicitWidth + footer.columnSpacing) - footer.columnSpacing)
                     text: root.attachId.length ? I18n.t("quickNote.attachTo").arg(root._taskLabel(root.attachTask) || root.attachId)
-                                               : I18n.t("quickNote.attach")
+                           : suggested.visible ? I18n.t("work.otherTask") : I18n.t("quickNote.attach")
+                    actionHint: root.attachId && root.attachTask.title ? root.attachTask.title : ""
                     onActivated: { at.dismiss(); attachMenu.openList(); }
                     AppMenu {
                         id: attachMenu
@@ -479,10 +534,11 @@ Popup {
                             const out = [];
                             const seen = {};
                             const add = (t) => { if (t && t.id && !seen[t.id] && out.length < 8) { seen[t.id] = true; out.push(t); } };
-                            if (AppController.focusedTaskId) add(AppController.taskById(AppController.focusedTaskId));
+                            if (root.suggestion && WorkContext.history.valid(root.suggestion)) add(AppController.taskById(root.suggestion.id));
+                            if (WorkContext.branchTask) add(AppController.taskById(WorkContext.branchTask));
                             if (root.attachId.length) add(root.attachTask);
                             const day = AppController.todayData(new Date(), false);
-                            (day.inProgress || []).forEach(t => add(AppController.taskById(t.id)));
+                            (day.inProgress || []).forEach(t => { if (!t.profileId || t.profileId === root._owner) add(AppController.taskById(t.id)); });
                             attachMenu.tasks = out;
                             attachMenu.popup();
                         }
@@ -491,9 +547,9 @@ Popup {
                             delegate: AppMenuItem {
                                 id: attachRow
                                 required property var modelData
-                                text: (attachRow.modelData.externalKey ? attachRow.modelData.externalKey + " · " : "") + (attachRow.modelData.title || "")
+                                text: [attachRow.modelData.externalKey || attachRow.modelData.id, attachRow.modelData.title].filter(Boolean).join(" · ")
                                 marked: attachRow.modelData.id === root.attachId
-                                onTriggered: { root.attachId = attachRow.modelData.id; editor.forceActiveFocus(); }
+                                onTriggered: root._attach(attachRow.modelData.id)
                             }
                             onObjectAdded: (index, object) => attachMenu.insertItem(index, object)
                             onObjectRemoved: (index, object) => attachMenu.removeItem(object)
@@ -508,7 +564,7 @@ Popup {
                             objectName: "quick-note-attach-none"
                             text: I18n.t("quickNote.attachNone")
                             marked: root.attachId.length === 0
-                            onTriggered: { root.attachId = ""; editor.forceActiveFocus(); }
+                            onTriggered: root._attach("")
                         }
                     }
                 }
@@ -532,10 +588,7 @@ Popup {
         id: taskPicker
         objectName: "quick-note-task-picker"
         selectedId: root.attachId
-        onPicked: id => {
-            root.attachId = id;
-            editor.forceActiveFocus();
-        }
+        onPicked: id => root._attach(id)
     }
 
     MentionAutocomplete {

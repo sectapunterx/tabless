@@ -72,6 +72,12 @@ ColumnLayout {
 
     spacing: Theme.spMd
 
+    function continueDraft() {
+        if (!root._shown && !startCA.visible) return;
+        root._open = true;
+        field.forceActiveFocus(Qt.TabFocusReason);
+        field.cursorPosition = field.length;
+    }
     function load(current: var) {
         root._loading = true;
         root._dirty = false;
@@ -179,10 +185,7 @@ ColumnLayout {
         Layout.maximumWidth: root.entryHost ? root.width * 0.48 : root.width
         text: I18n.t(root.writable ? "local.draft.start" : "local.draft.writeLocal")
         small: true
-        onClicked: {
-            root._open = true;
-            field.forceActiveFocus(Qt.TabFocusReason);
-        }
+        onClicked: root.continueDraft()
     }
 
     WriteAccessHint {

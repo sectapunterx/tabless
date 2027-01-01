@@ -428,9 +428,33 @@ FocusScope {
                                                                && root.unfinished.length === 0 && (root.dayData.dayOnly || []).length === 0
                                                                && (root.dayData.reminders || []).length === 0)
 
-    // The timer, then the active branch, then the first in-progress task.
+    // Keep an explicit timer and an unambiguous checkout ahead of recency.
+    // A personal note never becomes a task or changes the day's counts.
     readonly property var inProgress: root.dayData.inProgress || []
-    readonly property int _leadIdx: Number(root.dayData.leadIndex ?? (root.inProgress.length ? 0 : -1))
+    readonly property int _defaultLead: Number(root.dayData.leadIndex ?? (root.inProgress.length ? 0 : -1))
+    readonly property var resumePoint: {
+        if (!root.isToday || !root.activeView || root.firstRun || Workspace.editMode || !Workspace.todayWidgetVisible("inProgress")
+                || root.dayData.owner !== AppController.activeProfileId || WorkContext.revision < 0
+                || AppController.mrRevision < 0 || AppController.mrThreadsRevision < 0) return null;
+        const active = root.inProgress[root._defaultLead];
+        if (active && active.isTiming && root._isOther(active)) return null;
+        return WorkContext.preferred(active && active.isTiming ? active.id : "");
+    }
+    readonly property bool taskResume: !!root.resumePoint && ["task", "review"].includes(root.resumePoint.ref.kind)
+    readonly property string resumeTaskId: root.taskResume
+        ? WorkContext.originFor(root.resumePoint)?.id || root.resumePoint.ref.id : ""
+    readonly property var resumeChanges: root.taskResume && WorkContext.revision >= 0
+        ? WorkContext.taskChanges(root.resumeTaskId) : []
+    readonly property int _leadIdx: {
+        if (root.taskResume) {
+            const index = root.inProgress.findIndex(t => !root._isOther(t) && t.id === root.resumeTaskId);
+            if (index >= 0) return index;
+        }
+        return root._defaultLead;
+    }
+    readonly property bool sameResume: root.taskResume && root.showLead && !!root.lead && !root._isOther(root.lead)
+        && root.resumeTaskId === root.lead.id
+    readonly property bool separateResume: !!root.resumePoint && !root.sameResume
     readonly property var lead: root._leadIdx >= 0 ? root.inProgress[root._leadIdx] : null
     readonly property var otherInProgress: root.inProgress.filter((t, i) => i !== root._leadIdx)
     // Keep an active timer / checked-out task and any work that isn't
@@ -1724,7 +1748,7 @@ FocusScope {
                             Layout.fillWidth: true
                             implicitHeight: inProgressCol.implicitHeight
                             visible: !root.compactLead && Workspace.todayWidgetVisible("inProgress")
-                                && (root.showLead || root._ipLines.length > 0)
+                                && (root.showLead || root._ipLines.length > 0 || root.separateResume)
                             ColumnLayout {
                                 id: inProgressCol
                                 objectName: "today-inprogress"
@@ -1737,7 +1761,7 @@ FocusScope {
                                     SideHead {
                                         Layout.fillWidth: true
                                         Layout.minimumWidth: 0
-                                        text: I18n.t(root.leadInPlan ? "today.resume" : root.cards ? "today.inProgress" : "today.q.inProgress")
+                                        text: I18n.t(root.leadInPlan || root.separateResume ? "today.resume" : root.cards ? "today.inProgress" : "today.q.inProgress")
                                         wrapMode: Text.Wrap
                                     }
                                     PillButton {
@@ -1750,6 +1774,66 @@ FocusScope {
                                     }
                                 }
 
+                                Rectangle {
+                                    id: returnRow
+                                    objectName: "today-continue"
+                                    visible: root.separateResume
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    implicitHeight: returnText.implicitHeight + 2 * Theme.spMd
+                                    radius: Theme.radiusMd
+                                    color: returnAction.hovered ? Theme.panel2 : "transparent"
+                                    Column {
+                                        id: returnText
+                                        x: Theme.spXs
+                                        width: Math.max(0, parent.width - Theme.sp2xl - Theme.iconSize)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: Theme.spXs
+                                        Text {
+                                            width: parent.width
+                                            textFormat: Text.PlainText
+                                            text: root.resumePoint ? root.resumePoint.text : ""
+                                            color: Theme.accentStrong
+                                            font.family: Theme.fontUi
+                                            font.pixelSize: Theme.fsSm
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            width: parent.width
+                                            textFormat: Text.PlainText
+                                            text: root.resumePoint ? root.resumePoint.title : ""
+                                            color: Theme.text
+                                            font.family: Theme.fontUi
+                                            font.pixelSize: Theme.fsMd
+                                            font.weight: Theme.fwHeading
+                                            wrapMode: Text.Wrap
+                                            maximumLineCount: 2
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                    Icon {
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: Theme.spXs
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: "arrow-right"
+                                        color: Theme.accentStrong
+                                        size: Theme.iconSize
+                                    }
+                                    ClickArea {
+                                        id: returnAction
+                                        objectName: "today-continue-action"
+                                        label: root.resumePoint ? root.resumePoint.text + " · " + root.resumePoint.title : ""
+                                        tip: label
+                                        onActivated: WorkContext.open(root.resumePoint)
+                                    }
+                                }
+                                WorkChanges {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    prefix: "today-update-"
+                                    updates: root.separateResume ? root.resumeChanges : []
+                                    onFollow: change => WorkContext.openChange(change)
+                                }
                                 // Resume the current task. Actions belong to its profile, not to
                                 // whichever board happens to be selected after a profile switch.
                                 Rectangle {
@@ -1762,11 +1846,15 @@ FocusScope {
                                     readonly property var pr: t.repo && t.repo.pr ? t.repo.pr : null
                                     readonly property string owner: String(root.dayData.owner || "")
                                     readonly property bool own: !!t.id && !root._isOther(t) && !!owner && owner === AppController.activeProfileId
-                                    readonly property var step: own ? t.checklist || ({}) : ({})
+                                    readonly property var step: !own ? ({}) : point && point.step ?
+                                        {next:point.step.text, nextId:point.step.id} : t.checklist || ({})
                                     readonly property var review: visible && own && root.activeView && AppController.mrRevision >= 0
                                         ? AppController.reviewTarget(t.id) : ({})
                                     readonly property bool canReview: review.connected === true && review.open === true
                                         && !review.multipleLinks && !!review.url && !!review.ref
+                                    readonly property var point: root.sameResume ? root.resumePoint : null
+                                    readonly property bool resumeReview: !!point && point.ref.kind === "review"
+                                    readonly property bool resumeNote: !!point && point.action === "personal"
                                     readonly property int pad: root.workday && !root.shortWindow ? Theme.sp2xl + Theme.spXs : Theme.spLg
                                     implicitHeight: leadCol.implicitHeight + 2 * leadCard.pad
                                     radius: Theme.radiusXl
@@ -1878,6 +1966,13 @@ FocusScope {
                                             font.pixelSize: Theme.fsSm
                                             font.features: Theme.tabularNums
                                         }
+                                        WorkChanges {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            prefix: "today-lead-update-"
+                                            updates: root.sameResume ? root.resumeChanges : []
+                                            onFollow: change => WorkContext.openChange(change)
+                                        }
                                         Text {
                                             id: leadStep
                                             objectName: "today-lead-step"
@@ -1920,10 +2015,22 @@ FocusScope {
                                             Layout.preferredHeight: implicitHeight
                                             spacing: Theme.spSm
                                             PillButton {
+                                                id: leadContinue
+                                                objectName: "today-lead-continue"
+                                                visible: !!leadCard.point && leadCard.point.action !== "task"
+                                                small: root.shortWindow || !root.workday
+                                                primary: true
+                                                width: Math.min(implicitWidth, Math.max(0, leadCard.width - 2 * leadCard.pad))
+                                                text: leadCard.point ? [leadCard.point.text, leadCard.resumeReview && leadCard.point.ref.id !== leadCard.t.id
+                                                    ? leadCard.point.reviewKey : ""].filter(Boolean).join(" · ") : ""
+                                                actionHint: leadCard.point ? leadCard.point.text + " · " + leadCard.point.title : ""
+                                                onClicked: WorkContext.open(leadCard.point)
+                                            }
+                                            PillButton {
                                                 id: leadFocus
                                                 objectName: "today-lead-focus"
                                                 small: root.shortWindow || !root.workday
-                                                primary: true
+                                                primary: !leadContinue.visible
                                                 text: I18n.t(leadCard.t.isTiming ? "today.stopTimer" : "today.startTimer")
                                                 leftPadding: Theme.spXl + Theme.fsMd + Theme.spSm
                                                 Icon {
@@ -1939,6 +2046,7 @@ FocusScope {
                                             PillButton {
                                                 id: leadNote
                                                 objectName: "today-lead-note"
+                                                visible: !leadCard.resumeNote
                                                 small: root.shortWindow || !root.workday
                                                 text: I18n.t("today.myNote")
                                                 leftPadding: Theme.spXl + Theme.fsMd + Theme.spSm
@@ -1955,7 +2063,7 @@ FocusScope {
                                             PillButton {
                                                 id: leadReview
                                                 objectName: "today-lead-review"
-                                                visible: leadCard.canReview
+                                                visible: leadCard.canReview && !leadCard.resumeReview
                                                 small: root.shortWindow || !root.workday
                                                 text: I18n.t("today.review").arg(leadCard.review.ref || "")
                                                 leftPadding: Theme.spMd + reviewSource.width + Theme.spSm
@@ -1981,8 +2089,10 @@ FocusScope {
                                                 small: root.shortWindow || !root.workday
                                                 // Name the destination when it fits. On a short row the
                                                 // check keeps the same name for hover and screen readers.
-                                                readonly property real room: leadActions.width - leadFocus.implicitWidth - leadNote.implicitWidth
-                                                    - 2 * leadActions.spacing - (leadReview.visible ? leadReview.implicitWidth + leadActions.spacing : 0)
+                                                readonly property real room: leadCard.width - 2 * leadCard.pad - leadFocus.implicitWidth - leadActions.spacing
+                                                    - (leadCard.resumeNote ? 0 : leadNote.implicitWidth + leadActions.spacing)
+                                                    - (leadCard.canReview && !leadCard.resumeReview ? leadReview.implicitWidth + leadActions.spacing : 0)
+                                                    - (leadCard.point && leadCard.point.action !== "task" ? leadContinue.implicitWidth + leadActions.spacing : 0)
                                                 readonly property bool iconOnly: room < Math.ceil(doneLabel.advanceWidth)
                                                     + 2 * Theme.spXl + Theme.fsSm + Theme.spSm
                                                 actionHint: leadCard.own ? IntegrationActivity.completionFor([leadCard.t.id], false) : ""
