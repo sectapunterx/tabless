@@ -155,7 +155,7 @@ TEST(DesktopKeyboard, DeactivationCancelsAPrefixOnlyForItsOwnWindow) {
   // including when the window manager did not deliver an Alt press.
   k.keys.setHoldUnlive(true);
   k.keys.setTypingHoldMs(150);
-  QSignalSpy typed(&k.keys, &KeyRouter::typedText);
+  const QSignalSpy typed(&k.keys, &KeyRouter::typedText);
   ASSERT_TRUE(k.press(Qt::Key_D, {}, false, "d"));
   k.keys.eventFilter(&k.window, &away);
   k.keys.eventFilter(&k.window, &back);

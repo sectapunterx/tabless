@@ -828,8 +828,9 @@ TEST(UpdateBundleSwap, FailedCopyRestoresTheOriginalWithoutPublishingItsName) {
   const auto staging = root / "staging";
   const fs::path name("PRIVATE.dll");
   writeFile(staging / name, "replacement");
+  std::string reason;
   const auto failure = [&](const heap::updater::SwapOperations& ops = {}) {
-    std::string reason;
+    reason.clear();
     if(heap::updater::swapBundle(staging, target, reason, ops)) {
       ADD_FAILURE() << "A rejected bundle must not be installed";
     }
