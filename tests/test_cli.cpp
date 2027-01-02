@@ -17,6 +17,7 @@
 #include "git/BranchTaskResolve.h"
 #include "platform/Paths.h"
 #include "storage/Attachments.h"
+#include "sync/SyncSerializer.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -2029,11 +2030,17 @@ TEST_F(CliHeadlessTest, SyncErrorsNeverQuoteFilesFromTheRemote) {
   ASSERT_TRUE(remote.isValid());
   ASSERT_EQ(QProcess::execute(git, {"-c", "init.defaultBranch=main", "init", "--quiet", remote.path()}), 0);
   ASSERT_TRUE(QDir(remote.path()).mkdir("profiles"));
+  // A missing event list would stop validation before the private path is read.
+  QFile events(remote.filePath("events.json"));
+  ASSERT_TRUE(events.open(QIODevice::WriteOnly));
+  const auto content = heap::sync::SyncSerializer::serializeEvents({});
+  ASSERT_EQ(events.write(content), content.size());
+  events.close();
   QFile invalid(remote.filePath("profiles/private-project.json"));
   ASSERT_TRUE(invalid.open(QIODevice::WriteOnly));
   ASSERT_GT(invalid.write("invalid profile"), 0);
   invalid.close();
-  ASSERT_EQ(QProcess::execute(git, {"-C", remote.path(), "add", "profiles"}), 0);
+  ASSERT_EQ(QProcess::execute(git, {"-C", remote.path(), "add", "profiles", "events.json"}), 0);
   ASSERT_EQ(QProcess::execute(git,
                               {"-C",
                                remote.path(),
