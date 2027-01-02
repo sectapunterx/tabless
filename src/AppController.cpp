@@ -22404,21 +22404,9 @@ QString AppController::shortcutFor(const QString& id) const {
   return i < 0 ? QString() : m_shortcuts[i].toMap().value("sequence").toString();
 }
 
-namespace {
-
-QList<double> uiScaleSteps(const QVariantList& steps) {
-  QList<double> values;
-  for(const QVariant& v : steps) {
-    bool ok = false;
-    const double d = v.toDouble(&ok);
-    if(ok && std::isfinite(d) && d > 0) {
-      values.append(d);
-    }
-  }
-  return values;
+QList<double> AppController::uiScaleSteps() const {
+  return {0.9, 1.0, 1.1, 1.25, 1.5};
 }
-
-}  // namespace
 
 void AppController::setWindowFrameDark(QObject* window, bool dark) const {
   heap::platform::setWindowFrameDark(qobject_cast<QWindow*>(window), dark);
@@ -22429,13 +22417,23 @@ double AppController::systemPixelRatio() const {
   return screen != nullptr ? screen->devicePixelRatio() : 1.0;
 }
 
-double AppController::systemUiScale(const QVariantList& steps) const {
+double AppController::systemUiScale() {
   if(m_systemTextScale <= 0) {
     const bool forced = qEnvironmentVariableIsSet("HEAP_TEXT_SCALE");
-    // A test run reads the same layout on every machine.
-    m_systemTextScale = QStandardPaths::isTestModeEnabled() && !forced ? 1.0 : heap::platform::systemTextScale();
+    // Never let the desktop of a test runner change the layout under test.
+    if(QStandardPaths::isTestModeEnabled() && !forced) {
+      m_systemTextScale = 1.0;
+    } else {
+      m_systemTextScale = heap::platform::systemTextScale(this, [this](double value) {
+        const double before = heap::ui::uiScaleForTextScale(m_systemTextScale, uiScaleSteps());
+        m_systemTextScale = value;
+        if(!qFuzzyCompare(before, heap::ui::uiScaleForTextScale(value, uiScaleSteps()))) {
+          emit systemUiScaleChanged();
+        }
+      });
+    }
   }
-  return heap::ui::uiScaleForTextScale(m_systemTextScale, uiScaleSteps(steps));
+  return heap::ui::uiScaleForTextScale(m_systemTextScale, uiScaleSteps());
 }
 
 double AppController::screenUiScale() const {
@@ -22449,15 +22447,12 @@ double AppController::screenUiScale() const {
   return heap::ui::screenDefaultScale(screen->size().width(), screen->size().height(), inches, screen->devicePixelRatio());
 }
 
-double AppController::defaultUiScale(const QVariantList& steps) const {
-  return std::max(screenUiScale(), systemUiScale(steps));
+double AppController::defaultUiScale() {
+  return std::max(screenUiScale(), systemUiScale());
 }
 
-double AppController::stepUiScale(int direction, const QVariantList& steps) {
-  const QList<double> values = uiScaleSteps(steps);
-  if(values.isEmpty()) {
-    return 1.0;
-  }
+double AppController::stepUiScale(int direction) {
+  const QList<double> values = uiScaleSteps();
   const auto [lo, hi] = std::minmax_element(values.cbegin(), values.cend());
   QJsonObject settings = QJsonDocument::fromJson(m_appSettingsJson.toUtf8()).object();
   QJsonObject appearance = settings.value(QStringLiteral("appearance")).toObject();
@@ -22470,13 +22465,13 @@ double AppController::stepUiScale(int direction, const QVariantList& steps) {
       settings.insert(QStringLiteral("appearance"), appearance);
       setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
     }
-    return defaultUiScale(steps);
+    return defaultUiScale();
   }
   // Read the way Theme.scale does: unset is the default on screen (the first
   // Ctrl+= stored the 110 % already shown, SHELL-3), anything outside the
   // steps' range is 1.
   const QJsonValue stored = appearance.value(QStringLiteral("uiScale"));
-  double current = stored.isDouble() ? stored.toDouble() : defaultUiScale(steps);
+  double current = stored.isDouble() ? stored.toDouble() : defaultUiScale();
   if(!std::isfinite(current) || current < *lo - 1e-6 || current > *hi + 1e-6) {
     current = 1.0;
   }

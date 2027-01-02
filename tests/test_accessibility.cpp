@@ -101,5 +101,5 @@ TEST(ScreenDefaultScale, SmallPixelsOnADesktopMonitorStartAt125) {
 }
 
 TEST(SystemTextScale, ReadingTheSystemIsAtLeastOne) {
-  EXPECT_GE(heap::platform::systemTextScale(), 1.0);
+  EXPECT_GE(heap::platform::systemTextScale(nullptr, {}), 1.0);
 }

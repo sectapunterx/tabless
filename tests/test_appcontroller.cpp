@@ -20,6 +20,7 @@
 #include "integrations/StatusTime.h"
 #include "integrations/TrackerEstimate.h"
 #include "local/Effective.h"
+#include "platform/Accessibility.h"
 #include "recap/WeeklyRecap.h"
 #include "recur/RecurrenceEngine.h"
 #include "storage/Attachments.h"
@@ -37,6 +38,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QStandardPaths>
@@ -1374,7 +1376,6 @@ TEST(UiScale, StepsThroughTheScale) {
 }
 
 TEST_F(AppControllerTest, StepUiScaleWritesTheAppearanceSetting) {
-  const QVariantList steps{0.9, 1, 1.1, 1.25, 1.5};
   const auto stored = [this] {
     return QJsonDocument::fromJson(app_->appSettingsJson().toUtf8())
         .object()
@@ -1390,23 +1391,23 @@ TEST_F(AppControllerTest, StepUiScaleWritesTheAppearanceSetting) {
   app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
 
   // Unset, the keys step from the default on screen, not from 100 % (SHELL-3).
-  const double def = app_->defaultUiScale(steps);
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(1, steps), def > 1.05 ? 1.25 : 1.1);
+  const double def = app_->defaultUiScale();
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(1), def > 1.05 ? 1.25 : 1.1);
   appearance.insert(QStringLiteral("uiScale"), 1.0);
   settings.insert(QStringLiteral("appearance"), appearance);
   app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(1, steps), 1.1);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(1), 1.1);
   EXPECT_DOUBLE_EQ(stored().toDouble(), 1.1);
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(1, steps), 1.25);
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(1, steps), 1.5);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(1), 1.25);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(1), 1.5);
   QSignalSpy changed(app_.get(), &AppController::appSettingsJsonChanged);
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(1, steps), 1.5);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(1), 1.5);
   EXPECT_EQ(changed.count(), 0);  // at the top nothing changes
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(0, steps), def);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(0), def);
   EXPECT_FALSE(stored().isDouble()) << "reset is the default, not a pick of 100 % (IDIOT-SHELL-14)";
-  app_->stepUiScale(-1, steps);
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(-1, steps), 0.9);
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(-1, steps), 0.9);
+  app_->stepUiScale(-1);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(-1), 0.9);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(-1), 0.9);
   // The rest of the appearance group is left alone.
   EXPECT_EQ(QJsonDocument::fromJson(app_->appSettingsJson().toUtf8())
                 .object()
@@ -1422,34 +1423,76 @@ TEST_F(AppControllerTest, StepUiScaleWritesTheAppearanceSetting) {
   appearance.insert(QStringLiteral("uiScale"), 3.0);
   settings.insert(QStringLiteral("appearance"), appearance);
   app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(1, steps), 1.1);
-  app_->stepUiScale(0, steps);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(1), 1.1);
+  app_->stepUiScale(0);
 }
+
+#ifdef Q_OS_LINUX
+TEST_F(AppControllerTest, SystemScaleDoesNotWaitForDesktopSettings) {
+  QTemporaryDir bin;
+  ASSERT_TRUE(bin.isValid());
+  QFile helper(bin.filePath(QStringLiteral("gsettings")));
+  ASSERT_TRUE(helper.open(QIODevice::WriteOnly));
+  // The reader can only finish once systemTextScale has returned control.
+  helper.write("#!/bin/sh\nread value\necho \"$value\"\n");
+  helper.close();
+  ASSERT_TRUE(helper.setPermissions(QFile::ReadOwner | QFile::ExeOwner));
+  const auto path = qgetenv("PATH");
+  const auto scale = qgetenv("HEAP_TEXT_SCALE");
+  const auto restore = qScopeGuard([&] {
+    qputenv("PATH", path);
+    if(scale.isNull()) {
+      qunsetenv("HEAP_TEXT_SCALE");
+    } else {
+      qputenv("HEAP_TEXT_SCALE", scale);
+    }
+  });
+  qputenv("PATH", QFile::encodeName(bin.path()));
+  qunsetenv("HEAP_TEXT_SCALE");
+  for(const QByteArray& response : {QByteArray("1.25\n"), QByteArray("unreadable\n"), QByteArray()}) {
+    double updated = 0;
+    QObject owner;
+    EXPECT_DOUBLE_EQ(heap::platform::systemTextScale(&owner,
+                                                     [&](double v) {
+                                                       updated = v;
+                                                     }),
+                     1.0);
+    auto* reader = owner.findChild<QProcess*>();
+    ASSERT_NE(reader, nullptr);
+    EXPECT_EQ(updated, 0);
+    QSignalSpy finished(reader, &QProcess::finished);
+    if(!response.isEmpty()) {
+      EXPECT_EQ(reader->write(response), response.size());
+    }
+    ASSERT_TRUE(finished.wait(3000));
+    EXPECT_DOUBLE_EQ(updated, response.startsWith("1.25") ? 1.25 : 0.0);
+  }
+}
+#endif
 
 // While the user has not picked a scale, the system's text size is the scale
 // (APP-183) — and Ctrl+= steps on from there, not from 100 %.
 TEST_F(AppControllerTest, UnsetUiScaleStartsFromTheSystemTextSize) {
-  const QVariantList steps{0.9, 1, 1.1, 1.25, 1.5};
   // A test run ignores the machine's own setting.
-  EXPECT_DOUBLE_EQ(app_->systemUiScale(steps), 1.0);
+  EXPECT_DOUBLE_EQ(app_->systemUiScale(), 1.0);
 
   qputenv("HEAP_TEXT_SCALE", "125");
   const auto restore = qScopeGuard([] {
     qunsetenv("HEAP_TEXT_SCALE");
   });
   AppController large;
-  EXPECT_DOUBLE_EQ(large.systemUiScale(steps), 1.25);
+  EXPECT_DOUBLE_EQ(large.systemUiScale(), 1.25);
   QJsonObject settings = QJsonDocument::fromJson(large.appSettingsJson().toUtf8()).object();
   QJsonObject appearance = settings.value(QStringLiteral("appearance")).toObject();
   appearance.remove(QStringLiteral("uiScale"));
   settings.insert(QStringLiteral("appearance"), appearance);
   large.setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
-  EXPECT_DOUBLE_EQ(large.stepUiScale(1, steps), 1.5);
+  EXPECT_DOUBLE_EQ(large.stepUiScale(1), 1.5);
   // Once picked, the pick wins over the system.
-  EXPECT_DOUBLE_EQ(large.stepUiScale(-1, steps), 1.25);
-  EXPECT_DOUBLE_EQ(large.stepUiScale(-1, steps), 1.1);
+  EXPECT_DOUBLE_EQ(large.stepUiScale(-1), 1.25);
+  EXPECT_DOUBLE_EQ(large.stepUiScale(-1), 1.1);
   // Reset goes back to where it started, not to 100 % (IDIOT-SHELL-14).
-  EXPECT_DOUBLE_EQ(large.stepUiScale(0, steps), 1.25);
+  EXPECT_DOUBLE_EQ(large.stepUiScale(0), 1.25);
 }
 
 TEST_F(AppControllerTest, ResetShortcutRestoresAndSwaps) {

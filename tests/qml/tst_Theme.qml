@@ -1037,7 +1037,7 @@ TestCase {
             o.appearance = Object.assign({}, o.appearance || {});
             delete o.appearance.uiScale;
             AppController.appSettingsJson = JSON.stringify(o);
-            compare(Theme.systemScale(), AppController.systemUiScale(Theme.scaleSteps));
+            compare(Theme.systemScale(), AppController.systemUiScale);
             // Unset, 110 % on an unscaled screen unless the system asks for
             // more (0.8.3).
             compare(Theme.scale, Math.max(Theme.defaultScale, Theme.systemScale()));

@@ -2690,14 +2690,16 @@ class AppController : public QObject {
   // The third time for an action, shortcutHintRequested fires — once, never
   // again for that action. Off with Settings → Shortcuts "Suggest shortcuts".
   Q_INVOKABLE void noteMouseAction(const QString& shortcutId);
-  // Interface scale one step up (> 0), down (< 0) or back to 100 % (0) along
-  // `steps` (Theme.scaleSteps), written to settings.appearance.uiScale like
-  // Settings → Appearance → Scale does. Returns the new scale.
-  Q_INVOKABLE double stepUiScale(int direction, const QVariantList& steps);
-  // The step of `steps` the system's text size asks for (APP-183): what
-  // Theme.scale is while settings.appearance.uiScale is unset. 1.0 under
-  // tests unless HEAP_TEXT_SCALE says otherwise.
-  Q_INVOKABLE double systemUiScale(const QVariantList& steps) const;
+  // Zoom keys, the scale picker and the automatic layout share these steps.
+  Q_PROPERTY(QList<double> uiScaleSteps READ uiScaleSteps CONSTANT)
+  Q_PROPERTY(double systemUiScale READ systemUiScale NOTIFY systemUiScaleChanged)
+  Q_PROPERTY(double defaultUiScale READ defaultUiScale NOTIFY systemUiScaleChanged)
+  QList<double> uiScaleSteps() const;
+  double systemUiScale();
+  double defaultUiScale();
+  Q_SIGNAL void systemUiScaleChanged();
+  // Positive or negative steps change the saved scale, zero restores automatic scaling.
+  Q_INVOKABLE double stepUiScale(int direction);
   // How much the system already scales the primary screen (1 at 100 %,
   // 1.25 at 125 %): the default interface scale is not stacked on top.
   Q_INVOKABLE double systemPixelRatio() const;
@@ -2705,10 +2707,6 @@ class AppController : public QObject {
   // 125 % on a desktop monitor with small pixels (27" 2560×1440), 110 % on
   // another unscaled screen, 100 % where the system scales.
   Q_INVOKABLE double screenUiScale() const;
-  // The scale the app is drawn at while the user has not picked one — what
-  // Theme.scale shows and what the zoom keys step from (SHELL-3): the
-  // screen's (screenUiScale), or the system's text size when that is larger.
-  Q_INVOKABLE double defaultUiScale(const QVariantList& steps) const;
   // Paints a window's own title bar dark or light to match the theme; the
   // OS otherwise follows its own app mode (a white bar over a dark heap).
   Q_INVOKABLE void setWindowFrameDark(QObject* window, bool dark) const;
@@ -3725,7 +3723,7 @@ class AppController : public QObject {
   // The profile's language while HEAP_LANG=pseudo shows English (APP-189).
   QString m_languageUnderPseudo;
   // heap::platform::systemTextScale(), read on first use (APP-183).
-  mutable double m_systemTextScale = 0;
+  double m_systemTextScale = 0;
   // settingsMap()'s parse cache, keyed on the string above so that no writer
   // of it has to remember to invalidate anything.
   mutable QString m_settingsCacheSource;

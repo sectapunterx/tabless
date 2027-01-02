@@ -4545,7 +4545,7 @@ ApplicationWindow {
     // recorder, which wants the key itself, and the capture window, which is
     // a window of its own, keep them.
     function zoomInterface(direction) {
-        const s = AppController.stepUiScale(direction, Theme.scaleSteps);
+        const s = AppController.stepUiScale(direction);
         toast.show(I18n.t("toast.uiScale").arg(Math.round(s * 100)), "info", "uiScale");
     }
     property bool _captureActive: false

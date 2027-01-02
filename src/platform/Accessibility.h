@@ -2,6 +2,12 @@
 
 #include <QString>
 
+#include <functional>
+
+QT_BEGIN_NAMESPACE
+class QObject;
+QT_END_NAMESPACE
+
 // What the operating system says about motion and contrast, read once for a
 // new profile's defaults (design audit DES-23): heap's own "Reduce motion" and
 // "High contrast" started off whatever the user had asked Windows for.
@@ -27,7 +33,9 @@ QString firstRunAppearanceJson(const AccessibilityPrefs& prefs);
 // system-wide text size apps can read, so 1.0 there. HEAP_TEXT_SCALE
 // ("1.5" or "150") stands in for the system, to check a layout on large
 // text without changing the machine. Never below 1.0.
-double systemTextScale();
+// Linux starts at 1.0 and supplies a larger value asynchronously, while
+// context is alive. An explicit override is always available immediately.
+double systemTextScale(QObject* context, std::function<void(double)> onUpdate);
 
 // "1.5", "150" or "150%" → 1.5; anything unreadable → 0. Pure; the parsing
 // systemTextScale() does on HEAP_TEXT_SCALE and on what the system reports.
