@@ -515,7 +515,7 @@ Rectangle {
         || (card._isTicket && !!card._ticket.details
             && (card._ticket.details.kind === "mr" || card._ticket.details.kind === "pr"))
     readonly property var _mr: mrDots.mr
-    readonly property string _scheduleMore: dueT.visible && !card._sameDates ? schedT.caption : ""
+    readonly property string _scheduleMore: foot.metadata ? foot.metadata.more : ""
     readonly property CardFacts _facts: factsLoader.item as CardFacts
     readonly property Item _ciChip: card._facts ? card._facts.ciAction : null
     readonly property bool _hasFacts: card._scheduleMore.length > 0 || card._prState.length > 0 || card._ci.length > 0
@@ -644,36 +644,39 @@ Rectangle {
         }
         }
 
-        Text {
-            id: step
-            objectName: "tc-plan-step"
+        Loader {
             Layout.fillWidth: true
-            visible: card._showStep
-            textFormat: Text.PlainText
-            text: (card._cl.nextId ? "" : "→  ") + String(card._cl.next || "")
-            leftPadding: stepMark.visible ? stepMark.width + Theme.spSm : 0
-            ChecklistMark {
-                id: stepMark
-                visible: !!card._cl.nextId && step.visible
-                size: Theme.fsSm
-                anchors.left: parent.left
-                y: (step.font.pixelSize - height) / 2 + Theme.sp2xs
-            }
-            wrapMode: Text.Wrap
-            maximumLineCount: card.width < Theme.px(220) ? 3 : 2
-            elide: Text.ElideRight
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
-            color: stepClick.hovered ? Theme.text : Theme.textMuted
-            lineHeightMode: Text.FixedHeight
-            lineHeight: Math.round(font.pixelSize * 1.35)
-            ClickArea {
-                id: stepClick
-                enabled: step.visible && !!card._cl.nextId
-                visible: enabled
-                label: I18n.t("local.card.completeStep").arg(String(card._cl.next || ""))
-                tip: label
-                onActivated: AppController.toggleChecklistItem(card.taskId, card._cl.nextId)
+            active: card._showStep
+            visible: active
+            sourceComponent: Text {
+                id: step
+                objectName: "tc-plan-step"
+                textFormat: Text.PlainText
+                text: (card._cl.nextId ? "" : "→  ") + String(card._cl.next || "")
+                leftPadding: stepMark.visible ? stepMark.width + Theme.spSm : 0
+                ChecklistMark {
+                    id: stepMark
+                    visible: !!card._cl.nextId && step.visible
+                    size: Theme.fsSm
+                    anchors.left: parent.left
+                    y: (step.font.pixelSize - height) / 2 + Theme.sp2xs
+                }
+                wrapMode: Text.Wrap
+                maximumLineCount: card.width < Theme.px(220) ? 3 : 2
+                elide: Text.ElideRight
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                color: stepClick.hovered ? Theme.text : Theme.textMuted
+                lineHeightMode: Text.FixedHeight
+                lineHeight: Math.round(font.pixelSize * 1.35)
+                ClickArea {
+                    id: stepClick
+                    enabled: step.visible && !!card._cl.nextId
+                    visible: enabled
+                    label: I18n.t("local.card.completeStep").arg(String(card._cl.next || ""))
+                    tip: label
+                    onActivated: AppController.toggleChecklistItem(card.taskId, card._cl.nextId)
+                }
             }
         }
 
@@ -690,10 +693,8 @@ Rectangle {
             readonly property bool hasKey: Workspace.cardField("key") && !!keyT.fullKey
             readonly property bool hasPriority: Workspace.cardField("priority") && Theme.priorityShown(priT.pri)
             readonly property bool hasSource: hasKey || hasPriority || card._inlineEffort
-            readonly property bool hasDue: Workspace.cardField("due") && dueT.dlText.length > 0
-            readonly property bool hasOther: (Workspace.cardField("timer") && card._timing)
-                || (!!card.task && !!card.task.recurrence && !card.detailsOpen) || progressRow.shown
-            readonly property bool hasMeta: hasDue || schedT.label.length > 0 || hasOther
+            readonly property CardMeta metadata: dates.item as CardMeta
+            readonly property bool hasMeta: !!metadata && metadata.hasMeta
             readonly property int baseSourceWidth: Math.ceil((hasKey ? keyT.implicitWidth : 0)
                 + (providerIcon.visible ? providerIcon.implicitWidth + sourceRow.spacing : 0)
                 + (issueIcon.visible ? issueIcon.implicitWidth + sourceRow.spacing : 0)
@@ -701,9 +702,8 @@ Rectangle {
             readonly property int sourceWidth: baseSourceWidth + (card._inlineEffort ? Math.ceil(effortSize.advanceWidth) + sourceRow.spacing : 0)
             // A paired row includes a leading spacer, then the date icon and
             // the caption. Count both gaps so the clock never disappears.
-            readonly property int dateWidth: Math.ceil(hasDue ? dueShort.advanceWidth : schedShort.advanceWidth)
-                + Theme.fsSm + 2 * Theme.spSm + 3
-            readonly property bool paired: hasSource && hasMeta && !hasOther && !card._sameDates
+            readonly property int dateWidth: metadata ? metadata.dateWidth : 0
+            readonly property bool paired: hasSource && !!metadata && metadata.hasMeta && !metadata.hasOther && !card._sameDates
                 && contentCol.width >= sourceWidth + columnSpacing + dateWidth
             // The separator belongs to the step, not to ordinary metadata.
             Rectangle {
@@ -786,13 +786,28 @@ Rectangle {
                     font.weight: loud ? Theme.fwTitle : Theme.fwBody
                 }
             }
-            RowLayout {
+            Loader {
+                id: dates
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                visible: foot.hasMeta
+                active: card._timing || !!card.task?.recurrence || card._subs.length > 0
+                    || (card._isTicket && card._cl.total > 0)
+                    || !!(card.task?.deadline?.getTime && !isNaN(card.task.deadline.getTime()))
+                    || !!(card.task?.scheduledAt?.getTime && !isNaN(card.task.scheduledAt.getTime()))
+                sourceComponent: CardMeta {}
+            }
+            component CardMeta: RowLayout {
                 id: dateRow
                 objectName: "tc-meta"
-                Layout.fillWidth: true
                 spacing: Theme.spSm
-                visible: foot.hasMeta
-                Layout.minimumWidth: 0
+                readonly property bool hasDue: Workspace.cardField("due") && dueT.dlText.length > 0
+                readonly property bool hasOther: (Workspace.cardField("timer") && card._timing)
+                    || (!!card.task && !!card.task.recurrence && !card.detailsOpen) || progressRow.shown
+                readonly property bool hasMeta: hasDue || schedT.label.length > 0 || hasOther
+                readonly property int dateWidth: Math.ceil(hasDue ? dueShort.advanceWidth : schedShort.advanceWidth)
+                    + Theme.fsSm + 2 * Theme.spSm + 3
+                readonly property string more: dueT.visible && !card._sameDates ? schedT.caption : ""
                 Item { Layout.fillWidth: true; visible: foot.paired }
                 Icon {
                     visible: dueBox.visible || schedBox.visible
@@ -1778,9 +1793,11 @@ Rectangle {
         objectName: "tc-quick-actions"
         z: 10
         readonly property bool editable: !card._isArchived && !card._statusLocked
-        readonly property bool shown: (card.hovered || qaDetailsCA.keyboardFocused || qaTimerCA.keyboardFocused
-                                      || qaDoneCA.keyboardFocused) && !card.menuOpen
-        readonly property bool available: card.taskId.length > 0 && (quickActionsPill.editable || card._hasDetails)
+        readonly property QuickButtons buttons: actionButtons.item as QuickButtons
+        readonly property bool shown: (card.hovered || (!!buttons && buttons.inUse)) && !card.menuOpen
+        readonly property int actionSize: Theme.px(20)
+        readonly property int actionCount: (editable ? 2 : 0) + (card._hasDetails ? 1 : 0)
+        readonly property bool available: card.taskId.length > 0 && actionCount > 0
         visible: !card._dragging && !card.dependencyPicking && !card.dependencyPreview && available
         opacity: quickActionsPill.shown ? 1 : 0
         enabled: quickActionsPill.shown
@@ -1789,21 +1806,31 @@ Rectangle {
         anchors.topMargin: Math.max(Theme.spXs, Math.min(card.cardPadding - Theme.spXs, (card.height - implicitHeight) / 2))
         anchors.rightMargin: Theme.spXs
         implicitWidth: Theme.px(24)
-        implicitHeight: qaRow.implicitHeight + 2 * Theme.sp2xs
+        // Reserve the space before hover so that neither the card nor its hit targets jump.
+        implicitHeight: actionCount * (actionSize + Theme.sp2xs) + Theme.sp2xs
         radius: Theme.radiusPill
         color: Theme.panel2
         border.width: 1
         border.color: Theme.borderStrong
 
-        ColumnLayout {
-            id: qaRow
+        Loader {
+            id: actionButtons
             anchors.centerIn: parent
+            active: false
+            // Create on the first interaction, synchronously, and keep the buttons for subsequent clicks.
+            readonly property bool requested: quickActionsPill.visible && (card.hovered || card.activeFocus || card.cursored)
+            onRequestedChanged: if (requested) active = true
+            sourceComponent: QuickButtons {}
+        }
+
+        component QuickButtons: ColumnLayout {
+            readonly property bool inUse: qaDetailsCA.keyboardFocused || qaTimerCA.keyboardFocused || qaDoneCA.keyboardFocused
             spacing: Theme.sp2xs
             Rectangle {
                 objectName: "tc-quick-details"
                 visible: card._hasDetails
-                Layout.preferredWidth: Theme.px(20)
-                Layout.preferredHeight: Theme.px(20)
+                Layout.preferredWidth: quickActionsPill.actionSize
+                Layout.preferredHeight: quickActionsPill.actionSize
                 radius: Theme.px(10)
                 color: qaDetailsCA.hovered ? Theme.panel3 : "transparent"
                 Icon {
@@ -1822,7 +1849,7 @@ Rectangle {
             Rectangle {
                 objectName: "tc-quick-timer"
                 visible: quickActionsPill.editable
-                Layout.preferredWidth: Theme.px(20); Layout.preferredHeight: Theme.px(20)
+                Layout.preferredWidth: quickActionsPill.actionSize; Layout.preferredHeight: quickActionsPill.actionSize
                 radius: Theme.px(10)
                 color: card._timing ? Theme.accentSoft : (qaTimerCA.hovered ? Theme.panel3 : "transparent")
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1844,7 +1871,7 @@ Rectangle {
             Rectangle {
                 objectName: "tc-quick-done"
                 visible: quickActionsPill.editable
-                Layout.preferredWidth: Theme.px(20); Layout.preferredHeight: Theme.px(20)
+                Layout.preferredWidth: quickActionsPill.actionSize; Layout.preferredHeight: quickActionsPill.actionSize
                 radius: Theme.px(10)
                 color: qaDoneCA.hovered ? Theme.withAlpha(Theme.success, 0.2) : "transparent"
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
