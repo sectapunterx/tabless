@@ -1161,15 +1161,15 @@ TEST(UpdaterCompare, FailuresAreClassified) {
 
 TEST(IssueReport, HomeFolderAndUserNameAreScrubbed) {
   const QString log = QStringLiteral(
-      "loaded C:/Users/Fin/AppData/Roaming/heap/state.json\n"
-      "backup C:\\Users\\Fin\\AppData\\Roaming\\heap\\backups\n"
-      "user fin signed in; Finland stays\n");
-  const QString out = heap::diag::scrubPersonalPaths(log, QStringLiteral("C:/Users/Fin"), QStringLiteral("Fin"));
-  EXPECT_FALSE(out.contains(QStringLiteral("Users/Fin")));
-  EXPECT_FALSE(out.contains(QStringLiteral("Users\\Fin")));
+      "loaded C:/Users/Den/AppData/Roaming/heap/state.json\n"
+      "backup C:\\Users\\Den\\AppData\\Roaming\\heap\\backups\n"
+      "user den signed in; Denmark stays\n");
+  const QString out = heap::diag::scrubPersonalPaths(log, QStringLiteral("C:/Users/Den"), QStringLiteral("Den"));
+  EXPECT_FALSE(out.contains(QStringLiteral("Users/Den")));
+  EXPECT_FALSE(out.contains(QStringLiteral("Users\\Den")));
   EXPECT_TRUE(out.contains(QStringLiteral("~/AppData/Roaming/heap/state.json")));
   EXPECT_TRUE(out.contains(QStringLiteral("user <user> signed in")));
-  EXPECT_TRUE(out.contains(QStringLiteral("Finland"))) << "a word that merely starts with the name was mangled";
+  EXPECT_TRUE(out.contains(QStringLiteral("Denmark"))) << "a word that merely starts with the name was mangled";
 }
 
 TEST(IssueReport, DiagnosticsOmitUrlsMailCredentialsAndPersonalPaths) {
