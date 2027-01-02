@@ -96,6 +96,32 @@ TestCase {
         compare(ed.text, "Before" + log);
     }
 
+    function test_log_paste_in_a_wider_column_preserves_prose_and_history() {
+        tc.setNotesPrefs({ textWidth: 480, codeWidth: 960, view: "rich" });
+        const original = "BeforeREPLACEAfter";
+        const nv = make(original);
+        const ed = editorOf(nv);
+        tryVerify(() => nv._cols.code > nv._cols.text);
+        const log = "[INFO] beginning\n[WARN] retry\n".repeat(80) + "[ERROR] src/net.cpp:42";
+        copyText(log);
+        ed.forceActiveFocus();
+        ed.select(6, 13);
+        keyClick(Qt.Key_V, Qt.ControlModifier);
+        const expected = "Before\n\n```log\n" + log + "\n```\n\nAfter";
+        compare(ed.text, expected);
+        compare(ed.cursorPosition, expected.indexOf("After"));
+        tryVerify(() => ed.positionToRectangle(expected.indexOf("After")).y > 600);
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        compare(ed.text, original);
+        keyClick(Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier);
+        compare(ed.text, expected);
+        ed.cursorPosition = ed.length;
+        keyClick(Qt.Key_X);
+        compare(ed.text, expected + "x");
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        compare(ed.text, expected);
+    }
+
     function test_log_inside_code_is_not_wrapped_again() {
         const nv = make("```sh\n\n```");
         const ed = editorOf(nv);

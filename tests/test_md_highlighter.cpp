@@ -132,6 +132,20 @@ TEST(MdHighlighter, LogLevelsStandOutFromTimeAndMessage) {
   EXPECT_FALSE(h.isItalicAt(1, 0));
 }
 
+TEST(MdHighlighter, OptionalGlyphSubstitutionIsDisabledOnlyInsideLogs) {
+  const Highlighted h(QStringLiteral(
+      "Text != body\n```log\n12:00:00 ERROR src/file.cpp:72 \"x!=0\"\n12:00:01 WARN повтор\n```\n```cpp\nif (x != y) {}\n```\n"));
+  const auto literal = [&h](int line, int column) {
+    return (h.formatAt(line, column).fontStyleStrategy() & QFont::PreferNoShaping) != 0;
+  };
+  EXPECT_FALSE(literal(0, 5));
+  for(int column : {0, 9, 14, 17, 32}) {
+    EXPECT_TRUE(literal(2, column)) << column;
+  }
+  EXPECT_TRUE(literal(3, 10));
+  EXPECT_FALSE(literal(6, 6));
+}
+
 TEST(MdHighlighter, HashIsNotACommentInACppFence) {
   const Highlighted h(QStringLiteral("```cpp\n#include <vector>\nint x = 1;\n```\n"));
   EXPECT_FALSE(looksLikeComment(h, 1, 0)) << "#include is a directive, not a comment";

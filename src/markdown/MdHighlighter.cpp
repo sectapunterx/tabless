@@ -2386,10 +2386,19 @@ void MdHighlighter::rebuildFormats() {
   m_codeType.setFontWeight(quiet ? QFont::Normal : QFont::DemiBold);
   m_codeBuiltin = m_code;
   m_codeBuiltin.setForeground(colorAt(m_palette, "builtin", QColor(0xC0, 0x7A, 0xCF)));
-  m_logError = m_code;
+  // Log fields are literal values. Skip optional font substitutions (notably
+  // programming ligatures) for these spans. Qt retains shaping where the
+  // writing system requires it. Other code and prose keep their font settings.
+  m_logText = m_code;
+  m_logPath = m_codeType;
+  m_logString = m_codeString;
+  for(auto* format : {&m_logText, &m_logPath, &m_logString, &m_logMuted}) {
+    format->setFontStyleStrategy(QFont::PreferNoShaping);
+  }
+  m_logError = m_logText;
   m_logError.setForeground(colorAt(m_palette, "error", QColor(0xE5, 0x53, 0x4B)));
   m_logError.setFontWeight(QFont::DemiBold);
-  m_logWarn = m_code;
+  m_logWarn = m_logText;
   m_logWarn.setForeground(colorAt(m_palette, "warn", QColor(0xD8, 0xA7, 0x3A)));
   m_logWarn.setFontWeight(QFont::DemiBold);
 
@@ -2502,9 +2511,9 @@ void MdHighlighter::highlightCodeLine(const QString& text, const QString& langua
     int next = 0;
     for(const LogSpan& s : logSpans(text)) {
       if(s.start > next) {
-        setFormat(next, s.start - next, m_code);
+        setFormat(next, s.start - next, m_logText);
       }
-      const QTextCharFormat* f = &m_codeString;
+      const QTextCharFormat* f = &m_logString;
       switch(s.kind) {
         case LogKind::Error:
           f = &m_logError;
@@ -2517,7 +2526,7 @@ void MdHighlighter::highlightCodeLine(const QString& text, const QString& langua
           f = &m_logMuted;
           break;
         case LogKind::Path:
-          f = &m_codeType;
+          f = &m_logPath;
           break;
         case LogKind::Quoted:
           break;
@@ -2526,7 +2535,7 @@ void MdHighlighter::highlightCodeLine(const QString& text, const QString& langua
       next = s.start + s.length;
     }
     if(next < text.size()) {
-      setFormat(next, static_cast<int>(text.size()) - next, m_code);
+      setFormat(next, static_cast<int>(text.size()) - next, m_logText);
     }
     return;
   }

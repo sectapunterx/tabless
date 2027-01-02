@@ -413,6 +413,9 @@ class MdHighlighter : public QSyntaxHighlighter {
   QTextCharFormat m_codeNumber;
   QTextCharFormat m_codeType;
   QTextCharFormat m_codeBuiltin;
+  QTextCharFormat m_logText;
+  QTextCharFormat m_logPath;
+  QTextCharFormat m_logString;
   QTextCharFormat m_logError;
   QTextCharFormat m_logMuted;
   QTextCharFormat m_logWarn;

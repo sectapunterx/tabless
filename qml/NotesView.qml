@@ -389,7 +389,7 @@ Item {
         if (Diagnostics.recording) AppController.perfMarkShown("paste", editor);
         const start = editor.selectionStart, end = editor.selectionEnd;
         mdEditor.setSelection(start, end);
-        if (mdEditor.pasteLog(paste.text)) return true;
+        if (mdEditor.pasteLog(paste.text, livePreview.wideRight)) return true;
         const table = !!paste.table && !mdEditor.insideFence();
         // Qt's native paste keeps a single-line insertion separate from
         // the next typed word in Undo. A bare insertText can merge them.
