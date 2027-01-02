@@ -158,10 +158,11 @@ TestCase {
         const first = child(dialog, "previous");
         const second = child(dialog, "next");
         field.forceActiveFocus(Qt.TabFocusReason);
+        // Focus may scroll the form before GridLayout positions the footer.
+        tryVerify(() => first.height > 0 && second.y >= first.y + first.height);
         tryVerify(() => scroll.contentY > 0);
         const at = field.mapToItem(scroll, 0, 0);
         verify(at.y >= -1 && at.y + field.height <= scroll.height + 1, at.y + " / " + scroll.height);
-        verify(second.y >= first.y + first.height);
         verify(dialog.height <= tc.height);
         first.forceActiveFocus(Qt.TabFocusReason);
         const footerTop = first.mapToItem(tc, 0, 0).y;
