@@ -364,6 +364,38 @@ void MdHighlighter::layoutSizeChanged(const QSizeF& size) {
   }
 }
 
+bool MdHighlighter::loadLargeSource(QObject* editor, const QString& text) {
+  QTextDocument* doc = document();
+  if(text.size() < 4096 || !doc || !m_livePreview || metric("leading") <= 0 || m_applyingLook || !m_target ||
+     m_target->parent() != editor || m_target->textDocument() != doc || doc->signalsBlocked()) {
+    return false;
+  }
+
+  // setPlainText starts with Qt's default line height and width. A later
+  // change to every paragraph then measures and shapes the entire note
+  // a second time. Seed the prose format in the same edit as the text.
+  // Headings, tables and fences still receive their own block look.
+  m_layoutUndo.clear();
+  m_layoutRedo.clear();
+  m_lookAllDirty = true;
+  const bool undo = doc->isUndoRedoEnabled();
+  doc->setUndoRedoEnabled(false);
+  QTextBlockFormat prose;
+  prose.setLineHeight(std::round(bodyPx() * metric("leading")), QTextBlockFormat::FixedHeight);
+  prose.setRightMargin(std::max<qreal>(0, metric("proseRight")));
+
+  QTextCursor cursor(doc);
+  cursor.beginEditBlock();
+  cursor.select(QTextCursor::Document);
+  cursor.removeSelectedText();
+  cursor.setBlockFormat(prose);
+  cursor.setBlockCharFormat(QTextCharFormat());
+  cursor.insertText(text, QTextCharFormat());
+  cursor.endEditBlock();
+  doc->setUndoRedoEnabled(undo);
+  return true;
+}
+
 void MdHighlighter::passLayoutHistory(bool redo) {
   QTextDocument* doc = document();
   if(doc == nullptr || m_applyingLook) {

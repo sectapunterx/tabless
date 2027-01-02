@@ -210,6 +210,78 @@ TestCase {
         wait(0);
     }
 
+    function test_switch_to_long_note_keeps_source_caret_and_only_its_own_undo() {
+        const first = AppController.newNote("first source");
+        const large = AppController.newNote("large document");
+        tc.madeNotes.push(first, large);
+        const initial = "# Title\n\n" + "Строка, 日本語, e\u0301, 🚀  \n".repeat(300)
+                + "\n~~~log\nWARN E12\n~~~\n| Id | Note |\n|---|---|\n| 1 | ok |\n\nlast";
+        AppController.setNoteBody(large, initial);
+        AppController.activeNoteId = first;
+        const nv = make();
+        nv._switchNoteMode("rich");
+        const ed = editorOf(nv);
+        ed.forceActiveFocus();
+        ed.insert(ed.length, " still here");
+        ed.select(1, 4);
+        AppController.activeNoteId = large;
+        compare(ed.text, initial);
+        compare(ed.selectedText, "");
+        verify(!ed.canUndo && !ed.canRedo);
+        nv._jumpToLine(initial.split("\n").length, {column: 0});
+        compare(ed.cursorPosition, initial.indexOf("last"));
+        keyClick(Qt.Key_X);
+        tryCompare(ed, "text", initial.slice(0, -4) + "xlast");
+        wait(30);
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        compare(ed.text, initial);
+        AppController.activeNoteId = first;
+        verify(ed.text.endsWith(" still here"));
+        compare(AppController.noteBody(large), initial);
+        AppController.activeNoteId = large;
+        compare(ed.text, initial);
+        verify(!ed.canUndo && !ed.canRedo);
+        nv.destroy();
+        wait(0);
+    }
+
+    function test_long_documents_preserve_raw_unicode_and_line_endings_after_switches() {
+        const first = AppController.newNote("raw first");
+        const second = AppController.newNote("raw second");
+        tc.madeNotes.push(first, second);
+        const firstText = "до\u00a0после\u2028далее\r\n".repeat(310) + "end";
+        const secondText = "до после\nдалее\n".repeat(310) + "end";
+        AppController.setNoteBody(first, firstText);
+        AppController.setNoteBody(second, secondText);
+        AppController.activeNoteId = second;
+        const nv = make();
+        nv._switchNoteMode("rich");
+        const ed = editorOf(nv);
+        AppController.activeNoteId = first;
+        ed.forceActiveFocus();
+        ed.cursorPosition = ed.length;
+        keyClick(Qt.Key_X);
+        verify(ed.canUndo);
+        const live = findChild(nv, "md-live-preview");
+        verify(live !== null);
+        // Reject a load request for a different control before touching Undo.
+        verify(!live.highlighter.loadLargeSource(nv, secondText));
+        verify(ed.text.endsWith("endx") && ed.canUndo);
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        verify(ed.text.endsWith("end"));
+        keyClick(Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier);
+        verify(ed.text.endsWith("endx"));
+        AppController.activeNoteId = second;
+        verify(ed.text.endsWith("end"));
+        compare(AppController.noteBody(first), firstText + "x");
+        AppController.activeNoteId = first;
+        compare(AppController.noteBody(second), secondText);
+        verify(ed.text.endsWith("endx"));
+        verify(!ed.canUndo && !ed.canRedo);
+        nv.destroy();
+        wait(0);
+    }
+
     // No note open at all: typing makes one, and "+" afterwards keeps it.
     function test_typing_with_no_note_open_then_plus_keeps_both() {
         AppController.activeNoteId = "";

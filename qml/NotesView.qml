@@ -4055,6 +4055,9 @@ Item {
                 editor.text = next;
                 editor.cursorPosition = Math.min(caret, editor.length);
             } else if (old !== next) root._replaceSource(next, true);
+        } else if (switched && !editor.inputMethodComposing && livePreview.highlighter.loadLargeSource(editor, next)) {
+            editor.deselect();
+            editor.cursorPosition = 0;
         } else {
             editor.text = next;
         }

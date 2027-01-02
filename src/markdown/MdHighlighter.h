@@ -93,6 +93,10 @@ class MdHighlighter : public QSyntaxHighlighter {
 
   void setTarget(QQuickTextDocument* target);
 
+  // A full document switch has no undo history. Use the normal paragraph
+  // geometry from the first edit, before Quick lays the new text out.
+  Q_INVOKABLE bool loadLargeSource(QObject* editor, const QString& text);
+
   // Skip just the block margins and leading around one native text edit.
   // Called before Undo and after Redo, with the text control retaining
   // ownership of the user's selection, typing groups and actual edit.
@@ -328,7 +332,7 @@ class MdHighlighter : public QSyntaxHighlighter {
   // is none. Kept by the table's text, the caret's cell and the room.
   TableGrid tableGridOf(const QTextBlock& header) const;
 
-  QQuickTextDocument* m_target = nullptr;
+  QPointer<QQuickTextDocument> m_target;
   QVariantMap m_palette;
   qreal m_headingScale = 1.45;
   bool m_livePreview = false;
