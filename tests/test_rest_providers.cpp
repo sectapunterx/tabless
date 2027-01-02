@@ -4008,8 +4008,16 @@ TEST_F(PagingWalk, ReviewFileDoesNotResumeAnExpiredRequestOrFollowRedirects) {
 }
 
 TEST_F(PagingWalk, ReviewFileStopsBeforeTheNextRequestWhenTheConnectionChanges) {
+  const auto feature = heap::net::features::mrThreads();
+  auto& gate = heap::net::FeatureGate::instance();
+  gate.forget(feature);
   for(const bool retire : {false, true}) {
     ReviewFileCase c;
+    if(retire) {
+      // A late rate limit from the disconnected server must not count
+      // against the account now using the shared review gate.
+      c.server.route(c.subject, {429, "{}", {{"Retry-After", "900"}}});
+    }
     bool answered = false;
     c.provider.collapsedReviewFile(
         c.review,
@@ -4019,7 +4027,7 @@ TEST_F(PagingWalk, ReviewFileStopsBeforeTheNextRequestWhenTheConnectionChanges) 
           return true;
         },
         [&](const QJsonValue& value, const QString& error) {
-          EXPECT_FALSE(error.isEmpty());
+          EXPECT_EQ(error, "review.changed");
           EXPECT_TRUE(value.toObject().isEmpty());
           answered = true;
         });
@@ -4029,14 +4037,22 @@ TEST_F(PagingWalk, ReviewFileStopsBeforeTheNextRequestWhenTheConnectionChanges) 
       c.provider.setConfig({{"host", c.server.base()}, {"token", "new-account"}});
     }
     EXPECT_TRUE(heap::testing::waitFor(answered));
+    EXPECT_EQ(c.server.seen().count(c.subject), 1);
     EXPECT_EQ(c.rawReads(), 0);
     EXPECT_TRUE(queriesOf(c.server, c.diff.mid(4)).isEmpty());
     EXPECT_EQ(writes(c.server), 0);
+    EXPECT_TRUE(gate.record(feature).clean());
+    EXPECT_FALSE(c.provider.throttledUntil().isValid());
   }
 }
 
 TEST_F(PagingWalk, ReviewFileBoundsDecodedBytesIncludingResponsesWithoutALength) {
   ReviewFileCase c;
+  const auto expectLocalLimit = [&] {
+    c.read("review.fileLimit");
+    const auto feature = heap::net::features::mrThreads();
+    EXPECT_TRUE(heap::net::FeatureGate::instance().record(feature).clean());
+  };
   const int limit = 8 * 1024 * 1024;
   auto data = QJsonDocument(c.response).toJson(QJsonDocument::Compact);
   data.append(QByteArray(limit - data.size(), ' '));
@@ -4044,14 +4060,14 @@ TEST_F(PagingWalk, ReviewFileBoundsDecodedBytesIncludingResponsesWithoutALength)
   EXPECT_EQ(c.read().value("path").toString(), "new.cpp");
   data.append(' ');
   c.server.route(c.raw, {200, data, {}, true});
-  c.read("review.fileLimit");
+  expectLocalLimit();
   c.server.route(c.raw, {200, data, {}});
-  c.read("review.fileLimit");
+  expectLocalLimit();
   // qCompress adds a four-byte size before the zlib stream.
   const auto compressed = qCompress(data, 1).mid(4);
   ASSERT_LT(compressed.size(), limit);
   c.server.route(c.raw, {200, compressed, {{"Content-Encoding", "deflate"}}});
-  c.read("review.fileLimit");
+  expectLocalLimit();
   EXPECT_EQ(c.rawReads(), 4);
 }
 

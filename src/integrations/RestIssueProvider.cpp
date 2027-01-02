@@ -1268,15 +1268,26 @@ void RestIssueProvider::forgeBytes(const QString& path,
   const auto limited = maxBytes > 0 ? std::make_shared<LimitedDownload>(maxBytes) : nullptr;
   connect(reply, &QNetworkReply::finished, this, [this, reply, feature, done, limited, read, config = m_configGeneration]() {
     reply->deleteLater();
-    if(read && canProbeChanges() && config != m_configGeneration) {
+    if(read && canProbeChanges() && (retired() || config != m_configGeneration)) {
       // No cross-account pagination, rate limits or health reports.
-      done({}, QStringLiteral("ci.changed"), nullptr);
+      QString reason = QStringLiteral("inbox.changed");
+      if(feature == heap::net::features::mrThreads()) {
+        reason = QStringLiteral("review.changed");
+      } else if(feature == heap::net::features::ci(id())) {
+        reason = QStringLiteral("ci.changed");
+      }
+      done({}, reason, nullptr);
       return;
     }
-    const int http = read ? readStatus(reply) : replyHttpStatus(reply);
-    const auto retryAfter = recordServerDelay(reply);
-    const bool quota = http == 403 && reply->rawHeader("X-RateLimit-Remaining") == "0";
-    heap::net::FeatureGate::instance().report(feature, quota ? 429 : http, reply->url().host(), retryAfter);
+    // LimitedDownload deliberately calls abort() on an oversized diff.
+    // Only the server's own status can tell us about its health here.
+    const bool localAbort = limited && limited->exceeded;
+    const int http = read && !localAbort ? readStatus(reply) : replyHttpStatus(reply);
+    if(!localAbort || http > 0) {
+      const auto retryAfter = recordServerDelay(reply);
+      const bool quota = http == 403 && reply->rawHeader("X-RateLimit-Remaining") == "0";
+      heap::net::FeatureGate::instance().report(feature, quota ? 429 : http, reply->url().host(), retryAfter);
+    }
     if(limited) {
       limited->consume(reply);
       if(limited->exceeded) {
