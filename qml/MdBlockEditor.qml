@@ -490,6 +490,18 @@ Item {
         if (last.trim().length === 0 || /^#{1,6}\s/.test(last)) root.appendBlock();
         else root.editLine(line, false);
     }
+    // A keyboard switch can be followed by text before the next layout.
+    // The field lives outside the delegates, so only scrolling has to wait.
+    // With no saved place, use the actual last line: merely switching to a
+    // note must not append a paragraph or put a change on the undo stack.
+    function focusForTyping(): bool {
+        if (!root.visible || !root.enabled || root.readOnly || !root.typeToEdit) return false;
+        if (root.editing || root._lastLine >= 0) root.focusEnd();
+        else root.editLine(root._lineCount(root._srcSeen) - 1, false);
+        if (field.activeFocus && !field.inputMethodComposing && field.selectionStart !== field.selectionEnd)
+            field.deselect();
+        return field.activeFocus;
+    }
     // Rich: the caret to the end of the text without taking the keyboard,
     // where Return or a click beside the text picks it up.
     function caretToEnd() {
@@ -576,7 +588,8 @@ Item {
     // paragraph's box (R3-092). -1 = after the last row.
     function _rowFor(t, line) {
         const row = doc.rowForLine(line);
-        if (row < 0 || row !== view.count - 1 || line <= doc.lastLineOfRow(row)) return row;
+        // The source map is current even before ListView sees the new rows.
+        if (row < 0 || line <= doc.lastLineOfRow(row) || doc.firstLineOfRow(row + 1) >= 0) return row;
         return t.substring(root._lineStart(t, line), root._lineEnd(t, line)).trim().length === 0 ? -1 : row;
     }
     // Open the block that holds `line` for editing; the caret at its end, or

@@ -675,7 +675,7 @@ Popup {
         if (!entry || entry.off) return;
         if (entry.kind === "seen") {
             root.close();
-            Qt.callLater(() => root.openMemoryHit(entry.hit));
+            root.openMemoryHit(entry.hit);
             return;
         }
         const kind = entry.kind;
@@ -685,62 +685,61 @@ Popup {
             const line = entry.matchLine === undefined ? entry.line || 0 : entry.matchLine;
             _remember(entry);
             root.close();
-            Qt.callLater(() => root.openDocument(profile, kind, id, line, entry));
+            root.openDocument(profile, kind, id, line, entry);
             return;
         }
         const other = entry.profileId && entry.profileId !== AppController.activeProfileId;
         if (root.profileRoute && (other || kind === "task")) {
             root.close();
-            Qt.callLater(() => root.profileRoute(entry.profileId || AppController.activeProfileId,
-                                                 () => root._runEntry(entry)));
+            root.profileRoute(entry.profileId || AppController.activeProfileId, () => root._runEntry(entry));
             return;
         }
         if (other) AppController.activeProfileId = entry.profileId;
         root._runEntry(entry);
     }
     function _runEntry(entry) {
-        Qt.callLater(function () {
-            if (entry.profileId && AppController.activeProfileId !== entry.profileId) return;
-            root._remember(entry);
-            if (entry.kind === "profile") {
-                // already switched above
-            } else if (entry.commandId === "goto-date") {
-                // The calendar on that day; Today and the calendar views
-                // just move to it.
-                AppController.selectedDate = entry.date;
-                if (["today", "week", "month"].indexOf(AppController.currentView) < 0)
-                    AppController.currentView = "week";
-            } else if (entry.kind === "command" || entry.kind === "setting") {
-                // Closed first: a command often opens a popup of its own.
-                root.close();
-                if (entry.settingsItem) root.settingRequested(entry.settingsItem);
-                else root.commandRequested(entry.commandId);
-                return;
-            } else if (entry.kind === "task") {
-                // The editor opens over any view that shows tasks; only a view
-                // with no tasks on it (notes, docs, settings) gives way to the
-                // board. It used to jump to the board from anywhere.
-                if (root._taskViews.indexOf(AppController.currentView) < 0)
-                    AppController.currentView = "board";
-                root.openTask(entry.taskId);
-            } else if (entry.kind === "person") {
-                root.openPerson(entry.personId);
-            } else if (entry.kind === "event") {
-                root.close();
-                root.openMeeting(entry.eventId);
-                return;
-            } else if (entry.kind === "devutil") {
-                AppController.copyToClipboard(String(entry.value || ""));
-                AppController.showToast(I18n.t("settings.theme.copied"));
-                root.close();
-                return;
-            } else if (entry.kind === "template") {
-                if (root._taskViews.indexOf(AppController.currentView) < 0)
-                    AppController.currentView = "board";
-                AppController.createTaskFromTemplate(entry.templateName);
-            }
+        // Finish the command in this event. A queued shortcut or character
+        // belongs to the destination, even before its first painted frame.
+        if (entry.profileId && AppController.activeProfileId !== entry.profileId) return;
+        root._remember(entry);
+        if (entry.kind === "profile") {
+            // already switched above
+        } else if (entry.commandId === "goto-date") {
+            // The calendar on that day; Today and the calendar views
+            // just move to it.
+            AppController.selectedDate = entry.date;
+            if (["today", "week", "month"].indexOf(AppController.currentView) < 0)
+                AppController.currentView = "week";
+        } else if (entry.kind === "command" || entry.kind === "setting") {
+            // Closed first: a command often opens a popup of its own.
             root.close();
-        });
+            if (entry.settingsItem) root.settingRequested(entry.settingsItem);
+            else root.commandRequested(entry.commandId);
+            return;
+        } else if (entry.kind === "task") {
+            // The editor opens over any view that shows tasks; only a view
+            // with no tasks on it (notes, docs, settings) gives way to the
+            // board. It used to jump to the board from anywhere.
+            if (root._taskViews.indexOf(AppController.currentView) < 0)
+                AppController.currentView = "board";
+            root.openTask(entry.taskId);
+        } else if (entry.kind === "person") {
+            root.openPerson(entry.personId);
+        } else if (entry.kind === "event") {
+            root.close();
+            root.openMeeting(entry.eventId);
+            return;
+        } else if (entry.kind === "devutil") {
+            AppController.copyToClipboard(String(entry.value || ""));
+            AppController.showToast(I18n.t("settings.theme.copied"));
+            root.close();
+            return;
+        } else if (entry.kind === "template") {
+            if (root._taskViews.indexOf(AppController.currentView) < 0)
+                AppController.currentView = "board";
+            AppController.createTaskFromTemplate(entry.templateName);
+        }
+        root.close();
     }
 
     // Badge glyph and the localized kind name, for every kind the palette
@@ -1414,13 +1413,13 @@ Popup {
         if (e.action === "continueWork") {
             const point = e.point;
             root.close();
-            Qt.callLater(() => WorkContext.open(point));
+            WorkContext.open(point);
             return;
         }
         if (e.action === "resumeDraft") {
             const draft = e.draft;
             root.close();
-            Qt.callLater(() => root.resumeDraft(draft));
+            root.resumeDraft(draft);
             return;
         }
         if (e.action === "pageText") { root._pageText(e.offset); return; }
@@ -1664,6 +1663,10 @@ Popup {
                                         }
                                         if (searchField.inputMethodComposing) return;
                                         const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
+                                        if (enter && event.isAutoRepeat) {
+                                            event.accepted = true;
+                                            return;
+                                        }
                                         if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
                                             const step = event.key === Qt.Key_PageUp ? -1 : 1;
                                             if ((event.modifiers & Qt.ControlModifier) && root.memoryMode)

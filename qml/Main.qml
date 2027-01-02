@@ -229,7 +229,8 @@ ApplicationWindow {
     function panelClosed(key) {
         const view = win.activeViewItem();
         Qt.callLater(function() {
-            win.focusActiveView();
+            if (!win._modalOpen && !(win._typing && win.activeFocusItem.visible && win.activeFocusItem.enabled))
+                win.focusActiveView();
             if (Theme.reducedMotion || !win.active || win._modalOpen || win._panelOpen || !view || view !== win.activeViewItem()
                     || win._activeCanvasPageId || !["board", "list", "today", "day", "week", "month"].includes(AppController.currentView)) return;
             win.markReturn(Motion.findOrigin(view, key), key);
@@ -276,7 +277,7 @@ ApplicationWindow {
         s.tasks = tasks;
         AppController.appSettingsJson = JSON.stringify(s);
     }
-    function newTask(statusId, columnAnchor) {
+    function newTask(statusId, columnAnchor, fresh = false) {
         if (statusId && columnAnchor) {
             quickCapture.openIn(statusId, columnAnchor);
             return;
@@ -286,6 +287,8 @@ ApplicationWindow {
             return;
         }
         if (statusId && statusId.length > 0) quickCapture.openIn(statusId);
+        // Keep any interrupted capture in the existing drafts queue.
+        else if (fresh) quickCapture.openWithCarry("", "", "", {});
         else quickCapture.open();
     }
     readonly property TaskEditor _taskEditor: taskEditorLoader.item as TaskEditor
@@ -296,12 +299,14 @@ ApplicationWindow {
     readonly property EventLogDialog _eventLog: eventLogLoader.item as EventLogDialog
     readonly property EndOfDayDialog _endOfDay: endOfDayLoader.item as EndOfDayDialog
     function _ensureDialog(ldr) {
+        // A click can arrive while a panel is being incubated. Finish that
+        // same instance before dispatching the command and its next key.
+        if (ldr.asynchronous) ldr.asynchronous = false;
         if (!ldr.active) ldr.active = true;
         return ldr.item;
     }
-    // Closed sheets used to construct both editors, all their menus and two
-    // Markdown documents even for someone who only looked at Today. Load
-    // on the first explicit visit and keep the same panel for return trips.
+    // The closed task sheet has no task, editor or active query. The event
+    // sheet stays unloaded until an event is opened.
     readonly property TaskDocument taskDoc: taskSheet.item as TaskDocument
     readonly property EventEditor eventEditor: eventSheet.item as EventEditor
     readonly property bool _taskOpen: !!win.taskDoc && win.taskDoc.opened
@@ -670,7 +675,10 @@ ApplicationWindow {
     }
     Connections {
         target: Qt.application
-        function onAboutToQuit() { win._flushFilters(); }
+        function onAboutToQuit() {
+            if (taskSheet.status === Loader.Loading) taskSheet.active = false;
+            win._flushFilters();
+        }
     }
     Connections {
         target: AppController
@@ -2229,18 +2237,16 @@ ApplicationWindow {
                             onWheel: (wheel) => wheel.accepted = true
                         }
                     }
-                    // Resolve the document type once in the background when a
-                    // task surface has settled. Keep the Loader inactive until
-                    // a real open. An immediate click still uses the same URL
-                    // synchronously, including while the type is being loaded.
+                    // Resolve the panel type together with the task views.
+                    // Populate a single empty instance over successive frames,
+                    // but only for a visible task surface with tasks to open.
                     Timer {
-                        interval: 650
-                        running: !taskSheet.active && !taskSheet.preparedType
-                                 && win._onScreen && win.active
+                        interval: 40
+                        running: !taskSheet.active && win._onScreen && win.active
                                  && (boardLoader.visible || listLoader.visible || todayLoader.visible)
                         onTriggered: {
                             if (!taskSheet.active && AppController.tasks.rowCount() > 0)
-                                taskSheet.preparedType = Qt.createComponent(taskSheet.source, Component.Asynchronous, taskSheet);
+                                taskSheet.active = true;
                         }
                     }
                     // The task document (APP-265): a panel over the right
@@ -2252,9 +2258,9 @@ ApplicationWindow {
                     Loader {
                         id: taskSheet
                         objectName: "task-document-loader"
-                        property Component preparedType: null
+                        asynchronous: true
                         active: false
-                        source: "TaskDocument.qml"
+                        sourceComponent: Component { TaskDocument {} }
                         parent: mainColumn
                         anchors.right: parent.right
                         anchors.top: parent.top
@@ -3220,10 +3226,9 @@ ApplicationWindow {
         // Docs is the same view and keeps them.
         if (id.indexOf("notes.") === 0) {
             win.showOriginal(AppController.currentView === "docs" ? "docs" : "notes");
-            Qt.callLater(function () {
-                const v = win.activeViewItem();
-                if (v && v.runNotesCommand) v.runNotesCommand(id.slice(6));
-            });
+            win._prepareRestoredView();
+            const notes = notesLoader.item as NotesView;
+            if (notes && notes.visible && notes.enabled) notes.runNotesCommand(id.slice(6));
             return;
         }
         if (id === "savedview.save") {
@@ -3372,7 +3377,11 @@ ApplicationWindow {
         profileRoute: win.routeProfile
         onOpenMemoryHit: (hit) => win.openSeenBefore(hit)
         onOpenMeeting: (eventId) => meetingSearch.openEntry(eventId)
-        onCommandRequested: (id) => win.runCommand(id)
+        onCommandRequested: (id) => {
+            if (id.startsWith("section.") || (id.startsWith("view.") && id !== "view.archive"))
+                win._switchFromKey(id);
+            else win.runCommand(id);
+        }
         // The command line (APP-267): the task the cursor was on, the found
         // filter shown in Tasks or saved as a view, nothing found → a task.
         contextProvider: function () { return win._keyTaskIds(); }
@@ -4094,6 +4103,23 @@ ApplicationWindow {
     }
     // Runs a catalogue action from the keyboard — every id, whichever way its
     // key came in.
+    // The next event in the native window queue can be a letter or Enter.
+    // Finish the handoff before returning, even if the previous frame is stale.
+    function _switchFromKey(id) {
+        const previous = AppController.currentView;
+        const oldPage = win._activeCanvasPageId;
+        win.runCommand(id);
+        win._prepareRestoredView();
+        if (win._modalOpen || win._panelOpen || !win._onScreen) return;
+        const v = win.activeViewItem();
+        if (!v || !v.visible || !v.enabled) return;
+        if (previous === AppController.currentView && oldPage === win._activeCanvasPageId
+                && win._insideActiveView(win.activeFocusItem)) return;
+        if (v === notesLoader.item && AppController.currentView === "notes") {
+            if (!KeyRules.isRouterSequence(AppController.shortcutFor(id)) && v.focusForTyping()) return;
+            v.arrive();
+        } else win.focusActiveView();
+    }
     function runShortcut(id) {
         const base = KeyRules.baseId(id);
         const claimant = win._keyClaimant(base);
@@ -4108,6 +4134,15 @@ ApplicationWindow {
             if (b && typeof b[name] === "function") b[name].apply(b, Array.prototype.slice.call(arguments, 1));
         };
         switch (base) {
+        case "task.new":
+            if (win._inKnowledge) win.runCommand("notes.new");
+            else win.newTask("", null, true);
+            return;
+        case "section.today": case "section.tasks": case "section.knowledge": case "section.calendar":
+        case "view.board": case "view.timeline": case "view.week": case "view.month":
+        case "view.docs": case "view.notes": case "view.settings":
+            win._switchFromKey(base);
+            return;
         case "board.columnLeft": call("moveFocusedColumn", -1); return;
         case "board.columnRight": call("moveFocusedColumn", 1); return;
         case "cal.longer": call("resizeCursor", 1); return;
@@ -4315,11 +4350,8 @@ ApplicationWindow {
         sequence: win._kbd("task.new")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        // Create within the current knowledge view, otherwise a task.
-        onActivated: {
-            if (win._inKnowledge) win.runCommand("notes.new");
-            else win.newTask("");
-        }
+        autoRepeat: false
+        onActivated: win.runShortcut("task.new")
     }
     Shortcut {
         sequence: win._kbd("quick-capture")
@@ -4359,68 +4391,79 @@ ApplicationWindow {
         sequence: win._kbd("section.today")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: win.runCommand("section.today")
+        autoRepeat: false
+        onActivated: win.runShortcut("section.today")
     }
     Shortcut {
         sequence: win._kbd("section.tasks")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: win.runCommand("section.tasks")
+        autoRepeat: false
+        onActivated: win.runShortcut("section.tasks")
     }
     Shortcut {
         sequence: win._kbd("section.knowledge")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: win.runCommand("section.knowledge")
+        autoRepeat: false
+        onActivated: win.runShortcut("section.knowledge")
     }
     // The Calendar's own place (dogfood 2026-10-22), on the zoom left last.
     Shortcut {
         sequence: win._kbd("section.calendar")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: win.runCommand("section.calendar")
+        autoRepeat: false
+        onActivated: win.runShortcut("section.calendar")
     }
     Shortcut {
         sequence: win._kbd("view.board")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: { win.leaveSavedView(); AppController.currentView = "board"; }
+        autoRepeat: false
+        onActivated: win.runShortcut("view.board")
     }
     Shortcut {
         sequence: win._kbd("view.timeline")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: AppController.currentView = "list"
+        autoRepeat: false
+        onActivated: win.runShortcut("view.timeline")
     }
     Shortcut {
         sequence: win._kbd("view.week")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: AppController.currentView = "week"
+        autoRepeat: false
+        onActivated: win.runShortcut("view.week")
     }
     Shortcut {
         sequence: win._kbd("view.month")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: AppController.currentView = "month"
+        autoRepeat: false
+        onActivated: win.runShortcut("view.month")
     }
     Shortcut {
         sequence: win._kbd("view.docs")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: win.runCommand("view.docs")
+        autoRepeat: false
+        onActivated: win.runShortcut("view.docs")
     }
     Shortcut {
         sequence: win._kbd("view.notes")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: win.runCommand("view.notes")
+        autoRepeat: false
+        onActivated: win.runShortcut("view.notes")
     }
     Shortcut {
         sequence: win._kbd("view.settings")
         context: Qt.WindowShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: AppController.currentView = "settings"
+        autoRepeat: false
+        onActivated: win.runShortcut("view.settings")
     }
     Shortcut {
         sequence: win._kbd("view.archive")
@@ -4985,7 +5028,7 @@ ApplicationWindow {
     // (midnight, resume from sleep), the window coming back to the front, an
     // overlay closing.
     function _maybeShowRecap() {
-        if (!AppController.welcomeSeen) return;
+        if (!AppController.welcomeSeen || win._typing) return;
         weeklyRecap.showIfDue(win._onScreen, win.active && !win._captureActive, win._overlayOpen);
     }
     onActiveChanged: if (win.active) Qt.callLater(win._maybeShowRecap)

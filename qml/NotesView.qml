@@ -1344,25 +1344,27 @@ Item {
     // the caret after "# Untitled note" made it "Untitled noteStandup"
     // (PERSONA-20, IDIOT-KNOW-9).
     function _focusNewNote() {
-        const owner = AppController.activeProfileId;
-        const note = AppController.activeNoteId;
-        Qt.callLater(function () {
-            if (!root.visible || !root._noteShown || owner !== AppController.activeProfileId
-                    || note !== AppController.activeNoteId || root._focusInPopup) return;
-            if (root.viewMode === "live") {
-                // An empty note (dogfood 2026-10-20): its first line, open.
-                if (AppController.notesState.length === 0) root._blocks.editLine(0, false);
-                else root._blocks.editTitle();
-                return;
-            }
-            editor.forceActiveFocus();
-            const head = editor.getText(0, Math.min(editor.length, 256));
-            const nl = head.indexOf("\n");
-            const firstLine = nl >= 0 ? head.substring(0, nl) : head;
-            const m = /^(#{1,6}\s+)(.*)$/.exec(firstLine);
-            if (m && m[2].length > 0) editor.select(m[1].length, m[1].length + m[2].length);
-            else editor.cursorPosition = editor.length;
-        });
+        if (!root._canTypeHere()) return;
+        if (root.viewMode === "live") {
+            if (AppController.notesState.length === 0) root._blocks.focusForTyping();
+            else root._blocks.editTitle();
+            return;
+        }
+        editor.forceActiveFocus();
+        const head = editor.getText(0, Math.min(editor.length, 256));
+        const nl = head.indexOf("\n");
+        const firstLine = nl >= 0 ? head.substring(0, nl) : head;
+        const m = /^(#{1,6}\s+)(.*)$/.exec(firstLine);
+        if (m && m[2].length > 0) editor.select(m[1].length, m[1].length + m[2].length);
+        else editor.cursorPosition = editor.length;
+    }
+    function _focusSource(resume: bool) {
+        const keep = resume && editor.hasLocation;
+        editor.forceActiveFocus();
+        if (!keep && !root._restoreCaret()) {
+            editor.cursorPosition = AppController.isFreshNote(AppController.activeNoteId) ? editor.length : 0;
+            if (editor.cursorPosition === 0) notesScroll.contentY = 0;
+        }
     }
     // A first visit starts at the end. Returning from the list with Enter
     // keeps the caret in the line the user was editing before pressing Esc.
@@ -1386,12 +1388,7 @@ Item {
                 root._blocks.focusEnd();
                 return;
             }
-            const keep = resume && editor.hasLocation;
-            editor.forceActiveFocus();
-            if (!keep && !root._restoreCaret()) {
-                editor.cursorPosition = AppController.isFreshNote(note) ? editor.length : 0;
-                if (editor.cursorPosition === 0) notesScroll.contentY = 0;
-            }
+            root._focusSource(resume);
         });
     }
     // Both live edits and external changes are one source edit. A separate
@@ -1412,6 +1409,22 @@ Item {
             const delta = editor.length - old.length;
             editor.select(anchor + delta, caret + delta);
         } else editor.cursorPosition = Math.max(p, editor.length - s);
+    }
+    function _canTypeHere() {
+        return root.visible && root.enabled && root._noteShown && !root._focusInPopup
+                && root._loadedOnce && root._loadedProfileId === AppController.activeProfileId
+                && root._loadedNoteId === AppController.activeNoteId && root._loadedNoteId.length > 0
+                && (root.viewMode === "live" ? !!root._blocks : editor.visible && !editor.readOnly);
+    }
+    // A direct keyboard switch resumes the insertion point. Restoring an old
+    // selection here would let the first queued character replace that text.
+    function focusForTyping() {
+        if (!root._canTypeHere() || root._lineJumpPending()) return false;
+        notesList.reclaimFocus();
+        if (root.viewMode === "live") return root._blocks.focusForTyping();
+        root._focusSource(true);
+        editor.deselect();
+        return editor.activeFocus;
     }
     // Where the keyboard goes when the view is switched to (PERA-5): the
     // editor, caret where it was left; in preview there is nothing to type
