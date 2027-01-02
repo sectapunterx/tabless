@@ -15,12 +15,14 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QNetworkAccessManager>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <QTimeZone>
 
 #include <gtest/gtest.h>
@@ -285,6 +287,17 @@ TEST(UpdatePackage, StagingAnAppImageIsReversibleBeforeTheWorkspaceSave) {
   EXPECT_EQ(heap::update::sha256OfFile(current), hexSha256("other install"));
 }
 
+// Keep the low-priority worker runnable on single-core systems. A loop
+// polling processEvents() can keep it starved for the full timeout.
+static void waitForUpdateSignal(QEventLoop& loop) {
+  QTimer timeout;
+  timeout.setSingleShot(true);
+  timeout.setTimerType(Qt::PreciseTimer);
+  QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+  timeout.start(5000);
+  loop.exec();
+}
+
 class UpdateDownload : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -317,28 +330,35 @@ class UpdateDownload : public ::testing::Test {
               int& failure,
               const QString& asked = QStringLiteral("heap-v9.0.0-windows-portable.zip")) {
     u.setLatestReleaseUrl(m_server->base() + QStringLiteral("/latest"));
+    QEventLoop loop;
     bool checked = false;
-    QObject::connect(&u, &heap::update::Updater::updateAvailable, [&checked]() {
+    QObject::connect(&u, &heap::update::Updater::updateAvailable, &loop, [&]() {
       checked = true;
+      loop.quit();
     });
     u.checkForUpdates();
-    if(!heap::testing::waitFor(checked)) {
-      return QStringLiteral("no check");
+    if(!checked) {
+      waitForUpdateSignal(loop);
+      if(!checked) {
+        return QStringLiteral("no check");
+      }
     }
     QString ended;
-    QObject::connect(&u, &heap::update::Updater::downloadVerified, [&](const QString& p, const QString& s) {
+    QObject::connect(&u, &heap::update::Updater::downloadVerified, &loop, [&](const QString& p, const QString& s) {
       path = p;
       sha = s;
       ended = QStringLiteral("verified");
+      loop.quit();
     });
-    QObject::connect(&u, &heap::update::Updater::downloadFailed, [&](int kind, const QString&) {
+    QObject::connect(&u, &heap::update::Updater::downloadFailed, &loop, [&](int kind, const QString&) {
       failure = kind;
       ended = QStringLiteral("failed");
+      loop.quit();
     });
     u.downloadAsset(asked, m_dir.path());
-    heap::testing::waitUntil([&ended]() {
-      return !ended.isEmpty();
-    });
+    if(ended.isEmpty()) {
+      waitForUpdateSignal(loop);
+    }
     return ended;
   }
 
@@ -387,11 +407,14 @@ TEST_F(UpdateDownload, CancelAndRetryOwnTheirBytesAndReportOnlyTheCurrentResult)
   }));
   int successes = 0;
   int failures = 0;
-  QObject::connect(&u, &heap::update::Updater::downloadFailed, [&] {
+  QEventLoop loop;
+  QObject::connect(&u, &heap::update::Updater::downloadFailed, &loop, [&] {
     ++failures;
+    loop.quit();
   });
-  QObject::connect(&u, &heap::update::Updater::downloadVerified, [&](const QString& path, const QString& digest) {
+  QObject::connect(&u, &heap::update::Updater::downloadVerified, &loop, [&](const QString& path, const QString& digest) {
     ++successes;
+    loop.quit();
     EXPECT_EQ(QThread::currentThread(), u.thread());
     EXPECT_EQ(digest, hexSha256(package));
     EXPECT_EQ(heap::update::sha256OfFile(path), digest);
@@ -404,9 +427,10 @@ TEST_F(UpdateDownload, CancelAndRetryOwnTheirBytesAndReportOnlyTheCurrentResult)
   u.cancelDownload();
   ASSERT_FALSE(u.isDownloading());
   u.downloadAsset(name, retry.path());
-  ASSERT_TRUE(heap::testing::waitUntil([&] {
-    return !u.isDownloading();
-  }));
+  if(u.isDownloading()) {
+    waitForUpdateSignal(loop);
+  }
+  ASSERT_FALSE(u.isDownloading());
   EXPECT_EQ(successes, 1);
   EXPECT_EQ(failures, 0);
   EXPECT_FALSE(QFileInfo::exists(m_dir.filePath(name)));
@@ -802,27 +826,28 @@ TEST(UpdateBundleSwap, FailedCopyRestoresTheOriginalWithoutPublishingItsName) {
   const fs::path root(tmp.path().toStdWString());
   const auto target = root / "PRIVATE";
   const auto staging = root / "staging";
-  const auto name = "PRIVATE.dll";
+  const fs::path name("PRIVATE.dll");
   writeFile(staging / name, "replacement");
   std::string error;
-  EXPECT_FALSE(heap::updater::swapBundle(staging, target, error));
+  const bool installed = heap::updater::swapBundle(staging, target, error);
+  EXPECT_FALSE(installed);
   EXPECT_EQ(error, heap::updater::notice::targetMissing);
   writeFile(target / name, "original");
 
-  heap::updater::SwapOperations ops;
-  ops.copy = [](const fs::path&, const fs::path& to, std::error_code& ec) {
+  const auto failCopy = [](const fs::path&, const fs::path& to, std::error_code& ec) {
     writeFile(to, "partial copy");
     ec = std::make_error_code(std::errc::no_space_on_device);
   };
-  EXPECT_FALSE(heap::updater::swapBundle(staging, target, error, ops));
+  const heap::updater::SwapOperations noSpace{.copy = failCopy};
+  EXPECT_FALSE(heap::updater::swapBundle(staging, target, error, noSpace));
   EXPECT_EQ(error, heap::updater::notice::copyFailed);
   EXPECT_EQ(readFile(target / name), "original");
   EXPECT_FALSE(fs::exists(target / ".heap-update-old"));
 
-  ops.restore = [](const fs::path&, const fs::path&, std::error_code& ec) {
-    ec = std::make_error_code(std::errc::permission_denied);
-  };
-  EXPECT_FALSE(heap::updater::swapBundle(staging, target, error, ops));
+  const heap::updater::SwapOperations noRestore{.copy = failCopy, .restore = [](const fs::path&, const fs::path&, std::error_code& ec) {
+                                                  ec = std::make_error_code(std::errc::permission_denied);
+                                                }};
+  EXPECT_FALSE(heap::updater::swapBundle(staging, target, error, noRestore));
   const auto backup = target / ".heap-update-old" / name;
   EXPECT_EQ(readFile(backup), "original");
   EXPECT_EQ(error.find("PRIVATE"), std::string::npos);
@@ -904,10 +929,19 @@ TEST_F(UpdateDownload, TheFeatureBuildIsCheckedAgainstItsOwnSums) {
   });
   EXPECT_EQ(fb.remoteVersion(), QStringLiteral("v9.1.0-feature-abc1234"));
   EXPECT_FALSE(fb.installed());
-  fb.install();
-  heap::testing::waitUntil([&fb]() {
+  QEventLoop loop;
+  const auto finished = [&fb] {
     return fb.phase() == QStringLiteral("error") || fb.phase().isEmpty();
+  };
+  QObject::connect(&fb, &heap::update::FeatureBuild::changed, &loop, [&] {
+    if(finished()) {
+      loop.quit();
+    }
   });
+  fb.install();
+  if(!finished()) {
+    waitForUpdateSignal(loop);
+  }
   EXPECT_EQ(fb.phase(), QStringLiteral("error"));
   EXPECT_EQ(fb.error(), QStringLiteral("checksum"));
   EXPECT_FALSE(fb.installed());

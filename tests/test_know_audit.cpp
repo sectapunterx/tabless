@@ -1586,7 +1586,7 @@ TEST_F(KnowAuditTest, LiveVaultTenThousandFiles) {
                 static_cast<long long>(last),
                 static_cast<long long>(worstGap),
                 ticks);
-    std::fflush(stdout);
+    EXPECT_EQ(std::fflush(stdout), 0);
   };
   QSignalSpy resets(app_->notes(), &QAbstractItemModel::modelReset);
   QSignalSpy ready(app_.get(), &AppController::vaultRequestReady);
@@ -1658,7 +1658,10 @@ TEST_F(KnowAuditTest, LiveVaultTenThousandFiles) {
   }
   grants.sync();
   ASSERT_EQ(grants.status(), QSettings::NoError);
-  QSignalSpy notices(app_.get(), &AppController::vaultFileChanged);
+  int notices = 0;
+  QObject::connect(app_.get(), &AppController::vaultFileChanged, &beat, [&notices] {
+    ++notices;
+  });
   begin();
   app_->notes()->reset(app_->notes()->items());
   qsizetype checked = 0;
@@ -1671,7 +1674,7 @@ TEST_F(KnowAuditTest, LiveVaultTenThousandFiles) {
       },
       180000));
   report("restore_watches");
-  std::printf("[vault] profile_notifications=%lld\n", static_cast<long long>(notices.count()));
+  std::printf("[vault] profile_notifications=%d\n", notices);
   ASSERT_EQ(resets.count(), 1);
   resets.clear();
   ASSERT_NO_FATAL_FAILURE(externalEdit("# Entry-5173\n\nSecond external save.\n", "external_edit_after_restore"));
@@ -2223,7 +2226,7 @@ TEST_F(KnowAuditTest, R2_062_ExportOneNoteToAFile) {
 int main(int argc, char** argv) {
   QStandardPaths::setTestModeEnabled(true);
   qputenv("QT_QPA_PLATFORM", "offscreen");
-  QTemporaryDir vaultState;
+  const QTemporaryDir vaultState;
   if(!qEnvironmentVariableIsEmpty("TABLESS_VAULT_PROFILE")) {
     if(!vaultState.isValid()) {
       return 1;

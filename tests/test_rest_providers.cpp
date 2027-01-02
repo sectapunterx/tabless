@@ -1436,7 +1436,7 @@ QByteArray nextLink(const QString& base, const QByteArray& pathAndQuery) {
   return "<" + base.toUtf8() + pathAndQuery + ">; rel=\"next\"";
 }
 
-struct PullWatcher {
+struct PullWatcher : QObject {
   QVector<ExternalTask> tasks;
   int fetched = 0;
   int failed = 0;
@@ -1444,11 +1444,11 @@ struct PullWatcher {
   QString lastError;
 
   explicit PullWatcher(IntegrationProvider* p) {
-    QObject::connect(p, &IntegrationProvider::tasksFetched, p, [this](const QVector<ExternalTask>& t) {
+    QObject::connect(p, &IntegrationProvider::tasksFetched, this, [this](const QVector<ExternalTask>& t) {
       tasks = t;
       ++fetched;
     });
-    QObject::connect(p, &IntegrationProvider::pullFailed, p, [this](int status, const QString& error) {
+    QObject::connect(p, &IntegrationProvider::pullFailed, this, [this](int status, const QString& error) {
       lastStatus = status;
       lastError = error;
       ++failed;
@@ -1911,6 +1911,13 @@ struct RefreshRound {
   }
 };
 
+struct PullRound : RefreshRound {
+  explicit PullRound(IntegrationProvider* provider) : pulls(provider) {
+  }
+
+  PullWatcher pulls;
+};
+
 // Each request belongs to both author and assignee lists. Each commit is
 // distinct, so a duplicate CI read cannot be hidden by a shared commit.
 QSet<QByteArray> runningReviews(heap::testing::FakeHttpServer& server, bool lab, int count) {
@@ -1976,8 +1983,8 @@ TEST_F(PagingWalk, RefreshCostUnchangedReviewBatches) {
       RestIssueProvider provider(forgeAt(forge));
       provider.setConfig(
           {{"host", server.base()}, {"token", "tok"}, {"pullRequests", true}, {lab ? "mrRoles" : "prRoles", "author,assignee"}});
-      PullWatcher pulls(&provider);
-      RefreshRound round;
+      PullRound round(&provider);
+      const auto& pulls = round.pulls;
       int changes = 0;
       QObject::connect(&provider, &IntegrationProvider::reviewCiUpdated, &round.loop, [&] {
         ++changes;
@@ -2081,8 +2088,8 @@ TEST_F(PagingWalk, ForgeStallsReleaseTheListCiQueueAndExplicitRefresh) {
     provider.setConfig({{"host", server.base()}, {"token", "tok"}, {"pullRequests", true}, {lab ? "mrRoles" : "prRoles", "author"}});
     auto* network = provider.findChild<QNetworkAccessManager*>();
     ASSERT_NE(network, nullptr);
-    PullWatcher pulls(&provider);
-    RefreshRound round;
+    PullRound round(&provider);
+    const auto& pulls = round.pulls;
     QObject::connect(&provider, &IntegrationProvider::tasksFetched, &round.loop, [&] {
       round.answered();
     });
@@ -2171,7 +2178,7 @@ TEST_F(PagingWalk, ForgeStallsReleaseTheListCiQueueAndExplicitRefresh) {
 }
 
 TEST_F(PagingWalk, ForgeChangingAccountsDiscardsTheOldListProbeAndQueuedCi) {
-  enum class Source { List, Probe, Ci };
+  enum class Source : unsigned char { List, Probe, Ci };
   for(const auto source : {Source::List, Source::Probe, Source::Ci}) {
     SCOPED_TRACE(static_cast<int>(source));
     heap::testing::FakeHttpServer oldSite;
@@ -2179,8 +2186,8 @@ TEST_F(PagingWalk, ForgeChangingAccountsDiscardsTheOldListProbeAndQueuedCi) {
     runningReviews(oldSite, false, 2);
     RestIssueProvider provider(forgeAt(QStringLiteral("github")));
     provider.setConfig({{"host", oldSite.base()}, {"token", "old"}, {"pullRequests", true}, {"prRoles", "author"}});
-    PullWatcher pulls(&provider);
-    RefreshRound round;
+    PullRound round(&provider);
+    const auto& pulls = round.pulls;
     int probes = 0;
     int completed = 0;
     auto* network = provider.findChild<QNetworkAccessManager*>();
@@ -2283,8 +2290,8 @@ TEST_F(PagingWalk, RefreshCostJiraLiveProbe) {
   const QByteArray search = "POST /rest/api/2/search";
   auto* network = jira.findChild<QNetworkAccessManager*>();
   ASSERT_NE(network, nullptr);
-  PullWatcher pulls(&jira);
-  RefreshRound round;
+  PullRound round(&jira);
+  const auto& pulls = round.pulls;
   bool ok = false;
   int http = -1;
   int retry = -1;
@@ -2440,8 +2447,8 @@ TEST_F(PagingWalk, JiraStalledSearchReleasesThePullAndKeepsRateLimitBackoff) {
   auto* network = jira.findChild<QNetworkAccessManager*>();
   ASSERT_NE(network, nullptr);
   network->setTransferTimeout(500);
-  PullWatcher pulls(&jira);
-  RefreshRound round;
+  PullRound round(&jira);
+  const auto& pulls = round.pulls;
   QObject::connect(&jira, &IntegrationProvider::pullFailed, &round.loop, [&] {
     round.answered();
   });
@@ -2491,8 +2498,8 @@ TEST_F(PagingWalk, JiraRequiresARealSearchPageBeforeReplacingTheBoard) {
   JiraProvider jira;
   jira.setConfig(server.base(), QStringLiteral("test@example.invalid"), QStringLiteral("token"), {});
   jira.setDeployment(JiraDeployment::Cloud);
-  PullWatcher pulls(&jira);
-  RefreshRound round;
+  PullRound round(&jira);
+  const auto& pulls = round.pulls;
   QObject::connect(&jira, &IntegrationProvider::pullFailed, &round.loop, [&] {
     round.answered();
   });
