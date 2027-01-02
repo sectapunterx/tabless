@@ -1,5 +1,6 @@
 #include "Logger.h"
 
+#include "diag/JournalPath.h"
 #include "platform/Paths.h"
 
 #include <QByteArray>
@@ -105,8 +106,9 @@ const char* levelName(QtMsgType type) {
   return "LOG  ";
 }
 
-QString logDirectory() {
-  return heap::paths::dataDir() + QStringLiteral("/logs/technical");
+heap::logging::journalPath::File applicationLog(const QString& profile) {
+  namespace path = heap::logging::journalPath;
+  return path::checked(path::directory(profile), path::Kind::Application);
 }
 
 // Qt warnings can contain complete documents, project-specific object names,
@@ -223,15 +225,22 @@ QByteArray render(const Batch& batch) {
 
 // Only the writer touches the file or the directory. Millisecond timestamps
 // alone can collide in a burst, so never overwrite a previous generation.
-bool rotate(QFile& file) {
+bool rotate(QFile& file, const QString& profile) {
   const QString path = file.fileName();
   file.close();
+  if(applicationLog(profile).path != path) {
+    return false;
+  }
   const QString stamp = path + QLatin1Char('.') + QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmsszzz"));
   QString rolled = stamp;
   for(int i = 1; QFile::exists(rolled); ++i) {
     rolled = stamp + QLatin1Char('-') + QString::number(i);
   }
-  if(!QFile::rename(path, rolled) || !file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+  if(!QFile::rename(path, rolled)) {
+    return false;
+  }
+  const auto next = applicationLog(profile);
+  if(next.exists || !next.openAppend(file)) {
     return false;
   }
   QDir dir = QFileInfo(path).dir();
@@ -259,11 +268,11 @@ bool rotate(QFile& file) {
   return true;
 }
 
-void writeJournal(const QString& directory) {
+void writeJournal(const QString& profile) {
   onWriter = true;
   auto& s = journal();
-  QFile file(directory + QStringLiteral("/tabless.log"));
-  bool writable = QDir().mkpath(directory) && file.open(QIODevice::WriteOnly | QIODevice::Append);
+  QFile file;
+  bool writable = applicationLog(profile).openAppend(file);
   if(!writable) {
     static_cast<void>(std::fputs("tabless: cannot open tabless.log\n", stderr));
   }
@@ -282,7 +291,7 @@ void writeJournal(const QString& directory) {
 
     const auto bytes = writable ? render(s.writing) : QByteArray();
     const bool roll = writable && file.size() + bytes.size() > kMaxLogBytes;
-    if(writable && ((roll && !rotate(file)) || file.write(bytes) != bytes.size() || !file.flush())) {
+    if(writable && ((roll && !rotate(file, profile)) || file.write(bytes) != bytes.size() || !file.flush())) {
       writable = false;
       static_cast<void>(std::fputs("tabless: cannot write tabless.log\n", stderr));
     }
@@ -417,13 +426,17 @@ ScopedMessageFilter::~ScopedMessageFilter() {
 }
 
 QString logDirPath() {
-  const auto dir = logDirectory();
-  QDir().mkpath(dir);
+  const auto dir = journalPath::directory(heap::paths::dataDir());
+  // The folder action must not suggest sharing a link to a personal file.
+  if(journalPath::checked(dir, journalPath::Kind::Application).path.isEmpty() ||
+     journalPath::checked(dir, journalPath::Kind::Recovery).path.isEmpty()) {
+    return {};
+  }
   return dir;
 }
 
 QString logFilePath() {
-  return logDirPath() + QStringLiteral("/tabless.log");
+  return applicationLog(heap::paths::dataDir()).path;
 }
 
 void installFileLogger() {
@@ -434,9 +447,9 @@ void installFileLogger() {
   }
   // Resolve the configured profile now. The worker must not re-read a
   // different data directory after a smoke run or during reinstallation.
-  const QString path = logDirectory();
-  s.writer.reset(QThread::create([path] {
-    writeJournal(path);
+  const QString profile = heap::paths::dataDir();
+  s.writer.reset(QThread::create([profile] {
+    writeJournal(profile);
   }));
   {
     const std::lock_guard lock(s.mutex);

@@ -8,6 +8,7 @@
 #include "cli/CliMain.h"
 #include "cli/CliQuery.h"
 #include "diag/FrameLog.h"
+#include "diag/JournalPath.h"
 #include "diag/PerfLog.h"
 #include "net/Network.h"
 #include "net/QmlNetworkFactory.h"
@@ -317,8 +318,9 @@ struct LogCloser {
       const auto bytes = heap::logging::logTail(std::numeric_limits<int>::max()).toUtf8();
       const QFileInfo target(keepAs);
       QSaveFile file(keepAs);
-      if(bytes.isEmpty() || target.isSymLink() || !QDir().mkpath(target.absolutePath()) || !file.open(QIODevice::WriteOnly) ||
-         file.write(bytes) != bytes.size() || !file.commit()) {
+      if(bytes.isEmpty() || heap::logging::journalPath::linked(target) ||
+         heap::logging::journalPath::linked(QFileInfo(target.absolutePath())) || !QDir().mkpath(target.absolutePath()) ||
+         !file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
         static_cast<void>(fputs("tabless: could not keep the smoke log\n", stderr));
       }
     }

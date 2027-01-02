@@ -4,6 +4,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QMessageLogger>
 #include <QRegularExpression>
 #include <QStringList>
@@ -12,12 +13,14 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <filesystem>
 #include <mutex>
 #include <thread>
 
 namespace {
 
 using namespace heap::logging;
+namespace fs = std::filesystem;
 
 std::mutex consoleLock;
 QByteArray console;
@@ -43,6 +46,21 @@ void seed(const QString& path, const QByteArray& contents) {
   QFile file(path);
   ASSERT_TRUE(file.open(QIODevice::WriteOnly));
   ASSERT_EQ(file.write(contents), contents.size());
+}
+
+QByteArray waitForLogLine(const QString& path, qint64 offset) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while(std::chrono::steady_clock::now() < deadline) {
+    QFile file(path);
+    if(file.open(QIODevice::ReadOnly) && file.seek(offset)) {
+      const auto bytes = file.readAll();
+      if(bytes.endsWith('\n')) {
+        return bytes;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return {};
 }
 
 class LoggerTest : public ::testing::Test {
@@ -225,6 +243,110 @@ TEST_F(LoggerTest, NoLegacyOrPreviousSessionBytesInReportEvenAfterReinstallation
   EXPECT_NE(current, logFilePath());
 }
 
+TEST_F(LoggerTest, RejectsHardLinkedLogBeforeAppend) {
+  const auto other = dir.filePath(QStringLiteral("private.txt"));
+  seed(other, "PRIVATE");
+  std::error_code error;
+  fs::create_hard_link(QFileInfo(other).filesystemFilePath(), QFileInfo(logFilePath()).filesystemFilePath(), error);
+  if(error) {
+    GTEST_SKIP() << "Hard links unavailable";
+  }
+  EXPECT_TRUE(logDirPath().isEmpty());
+  EXPECT_TRUE(logFilePath().isEmpty());
+  installFileLogger();
+  activeHandler()(QtInfoMsg, {}, QStringLiteral("app.start"));
+  closeFileLogger();
+  EXPECT_EQ(droppedMessageCount(), 1u);
+  EXPECT_EQ(readLog(other), "PRIVATE");
+}
+
+TEST_F(LoggerTest, ALogAliasMustNotCreateTheLinkedFile) {
+  const auto other = dir.filePath(QStringLiteral("private.txt"));
+  const auto path = logFilePath();
+  std::error_code error;
+  fs::create_symlink(QFileInfo(other).filesystemFilePath(), QFileInfo(path).filesystemFilePath(), error);
+  if(error) {
+    GTEST_SKIP() << "Symbolic links unavailable";
+  }
+  installFileLogger();
+  activeHandler()(QtInfoMsg, {}, QStringLiteral("app.start"));
+  closeFileLogger();
+  EXPECT_EQ(droppedMessageCount(), 1u);
+  EXPECT_TRUE(logDirPath().isEmpty());
+  EXPECT_FALSE(QFileInfo::exists(other));
+}
+
+TEST_F(LoggerTest, RejectsRedirectedLogDirectoriesBeforeCreatingAnyChildren) {
+  const auto other = dir.filePath(QStringLiteral("private"));
+  ASSERT_TRUE(QDir().mkdir(other));
+  for(const bool inner : {false, true}) {
+    const auto profile = dir.filePath(inner ? QStringLiteral("second") : QStringLiteral("first"));
+    const auto link = QDir(profile).filePath(inner ? QStringLiteral("logs/technical") : QStringLiteral("logs"));
+    ASSERT_TRUE(QDir().mkpath(QFileInfo(link).absolutePath()));
+    std::error_code error;
+    fs::create_directory_symlink(QFileInfo(other).filesystemFilePath(), QFileInfo(link).filesystemFilePath(), error);
+    if(error) {
+      GTEST_SKIP() << "Directory links unavailable";
+    }
+    heap::paths::setDataDir(profile);
+    installFileLogger();
+    activeHandler()(QtInfoMsg, {}, QStringLiteral("app.start"));
+    closeFileLogger();
+    EXPECT_EQ(droppedMessageCount(), 1u);
+    EXPECT_TRUE(logDirPath().isEmpty());
+    EXPECT_TRUE(logFilePath().isEmpty());
+    EXPECT_TRUE(QDir(other).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
+  }
+}
+
+TEST_F(LoggerTest, AcceptsARedirectedParentOfTheDataDirectory) {
+  const auto actual = dir.filePath(QStringLiteral("actual"));
+  const auto alias = dir.filePath(QStringLiteral("alias"));
+  ASSERT_TRUE(QDir().mkdir(actual));
+  std::error_code error;
+  fs::create_directory_symlink(QFileInfo(actual).filesystemFilePath(), QFileInfo(alias).filesystemFilePath(), error);
+  if(error) {
+    GTEST_SKIP() << "Directory links unavailable";
+  }
+  heap::paths::setDataDir(alias + "/profile");
+  installFileLogger();
+  activeHandler()(QtInfoMsg, {}, QStringLiteral("app.start"));
+  closeFileLogger();
+  EXPECT_EQ(droppedMessageCount(), 0u);
+  EXPECT_TRUE(readLog(actual + "/profile/logs/technical/tabless.log").endsWith("app.start\n"));
+}
+
+TEST_F(LoggerTest, RotationRefusesAnAliasSubstitutedForTheLiveFile) {
+  const auto path = logFilePath();
+  const QByteArray old(1024 * 1024 - 64, 'x');
+  seed(path, old);
+  installFileLogger();
+  const auto handler = activeHandler();
+  handler(QtInfoMsg, {}, QStringLiteral("app.start"));
+  ASSERT_TRUE(waitForLogLine(path, old.size()).endsWith("app.start\n"));
+  if(!QFile::rename(path, dir.filePath(QStringLiteral("existing.log")))) {
+    GTEST_SKIP() << "Cannot rename an open file";
+  }
+  const auto other = dir.filePath(QStringLiteral("private.txt"));
+  const auto privateBytes = QByteArray(1024 * 1024, 'x') + "PRIVATE";
+  seed(other, privateBytes);
+  std::error_code error;
+  fs::create_symlink(QFileInfo(other).filesystemFilePath(), QFileInfo(path).filesystemFilePath(), error);
+  if(error) {
+    GTEST_SKIP() << "Symbolic links unavailable";
+  }
+  handler(QtWarningMsg, {}, QStringLiteral("storage.write-failed"));
+  closeFileLogger();
+  EXPECT_EQ(droppedMessageCount(), 1u);
+  EXPECT_TRUE(QFileInfo(path).isSymLink());
+  EXPECT_EQ(readLog(other), privateBytes);
+  installFileLogger();
+  activeHandler()(QtInfoMsg, {}, QStringLiteral("app.start"));
+  closeFileLogger();
+  EXPECT_EQ(droppedMessageCount(), 1u);
+  EXPECT_EQ(readLog(other), privateBytes);
+}
+
 TEST_F(LoggerTest, RotatesBeforeWritingTheNextBatchAndKeepsFiveGenerations) {
   const QByteArray full(1024 * 1024LL, 'x');
   seed(logFilePath(), full);
@@ -271,18 +393,7 @@ TEST_F(LoggerTest, ReportKeepsOnlyCurrentSessionLinesAcrossRotation) {
   installFileLogger();
   const auto handler = activeHandler();
   handler(QtInfoMsg, {}, QStringLiteral("app.start"));
-  QByteArray first;
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  while(std::chrono::steady_clock::now() < deadline) {
-    QFile file(path);
-    if(file.open(QIODevice::ReadOnly) && file.seek(old.size())) {
-      first = file.readAll();
-      if(first.endsWith('\n')) {
-        break;
-      }
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+  const auto first = waitForLogLine(path, old.size());
   ASSERT_TRUE(first.endsWith("INFO  app.start\n"));
   handler(QtWarningMsg, {}, QStringLiteral("storage.write-failed"));
   closeFileLogger();

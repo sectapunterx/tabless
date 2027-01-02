@@ -281,9 +281,35 @@ TEST_F(FaultInjectionTest, RecoveryExportRefusesAHardLinkToTheLiveLog) {
   if(error) {
     GTEST_SKIP() << "Hard links unavailable on this test filesystem: " << error.message();
   }
+  heap::recovery::append(heap::recovery::kRecovered);
+  EXPECT_TRUE(heap::recovery::entries().isEmpty());
+  EXPECT_TRUE(heap::recovery::tail().isEmpty());
   EXPECT_FALSE(heap::recovery::exportTo(alias));
   EXPECT_EQ(readRaw(source), record);
   EXPECT_TRUE(std::filesystem::equivalent(QFileInfo(source).filesystemFilePath(), QFileInfo(alias).filesystemFilePath(), error));
+}
+
+TEST_F(FaultInjectionTest, RecoveryNeverReadsOrWritesThroughASymbolicLink) {
+  const auto source = heap::recovery::recoveryLogPath();
+  const auto target = appDataDir() + "/private.json";
+  const auto dest = appDataDir() + "/export.json";
+  const QByteArray record = "{\"kind\":\"recovered\",\"message\":\"PRIVATE\"}\n";
+  writeRaw(target, record);
+  if(QFile::exists(source)) {
+    ASSERT_TRUE(QFile::remove(source));
+  }
+  std::error_code error;
+  std::filesystem::create_symlink(QFileInfo(target).filesystemFilePath(), QFileInfo(source).filesystemFilePath(), error);
+  if(error) {
+    GTEST_SKIP() << "Symbolic links unavailable";
+  }
+  heap::recovery::append(heap::recovery::kWriteFailed);
+  EXPECT_EQ(readRaw(target), record);
+  EXPECT_TRUE(heap::recovery::recoveryLogPath().isEmpty());
+  EXPECT_TRUE(heap::recovery::entries().isEmpty());
+  EXPECT_TRUE(heap::recovery::tail().isEmpty());
+  EXPECT_FALSE(heap::recovery::exportTo(dest));
+  EXPECT_FALSE(QFile::exists(dest));
 }
 
 TEST_F(FaultInjectionTest, RecoveryExportKeepsPreviousCopyUntilItHasANewLog) {

@@ -1,5 +1,7 @@
-#include "Logger.h"
 #include "RecoveryLog.h"
+
+#include "diag/JournalPath.h"
+#include "platform/Paths.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -16,6 +18,11 @@
 namespace heap::recovery {
 
 namespace {
+
+heap::logging::journalPath::File recoveryFile() {
+  namespace path = heap::logging::journalPath;
+  return path::checked(path::directory(heap::paths::dataDir()), path::Kind::Recovery);
+}
 
 // Build a new record from the allowed fields, never by deleting known secrets.
 // In older journals even "from" and "to" can be file names, not schema numbers.
@@ -110,7 +117,7 @@ bool visitRecords(QFile& file, Visitor visit, int tailBytes = 0) {
 }  // namespace
 
 QString recoveryLogPath() {
-  return heap::logging::logDirPath() + "/recovery.log";
+  return recoveryFile().path;
 }
 
 void append(const QString& kind, const QVariantMap& details) {
@@ -124,8 +131,8 @@ void append(const QString& kind, const QVariantMap& details) {
 
   static std::mutex appendMutex;
   const std::lock_guard lock(appendMutex);
-  QFile f(recoveryLogPath());
-  if(!f.open(QIODevice::WriteOnly | QIODevice::Append)) {
+  QFile f;
+  if(!recoveryFile().openAppend(f)) {
     return;
   }
   f.write(encode(record));
@@ -133,7 +140,7 @@ void append(const QString& kind, const QVariantMap& details) {
 
 QVariantList entries() {
   QFile f(recoveryLogPath());
-  if(!f.open(QIODevice::ReadOnly)) {
+  if(f.fileName().isEmpty() || !f.open(QIODevice::ReadOnly)) {
     return {};
   }
   QVariantList out;
@@ -147,7 +154,7 @@ QVariantList entries() {
 bool exportTo(const QString& destPath) {
   QFile src(recoveryLogPath());
   const QFileInfo source(src);
-  if(destPath.isEmpty() || !source.isFile() || !src.open(QIODevice::ReadOnly)) {
+  if(destPath.isEmpty() || src.fileName().isEmpty() || !source.isFile() || !src.open(QIODevice::ReadOnly)) {
     return false;
   }
   // QSaveFile follows symbolic links. A hard link can also point back to the
@@ -179,7 +186,7 @@ bool exportTo(const QString& destPath) {
 
 QString tail(int maxBytes) {
   QFile f(recoveryLogPath());
-  if(maxBytes <= 0 || !f.open(QIODevice::ReadOnly)) {
+  if(maxBytes <= 0 || f.fileName().isEmpty() || !f.open(QIODevice::ReadOnly)) {
     return {};
   }
   QByteArray out;
