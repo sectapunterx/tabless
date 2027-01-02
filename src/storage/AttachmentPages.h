@@ -25,10 +25,26 @@ class AttachmentPages {
   void setText(QString body, bool log) {
     info["kind"] = QStringLiteral("text");
     info["language"] = log ? QStringLiteral("log") : QString();
-    body.replace(QLatin1String("\r\n"), QLatin1String("\n"));
-    body.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-    body.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
-    body.replace(QChar::LineSeparator, QLatin1Char('\n'));
+    // A CRLF counts as one break. Compact before computing page and
+    // bookmark offsets without building a list of replacements.
+    if(body.contains(QLatin1Char('\r')) || body.contains(QChar::ParagraphSeparator) || body.contains(QChar::LineSeparator)) {
+      const auto length = body.size();
+      auto* data = body.data();
+      qsizetype out = 0;
+      for(qsizetype i = 0; i < length; ++i) {
+        auto c = data[i];
+        if(c == QLatin1Char('\r')) {
+          if(i + 1 < length && data[i + 1] == QLatin1Char('\n')) {
+            ++i;
+          }
+          c = QLatin1Char('\n');
+        } else if(c == QChar::ParagraphSeparator || c == QChar::LineSeparator) {
+          c = QLatin1Char('\n');
+        }
+        data[out++] = c;
+      }
+      body.resize(out);
+    }
     m_text = std::move(body);
     const QStringView view(m_text);
     qsizetype offset = 0;

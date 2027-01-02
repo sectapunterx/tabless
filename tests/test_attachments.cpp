@@ -9,6 +9,7 @@
 #include "StateSerializer.h"
 
 #include "markdown/MdHtml.h"
+#include "markdown/TerminalText.h"
 #include "platform/Paths.h"
 #include "profile/ProfileArchive.h"
 #include "storage/AttachmentPages.h"
@@ -31,6 +32,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMimeData>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStringEncoder>
 #include <QTemporaryDir>
@@ -462,6 +464,34 @@ TEST(AttachmentPages, ASearchCrossesPageBoundariesAndNeverSplitsSurrogatePairs) 
   const auto overlap = att::AttachmentPages::cellPage(body, 0, att::AttachmentPages::kChars - 2, 9);
   EXPECT_EQ(overlap.value("part").toInt(), 0);
   EXPECT_TRUE(overlap.value("text").toString().endsWith(QStringLiteral("a🎯target")));
+}
+
+TEST(AttachmentPages, CompactTerminalControlsAndLineBreaksPreserveDisplayedText) {
+  // Keep the previous display rules as an independent oracle. Exercise
+  // every CSI byte class, broken sequences and both OSC terminators.
+  const QRegularExpression controls(QStringLiteral(R"(\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07\x1B\r\n]*(?:\x07|\x1B\\))"));
+  ASSERT_TRUE(controls.isValid());
+  const QString csi = QStringLiteral("\x1b[");
+  const QString osc = QStringLiteral("\x1b]");
+  QString corpus = QStringLiteral("🌿 Привет\r\n\r\n\n\r\r\u2028\u2029");
+  for(int n = 0; n < 128; ++n) {
+    const auto c = QChar(n);
+    corpus += csi + c + "m " + csi + "0;31" + c + "x\t" + csi + "?25 " + c + "\n";
+    corpus += osc + "8;;" + c + "abc\a名" + osc + "8;;\x1b\\\r\n";
+  }
+  corpus += osc + "broken" + csi + "32mvisible" + osc + "unfinished\nkeep\a" + csi + "3;\x1b";
+  ASSERT_LT(corpus.size(), att::AttachmentPages::kChars);
+  const QString source = corpus;
+  auto expected = source;
+  expected.remove(controls);
+  heap::terminal::stripFormatting(corpus);
+  EXPECT_EQ(corpus, expected);
+  EXPECT_NE(corpus, source);
+  expected.replace("\r\n", "\n").replace('\r', '\n').replace(QChar::ParagraphSeparator, '\n').replace(QChar::LineSeparator, '\n');
+  att::AttachmentPages pages;
+  pages.setText(std::move(corpus), true);
+  EXPECT_EQ(pages.info["lineCount"].toInt(), expected.count('\n') + 1);
+  EXPECT_EQ(pages.page({})["text"].toString(), expected);
 }
 
 TEST(AttachmentPages, SheetSearchLocatesCellsBeyondBothRowsAndColumnsAndPreservesTheFullValue) {
