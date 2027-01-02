@@ -1406,6 +1406,39 @@ TEST(MdHighlighterLive, AtomicRevealJumpAndSameLineStepAvoidFullRehighlight) {
   EXPECT_LE(hl.calls, 3);
 }
 
+TEST(MdHighlighterRich, RecoloringLongTextRetainsSelectionAndTheNativeEditStack) {
+  const QString body = QStringLiteral("- A **bold** entry\n").repeated(500);
+  Rich r(body);
+  QTextCursor edit(&r.m_doc);
+  edit.movePosition(QTextCursor::End);
+  edit.insertText(QStringLiteral("tail"));
+  QTextCursor selection(&r.m_doc);
+  selection.setPosition(6);
+  selection.setPosition(10, QTextCursor::KeepAnchor);
+  ASSERT_EQ(selection.selectedText(), QStringLiteral("bold"));
+  const int undo = r.m_doc.availableUndoSteps();
+
+  r.m_hl.setLivePreview(false);
+  r.m_hl.setLivePreview(true);
+  r.m_hl.setHeadingScale(1.7);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+  EXPECT_TRUE(r.m_doc.isLayoutEnabled());
+  r.m_doc.setLayoutEnabled(false);
+  r.m_hl.rehighlight();
+  EXPECT_FALSE(r.m_doc.isLayoutEnabled());
+  r.m_doc.setLayoutEnabled(true);
+#endif
+  r.settle();
+  EXPECT_EQ(selection.selectedText(), QStringLiteral("bold"));
+  EXPECT_EQ(r.m_doc.availableUndoSteps(), undo);
+  EXPECT_EQ(r.m_doc.toPlainText(), body + QStringLiteral("tail"));
+  r.m_doc.undo();
+  EXPECT_EQ(r.m_doc.toPlainText(), body);
+  r.m_hl.rehighlight();
+  r.m_doc.redo();
+  EXPECT_EQ(r.m_doc.toPlainText(), body + QStringLiteral("tail"));
+}
+
 TEST(MdHighlighterRich, MegaDocumentFormatsCaretWindowImmediatelyAndCompletesCleanly) {
   QString mega;
   mega.reserve(900 * 1024);

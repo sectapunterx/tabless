@@ -93,6 +93,10 @@ class MdHighlighter : public QSyntaxHighlighter {
 
   void setTarget(QQuickTextDocument* target);
 
+  // Batch full appearance changes on long, already laid out documents.
+  // Single-block edits and caret reveals keep the incremental Qt path.
+  Q_SLOT void rehighlight();
+
   // A full document switch has no undo history. Use the normal paragraph
   // geometry from the first edit, before Quick lays the new text out.
   Q_INVOKABLE bool loadLargeSource(QObject* editor, const QString& text);

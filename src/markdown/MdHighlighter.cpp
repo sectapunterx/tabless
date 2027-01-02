@@ -16,6 +16,7 @@
 #include <QMutex>
 #include <QRegularExpression>
 #include <QScopedValueRollback>
+#include <QScopeGuard>
 #include <QSet>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -418,6 +419,29 @@ void MdHighlighter::passLayoutHistory(bool redo) {
   }
 }
 
+namespace {
+constexpr int kBulkHighlightBlocks = 128;
+}
+
+void MdHighlighter::rehighlight() {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+  // Reformatting every decorated line otherwise invalidates the layout
+  // repeatedly, even inside QSyntaxHighlighter's single edit block. Leave
+  // another caller's layout suspension intact.
+  if(auto* doc = document(); doc && doc->blockCount() >= kBulkHighlightBlocks && doc->isLayoutEnabled()) {
+    doc->setLayoutEnabled(false);
+    const auto restore = qScopeGuard([owner = QPointer<QTextDocument>(doc)] {
+      if(owner) {
+        owner->setLayoutEnabled(true);
+      }
+    });
+    QSyntaxHighlighter::rehighlight();
+    return;
+  }
+#endif
+  QSyntaxHighlighter::rehighlight();
+}
+
 void MdHighlighter::setTarget(QQuickTextDocument* target) {
   if(m_target == target) {
     return;
@@ -433,6 +457,11 @@ void MdHighlighter::setTarget(QQuickTextDocument* target) {
   ensureDocumentConnected();
   // Sizes measured from the document's font (`code`, captions) come now.
   rebuildFormats();
+  // Attaching to preloaded text normally queues a full, unbatched pass
+  // inside Qt. An explicit pass consumes that pending work as well.
+  if(document() && document()->blockCount() >= kBulkHighlightBlocks) {
+    rehighlight();
+  }
   bumpDocumentRevision();
   emit targetChanged();
 }
