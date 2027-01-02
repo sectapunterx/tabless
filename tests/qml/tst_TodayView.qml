@@ -220,6 +220,59 @@ TestCase {
         compare(rule.data[0].strokeStyle, ShapePath.DashLine);
     }
 
+    function test_clock_and_new_tasks_keep_the_plan_in_source_order() {
+        AppController.selectedDate = AppController.today;
+        const view = createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', host);
+        const hour = view.nowHour;
+        const tasks = [];
+        for (let i = 0; i < 6; ++i) tasks.push({id: "untimed-" + i, title: "Day " + i});
+        const show = withClock => {
+            view._cachedDayData = {
+                blocks: [], dayOnly: tasks.slice(), workday: true, workEnd: 24,
+                fromHour: withClock ? 0 : hour + 0.1, toHour: 24,
+                free: [{start: 0, end: 24}]
+            };
+            compare(view.rows.some(row => row.kind === "now"), withClock);
+            compare(view.rows.filter(row => row.kind === "task").map(row => row.block.id),
+                    tasks.map(task => task.id));
+        };
+        show(false);
+        show(true);
+        tasks.push({id: "new", title: "Added today"});
+        show(true);
+        show(false);
+    }
+
+    function test_equal_time_blocks_and_someday_reminders_keep_their_order() {
+        AppController.selectedDate = AppController.today;
+        const view = createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', host);
+        const blocks = [];
+        const reminders = [{id: "alarm", title: "Alarm", start: 9}];
+        for (let i = 0; i < 8; ++i) {
+            blocks.push({kind: "task", id: "slot-" + i, title: "Slot " + i, start: 9, end: 10});
+            reminders.push({id: "later-" + i, title: "Later " + i, someday: true});
+        }
+        view._cachedDayData = {blocks: blocks, reminders: reminders, workday: true, workEnd: 18,
+                               fromHour: 0, toHour: 24, free: [{start: 10, end: 18}]};
+        const shown = view.rows.filter(row => row.kind === "task").map(row => row.block);
+        compare(shown.map(b => b.id), blocks.concat(reminders).map(b => b.id));
+        compare(shown.filter(b => b.somedayFirst).map(b => b.id), ["later-0"]);
+        verify(!reminders[1].somedayFirst);
+    }
+
+    function test_large_plan_preserves_equal_slots_when_filling_a_gap() {
+        const timed = [];
+        for (let i = 0; i < 5000; ++i)
+            timed.push({kind: "task", start: 10, block: {id: i}});
+        DayPlanRows.addGaps(timed, [{start: 9, end: 10}], true, 9.5);
+        timed.push({kind: "now", start: 9.5});
+        const rows = [{kind: "allday", start: -1}];
+        DayPlanRows.appendTimed(rows, timed);
+        compare(rows.length, 5003);
+        compare(rows.slice(0, 3).map(row => row.kind), ["allday", "now", "free"]);
+        verify(rows.slice(3).every((row, i) => row.block.id === i));
+    }
+
     function test_exact_quarter_hour_left_is_a_real_slot() {
         const v = createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', host);
         AppController.selectedDate = AppController.today;

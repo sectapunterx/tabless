@@ -110,6 +110,12 @@ TestCase {
         tryCompare(agenda,"count",128);
         compare(agenda.model[0].block.id,untimed);
         compare(agenda.model[1].block.id,important);
+        const day = AppController.todayData(AppController.today, false);
+        const source = day.dayOnly.concat(day.blocks.filter(b => b.kind === "task")).map(b => b.id);
+        compare(agenda.model.map(row => row.block.id), source);
+        const withGaps = body(widget("dayPlan",{showFreeSlots:true,showMeetings:false}));
+        tryVerify(() => withGaps.count >= source.length);
+        compare(withGaps.model.filter(row => row.kind === "task").map(row => row.block.id), source);
         compare(AppController.dayLoads(AppController.today,1)[0].taskCount,128);
         const free = AppController.widgetTaskPage({type:"unscheduled",day:AppController.today,query:"is:open"},0,50);
         compare(free.total,1);

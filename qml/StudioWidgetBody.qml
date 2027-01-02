@@ -803,15 +803,17 @@ Item {
             const tasks = root.wCfg.showTasks !== false;
             if (meetings) for (const b of d.allDay || []) out.push({kind:"meeting", start:-2, block:b});
             if (tasks) for (const b of d.dayOnly || []) out.push({kind:"task", start:-1, block:b});
+            const timed = [];
             for (const b of d.blocks || []) {
                 if (b.kind === "meeting" ? meetings : tasks)
-                    out.push({kind:b.kind, start:b.start, block:b});
+                    timed.push({kind:b.kind, start:b.start, block:b});
             }
             if (root.wCfg.showFreeSlots !== false && offset >= 0) {
                 const now = new Date();
-                DayPlanRows.addGaps(out, d.free, offset === 0, now.getHours() + now.getMinutes()/60);
+                DayPlanRows.addGaps(timed, d.free, offset === 0, now.getHours() + now.getMinutes()/60);
             }
-            return out.sort((a,b) => a.start-b.start);
+            DayPlanRows.appendTimed(out, timed);
+            return out;
         }
         ColumnLayout {
             visible: !agenda.count

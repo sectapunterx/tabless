@@ -412,23 +412,24 @@ FocusScope {
             out.push({ kind: "task", start: -0.75, block: b });
         // Planned for the day with no time, under the all-day row (IDIOT-CAL-10).
         for (const b of d.dayOnly || []) out.push({ kind: "task", start: -0.5, block: b });
-        for (const b of d.blocks) out.push({ kind: b.kind, start: b.start, block: b });
+        const timed = [];
+        for (const b of d.blocks) timed.push({ kind: b.kind, start: b.start, block: b });
         // Reminders to self (dogfood 2026-10-22): at their time; the ones with
         // none, or left from an earlier day, under "someday" at the bottom,
         // the first of them with a rule above it.
-        let firstSomeday = true;
+        const someday = [];
         for (const b of d.reminders || []) {
-            if (!b.someday) { out.push({ kind: "task", start: b.start, block: b }); continue; }
-            out.push({ kind: "task", start: 1000, block: firstSomeday ? Object.assign({ somedayFirst: true }, b) : b });
-            firstSomeday = false;
+            if (!b.someday) { timed.push({ kind: "task", start: b.start, block: b }); continue; }
+            someday.push({ kind: "task", start: 1000, block: someday.length ? b : Object.assign({ somedayFirst: true }, b) });
         }
-        DayPlanRows.addGaps(out, d.free, root.isToday, root.nowHour);
+        DayPlanRows.addGaps(timed, d.free, root.isToday, root.nowHour);
         if (root.isToday && !root.meetingOn && root.nowHour >= d.fromHour && root.nowHour <= Math.max(d.toHour, d.workEnd))
-            out.push({ kind: "now", start: root.nowHour });
+            timed.push({ kind: "now", start: root.nowHour });
         // A lone end-of-work marker after hours creates a phantom schedule.
-        if (d.workday && (!root.emptyPlan || out.length)) out.push({ kind: "end", start: d.workEnd });
-        const order = { allday: 0, meeting: 1, task: 1, now: 2, free: 3, end: 4 };
-        out.sort((a, b) => a.start - b.start || order[a.kind] - order[b.kind]);
+        if (d.workday && (!root.emptyPlan || out.length || timed.length || someday.length))
+            timed.push({ kind: "end", start: d.workEnd });
+        DayPlanRows.appendTimed(out, timed);
+        for (const row of someday) out.push(row);
         return out;
     }
     readonly property bool dayEmpty: !root.dayData.blocks || (root.dayData.blocks.length === 0 && (root.dayData.allDay || []).length === 0
