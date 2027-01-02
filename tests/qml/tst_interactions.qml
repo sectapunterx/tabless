@@ -283,7 +283,15 @@ TestCase {
     // The capture window hosts its own popups and hides itself once they close.
     function test_capture_window_hides_after_close() {
         const cw = make('import TodoCpp; CaptureWindow {}');
+        function checkPlacement(popup) {
+            compare(popup.opacity, 1, "the first key must be visible immediately");
+            // The window's content item gets its size on the first polish.
+            tryVerify(() => cw.contentItem.width > 0
+                      && popup.x === Math.round((cw.width - popup.width) / 2)
+                      && popup.y === Math.min(Theme.sp2xl, Math.max(Theme.spSm, (cw.height - popup.height) / 2)));
+        }
         cw.summon("task");
+        checkPlacement(cw.taskPopup);
         const entry = findChild(cw.contentItem, "qc-input");
         verify(!!entry);
         verify(!cw.notePopup);
@@ -301,6 +309,7 @@ TestCase {
         const note = cw.notePopup;
         verify(task !== null && note !== null);
         verify(!task.opened && note.opened, "a second summon switches to the other popup");
+        checkPlacement(note);
         note.close();
         tryVerify(() => !cw.visible, 1000, "window must hide once its popup closes");
         cw.destroy();

@@ -21,7 +21,7 @@ import "PlainText.js" as Plain
 //  • "прикрепить к …" → the entry links the task ([[id]]), so the task's
 //                      backlinks list it
 Popup {
-    PopupArrival { popup: root }
+    PopupArrival { popup: root; immediate: true }
     id: root
     // Standalone it is the whole window — there is nothing behind it to
     // dim or block, so no scrim.

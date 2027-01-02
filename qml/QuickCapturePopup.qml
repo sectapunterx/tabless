@@ -8,7 +8,7 @@ import "TaskDates.js" as TaskDates
 import "EventRule.js" as EventRule
 
 Popup {
-    PopupArrival { popup: root }
+    PopupArrival { popup: root; immediate: true }
     id: root
     objectName: "quick-capture-popup"
     // Standalone it is the whole window — there is nothing behind it to

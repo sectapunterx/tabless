@@ -87,6 +87,7 @@ ToolWindow {
 
     Loader {
         id: taskLoader
+        anchors.fill: parent
         active: false
         sourceComponent: QuickCapturePopup {
             id: task
@@ -105,6 +106,7 @@ ToolWindow {
     }
     Loader {
         id: noteLoader
+        anchors.fill: parent
         active: false
         sourceComponent: QuickCaptureNotesPopup {
             objectName: "capture-note"
