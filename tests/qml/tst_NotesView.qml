@@ -563,7 +563,13 @@ TestCase {
         const text = row.repeat(data.rows);
         ed.forceActiveFocus();
         ed.clear();
+        const viewport = live.viewport;
+        live.viewport = createTemporaryQmlObject('import QtQuick; Item { height: 0 }', nv);
         ed.insert(0, text);
+        wait(0);
+        live._refreshDecorations();
+        compare(live.decorations.length, 0, "a collapsed pane cannot display the entire document");
+        live.viewport = viewport;
         tryVerify(() => live._windowed && live.decorations.length > 0 && scroll.height > 0);
         const has = (kind, at) => live.decorations.some(d => d.kind === kind && d.start === at);
         for (const i of [0, 130, Math.floor(data.rows * .7), data.rows - 1, 12]) {

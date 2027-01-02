@@ -99,8 +99,12 @@ Item {
     // text, layout and scrollbar changes before querying the final viewport.
     property var decorations: []
     function _refreshDecorations() {
-        root.decorations = root.rich ? hl.viewportDecorations(root._winTop, root._winHeight, root.findMatches) : [];
+        // A zero height asks the highlighter for the entire document. Only
+        // editors without a viewport need that, never a pane awaiting layout.
+        root.decorations = root.rich && (!root.viewport || root._windowed)
+                         ? hl.viewportDecorations(root._winTop, root._winHeight, root.findMatches) : [];
     }
+    onViewportChanged: Qt.callLater(root._refreshDecorations)
     on_WinTopChanged: Qt.callLater(root._refreshDecorations)
     on_WinHeightChanged: Qt.callLater(root._refreshDecorations)
     onFindMatchesChanged: Qt.callLater(root._refreshDecorations)

@@ -509,10 +509,24 @@ void MdHighlighter::setMetrics(const QVariantMap& metrics) {
   if(m_metrics == metrics) {
     return;
   }
+  // A column resize or an image finishing its load affects paragraph layout
+  // only. Re-parsing the whole buffer here would also repeat syntax work on
+  // every intermediate width while a pane is opening or being resized.
+  const auto changed = [this, &metrics](const char* key) {
+    return metrics.value(QLatin1String(key)).toReal() != metric(key);
+  };
+  const bool bodyChanged = changed("body");
+  const bool charactersChanged = bodyChanged || changed("ticketScale") || changed("ticketChrome") || changed("codePad");
   m_metrics = metrics;
   m_lookAllDirty = true;
-  rebuildFormats();
-  rehighlight();
+  if(bodyChanged) {
+    rebuildFormats();
+  }
+  if(charactersChanged) {
+    rehighlight();
+  } else {
+    scheduleBlockLook();
+  }
   emit metricsChanged();
 }
 

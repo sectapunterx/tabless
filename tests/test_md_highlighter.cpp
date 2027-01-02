@@ -696,6 +696,45 @@ TEST(MdHighlighterRich, ATaskIdIsAsWideAsItsPill) {
 
 // Notes' columns (dogfood 2026-10-19): prose stops at the text column, code
 // and tables run on to the code column - in rich and in the source modes.
+TEST(MdHighlighterRich, ResizingColumnsCoalescesLayoutWithoutReparsingEveryLine) {
+  class CountingHighlighter final : public heap::md::MdHighlighter {
+   public:
+    int passes = 0;
+
+    void highlightBlock(const QString& text) override {
+      ++passes;
+      MdHighlighter::highlightBlock(text);
+    }
+  };
+
+  QTextDocument doc;
+  CountingHighlighter hl;
+  hl.setDocument(&doc);
+  hl.setLivePreview(true);
+  QVariantMap metrics{{"body", 15}, {"leading", 1.7}, {"codePad", 5}};
+  hl.setMetrics(metrics);
+  doc.setPlainText(QStringLiteral("An `example` line\n").repeated(500));
+  doc.documentLayout();
+  hl.rehighlight();
+  QCoreApplication::processEvents();
+  hl.passes = 0;
+  for(const int width : {48, 96, 180}) {
+    metrics.insert(QStringLiteral("proseRight"), width);
+    hl.setMetrics(metrics);
+  }
+  EXPECT_EQ(hl.passes, 0);
+  QCoreApplication::processEvents();
+  EXPECT_DOUBLE_EQ(doc.firstBlock().blockFormat().rightMargin(), 180.0);
+  EXPECT_FALSE(doc.isUndoAvailable());
+
+  for(const char* key : {"codePad", "ticketScale", "ticketChrome", "body"}) {
+    hl.passes = 0;
+    metrics.insert(QLatin1String(key), metrics.value(QLatin1String(key)).toReal() + 1);
+    hl.setMetrics(metrics);
+    EXPECT_EQ(hl.passes, doc.blockCount()) << key;
+  }
+}
+
 TEST(MdHighlighterRich, ProseAndCodeKeepTheirOwnColumns) {
   const QString text = QStringLiteral("Some text\n\n```cpp\nint x = 1;\n```\n\n| a | b |\n|---|---|\n\n    indented\n");
   for(const bool rich : {true, false}) {
