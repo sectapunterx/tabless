@@ -357,6 +357,9 @@ class VaultLinks final : public QObject {
   QFileSystemWatcher watcher;
   QTimer changes;
   QTimer restore;
+  QTimer registration;
+  QStringList detachPaths;
+  QStringList attachPaths;
   QTimer fallback;
   QHash<QString, QString> watched;
   QMultiHash<QString, QString> notesByPath;
@@ -422,7 +425,7 @@ class VaultLinks final : public QObject {
   void resume() {
     // Debounce actual filesystem events, never every file in an existing
     // backlog. Do not steal a newer event's quiet period.
-    if(!running && !pending.isEmpty() && !changes.isActive() && !restore.isActive()) {
+    if(!running && !pending.isEmpty() && !changes.isActive() && !restore.isActive() && !registration.isActive()) {
       changes.start(0);
     }
   }
@@ -463,11 +466,14 @@ class VaultLinks final : public QObject {
   }
 
   void queued() {
-    if(running || pending.isEmpty() || restore.isActive()) {
+    if(running || pending.isEmpty() || restore.isActive() || registration.isActive()) {
       return;
     }
     if(coverageDirty) {
       checkCoverage(false);
+      if(registration.isActive()) {
+        return;
+      }
     }
     running = true;
     auto batch = std::make_shared<PollBatch>();
@@ -526,9 +532,61 @@ class VaultLinks final : public QObject {
     if(!rearm.isEmpty()) {
       // Reattach the whole batch of atomic saves before reading the first
       // file. Unavailable paths still get another try after their review.
-      const auto failed = watcher.addPaths(rearm.values());
-      unarmed.subtract(rearm);
+      registerPaths({}, rearm.values());
+    }
+  }
+
+  // QFileSystemWatcher::addPaths performs synchronous OS work per path.
+  // Keep the common case immediate, but yield between groups when restoring
+  // a vault. Start the first read only after observation is in place.
+  static constexpr qsizetype pathsPerTurn = 24;
+
+  void applyPaths() {
+    const auto take = [](QStringList& queue, qsizetype limit) {
+      QStringList paths;
+      paths.reserve(limit);
+      while(!queue.isEmpty() && paths.size() < limit) {
+        paths.append(queue.takeLast());
+      }
+      return paths;
+    };
+    qsizetype room = pathsPerTurn;
+    if(!detachPaths.isEmpty()) {
+      const auto removed = take(detachPaths, room);
+      watcher.removePaths(removed);
+      room -= removed.size();
+    }
+    if(room && !attachPaths.isEmpty()) {
+      const auto paths = take(attachPaths, room);
+      for(const auto& path : paths) {
+        unarmed.remove(path);
+      }
+      const auto failed = watcher.addPaths(paths);
       unarmed.unite(QSet<QString>(failed.cbegin(), failed.cend()));
+    }
+    if(!detachPaths.isEmpty() || !attachPaths.isEmpty()) {
+      registration.start();
+    }
+  }
+
+  void registerPaths(QStringList removed, QStringList added) {
+    // arm() takes a fresh snapshot of actual OS watches, including any
+    // work already done for a previous profile or a now revoked grant.
+    registration.stop();
+    detachPaths = std::move(removed);
+    attachPaths = std::move(added);
+    if(detachPaths.size() + attachPaths.size() > pathsPerTurn) {
+      // A file can be saved before its turn, including a new grant
+      // added while an earlier batch is still being restored.
+      for(const auto& path : std::as_const(attachPaths)) {
+        const auto [first, end] = std::as_const(notesByPath).equal_range(path);
+        for(auto it = first; it != end; ++it) {
+          pending.insert(it.value());
+        }
+      }
+      registration.start();
+    } else {
+      applyPaths();
     }
   }
 
@@ -542,14 +600,9 @@ class VaultLinks final : public QObject {
       wanted.insert(it.value());
       notesByPath.insert(it.value(), it.key());
     }
-    const auto removed = (present - wanted).values();
-    const auto added = (wanted - present).values();
-    if(!removed.isEmpty()) {
-      watcher.removePaths(removed);
-    }
     coverageDirty = false;
-    const auto failed = added.isEmpty() ? QStringList{} : watcher.addPaths(added);
-    unarmed = QSet<QString>(failed.cbegin(), failed.cend());
+    unarmed.clear();
+    registerPaths((present - wanted).values(), (wanted - present).values());
     // Fallback for missing files, replacement by rename and watch limits.
     if(wanted.isEmpty()) {
       fallback.stop();
@@ -735,7 +788,7 @@ class VaultLinks final : public QObject {
   }
 
   bool busy() const {
-    return running || !pending.isEmpty() || changes.isActive();
+    return running || !pending.isEmpty() || changes.isActive() || registration.isActive();
   }
 
   explicit VaultLinks(AppController* owner) :
@@ -745,11 +798,22 @@ class VaultLinks final : public QObject {
       grants(owner->dataDir() + QStringLiteral("/vault-live.ini"), QSettings::IniFormat),
       watcher(this),
       changes(this),
+      registration(this),
       fallback(this) {
     changes.setSingleShot(true);
     changes.setObjectName(QStringLiteral("vaultWatchQueue"));
     restore.setSingleShot(true);
     restore.setInterval(0);
+    registration.setObjectName(QStringLiteral("vaultWatchRegistration"));
+    registration.setSingleShot(true);
+    registration.setInterval(1);
+    connect(&registration, &QTimer::timeout, this, [this] {
+      applyPaths();
+      if(!registration.isActive()) {
+        emit app->vaultFileChanged();
+        resume();
+      }
+    });
     fallback.setObjectName(QStringLiteral("vaultWatchFallback"));
     fallback.setInterval(60000);
     connect(&watcher, &QFileSystemWatcher::fileChanged, this, [this](const QString& file) {
@@ -775,6 +839,7 @@ class VaultLinks final : public QObject {
       resume();
     });
     const auto reset = [this]() {
+      registration.stop();
       if(polling) {
         polling->cancelled.store(true);
       }
