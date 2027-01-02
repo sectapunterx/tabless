@@ -1348,6 +1348,17 @@ if(WIN32)
             set(_copy_ucrt COMMAND ${CMAKE_COMMAND} -E true)
         endif()
 
+        # Keep symbols in the build tree. MinGW can append a COFF symbol table
+        # larger than the mapped image itself when Qt generates C++ bindings.
+        # Strip only the three staged executables, before the smoke test and signing.
+        set(_strip_portable)
+        if(MINGW AND CMAKE_STRIP AND CMAKE_BUILD_TYPE STREQUAL "Release")
+            set(_strip_portable COMMAND "${CMAKE_STRIP}" --strip-all
+                    "${PORTABLE_DIR}/$<TARGET_FILE_NAME:heap>"
+                    "${PORTABLE_DIR}/$<TARGET_FILE_NAME:heap-updater>"
+                    "${PORTABLE_DIR}/$<TARGET_FILE_NAME:heap-cli>")
+        endif()
+
         add_custom_target(portable
                 DEPENDS heap heap-updater heap-cli
                 COMMAND ${CMAKE_COMMAND} -E rm -rf          "${PORTABLE_DIR}"
@@ -1355,6 +1366,7 @@ if(WIN32)
                 COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:heap>" "${PORTABLE_DIR}/"
                 COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:heap-updater>" "${PORTABLE_DIR}/"
                 COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:heap-cli>" "${PORTABLE_DIR}/"
+                ${_strip_portable}
                 COMMAND ${CMAKE_COMMAND} -E env "PATH=${_windeploy_path}"
                         ${WINDEPLOYQT_EXECUTABLE}
                         --no-translations
