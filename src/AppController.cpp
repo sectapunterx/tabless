@@ -14769,10 +14769,10 @@ QDateTime AppController::latestPublishedAt() const {
   return published.isValid() ? published.toLocalTime() : QDateTime();
 }
 
-void AppController::openLogsFolder() const {
+void AppController::openLogsFolder() {
   const QString path = heap::logging::logDirPath();
   if(path.isEmpty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
-    emit const_cast<AppController*>(this)->toast(tr_("settings.about.logsUnavailable"), QStringLiteral("error"));
+    emit toast(tr_("settings.about.logsUnavailable"), QStringLiteral("error"));
   }
 }
 

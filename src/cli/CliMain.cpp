@@ -256,9 +256,12 @@ int run(int argc, char** argv) {
         staging->setAutoRemove(false);
         // Name the generated spool, never its parent path, profile or the captured text.
         const auto relative = QDir(staging->path()).dirName() + QStringLiteral("/terminal.log");
-        const QString location = parsed.dataDirSet                  ? QStringLiteral("the --data-dir folder")
-                                 : heap::paths::dataDirOverridden() ? QStringLiteral("the HEAP_DATA_DIR folder")
-                                                                    : QStringLiteral("the data folder (Settings > About > Storage)");
+        QString location = QStringLiteral("the data folder (Settings > About > Storage)");
+        if(parsed.dataDirSet) {
+          location = QStringLiteral("the --data-dir folder");
+        } else if(heap::paths::dataDirOverridden()) {
+          location = QStringLiteral("the HEAP_DATA_DIR folder");
+        }
         response.err += QStringLiteral("tabless: kept %1 in %2. ").arg(relative, location);
         response.err += request.stdinAttachment.isEmpty()
                             ? QStringLiteral("Capture incomplete. Only the bytes received so far remain.\n")

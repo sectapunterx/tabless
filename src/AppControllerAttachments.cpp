@@ -939,7 +939,7 @@ namespace {
 
 // Keep one decoded snapshot for searching and bookmarks. Holding the entire
 // input alongside it used to cost another 100 MiB for a full-sized log.
-constexpr qsizetype kTextChunk = 256 * 1024;
+constexpr qsizetype kTextChunk = 256LL * 1024;
 
 std::optional<QString> readAttachmentText(QFile& file, const QString& id, bool verify, bool ru, QVariantMap& info) {
   const qint64 size = file.size();
@@ -961,7 +961,8 @@ std::optional<QString> readAttachmentText(QFile& file, const QString& id, bool v
     }
     const auto codec = QStringConverter::encodingForData(file.peek(4)).value_or(QStringConverter::Utf8);
     const bool utf32 = codec == QStringConverter::Utf32LE || codec == QStringConverter::Utf32BE;
-    const int unit = codec == QStringConverter::Utf8 ? 1 : (utf32 ? 4 : 2);
+    const int wideUnit = utf32 ? 4 : 2;
+    const int unit = codec == QStringConverter::Utf8 ? 1 : wideUnit;
     // At most one UTF-16 unit per UTF-8 byte or two per UTF-32 character.
     // Include space for a code point carried across a buffer boundary.
     QString text;

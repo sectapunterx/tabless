@@ -328,7 +328,7 @@ TEST_F(LoggerTest, RotationRefusesAnAliasSubstitutedForTheLiveFile) {
     GTEST_SKIP() << "Cannot rename an open file";
   }
   const auto other = dir.filePath(QStringLiteral("private.txt"));
-  const auto privateBytes = QByteArray(1024 * 1024, 'x') + "PRIVATE";
+  const auto privateBytes = QByteArray(1024LL * 1024, 'x') + "PRIVATE";
   seed(other, privateBytes);
   std::error_code error;
   fs::create_symlink(QFileInfo(other).filesystemFilePath(), QFileInfo(path).filesystemFilePath(), error);

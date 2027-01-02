@@ -1535,7 +1535,7 @@ class AppController : public QObject {
 
   // ---- Diagnostics (HEAP-64) ----
   // Open the rotating-log directory in the system file manager.
-  Q_INVOKABLE void openLogsFolder() const;
+  Q_INVOKABLE void openLogsFolder();
   // Optional local diagnostics and an explicit, length-checked handoff
   // of exactly the text the user approved. No implicit clipboard writes.
   Q_INVOKABLE QString issueReportBody() const;

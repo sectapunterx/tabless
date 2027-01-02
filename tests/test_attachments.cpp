@@ -628,7 +628,8 @@ TEST_F(AttachmentAppTest, ChunkBoundariesPreserveCodePointsAndUtf16SearchOffsets
                           QStringConverter::Utf32BE}) {
     SCOPED_TRACE(static_cast<int>(codec));
     const bool utf32 = codec == QStringConverter::Utf32LE || codec == QStringConverter::Utf32BE;
-    const int unit = codec == QStringConverter::Utf8 ? 1 : (utf32 ? 4 : 2);
+    const int wideUnit = utf32 ? 4 : 2;
+    const int unit = codec == QStringConverter::Utf8 ? 1 : wideUnit;
     const int bom = unit == 1 ? 3 : unit;
     // UTF-8 and UTF-16 split the emoji after two bytes. UTF-32 starts it
     // just inside the next block. Neither the BOM nor a partial character
@@ -686,7 +687,7 @@ TEST_F(AttachmentAppTest, TruncatedUtf8AndIncompleteAnsiHaveTheSameFallbackAtAny
     ASSERT_EQ(small.size(), 1);
     const auto expected = app_->attachmentPreview(small.first().toMap().value("id").toString()).value("text").toString();
     EXPECT_TRUE(expected.contains(QStringLiteral("ERROR \x1b]unfinished\nINFO last ")));
-    const auto large = app_->importAttachments(urls({write("large.log", mark + QByteArray(300 * 1024, 'x') + "\n" + tail)}));
+    const auto large = app_->importAttachments(urls({write("large.log", mark + QByteArray(300LL * 1024, 'x') + "\n" + tail)}));
     ASSERT_EQ(large.size(), 1);
     const auto last = openPage(large.first().toMap().value("id").toString(), {{"page", 1000}});
     EXPECT_TRUE(last.value("text").toString().endsWith(expected));
