@@ -102,6 +102,10 @@ TestCase {
     // One swapped or missing letter still finds it.
     function test_typos_are_tolerated() {
         const cp = make('import TodoCpp; CommandPalette { }');
+        compare(cp._fuzzyScore("reivew", "review"), 40, "one swap");
+        compare(cp._fuzzyScore("reiew", "review"), 40, "one missing character");
+        compare(cp._fuzzyScore("revxiew", "review"), 40, "one extra character");
+        compare(cp._fuzzyScore("reviёw", "review"), 40, "mixed layout substitution");
         verify(cp._fuzzyScore("kubrenetes", "Kubernetes ingress") >= 0, "transposition");
         verify(cp._fuzzyScore("kubernets", "Kubernetes ingress") >= 0, "deletion");
         verify(cp._fuzzyScore("ingres", "Kubernetes ingress") >= 0, "prefix");

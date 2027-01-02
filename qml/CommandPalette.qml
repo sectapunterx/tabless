@@ -596,8 +596,10 @@ Popup {
         const out = [];
         const firstWord = trimmed.split(/\s+/)[0];
         const ql = trimmed.toLowerCase();
-        const name = Match.fold(trimmed).replace(/\s+/g, " ");
-        const foldedTerms = trimmed.length >= 2 ? Match.fold(trimmed).split(/\s+/).filter(w => w.length > 0) : [];
+        const prepared = Match.prepareQuery(trimmed);
+        const name = prepared.lower.replace(/\s+/g, " ");
+        const foldedTerms = !commandsOnly && !bodyNotesOnly && trimmed.length >= 2
+                ? prepared.lower.split(/\s+/).filter(w => w.length > 0) : [];
         const noteHits = new Map();
         if (!commandsOnly && !bodyNotesOnly && foldedTerms.length > 0) {
             for (const hit of AppController.searchFullText(trimmed, 0, true))
@@ -607,12 +609,12 @@ Popup {
             const e = _entries[i];
             if (commandsOnly && e.kind !== "command" && e.kind !== "setting") continue;
             if (skipActiveTasks && e.kind === "task" && e.profileId === activeProf) continue;
-            if (e._headText === undefined) e._headText = e.label + " " + (e.sub || "");
-            let score = _fuzzyScore(trimmed, e._headText);
+            if (e._headText === undefined) e._headText = Match.prepareLabel(e.label + " " + (e.sub || ""));
+            let score = _fuzzyScore(prepared, e._headText);
             if (e._names) score = Math.max(score, root._aliasRank(name, e) || -1);
-            if (e.viewName && Match.fold(e.viewName) === Match.fold(trimmed)) score = 10000;
+            if (e.viewName && Match.fold(e.viewName) === prepared.lower) score = 10000;
             // A command's other names: whole words only, no typo tolerance.
-            if (e.keywords && Match.bodyHit(trimmed, e.keywords)) score = Math.max(score, 60);
+            if (e.keywords && Match.bodyHit(prepared, e.keywords)) score = Math.max(score, 60);
             // The words themselves in the label beat a scattered subsequence:
             // "windows" should rank "Release › Windows" above "Release".
             if (ql.length >= 2 && score >= 0) {
@@ -650,10 +652,10 @@ Popup {
         }
         if (trimmed.length >= 3 && trimmed.length <= 100) {
             if (!root._settingIndex)
-                root._settingIndex = SettingsIdx.build(I18n, I18n.lang,
+                root._settingIndex = SettingsIdx.destinationIndex(SettingsIdx.build(I18n, I18n.lang,
                     SettingsIdx.visibleProviders(AppController.integrationCatalog(), false), [],
-                    SettingsIdx.statusProviders(AppController.appSettings.integrations), AppController.trayAvailable());
-            for (const hit of SettingsIdx.destinations(root._settingIndex, trimmed)) {
+                    SettingsIdx.statusProviders(AppController.appSettings.integrations), AppController.trayAvailable()));
+            for (const hit of SettingsIdx.indexedDestinations(root._settingIndex, trimmed)) {
                 const item = hit.item;
                 out.push({entry: {kind: "setting", commandId: "setting:" + item.id, _exact: hit.exact,
                                 settingsItem: item, label: item.addressedTitle || item.title,
@@ -689,9 +691,10 @@ Popup {
             return;
         }
         const other = entry.profileId && entry.profileId !== AppController.activeProfileId;
-        if (root.profileRoute && (other || kind === "task")) {
+        const route = root.profileRoute;
+        if (route && (other || kind === "task")) {
             root.close();
-            root.profileRoute(entry.profileId || AppController.activeProfileId, () => root._runEntry(entry));
+            route(entry.profileId || AppController.activeProfileId, () => root._runEntry(entry));
             return;
         }
         if (other) AppController.activeProfileId = entry.profileId;

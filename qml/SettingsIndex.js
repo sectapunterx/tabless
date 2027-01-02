@@ -620,6 +620,29 @@ function itemMatches(item, q) {
         || textMatches(q, item.also, item.hintTerms) || keyMatches(item, q) || !!termMatch(item, terms(q));
 }
 
+// A single-word destination must start with the typed text. Keep page
+// order and each item's qualified aliases, but only visit relevant settings
+// as the user types. A multi-word intent can start with any of its terms.
+function destinationIndex(items) {
+    const prefixes = new Map();
+    for (const item of items) {
+        for (const name of [item.title, item.titleEn].concat(item.aliases || [])) {
+            const prefix = norm(name).slice(0, 3);
+            if (prefix.length < 3) continue;
+            const bucket = prefixes.get(prefix);
+            if (!bucket) prefixes.set(prefix, [item]);
+            else if (bucket[bucket.length - 1] !== item) bucket.push(item);
+        }
+    }
+    return {items, prefixes};
+}
+
+function indexedDestinations(index, query) {
+    const q = norm(query);
+    const candidates = terms(q).length ? index.items : index.prefixes.get(q.slice(0, 3));
+    return candidates ? destinations(candidates, query) : [];
+}
+
 // Ctrl+K reuses the same catalogue, but should not turn every casual
 // mention in a setting's help text into a command above a matching task.
 function destinations(items, query) {
