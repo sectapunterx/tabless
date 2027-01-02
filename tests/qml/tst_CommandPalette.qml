@@ -271,6 +271,33 @@ TestCase {
         return d.id;
     }
 
+    function test_only_recent_local_tasks_need_a_snapshot_and_typing_finds_the_rest() {
+        const saved = AppController.appSettingsJson;
+        const id = _probeTask("palprobe startpoint");
+        const other = _probeTask("palprobe endtarget");
+        const cp = make('import TodoCpp; CommandPalette { }');
+        const owner = AppController.activeProfileId;
+        try {
+            cp._remember({ kind: "task", profileId: owner, taskId: id });
+            cp.openWith("");
+            tryCompare(cp, "opened", true);
+            const local = cp._entries.filter(e => e.kind === "task" && e.profileId === owner);
+            verify(local.some(e => e.taskId === id));
+            verify(!local.some(e => e.taskId === other));
+            verify(cp._recents().some(e => e.taskId === id && e.profileId === owner));
+            cp.close();
+            tryCompare(cp, "visible", false);
+            cp.openWith("endtarget");
+            tryVerify(() => cp._matches.some(e => e.taskId === other && e.profileId === owner));
+        } finally {
+            cp.close();
+            AppController.appSettingsJson = saved;
+            AppController.deleteTask(id);
+            AppController.deleteTask(other);
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_search_preview_shows_real_checklist_text_and_completion() {
         const id = _probeTask("palprobe refundretry");
         const win = make('import QtQuick; import TodoCpp; Window { width: 1520; height: 900; visible: true; property alias palettePopup: cp; CommandPalette { id: cp } }');

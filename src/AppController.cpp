@@ -14770,7 +14770,10 @@ QDateTime AppController::latestPublishedAt() const {
 }
 
 void AppController::openLogsFolder() const {
-  QDesktopServices::openUrl(QUrl::fromLocalFile(heap::logging::logDirPath()));
+  const QString path = heap::logging::logDirPath();
+  if(path.isEmpty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+    emit const_cast<AppController*>(this)->toast(tr_("settings.about.logsUnavailable"), QStringLiteral("error"));
+  }
 }
 
 QString AppController::issueReportBody() const {
@@ -21559,7 +21562,7 @@ QStringList AppController::docPagesMatching(const QString& query) const {
   return out;
 }
 
-QVariantList AppController::commandPaletteEntries() const {
+QVariantList AppController::commandPaletteEntries(const QStringList& activeTaskIds) const {
   // The palette searches the persisted profiles, not the live models, and the
   // live models only reach a profile when a save runs. That save is debounced
   // by 300 ms, so a task created or edited a moment ago was simply missing
@@ -21615,6 +21618,7 @@ QVariantList AppController::commandPaletteEntries() const {
     return s;
   };
 
+  const QSet<QString> wanted(activeTaskIds.cbegin(), activeTaskIds.cend());
   for(const Profile& p : m_profiles) {
     // Every note of the profile, and every doc page. This used to index
     // `notesState` — the one note that happened to be open — so Ctrl+K could
@@ -21625,8 +21629,11 @@ QVariantList AppController::commandPaletteEntries() const {
       m["color"] = p.color;
       out.append(m);
     }
-    // Tasks
+    const bool active = p.id == m_activeProfileId;
     for(const Task& t : p.tasks) {
+      if(active && !wanted.contains(t.id)) {
+        continue;
+      }
       QVariantMap m;
       m["kind"] = "task";
       // A mirrored ticket is named by its tracker key ("PROJ-123", "#42"),

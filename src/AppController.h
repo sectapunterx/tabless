@@ -2549,7 +2549,9 @@ class AppController : public QObject {
   }
 
   Q_INVOKABLE QString importProfileFromJson(const QString& jsonText, bool activate = true);
-  Q_INVOKABLE QVariantList commandPaletteEntries() const;
+  // commandLine already searches the active task model. Export only the rows
+  // needed for its recents, plus searchable entries from other profiles.
+  Q_INVOKABLE QVariantList commandPaletteEntries(const QStringList& activeTaskIds = {}) const;
   // Full text over every note and every doc page of every profile, one row per
   // section, in the palette's row shape: { kind: "note"|"docPage", label, sub,
   // body, profileId, noteId|pageId, line, color }. Every word of `query` must

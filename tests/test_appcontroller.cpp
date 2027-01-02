@@ -1995,7 +1995,11 @@ TEST_F(AppControllerTest, ATaskIsFindableInThePaletteBeforeTheSaveDebounceFires)
   app_->saveTask(draft);
 
   bool found = false;
-  for(const QVariant& v : app_->commandPaletteEntries()) {
+  const auto results = app_->commandLine(QStringLiteral("quokka"), 50).value("tasks").toList();
+  ASSERT_TRUE(std::any_of(results.cbegin(), results.cend(), [](const QVariant& row) {
+    return row.toMap().value("id").toString() == QLatin1String("LTE-9100");
+  }));
+  for(const QVariant& v : app_->commandPaletteEntries({QStringLiteral("LTE-9100")})) {
     if(v.toMap().value(QStringLiteral("taskId")).toString() == QStringLiteral("LTE-9100")) {
       found = true;
     }
@@ -2010,7 +2014,7 @@ TEST_F(AppControllerTest, ATaskIsFindableInThePaletteBeforeTheSaveDebounceFires)
   app_->saveTask(edit);
 
   bool renamed = false;
-  for(const QVariant& v : app_->commandPaletteEntries()) {
+  for(const QVariant& v : app_->commandPaletteEntries({QStringLiteral("LTE-9100")})) {
     const QVariantMap m = v.toMap();
     if(m.value(QStringLiteral("taskId")).toString() == QStringLiteral("LTE-9100")) {
       renamed = m.value(QStringLiteral("label")).toString().contains(QStringLiteral("wombat"));
@@ -2037,7 +2041,7 @@ TEST_F(AppControllerTest, CommandPaletteEntriesCarryBodyText) {
   app_->setNotesState(QStringLiteral("a note mentioning platypus somewhere"));
   app_->flushSave();
 
-  const QVariantList entries = app_->commandPaletteEntries();
+  const QVariantList entries = app_->commandPaletteEntries({QStringLiteral("LTE-9001")});
   bool taskBodyOk = false;
   bool noteOk = false;
   for(const QVariant& v : entries) {
@@ -3747,7 +3751,7 @@ TEST_F(AppControllerTest, ThePaletteFindsAMirroredIssueByItsTrackerKey) {
   app_->flushSave();
 
   bool found = false;
-  for(const QVariant& v : app_->commandPaletteEntries()) {
+  for(const QVariant& v : app_->commandPaletteEntries({QStringLiteral("github-1234")})) {
     const QVariantMap m = v.toMap();
     if(m.value(QStringLiteral("taskId")).toString() != QStringLiteral("github-1234")) {
       continue;

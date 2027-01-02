@@ -229,7 +229,7 @@ Popup {
         if (!root._localTask(taskId)) return;
         const oldIndex = root._selectedIdx;
         AppController.toggleDone([taskId]);
-        root._entries = AppController.commandPaletteEntries().concat(root._commands());
+        root._loadEntries();
         root._rebuild();
         // A status change can reorder results or remove this task from the filter.
         // Never select the next bulk action after completing the only match.
@@ -518,6 +518,7 @@ Popup {
     }
     function _recents() {
         const keys = _recentKeys();
+        if (!keys.length) return [];
         const byKey = {};
         for (let i = 0; i < _entries.length; i++) {
             const k = _key(_entries[i]);
@@ -531,8 +532,16 @@ Popup {
         return out;
     }
 
+    function _loadEntries() {
+        // Typed queries search the active model in commandLine(). Only a
+        // recent task needs an extra row for the empty palette.
+        const prefix = "task:" + AppController.activeProfileId + "#";
+        const recent = root._recentKeys().filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length));
+        root._entries = AppController.commandPaletteEntries(recent).concat(root._commands());
+    }
+
     function _refresh() {
-        _entries = AppController.commandPaletteEntries().concat(_commands());
+        root._loadEntries();
         _matches = _filterAndScore("");
         _selectedIdx = 0;
     }
@@ -1469,7 +1478,7 @@ Popup {
             return t && t.id && AppController.statusCategory(t.status) === "done";
         });
         root._hasArchived = root._context.length > 1 && AppController.selectedArchivedCount() > 0;
-        root._entries = AppController.commandPaletteEntries().concat(root._commands());
+        root._loadEntries();
         root._snapshotDrafts();
         root._sync = true;
         root.chips = [];
@@ -1490,6 +1499,8 @@ Popup {
     // something have moved it meanwhile.
     onOpened: root._takeKeyboard()
     onClosed: {
+        root._entries = [];
+        root._statusCatalog = null;
         root._settingIndex = null;
         root._cancelMemory();
         root._drafts = [];

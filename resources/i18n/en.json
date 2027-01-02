@@ -2937,6 +2937,7 @@
   "diagnostics.unsaved": "You haven’t saved a file. Deleting the recording will erase the only copy.",
   "settings.about.reportIssue": "Report an issue",
   "settings.about.openLogs": "Open logs folder",
+  "settings.about.logsUnavailable": "Couldn’t open the logs folder. Check that the folder is accessible and isn’t a shortcut or symbolic link.",
   "settings.about.updates": "Updates",
   "settings.about.updates.hint": "Checks on startup and once a day. You choose when to install.",
   "settings.about.updates.store": "Your software center manages updates.",
